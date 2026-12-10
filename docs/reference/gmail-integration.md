@@ -14,12 +14,12 @@
 
 ## 2. 应用专用密码预设（当前实现）
 
-- 服务商标识 `gmail`，新建时只接受 `gmail.com` / `googlemail.com`。
-- 收信 `imap.gmail.com:993` 隐式 TLS，发信 `smtp.gmail.com:465` 隐式 TLS；收发用户名默认完整邮箱地址，共享一份应用专用密码，高级设置可分别覆盖。
+- 服务商标识 `gmail`，新建时接受 `@gmail.com`、`@googlemail.com` 及由 Google Workspace 托管的自定义域名合法邮箱地址（沿用 `domains: 'organization'` 校验，不锁死端点）。
+- 默认收信 `imap.gmail.com:993` 隐式 TLS，发信 `smtp.gmail.com:465` 隐式 TLS；收发用户名默认完整邮箱地址，共享一份应用专用密码，高级设置允许覆盖端点与凭证（部分网络环境无法连接 465 隐式 TLS 时可切至 `smtp.gmail.com:587` 强制 STARTTLS）。
 - 复用 `appPassword` 凭证文案与官方帮助入口（[Google 账号帮助：使用应用专用密码登录](https://support.google.com/accounts/answer/185833)）；桌面与浏览器 mock 只把精确的 `gmail` 映射到该地址。
 - 不增加认证类型、协议特判或数据库迁移；`imap.gmail.com` 沿用标准兼容策略。图标为 Google 官网引用的官方 SVG，来源见[图标说明](../../frontend/src/assets/providers/README.md#gmail)。
 
-Google 账号帮助说明的前提与限制：创建应用专用密码需要两步验证；两步验证只配置了安全密钥、开启高级保护，或登录的是工作 / 学校等组织账号时没有此选项；修改 Google 账号密码会撤销已有应用专用密码。Gmail 帮助说明自 2025 年 1 月起 IMAP 始终开启，用户无需手动启用。
+Google 账号与 Workspace 帮助说明的前提与限制：创建应用专用密码需要开启两步验证；两步验证只配置了安全密钥、开启高级保护，或组织管理员禁用了应用专用密码 / 仅使用外部单点登录时没有此选项；修改 Google 账号密码会撤销已有应用专用密码。个人 Gmail 自 2025 年 1 月起 IMAP 始终开启；Google Workspace 企业 / 学校账号需管理员允许第三方客户端 IMAP 访问与应用专用密码（[Google Workspace 帮助](https://knowledge.workspace.google.com/admin/sync/set-up-gmail-with-a-third-party-email-client)）。
 
 Google 显示的应用专用密码带分组空格。MailX 不改写秘密输入，引导用户粘贴时去掉空格；带空格能否通过以真实账号验证为准。
 
@@ -46,7 +46,7 @@ Gmail 以标签模拟文件夹，同一封邮件可出现在多个 IMAP 文件�
 
 ## 3. OAuth 的后续条件
 
-需要 OAuth 的场景：让普通用户在浏览器一键登录；覆盖无法生成应用专用密码的账号（组织账号、高级保护、仅安全密钥）；Google 进一步限制密码类登录。
+需要 OAuth 的场景：让普通用户在浏览器一键登录；覆盖无法生成应用专用密码的账号（管理员禁用应用专用密码或仅使用外部 SSO 的组织账号、高级保护、仅安全密钥）；Google 进一步限制密码类登录。
 
 - IMAP / SMTP 的 XOAUTH2 需要 `https://mail.google.com/` scope（[Gmail XOAUTH2 说明](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol)），属于受限 scope。面向公众的官方应用需通过 Google 验证并接受年度安全评估（[OAuth 应用验证](https://support.google.com/cloud/answer/13464321)）。
 - 个人使用（少于 100 个用户）、开发测试状态和组织内部应用可不经验证（[无需验证的情形](https://support.google.com/cloud/answer/13464323)）；未验证应用会显示未验证提示并受 100 用户上限约束。对外部用户处于测试状态的项目，refresh token 7 天过期（[Google OAuth 2.0 说明](https://developers.google.com/identity/protocols/oauth2)）。

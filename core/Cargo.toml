@@ -13,9 +13,17 @@ publish.workspace = true
 [dependencies]
 zip = { version = "9", default-features = false }
 ammonia = "4"
+argon2.workspace = true
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 base64 = "0.22"
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
 oauth2 = { version = "5", default-features = false, features = ["timing-resistant-secret-traits"] }
+percent-encoding.workspace = true
+subtle.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 chrono-tz = "0.10"
 cssparser = "0.37"
@@ -39,6 +47,8 @@ rustls-platform-verifier = "0.7"
 scraper = { version = "0.27", default-features = false }
 serde.workspace = true
 serde_json = "1"
+flate2 = "1.1"
+sha1 = "0.10"
 sha2 = "0.10"
 # NTLMv2 (including MIC/CBT) is delegated to SSPI, without its network clients
 # or platform credential discovery. XML is namespace-aware and rejects DTDs.
@@ -73,10 +83,16 @@ native-tls = { version = "0.2", features = ["vendored"] }
 test-support = []
 
 [dev-dependencies]
+criterion = { version = "0.5", features = ["async_tokio", "html_reports"] }
 # Test-only certificates for the fake SMTP servers.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time", "test-util"] }
+
+[[bench]]
+name = "body_fetch"
+harness = false
+required-features = ["test-support"]
 
 [lints]
 workspace = true

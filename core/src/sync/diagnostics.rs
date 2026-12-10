@@ -12,15 +12,19 @@ pub(super) struct RoundDiagnostics {
     context: DiagnosticContext,
 }
 
+pub(crate) fn account_alias(account_id: &str) -> u64 {
+    // A new random key on every launch keeps these aliases local to this process.
+    static ALIASES: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    ALIASES.hash_one(account_id)
+}
+
 impl RoundDiagnostics {
     pub(super) fn new(sink: DiagnosticSink, token: &WorkerToken) -> Self {
-        // A new random key on every launch keeps these aliases local to this process.
-        static ALIASES: LazyLock<RandomState> = LazyLock::new(RandomState::new);
         static NEXT_ROUND: AtomicU64 = AtomicU64::new(1);
         Self {
             sink,
             context: DiagnosticContext {
-                account: ALIASES.hash_one(&token.account_id),
+                account: account_alias(&token.account_id),
                 round: NEXT_ROUND.fetch_add(1, Ordering::Relaxed),
                 backend: if token.is_ews() {
                     DiagnosticBackend::Exchange

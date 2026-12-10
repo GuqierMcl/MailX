@@ -9,6 +9,10 @@ The local-first, AI-native email client—lightweight, fast, and built to unite 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square&labelColor=1f1f22)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/GuqierMcl/MailX?include_prereleases&sort=semver&style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
 [![Platform: Windows | macOS | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square&labelColor=1f1f22)](https://github.com/GuqierMcl/MailX/releases)
+<br />
+[![QQ Group: 1138217299](https://img.shields.io/badge/QQ%20Group-1138217299-EB1923?style=flat-square&labelColor=1f1f22&logo=qq&logoColor=white)](https://qm.qq.com/cgi-bin/qm/qr?k=JfCPgFID_a8pNhHt0PzKquApQippCvja&jump_from=webapi&authKey=KOzWMJX8g6iKKoSgEgH45G/JN0qgKW7bV8xAlxIugNcCjFHvV9oYyBrDXG09Wa2n)
+[![Discord: Join](https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&labelColor=1f1f22&logo=discord&logoColor=white)](https://discord.gg/QqDvZ4yDGV)
+[![LINUX DO: Community](https://img.shields.io/badge/LINUX%20DO-Community-1C7ED6?style=flat-square&labelColor=1f1f22)](https://linux.do)
 
 English | [简体中文](README.zh-CN.md)
 
@@ -150,9 +154,10 @@ Build the server from this repository to use MailX in a browser. MailX Server su
 | --- | --- | --- |
 | Mail, drafts & attachments | Local database & files (unencrypted cache) | No MailX account, cloud relay, or telemetry |
 | Passwords & API keys | System keychain (Keychain / Credential Manager / Secret Service) | Never displayed back in the app |
-| Mail connections & updates | Your mail servers (sync, send, on-demand reading, and optional recent inbox prefetch on desktop); GitHub (launch & hourly update checks) | Per-account SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled |
+| Mail connections & updates | Your mail servers (sync, send, on-demand reading, and optional recent inbox prefetch on desktop); GitHub (default) or CNB mirror (launch & hourly update checks, with automatic fallback when unreachable) | Per-account SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled, and the update source can be switched in About |
 | Remote images & avatars | External image hosts | Remote images ask first; avatar lookups are off by default |
 | Translation | Your chosen translation service (subject & body text only) | Sent only after you agree; saved translations stay local |
+| End-to-end encrypted config sync & backup | Your chosen storage backend (WebDAV / S3 / GitHub Gist / Gitee / Gitea / GitLab / CNB) or local `.mailxbak` file | Off by default; encrypted on-device before upload; mail bodies, drafts, and OAuth tokens never sync; non-OAuth passwords & API keys are opt-in (off by default); optional desktop GitHub CLI (`gh`) reuse without storing tokens; dedicated proxy never falls back to direct |
 | AI assistant & summaries | Your configured model provider (or local Ollama) | Sent only after first-time consent; attachments & image contents are never sent |
 | Local MCP server | Connected local MCP clients | Off by default; disabling revokes access; Trash permission is also off by default (requires a confirmation dialog to enable; moves to Trash only, never empties Trash or permanently deletes mail, and resets when MCP turns off) |
 

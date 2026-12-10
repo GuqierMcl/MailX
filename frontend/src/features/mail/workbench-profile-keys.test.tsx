@@ -1,6 +1,8 @@
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
+import { AppMenu } from '@/features/app-menu/app-menu'
+import * as desktopMenu from '@/features/app-menu/desktop'
 import type { Draft, MailProfile } from '@/generated/accounts'
 import type { HostOs } from '@/lib/host/env'
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@/test/render'
@@ -11,10 +13,11 @@ import { Workbench } from './workbench'
 const shell = vi.hoisted(() => ({ desktop: false, os: 'linux' as HostOs }))
 vi.mock('@/lib/host', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/host')>(),
-  isMac: false,
+  get isMac() { return shell.os === 'macos' },
   get os() { return shell.os },
   onDesktopShell: () => shell.desktop,
 }))
+vi.mock('@/features/app-menu/desktop', { spy: true })
 
 const work = exampleAccount()
 const home = exampleAccount({
@@ -65,10 +68,36 @@ async function setup(os: HostOs, desktop: boolean) {
     return savedDraft
   })
   const user = userEvent.setup()
-  render(withTitleBar(<Workbench client={client} />))
+  let dispatchMacMenu: ((id: string) => void) | undefined
+  const updateNativeMenu = vi.mocked(desktopMenu.updateNativeMenu).mockClear().mockResolvedValue(undefined)
+  if (os === 'macos') {
+    vi.mocked(desktopMenu.listMenuWindows).mockResolvedValue([])
+    vi.mocked(desktopMenu.listenToMenuEvent).mockImplementation((name, run, subscribed) => {
+      if (name === 'mailx://app-menu-action') {
+        dispatchMacMenu = run as (id: string) => void
+        subscribed?.()
+      }
+      return () => undefined
+    })
+  }
+  render(withTitleBar(<>
+    <Workbench client={client} />
+    {os === 'macos' && <AppMenu host={null} chrome={{ platform: 'macos', leading: [], trailing: [], translucent: false,
+      state: { focused: true, fullscreen: false, maximized: false } }} />}
+  </>))
   await profileButton('Work')
   const nav = screen.getByRole('navigation', { name: '邮箱导航' })
-  return { client, user, compose: within(nav).getByRole('button', { name: '写邮件' }) }
+  return {
+    client,
+    user,
+    compose: within(nav).getByRole('button', { name: '写邮件' }),
+    dispatchMacMenu: (id: string) => {
+      if (!dispatchMacMenu) throw new Error('Native menu did not subscribe')
+      act(() => dispatchMacMenu!(id))
+    },
+    macProfileMenu: () => updateNativeMenu.mock.lastCall?.[0].find(({ id }) => id === 'view')
+      ?.items.find(({ id }) => id === 'profiles'),
+  }
 }
 
 function profileButton(name: string) {
@@ -82,8 +111,8 @@ function pressCtrlDigit(key: string, modifiers: KeyboardEventInit = {}) {
   return event.defaultPrevented
 }
 
-it.each(['windows', 'linux'] as const)('switches profiles from navigation and preserves the inline draft on %s', async (os) => {
-  const { client, user, compose } = await setup(os, true)
+it.each(['macos', 'windows', 'linux'] as const)('switches profiles from navigation and preserves the inline draft on %s', async (os) => {
+  const { client, user, compose, dispatchMacMenu, macProfileMenu } = await setup(os, true)
   await user.click(compose)
   const editor = within(await screen.findByRole('region', { name: '写邮件' }))
   const body = await editor.findByRole('textbox', { name: '正文' }, { timeout: 5000 })
@@ -91,16 +120,28 @@ it.each(['windows', 'linux'] as const)('switches profiles from navigation and pr
   expect(body).toHaveAttribute('contenteditable', 'true')
   act(() => body.focus())
   expect(body).toHaveFocus()
-  expect(pressCtrlDigit('6')).toBe(false)
+  if (os === 'macos') {
+    await waitFor(() => expect(macProfileMenu()?.enabled).toBe(false))
+    dispatchMacMenu('switchProfile:home')
+  } else {
+    expect(pressCtrlDigit('6')).toBe(false)
+  }
   expect(client.updateSettings).not.toHaveBeenCalled()
 
   act(() => compose.focus())
   expect(compose).toHaveFocus()
-  expect(pressCtrlDigit('2')).toBe(false)
-  expect(pressCtrlDigit('6', { altKey: true })).toBe(false)
-  expect(client.updateSettings).not.toHaveBeenCalled()
-
-  expect(pressCtrlDigit('6')).toBe(true)
+  if (os === 'macos') {
+    await waitFor(() => expect(macProfileMenu()).toMatchObject({
+      enabled: true,
+      items: expect.arrayContaining([expect.objectContaining({ id: 'switchProfile:home', accelerator: 'Cmd+6', enabled: true })]),
+    }))
+    dispatchMacMenu('switchProfile:home')
+  } else {
+    expect(pressCtrlDigit('2')).toBe(false)
+    expect(pressCtrlDigit('6', { altKey: true })).toBe(false)
+    expect(client.updateSettings).not.toHaveBeenCalled()
+    expect(pressCtrlDigit('6')).toBe(true)
+  }
   await profileButton('Home')
   expect((await client.getSettings()).settings.profiles.activeProfileId).toBe(homeProfile.id)
   await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: [home.id] })))

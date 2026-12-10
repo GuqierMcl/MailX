@@ -28,6 +28,7 @@ import type {
   ComposeTask,
   ConnectionInput,
   ContactAggregation,
+  ContactSenderPreview,
   ContactSuggestion,
   ConversationDetail,
   ConversationList,
@@ -43,6 +44,14 @@ import type {
   DraftChanged,
   DraftConnectionVerification,
   DraftSummary,
+  E2eeChangePassphraseRequest,
+  E2eeConnectionTestInput,
+  E2eeConnectionTestResult,
+  E2eeSetupOrUnlockOutcome,
+  E2eeSetupOrUnlockRequest,
+  E2eeSyncChanged,
+  E2eeSyncConfigInput,
+  E2eeSyncStatus,
   EmailDeletion,
   EmailDetail,
   EmailListQuery,
@@ -84,6 +93,7 @@ import type {
   SaveTemplateFromDraftRequest,
   SaveTemplateRequest,
   SavedAiConnection,
+  SavedContactAggregation,
   SenderIdentity,
   SenderRuleState,
   SenderRulesSnapshot,
@@ -176,6 +186,7 @@ export const HOST_EVENTS = {
   emailPreviews: 'mailx://email-previews',
   linkRequest: 'mailx://link-request',
   actionItemRequest: 'mailx://action-item-request',
+  e2eeSync: 'mailx://e2ee-sync',
 } as const
 
 /** Transport abstraction shared by Desktop (Tauri IPC), Web (HTTP/SSE), and future Mobile (FFI). */
@@ -380,8 +391,32 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
         ...(options?.showInMainList !== undefined ? { showInMainList: options.showInMainList } : {}),
       }),
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations'),
-    setContactAggregation: (address: string, aggregated: boolean) =>
-      call<void>('contacts_set_aggregation', { address, aggregated }),
+    setContactAggregation: (
+      address: string,
+      aggregated: boolean,
+      options?: { senderName?: string | null; customName?: string | null },
+    ) =>
+      call<SavedContactAggregation[]>('contacts_set_aggregation', {
+        address,
+        aggregated,
+        ...(options?.senderName != null ? { senderName: options.senderName } : {}),
+        ...(options?.customName != null ? { customName: options.customName } : {}),
+      }),
+    renameContactAggregation: (
+      address: string,
+      customName: string | null,
+      senderName?: string | null,
+    ) =>
+      call<ContactAggregation>('contacts_rename_aggregation', {
+        address,
+        customName,
+        ...(senderName != null ? { senderName } : {}),
+      }),
+    inspectContactAggregation: (address: string, senderName?: string | null) =>
+      call<ContactSenderPreview>(
+        'contacts_inspect_aggregation',
+        senderName != null ? { address, senderName } : { address },
+      ),
     suggestContacts: (query: string, limit?: number) =>
       call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
 
@@ -560,6 +595,24 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     composeAssistSnapshot: (runId: string) => call<RunSnapshot>('compose_assist_snapshot', { runId }),
     onAssistantConversationsChanged: (listener: (changed: ConversationsChanged) => void) =>
       subscribe<ConversationsChanged>(HOST_EVENTS.assistantConversations, listener),
+
+    // --- End-to-End Encrypted Sync ---
+    e2eeSyncStatus: () => call<E2eeSyncStatus>('e2ee_sync_status'),
+    e2eeSyncSaveConfig: (request: E2eeSyncConfigInput) =>
+      call<E2eeSyncStatus>('e2ee_sync_save_config', { request }),
+    e2eeSyncTestConnection: (request: E2eeConnectionTestInput) =>
+      call<E2eeConnectionTestResult>('e2ee_sync_test_connection', { request }),
+    e2eeSyncSetupOrUnlock: (request: E2eeSetupOrUnlockRequest) =>
+      call<E2eeSetupOrUnlockOutcome>('e2ee_sync_setup_or_unlock', { request }),
+    e2eeSyncRunNow: () => call<E2eeSyncStatus>('e2ee_sync_run_now'),
+    e2eeSyncRestoreFromRemote: () => call<E2eeSyncStatus>('e2ee_sync_restore_from_remote'),
+    e2eeSyncLock: () => call<E2eeSyncStatus>('e2ee_sync_lock'),
+    e2eeSyncDisconnect: () => call<E2eeSyncStatus>('e2ee_sync_disconnect'),
+    e2eeSyncChangePassphrase: (request: E2eeChangePassphraseRequest) =>
+      call<E2eeSyncStatus>('e2ee_sync_change_passphrase', { request }),
+    e2eeSyncClearRemoteSecrets: () => call<E2eeSyncStatus>('e2ee_sync_clear_remote_secrets'),
+    onE2eeSync: (listener: (changed: E2eeSyncChanged) => void) =>
+      subscribe<E2eeSyncChanged>(HOST_EVENTS.e2eeSync, listener),
   }
 }
 

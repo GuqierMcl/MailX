@@ -13,6 +13,7 @@ pub mod assistant;
 pub mod compose_assist;
 pub mod contacts;
 pub mod drafts;
+pub mod e2ee_sync;
 pub mod emails;
 pub mod folders;
 pub mod identities;
@@ -272,9 +273,11 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "sync_backfill_tasks",
     "sync_load_older_folder",
     "sync_control_backfill",
-    // contacts (5)
+    // contacts (7)
     "contacts_list_aggregations",
     "contacts_set_aggregation",
+    "contacts_rename_aggregation",
+    "contacts_inspect_aggregation",
     "contacts_list_sender_rules",
     "contacts_set_sender_rule",
     "contacts_suggest",
@@ -380,6 +383,17 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "outbox_retry_sent_copy",
     "outbox_resolve_unknown",
     "outbox_remove_local_copy",
+    // e2ee_sync (10)
+    "e2ee_sync_status",
+    "e2ee_sync_save_config",
+    "e2ee_sync_test_connection",
+    "e2ee_sync_setup_or_unlock",
+    "e2ee_sync_change_passphrase",
+    "e2ee_sync_lock",
+    "e2ee_sync_disconnect",
+    "e2ee_sync_run_now",
+    "e2ee_sync_restore_from_remote",
+    "e2ee_sync_clear_remote_secrets",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,6 +415,7 @@ enum RpcDomain {
     Signatures,
     Templates,
     Outbox,
+    E2eeSync,
 }
 
 fn domain_for_command(command: &str) -> Option<RpcDomain> {
@@ -463,6 +478,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
 
         "contacts_list_aggregations"
         | "contacts_set_aggregation"
+        | "contacts_rename_aggregation"
+        | "contacts_inspect_aggregation"
         | "contacts_list_sender_rules"
         | "contacts_set_sender_rule"
         | "contacts_suggest" => Some(RpcDomain::Contacts),
@@ -562,6 +579,17 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "outbox_resolve_unknown"
         | "outbox_remove_local_copy" => Some(RpcDomain::Outbox),
 
+        "e2ee_sync_status"
+        | "e2ee_sync_save_config"
+        | "e2ee_sync_test_connection"
+        | "e2ee_sync_setup_or_unlock"
+        | "e2ee_sync_change_passphrase"
+        | "e2ee_sync_lock"
+        | "e2ee_sync_disconnect"
+        | "e2ee_sync_run_now"
+        | "e2ee_sync_restore_from_remote"
+        | "e2ee_sync_clear_remote_secrets" => Some(RpcDomain::E2eeSync),
+
         _ => None,
     }
 }
@@ -599,6 +627,7 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Signatures => signatures::dispatch(ctx, scope, command, payload).await,
         RpcDomain::Templates => templates::dispatch(ctx, scope, command, payload).await,
         RpcDomain::Outbox => outbox::dispatch(ctx, scope, command, payload).await,
+        RpcDomain::E2eeSync => e2ee_sync::dispatch(ctx, command, payload).await,
     };
     result.unwrap_or_else(|| Err(AppError::new(ErrorCode::Unsupported)))
 }

@@ -24,6 +24,7 @@ pub(crate) mod contacts;
 pub(crate) mod conversations;
 pub(crate) mod deletions;
 pub(crate) mod drafts;
+pub(crate) mod e2ee_sync;
 pub(crate) mod ews;
 mod flag_changes;
 pub(crate) mod folder_seq;
@@ -255,6 +256,85 @@ impl Storage {
              VALUES (?1,1,'Local Folders',NULL,NULL,0,NULL,'',NULL,'local',?2,?2,'imapSmtp','local')",
             params![id, timestamp],
         )?;
+        Ok(())
+    }
+
+    /// Upserts a remote account row during E2EE sync/backup restore while
+    /// preserving any existing local `mailbox_source_id` so cached mail and
+    /// local folders are never orphaned or destroyed.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn upsert_synced_account_row(
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        display_name: &str,
+        color: Option<&str>,
+        sender_name: Option<&str>,
+        use_provider_icon: bool,
+        sync_window: Option<&str>,
+        email_address: &str,
+        provider_id: Option<&str>,
+        mailbox_source_id: &str,
+        reply_to: Option<&str>,
+        bcc_json: &str,
+        backend: MailBackend,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let existing_rev: Option<u32> = tx
+            .query_row("SELECT revision FROM accounts WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(rev) = existing_rev {
+            tx.execute(
+                "UPDATE accounts
+                 SET revision = ?2, display_name = ?3, color = ?4, sender_name = ?5,
+                     use_provider_icon = ?6, sync_window = ?7, email_address = ?8,
+                     provider_id = ?9, mailbox_source_id = ?10, reply_to = ?11, bcc = ?12,
+                     updated_at = ?13, mail_backend = ?14, protocol_kind = ?15
+                 WHERE id = ?1",
+                params![
+                    id,
+                    rev.saturating_add(1),
+                    display_name,
+                    color,
+                    sender_name,
+                    use_provider_icon,
+                    sync_window,
+                    email_address,
+                    provider_id,
+                    mailbox_source_id,
+                    reply_to,
+                    bcc_json,
+                    now,
+                    backend.legacy_db_str(),
+                    backend.as_db_str(),
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO accounts(
+                     id, revision, display_name, color, sender_name, use_provider_icon,
+                     sync_window, email_address, provider_id, mailbox_source_id,
+                     created_at, updated_at, reply_to, bcc, mail_backend, protocol_kind
+                 ) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    id,
+                    display_name,
+                    color,
+                    sender_name,
+                    use_provider_icon,
+                    sync_window,
+                    email_address,
+                    provider_id,
+                    mailbox_source_id,
+                    now,
+                    reply_to,
+                    bcc_json,
+                    backend.legacy_db_str(),
+                    backend.as_db_str(),
+                ],
+            )?;
+        }
         Ok(())
     }
 

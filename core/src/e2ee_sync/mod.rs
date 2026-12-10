@@ -1,0 +1,5090 @@
+//! End-to-end encrypted configuration sync & `.mailxbak` backup engine.
+
+pub mod backup;
+pub mod collector;
+pub mod crypto;
+pub mod hlc;
+pub mod merge;
+pub mod model;
+pub mod scheduler;
+pub(crate) mod transport;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use chrono::{SecondsFormat, Utc};
+use tokio::runtime::Handle;
+use tokio::task::AbortHandle;
+use uuid::Uuid;
+
+use crate::accounts::{AccountService, lock_service, types::SecretUpdate};
+use crate::error::{AppError, ErrorCode};
+use crate::events::{CoreEvent, Events};
+use crate::net::{CertificatePin, NetRoute};
+use crate::secrets::{SecretStore, SecretValue};
+use crate::settings::{ServiceRoute, SettingsStore};
+use crate::storage::e2ee_sync::E2eeSyncRecordRow;
+use crate::sync::cadence::Activity;
+
+use self::backup::{
+    export_backup_bytes, import_backup_bytes, preview_backup_bytes,
+    write_local_safety_snapshot_with_vault_slots,
+};
+use self::collector::{
+    ProfileTransfer, apply_remote_winners, collect_local_records, preview_remote_document,
+};
+use self::crypto::{
+    DocumentEnvelopeMeta, FORMAT_NAME, KdfParams, SUPPORTED_FORMAT_VERSION, VaultDek,
+    compute_document_mac, decrypt_blob, encrypt_blob, unwrap_dek_with_passphrase,
+    wrap_dek_with_passphrase,
+};
+use self::hlc::{HlcTimestamp, now_utc_ms};
+use self::merge::{finalize_document, is_stale_device, merge_records, validate_remote_document};
+use self::model::{
+    CURRENT_APP_VERSION, DEFAULT_REPO_SYNC_FILE_PATH, E2eeBackendConfigInput, E2eeBackendKind,
+    E2eeBackendSummary, E2eeBackupImportOutcome, E2eeChangePassphraseRequest,
+    E2eeConnectionTestInput, E2eeConnectionTestResult, E2eeDocumentSource, E2eeMergeStrategy,
+    E2eeSetupOrUnlockOutcome, E2eeSetupOrUnlockRequest, E2eeSyncChanged, E2eeSyncConfigInput,
+    E2eeSyncPhase, E2eeSyncStatus, GIST_MAX_INLINE_BLOB_BYTES, GIST_MAX_TOTAL_INLINE_BYTES,
+    InlineBlob, StoredBackendConfig, StoredRemoteMeta, StoredSyncConfig, SyncDocument,
+    is_official_provider_url, record_kinds,
+};
+use self::scheduler::{CloudSyncScheduler, SchedulerTimings, SyncRunKind, SyncRunOutcome};
+use self::transport::gist::{GistProvider, GistTransport};
+use self::transport::git_http::GitSmartHttpTransport;
+use self::transport::gitea::GiteaTransport;
+use self::transport::gitlab::GitLabTransport;
+use self::transport::s3::S3Transport;
+use self::transport::webdav::WebDavTransport;
+use self::transport::{SyncTransport, SyncTransportError};
+
+const BACKEND_CREDENTIAL_SECRET: &str = "mailx/e2ee-sync/backend-credential";
+const SYNC_ROUTE_PROXY_PASSWORD_SECRET: &str = "mailx/e2ee-sync/proxy-password";
+const MAX_CONFLICT_RETRIES: usize = 3;
+
+fn dek_secret_key(vault_id: &str) -> String {
+    format!("mailx/e2ee-sync/vault-dek/{vault_id}")
+}
+
+fn now_rfc3339() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+#[derive(Default)]
+struct RuntimeStatus {
+    syncing: bool,
+    debouncing: bool,
+    last_error: Option<AppError>,
+}
+
+struct SyncingGuard<'a>(&'a Mutex<RuntimeStatus>);
+
+impl Drop for SyncingGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut rt) = self.0.lock() {
+            rt.syncing = false;
+        }
+    }
+}
+
+pub(crate) type AccountsReconcileFn = Arc<dyn Fn(&[String]) + Send + Sync>;
+
+/// Optional host-provided resolver (desktop only) that fetches an in-memory
+/// GitHub token for a hostname via the local `gh` CLI without storing it.
+pub type GithubCliTokenResolver = Arc<dyn Fn(&str) -> Result<SecretValue, AppError> + Send + Sync>;
+
+enum CredentialSource {
+    Stored,
+    Override(Option<SecretValue>),
+}
+
+fn github_cli_hostname(api_url: &str) -> String {
+    let trimmed = api_url.trim();
+    if trimmed.is_empty() {
+        return "github.com".to_owned();
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return "github.com".to_owned();
+    };
+    let Some(host) = parsed.host_str() else {
+        return "github.com".to_owned();
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "api.github.com" || lower == "github.com" || lower.ends_with(".github.com") {
+        "github.com".to_owned()
+    } else {
+        lower
+    }
+}
+
+pub struct CloudSyncManager {
+    data_dir: PathBuf,
+    service: Arc<Mutex<AccountService>>,
+    settings: Arc<RwLock<Arc<SettingsStore>>>,
+    secrets: Arc<dyn SecretStore>,
+    events: Events,
+    sync_lock: tokio::sync::Mutex<()>,
+    config_epoch: AtomicU64,
+    runtime_status: Arc<Mutex<RuntimeStatus>>,
+    scheduler: Mutex<Option<CloudSyncScheduler>>,
+    on_accounts_reconcile: AccountsReconcileFn,
+    gh_cli_resolver: RwLock<Option<GithubCliTokenResolver>>,
+}
+
+impl CloudSyncManager {
+    pub(crate) fn new(
+        data_dir: &Path,
+        service: Arc<Mutex<AccountService>>,
+        settings: Arc<RwLock<Arc<SettingsStore>>>,
+        secrets: Arc<dyn SecretStore>,
+        events: Events,
+        runtime: Handle,
+        on_accounts_reconcile: AccountsReconcileFn,
+    ) -> Arc<Self> {
+        let manager = Arc::new(Self {
+            data_dir: data_dir.to_owned(),
+            service,
+            settings,
+            secrets,
+            events,
+            sync_lock: tokio::sync::Mutex::new(()),
+            config_epoch: AtomicU64::new(1),
+            runtime_status: Arc::new(Mutex::new(RuntimeStatus::default())),
+            scheduler: Mutex::new(None),
+            on_accounts_reconcile,
+            gh_cli_resolver: RwLock::new(None),
+        });
+
+        let weak_run = Arc::downgrade(&manager);
+        let runner = Arc::new(move |kind: SyncRunKind| {
+            let weak = weak_run.clone();
+            Box::pin(async move {
+                let Some(mgr) = weak.upgrade() else {
+                    return SyncRunOutcome::Skipped;
+                };
+                mgr.run_scheduled_sync(kind).await
+            })
+                as std::pin::Pin<Box<dyn std::future::Future<Output = SyncRunOutcome> + Send>>
+        });
+
+        let weak_db = Arc::downgrade(&manager);
+        let on_debouncing = Arc::new(move |debouncing: bool| {
+            let Some(mgr) = weak_db.upgrade() else {
+                return;
+            };
+            if let Ok(mut rt) = mgr.runtime_status.lock() {
+                rt.debouncing = debouncing;
+            }
+            if let Ok(status) = mgr.status() {
+                mgr.emit_status(status, 0, None);
+            }
+        });
+
+        let sched =
+            CloudSyncScheduler::spawn(&runtime, SchedulerTimings::default(), runner, on_debouncing);
+        if let Ok(mut slot) = manager.scheduler.lock() {
+            *slot = Some(sched);
+        }
+        manager
+    }
+
+    pub fn set_github_cli_token_resolver(&self, resolver: GithubCliTokenResolver) {
+        if let Ok(mut slot) = self.gh_cli_resolver.write() {
+            *slot = Some(resolver);
+        }
+    }
+
+    pub(crate) fn settings_store(&self) -> Arc<SettingsStore> {
+        self.settings.read().expect("settings lock").clone()
+    }
+
+    pub(crate) fn notify_local_dirty(&self, kind: &str, record_id: &str, deleted: bool) {
+        let now_ms = now_utc_ms();
+        let auto_sync_ready = {
+            let svc = lock_service(&self.service);
+            let state = svc.storage().load_e2ee_sync_state().ok().flatten();
+            let Some(st) = state else {
+                return;
+            };
+            if st.config.backend.is_none() || !record_kinds::enabled_by(kind, &st.config.categories)
+            {
+                return;
+            }
+            let alias = |id: &str| -> String {
+                st.config
+                    .account_id_aliases
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| id.to_owned())
+            };
+            let effective_id: String = match kind {
+                record_kinds::ACCOUNT | record_kinds::SECRET_ACCOUNT => alias(record_id),
+                record_kinds::SIGNATURE_BINDING => {
+                    if let Some(acct) = record_id.strip_prefix("account:") {
+                        format!("account:{}", alias(acct))
+                    } else {
+                        record_id.to_owned()
+                    }
+                }
+                record_kinds::TEMPLATE_BINDING => {
+                    let parts: Vec<&str> = record_id.split(':').collect();
+                    if parts.len() == 3 && parts[0] == "account" {
+                        format!("account:{}:{}", alias(parts[1]), parts[2])
+                    } else {
+                        record_id.to_owned()
+                    }
+                }
+                record_kinds::IDENTITY_DISMISSAL => {
+                    let stripped = record_id.strip_prefix("raw:").unwrap_or(record_id);
+                    if let Some((acct, addr)) = stripped.split_once(':') {
+                        format!("raw:{}:{}", alias(acct), addr.to_ascii_lowercase())
+                    } else {
+                        format!("raw:{}", stripped.to_ascii_lowercase())
+                    }
+                }
+                record_kinds::SENDER_RULE => {
+                    let stripped = record_id.strip_prefix("raw:").unwrap_or(record_id);
+                    format!("raw:{}", stripped.to_ascii_lowercase())
+                }
+                _ => record_id.to_owned(),
+            };
+            let _ = svc
+                .storage()
+                .mark_e2ee_record_dirty(kind, &effective_id, deleted, now_ms);
+            st.config.auto_sync && st.vault_id.is_some()
+        };
+        if auto_sync_ready
+            && let Ok(guard) = self.scheduler.lock()
+            && let Some(sched) = guard.as_ref()
+        {
+            sched.notify_dirty();
+        }
+    }
+
+    pub(crate) fn set_activity(&self, activity: Activity) {
+        if let Ok(guard) = self.scheduler.lock()
+            && let Some(sched) = guard.as_ref()
+        {
+            sched.set_activity(activity);
+        }
+    }
+
+    pub(crate) async fn flush_on_exit(&self, budget: Duration) {
+        let should_flush = {
+            let svc = lock_service(&self.service);
+            let ready = svc
+                .storage()
+                .load_e2ee_sync_state()
+                .ok()
+                .flatten()
+                .is_some_and(|st| {
+                    st.config.backend.is_some() && st.config.auto_sync && st.vault_id.is_some()
+                });
+            ready && svc.storage().count_e2ee_dirty_records().unwrap_or(0) > 0
+        };
+        if should_flush {
+            let _ = tokio::time::timeout(
+                budget,
+                self.run_sync_internal(false, E2eeMergeStrategy::Merge, false),
+            )
+            .await;
+        }
+    }
+
+    pub(crate) fn shutdown(&self) -> Vec<AbortHandle> {
+        if let Ok(mut guard) = self.scheduler.lock()
+            && let Some(sched) = guard.take()
+        {
+            return sched.shutdown();
+        }
+        Vec::new()
+    }
+
+    fn emit_status(
+        &self,
+        status: E2eeSyncStatus,
+        applied_records: u32,
+        settings_revision: Option<u64>,
+    ) {
+        self.events
+            .emit(&CoreEvent::E2eeSync(Box::new(E2eeSyncChanged {
+                status,
+                applied_records,
+                settings_revision,
+            })));
+    }
+
+    fn build_route(
+        &self,
+        route: &ServiceRoute,
+        password_override: Option<&SecretValue>,
+    ) -> Result<NetRoute, AppError> {
+        let proxy_pw = match password_override {
+            Some(p) => Some(p.clone()),
+            None => self.secrets.get(SYNC_ROUTE_PROXY_PASSWORD_SECRET)?,
+        };
+        Ok(route.net_route(proxy_pw))
+    }
+
+    fn clone_net_route(route: &NetRoute) -> NetRoute {
+        NetRoute {
+            proxy: route.proxy.as_ref().map(|p| crate::net::ProxyRoute {
+                kind: p.kind,
+                host: p.host.clone(),
+                port: p.port,
+                auth: p.auth.clone(),
+            }),
+            image_proxy_dns: false,
+        }
+    }
+
+    async fn resolve_github_token(
+        &self,
+        api_url: &str,
+        cred: Option<SecretValue>,
+    ) -> Result<SecretValue, AppError> {
+        if let Some(tok) = cred.filter(|t| !t.expose_secret().is_empty()) {
+            return Ok(tok);
+        }
+        let resolver = self
+            .gh_cli_resolver
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+        let hostname = github_cli_hostname(api_url);
+        tokio::task::spawn_blocking(move || resolver(&hostname))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::SyncAuthFailed))?
+    }
+
+    async fn build_transport(
+        &self,
+        backend: &StoredBackendConfig,
+        route: &NetRoute,
+        cred_source: CredentialSource,
+    ) -> Result<Box<dyn SyncTransport>, AppError> {
+        let cred = match cred_source {
+            CredentialSource::Stored => self.secrets.get(BACKEND_CREDENTIAL_SECRET)?,
+            CredentialSource::Override(c) => c,
+        };
+        let pin = |raw: &Option<String>| raw.as_deref().and_then(CertificatePin::parse);
+        match backend {
+            StoredBackendConfig::Webdav {
+                url,
+                remote_path,
+                username,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let t = WebDavTransport::new(
+                    url,
+                    remote_path,
+                    username.clone(),
+                    cred,
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
+                )
+                .map_err(|e| e.to_app_error())?;
+                Ok(Box::new(t))
+            }
+            StoredBackendConfig::S3 {
+                endpoint,
+                region,
+                bucket,
+                prefix,
+                access_key_id,
+                path_style,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let secret_key = cred.ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+                let t = S3Transport::new(
+                    endpoint,
+                    region.clone(),
+                    bucket.clone(),
+                    prefix.clone(),
+                    access_key_id.clone(),
+                    secret_key,
+                    *path_style,
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
+                )
+                .map_err(|e| e.to_app_error())?;
+                Ok(Box::new(t))
+            }
+            StoredBackendConfig::GithubGist {
+                gist_id,
+                filename,
+                api_url,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let token = self.resolve_github_token(api_url, cred).await?;
+                let t = GistTransport::new(
+                    GistProvider::GitHub,
+                    api_url,
+                    gist_id.clone(),
+                    filename.clone(),
+                    token,
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
+                )
+                .map_err(|e| e.to_app_error())?;
+                Ok(Box::new(t))
+            }
+            StoredBackendConfig::Gitee {
+                gist_id,
+                filename,
+                api_url,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let token = cred.ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+                let t = GistTransport::new(
+                    GistProvider::Gitee,
+                    api_url,
+                    gist_id.clone(),
+                    filename.clone(),
+                    token,
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
+                )
+                .map_err(|e| e.to_app_error())?;
+                Ok(Box::new(t))
+            }
+            StoredBackendConfig::Gitea {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let token = cred.ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+                let t = GiteaTransport::new(
+                    server_url,
+                    repo,
+                    file_path,
+                    token,
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
+                )
+                .map_err(|e| e.to_app_error())?;
+                Ok(Box::new(t))
+            }
+            StoredBackendConfig::Gitlab {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let token = cred.ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+                let t = GitLabTransport::new(
+                    server_url,
+                    repo,
+                    file_path,
+                    token,
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
+                )
+                .map_err(|e| e.to_app_error())?;
+                Ok(Box::new(t))
+            }
+            StoredBackendConfig::Cnb {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let token = cred.ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+                let t = GitSmartHttpTransport::new_cnb(
+                    server_url,
+                    repo,
+                    file_path,
+                    token,
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
+                )
+                .map_err(|e| e.to_app_error())?;
+                Ok(Box::new(t))
+            }
+        }
+    }
+
+    fn stored_backend_from_input<'a>(
+        input: &'a E2eeBackendConfigInput,
+        previous: Option<&StoredBackendConfig>,
+    ) -> Result<(StoredBackendConfig, &'a SecretUpdate), AppError> {
+        let validate_pin =
+            |pin: &Option<String>, allow_insecure: bool| -> Result<Option<String>, AppError> {
+                let Some(raw) = pin.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                    return Ok(None);
+                };
+                if allow_insecure {
+                    return Err(AppError::validation("trustedCertificate"));
+                }
+                let lower = raw.to_ascii_lowercase();
+                if CertificatePin::parse(&lower).is_none() {
+                    return Err(AppError::validation("trustedCertificate"));
+                }
+                Ok(Some(lower))
+            };
+
+        let validate_managed_danger = |kind: E2eeBackendKind,
+                                       raw_url: &str,
+                                       allow_insecure: bool,
+                                       pin: &Option<String>|
+         -> Result<Option<String>, AppError> {
+            let trimmed = raw_url.trim();
+            if !trimmed.is_empty() && url::Url::parse(trimmed).is_err() {
+                return Err(AppError::validation("url"));
+            }
+            let validated_pin = validate_pin(pin, allow_insecure)?;
+            if is_official_provider_url(kind, trimmed)
+                && (allow_insecure || validated_pin.is_some())
+            {
+                return Err(AppError::validation("backend"));
+            }
+            Ok(validated_pin)
+        };
+
+        let validate_repo = |raw: &str| -> Result<String, AppError> {
+            let cleaned = raw.trim().trim_matches('/').trim_end_matches(".git");
+            let segs: Vec<&str> = cleaned.split('/').map(str::trim).collect();
+            if segs.len() < 2
+                || segs.iter().any(|s| {
+                    s.is_empty() || *s == "." || *s == ".." || s.chars().any(char::is_whitespace)
+                })
+            {
+                return Err(AppError::validation("repo"));
+            }
+            Ok(segs.join("/"))
+        };
+
+        let normalize_repo_path = |raw: &str| -> Result<String, AppError> {
+            let trimmed = raw.trim().trim_matches('/');
+            if trimmed.is_empty() {
+                return Ok(DEFAULT_REPO_SYNC_FILE_PATH.to_owned());
+            }
+            if trimmed.contains('\\') {
+                return Err(AppError::validation("filePath"));
+            }
+            let segs: Vec<&str> = trimmed.split('/').map(str::trim).collect();
+            if segs.iter().any(|s| {
+                s.is_empty() || *s == "." || *s == ".." || s.chars().any(char::is_whitespace)
+            }) {
+                return Err(AppError::validation("filePath"));
+            }
+            Ok(segs.join("/"))
+        };
+
+        let (mut next, secret_update) = match input {
+            E2eeBackendConfigInput::Webdav {
+                url,
+                remote_path,
+                username,
+                password,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let url = url.trim().to_owned();
+                if url.is_empty() {
+                    return Err(AppError::validation("url"));
+                }
+                let pin = validate_pin(trusted_certificate, *allow_insecure_http)?;
+                (
+                    StoredBackendConfig::Webdav {
+                        url,
+                        remote_path: remote_path.trim().to_owned(),
+                        username: username.trim().to_owned(),
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    password,
+                )
+            }
+            E2eeBackendConfigInput::S3 {
+                endpoint,
+                region,
+                bucket,
+                prefix,
+                access_key_id,
+                secret_access_key,
+                path_style,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let endpoint = endpoint.trim().to_owned();
+                let bucket = bucket.trim().to_owned();
+                let access_key_id = access_key_id.trim().to_owned();
+                if endpoint.is_empty() || bucket.is_empty() || access_key_id.is_empty() {
+                    return Err(AppError::validation("s3"));
+                }
+                let pin = validate_pin(trusted_certificate, *allow_insecure_http)?;
+                (
+                    StoredBackendConfig::S3 {
+                        endpoint,
+                        region: region.trim().to_owned(),
+                        bucket,
+                        prefix: prefix.trim().to_owned(),
+                        access_key_id,
+                        path_style: *path_style,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    secret_access_key,
+                )
+            }
+            E2eeBackendConfigInput::GithubGist {
+                gist_id,
+                filename,
+                api_url,
+                token,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let api_url = api_url.trim().to_owned();
+                let pin = validate_managed_danger(
+                    E2eeBackendKind::GithubGist,
+                    &api_url,
+                    *allow_insecure_http,
+                    trusted_certificate,
+                )?;
+                (
+                    StoredBackendConfig::GithubGist {
+                        gist_id: gist_id.trim().to_owned(),
+                        filename: filename.trim().to_owned(),
+                        api_url,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    token,
+                )
+            }
+            E2eeBackendConfigInput::Gitee {
+                gist_id,
+                filename,
+                api_url,
+                token,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let api_url = api_url.trim().to_owned();
+                let pin = validate_managed_danger(
+                    E2eeBackendKind::Gitee,
+                    &api_url,
+                    *allow_insecure_http,
+                    trusted_certificate,
+                )?;
+                (
+                    StoredBackendConfig::Gitee {
+                        gist_id: gist_id.trim().to_owned(),
+                        filename: filename.trim().to_owned(),
+                        api_url,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    token,
+                )
+            }
+            E2eeBackendConfigInput::Gitea {
+                server_url,
+                repo,
+                file_path,
+                token,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let server_url = server_url.trim().to_owned();
+                let repo = validate_repo(repo)?;
+                let file_path = normalize_repo_path(file_path)?;
+                let pin = validate_managed_danger(
+                    E2eeBackendKind::Gitea,
+                    &server_url,
+                    *allow_insecure_http,
+                    trusted_certificate,
+                )?;
+                (
+                    StoredBackendConfig::Gitea {
+                        server_url,
+                        repo,
+                        file_path,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    token,
+                )
+            }
+            E2eeBackendConfigInput::Gitlab {
+                server_url,
+                repo,
+                file_path,
+                token,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let server_url = server_url.trim().to_owned();
+                let repo = validate_repo(repo)?;
+                let file_path = normalize_repo_path(file_path)?;
+                let pin = validate_managed_danger(
+                    E2eeBackendKind::Gitlab,
+                    &server_url,
+                    *allow_insecure_http,
+                    trusted_certificate,
+                )?;
+                (
+                    StoredBackendConfig::Gitlab {
+                        server_url,
+                        repo,
+                        file_path,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    token,
+                )
+            }
+            E2eeBackendConfigInput::Cnb {
+                server_url,
+                repo,
+                file_path,
+                token,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let server_url = server_url.trim().to_owned();
+                let repo = validate_repo(repo)?;
+                let file_path = normalize_repo_path(file_path)?;
+                let pin = validate_managed_danger(
+                    E2eeBackendKind::Cnb,
+                    &server_url,
+                    *allow_insecure_http,
+                    trusted_certificate,
+                )?;
+                (
+                    StoredBackendConfig::Cnb {
+                        server_url,
+                        repo,
+                        file_path,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    token,
+                )
+            }
+        };
+
+        // Security rule: if endpoint changed, never carry over a previous certificate pin silently.
+        if let Some(prev) = previous
+            && prev.endpoint_identity() != next.endpoint_identity()
+        {
+            let incoming_has_pin = match input {
+                E2eeBackendConfigInput::Webdav {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::S3 {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::GithubGist {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::Gitee {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::Gitea {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::Gitlab {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::Cnb {
+                    trusted_certificate,
+                    ..
+                } => trusted_certificate
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()),
+            };
+            if !incoming_has_pin {
+                match &mut next {
+                    StoredBackendConfig::Webdav {
+                        trusted_certificate,
+                        ..
+                    }
+                    | StoredBackendConfig::S3 {
+                        trusted_certificate,
+                        ..
+                    }
+                    | StoredBackendConfig::GithubGist {
+                        trusted_certificate,
+                        ..
+                    }
+                    | StoredBackendConfig::Gitee {
+                        trusted_certificate,
+                        ..
+                    }
+                    | StoredBackendConfig::Gitea {
+                        trusted_certificate,
+                        ..
+                    }
+                    | StoredBackendConfig::Gitlab {
+                        trusted_certificate,
+                        ..
+                    }
+                    | StoredBackendConfig::Cnb {
+                        trusted_certificate,
+                        ..
+                    } => {
+                        *trusted_certificate = None;
+                    }
+                }
+            }
+        }
+
+        Ok((next, secret_update))
+    }
+
+    fn summarize_backend(
+        &self,
+        backend: &StoredBackendConfig,
+        cred_configured: bool,
+    ) -> E2eeBackendSummary {
+        match backend {
+            StoredBackendConfig::Webdav {
+                url,
+                remote_path,
+                username,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::Webdav {
+                url: url.clone(),
+                remote_path: remote_path.clone(),
+                username: username.clone(),
+                credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+            StoredBackendConfig::S3 {
+                endpoint,
+                region,
+                bucket,
+                prefix,
+                access_key_id,
+                path_style,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::S3 {
+                endpoint: endpoint.clone(),
+                region: region.clone(),
+                bucket: bucket.clone(),
+                prefix: prefix.clone(),
+                access_key_id: access_key_id.clone(),
+                credential_configured: cred_configured,
+                path_style: *path_style,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+            StoredBackendConfig::GithubGist {
+                gist_id,
+                filename,
+                api_url,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::GithubGist {
+                gist_id: gist_id.clone(),
+                filename: filename.clone(),
+                api_url: api_url.clone(),
+                credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+            StoredBackendConfig::Gitee {
+                gist_id,
+                filename,
+                api_url,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::Gitee {
+                gist_id: gist_id.clone(),
+                filename: filename.clone(),
+                api_url: api_url.clone(),
+                credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+            StoredBackendConfig::Gitea {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::Gitea {
+                server_url: server_url.clone(),
+                repo: repo.clone(),
+                file_path: file_path.clone(),
+                credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+            StoredBackendConfig::Gitlab {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::Gitlab {
+                server_url: server_url.clone(),
+                repo: repo.clone(),
+                file_path: file_path.clone(),
+                credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+            StoredBackendConfig::Cnb {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::Cnb {
+                server_url: server_url.clone(),
+                repo: repo.clone(),
+                file_path: file_path.clone(),
+                credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+        }
+    }
+
+    pub fn status(&self) -> Result<E2eeSyncStatus, AppError> {
+        let (state_row, pending_changes, needing_oauth, needing_security) = {
+            let svc = lock_service(&self.service);
+            let st = svc.storage().load_e2ee_sync_state()?;
+            let dirty = if st.is_some() {
+                svc.storage().count_e2ee_dirty_records()?
+            } else {
+                0
+            };
+            let (oauth, sec) = svc.storage().account_attention_lists(&*self.secrets)?;
+            (st, dirty, oauth, sec)
+        };
+        let Some(state_row) = state_row else {
+            return Ok(E2eeSyncStatus {
+                phase: E2eeSyncPhase::Unconfigured,
+                auto_sync: false,
+                categories: model::E2eeSyncCategories::default(),
+                backend: None,
+                route: ServiceRoute::Direct,
+                route_password_configured: false,
+                device_id: None,
+                vault_id: None,
+                remote_app_version: None,
+                remote_updated_by_device: None,
+                remote_updated_at_ms: None,
+                pending_changes: 0,
+                last_sync_at: None,
+                last_error: None,
+                accounts_needing_oauth: needing_oauth,
+                accounts_needing_security_confirmation: needing_security,
+                skipped_attachments_count: 0,
+            });
+        };
+        let cred_configured = self.secrets.get(BACKEND_CREDENTIAL_SECRET)?.is_some();
+        let route_pw_configured = self
+            .secrets
+            .get(SYNC_ROUTE_PROXY_PASSWORD_SECRET)?
+            .is_some();
+        let unlocked = state_row
+            .vault_id
+            .as_deref()
+            .and_then(|vid| self.secrets.get(&dek_secret_key(vid)).ok().flatten())
+            .is_some();
+
+        let (syncing, debouncing, last_error) = self
+            .runtime_status
+            .lock()
+            .map(|rt| (rt.syncing, rt.debouncing, rt.last_error.clone()))
+            .unwrap_or((false, false, None));
+
+        let phase = if state_row.config.backend.is_none() {
+            E2eeSyncPhase::Unconfigured
+        } else if !unlocked {
+            E2eeSyncPhase::Locked
+        } else if syncing {
+            E2eeSyncPhase::Syncing
+        } else if last_error.is_some() {
+            E2eeSyncPhase::Error
+        } else if debouncing {
+            E2eeSyncPhase::Debouncing
+        } else {
+            E2eeSyncPhase::Idle
+        };
+
+        let backend_summary = state_row
+            .config
+            .backend
+            .as_ref()
+            .map(|b| self.summarize_backend(b, cred_configured));
+
+        let last_remote_meta = state_row.config.last_remote_meta;
+        Ok(E2eeSyncStatus {
+            phase,
+            auto_sync: state_row.config.auto_sync,
+            categories: state_row.config.categories,
+            backend: backend_summary,
+            route: state_row.config.route,
+            route_password_configured: route_pw_configured,
+            device_id: Some(state_row.device_id),
+            vault_id: state_row.vault_id,
+            remote_app_version: last_remote_meta
+                .as_ref()
+                .and_then(|m| m.app_version.clone()),
+            remote_updated_by_device: last_remote_meta
+                .as_ref()
+                .and_then(|m| m.updated_by_device.clone()),
+            remote_updated_at_ms: last_remote_meta.as_ref().and_then(|m| m.updated_at_ms),
+            pending_changes,
+            last_sync_at: state_row.last_sync_at,
+            last_error,
+            accounts_needing_oauth: needing_oauth,
+            accounts_needing_security_confirmation: needing_security,
+            skipped_attachments_count: state_row.skipped_attachments_count,
+        })
+    }
+
+    fn route_credential_scope(route: &ServiceRoute) -> Option<String> {
+        match route {
+            ServiceRoute::Direct => None,
+            ServiceRoute::Proxy {
+                proxy_kind,
+                host,
+                port,
+                username,
+            } => {
+                let user = username.trim();
+                if user.is_empty() {
+                    None
+                } else {
+                    Some(format!(
+                        "{:?}:{}:{}:{}",
+                        proxy_kind,
+                        host.trim().to_ascii_lowercase(),
+                        port,
+                        user
+                    ))
+                }
+            }
+        }
+    }
+
+    pub fn save_config(&self, input: E2eeSyncConfigInput) -> Result<E2eeSyncStatus, AppError> {
+        input.route.validate("e2eeSync.route")?;
+        let previous = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+
+        let (next_backend, secret_update) = match &input.backend {
+            Some(b) => {
+                let (sb, su) =
+                    Self::stored_backend_from_input(b, previous.config.backend.as_ref())?;
+                (Some(sb), Some(su))
+            }
+            None => (None, None),
+        };
+
+        let same_cred_scope = previous
+            .config
+            .backend
+            .as_ref()
+            .map(|b| b.credential_scope_identity())
+            == next_backend.as_ref().map(|b| b.credential_scope_identity());
+
+        if let Some(su) = secret_update {
+            match su {
+                SecretUpdate::Keep => {
+                    if !same_cred_scope {
+                        // Never reuse a previous provider/host/user credential across scopes.
+                        let _ = self.secrets.delete(BACKEND_CREDENTIAL_SECRET);
+                    }
+                }
+                SecretUpdate::Replace { value } => {
+                    if value.expose_secret().is_empty() {
+                        self.secrets.delete(BACKEND_CREDENTIAL_SECRET)?;
+                    } else {
+                        self.secrets.set(BACKEND_CREDENTIAL_SECRET, value)?;
+                    }
+                }
+            }
+        } else if previous.config.backend.is_some() {
+            let _ = self.secrets.delete(BACKEND_CREDENTIAL_SECRET);
+        }
+
+        let next_route_scope = Self::route_credential_scope(&input.route);
+        let same_route_scope =
+            Self::route_credential_scope(&previous.config.route) == next_route_scope;
+        match &input.route_password {
+            SecretUpdate::Keep => {
+                if !same_route_scope || next_route_scope.is_none() {
+                    let _ = self.secrets.delete(SYNC_ROUTE_PROXY_PASSWORD_SECRET);
+                }
+            }
+            SecretUpdate::Replace { value } => {
+                if value.expose_secret().is_empty() {
+                    self.secrets.delete(SYNC_ROUTE_PROXY_PASSWORD_SECRET)?;
+                } else {
+                    self.secrets.set(SYNC_ROUTE_PROXY_PASSWORD_SECRET, value)?;
+                }
+            }
+        }
+
+        let location_changed = previous
+            .config
+            .backend
+            .as_ref()
+            .map(|b| b.vault_location_identity())
+            != next_backend.as_ref().map(|b| b.vault_location_identity());
+
+        self.config_epoch.fetch_add(1, Ordering::SeqCst);
+
+        {
+            let svc = lock_service(&self.service);
+            let mut row = svc.storage().ensure_e2ee_sync_state()?;
+            row.config = StoredSyncConfig {
+                backend: next_backend,
+                categories: input.categories,
+                auto_sync: input.auto_sync,
+                route: input.route,
+                last_remote_meta: if location_changed {
+                    None
+                } else {
+                    previous.config.last_remote_meta.clone()
+                },
+                account_id_aliases: if location_changed {
+                    BTreeMap::new()
+                } else {
+                    previous.config.account_id_aliases.clone()
+                },
+                profiles_projection: if location_changed {
+                    None
+                } else {
+                    row.config.profiles_projection.clone()
+                },
+            };
+            if location_changed {
+                if let Some(old_vid) = row.vault_id.take() {
+                    let _ = self.secrets.delete(&dek_secret_key(&old_vid));
+                }
+                row.last_remote_etag = None;
+                row.last_remote_updated_at = None;
+                row.last_synced_hlc = None;
+                row.last_sync_at = None;
+                row.skipped_attachments_count = 0;
+                svc.storage().reset_e2ee_vault_tracking()?;
+            } else {
+                svc.storage()
+                    .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
+            }
+            svc.storage().save_e2ee_sync_state(&row)?;
+        }
+
+        if let Ok(mut rt) = self.runtime_status.lock() {
+            rt.last_error = None;
+        }
+        if let Ok(guard) = self.scheduler.lock()
+            && let Some(sched) = guard.as_ref()
+        {
+            sched.reset_backoff();
+        }
+        let status = self.status()?;
+        self.emit_status(status.clone(), 0, None);
+        Ok(status)
+    }
+
+    pub async fn test_connection(
+        &self,
+        input: E2eeConnectionTestInput,
+    ) -> Result<E2eeConnectionTestResult, AppError> {
+        input.route.validate("e2eeSync.route")?;
+        let previous = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+        let (backend, secret_update) =
+            Self::stored_backend_from_input(&input.backend, previous.config.backend.as_ref())?;
+
+        let same_cred_scope = previous
+            .config
+            .backend
+            .as_ref()
+            .map(|b| b.credential_scope_identity())
+            == Some(backend.credential_scope_identity());
+        let cred_override = match secret_update {
+            SecretUpdate::Replace { value } => {
+                if value.expose_secret().is_empty() {
+                    None
+                } else {
+                    Some(value.clone())
+                }
+            }
+            SecretUpdate::Keep if same_cred_scope => self.secrets.get(BACKEND_CREDENTIAL_SECRET)?,
+            SecretUpdate::Keep => None,
+        };
+        let next_route_scope = Self::route_credential_scope(&input.route);
+        let same_route_scope = next_route_scope.is_some()
+            && Self::route_credential_scope(&previous.config.route) == next_route_scope;
+        let route_pw_override = match &input.route_password {
+            SecretUpdate::Replace { value } => {
+                if value.expose_secret().is_empty() {
+                    None
+                } else {
+                    Some(value.clone())
+                }
+            }
+            SecretUpdate::Keep if same_route_scope => {
+                self.secrets.get(SYNC_ROUTE_PROXY_PASSWORD_SECRET)?
+            }
+            SecretUpdate::Keep => None,
+        };
+        let route = input.route.net_route(route_pw_override);
+
+        let transport = match self
+            .build_transport(&backend, &route, CredentialSource::Override(cred_override))
+            .await
+        {
+            Ok(t) => t,
+            Err(err) => {
+                return Ok(E2eeConnectionTestResult {
+                    reachable: false,
+                    remote_vault_exists: false,
+                    remote_vault_id: None,
+                    remote_format_version: None,
+                    remote_app_version: None,
+                    remote_updated_at_ms: None,
+                    remote_incompatible_format: false,
+                    certificate_rejected: None,
+                    error: Some(err),
+                });
+            }
+        };
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SyncDocumentHeaderProbe {
+            format: String,
+            format_version: u16,
+            vault_id: String,
+            #[serde(default)]
+            app_version: Option<String>,
+            #[serde(default)]
+            updated_at_ms: Option<u64>,
+        }
+
+        let fetched = transport.fetch_document().await;
+        match fetched {
+            Ok(Some(doc_bytes)) => {
+                let parsed = serde_json::from_slice::<SyncDocumentHeaderProbe>(&doc_bytes.bytes)
+                    .ok()
+                    .filter(|p| p.format == FORMAT_NAME);
+                match parsed {
+                    Some(probe) => Ok(E2eeConnectionTestResult {
+                        reachable: true,
+                        remote_vault_exists: true,
+                        remote_vault_id: Some(probe.vault_id),
+                        remote_format_version: Some(probe.format_version),
+                        remote_app_version: probe.app_version,
+                        remote_updated_at_ms: probe.updated_at_ms,
+                        remote_incompatible_format: probe.format_version > SUPPORTED_FORMAT_VERSION,
+                        certificate_rejected: None,
+                        error: None,
+                    }),
+                    None => Ok(E2eeConnectionTestResult {
+                        reachable: true,
+                        remote_vault_exists: false,
+                        remote_vault_id: None,
+                        remote_format_version: None,
+                        remote_app_version: None,
+                        remote_updated_at_ms: None,
+                        remote_incompatible_format: false,
+                        certificate_rejected: None,
+                        error: None,
+                    }),
+                }
+            }
+            Ok(None) => Ok(E2eeConnectionTestResult {
+                reachable: true,
+                remote_vault_exists: false,
+                remote_vault_id: None,
+                remote_format_version: None,
+                remote_app_version: None,
+                remote_updated_at_ms: None,
+                remote_incompatible_format: false,
+                certificate_rejected: None,
+                error: None,
+            }),
+            Err(SyncTransportError::Certificate(details)) => Ok(E2eeConnectionTestResult {
+                reachable: false,
+                remote_vault_exists: false,
+                remote_vault_id: None,
+                remote_format_version: None,
+                remote_app_version: None,
+                remote_updated_at_ms: None,
+                remote_incompatible_format: false,
+                certificate_rejected: Some(*details),
+                error: Some(AppError::new(ErrorCode::SyncCertificate)),
+            }),
+            Err(other) => Ok(E2eeConnectionTestResult {
+                reachable: false,
+                remote_vault_exists: false,
+                remote_vault_id: None,
+                remote_format_version: None,
+                remote_app_version: None,
+                remote_updated_at_ms: None,
+                remote_incompatible_format: false,
+                certificate_rejected: None,
+                error: Some(other.to_app_error()),
+            }),
+        }
+    }
+
+    pub async fn setup_or_unlock(
+        &self,
+        req: E2eeSetupOrUnlockRequest,
+    ) -> Result<E2eeSetupOrUnlockOutcome, AppError> {
+        let passphrase = req.passphrase.expose_secret();
+        if passphrase.is_empty() {
+            return Err(AppError::validation("passphrase"));
+        }
+
+        let _guard = self.sync_lock.lock().await;
+        let state_row = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+        let backend = state_row
+            .config
+            .backend
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let route = self.build_route(&state_row.config.route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
+
+        let remote_opt = transport
+            .fetch_document()
+            .await
+            .map_err(|e| e.to_app_error())?;
+
+        match remote_opt {
+            None => {
+                // Remote is empty: initialize a brand-new Vault DEK, wrap it, push while
+                // holding `sync_lock`, and only persist `vault_id` + DEK once the remote
+                // document (with its passphrase key_slot) is safely stored.
+                let vault_id = Uuid::new_v4().to_string();
+                let dek = VaultDek::generate().map_err(|_| AppError::new(ErrorCode::Internal))?;
+                let kdf = KdfParams::generate_default()
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                let slot = wrap_dek_with_passphrase(
+                    &vault_id,
+                    SUPPORTED_FORMAT_VERSION,
+                    "slot_primary",
+                    passphrase,
+                    &dek,
+                    kdf,
+                )
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+
+                if let Some(old_vid) = state_row.vault_id.as_deref() {
+                    let _ = self.secrets.delete(&dek_secret_key(old_vid));
+                    let svc = lock_service(&self.service);
+                    svc.storage().reset_e2ee_vault_tracking()?;
+                }
+
+                self.push_initial_vault_locked(&dek, &vault_id, vec![slot])
+                    .await?;
+
+                self.secrets.set(
+                    &dek_secret_key(&vault_id),
+                    &SecretValue::new(dek.to_secret_string().to_string()),
+                )?;
+                {
+                    let svc = lock_service(&self.service);
+                    let mut row = svc.storage().ensure_e2ee_sync_state()?;
+                    row.vault_id = Some(vault_id);
+                    svc.storage().save_e2ee_sync_state(&row)?;
+                }
+
+                let status = self.status()?;
+                self.emit_status(status.clone(), 0, None);
+                Ok(E2eeSetupOrUnlockOutcome::Ready {
+                    status: Box::new(status),
+                })
+            }
+            Some(remote_raw) => {
+                let doc: SyncDocument = serde_json::from_slice(&remote_raw.bytes)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                if doc.format_version > SUPPORTED_FORMAT_VERSION {
+                    return Err(AppError::new(ErrorCode::SyncVaultIncompatible));
+                }
+                let dek = unwrap_dek_with_passphrase(
+                    &doc.vault_id,
+                    doc.format_version,
+                    &doc.key_slots,
+                    passphrase,
+                )
+                .map_err(|e| match e {
+                    crypto::CryptoError::InvalidPassphrase => {
+                        AppError::new(ErrorCode::SyncPassphraseInvalid)
+                    }
+                    _ => AppError::new(ErrorCode::SyncCorruptData),
+                })?;
+                validate_remote_document(&doc, &dek)?;
+
+                let already_bound_same_vault =
+                    state_row.vault_id.as_deref() == Some(doc.vault_id.as_str());
+                let stale_warning = is_stale_device(
+                    state_row.last_synced_hlc.as_deref(),
+                    &doc.tombstone_gc_watermark_hlc,
+                );
+
+                let has_local_accounts = {
+                    let svc = lock_service(&self.service);
+                    !svc.storage().export_synced_accounts()?.is_empty()
+                };
+
+                // First time connecting to an existing remote vault when local data exists:
+                // return a Dry-Run preview so the user can choose Merge / PreferRemote / PreferLocal.
+                if !already_bound_same_vault && has_local_accounts && req.confirm_merge.is_none() {
+                    let preview = {
+                        let svc = lock_service(&self.service);
+                        preview_remote_document(&svc, &doc, &dek, stale_warning)?
+                    };
+                    return Ok(E2eeSetupOrUnlockOutcome::NeedsMergeConfirmation { preview });
+                }
+
+                // Write local safety snapshot before first merge using the unlocked vault's
+                // existing key slots (zero redundant Argon2id KDF cost).
+                if !already_bound_same_vault && has_local_accounts {
+                    let svc = lock_service(&self.service);
+                    let settings = self.settings_store();
+                    let _ = write_local_safety_snapshot_with_vault_slots(
+                        &svc,
+                        &settings,
+                        &*self.secrets,
+                        &self.data_dir,
+                        &doc.vault_id,
+                        &dek,
+                        doc.key_slots.clone(),
+                    );
+                }
+
+                self.secrets.set(
+                    &dek_secret_key(&doc.vault_id),
+                    &SecretValue::new(dek.to_secret_string().to_string()),
+                )?;
+                {
+                    let svc = lock_service(&self.service);
+                    let mut row = svc.storage().ensure_e2ee_sync_state()?;
+                    if !already_bound_same_vault {
+                        if let Some(old_vid) = row.vault_id.take() {
+                            let _ = self.secrets.delete(&dek_secret_key(&old_vid));
+                        }
+                        row.config.account_id_aliases.clear();
+                        row.config.profiles_projection = None;
+                        row.last_remote_etag = None;
+                        row.last_remote_updated_at = None;
+                        row.last_synced_hlc = None;
+                        svc.storage().reset_e2ee_vault_tracking()?;
+                    }
+                    row.vault_id = Some(doc.vault_id.clone());
+                    svc.storage().save_e2ee_sync_state(&row)?;
+                }
+
+                let strategy = req.confirm_merge.unwrap_or(E2eeMergeStrategy::Merge);
+                self.run_sync_internal_locked(true, strategy, !already_bound_same_vault)
+                    .await?;
+                let status = self.status()?;
+                Ok(E2eeSetupOrUnlockOutcome::Ready {
+                    status: Box::new(status),
+                })
+            }
+        }
+    }
+
+    async fn push_initial_vault_locked(
+        &self,
+        dek: &VaultDek,
+        vault_id: &str,
+        key_slots: Vec<crypto::KeySlot>,
+    ) -> Result<(), AppError> {
+        let state_row = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+        let backend = state_row
+            .config
+            .backend
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let route = self.build_route(&state_row.config.route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
+
+        let now_ms = now_utc_ms();
+        let settings = self.settings_store();
+        let no_aliases = BTreeMap::new();
+        let collected = {
+            let svc = lock_service(&self.service);
+            collect_local_records(
+                &svc,
+                &settings,
+                &*self.secrets,
+                dek,
+                vault_id,
+                &state_row.config.categories,
+                &no_aliases,
+                now_ms,
+                ProfileTransfer::Cloud(None),
+            )?
+        };
+
+        let (inline_blobs, skipped_count) = self
+            .upload_blobs_for_transport(&*transport, dek, vault_id, &collected.blobs)
+            .await?;
+
+        let doc = finalize_document(
+            dek,
+            vault_id.to_owned(),
+            HlcTimestamp::zero().encode(),
+            Some(now_ms),
+            now_ms,
+            state_row.device_id.clone(),
+            E2eeDocumentSource::CloudSync,
+            key_slots,
+            collected.records.clone(),
+            inline_blobs,
+        )?;
+        let bytes = serde_json::to_vec(&doc).map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let outcome = transport
+            .put_document(bytes, None)
+            .await
+            .map_err(|e| e.to_app_error())?;
+
+        let no_applied = std::collections::HashSet::new();
+        self.record_push_success(
+            &collected.records,
+            &collected.payload_hashes,
+            &no_applied,
+            &collected.updated_hlc,
+            outcome,
+            skipped_count,
+            StoredRemoteMeta {
+                app_version: doc.app_version,
+                updated_by_device: Some(doc.updated_by_device),
+                updated_at_ms: Some(doc.updated_at_ms),
+            },
+        )?;
+        Ok(())
+    }
+
+    pub async fn change_passphrase(
+        &self,
+        req: E2eeChangePassphraseRequest,
+    ) -> Result<E2eeSyncStatus, AppError> {
+        let new_pw = req.new_passphrase.expose_secret();
+        if new_pw.is_empty() {
+            return Err(AppError::validation("newPassphrase"));
+        }
+        let _guard = self.sync_lock.lock().await;
+        let state_row = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+        let backend = state_row
+            .config
+            .backend
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let route = self.build_route(&state_row.config.route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
+
+        let remote_raw = transport
+            .fetch_document()
+            .await
+            .map_err(|e| e.to_app_error())?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let mut doc: SyncDocument = serde_json::from_slice(&remote_raw.bytes)
+            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+        if doc.format_version > SUPPORTED_FORMAT_VERSION {
+            return Err(AppError::new(ErrorCode::SyncVaultIncompatible));
+        }
+
+        // Unwrap DEK either from supplied current_passphrase or cached local DEK.
+        let dek = if let Some(curr) = req.current_passphrase.as_ref() {
+            unwrap_dek_with_passphrase(
+                &doc.vault_id,
+                doc.format_version,
+                &doc.key_slots,
+                curr.expose_secret(),
+            )
+            .map_err(|_| AppError::new(ErrorCode::SyncPassphraseInvalid))?
+        } else {
+            let cached = self
+                .secrets
+                .get(&dek_secret_key(&doc.vault_id))?
+                .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
+            VaultDek::from_secret_string(cached.expose_secret())
+                .map_err(|_| AppError::new(ErrorCode::SyncLocked))?
+        };
+        validate_remote_document(&doc, &dek)?;
+
+        // Re-wrap existing DEK with the new passphrase (zero record re-encryption needed!).
+        let new_slot = wrap_dek_with_passphrase(
+            &doc.vault_id,
+            doc.format_version,
+            "slot_primary",
+            new_pw,
+            &dek,
+            KdfParams::generate_default().map_err(|_| AppError::new(ErrorCode::Internal))?,
+        )
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+
+        doc.key_slots.retain(|s| s.kind != "passphrase");
+        doc.key_slots.insert(0, new_slot);
+        let now_ms = now_utc_ms();
+        doc.updated_at_ms = now_ms;
+        doc.updated_by_device = state_row.device_id.clone();
+        doc.app_version = Some(CURRENT_APP_VERSION.to_owned());
+        if doc.created_at_ms.is_none() {
+            doc.created_at_ms = Some(now_ms);
+        }
+        if doc.source_kind.is_none() {
+            doc.source_kind = Some(E2eeDocumentSource::CloudSync);
+        }
+        let meta = DocumentEnvelopeMeta {
+            app_version: doc.app_version.as_deref(),
+            created_at_ms: doc.created_at_ms,
+            source_kind: doc.source_kind,
+        };
+        doc.document_mac_b64 = compute_document_mac(
+            &dek,
+            doc.format_version,
+            &doc.vault_id,
+            &doc.tombstone_gc_watermark_hlc,
+            &meta,
+            &doc.records,
+        )
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+
+        let bytes = serde_json::to_vec(&doc).map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let put_outcome = transport
+            .put_document(bytes, remote_raw.etag.as_deref())
+            .await
+            .map_err(|e| e.to_app_error())?;
+
+        {
+            let svc = lock_service(&self.service);
+            let mut row = svc.storage().ensure_e2ee_sync_state()?;
+            if let Some(etag) = put_outcome.etag {
+                row.last_remote_etag = Some(etag);
+            }
+            if let Some(updated) = put_outcome.updated_at {
+                row.last_remote_updated_at = Some(updated);
+            }
+            row.config.last_remote_meta = Some(StoredRemoteMeta {
+                app_version: doc.app_version,
+                updated_by_device: Some(doc.updated_by_device),
+                updated_at_ms: Some(doc.updated_at_ms),
+            });
+            svc.storage().save_e2ee_sync_state(&row)?;
+        }
+
+        let status = self.status()?;
+        self.emit_status(status.clone(), 0, None);
+        Ok(status)
+    }
+
+    pub fn lock(&self) -> Result<E2eeSyncStatus, AppError> {
+        self.config_epoch.fetch_add(1, Ordering::SeqCst);
+        let state_row = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+        if let Some(vid) = state_row.vault_id.as_deref() {
+            let _ = self.secrets.delete(&dek_secret_key(vid));
+        }
+        let status = self.status()?;
+        self.emit_status(status.clone(), 0, None);
+        Ok(status)
+    }
+
+    pub fn disconnect(&self) -> Result<E2eeSyncStatus, AppError> {
+        self.config_epoch.fetch_add(1, Ordering::SeqCst);
+        let state_row = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+        if let Some(vid) = state_row.vault_id.as_deref() {
+            let _ = self.secrets.delete(&dek_secret_key(vid));
+        }
+        let _ = self.secrets.delete(BACKEND_CREDENTIAL_SECRET);
+        let _ = self.secrets.delete(SYNC_ROUTE_PROXY_PASSWORD_SECRET);
+
+        {
+            let svc = lock_service(&self.service);
+            let mut row = svc.storage().ensure_e2ee_sync_state()?;
+            row.vault_id = None;
+            row.config.backend = None;
+            row.config.auto_sync = false;
+            row.config.last_remote_meta = None;
+            row.config.account_id_aliases.clear();
+            row.config.profiles_projection = None;
+            row.last_remote_etag = None;
+            row.last_remote_updated_at = None;
+            row.last_synced_hlc = None;
+            row.last_sync_at = None;
+            row.last_error_code = None;
+            row.skipped_attachments_count = 0;
+            svc.storage().reset_e2ee_vault_tracking()?;
+            svc.storage().save_e2ee_sync_state(&row)?;
+        }
+        if let Ok(mut rt) = self.runtime_status.lock() {
+            rt.last_error = None;
+            rt.debouncing = false;
+        }
+        let status = self.status()?;
+        self.emit_status(status.clone(), 0, None);
+        Ok(status)
+    }
+
+    pub async fn run_now(&self) -> Result<E2eeSyncStatus, AppError> {
+        if let Ok(guard) = self.scheduler.lock()
+            && let Some(sched) = guard.as_ref()
+        {
+            sched.reset_backoff();
+        }
+        self.run_sync_internal(true, E2eeMergeStrategy::Merge, false)
+            .await?;
+        self.status()
+    }
+
+    /// Replaces enabled local configuration categories with the remote vault's snapshot,
+    /// discarding uncommitted local config edits and saving a pre-restore local `.mailxbak`
+    /// safety snapshot first. Never deletes local cached mail, drafts, or local accounts.
+    pub async fn restore_from_remote(&self) -> Result<E2eeSyncStatus, AppError> {
+        if let Ok(guard) = self.scheduler.lock()
+            && let Some(sched) = guard.as_ref()
+        {
+            sched.reset_backoff();
+        }
+        let _guard = self.sync_lock.lock().await;
+        let mut state_row = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+        let backend = state_row
+            .config
+            .backend
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let vault_id = state_row
+            .vault_id
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
+        let dek = self.load_cached_dek(&vault_id)?;
+        let route = self.build_route(&state_row.config.route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
+
+        if let Ok(mut rt) = self.runtime_status.lock() {
+            rt.syncing = true;
+            rt.last_error = None;
+        }
+        let syncing_guard = SyncingGuard(&self.runtime_status);
+        if let Ok(st) = self.status() {
+            self.emit_status(st, 0, None);
+        }
+
+        let result: Result<(u32, Option<u64>, Vec<String>), AppError> = async {
+            let remote_raw = transport
+                .fetch_document()
+                .await
+                .map_err(|e| e.to_app_error())?
+                .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+            let doc: SyncDocument = serde_json::from_slice(&remote_raw.bytes)
+                .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+            validate_remote_document(&doc, &dek)?;
+
+            let settings = self.settings_store();
+            {
+                let svc = lock_service(&self.service);
+                let _ = write_local_safety_snapshot_with_vault_slots(
+                    &svc,
+                    &settings,
+                    &*self.secrets,
+                    &self.data_dir,
+                    &doc.vault_id,
+                    &dek,
+                    doc.key_slots.clone(),
+                );
+            }
+
+            self.reconcile_remote_account_aliases(&mut state_row, &doc, &dek, &vault_id);
+
+            let categories = state_row.config.categories.clone();
+            let mut winners: Vec<(String, model::SyncRecordEnvelope)> = Vec::new();
+            let mut passthrough: Vec<(String, model::SyncRecordEnvelope)> = Vec::new();
+            let mut next_hlc =
+                HlcTimestamp::parse(&state_row.last_hlc).unwrap_or_else(HlcTimestamp::zero);
+            let now_ms = now_utc_ms();
+
+            for (key, env) in &doc.records {
+                if let Some(parsed) = HlcTimestamp::parse(&env.hlc)
+                    && let Ok(advanced) =
+                        HlcTimestamp::receive(&next_hlc, &parsed, now_ms, &state_row.device_id)
+                {
+                    next_hlc = advanced;
+                }
+                if !record_kinds::is_known(&env.kind)
+                    || env.schema_version > collector::CURRENT_SCHEMA_VERSION
+                {
+                    passthrough.push((key.clone(), env.clone()));
+                } else if record_kinds::enabled_by(&env.kind, &categories) {
+                    winners.push((key.clone(), env.clone()));
+                }
+            }
+
+            let mut decrypted_blobs = BTreeMap::new();
+            for (blob_id, inline) in &doc.inline_blobs {
+                if let Ok(enc) = B64.decode(&inline.data_b64)
+                    && let Ok(plain) = decrypt_blob(&dek, &vault_id, blob_id, &enc)
+                {
+                    decrypted_blobs.insert(blob_id.clone(), plain);
+                }
+            }
+            if transport.supports_external_blobs() {
+                let needed_hashes = self.collect_needed_blob_hashes(&dek, &vault_id, &winners);
+                for blob_id in needed_hashes {
+                    if decrypted_blobs.contains_key(&blob_id) {
+                        continue;
+                    }
+                    if let Ok(Some(enc)) = transport.get_blob(&blob_id).await
+                        && let Ok(plain) = decrypt_blob(&dek, &vault_id, &blob_id, &enc)
+                    {
+                        decrypted_blobs.insert(blob_id, plain);
+                    }
+                }
+            }
+
+            let mut svc = lock_service(&self.service);
+            let report = apply_remote_winners(
+                &mut svc,
+                &settings,
+                &*self.secrets,
+                &dek,
+                &vault_id,
+                &winners,
+                &decrypted_blobs,
+                &categories,
+                &state_row.config.account_id_aliases,
+                ProfileTransfer::Cloud(Some(&doc.records)),
+            )?;
+
+            let is_live_in_remote =
+                |key: &str| doc.records.get(key).is_some_and(|env| !env.deleted);
+            let map_acct = |local_id: &str| -> String {
+                state_row
+                    .config
+                    .account_id_aliases
+                    .get(local_id)
+                    .cloned()
+                    .unwrap_or_else(|| local_id.to_owned())
+            };
+            let meta_key = crypto::derive_meta_key(&dek, &vault_id)
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+
+            if categories.accounts {
+                for (ident, _) in svc.storage().export_synced_identities()? {
+                    let key = format!("{}:{}", record_kinds::SENDER_IDENTITY, ident.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage_mut().delete_synced_identity(&ident.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for dismissal in svc.storage().export_synced_identity_dismissals()? {
+                    let vault_acct = map_acct(&dismissal.account_id);
+                    let natural =
+                        format!("{vault_acct}:{}", dismissal.address.to_ascii_lowercase());
+                    let rec_id = crypto::hmac_record_id(
+                        &meta_key,
+                        record_kinds::IDENTITY_DISMISSAL,
+                        &natural,
+                    );
+                    let key = format!("{}:{rec_id}", record_kinds::IDENTITY_DISMISSAL);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_identity_dismissal(
+                            &dismissal.account_id,
+                            &dismissal.address,
+                        )?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+            }
+
+            if categories.compose_assets {
+                for sig in svc.storage().export_synced_signatures()? {
+                    let key = format!("{}:{}", record_kinds::SIGNATURE, sig.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_signature(&sig.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for binding in svc.storage().export_synced_signature_bindings()? {
+                    let target_for_key = if binding.scope == "account" {
+                        map_acct(&binding.target_id)
+                    } else {
+                        binding.target_id.clone()
+                    };
+                    let key = format!(
+                        "{}:{}:{}",
+                        record_kinds::SIGNATURE_BINDING,
+                        binding.scope,
+                        target_for_key
+                    );
+                    if !is_live_in_remote(&key) {
+                        svc.storage()
+                            .delete_synced_signature_binding(&binding.scope, &binding.target_id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for tmpl in svc.storage().export_synced_templates()? {
+                    let key = format!("{}:{}", record_kinds::TEMPLATE, tmpl.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_template(&tmpl.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for binding in svc.storage().export_synced_template_bindings()? {
+                    let target_for_key = if binding.scope == "account" {
+                        binding
+                            .target_id
+                            .as_deref()
+                            .map(map_acct)
+                            .unwrap_or_else(|| "global".to_owned())
+                    } else {
+                        binding
+                            .target_id
+                            .clone()
+                            .unwrap_or_else(|| "global".to_owned())
+                    };
+                    let key = format!(
+                        "{}:{}:{}:{}",
+                        record_kinds::TEMPLATE_BINDING,
+                        binding.scope,
+                        target_for_key,
+                        binding.kind
+                    );
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_template_binding(
+                            &binding.scope,
+                            binding.target_id.as_deref(),
+                            &binding.kind,
+                        )?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+            }
+
+            if categories.organize {
+                for tag in svc.storage().export_synced_mail_tags()? {
+                    let key = format!("{}:{}", record_kinds::MAIL_TAG, tag.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_mail_tag(&tag.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for rule in svc.storage().export_synced_sender_rules()? {
+                    let rec_id = crypto::hmac_record_id(
+                        &meta_key,
+                        record_kinds::SENDER_RULE,
+                        &rule.address.to_ascii_lowercase(),
+                    );
+                    let key = format!("{}:{rec_id}", record_kinds::SENDER_RULE);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_sender_rule(&rule.address)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+            }
+
+            // Reconcile all enabled-category tracking rows and clear stale pending rows
+            // so discarded local edits are never pushed back over the restored state.
+            svc.storage()
+                .db
+                .execute("DELETE FROM e2ee_sync_pending", [])?;
+            for row in svc.storage().list_e2ee_sync_records()? {
+                if record_kinds::enabled_by(&row.kind, &categories) {
+                    if doc.records.contains_key(&row.record_key) {
+                        if row.dirty {
+                            svc.storage().clear_e2ee_record_dirty(&row.record_key)?;
+                        }
+                    } else {
+                        svc.storage().delete_e2ee_sync_record(&row.record_key)?;
+                    }
+                }
+            }
+
+            svc.storage().replace_e2ee_passthrough(&passthrough)?;
+
+            let mut row = svc.storage().ensure_e2ee_sync_state()?;
+            row.last_hlc = next_hlc.encode();
+            row.last_synced_hlc = Some(next_hlc.encode());
+            if let Some(etag) = remote_raw.etag {
+                row.last_remote_etag = Some(etag);
+            }
+            if let Some(updated_at) = remote_raw.updated_at {
+                row.last_remote_updated_at = Some(updated_at);
+            }
+            row.config.last_remote_meta = Some(StoredRemoteMeta {
+                app_version: doc.app_version,
+                updated_by_device: Some(doc.updated_by_device),
+                updated_at_ms: Some(doc.updated_at_ms),
+            });
+            row.last_sync_at = Some(now_rfc3339());
+            row.last_error_code = None;
+            svc.storage().save_e2ee_sync_state(&row)?;
+
+            Ok((
+                report.applied_records,
+                report.settings_revision,
+                report.affected_account_ids,
+            ))
+        }
+        .await;
+
+        let (applied_records, settings_revision, affected_accounts) = match &result {
+            Ok(tuple) => (tuple.0, tuple.1, tuple.2.clone()),
+            Err(_) => (0, None, Vec::new()),
+        };
+
+        drop(syncing_guard);
+        if let Ok(mut rt) = self.runtime_status.lock() {
+            rt.last_error = result.as_ref().err().cloned();
+        }
+
+        if !affected_accounts.is_empty() {
+            (self.on_accounts_reconcile)(&affected_accounts);
+        }
+
+        if let Ok(st) = self.status() {
+            self.emit_status(st, applied_records, settings_revision);
+        }
+
+        result?;
+        self.status()
+    }
+
+    /// Explicitly tombstones all `secret_*` records on the remote vault and pushes.
+    pub async fn clear_remote_secrets(&self) -> Result<E2eeSyncStatus, AppError> {
+        let _guard = self.sync_lock.lock().await;
+        let state_row = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+        let backend = state_row
+            .config
+            .backend
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let vault_id = state_row
+            .vault_id
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
+        let dek = self.load_cached_dek(&vault_id)?;
+        let route = self.build_route(&state_row.config.route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
+
+        let Some(remote_raw) = transport
+            .fetch_document()
+            .await
+            .map_err(|e| e.to_app_error())?
+        else {
+            return self.status();
+        };
+        let mut doc: SyncDocument = serde_json::from_slice(&remote_raw.bytes)
+            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+        validate_remote_document(&doc, &dek)?;
+
+        let now_ms = now_utc_ms();
+        let mut clock = HlcTimestamp::parse(&state_row.last_hlc).unwrap_or_else(HlcTimestamp::zero);
+        let mut changed = false;
+        let keys: Vec<String> = doc
+            .records
+            .iter()
+            .filter(|(_, env)| record_kinds::is_secret(&env.kind) && !env.deleted)
+            .map(|(k, _)| k.clone())
+            .collect();
+
+        let mut tombstoned_keys: Vec<(String, String, String, String)> = Vec::new();
+        for key in keys {
+            if let Some(env) = doc.records.get_mut(&key) {
+                clock = HlcTimestamp::tick(&clock, now_ms, &state_row.device_id);
+                let hlc = clock.encode();
+                let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+                    &dek,
+                    &vault_id,
+                    &key,
+                    &env.kind,
+                    &env.id,
+                    &hlc,
+                    true,
+                    env.schema_version,
+                    b"",
+                )
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                env.hlc = hlc.clone();
+                env.deleted = true;
+                env.deleted_at_ms = Some(now_ms);
+                env.nonce_b64 = nonce_b64;
+                env.ciphertext_b64 = ciphertext_b64;
+                tombstoned_keys.push((key, env.kind.clone(), env.id.clone(), hlc));
+                changed = true;
+            }
+        }
+
+        if changed {
+            let signed = finalize_document(
+                &dek,
+                doc.vault_id,
+                doc.tombstone_gc_watermark_hlc,
+                doc.created_at_ms.or(Some(now_ms)),
+                now_ms,
+                state_row.device_id.clone(),
+                E2eeDocumentSource::CloudSync,
+                doc.key_slots,
+                doc.records,
+                doc.inline_blobs,
+            )?;
+            let bytes =
+                serde_json::to_vec(&signed).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let put = transport
+                .put_document(bytes, remote_raw.etag.as_deref())
+                .await
+                .map_err(|e| e.to_app_error())?;
+            let svc = lock_service(&self.service);
+            let mut row = svc.storage().ensure_e2ee_sync_state()?;
+            row.config.categories.secrets = false;
+            row.last_hlc = clock.encode();
+            if let Some(etag) = put.etag {
+                row.last_remote_etag = Some(etag);
+            }
+            row.config.last_remote_meta = Some(StoredRemoteMeta {
+                app_version: signed.app_version,
+                updated_by_device: Some(signed.updated_by_device),
+                updated_at_ms: Some(signed.updated_at_ms),
+            });
+            row.last_sync_at = Some(now_rfc3339());
+            svc.storage().save_e2ee_sync_state(&row)?;
+            for (key, kind, rec_id, hlc) in tombstoned_keys {
+                svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
+                    record_key: key,
+                    kind,
+                    record_id: rec_id,
+                    hlc,
+                    deleted: true,
+                    deleted_at_ms: Some(now_ms),
+                    dirty: false,
+                    payload_hash: None,
+                })?;
+            }
+            svc.storage()
+                .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
+        } else {
+            // Even when no live remote secrets existed, still turn off local
+            // `categories.secrets` and clear any queued secret dirty flags.
+            let svc = lock_service(&self.service);
+            let mut row = svc.storage().ensure_e2ee_sync_state()?;
+            row.config.categories.secrets = false;
+            svc.storage().save_e2ee_sync_state(&row)?;
+            svc.storage()
+                .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
+        }
+
+        let status = self.status()?;
+        self.emit_status(status.clone(), 0, None);
+        Ok(status)
+    }
+
+    fn load_cached_dek(&self, vault_id: &str) -> Result<VaultDek, AppError> {
+        let secret = self
+            .secrets
+            .get(&dek_secret_key(vault_id))?
+            .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
+        VaultDek::from_secret_string(secret.expose_secret())
+            .map_err(|_| AppError::new(ErrorCode::SyncLocked))
+    }
+
+    async fn run_scheduled_sync(&self, kind: SyncRunKind) -> SyncRunOutcome {
+        let ready = {
+            let svc = lock_service(&self.service);
+            svc.storage()
+                .load_e2ee_sync_state()
+                .ok()
+                .flatten()
+                .is_some_and(|st| {
+                    st.config.backend.is_some()
+                        && st.config.auto_sync
+                        && st
+                            .vault_id
+                            .as_deref()
+                            .and_then(|vid| self.secrets.get(&dek_secret_key(vid)).ok().flatten())
+                            .is_some()
+                })
+        };
+        if !ready {
+            return SyncRunOutcome::Skipped;
+        }
+        let force_full = kind != SyncRunKind::ForegroundProbe;
+        match self
+            .run_sync_internal(force_full, E2eeMergeStrategy::Merge, false)
+            .await
+        {
+            Ok(()) => SyncRunOutcome::Succeeded,
+            Err(err) => match err.code {
+                ErrorCode::SyncAuthFailed
+                | ErrorCode::SyncLocked
+                | ErrorCode::SyncPassphraseInvalid
+                | ErrorCode::SyncVaultIncompatible
+                | ErrorCode::SyncCorruptData
+                | ErrorCode::SyncCertificate => SyncRunOutcome::FatalFailure,
+                _ => SyncRunOutcome::TransientFailure,
+            },
+        }
+    }
+
+    async fn run_sync_internal(
+        &self,
+        force_pull: bool,
+        strategy: E2eeMergeStrategy,
+        initial_join: bool,
+    ) -> Result<(), AppError> {
+        let _guard = self.sync_lock.lock().await;
+        self.run_sync_internal_locked(force_pull, strategy, initial_join)
+            .await
+    }
+
+    async fn run_sync_internal_locked(
+        &self,
+        force_pull: bool,
+        strategy: E2eeMergeStrategy,
+        initial_join: bool,
+    ) -> Result<(), AppError> {
+        let epoch_start = self.config_epoch.load(Ordering::SeqCst);
+        let state_row = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+        let backend = state_row
+            .config
+            .backend
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let vault_id = state_row
+            .vault_id
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
+        let dek = self.load_cached_dek(&vault_id)?;
+        let route = self.build_route(&state_row.config.route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
+
+        // Lightweight probe fast-path: if no local dirty changes and remote ETag/updated_at unchanged, skip download!
+        if !force_pull {
+            let dirty = {
+                let svc = lock_service(&self.service);
+                svc.storage().count_e2ee_dirty_records()?
+            };
+            if dirty == 0 {
+                let probe = transport.probe().await.map_err(|e| e.to_app_error())?;
+                if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
+                    return Ok(());
+                }
+                let etag_same = probe.etag.is_some() && probe.etag == state_row.last_remote_etag;
+                let updated_same = probe.updated_at.is_some()
+                    && probe.updated_at == state_row.last_remote_updated_at;
+                if probe.exists && (etag_same || updated_same) {
+                    return Ok(());
+                }
+            }
+        }
+
+        // Mark syncing & emit event so the titlebar dynamic sync icon appears.
+        // `syncing_guard` guarantees `rt.syncing` resets to `false` even if this future is
+        // cancelled or timed out mid-flight (e.g. during `flush_on_exit`).
+        if let Ok(mut rt) = self.runtime_status.lock() {
+            rt.syncing = true;
+            rt.last_error = None;
+        }
+        let syncing_guard = SyncingGuard(&self.runtime_status);
+        if let Ok(st) = self.status() {
+            self.emit_status(st, 0, None);
+        }
+
+        let result = self
+            .execute_sync_loop(
+                &*transport,
+                &dek,
+                &vault_id,
+                strategy,
+                initial_join,
+                epoch_start,
+            )
+            .await;
+
+        let (applied_records, settings_revision, affected_accounts) = match &result {
+            Ok(tuple) => (tuple.0, tuple.1, tuple.2.clone()),
+            Err(_) => (0, None, Vec::new()),
+        };
+
+        drop(syncing_guard);
+        let config_changed = self.config_epoch.load(Ordering::SeqCst) != epoch_start;
+        if !config_changed {
+            if let Ok(mut rt) = self.runtime_status.lock() {
+                rt.last_error = result.as_ref().err().cloned();
+            }
+
+            if !affected_accounts.is_empty() {
+                (self.on_accounts_reconcile)(&affected_accounts);
+            }
+
+            if let Ok(st) = self.status() {
+                self.emit_status(st, applied_records, settings_revision);
+            }
+        }
+
+        result.map(|_| ())
+    }
+
+    async fn execute_sync_loop(
+        &self,
+        transport: &dyn SyncTransport,
+        dek: &VaultDek,
+        vault_id: &str,
+        strategy: E2eeMergeStrategy,
+        initial_join: bool,
+        epoch_start: u64,
+    ) -> Result<(u32, Option<u64>, Vec<String>), AppError> {
+        let mut total_applied = 0u32;
+        let mut last_settings_rev = None;
+        let mut all_affected_accounts = Vec::new();
+
+        for attempt in 0..MAX_CONFLICT_RETRIES {
+            if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
+                return Err(AppError::new(ErrorCode::SyncLocked));
+            }
+            let mut state_row = {
+                let svc = lock_service(&self.service);
+                svc.storage().ensure_e2ee_sync_state()?
+            };
+            let remote_raw = transport
+                .fetch_document()
+                .await
+                .map_err(|e| e.to_app_error())?;
+            if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
+                return Err(AppError::new(ErrorCode::SyncLocked));
+            }
+
+            let (remote_doc, remote_etag) = match remote_raw {
+                Some(raw) => {
+                    let doc: SyncDocument = serde_json::from_slice(&raw.bytes)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    validate_remote_document(&doc, dek)?;
+                    (Some(doc), raw.etag)
+                }
+                None => (None, None),
+            };
+
+            // Reconcile local<->vault account UUID aliases when two devices independently
+            // added the same `(email, backend, host)` before syncing, so local SQLite keeps
+            // its existing account UUID (preserving cached mail/folders) while the vault
+            // maintains one canonical account record without duplicating or ping-ponging.
+            if let Some(remote) = remote_doc.as_ref() {
+                self.reconcile_remote_account_aliases(&mut state_row, remote, dek, vault_id);
+            }
+
+            let now_ms = now_utc_ms();
+            let settings = self.settings_store();
+            let remote_profiles = remote_doc
+                .as_ref()
+                .and_then(|doc| doc.records.get(record_kinds::PROFILES_KEY));
+            let (collected, local_passthrough) = {
+                let svc = lock_service(&self.service);
+                let c = collect_local_records(
+                    &svc,
+                    &settings,
+                    &*self.secrets,
+                    dek,
+                    vault_id,
+                    &state_row.config.categories,
+                    &state_row.config.account_id_aliases,
+                    now_ms,
+                    ProfileTransfer::Cloud(remote_doc.as_ref().map(|doc| &doc.records)),
+                )?;
+                let mut pt = svc.storage().list_e2ee_passthrough()?;
+                if state_row.config.categories.preferences
+                    && pt
+                        .get(record_kinds::PROFILES_KEY)
+                        .is_some_and(|env| env.schema_version <= collector::CURRENT_SCHEMA_VERSION)
+                {
+                    pt.remove(record_kinds::PROFILES_KEY);
+                }
+                (c, pt)
+            };
+
+            let (mut merge_out, mut next_hlc) = merge_records(
+                &collected.records,
+                &local_passthrough,
+                remote_doc.as_ref(),
+                &state_row.config.categories,
+                strategy,
+                now_ms,
+                &collected.updated_hlc,
+                &state_row.device_id,
+                initial_join.then_some(&collected.untracked_keys),
+            );
+
+            // A previously unavailable mailbox may have arrived even if the
+            // canonical profile record itself did not change.
+            if strategy == E2eeMergeStrategy::Merge
+                && let Some(remote) = remote_profiles
+                && collected.records.get(record_kinds::PROFILES_KEY) == Some(remote)
+            {
+                merge_out
+                    .remote_winners
+                    .push((record_kinds::PROFILES_KEY.to_owned(), remote.clone()));
+            }
+
+            // Under `PreferLocal`, ensure other devices actually converge to local
+            // state by advancing HLCs past remote records and tombstoning enabled
+            // remote-only records.
+            if strategy == E2eeMergeStrategy::PreferLocal
+                && let Some(remote) = remote_doc.as_ref()
+            {
+                let mut re_stamped = false;
+                for (key, remote_env) in &remote.records {
+                    if !record_kinds::is_known(&remote_env.kind)
+                        || remote_env.schema_version > collector::CURRENT_SCHEMA_VERSION
+                        || !record_kinds::enabled_by(&remote_env.kind, &state_row.config.categories)
+                    {
+                        continue;
+                    }
+                    if let Some(local_env) = merge_out.merged_records.get_mut(key) {
+                        if merge::compare_hlc(&local_env.hlc, &remote_env.hlc).is_le()
+                            && let Ok(plain) = crypto::decrypt_record(
+                                dek,
+                                vault_id,
+                                key,
+                                &local_env.kind,
+                                &local_env.id,
+                                &local_env.hlc,
+                                local_env.deleted,
+                                local_env.schema_version,
+                                &local_env.nonce_b64,
+                                &local_env.ciphertext_b64,
+                            )
+                        {
+                            next_hlc = HlcTimestamp::tick(&next_hlc, now_ms, &state_row.device_id);
+                            let hlc = next_hlc.encode();
+                            let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+                                dek,
+                                vault_id,
+                                key,
+                                &local_env.kind,
+                                &local_env.id,
+                                &hlc,
+                                local_env.deleted,
+                                local_env.schema_version,
+                                &plain,
+                            )
+                            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                            local_env.hlc = hlc;
+                            local_env.nonce_b64 = nonce_b64;
+                            local_env.ciphertext_b64 = ciphertext_b64;
+                            re_stamped = true;
+                        }
+                    } else if !remote_env.deleted {
+                        next_hlc = HlcTimestamp::tick(&next_hlc, now_ms, &state_row.device_id);
+                        let hlc = next_hlc.encode();
+                        let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+                            dek,
+                            vault_id,
+                            key,
+                            &remote_env.kind,
+                            &remote_env.id,
+                            &hlc,
+                            true,
+                            remote_env.schema_version,
+                            b"",
+                        )
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                        merge_out.merged_records.insert(
+                            key.clone(),
+                            model::SyncRecordEnvelope {
+                                kind: remote_env.kind.clone(),
+                                id: remote_env.id.clone(),
+                                schema_version: remote_env.schema_version,
+                                hlc,
+                                deleted: true,
+                                deleted_at_ms: Some(now_ms),
+                                nonce_b64,
+                                ciphertext_b64,
+                            },
+                        );
+                        re_stamped = true;
+                    }
+                }
+                if re_stamped {
+                    merge_out.needs_push = true;
+                }
+            }
+
+            // Download any blobs needed by winning remote signature/template records.
+            let mut decrypted_blobs = BTreeMap::new();
+            if let Some(remote) = remote_doc.as_ref() {
+                for (blob_id, inline) in &remote.inline_blobs {
+                    if let Ok(enc) = B64.decode(&inline.data_b64)
+                        && let Ok(plain) = decrypt_blob(dek, vault_id, blob_id, &enc)
+                    {
+                        decrypted_blobs.insert(blob_id.clone(), plain);
+                    }
+                }
+            }
+            if transport.supports_external_blobs() {
+                // Pre-fetch blobs referenced by remote signature/template winners not yet in local BlobStore.
+                let needed_hashes =
+                    self.collect_needed_blob_hashes(dek, vault_id, &merge_out.remote_winners);
+                for blob_id in needed_hashes {
+                    if decrypted_blobs.contains_key(&blob_id) {
+                        continue;
+                    }
+                    if let Ok(Some(enc)) = transport.get_blob(&blob_id).await
+                        && let Ok(plain) = decrypt_blob(dek, vault_id, &blob_id, &enc)
+                    {
+                        decrypted_blobs.insert(blob_id, plain);
+                    }
+                }
+            }
+            if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
+                return Err(AppError::new(ErrorCode::SyncLocked));
+            }
+
+            // Apply winning remote records locally (`RemoteApply`, dirty = 0).
+            let mut applied_keys = std::collections::HashSet::new();
+            if !merge_out.remote_winners.is_empty() {
+                let mut svc = lock_service(&self.service);
+                let report = apply_remote_winners(
+                    &mut svc,
+                    &settings,
+                    &*self.secrets,
+                    dek,
+                    vault_id,
+                    &merge_out.remote_winners,
+                    &decrypted_blobs,
+                    &state_row.config.categories,
+                    &state_row.config.account_id_aliases,
+                    ProfileTransfer::Cloud(Some(&merge_out.merged_records)),
+                )?;
+                total_applied = total_applied.saturating_add(report.applied_records);
+                if report.settings_revision.is_some() {
+                    last_settings_rev = report.settings_revision;
+                }
+                all_affected_accounts.extend(report.affected_account_ids);
+                applied_keys = report.applied_keys;
+            }
+
+            // Save passthrough records for forward compatibility.
+            {
+                let svc = lock_service(&self.service);
+                svc.storage()
+                    .replace_e2ee_passthrough(&merge_out.passthrough_records)?;
+            }
+
+            // Push back if merged state differs from remote.
+            if merge_out.needs_push {
+                // Never push a vault with zero `key_slots` (e.g. if the remote file was
+                // deleted externally): lock this device cleanly so the user re-initializes
+                // with their passphrase instead of bricking the remote vault.
+                let Some(key_slots) = remote_doc
+                    .as_ref()
+                    .map(|d| d.key_slots.clone())
+                    .filter(|slots| !slots.is_empty())
+                else {
+                    let _ = self.secrets.delete(&dek_secret_key(vault_id));
+                    let svc = lock_service(&self.service);
+                    let mut row = svc.storage().ensure_e2ee_sync_state()?;
+                    row.vault_id = None;
+                    row.config.profiles_projection = None;
+                    row.last_remote_etag = None;
+                    row.last_remote_updated_at = None;
+                    row.last_synced_hlc = None;
+                    svc.storage().reset_e2ee_vault_tracking()?;
+                    svc.storage().save_e2ee_sync_state(&row)?;
+                    return Err(AppError::new(ErrorCode::SyncLocked));
+                };
+                let (mut inline_blobs, skipped_count) = self
+                    .upload_blobs_for_transport(transport, dek, vault_id, &collected.blobs)
+                    .await?;
+                if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
+                    return Err(AppError::new(ErrorCode::SyncLocked));
+                }
+                if let Some(remote) = remote_doc.as_ref() {
+                    for (k, v) in &remote.inline_blobs {
+                        inline_blobs.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+                let next_doc = finalize_document(
+                    dek,
+                    vault_id.to_owned(),
+                    merge_out.next_gc_watermark_hlc.clone(),
+                    remote_doc
+                        .as_ref()
+                        .and_then(|d| d.created_at_ms)
+                        .or(Some(now_ms)),
+                    now_ms,
+                    state_row.device_id.clone(),
+                    E2eeDocumentSource::CloudSync,
+                    key_slots,
+                    merge_out.merged_records.clone(),
+                    inline_blobs,
+                )?;
+                let doc_bytes = serde_json::to_vec(&next_doc)
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                match transport
+                    .put_document(doc_bytes, remote_etag.as_deref())
+                    .await
+                {
+                    Ok(put_outcome) => {
+                        if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
+                            return Err(AppError::new(ErrorCode::SyncLocked));
+                        }
+                        self.record_push_success(
+                            &merge_out.merged_records,
+                            &collected.payload_hashes,
+                            &applied_keys,
+                            &next_hlc,
+                            put_outcome,
+                            skipped_count,
+                            StoredRemoteMeta {
+                                app_version: next_doc.app_version,
+                                updated_by_device: Some(next_doc.updated_by_device),
+                                updated_at_ms: Some(next_doc.updated_at_ms),
+                            },
+                        )?;
+                        return Ok((total_applied, last_settings_rev, all_affected_accounts));
+                    }
+                    Err(SyncTransportError::Conflict) if attempt + 1 < MAX_CONFLICT_RETRIES => {
+                        continue;
+                    }
+                    Err(err) => return Err(err.to_app_error()),
+                }
+            } else {
+                if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
+                    return Err(AppError::new(ErrorCode::SyncLocked));
+                }
+                // No push needed; update local watermarks & clear dirty flags.
+                let svc = lock_service(&self.service);
+                let mut row = svc.storage().ensure_e2ee_sync_state()?;
+                row.last_hlc = next_hlc.encode();
+                row.last_synced_hlc = Some(next_hlc.encode());
+                if let Some(etag) = remote_etag {
+                    row.last_remote_etag = Some(etag);
+                }
+                if let Some(remote) = remote_doc.as_ref() {
+                    row.config.last_remote_meta = Some(StoredRemoteMeta {
+                        app_version: remote.app_version.clone(),
+                        updated_by_device: Some(remote.updated_by_device.clone()),
+                        updated_at_ms: Some(remote.updated_at_ms),
+                    });
+                }
+                row.last_sync_at = Some(now_rfc3339());
+                row.last_error_code = None;
+                svc.storage().save_e2ee_sync_state(&row)?;
+                for (key, env) in &collected.records {
+                    if applied_keys.contains(key) {
+                        continue;
+                    }
+                    svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
+                        record_key: key.clone(),
+                        kind: env.kind.clone(),
+                        record_id: env.id.clone(),
+                        hlc: env.hlc.clone(),
+                        deleted: env.deleted,
+                        deleted_at_ms: env.deleted_at_ms,
+                        dirty: false,
+                        payload_hash: collected.payload_hashes.get(key).cloned(),
+                    })?;
+                }
+                return Ok((total_applied, last_settings_rev, all_affected_accounts));
+            }
+        }
+        Err(AppError::new(ErrorCode::SyncRemoteConflict))
+    }
+
+    fn reconcile_remote_account_aliases(
+        &self,
+        state_row: &mut crate::storage::e2ee_sync::E2eeSyncStateRow,
+        remote: &SyncDocument,
+        dek: &VaultDek,
+        vault_id: &str,
+    ) {
+        let svc = lock_service(&self.service);
+        let Ok(local_accounts) = svc.storage().export_synced_accounts() else {
+            return;
+        };
+        let local_ids: std::collections::HashSet<String> =
+            local_accounts.iter().map(|(a, _)| a.id.clone()).collect();
+        let mut aliases_changed = false;
+        let before_len = state_row.config.account_id_aliases.len();
+        state_row
+            .config
+            .account_id_aliases
+            .retain(|local_id, _| local_ids.contains(local_id));
+        if state_row.config.account_id_aliases.len() != before_len {
+            aliases_changed = true;
+        }
+        let local_by_dedup: std::collections::HashMap<_, String> = local_accounts
+            .iter()
+            .map(|(a, _)| {
+                (
+                    crate::storage::e2ee_sync::account_dedup_key(a),
+                    a.id.clone(),
+                )
+            })
+            .collect();
+        for (key, env) in &remote.records {
+            if env.kind != record_kinds::ACCOUNT || env.deleted {
+                continue;
+            }
+            if let Ok(plain) = crypto::decrypt_record(
+                dek,
+                vault_id,
+                key,
+                &env.kind,
+                &env.id,
+                &env.hlc,
+                env.deleted,
+                env.schema_version,
+                &env.nonce_b64,
+                &env.ciphertext_b64,
+            ) && let Ok(acct) =
+                serde_json::from_slice::<crate::storage::e2ee_sync::SyncedAccountPayload>(&plain)
+                && let Some(local_id) =
+                    local_by_dedup.get(&crate::storage::e2ee_sync::account_dedup_key(&acct))
+                && local_id != &acct.id
+                && !state_row.config.account_id_aliases.contains_key(local_id)
+                && !state_row
+                    .config
+                    .account_id_aliases
+                    .values()
+                    .any(|v| v == &acct.id)
+            {
+                state_row
+                    .config
+                    .account_id_aliases
+                    .insert(local_id.clone(), acct.id.clone());
+                aliases_changed = true;
+            }
+        }
+        if aliases_changed && let Ok(mut latest) = svc.storage().ensure_e2ee_sync_state() {
+            latest.config.account_id_aliases = state_row.config.account_id_aliases.clone();
+            let _ = svc.storage().save_e2ee_sync_state(&latest);
+        }
+    }
+
+    fn collect_needed_blob_hashes(
+        &self,
+        dek: &VaultDek,
+        vault_id: &str,
+        winners: &[(String, model::SyncRecordEnvelope)],
+    ) -> Vec<String> {
+        let mut hashes = Vec::new();
+        for (key, env) in winners {
+            if env.deleted {
+                continue;
+            }
+            if env.kind != record_kinds::SIGNATURE && env.kind != record_kinds::TEMPLATE {
+                continue;
+            }
+            if let Ok(plain) = crypto::decrypt_record(
+                dek,
+                vault_id,
+                key,
+                &env.kind,
+                &env.id,
+                &env.hlc,
+                env.deleted,
+                env.schema_version,
+                &env.nonce_b64,
+                &env.ciphertext_b64,
+            ) {
+                if env.kind == record_kinds::SIGNATURE
+                    && let Ok(sig) = serde_json::from_slice::<
+                        crate::storage::e2ee_sync::SyncedSignaturePayload,
+                    >(&plain)
+                {
+                    for img in sig.images {
+                        hashes.push(img.blob_hash);
+                    }
+                } else if env.kind == record_kinds::TEMPLATE
+                    && let Ok(tmpl) = serde_json::from_slice::<
+                        crate::storage::e2ee_sync::SyncedTemplatePayload,
+                    >(&plain)
+                {
+                    for f in tmpl.files {
+                        hashes.push(f.blob_hash);
+                    }
+                }
+            }
+        }
+        hashes
+    }
+
+    async fn upload_blobs_for_transport(
+        &self,
+        transport: &dyn SyncTransport,
+        dek: &VaultDek,
+        vault_id: &str,
+        blobs: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(BTreeMap<String, InlineBlob>, u32), AppError> {
+        let mut inline_blobs = BTreeMap::new();
+        let mut skipped = 0u32;
+
+        if transport.supports_external_blobs() {
+            for (blob_id, raw) in blobs {
+                let already_present = {
+                    let svc = lock_service(&self.service);
+                    svc.storage()
+                        .is_e2ee_blob_remote_present(blob_id)
+                        .unwrap_or(false)
+                };
+                if already_present {
+                    continue;
+                }
+                let encrypted = encrypt_blob(dek, vault_id, blob_id, raw)
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                transport
+                    .put_blob(blob_id, encrypted)
+                    .await
+                    .map_err(|e| e.to_app_error())?;
+                let svc = lock_service(&self.service);
+                let _ = svc
+                    .storage()
+                    .mark_e2ee_blob_remote_present(blob_id, blob_id);
+            }
+        } else {
+            // GitHub Gist / Gitee: enforce inline blob size caps and skip oversized attachments gracefully.
+            let mut total_inline = 0usize;
+            for (blob_id, raw) in blobs {
+                if raw.len() > GIST_MAX_INLINE_BLOB_BYTES
+                    || total_inline.saturating_add(raw.len()) > GIST_MAX_TOTAL_INLINE_BYTES
+                {
+                    skipped = skipped.saturating_add(1);
+                    continue;
+                }
+                let encrypted = encrypt_blob(dek, vault_id, blob_id, raw)
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                inline_blobs.insert(
+                    blob_id.clone(),
+                    InlineBlob {
+                        data_b64: B64.encode(encrypted),
+                    },
+                );
+                total_inline = total_inline.saturating_add(raw.len());
+            }
+        }
+        Ok((inline_blobs, skipped))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_push_success(
+        &self,
+        merged: &BTreeMap<String, model::SyncRecordEnvelope>,
+        payload_hashes: &std::collections::HashMap<String, String>,
+        applied_keys: &std::collections::HashSet<String>,
+        next_hlc: &HlcTimestamp,
+        put_outcome: transport::PutOutcome,
+        skipped_attachments_count: u32,
+        remote_meta: StoredRemoteMeta,
+    ) -> Result<(), AppError> {
+        let svc = lock_service(&self.service);
+        let mut row = svc.storage().ensure_e2ee_sync_state()?;
+        row.last_hlc = next_hlc.encode();
+        row.last_synced_hlc = Some(next_hlc.encode());
+        if let Some(etag) = put_outcome.etag {
+            row.last_remote_etag = Some(etag);
+        }
+        if let Some(updated_at) = put_outcome.updated_at {
+            row.last_remote_updated_at = Some(updated_at);
+        }
+        row.config.last_remote_meta = Some(remote_meta);
+        if let Some(created_id) = put_outcome.created_gist_id {
+            match &mut row.config.backend {
+                Some(StoredBackendConfig::GithubGist { gist_id, .. })
+                | Some(StoredBackendConfig::Gitee { gist_id, .. }) => {
+                    if gist_id.is_empty() {
+                        *gist_id = created_id;
+                    }
+                }
+                _ => {}
+            }
+        }
+        row.last_sync_at = Some(now_rfc3339());
+        row.last_error_code = None;
+        row.skipped_attachments_count = skipped_attachments_count;
+        svc.storage().save_e2ee_sync_state(&row)?;
+
+        let pending_keys: std::collections::HashSet<String> = svc
+            .storage()
+            .list_e2ee_pending()?
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        for (key, env) in merged {
+            if record_kinds::is_known(&env.kind)
+                && env.schema_version <= collector::CURRENT_SCHEMA_VERSION
+                && record_kinds::enabled_by(&env.kind, &row.config.categories)
+                && !applied_keys.contains(key)
+                && !pending_keys.contains(key)
+            {
+                svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
+                    record_key: key.clone(),
+                    kind: env.kind.clone(),
+                    record_id: env.id.clone(),
+                    hlc: env.hlc.clone(),
+                    deleted: env.deleted,
+                    deleted_at_ms: env.deleted_at_ms,
+                    dirty: false,
+                    payload_hash: payload_hashes.get(key).cloned(),
+                })?;
+            }
+        }
+        // Clean up local tracking rows for enabled categories that were GC-purged from `merged`.
+        for existing in svc.storage().list_e2ee_sync_records()? {
+            if record_kinds::enabled_by(&existing.kind, &row.config.categories)
+                && !merged.contains_key(&existing.record_key)
+                && !pending_keys.contains(&existing.record_key)
+            {
+                svc.storage()
+                    .delete_e2ee_sync_record(&existing.record_key)?;
+            }
+        }
+        Ok(())
+    }
+
+    // --- Offline `.mailxbak` backup operations ---
+
+    pub fn export_backup(
+        &self,
+        passphrase: &SecretValue,
+        include_secrets: bool,
+    ) -> Result<Vec<u8>, AppError> {
+        let svc = lock_service(&self.service);
+        let settings = self.settings_store();
+        export_backup_bytes(
+            &svc,
+            &settings,
+            &*self.secrets,
+            passphrase.expose_secret(),
+            include_secrets,
+            E2eeDocumentSource::ManualBackup,
+            None,
+        )
+    }
+
+    pub fn preview_backup(
+        &self,
+        bytes: &[u8],
+        passphrase: &SecretValue,
+    ) -> Result<model::E2eeMergePreview, AppError> {
+        let svc = lock_service(&self.service);
+        preview_backup_bytes(&svc, bytes, passphrase.expose_secret())
+    }
+
+    pub fn import_backup(
+        &self,
+        bytes: &[u8],
+        passphrase: &SecretValue,
+        strategy: E2eeMergeStrategy,
+    ) -> Result<E2eeBackupImportOutcome, AppError> {
+        let settings = self.settings_store();
+        let (outcome, settings_rev, affected) = {
+            let mut svc = lock_service(&self.service);
+            import_backup_bytes(
+                &mut svc,
+                &settings,
+                &*self.secrets,
+                &self.data_dir,
+                bytes,
+                passphrase.expose_secret(),
+                strategy,
+            )?
+        };
+        if !affected.is_empty() {
+            (self.on_accounts_reconcile)(&affected);
+        }
+        if let Ok(st) = self.status() {
+            self.emit_status(st, outcome.applied_records, settings_rev);
+        }
+        Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    use crate::accounts::types::*;
+    use crate::secrets::test_support::MemorySecrets;
+    use crate::settings::{MailProfile, ProfilesSettingsPatch, SettingsPatch};
+    use tempfile::TempDir;
+
+    fn make_imap_account_request(email: &str, tls: TlsMode) -> CreateAccountRequest {
+        CreateAccountRequest {
+            request_id: Uuid::new_v4().to_string(),
+            config: AccountConfigInput {
+                display_name: format!("Acct {email}"),
+                color: Some("#2563eb".into()),
+                sender_name: Some("Alice".into()),
+                use_provider_icon: true,
+                sync_window: None,
+                email_address: email.into(),
+                provider_id: None,
+                connection: MailConnection::ImapSmtp {
+                    imap: ConnectionConfig {
+                        host: "imap.example.test".into(),
+                        port: 993,
+                        tls,
+                        username: email.into(),
+                        trusted_certificate: None,
+                    },
+                    smtp: ConnectionConfig {
+                        host: "smtp.example.test".into(),
+                        port: 465,
+                        tls,
+                        username: email.into(),
+                        trusted_certificate: None,
+                    },
+                },
+                authentication: AuthenticationInput::Password {
+                    credentials: PasswordAuthenticationInput::Shared {
+                        password: SecretUpdate::Replace {
+                            value: SecretValue::new("super-secret-pw".into()),
+                        },
+                    },
+                },
+                route: RouteInput::Direct,
+            },
+        }
+    }
+
+    #[test]
+    fn cloud_profiles_remap_accounts_keep_local_selection_and_recover_missing_memberships() {
+        let source_dir = TempDir::new().unwrap();
+        let source_secrets = Arc::new(MemorySecrets::default());
+        let mut source = AccountService::open(source_dir.path(), source_secrets.clone()).unwrap();
+        let source_settings = SettingsStore::open(source_dir.path()).unwrap();
+        let shared = source
+            .create(make_imap_account_request(
+                "work@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let missing = source
+            .create(make_imap_account_request(
+                "other@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let shared_id = Uuid::parse_str(&shared.id).unwrap();
+        let missing_id = Uuid::parse_str(&missing.id).unwrap();
+        let work_id = Uuid::new_v4();
+        let personal_id = Uuid::new_v4();
+        let work = MailProfile {
+            id: work_id,
+            name: "Work".into(),
+            color: "#2563eb".into(),
+            account_ids: vec![shared_id, missing_id],
+            default_sender_account_id: Some(missing_id),
+        };
+        let personal = MailProfile {
+            id: personal_id,
+            name: "Personal".into(),
+            account_ids: vec![shared_id],
+            default_sender_account_id: None,
+            ..work.clone()
+        };
+        let slots = vec![Some(personal_id), None, Some(work_id)];
+        source_settings
+            .patch(SettingsPatch {
+                profiles: Some(ProfilesSettingsPatch {
+                    profiles: Some(vec![work, personal.clone()]),
+                    shortcut_slots: Some(slots.clone()),
+                    active_profile_id: Some(Some(work_id)),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let receiver_dir = TempDir::new().unwrap();
+        let receiver_secrets = Arc::new(MemorySecrets::default());
+        let mut receiver =
+            AccountService::open(receiver_dir.path(), receiver_secrets.clone()).unwrap();
+        let receiver_settings = SettingsStore::open(receiver_dir.path()).unwrap();
+        let receiver_shared = receiver
+            .create(make_imap_account_request(
+                "work@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let receiver_shared_id = Uuid::parse_str(&receiver_shared.id).unwrap();
+        receiver_settings
+            .patch(SettingsPatch {
+                profiles: Some(ProfilesSettingsPatch {
+                    profiles: Some(vec![MailProfile {
+                        account_ids: vec![receiver_shared_id],
+                        ..personal
+                    }]),
+                    active_profile_id: Some(Some(personal_id)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let dek = VaultDek::generate().unwrap();
+        let vault_id = "profiles-test-vault";
+        let no_aliases = BTreeMap::new();
+        let categories = model::E2eeSyncCategories {
+            accounts: false,
+            secrets: false,
+            compose_assets: false,
+            organize: false,
+            preferences: true,
+        };
+        let collected = collect_local_records(
+            &source,
+            &source_settings,
+            &*source_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &no_aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(None),
+        )
+        .unwrap();
+        let key = record_kinds::PROFILES_KEY;
+        let doc = finalize_document(
+            &dek,
+            vault_id.to_owned(),
+            HlcTimestamp::zero().encode(),
+            None,
+            now_utc_ms(),
+            "profile-source".to_owned(),
+            E2eeDocumentSource::CloudSync,
+            Vec::new(),
+            collected.records,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let remote = &doc.records[key];
+        let plaintext = crypto::decrypt_record(
+            &dek,
+            vault_id,
+            key,
+            &remote.kind,
+            &remote.id,
+            &remote.hlc,
+            remote.deleted,
+            remote.schema_version,
+            &remote.nonce_b64,
+            &remote.ciphertext_b64,
+        )
+        .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
+        assert!(payload.get("activeProfileId").is_none());
+        assert_eq!(payload["profiles"][0]["defaultSenderAccountId"], missing.id);
+
+        let mut aliases = BTreeMap::from([(receiver_shared.id, shared.id)]);
+        let apply_profiles =
+            |receiver: &mut AccountService,
+             aliases: &BTreeMap<String, String>,
+             record: &model::SyncRecordEnvelope,
+             manifest: Option<&BTreeMap<String, model::SyncRecordEnvelope>>| {
+                apply_remote_winners(
+                    receiver,
+                    &receiver_settings,
+                    &*receiver_secrets,
+                    &dek,
+                    vault_id,
+                    &[(key.to_owned(), record.clone())],
+                    &BTreeMap::new(),
+                    &categories,
+                    aliases,
+                    ProfileTransfer::Cloud(manifest),
+                )
+                .unwrap()
+            };
+        apply_profiles(&mut receiver, &aliases, remote, None);
+        let partial = receiver_settings.get().unwrap().settings.profiles;
+        assert_eq!(partial.active_profile_id, Some(personal_id));
+        assert_eq!(partial.shortcut_slots, slots);
+        assert_eq!(partial.profiles[0].account_ids, vec![receiver_shared_id]);
+        assert_eq!(partial.profiles[0].default_sender_account_id, None);
+
+        let local = collect_local_records(
+            &receiver,
+            &receiver_settings,
+            &*receiver_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(Some(&doc.records)),
+        )
+        .unwrap();
+        assert_eq!(
+            &local.records[key], remote,
+            "do not publish a lossy projection"
+        );
+        assert!(
+            apply_profiles(&mut receiver, &aliases, remote, None)
+                .settings_revision
+                .is_none()
+        );
+
+        let receiver_new = receiver
+            .create(make_imap_account_request(
+                "other@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let receiver_new_id = Uuid::parse_str(&receiver_new.id).unwrap();
+        aliases.insert(receiver_new.id, missing.id.clone());
+
+        let mut renamed = partial.profiles.clone();
+        renamed[1].name = "Family".to_owned();
+        receiver_settings
+            .patch(SettingsPatch {
+                profiles: Some(ProfilesSettingsPatch {
+                    profiles: Some(renamed),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let edited = collect_local_records(
+            &receiver,
+            &receiver_settings,
+            &*receiver_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(Some(&doc.records)),
+        )
+        .unwrap();
+        let edited_profile_record = &edited.records[key];
+        let applied_to_source = apply_remote_winners(
+            &mut source,
+            &source_settings,
+            &*source_secrets,
+            &dek,
+            vault_id,
+            &[(key.to_owned(), edited_profile_record.clone())],
+            &BTreeMap::new(),
+            &categories,
+            &no_aliases,
+            ProfileTransfer::Cloud(None),
+        )
+        .unwrap();
+        assert!(applied_to_source.settings_revision.is_some());
+        let source_profiles = source_settings.get().unwrap().settings.profiles;
+        assert_eq!(source_profiles.profiles[1].name, "Family");
+        assert_eq!(source_profiles.profiles[0].account_ids.len(), 2);
+        assert_eq!(
+            source_profiles.profiles[0].default_sender_account_id,
+            Some(missing_id)
+        );
+        assert_eq!(source_profiles.active_profile_id, Some(work_id));
+
+        apply_profiles(&mut receiver, &aliases, edited_profile_record, None);
+        let restored = receiver_settings.get().unwrap().settings.profiles;
+        assert_eq!(restored.profiles[0].account_ids.len(), 2);
+        assert_eq!(
+            restored.profiles[0].default_sender_account_id,
+            Some(receiver_new_id)
+        );
+        assert_eq!(restored.active_profile_id, Some(personal_id));
+
+        let tombstone_key = format!("account:{}", missing.id);
+        let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+            &dek,
+            vault_id,
+            &tombstone_key,
+            record_kinds::ACCOUNT,
+            &missing.id,
+            &remote.hlc,
+            true,
+            collector::CURRENT_SCHEMA_VERSION,
+            b"",
+        )
+        .unwrap();
+        let retired_manifest = BTreeMap::from([(
+            tombstone_key.clone(),
+            model::SyncRecordEnvelope {
+                kind: record_kinds::ACCOUNT.to_owned(),
+                id: missing.id,
+                schema_version: collector::CURRENT_SCHEMA_VERSION,
+                hlc: remote.hlc.clone(),
+                deleted: true,
+                deleted_at_ms: Some(now_utc_ms()),
+                nonce_b64,
+                ciphertext_b64,
+            },
+        )]);
+        apply_profiles(
+            &mut receiver,
+            &aliases,
+            edited_profile_record,
+            Some(&retired_manifest),
+        );
+        let retired = receiver_settings.get().unwrap().settings.profiles;
+        assert_eq!(retired.profiles[0], partial.profiles[0]);
+        assert_eq!(retired.profiles[1].name, "Family");
+        assert_eq!(retired.shortcut_slots, slots);
+        assert_eq!(
+            receiver.list().unwrap().len(),
+            2,
+            "keep cached mail accounts"
+        );
+        assert!(
+            receiver
+                .storage()
+                .list_e2ee_sync_records()
+                .unwrap()
+                .iter()
+                .all(|row| row.record_key != tombstone_key),
+            "the account is outside the enabled sync categories"
+        );
+
+        // The manifest no longer contains the expired tombstone, but this
+        // device has already observed it and must not revive the membership.
+        apply_profiles(
+            &mut receiver,
+            &aliases,
+            edited_profile_record,
+            Some(&BTreeMap::new()),
+        );
+        assert_eq!(receiver_settings.get().unwrap().settings.profiles, retired);
+    }
+
+    #[test]
+    fn backup_roundtrip_redacts_secrets_by_default_and_demotes_dangerous_connections() {
+        let src_dir = TempDir::new().unwrap();
+        let src_secrets = Arc::new(MemorySecrets::default());
+        let mut src_svc = AccountService::open(src_dir.path(), src_secrets.clone()).unwrap();
+        let src_settings = SettingsStore::open(src_dir.path()).unwrap();
+
+        // Create one safe TLS account and one plaintext dangerous account + a tag + a sender rule.
+        let safe = src_svc
+            .create(make_imap_account_request(
+                "safe@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let plain = src_svc
+            .create(make_imap_account_request(
+                "plain@example.test",
+                TlsMode::Plaintext,
+            ))
+            .unwrap();
+        src_svc
+            .create_mail_tag(&crate::mail::CreateMailTagRequest {
+                name: "VIP".into(),
+                color: "#d97706".into(),
+            })
+            .unwrap();
+        src_svc
+            .set_sender_rule(
+                "boss@example.test",
+                crate::mail::SenderRuleState {
+                    is_priority: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // 1. Export WITHOUT secrets
+        let bak_no_sec = export_backup_bytes(
+            &src_svc,
+            &src_settings,
+            &*src_secrets,
+            "backup-pass-1",
+            false,
+            E2eeDocumentSource::ManualBackup,
+            Some(KdfParams::generate_fast_for_test().unwrap()),
+        )
+        .unwrap();
+
+        // Import into fresh device
+        let dst_dir = TempDir::new().unwrap();
+        let dst_secrets = Arc::new(MemorySecrets::default());
+        let mut dst_svc = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
+        let dst_settings = SettingsStore::open(dst_dir.path()).unwrap();
+
+        let preview = preview_backup_bytes(&dst_svc, &bak_no_sec, "backup-pass-1").unwrap();
+        assert_eq!(preview.format_version, SUPPORTED_FORMAT_VERSION);
+        assert_eq!(preview.app_version.as_deref(), Some(CURRENT_APP_VERSION));
+        assert_eq!(preview.source_kind, Some(E2eeDocumentSource::ManualBackup));
+        assert!(preview.created_at_ms.is_some());
+        assert!(preview.updated_at_ms > 0);
+        assert!(!preview.updated_by_device.is_empty());
+        assert_eq!(preview.passthrough_record_count, 0);
+        assert_eq!(preview.remote_account_count, 2);
+        assert_eq!(preview.remote_tag_count, 1);
+        assert_eq!(preview.remote_rule_count, 1);
+        assert!(!preview.has_remote_secrets);
+
+        let (outcome, _, _) = import_backup_bytes(
+            &mut dst_svc,
+            &dst_settings,
+            &*dst_secrets,
+            dst_dir.path(),
+            &bak_no_sec,
+            "backup-pass-1",
+            E2eeMergeStrategy::Merge,
+        )
+        .unwrap();
+        assert!(outcome.applied_records >= 4);
+
+        // Plaintext dangerous account MUST require local security confirmation!
+        assert!(
+            outcome
+                .accounts_needing_security_confirmation
+                .iter()
+                .any(|n| n.contains("plain@example.test"))
+        );
+
+        // Safe account password must NOT have been copied when include_secrets=false.
+        let restored_safe = dst_svc.get(&safe.id).unwrap();
+        match restored_safe.authentication {
+            AccountAuthenticationSummary::Password(p) => {
+                assert!(!p.imap.password_configured);
+            }
+            other => panic!("unexpected auth summary: {other:?}"),
+        }
+
+        // Plaintext account must have NeedsConfirmation trust.
+        let restored_plain = dst_svc.get(&plain.id).unwrap();
+        match restored_plain.authentication {
+            AccountAuthenticationSummary::Password(p) => {
+                assert_eq!(p.imap.trust, CredentialTrust::NeedsConfirmation);
+            }
+            other => panic!("unexpected auth summary: {other:?}"),
+        }
+
+        // 2. Export WITH secrets -> safe account password IS restored on fresh device.
+        let bak_with_sec = export_backup_bytes(
+            &src_svc,
+            &src_settings,
+            &*src_secrets,
+            "backup-pass-2",
+            true,
+            E2eeDocumentSource::ManualBackup,
+            Some(KdfParams::generate_fast_for_test().unwrap()),
+        )
+        .unwrap();
+        let dst2_dir = TempDir::new().unwrap();
+        let dst2_secrets = Arc::new(MemorySecrets::default());
+        let mut dst2_svc = AccountService::open(dst2_dir.path(), dst2_secrets.clone()).unwrap();
+        let dst2_settings = SettingsStore::open(dst2_dir.path()).unwrap();
+        let preview2 = preview_backup_bytes(&dst2_svc, &bak_with_sec, "backup-pass-2").unwrap();
+        assert!(preview2.has_remote_secrets);
+        let _ = import_backup_bytes(
+            &mut dst2_svc,
+            &dst2_settings,
+            &*dst2_secrets,
+            dst2_dir.path(),
+            &bak_with_sec,
+            "backup-pass-2",
+            E2eeMergeStrategy::Merge,
+        )
+        .unwrap();
+        let restored_safe2 = dst2_svc.get(&safe.id).unwrap();
+        match restored_safe2.authentication {
+            AccountAuthenticationSummary::Password(p) => {
+                assert!(p.imap.password_configured);
+            }
+            other => panic!("unexpected auth summary: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn higher_app_version_with_same_format_and_passthrough_records_previews_and_merges_cleanly() {
+        let dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let svc = AccountService::open(dir.path(), secrets).unwrap();
+
+        let dek = VaultDek::generate().unwrap();
+        let vault_id = "vault-future-app";
+        let slot = wrap_dek_with_passphrase(
+            vault_id,
+            SUPPORTED_FORMAT_VERSION,
+            "slot_primary",
+            "pass",
+            &dek,
+            KdfParams::generate_fast_for_test().unwrap(),
+        )
+        .unwrap();
+
+        let (nonce, ct) = crypto::encrypt_record(
+            &dek,
+            vault_id,
+            "future_kind:x1",
+            "future_kind",
+            "x1",
+            "1700000000500-0000-dev_future",
+            false,
+            1,
+            b"{}",
+        )
+        .unwrap();
+        let mut records = BTreeMap::new();
+        records.insert(
+            "future_kind:x1".to_owned(),
+            model::SyncRecordEnvelope {
+                kind: "future_kind".to_owned(),
+                id: "x1".to_owned(),
+                schema_version: 1,
+                hlc: "1700000000500-0000-dev_future".to_owned(),
+                deleted: false,
+                deleted_at_ms: None,
+                nonce_b64: nonce,
+                ciphertext_b64: ct,
+            },
+        );
+
+        let meta = DocumentEnvelopeMeta {
+            app_version: Some("99.1.0"),
+            created_at_ms: Some(1_700_000_000_000),
+            source_kind: Some(E2eeDocumentSource::ManualBackup),
+        };
+        let mac = compute_document_mac(
+            &dek,
+            SUPPORTED_FORMAT_VERSION,
+            vault_id,
+            &HlcTimestamp::zero().encode(),
+            &meta,
+            &records,
+        )
+        .unwrap();
+        let doc = SyncDocument {
+            format: FORMAT_NAME.to_owned(),
+            format_version: SUPPORTED_FORMAT_VERSION,
+            vault_id: vault_id.to_owned(),
+            app_version: Some("99.1.0".to_owned()),
+            created_at_ms: Some(1_700_000_000_000),
+            source_kind: Some(E2eeDocumentSource::ManualBackup),
+            tombstone_gc_watermark_hlc: HlcTimestamp::zero().encode(),
+            updated_at_ms: 1_700_000_000_500,
+            updated_by_device: "dev_future".to_owned(),
+            document_mac_b64: mac,
+            key_slots: vec![slot],
+            records,
+            inline_blobs: BTreeMap::new(),
+        };
+
+        // Higher appVersion with same formatVersion MUST validate and preview cleanly.
+        validate_remote_document(&doc, &dek).unwrap();
+        let preview = preview_remote_document(&svc, &doc, &dek, false).unwrap();
+        assert_eq!(preview.format_version, SUPPORTED_FORMAT_VERSION);
+        assert_eq!(preview.app_version.as_deref(), Some("99.1.0"));
+        assert_eq!(preview.source_kind, Some(E2eeDocumentSource::ManualBackup));
+        assert_eq!(preview.created_at_ms, Some(1_700_000_000_000));
+        assert_eq!(preview.updated_at_ms, 1_700_000_000_500);
+        assert_eq!(preview.updated_by_device, "dev_future");
+        assert_eq!(preview.passthrough_record_count, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn first_join_gist_merge_across_two_mailx_cores_reconciles_accounts_without_deadlock() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let stored: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stored_bg = stored.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let stored = stored_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let header_str = String::from_utf8_lossy(&buf[..pos]);
+                            for line in header_str.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else {
+                        return;
+                    };
+                    let header_str = String::from_utf8_lossy(&buf[..end]);
+                    let method = header_str
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().next())
+                        .unwrap_or("");
+                    let body = &buf[end..buf.len().min(end + content_len)];
+                    let resp_body = match method {
+                        "POST" | "PATCH" => {
+                            let val: serde_json::Value = serde_json::from_slice(body).unwrap();
+                            let content = val["files"]["mailx-sync.v1.json"]["content"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned();
+                            *stored.lock().unwrap() = Some(content.clone());
+                            serde_json::json!({
+                                "id": "gist-e2e-1",
+                                "updated_at": "2026-12-10T01:00:00Z",
+                                "files": {
+                                    "mailx-sync.v1.json": {
+                                        "content": content,
+                                        "truncated": false
+                                    }
+                                }
+                            })
+                            .to_string()
+                        }
+                        "GET" => {
+                            let content = stored.lock().unwrap().clone();
+                            match content {
+                                Some(c) => serde_json::json!({
+                                    "id": "gist-e2e-1",
+                                    "updated_at": "2026-12-10T01:00:00Z",
+                                    "files": {
+                                        "mailx-sync.v1.json": {
+                                            "content": c,
+                                            "truncated": false
+                                        }
+                                    }
+                                })
+                                .to_string(),
+                                None => {
+                                    let resp =
+                                        "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}";
+                                    let _ = sock.write_all(resp.as_bytes()).await;
+                                    return;
+                                }
+                            }
+                        }
+                        _ => "{}".to_owned(),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"etag-{}\"\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                        resp_body.len(),
+                        resp_body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let _api_guard =
+            transport::gist::override_github_api_base_for_test(format!("http://{addr}/gists"));
+
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let dir_a = TempDir::new().unwrap();
+        let secrets_a = Arc::new(MemorySecrets::default());
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            secrets_a,
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+
+        let mut req_alice_a = make_imap_account_request("alice@example.test", TlsMode::Implicit);
+        req_alice_a.config.display_name = "Alice (From A)".into();
+        let alice_a = core_a.create_account(req_alice_a).unwrap();
+        let alice_a_id = Uuid::parse_str(&alice_a.id).unwrap();
+        let work = MailProfile {
+            id: Uuid::new_v4(),
+            name: "Work".into(),
+            color: "#2563eb".into(),
+            account_ids: vec![alice_a_id],
+            default_sender_account_id: Some(alice_a_id),
+        };
+        let slots = vec![None, Some(work.id)];
+        let settings_a = core_a.e2ee_sync().settings_store();
+        settings_a
+            .patch(SettingsPatch {
+                profiles: Some(ProfilesSettingsPatch {
+                    profiles: Some(vec![work.clone()]),
+                    shortcut_slots: Some(slots.clone()),
+                    active_profile_id: Some(Some(work.id)),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        core_a
+            .create_mail_tag(
+                &crate::mail::CreateMailTagRequest {
+                    name: "FromA".into(),
+                    color: "#2563eb".into(),
+                },
+                crate::events::MailChangeSource::User,
+            )
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::GithubGist {
+                    gist_id: String::new(),
+                    filename: "mailx-sync.v1.json".into(),
+                    api_url: String::new(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new("ghp_device_a".into()),
+                    },
+                    allow_insecure_http: false,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+
+        let init_a = tokio::time::timeout(
+            Duration::from_secs(15),
+            core_a
+                .e2ee_sync()
+                .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                    passphrase: SecretValue::new("shared-vault-pass".into()),
+                    confirm_merge: None,
+                }),
+        )
+        .await
+        .expect("Device A initial setup must not hang")
+        .unwrap();
+        let E2eeSetupOrUnlockOutcome::Ready { status: status_a } = init_a else {
+            panic!("expected Ready on empty remote vault");
+        };
+        assert_eq!(status_a.phase, E2eeSyncPhase::Idle);
+        assert!(status_a.last_sync_at.is_some());
+
+        // Device B already has `alice@example.test` (different UUID) + local-only `bob@example.test`
+        let dir_b = TempDir::new().unwrap();
+        let secrets_b = Arc::new(MemorySecrets::default());
+        let core_b =
+            crate::MailxCore::open(dir_b.path(), secrets_b, Handle::current(), noop_events)
+                .unwrap();
+        core_b
+            .create_account(make_imap_account_request(
+                "alice@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        core_b
+            .create_account(make_imap_account_request(
+                "bob@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        core_b
+            .create_mail_tag(
+                &crate::mail::CreateMailTagRequest {
+                    name: "FromB".into(),
+                    color: "#16a34a".into(),
+                },
+                crate::events::MailChangeSource::User,
+            )
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::GithubGist {
+                    gist_id: "gist-e2e-1".into(),
+                    filename: "mailx-sync.v1.json".into(),
+                    api_url: String::new(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new("ghp_device_b".into()),
+                    },
+                    allow_insecure_http: false,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+
+        // Step 1 on Device B: preview conflict returns NeedsMergeConfirmation
+        let preview_outcome = tokio::time::timeout(
+            Duration::from_secs(15),
+            core_b
+                .e2ee_sync()
+                .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                    passphrase: SecretValue::new("shared-vault-pass".into()),
+                    confirm_merge: None,
+                }),
+        )
+        .await
+        .expect("Device B preview must not hang")
+        .unwrap();
+        let E2eeSetupOrUnlockOutcome::NeedsMergeConfirmation { preview } = preview_outcome else {
+            panic!("expected NeedsMergeConfirmation when Device B has local accounts");
+        };
+        assert_eq!(
+            preview.duplicate_account_emails,
+            vec!["alice@example.test".to_owned()]
+        );
+
+        // Step 2 on Device B: confirm Merge (first option). Before the `on_accounts_reconcile`
+        // lock-drop fix, this deadlocked permanently inside `SyncManager::restart`.
+        let merged_b = tokio::time::timeout(
+            Duration::from_secs(15),
+            core_b
+                .e2ee_sync()
+                .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                    passphrase: SecretValue::new("shared-vault-pass".into()),
+                    confirm_merge: Some(E2eeMergeStrategy::Merge),
+                }),
+        )
+        .await
+        .expect("Device B first-join merge must not deadlock")
+        .unwrap();
+        let E2eeSetupOrUnlockOutcome::Ready { status: status_b } = merged_b else {
+            panic!("expected Ready after confirming merge");
+        };
+        assert_eq!(status_b.phase, E2eeSyncPhase::Idle);
+        assert!(status_b.last_sync_at.is_some());
+
+        let accts_b = core_b.accounts_list().unwrap();
+        assert_eq!(
+            accts_b.len(),
+            2,
+            "alice must be deduplicated, not duplicated"
+        );
+        let alice_b = accts_b
+            .iter()
+            .find(|a| a.email_address == "alice@example.test")
+            .unwrap();
+        assert_eq!(
+            alice_b.display_name, "Alice (From A)",
+            "first-join Merge should adopt established remote account fields over untracked local copy"
+        );
+        let alice_b_id = Uuid::parse_str(&alice_b.id).unwrap();
+        assert_ne!(alice_b_id, alice_a_id);
+        let profiles_b = core_b
+            .e2ee_sync()
+            .settings_store()
+            .get()
+            .unwrap()
+            .settings
+            .profiles;
+        assert_eq!(profiles_b.active_profile_id, None);
+        assert_eq!(profiles_b.shortcut_slots, slots);
+        assert_eq!(
+            profiles_b.profiles,
+            [MailProfile {
+                account_ids: vec![alice_b_id],
+                default_sender_account_id: Some(alice_b_id),
+                ..work.clone()
+            }]
+        );
+        let tags_b: Vec<String> = core_b
+            .list_mail_tags()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(tags_b.contains(&"FromA".to_owned()));
+        assert!(tags_b.contains(&"FromB".to_owned()));
+
+        // Step 3: Device A syncs again -> pulls Bob & FromB without duplicating Alice or deadlocking!
+        let status_a2 = tokio::time::timeout(Duration::from_secs(15), core_a.e2ee_sync().run_now())
+            .await
+            .expect("Device A follow-up sync must not deadlock")
+            .unwrap();
+        assert_eq!(status_a2.phase, E2eeSyncPhase::Idle);
+        let profiles_a = settings_a.get().unwrap().settings.profiles;
+        assert_eq!(profiles_a.active_profile_id, Some(work.id));
+        assert_eq!(profiles_a.profiles, [work]);
+        let accts_a = core_a.accounts_list().unwrap();
+        assert_eq!(
+            accts_a.len(),
+            2,
+            "Device A must have alice + bob without duplicates"
+        );
+        let tags_a: Vec<String> = core_a
+            .list_mail_tags()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(tags_a.contains(&"FromA".to_owned()));
+        assert!(tags_a.contains(&"FromB".to_owned()));
+
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restore_from_remote_writes_safety_snapshot_discards_local_dirty_and_restores_vault_state()
+     {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let stored: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stored_bg = stored.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let stored = stored_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let header_str = String::from_utf8_lossy(&buf[..pos]);
+                            for line in header_str.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else {
+                        return;
+                    };
+                    let header_str = String::from_utf8_lossy(&buf[..end]);
+                    let method = header_str
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().next())
+                        .unwrap_or("");
+                    let body = &buf[end..buf.len().min(end + content_len)];
+                    match method {
+                        "MKCOL" => {
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                        "PUT" => {
+                            *stored.lock().unwrap() = Some(body.to_vec());
+                            let resp = format!(
+                                "HTTP/1.1 201 Created\r\nETag: \"v-{}\"\r\nContent-Length: 0\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        }
+                        "GET" => {
+                            let data = stored.lock().unwrap().clone();
+                            match data {
+                                Some(bytes) => {
+                                    let head = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v-{}\"\r\nContent-Length: {}\r\n\r\n",
+                                        bytes.len(),
+                                        bytes.len()
+                                    );
+                                    let _ = sock.write_all(head.as_bytes()).await;
+                                    let _ = sock.write_all(&bytes).await;
+                                }
+                                None => {
+                                    let _ = sock
+                                        .write_all(
+                                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                                        )
+                                        .await;
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let core =
+            crate::MailxCore::open(dir.path(), secrets.clone(), Handle::current(), noop_events)
+                .unwrap();
+
+        let mut req_alice = make_imap_account_request("alice@example.test", TlsMode::Implicit);
+        req_alice.config.display_name = "Alice Remote".into();
+        let alice = core.create_account(req_alice).unwrap();
+        let remote_tag = core
+            .create_mail_tag(
+                &crate::mail::CreateMailTagRequest {
+                    name: "RemoteTag".into(),
+                    color: "#2563eb".into(),
+                },
+                crate::events::MailChangeSource::User,
+            )
+            .unwrap();
+
+        core.e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Webdav {
+                    url: format!("http://{addr}/dav/"),
+                    remote_path: "mailx/mailx-sync.v1.json".into(),
+                    username: "alice".into(),
+                    password: SecretUpdate::Replace {
+                        value: SecretValue::new("dav-pass".into()),
+                    },
+                    allow_insecure_http: true,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+
+        let init = core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("restore-vault-pass".into()),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(init, E2eeSetupOrUnlockOutcome::Ready { .. }));
+
+        // Make unsynced local mutations: rename remote tag, add a local-only tag, and edit account display name.
+        core.update_mail_tag(
+            &crate::mail::UpdateMailTagRequest {
+                id: remote_tag.id.clone(),
+                name: Some("LocallyRenamed".into()),
+                color: Some("#ef4444".into()),
+            },
+            crate::events::MailChangeSource::User,
+        )
+        .unwrap();
+        core.create_mail_tag(
+            &crate::mail::CreateMailTagRequest {
+                name: "UnsyncedLocalOnly".into(),
+                color: "#16a34a".into(),
+            },
+            crate::events::MailChangeSource::User,
+        )
+        .unwrap();
+        core.update_account_profile(crate::accounts::types::UpdateProfileRequest {
+            account_id: alice.id.clone(),
+            profile: crate::accounts::types::AccountProfileInput {
+                display_name: "Alice Unsynced Local".into(),
+                color: None,
+                sender_name: None,
+                use_provider_icon: true,
+                sync_window: None,
+            },
+        })
+        .unwrap();
+
+        // Restore from remote -> discards unsynced local changes, restores remote vault state,
+        // writes a decryptable local `.mailxbak` safety snapshot first, and clears pending_changes.
+        let restored = core.e2ee_sync().restore_from_remote().await.unwrap();
+        assert_eq!(restored.phase, E2eeSyncPhase::Idle);
+        assert_eq!(restored.pending_changes, 0);
+
+        let tags_after: Vec<String> = core
+            .list_mail_tags()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(tags_after, vec!["RemoteTag".to_owned()]);
+
+        let alice_after = core
+            .accounts_list()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == alice.id)
+            .unwrap();
+        assert_eq!(alice_after.display_name, "Alice Remote");
+
+        // Verify local pre-restore safety snapshot exists and decrypts cleanly with the user's sync passphrase.
+        let backups_dir = dir.path().join("sync-backups");
+        let mut snapshot_files: Vec<PathBuf> = std::fs::read_dir(&backups_dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("before-merge-") && n.ends_with(".mailxbak"))
+            })
+            .collect();
+        assert!(
+            !snapshot_files.is_empty(),
+            "restore_from_remote must write a pre-restore local safety snapshot"
+        );
+        snapshot_files.sort();
+        let snap_bytes = std::fs::read(snapshot_files.last().unwrap()).unwrap();
+        let preview_dir = TempDir::new().unwrap();
+        let preview_svc = AccountService::open(preview_dir.path(), secrets).unwrap();
+        let snap_preview =
+            preview_backup_bytes(&preview_svc, &snap_bytes, "restore-vault-pass").unwrap();
+        assert_eq!(
+            snap_preview.source_kind,
+            Some(E2eeDocumentSource::SafetySnapshot)
+        );
+        assert_eq!(
+            snap_preview.remote_tag_count, 2,
+            "safety snapshot must preserve both local tags from before the restore"
+        );
+
+        server_task.abort();
+    }
+
+    #[test]
+    fn removing_resynced_account_with_prior_removal_receipt_succeeds() {
+        let dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let mut svc = AccountService::open(dir.path(), secrets).unwrap();
+
+        let acct = svc
+            .create(make_imap_account_request(
+                "resync@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let exported = svc
+            .storage()
+            .export_synced_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|(p, _)| p.id == acct.id)
+            .map(|(p, _)| p)
+            .unwrap();
+
+        // 1. Remove the account locally -> writes an `account_removals` receipt.
+        svc.remove(crate::accounts::types::RemoveAccountRequest {
+            account_id: acct.id.clone(),
+            expected_revision: acct.revision,
+            confirm_authoritative_destroy: false,
+        })
+        .unwrap();
+
+        // 2. Re-apply the exact same account UUID via E2EE sync / backup -> clears stale receipt.
+        svc.storage_mut()
+            .apply_synced_account(&exported, "2026-12-10T02:00:00.000Z")
+            .unwrap();
+        let resynced = svc.get(&acct.id).unwrap();
+
+        // Removing the re-applied account must succeed cleanly.
+        svc.remove(crate::accounts::types::RemoveAccountRequest {
+            account_id: resynced.id.clone(),
+            expected_revision: resynced.revision,
+            confirm_authoritative_destroy: false,
+        })
+        .unwrap();
+
+        // 3. Also verify healing of a pre-existing database that already has BOTH a live
+        //    `accounts` row and a stale `account_removals` row for the same UUID.
+        svc.storage_mut()
+            .apply_synced_account(&exported, "2026-12-10T02:01:00.000Z")
+            .unwrap();
+        svc.storage()
+            .db
+            .execute(
+                "INSERT INTO account_removals(account_id, revision, draft_ids) VALUES (?1, 1, '[]')",
+                [&acct.id],
+            )
+            .unwrap();
+        let resynced2 = svc.get(&acct.id).unwrap();
+        svc.remove(crate::accounts::types::RemoveAccountRequest {
+            account_id: resynced2.id,
+            expected_revision: resynced2.revision,
+            confirm_authoritative_destroy: false,
+        })
+        .expect("removing an account with a pre-existing account_removals row must not fail with StorageUnavailable");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn audit_regressions_cover_credential_isolation_dangerous_trust_hmac_privacy_and_natural_key_dedup()
+     {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // 1. Cross-provider SecretUpdate::Keep credential isolation + vault location tracking reset.
+        {
+            let dir = TempDir::new().unwrap();
+            let secrets = Arc::new(MemorySecrets::default());
+            let noop: Events = Arc::new(|_: &CoreEvent| {});
+            let core = crate::MailxCore::open(dir.path(), secrets.clone(), Handle::current(), noop)
+                .unwrap();
+
+            core.e2ee_sync()
+                .save_config(E2eeSyncConfigInput {
+                    backend: Some(E2eeBackendConfigInput::Webdav {
+                        url: "https://dav.example.test/".into(),
+                        remote_path: "mailx/sync.json".into(),
+                        username: "alice".into(),
+                        password: SecretUpdate::Replace {
+                            value: SecretValue::new("webdav-secret".into()),
+                        },
+                        allow_insecure_http: false,
+                        trusted_certificate: None,
+                    }),
+                    categories: model::E2eeSyncCategories::default(),
+                    auto_sync: false,
+                    route: ServiceRoute::Direct,
+                    route_password: SecretUpdate::Keep,
+                })
+                .unwrap();
+            assert_eq!(
+                secrets
+                    .get(BACKEND_CREDENTIAL_SECRET)
+                    .unwrap()
+                    .as_ref()
+                    .map(|s| s.expose_secret()),
+                Some("webdav-secret")
+            );
+            {
+                let sync_mgr = core.e2ee_sync();
+                let svc = lock_service(&sync_mgr.service);
+                svc.storage()
+                    .mark_e2ee_blob_remote_present("blob-1", "blob-1")
+                    .unwrap();
+                svc.storage()
+                    .upsert_e2ee_sync_record(&crate::storage::e2ee_sync::E2eeSyncRecordRow {
+                        record_key: "mail_tag:dummy".into(),
+                        kind: record_kinds::MAIL_TAG.into(),
+                        record_id: "dummy".into(),
+                        hlc: "100-0000-dev".into(),
+                        deleted: false,
+                        deleted_at_ms: None,
+                        dirty: true,
+                        payload_hash: None,
+                    })
+                    .unwrap();
+            }
+
+            // Switching provider with Keep MUST clear old WebDAV password and reset tracking tables.
+            core.e2ee_sync()
+                .save_config(E2eeSyncConfigInput {
+                    backend: Some(E2eeBackendConfigInput::GithubGist {
+                        gist_id: "gist-1".into(),
+                        filename: "mailx-sync.v1.json".into(),
+                        api_url: String::new(),
+                        token: SecretUpdate::Keep,
+                        allow_insecure_http: false,
+                        trusted_certificate: None,
+                    }),
+                    categories: model::E2eeSyncCategories::default(),
+                    auto_sync: false,
+                    route: ServiceRoute::Direct,
+                    route_password: SecretUpdate::Keep,
+                })
+                .unwrap();
+            assert!(
+                secrets.get(BACKEND_CREDENTIAL_SECRET).unwrap().is_none(),
+                "WebDAV password must not leak into GitHub Gist when SecretUpdate::Keep is used"
+            );
+            {
+                let sync_mgr = core.e2ee_sync();
+                let svc = lock_service(&sync_mgr.service);
+                assert!(!svc.storage().is_e2ee_blob_remote_present("blob-1").unwrap());
+                assert!(svc.storage().list_e2ee_sync_records().unwrap().is_empty());
+            }
+
+            // Switching gist_id on same provider also resets tracking tables.
+            core.e2ee_sync()
+                .save_config(E2eeSyncConfigInput {
+                    backend: Some(E2eeBackendConfigInput::GithubGist {
+                        gist_id: "gist-1".into(),
+                        filename: "mailx-sync.v1.json".into(),
+                        api_url: String::new(),
+                        token: SecretUpdate::Replace {
+                            value: SecretValue::new("ghp_tok_1".into()),
+                        },
+                        allow_insecure_http: false,
+                        trusted_certificate: None,
+                    }),
+                    categories: model::E2eeSyncCategories::default(),
+                    auto_sync: false,
+                    route: ServiceRoute::Direct,
+                    route_password: SecretUpdate::Keep,
+                })
+                .unwrap();
+            {
+                let sync_mgr = core.e2ee_sync();
+                let svc = lock_service(&sync_mgr.service);
+                svc.storage()
+                    .mark_e2ee_blob_remote_present("blob-2", "blob-2")
+                    .unwrap();
+                svc.storage()
+                    .upsert_e2ee_sync_record(&crate::storage::e2ee_sync::E2eeSyncRecordRow {
+                        record_key: "mail_tag:dummy2".into(),
+                        kind: record_kinds::MAIL_TAG.into(),
+                        record_id: "dummy2".into(),
+                        hlc: "200-0000-dev".into(),
+                        deleted: false,
+                        deleted_at_ms: None,
+                        dirty: false,
+                        payload_hash: None,
+                    })
+                    .unwrap();
+            }
+            let switched = core
+                .e2ee_sync()
+                .save_config(E2eeSyncConfigInput {
+                    backend: Some(E2eeBackendConfigInput::GithubGist {
+                        gist_id: "gist-2".into(),
+                        filename: "mailx-sync.v1.json".into(),
+                        api_url: String::new(),
+                        token: SecretUpdate::Keep,
+                        allow_insecure_http: false,
+                        trusted_certificate: None,
+                    }),
+                    categories: model::E2eeSyncCategories::default(),
+                    auto_sync: false,
+                    route: ServiceRoute::Direct,
+                    route_password: SecretUpdate::Keep,
+                })
+                .unwrap();
+            assert_eq!(switched.phase, E2eeSyncPhase::Locked);
+            {
+                let sync_mgr = core.e2ee_sync();
+                let svc = lock_service(&sync_mgr.service);
+                assert!(!svc.storage().is_e2ee_blob_remote_present("blob-2").unwrap());
+                assert!(svc.storage().list_e2ee_sync_records().unwrap().is_empty());
+            }
+        }
+
+        // 2. Unconfirmed plaintext account stays NeedsConfirmation across repeated syncs.
+        {
+            let src_dir = TempDir::new().unwrap();
+            let dst_dir = TempDir::new().unwrap();
+            let src_secrets = Arc::new(MemorySecrets::default());
+            let dst_secrets = Arc::new(MemorySecrets::default());
+            let mut src_svc = AccountService::open(src_dir.path(), src_secrets).unwrap();
+            let mut dst_svc = AccountService::open(dst_dir.path(), dst_secrets).unwrap();
+
+            let plain = src_svc
+                .create(make_imap_account_request(
+                    "plain-repeat@example.test",
+                    TlsMode::Plaintext,
+                ))
+                .unwrap();
+            let exported = src_svc
+                .storage()
+                .export_synced_accounts()
+                .unwrap()
+                .into_iter()
+                .find(|(p, _)| p.id == plain.id)
+                .map(|(p, _)| p)
+                .unwrap();
+
+            for ts in ["2026-12-10T03:00:00.000Z", "2026-12-10T03:01:00.000Z"] {
+                dst_svc
+                    .storage_mut()
+                    .apply_synced_account(&exported, ts)
+                    .unwrap();
+                let acct = dst_svc.get(&plain.id).unwrap();
+                match acct.authentication {
+                    AccountAuthenticationSummary::Password(p) => {
+                        assert_eq!(
+                            p.imap.trust,
+                            CredentialTrust::NeedsConfirmation,
+                            "unconfirmed plaintext IMAP must stay NeedsConfirmation on repeated sync ({ts})"
+                        );
+                        assert_eq!(
+                            p.smtp.trust,
+                            CredentialTrust::NeedsConfirmation,
+                            "unconfirmed plaintext SMTP must stay NeedsConfirmation on repeated sync ({ts})"
+                        );
+                    }
+                    other => panic!("unexpected auth summary: {other:?}"),
+                }
+            }
+        }
+
+        // 3. Separate IMAP / SMTP passwords never swap across secret roundtrip.
+        {
+            let src_dir = TempDir::new().unwrap();
+            let dst_dir = TempDir::new().unwrap();
+            let src_secrets = Arc::new(MemorySecrets::default());
+            let dst_secrets = Arc::new(MemorySecrets::default());
+            let mut src_svc = AccountService::open(src_dir.path(), src_secrets.clone()).unwrap();
+            let src_settings = SettingsStore::open(src_dir.path()).unwrap();
+            let mut dst_svc = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
+            let dst_settings = SettingsStore::open(dst_dir.path()).unwrap();
+
+            let mut req = make_imap_account_request("sep@example.test", TlsMode::Implicit);
+            req.config.authentication = AuthenticationInput::Password {
+                credentials: PasswordAuthenticationInput::Separate {
+                    imap_password: SecretUpdate::Replace {
+                        value: SecretValue::new("imap-only-pw".into()),
+                    },
+                    smtp_password: SecretUpdate::Replace {
+                        value: SecretValue::new("smtp-only-pw".into()),
+                    },
+                },
+            };
+            let created = src_svc.create(req).unwrap();
+
+            let bak = export_backup_bytes(
+                &src_svc,
+                &src_settings,
+                &*src_secrets,
+                "sep-pass",
+                true,
+                E2eeDocumentSource::ManualBackup,
+                Some(KdfParams::generate_fast_for_test().unwrap()),
+            )
+            .unwrap();
+            import_backup_bytes(
+                &mut dst_svc,
+                &dst_settings,
+                &*dst_secrets,
+                dst_dir.path(),
+                &bak,
+                "sep-pass",
+                E2eeMergeStrategy::Merge,
+            )
+            .unwrap();
+
+            let (_, (imap_ref, smtp_ref, _)) = dst_svc
+                .storage()
+                .export_synced_accounts()
+                .unwrap()
+                .into_iter()
+                .find(|(p, _)| p.id == created.id)
+                .unwrap();
+            let imap_pw = dst_secrets
+                .get(imap_ref.as_deref().unwrap())
+                .unwrap()
+                .unwrap();
+            let smtp_pw = dst_secrets
+                .get(smtp_ref.as_deref().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(imap_pw.expose_secret(), "imap-only-pw");
+            assert_eq!(smtp_pw.expose_secret(), "smtp-only-pw");
+        }
+
+        // 4. Case-insensitive mail_tags dedup + invalid color guard + sender_identities natural-key dedup & alias SMTP retirement.
+        {
+            let dir = TempDir::new().unwrap();
+            let secrets = Arc::new(MemorySecrets::default());
+            let mut svc = AccountService::open(dir.path(), secrets).unwrap();
+
+            // 4a. Tags
+            let local_tag = svc
+                .create_mail_tag(&crate::mail::CreateMailTagRequest {
+                    name: "urgent".into(),
+                    color: "#2563eb".into(),
+                })
+                .unwrap();
+            let remote_tag_id = Uuid::new_v4().to_string();
+            svc.storage_mut()
+                .apply_synced_mail_tag(
+                    &crate::storage::e2ee_sync::SyncedMailTagPayload {
+                        id: remote_tag_id.clone(),
+                        name: "URGENT".into(),
+                        color: "#dc2626".into(),
+                        sort_order: 2,
+                    },
+                    "2026-12-10T03:02:00.000Z",
+                )
+                .expect("case-insensitive duplicate mail_tag must merge cleanly");
+            let tags = svc.list_mail_tags().unwrap();
+            assert_eq!(tags.len(), 1);
+            assert_eq!(tags[0].id, remote_tag_id);
+            assert_ne!(tags[0].id, local_tag.id);
+            assert_eq!(tags[0].color, "#dc2626");
+
+            let bad_tag_err = svc
+                .storage_mut()
+                .apply_synced_mail_tag(
+                    &crate::storage::e2ee_sync::SyncedMailTagPayload {
+                        id: Uuid::new_v4().to_string(),
+                        name: "BadColor".into(),
+                        color: "not-a-color".into(),
+                        sort_order: 3,
+                    },
+                    "2026-12-10T03:02:01.000Z",
+                )
+                .unwrap_err();
+            assert_eq!(bad_tag_err.code, ErrorCode::SyncCorruptData);
+
+            // 4b. Sender identities natural-key dedup & alias SMTP retirement
+            let acct = svc
+                .create(make_imap_account_request(
+                    "owner@example.test",
+                    TlsMode::Implicit,
+                ))
+                .unwrap();
+            let profiles_before: i64 = svc
+                .storage()
+                .db
+                .query_row(
+                    "SELECT COUNT(*) FROM auth_profiles WHERE account_id = ?1",
+                    [&acct.id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let id_1 = Uuid::new_v4().to_string();
+            let id_2 = Uuid::new_v4().to_string();
+            svc.storage_mut()
+                .apply_synced_identity(
+                    &crate::storage::e2ee_sync::SyncedIdentityPayload {
+                        id: id_1.clone(),
+                        account_id: acct.id.clone(),
+                        address: "Alias@Example.test".into(),
+                        sender_name: Some("Alias One".into()),
+                        reply_to: None,
+                        bcc: vec![],
+                        is_wildcard: false,
+                        hidden: false,
+                        is_default: false,
+                        smtp: Some(ConnectionConfig {
+                            host: "alias-smtp.example.test".into(),
+                            port: 465,
+                            tls: TlsMode::Implicit,
+                            username: "alias@example.test".into(),
+                            trusted_certificate: None,
+                        }),
+                        has_dangerous_connection: false,
+                    },
+                    "2026-12-10T03:03:00.000Z",
+                )
+                .unwrap();
+            svc.storage_mut()
+                .apply_synced_identity(
+                    &crate::storage::e2ee_sync::SyncedIdentityPayload {
+                        id: id_2.clone(),
+                        account_id: acct.id.clone(),
+                        address: "alias@example.test".into(),
+                        sender_name: Some("Alias Two".into()),
+                        reply_to: None,
+                        bcc: vec![],
+                        is_wildcard: false,
+                        hidden: false,
+                        is_default: false,
+                        smtp: Some(ConnectionConfig {
+                            host: "alias-smtp.example.test".into(),
+                            port: 465,
+                            tls: TlsMode::Implicit,
+                            username: "alias@example.test".into(),
+                            trusted_certificate: None,
+                        }),
+                        has_dangerous_connection: false,
+                    },
+                    "2026-12-10T03:03:05.000Z",
+                )
+                .expect("duplicate (account_id, lower(address)) identity must deduplicate cleanly");
+            svc.storage_mut().delete_synced_identity(&id_2).unwrap();
+            let profiles_after: i64 = svc
+                .storage()
+                .db
+                .query_row(
+                    "SELECT COUNT(*) FROM auth_profiles WHERE account_id = ?1",
+                    [&acct.id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                profiles_after, profiles_before,
+                "retiring deleted alias identity SMTP must not leave orphan auth_profiles"
+            );
+        }
+
+        // 5 & 6. End-to-end WebDAV sync: sender_rule 4-col roundtrip + HMAC privacy + tombstone deletion
+        //        + clear_remote_secrets disables categories.secrets and writes secret tombstones.
+        {
+            let stored: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stored_bg = stored.clone();
+            let server_task = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let stored = stored_bg.clone();
+                    tokio::spawn(async move {
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 8192];
+                        let mut header_end = None;
+                        let mut content_len = 0usize;
+                        loop {
+                            let n = sock.read(&mut tmp).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end.is_none()
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = Some(pos + 4);
+                                let header_str = String::from_utf8_lossy(&buf[..pos]);
+                                for line in header_str.lines() {
+                                    if let Some((k, v)) = line.split_once(':')
+                                        && k.eq_ignore_ascii_case("content-length")
+                                    {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            if let Some(end) = header_end
+                                && buf.len() >= end + content_len
+                            {
+                                break;
+                            }
+                        }
+                        let Some(end) = header_end else {
+                            return;
+                        };
+                        let header_str = String::from_utf8_lossy(&buf[..end]);
+                        let method = header_str
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().next())
+                            .unwrap_or("");
+                        let body = &buf[end..buf.len().min(end + content_len)];
+                        match method {
+                            "MKCOL" => {
+                                let _ = sock
+                                    .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+                                    .await;
+                            }
+                            "PUT" => {
+                                *stored.lock().unwrap() = Some(body.to_vec());
+                                let resp = format!(
+                                    "HTTP/1.1 201 Created\r\nETag: \"v-{}\"\r\nContent-Length: 0\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = sock.write_all(resp.as_bytes()).await;
+                            }
+                            "GET" => {
+                                let data = stored.lock().unwrap().clone();
+                                match data {
+                                    Some(bytes) => {
+                                        let head = format!(
+                                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v-{}\"\r\nContent-Length: {}\r\n\r\n",
+                                            bytes.len(),
+                                            bytes.len()
+                                        );
+                                        let _ = sock.write_all(head.as_bytes()).await;
+                                        let _ = sock.write_all(&bytes).await;
+                                    }
+                                    None => {
+                                        let _ = sock
+                                            .write_all(
+                                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                                            )
+                                            .await;
+                                    }
+                                }
+                            }
+                            _ => {
+                                let _ = sock
+                                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                    .await;
+                            }
+                        }
+                    });
+                }
+            });
+
+            let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+            let dir_a = TempDir::new().unwrap();
+            let dir_b = TempDir::new().unwrap();
+            let secrets_a = Arc::new(MemorySecrets::default());
+            let secrets_b = Arc::new(MemorySecrets::default());
+            let core_a = crate::MailxCore::open(
+                dir_a.path(),
+                secrets_a,
+                Handle::current(),
+                noop_events.clone(),
+            )
+            .unwrap();
+            let core_b =
+                crate::MailxCore::open(dir_b.path(), secrets_b, Handle::current(), noop_events)
+                    .unwrap();
+
+            core_a
+                .create_account(make_imap_account_request(
+                    "sec@example.test",
+                    TlsMode::Implicit,
+                ))
+                .unwrap();
+            let cats_with_secrets = model::E2eeSyncCategories {
+                secrets: true,
+                ..model::E2eeSyncCategories::default()
+            };
+            let make_cfg = |cats: model::E2eeSyncCategories| E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Webdav {
+                    url: format!("http://{addr}/dav/"),
+                    remote_path: "mailx/mailx-sync.v1.json".into(),
+                    username: "alice".into(),
+                    password: SecretUpdate::Replace {
+                        value: SecretValue::new("dav-pass".into()),
+                    },
+                    allow_insecure_http: true,
+                    trusted_certificate: None,
+                }),
+                categories: cats,
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            };
+
+            core_a
+                .e2ee_sync()
+                .save_config(make_cfg(cats_with_secrets.clone()))
+                .unwrap();
+            core_a
+                .e2ee_sync()
+                .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                    passphrase: SecretValue::new("audit-pass".into()),
+                    confirm_merge: None,
+                })
+                .await
+                .unwrap();
+
+            // Set 4-column sender rule (triggers notify_e2ee_dirty with raw email) and sync.
+            core_a
+                .set_sender_rule(
+                    "private-vip@example.test",
+                    crate::mail::SenderRuleState {
+                        is_priority: false,
+                        is_blocked: false,
+                        category_override: Some(crate::mail::MailCategory::Newsletters),
+                        show_in_main_list: true,
+                    },
+                )
+                .unwrap();
+            core_a.e2ee_sync().run_now().await.unwrap();
+
+            // Inspect raw cloud JSON: raw sender email MUST NEVER appear in plaintext outer keys.
+            let raw_doc = String::from_utf8(stored.lock().unwrap().clone().unwrap()).unwrap();
+            assert!(
+                !raw_doc
+                    .to_ascii_lowercase()
+                    .contains("private-vip@example.test"),
+                "raw sender email must never leak into cloud SyncDocument JSON"
+            );
+
+            // Device B unlocks & pulls the 4-column sender rule.
+            core_b
+                .e2ee_sync()
+                .save_config(make_cfg(model::E2eeSyncCategories::default()))
+                .unwrap();
+            core_b
+                .e2ee_sync()
+                .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                    passphrase: SecretValue::new("audit-pass".into()),
+                    confirm_merge: None,
+                })
+                .await
+                .unwrap();
+            let rules_b = core_b.list_sender_rules().unwrap();
+            let synced_rule = rules_b
+                .rules
+                .iter()
+                .find(|r| r.address == "private-vip@example.test")
+                .expect("Device B must receive synced 4-column sender rule");
+            assert_eq!(
+                synced_rule.category_override,
+                Some(crate::mail::MailCategory::Newsletters)
+            );
+            assert!(synced_rule.show_in_main_list);
+
+            // Delete sender rule on Device A -> tombstone syncs and removes it on Device B.
+            core_a
+                .set_sender_rule(
+                    "private-vip@example.test",
+                    crate::mail::SenderRuleState::default(),
+                )
+                .unwrap();
+            core_a.e2ee_sync().run_now().await.unwrap();
+            let raw_doc_after_del =
+                String::from_utf8(stored.lock().unwrap().clone().unwrap()).unwrap();
+            assert!(
+                !raw_doc_after_del
+                    .to_ascii_lowercase()
+                    .contains("private-vip@example.test"),
+                "raw sender email must never leak into cloud tombstone keys"
+            );
+            core_b.e2ee_sync().run_now().await.unwrap();
+            let rules_b_after = core_b.list_sender_rules().unwrap();
+            assert!(
+                !rules_b_after
+                    .rules
+                    .iter()
+                    .any(|r| r.address == "private-vip@example.test"),
+                "Device B must delete sender rule when remote HMAC tombstone arrives"
+            );
+
+            // clear_remote_secrets disables categories.secrets and does not re-upload secrets on follow-up sync.
+            let cleared = core_a.e2ee_sync().clear_remote_secrets().await.unwrap();
+            assert!(
+                !cleared.categories.secrets,
+                "clear_remote_secrets must turn off categories.secrets locally"
+            );
+            core_a.e2ee_sync().run_now().await.unwrap();
+            let doc_after_clear: SyncDocument =
+                serde_json::from_slice(&stored.lock().unwrap().clone().unwrap()).unwrap();
+            let active_secrets = doc_after_clear
+                .records
+                .values()
+                .filter(|env| env.kind.starts_with("secret_") && !env.deleted)
+                .count();
+            assert_eq!(
+                active_secrets, 0,
+                "follow-up sync after clear_remote_secrets must not re-upload active secret records"
+            );
+
+            server_task.abort();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gh_cli_token_resolution_and_official_host_danger_gating_work_as_designed() {
+        let dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let core =
+            crate::MailxCore::open(dir.path(), secrets.clone(), Handle::current(), noop).unwrap();
+
+        // 1. Official managed hosts MUST reject allow_insecure_http and trusted_certificate.
+        let fake_pin = Some("a".repeat(64));
+        for bad_input in [
+            E2eeBackendConfigInput::GithubGist {
+                gist_id: String::new(),
+                filename: "mailx-sync.v1.json".into(),
+                api_url: "https://api.github.com".into(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            },
+            E2eeBackendConfigInput::Gitee {
+                gist_id: String::new(),
+                filename: "mailx-sync.v1.json".into(),
+                api_url: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: false,
+                trusted_certificate: fake_pin.clone(),
+            },
+            E2eeBackendConfigInput::Gitea {
+                server_url: "https://gitea.com".into(),
+                repo: "alice/backup".into(),
+                file_path: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            },
+            E2eeBackendConfigInput::Gitlab {
+                server_url: String::new(),
+                repo: "alice/backup".into(),
+                file_path: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: false,
+                trusted_certificate: fake_pin.clone(),
+            },
+            E2eeBackendConfigInput::Cnb {
+                server_url: "https://cnb.cool".into(),
+                repo: "alice/backup".into(),
+                file_path: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            },
+        ] {
+            let err = core
+                .e2ee_sync()
+                .save_config(E2eeSyncConfigInput {
+                    backend: Some(bad_input),
+                    categories: model::E2eeSyncCategories::default(),
+                    auto_sync: false,
+                    route: ServiceRoute::Direct,
+                    route_password: SecretUpdate::Keep,
+                })
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Validation);
+        }
+
+        // Custom self-hosted Gitea with HTTP or cert pin IS accepted.
+        let saved_self_hosted = core
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Gitea {
+                    server_url: "https://git.internal.lan".into(),
+                    repo: "alice/mailx-backup".into(),
+                    file_path: "mailx/mailx-sync.v1.json".into(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new("gitea_pat".into()),
+                    },
+                    allow_insecure_http: false,
+                    trusted_certificate: fake_pin,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        assert!(matches!(
+            saved_self_hosted.backend,
+            Some(E2eeBackendSummary::Gitea {
+                trusted_certificate: Some(_),
+                ..
+            })
+        ));
+
+        // 2. Hostname mapping for `gh auth token --hostname <host>` + zero-stored-token resolution.
+        assert_eq!(github_cli_hostname(""), "github.com");
+        assert_eq!(github_cli_hostname("https://api.github.com"), "github.com");
+        assert_eq!(
+            github_cli_hostname("https://ghe.corp.test/api/v3"),
+            "ghe.corp.test"
+        );
+
+        let requested_hosts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let hosts_bg = requested_hosts.clone();
+        core.e2ee_sync()
+            .set_github_cli_token_resolver(Arc::new(move |host| {
+                hosts_bg.lock().unwrap().push(host.to_owned());
+                Ok(SecretValue::new("gho_from_cli".into()))
+            }));
+
+        // Save GitHub Gist with empty token -> never stores a PAT in SecretStore.
+        let status = core
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::GithubGist {
+                    gist_id: String::new(),
+                    filename: "mailx-sync.v1.json".into(),
+                    api_url: String::new(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new(String::new()),
+                    },
+                    allow_insecure_http: false,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        assert!(secrets.get(BACKEND_CREDENTIAL_SECRET).unwrap().is_none());
+        assert!(matches!(
+            status.backend,
+            Some(E2eeBackendSummary::GithubGist {
+                credential_configured: false,
+                ..
+            })
+        ));
+
+        // Test connection with cleared token invokes `gh` CLI resolver for `github.com` (and GHE host).
+        let _ = core
+            .e2ee_sync()
+            .test_connection(E2eeConnectionTestInput {
+                backend: E2eeBackendConfigInput::GithubGist {
+                    gist_id: String::new(),
+                    filename: "mailx-sync.v1.json".into(),
+                    api_url: String::new(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new(String::new()),
+                    },
+                    allow_insecure_http: false,
+                    trusted_certificate: None,
+                },
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .await
+            .unwrap();
+        let seen = requested_hosts.lock().unwrap().clone();
+        assert_eq!(seen, vec!["github.com".to_owned()]);
+    }
+}

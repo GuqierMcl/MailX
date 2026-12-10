@@ -79,5 +79,18 @@
   "aiInvalidResponse": "服务商返回的内容无法使用",
   "assistantDisabled": "助手已关闭",
   "assistantBusy": "助手正忙",
-  "assistantContextFull": "对话太长了"
+  "assistantContextFull": "对话太长了",
+  "syncNotConfigured": "还没有配置同步后端，请先在同步与备份设置中填写。",
+  "syncLocked": "同步保险库尚未解锁，请输入同步口令。",
+  "syncPassphraseInvalid": "同步口令不正确，无法解密远端或备份数据。",
+  "syncVaultIncompatible": "远端同步或备份格式版本高于当前 MailX，请升级后再试。",
+  "syncCorruptData": "同步或备份数据校验失败，内容可能已损坏或被篡改，本地数据已保留。",
+  "syncRemoteConflict": "远端同步文件同时被其他设备修改，请稍后重试。",
+  "syncAuthFailed": "同步后端拒绝了认证，请检查账号、密钥或访问令牌。",
+  "syncNetwork": "暂时连不上同步后端，请检查网络和地址。",
+  "syncProxy": "无法通过同步路由设置的代理连接后端，请检查代理设置。",
+  "syncTls": "无法与同步后端建立安全连接，请检查证书或加密设置。",
+  "syncCertificate": "同步后端的证书不受系统信任，请测试连接并核对指纹后再决定是否信任。",
+  "syncTimeout": "同步后端响应超时，请稍后重试。",
+  "syncUnavailable": "同步后端暂时不可用或配额不足，请稍后重试。"
 }

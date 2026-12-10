@@ -109,6 +109,8 @@ desktop_rpc_commands!(
     // contacts
     contacts_list_aggregations,
     contacts_set_aggregation,
+    contacts_rename_aggregation,
+    contacts_inspect_aggregation,
     contacts_list_sender_rules,
     contacts_set_sender_rule,
     contacts_suggest,
@@ -144,6 +146,17 @@ desktop_rpc_commands!(
     ai_list_models,
     ai_test,
     ai_provider_icon,
+    // e2ee sync
+    e2ee_sync_status,
+    e2ee_sync_save_config,
+    e2ee_sync_test_connection,
+    e2ee_sync_setup_or_unlock,
+    e2ee_sync_run_now,
+    e2ee_sync_restore_from_remote,
+    e2ee_sync_lock,
+    e2ee_sync_disconnect,
+    e2ee_sync_change_passphrase,
+    e2ee_sync_clear_remote_secrets,
 );
 
 pub(crate) fn parse<T: DeserializeOwned>(body: &InvokeBody) -> Result<T, AppError> {
@@ -1668,6 +1681,176 @@ pub(crate) async fn notifications_preview_sound(
     Ok(respond(
         args.map(|args| crate::notifications::preview(args.sound)),
     ))
+}
+
+#[tauri::command]
+pub(crate) async fn e2ee_backup_export(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<crate::attachment_save::SaveOutcome>, ()> {
+    use crate::attachment_save::{SaveOutcome, with_extension_if_missing, write_atomically};
+    use tauri_plugin_dialog::DialogExt;
+
+    let args = authorize(&window, "e2ee_backup_export")
+        .and_then(|_| parse::<WriteArgs<mailx_core::E2eeBackupExportRequest>>(request.body()));
+    let result = async {
+        let args = args?;
+        let req = args.request;
+        let bytes = state
+            .run(move |core| {
+                core.e2ee_sync()
+                    .export_backup(&req.passphrase, req.include_secrets)
+            })
+            .await?;
+        let default_name = format!(
+            "mailx-backup-{}.mailxbak",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        );
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("MailX Backup", &["mailxbak"])
+            .set_file_name(default_name)
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(SaveOutcome::Cancelled);
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination = with_extension_if_missing(destination, "mailxbak");
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(SaveOutcome::Saved)
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn e2ee_backup_pick(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Option<mailx_core::E2eePickedBackup>>, ()> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let args =
+        authorize(&window, "e2ee_backup_pick").and_then(|_| parse::<EmptyArgs>(request.body()));
+    let result = async {
+        let _ = args?;
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("MailX Backup", &["mailxbak"])
+            .pick_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        let path = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let meta =
+            std::fs::metadata(&path).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        if meta.len() > mailx_core::MAX_BACKUP_FILE_BYTES {
+            return Err(AppError::validation("backup"));
+        }
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("backup.mailxbak")
+            .to_owned();
+        let backup_token = state.register_staged_backup(path);
+        Ok(Some(mailx_core::E2eePickedBackup {
+            backup_token,
+            file_name,
+            size_bytes: meta.len(),
+        }))
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn e2ee_backup_preview(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::E2eeMergePreview>, ()> {
+    let args = authorize(&window, "e2ee_backup_preview")
+        .and_then(|_| parse::<WriteArgs<mailx_core::E2eeBackupPreviewRequest>>(request.body()));
+    let result = async {
+        let req = args?.request;
+        let path = state
+            .resolve_staged_backup(&req.backup_token)
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let bytes = tauri::async_runtime::spawn_blocking(move || {
+            let meta = std::fs::metadata(&path)
+                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+            if meta.len() > mailx_core::MAX_BACKUP_FILE_BYTES {
+                return Err(AppError::validation("backup"));
+            }
+            std::fs::read(&path).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        state
+            .run(move |core| core.e2ee_sync().preview_backup(&bytes, &req.passphrase))
+            .await
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn e2ee_backup_import(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::E2eeBackupImportOutcome>, ()> {
+    let args = authorize(&window, "e2ee_backup_import")
+        .and_then(|_| parse::<WriteArgs<mailx_core::E2eeBackupImportRequest>>(request.body()));
+    let result = async {
+        let req = args?.request;
+        let path = state
+            .resolve_staged_backup(&req.backup_token)
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let bytes = tauri::async_runtime::spawn_blocking(move || {
+            let meta = std::fs::metadata(&path)
+                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+            if meta.len() > mailx_core::MAX_BACKUP_FILE_BYTES {
+                return Err(AppError::validation("backup"));
+            }
+            std::fs::read(&path).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        state
+            .run(move |core| {
+                core.e2ee_sync()
+                    .import_backup(&bytes, &req.passphrase, req.strategy)
+            })
+            .await
+    }
+    .await;
+    Ok(respond(result))
 }
 
 #[cfg(test)]

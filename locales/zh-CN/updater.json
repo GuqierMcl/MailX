@@ -47,6 +47,10 @@
   "restartFailed": "无法重启，请重试。",
   "autoUpdate": "自动更新",
   "autoUpdateDescription": "自动下载新版本，完成后提醒你重启，也会在退出时安装。不会自动重启；关闭后仍会检查更新。",
+  "source": "更新源",
+  "sourceDescription": "检查和下载更新使用的地址。所选源不可用时会自动尝试另一源。",
+  "sourceGithub": "官方源（GitHub）",
+  "sourceCnb": "国内源（CNB）",
   "installFailed": "更新未能安装。请重试以重新准备更新，或从 GitHub 下载安装包。",
   "indicatorFailed": "更新至 {{version}} 需要处理"
 }

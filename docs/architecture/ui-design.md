@@ -8,7 +8,7 @@
 
 从导航或命令面板打开设置窗口时，默认选中第一项“通用”；需要定位到特定设置页的入口仍通过 `SettingsTarget.section` 指定目标。“邮件”分组下的“收信 / Receiving”页集中管理聚焦收件箱、同步与离线缓存、阅读状态与附件偏好，“增强 / Enhancements”页集中管理收件箱横滑操作、日程与待办高亮以及验证码自动复制/清理等辅助功能；这类邮件偏好不放进覆盖整个应用的通用设置。
 
-文字平滑在所有屏幕密度下统一使用 `-webkit-font-smoothing: antialiased`，不按密度切换：动画层绘制时 WebKit 不叠加 macOS 的字形加粗，动画结束后又恢复，按密度关掉会让每次淡入后字重跳变一次。代价是 macOS 1x 屏幕上字形偏细（在本应用 webview 实测，浅色下墨量约少 15%，深色下约少 32%）；由 `frontend/src/index.css` 在 1x 且 `data-os="macos"` 时对每个文本元素加 `-webkit-text-stroke` 补回，浅色 0.014em、深色 0.034em，实测在 11–18px 与 600 字重下与默认渲染相差 2% 以内，图标、emoji 和 Retina 屏不受影响。必须作用到元素而非根节点：`em` 与 `currentColor` 在声明处解析，写在根上会给深色背景上的白字加一圈黑边。Windows 端 DirectWrite 依赖 ClearType 子像素抗锯齿与 TrueType Hinting，不加 `-webkit-text-stroke`（否则会退化为灰度路径描边并糊掉汉字网格对齐）：默认界面字体栈在 Windows 下将 `Microsoft YaHei UI` / `Microsoft YaHei` 排在 `PingFang SC` 之前，防止系统中安装的苹方（无 TrueType Hinting 或仅装了细体单字重）抢占中文渲染导致 400 / 500 字重发虚，且用户自选不含通用族的界面字体时自动去重追加当前平台默认回退链（选纯西文字体时中文仍回退到对应平台原生黑体而非裸 `sans-serif`）；`1dppx–1.3dppx`（100%–125% 缩放）且 `data-os="windows"` 时微调 `--muted-foreground` 对比度以弥补小字号灰字在 RGB 子像素下的衰减；弹窗（`DialogContent` / `AlertDialogContent`）使用 `inset` + `margin: auto` 盒对齐替代 `-translate-x-1/2 -translate-y-1/2` 居中，避免奇数视口尺寸下的半像素插值模糊，并为圆角裁切弹窗内的主内容区保留独立不透明合成层以维持 ClearType。`data-os` 只在桌面外壳中设置，规则也只在已实测的环境生效。
+文字平滑在所有屏幕密度下统一使用 `-webkit-font-smoothing: antialiased`，不按密度切换：动画层绘制时 WebKit 不叠加 macOS 的字形加粗，动画结束后又恢复，按密度关掉会让每次淡入后字重跳变一次。代价是 macOS 1x 屏幕上字形偏细（在本应用 webview 实测，浅色下墨量约少 15%，深色下约少 32%）；由 `frontend/src/index.css` 在 1x 且 `data-os="macos"` 时对每个文本元素加 `-webkit-text-stroke` 补回，浅色 0.014em、深色 0.034em，实测在 11–18px 与 600 字重下与默认渲染相差 2% 以内，图标、emoji 和 Retina 屏不受影响。必须作用到元素而非根节点：`em` 与 `currentColor` 在声明处解析，写在根上会给深色背景上的白字加一圈黑边。Windows 端 DirectWrite 依赖 ClearType 子像素抗锯齿与 TrueType Hinting，不加 `-webkit-text-stroke`（否则会退化为灰度路径描边并糊掉汉字网格对齐）：默认界面字体栈在 Windows 下将 `Microsoft YaHei UI` / `Microsoft YaHei` 排在 `PingFang SC` 之前，防止系统中安装的苹方（无 TrueType Hinting 或仅装了细体单字重）抢占中文渲染导致 400 / 500 字重发虚，且用户自选不含通用族的界面字体时自动去重追加当前平台默认回退链（选纯西文字体时中文仍回退到对应平台原生黑体而非裸 `sans-serif`）；`1dppx–1.3dppx`（100%–125% 缩放）且 `data-os="windows"` 时微调 `--muted-foreground` 对比度以弥补小字号灰字在 RGB 子像素下的衰减；弹窗（`DialogContent` / `AlertDialogContent`）通过全屏 `Viewport`（`fixed inset-0 flex`）配合弹窗自身 `relative` + `margin: auto` 盒对齐替代 `-translate-x-1/2 -translate-y-1/2` 居中，既避免奇数视口尺寸下的半像素插值模糊，也避免 WebKit 在 `fixed` + `top/bottom: 0` + `height: fit-content` 下将自适应高度弹窗拉伸至全屏高度，并为圆角裁切弹窗内的主内容区保留独立不透明合成层以维持 ClearType。`data-os` 只在桌面外壳中设置，规则也只在已实测的环境生效。
 
 ## 总体结构
 
@@ -119,8 +119,8 @@
 
 `MailSidebar` 从上到下：
 
-- **写邮件**。
 - **邮箱分组**位于侧栏顶部。有多个邮箱账号或已有自定义分组时显示。展开时显示分组名，侧栏收起时显示一个带提示的图标。
+- **写邮件**。
 - **顶部（无分组标题）**：每一行都是跨当前分组账号的视图。“全部账号”包含所有邮箱账号。顶部视图包括收件箱（未读数，计数未知时显示“—”）、星标（不显示数字）、已延后（仅在存在活跃延后邮件或正在查看该视图时动态出现，显示活跃延后数）、草稿（本机草稿，显示数量）、已发送、发件箱（只在有未完成的发送时出现），以及默认收起的“更多”。“更多”里是归档（本机归档，`{ kind: 'archived', accountId: null }`，显示已归档未读数）、垃圾邮件（只显示圆点，从不计数）和已删除。“更多”的展开状态记在 `localStorage` 的 `mailx.sidebar.expanded`。
 - **按账号展开**：收件箱、已延后、已发送、归档、垃圾邮件、已删除在有两个及以上账号具备对应文件夹（或延后邮件）时，行尾有箭头按钮（悬停、聚焦或已展开时显示，数字随之左移而不被遮住），展开后按账号显示顺序列出每个账号的那个文件夹，带账号头像；收件箱子行显示该文件夹未读数，已延后子行显示该账号延后数，垃圾邮件子行只显示圆点。默认收起，状态同样记在 `mailx.sidebar.expanded`。只有一个账号时不显示箭头，该账号的文件夹在账号树里。
 - **“邮箱”分组**：每个账号一行，保留头像、同步状态与手动刷新、同步失败图标。账号默认折叠，用户展开的账号记在 `mailx.sidebar.expanded`；展开后是该账号的完整文件夹树，收件箱之后是该账号的本机“已归档”与（存在延后邮件或当前选中时的）本机“已延后”，有子文件夹的文件夹默认展开，用户收起的记在 `mailx.sidebar.collapsed`。收件箱、已发送、垃圾邮件、已删除用统一名称和图标；服务器上的草稿和归档文件夹用服务器上的原名和普通文件夹图标，不加“（服务器）”等后缀，所以不会与顶部的本机“草稿”“归档”重名。垃圾邮件、已删除、草稿和已发送文件夹不显示未读数字（垃圾邮件仅显示圆点），也不计入账号行的未读数；账号行的未读数是该账号其余文件夹之和。尚未取得文件夹列表的账号直接显示“正在同步文件夹…”或“暂无文件夹”，不是折叠按钮。

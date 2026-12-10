@@ -13,6 +13,7 @@ import {
   MailOpen01Icon,
   MailReply01Icon,
   MailReplyAll01Icon,
+  PencilEdit02Icon,
   StarIcon,
   UnavailableIcon,
   UserMultiple02Icon,
@@ -58,6 +59,8 @@ export type EmailMenuCallbacks = {
   onViewContact?: (email: EmailSummary) => void
   /** Turns grouping of the sender's mail on or off. */
   onAggregate?: (email: EmailSummary, aggregate: boolean) => void
+  /** Edits the local custom display name of an aggregated sender group row. */
+  onRenameAggregation?: (email: EmailSummary) => void
   /** Whether the sender's mail is already grouped. */
   isAggregated?: (email: EmailSummary) => boolean
   /** Marks or unmarks the sender as priority. */
@@ -81,7 +84,7 @@ export type EmailMenuCallbacks = {
   onMarkCategoryRead?: (category: 'notifications' | 'newsletters', unreadCount: number) => void
   onArchiveCategory?: (category: 'notifications' | 'newsletters') => void
   /** The sender whose contact view is on screen, if any; "view" is not offered for it again. */
-  viewingContact?: string | null
+  viewingContact?: string | { address: string; senderName?: string | null } | null
   /** Local tags catalog for right-click tagging submenu. */
   tags?: MailTag[]
   /** Attaches or removes one local tag on the message. */
@@ -94,12 +97,12 @@ export type EmailMenuCallbacks = {
 export type MoveMenu = Pick<EmailMenuCallbacks, 'onMove' | 'canMove' | 'onMoveToInbox' | 'canMoveToInbox' | 'onSaveToLocal' | 'canSaveToLocal' | 'onExportLocal' | 'canExportLocal'>
 
 export type EmailMenuAction = {
-  kind: 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'priority' | 'unpriority' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
+  kind: 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
   label:
     | 'mail:openMessage' | 'mail:reply' | 'mail:replyAll' | 'mail:forward'
     | 'mail:markRead' | 'mail:markUnread' | 'mail:star' | 'mail:unstar'
     | 'mail:archive' | 'mail:unarchive' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:saveToLocal' | 'mail:exportEml' | 'mail:delete' | 'mail:removeLocalCopy'
-    | 'mail:viewContactMail' | 'mail:aggregateContact' | 'mail:unaggregateContact'
+    | 'mail:viewContactMail' | 'mail:aggregateContact' | 'mail:unaggregateContact' | 'mail:renameAggregatedContact'
     | 'mail:markPriority' | 'mail:unmarkPriority' | 'mail:blockSender' | 'mail:unblockSender'
   icon: IconSvgElement
   destructive?: boolean
@@ -113,7 +116,7 @@ export type EmailMenuAction = {
  * star, archive, delete or contact items, only removal from this device. Empty groups are dropped.
  */
 export function emailMenuActions(email: EmailSummary, available: EmailMenuCallbacks): EmailMenuAction[][] {
-  const { onOpen, onRespond, onFlag, onArchive, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onRemoveLocal, canArchive, onViewContact, onAggregate, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
+  const { onOpen, onRespond, onFlag, onArchive, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
   const localOnly = email.localOnly
   const open: EmailMenuAction[] = onOpen ? [{ kind: 'open', label: 'mail:openMessage', icon: ViewIcon, run: () => onOpen(email) }] : []
   const respond: EmailMenuAction[] = onRespond
@@ -127,8 +130,21 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
   const sender = email.from.address.trim().toLowerCase()
   const hasContact = !localOnly && sender !== ''
   const contact: EmailMenuAction[] = []
-  if (hasContact && onViewContact && sender !== viewingContact?.trim().toLowerCase()) {
+  const viewingAddr = typeof viewingContact === 'string'
+    ? viewingContact.trim().toLowerCase()
+    : viewingContact?.address.trim().toLowerCase() ?? null
+  const viewingSenderName = typeof viewingContact === 'object' && viewingContact !== null
+    ? (viewingContact.senderName?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null)
+    : null
+  const emailSenderName = email.from.name?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null
+  const sameViewedContact = viewingAddr !== null
+    && sender === viewingAddr
+    && (viewingSenderName === null || viewingSenderName === emailSenderName)
+  if (hasContact && onViewContact && !sameViewedContact) {
     contact.push({ kind: 'viewContact', label: 'mail:viewContactMail', icon: UserSearch01Icon, run: () => onViewContact(email) })
+  }
+  if (hasContact && email.senderGroup && onRenameAggregation) {
+    contact.push({ kind: 'renameAggregation', label: 'mail:renameAggregatedContact', icon: PencilEdit02Icon, run: () => onRenameAggregation(email) })
   }
   if (hasContact && onAggregate) {
     contact.push(isAggregated?.(email)

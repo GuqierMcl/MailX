@@ -4,7 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon, ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, News01Icon, SunriseIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
-import { AutoUpdateRow, InstalledReleaseNotesButton, UpdateStatusRow } from '@/features/updater/about-updates'
+import { AutoUpdateRow, InstalledReleaseNotesButton, UpdateSourceRow, UpdateStatusRow } from '@/features/updater/about-updates'
 import type { MailxClient } from '@/lib/mailx-client'
 import { SETTINGS_CARD_CLASS, SettingsPage } from './settings-layout'
 
@@ -34,6 +34,7 @@ export function AboutPane({ client, onReplayOnboarding }: { client: MailxClient;
         <div className={`${SETTINGS_CARD_CLASS} px-4`}>
           <FieldGroup className="settings-group-body gap-0">
             <UpdateStatusRow client={client} />
+            <UpdateSourceRow client={client} />
             <AutoUpdateRow client={client} />
           </FieldGroup>
         </div>

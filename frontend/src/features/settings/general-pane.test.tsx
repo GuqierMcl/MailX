@@ -32,13 +32,13 @@ describe('general window behavior settings', () => {
     expect(select).toHaveTextContent('每次询问')
     await userEvent.click(select)
     await userEvent.click(await screen.findByRole('option', { name: '最小化到系统托盘' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'background', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'background', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } }))
     expect(lifecycle.resolveClose).not.toHaveBeenCalled()
     expect(lifecycle.quit).not.toHaveBeenCalled()
     await waitFor(() => expect(select).not.toBeDisabled())
     await userEvent.click(select)
     await userEvent.click(await screen.findByRole('option', { name: '每次询问' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } }))
   })
 
   it('saves which page opens at startup', async () => {
@@ -48,7 +48,7 @@ describe('general window behavior settings', () => {
     await waitFor(() => expect(inbox).not.toBeDisabled())
     expect(inbox).toBeChecked()
     await userEvent.click(within(group).getByRole('radio', { name: '此刻' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'now', downloadDirectory: null, askDownloadLocation: true } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'now', downloadDirectory: null, askDownloadLocation: true } }))
   })
 
   it('toggles releasing UI memory in background and disables it when background is unavailable', async () => {
@@ -57,7 +57,7 @@ describe('general window behavior settings', () => {
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(toggle).not.toBeChecked()
     await userEvent.click(toggle)
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: true, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: true, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } }))
   })
 
   it('disables background hiding when Linux has no available tray', async () => {
@@ -82,7 +82,7 @@ describe('general window behavior settings', () => {
     await userEvent.click(toggle)
     await waitFor(() => expect(hideDock).toHaveAttribute('aria-disabled', 'true'))
     expect(hideDock).not.toBeChecked()
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } }))
     const select = screen.getByRole('combobox', { name: '关闭主窗口时' })
     await waitFor(() => expect(select).not.toBeDisabled())
     await userEvent.click(select)

@@ -21,11 +21,12 @@ use http::{HeaderMap, Method, StatusCode, header};
 use mailx_core::{
     ActionItemExportInput, ActionItemKind, ActionItemStatus, AddAttachmentRequest, ApiResult,
     AppError, CreateAccountRequest, CreateDraftRequest, EmailListQuery, ErrorCode,
-    MAX_SIGNATURE_IMAGE_BYTES, MAX_TEMPLATE_ATTACHMENT_BYTES, StartupStatus, UpdateDraftRequest,
+    MAX_IMPORT_FILES, MAX_SIGNATURE_IMAGE_BYTES, MAX_TEMPLATE_ATTACHMENT_BYTES, StartupStatus,
+    UpdateDraftRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
@@ -112,6 +113,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/emails", get(emails_list))
         .route("/api/v1/emails/query", post(emails_query))
         .route("/api/v1/emails/{id}", get(emails_get))
+        .route("/api/v1/emails/{id}/export", get(emails_export_local))
+        .route("/api/v1/folders/{id}/export", get(folders_export_local))
+        .route("/api/v1/folders/{id}/import", post(folders_import_local))
         .route(
             "/api/v1/emails/{id}/body/prepare",
             post(emails_prepare_body),
@@ -1777,10 +1781,10 @@ async fn rpc_dispatch(
     }
 }
 
-fn binary_response(
+fn binary_body_response(
     status: StatusCode,
     mime: &str,
-    bytes: Vec<u8>,
+    body: Body,
     attachment_filename: Option<&str>,
 ) -> Response {
     let mut builder = Response::builder()
@@ -1807,6 +1811,238 @@ fn binary_response(
         );
     }
     builder
-        .body(Body::from(bytes))
+        .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn binary_response(
+    status: StatusCode,
+    mime: &str,
+    bytes: Vec<u8>,
+    attachment_filename: Option<&str>,
+) -> Response {
+    binary_body_response(status, mime, Body::from(bytes), attachment_filename)
+}
+
+struct TempDirGuard(std::path::PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn safe_import_extension(file_name: Option<&str>) -> &'static str {
+    let ext = file_name
+        .and_then(|name| std::path::Path::new(name).extension())
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("mbox") => "mbox",
+        Some("mboxrd") => "mboxrd",
+        Some("mbx") => "mbx",
+        _ => "eml",
+    }
+}
+
+fn local_export_response(
+    result: Result<(String, Vec<u8>), AppError>,
+    mime: &str,
+    fallback_name: &str,
+) -> Response {
+    match result {
+        Ok((filename, bytes)) => {
+            let name = if filename.trim().is_empty() {
+                fallback_name.to_owned()
+            } else {
+                filename
+            };
+            binary_response(StatusCode::OK, mime, bytes, Some(&name))
+        }
+        Err(err) => api_err(
+            if err.code == ErrorCode::NotFound {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            },
+            err,
+        ),
+    }
+}
+
+async fn emails_export_local(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(email_id): AxumPath<String>,
+) -> Response {
+    let (_session, runtime) =
+        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+    let result = runtime
+        .run_blocking(move |core| core.export_local_message(&email_id))
+        .await;
+    local_export_response(result, "message/rfc822", "mail.eml")
+}
+
+async fn folders_export_local(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(folder_id): AxumPath<String>,
+) -> Response {
+    let (_session, runtime) =
+        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+    let plan = match runtime
+        .run_blocking(move |core| core.prepare_local_folder_export(&folder_id))
+        .await
+    {
+        Ok(plan) => plan,
+        Err(err) => {
+            return api_err(
+                if err.code == ErrorCode::NotFound {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::BAD_REQUEST
+                },
+                err,
+            );
+        }
+    };
+    let name = if plan.filename().trim().is_empty() {
+        "folder.mbox".to_owned()
+    } else {
+        plan.filename().to_owned()
+    };
+    if plan.is_empty() {
+        return binary_body_response(
+            StatusCode::OK,
+            "application/mbox",
+            Body::empty(),
+            Some(&name),
+        );
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    let core = runtime.core.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = core.stream_local_folder_export(plan, |chunk| {
+            tx.blocking_send(Ok(Bytes::from(chunk))).map_err(|_| ())
+        }) {
+            let _ = tx.blocking_send(Err(std::io::Error::other(err.message)));
+        }
+    });
+    binary_body_response(
+        StatusCode::OK,
+        "application/mbox",
+        Body::from_stream(ReceiverStream::new(rx)),
+        Some(&name),
+    )
+}
+
+fn multipart_import_error_response(err: axum::extract::multipart::MultipartError) -> Response {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        api_err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            AppError::new(ErrorCode::AttachmentTooLarge),
+        )
+    } else {
+        api_err(StatusCode::BAD_REQUEST, AppError::validation("files"))
+    }
+}
+
+async fn folders_import_local(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(folder_id): AxumPath<String>,
+    mut multipart: Multipart,
+) -> Response {
+    use tokio::io::AsyncWriteExt as _;
+
+    let (_session, runtime) =
+        match require_authenticated_runtime(&state, &Method::POST, &headers).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+    let import_dir = runtime
+        .user_dir
+        .join(format!(".local-import-{}", Uuid::new_v4()));
+    if tokio::fs::create_dir(&import_dir).await.is_err() {
+        return api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            AppError::new(ErrorCode::StorageUnavailable),
+        );
+    }
+    let guard = TempDirGuard(import_dir.clone());
+    let mut paths = Vec::new();
+    let mut total_bytes: usize = 0;
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(err) => return multipart_import_error_response(err),
+        };
+        if paths.len() >= MAX_IMPORT_FILES {
+            return api_err(StatusCode::BAD_REQUEST, AppError::validation("files"));
+        }
+        let ext = safe_import_extension(field.file_name());
+        let file_path = import_dir.join(format!("import-{}.{ext}", paths.len()));
+        let Ok(mut out) = tokio::fs::File::create(&file_path).await else {
+            return api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                AppError::new(ErrorCode::StorageUnavailable),
+            );
+        };
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    total_bytes = total_bytes.saturating_add(chunk.len());
+                    if total_bytes > MAX_UPLOAD_BODY_BYTES {
+                        drop(out);
+                        return api_err(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            AppError::new(ErrorCode::AttachmentTooLarge),
+                        );
+                    }
+                    if out.write_all(&chunk).await.is_err() {
+                        return api_err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            AppError::new(ErrorCode::StorageUnavailable),
+                        );
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => return multipart_import_error_response(err),
+            }
+        }
+        if out.flush().await.is_err() {
+            return api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                AppError::new(ErrorCode::StorageUnavailable),
+            );
+        }
+        paths.push(file_path);
+    }
+    if paths.is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, AppError::validation("files"));
+    }
+    let res = runtime
+        .run_blocking(move |core| {
+            let _guard = guard;
+            core.import_local_messages(&folder_id, &paths)
+        })
+        .await;
+    match res {
+        Ok(report) => api_ok(report),
+        Err(err) => api_err(
+            if err.code == ErrorCode::NotFound {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            },
+            err,
+        ),
+    }
 }

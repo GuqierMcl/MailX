@@ -33,6 +33,11 @@ const CLOSE_REQUESTED_EVENT: &str = "mailx://composer-close-requested";
 const CLOSE_CANCELLED_EVENT: &str = "mailx://app-close-cancelled";
 /// A slow draft or SMTP transaction cancels quitting; it never forces data loss.
 const QUIT_WAIT_LIMIT: Duration = Duration::from_secs(30);
+/// How long a closing composer stays off screen before its webview is destroyed.
+/// Tearing down a webview that is still the visible content of a window crashed
+/// macOS WebKit mid-refresh; two frames let the display callbacks already queued
+/// drain against a page that is no longer being refreshed.
+const CLOSE_SETTLE: Duration = Duration::from_millis(32);
 const WINDOW_WIDTH: f64 = 760.0;
 const WINDOW_HEIGHT: f64 = 680.0;
 const MIN_WIDTH: f64 = 520.0;
@@ -475,10 +480,31 @@ pub(crate) async fn composer_close(
         ) {
             return Err(AppError::new(ErrorCode::Conflict));
         }
-        window
-            .destroy()
-            .map_err(|_| AppError::new(ErrorCode::Internal))
+        dismiss_composer(window)
     })))
+}
+
+/// Takes a closing composer off screen, then destroys it on a later turn.
+///
+/// `destroy` skips the close-request interception, so the page is not asked a
+/// second time. Hiding comes first because macOS WebKit crashed when a webview
+/// that was still the visible content of its window was torn down mid-refresh:
+/// a display callback then read the scrolling tree of the freed page
+/// (`ScrollingTree::takePendingScrollUpdates`). The wait empties the refresh
+/// callbacks that were already queued before the page is destroyed.
+fn dismiss_composer(window: WebviewWindow) -> Result<(), AppError> {
+    window
+        .hide()
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(CLOSE_SETTLE).await;
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = window.destroy();
+        }
+    });
+    Ok(())
 }
 
 /// Cancels an ordinary window close or the matching whole-application quit.
@@ -793,7 +819,11 @@ pub(crate) fn request_quit(app: &AppHandle) {
             {
                 if let Some(core) = &core {
                     // This coordinator runs on a dedicated OS thread. Keep
-                    // the async runtime alive until OAuth refresh writes settle.
+                    // the async runtime alive until pending E2EE sync and OAuth
+                    // refresh writes settle.
+                    tauri::async_runtime::block_on(
+                        core.flush_e2ee_sync_on_exit(Duration::from_secs(3)),
+                    );
                     if tauri::async_runtime::block_on(core.settle_oauth_authorizations()).is_err() {
                         eprintln!("OAuth credential persistence did not settle before exit.");
                     }

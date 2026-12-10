@@ -22,6 +22,7 @@ export type Capability =
   | 'inAppUpdate'
   | 'localFolders'
   | 'nativeMcpAgentSetup'
+  | 'githubCliAuth'
 
 export type CapabilityState = 'full' | 'partial' | 'none'
 
@@ -47,6 +48,7 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   inAppUpdate: 'full',
   localFolders: 'full',
   nativeMcpAgentSetup: 'full',
+  githubCliAuth: 'full',
 }
 
 /** A browser has no shell to talk to; only what a page can do itself remains. */
@@ -66,8 +68,9 @@ const BROWSER: Record<Capability, CapabilityState> = {
   osDragDrop: 'none',
   dispatchCopyVerificationCode: 'partial',
   inAppUpdate: 'none',
-  localFolders: 'none',
+  localFolders: 'full',
   nativeMcpAgentSetup: 'none',
+  githubCliAuth: 'none',
 }
 
 /**

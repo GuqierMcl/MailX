@@ -56,6 +56,9 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                     .run_settings(move |store| store.remove_account_from_profiles(&account_id))
                     .await
                 {
+                    if let Ok(core) = ctx.core() {
+                        core.notify_profiles_dirty();
+                    }
                     ctx.on_settings_updated(&snapshot, false);
                 }
                 to_json(removed)

@@ -226,14 +226,20 @@ describe('iCloud provider domain and credential boundaries', () => {
 })
 
 describe('Gmail provider domain and credential boundaries', () => {
-  it.each(['sub.gmail.com', 'gmail.com.evil', 'evilgmail.com', 'google.com', 'googlemail.com.evil', 'example.com'])('rejects %s before submitting a credential', (domain) => {
+  it.each(['me@-company.com', 'me@company-.com', 'me@company..com', 'me@company.com/path', 'me@company.com:443', 'me@example.test@company.com', 'me\u0085@company.com', `me@${'a'.repeat(64)}.com`])('rejects malformed address %s before submitting a credential', (address) => {
     const draft = initialDraft(null, GMAIL_PROVIDER)
-    draft.emailAddress = `synthetic@${domain}`
+    draft.emailAddress = address
     draft.sharedPassword.value = 'abcdefghijklmnop'
-    expect(() => draftToConnection(draft, null, GMAIL_PROVIDER)).toThrow(MailxClientError)
+    try {
+      draftToConnection(draft, null, GMAIL_PROVIDER)
+      expect.fail('Malformed Gmail address was accepted')
+    } catch (cause) {
+      expect(cause).toBeInstanceOf(MailxClientError)
+      expect((cause as MailxClientError).failure).toMatchObject({ code: 'validation', field: 'emailAddress' })
+    }
   })
 
-  it.each(['Synthetic@GMAIL.com', 'synthetic@googlemail.com'])('fills full-address logins for %s and keeps the app password as entered', (emailAddress) => {
+  it.each(['Synthetic@GMAIL.com', 'synthetic@googlemail.com', 'Team.Member+Ops@workspace.example'])('fills full-address logins for %s and keeps the app password as entered', (emailAddress) => {
     const draft = initialDraft(null, GMAIL_PROVIDER)
     draft.emailAddress = emailAddress
     draft.sharedPassword.value = 'abcd efgh ijkl mnop'
@@ -242,6 +248,20 @@ describe('Gmail provider domain and credential boundaries', () => {
       imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: emailAddress },
       smtp: { host: 'smtp.gmail.com', port: 465, tls: 'implicit', username: emailAddress },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'abcd efgh ijkl mnop' } },
+    })
+  })
+
+  it('preserves explicit SMTP port and STARTTLS overrides for a new Gmail Workspace account', () => {
+    let draft = initialDraft(null, GMAIL_PROVIDER)
+    draft.emailAddress = 'member@workspace.example'
+    draft.sharedPassword.value = 'abcdefghijklmnop'
+    draft = changeDraftServer(draft, 'smtp', 'port', '587')
+    draft = changeDraftServer(draft, 'smtp', 'tls', 'startTls')
+    expect(draftServer(draft, 'smtp', GMAIL_PROVIDER)).toMatchObject({ host: 'smtp.gmail.com', port: '587', tls: 'startTls' })
+    expect(draftToConnection(draft, null, GMAIL_PROVIDER)).toMatchObject({
+      providerId: 'gmail', emailAddress: 'member@workspace.example',
+      imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: 'member@workspace.example' },
+      smtp: { host: 'smtp.gmail.com', port: 587, tls: 'startTls', username: 'member@workspace.example' },
     })
   })
 })

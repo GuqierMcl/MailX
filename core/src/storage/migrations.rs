@@ -426,6 +426,24 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["messages"],
         sql: include_str!("migrations/0064_list_unsubscribe.sql"),
     },
+    Migration {
+        version: 65,
+        description: "end-to-end encrypted configuration sync metadata tables",
+        required_tables: &[
+            "e2ee_sync_state",
+            "e2ee_sync_records",
+            "e2ee_sync_passthrough",
+            "e2ee_sync_pending",
+            "e2ee_sync_blob_cache",
+        ],
+        sql: include_str!("migrations/0065_e2ee_sync.sql"),
+    },
+    Migration {
+        version: 66,
+        description: "contact aggregation sender scopes and custom display names",
+        required_tables: &["contact_aggregations", "messages"],
+        sql: include_str!("migrations/0066_contact_aggregation_scopes.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1015,7 +1033,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1931,7 +1949,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            64
+            66
         );
     }
 
@@ -2158,7 +2176,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2358,7 +2376,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2427,7 +2445,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -2470,7 +2488,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -2494,7 +2512,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -2503,6 +2521,105 @@ mod tests {
             )
             .unwrap();
         assert!(has_column);
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_65_creates_e2ee_sync_tables() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(64)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
+        for table in [
+            "e2ee_sync_state",
+            "e2ee_sync_records",
+            "e2ee_sync_passthrough",
+            "e2ee_sync_pending",
+            "e2ee_sync_blob_cache",
+        ] {
+            let exists: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "missing table {table}");
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_66_upgrades_contact_aggregations_with_scopes_and_custom_names() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(65)).unwrap();
+        db.execute(
+            "INSERT INTO contact_aggregations(address, created_at) VALUES ('alice@example.test', '2026-12-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
+        let preserved: (String, String, Option<String>, Option<String>, String) = db
+            .query_row(
+                "SELECT address, sender_name_key, sender_name, custom_name, created_at
+                 FROM contact_aggregations WHERE address = 'alice@example.test'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            preserved,
+            (
+                "alice@example.test".into(),
+                String::new(),
+                None,
+                None,
+                "2026-12-01T00:00:00.000Z".into(),
+            )
+        );
+        // Sub-sender row and custom name are accepted.
+        db.execute(
+            "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+             VALUES ('notifications@github.com', 'dependabot[bot]', 'dependabot[bot]', 'Dependabot', '2026-12-02T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        // CHECK rejects non-null sender_name when sender_name_key is empty.
+        assert!(
+            db.execute(
+                "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+                 VALUES ('bad1@example.test', '', 'Alice', NULL, '2026-12-02T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+        // CHECK rejects null sender_name when sender_name_key is non-empty.
+        assert!(
+            db.execute(
+                "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+                 VALUES ('bad2@example.test', 'alice', NULL, NULL, '2026-12-02T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+        // CHECK rejects empty string custom_name.
+        assert!(
+            db.execute(
+                "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+                 VALUES ('bad3@example.test', '', NULL, '', '2026-12-02T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
         apply(&mut db, MIGRATIONS).unwrap();
     }
 

@@ -37,7 +37,6 @@
   "deleteFailed": "无法删除邮箱分组。",
   "emptyList": "将邮箱账号分组，即可从侧栏切换。",
   "emptyProfile": "这个分组没有账号。",
-  "assistantAllAccounts": "助手可访问所有已授权账号的邮件。",
   "switchedToAllAccounts": "已切换到全部账号以显示此内容。",
   "chooseSender": "选择发件账号",
   "chooseSenderDescription": "选择用于发送这封邮件的地址。",

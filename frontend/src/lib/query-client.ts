@@ -120,3 +120,21 @@ export const aiKeys = {
   models: (connectionId: string, source: AiModelSource, catalogVersion: string | null) => [...aiKeys.all, 'models', connectionId, source, catalogVersion] as const,
   icon: (providerId: string) => [...aiKeys.all, 'icon', providerId] as const,
 }
+
+/** End-to-end encrypted configuration sync status. */
+export const e2eeSyncKeys = {
+  all: ['e2ee-sync'] as const,
+  status: () => [...e2eeSyncKeys.all, 'status'] as const,
+}
+
+export function invalidateSyncedCaches(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+  void queryClient.invalidateQueries({ queryKey: settingsKeys.all })
+  void queryClient.invalidateQueries({ queryKey: signatureKeys.all })
+  void queryClient.invalidateQueries({ queryKey: identityKeys.all })
+  void queryClient.invalidateQueries({ queryKey: templateKeys.all })
+  void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+  void queryClient.invalidateQueries({ queryKey: contactKeys.all })
+  void queryClient.invalidateQueries({ queryKey: aiKeys.all })
+  void queryClient.invalidateQueries({ queryKey: translationKeys.all })
+}

@@ -15,6 +15,8 @@ import { cn } from '@/lib/utils'
 import { profileMenuEntries } from './profile-menu-entries'
 import { profileShortcutAriaModifier, profileShortcutNumber, profileShortcutPrefix } from './profile-shortcuts'
 
+const profileValue = (id: string | null) => `profile:${id ?? ''}`
+
 type ProfileSwitcherProps = {
   profiles: readonly MailProfile[]
   activeProfileId: string | null
@@ -58,8 +60,8 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
   const side = collapsed ? 'right' : 'bottom'
   const choices = profileMenuEntries(profiles, shortcutSlots ?? [], t('allAccounts'), 'first')
   const actions = [
-    { name: t('newProfile'), icon: Add01Icon, run: onNew },
-    { name: t('manageProfiles'), icon: Settings01Icon, run: onManage },
+    { id: 'new', name: t('newProfile'), icon: Add01Icon, run: onNew },
+    { id: 'manage', name: t('manageProfiles'), icon: Settings01Icon, run: onManage },
   ]
   const matching = (query: string) => query ? choices.filter(({ name }) => defaultFilter(name, query) > 0) : choices
   const matches = matching(search.trim())
@@ -68,12 +70,13 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
     const query = value.trim()
     const results = matching(query)
     const exact = results.find((item) => item.name.toLowerCase() === query.toLowerCase())
-    setHighlight(query ? exact?.name ?? results[0]?.name ?? '' : name)
+    const selected = exact ?? results[0]
+    setHighlight(query ? selected ? profileValue(selected.id) : '' : profileValue(active?.id ?? null))
   }
   const togglePicker = (next: boolean) => {
     if (next) {
       setSearch('')
-      setHighlight(name)
+      setHighlight(profileValue(active?.id ?? null))
       focusCurrentOnOpen.current = true
     }
     setOpen(next)
@@ -106,7 +109,7 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
       )}
     </>
     return searchable ? (
-      <CommandItem key={choice.id ?? 'all'} value={choice.name} aria-keyshortcuts={keys}
+      <CommandItem key={choice.id ?? 'all'} value={profileValue(choice.id)} aria-keyshortcuts={keys}
         aria-current={choice.id === activeProfileId || undefined}
         onSelect={() => choose(choice.id)}>
         <span className="w-3 shrink-0">{choice.id === activeProfileId && <HugeiconsIcon icon={Tick02Icon} aria-hidden className="size-3" />}</span>
@@ -131,15 +134,18 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
           <CommandList className="p-1">
             <CommandEmpty>{t('noMatchingProfiles')}</CommandEmpty>
             {rows}
+            {!search.trim() && (
+              <div className="mt-1 border-t border-border pt-1">
+                {actions.map(({ id, name, icon, run }) => (
+                  <CommandItem key={id} value={`action:${id}`} className="text-xs"
+                    onSelect={() => { setOpen(false); run() }}>
+                    <HugeiconsIcon icon={icon} aria-hidden className="size-3.5" />{name}
+                  </CommandItem>
+                ))}
+              </div>
+            )}
           </CommandList>
         </Command>
-        <div className="shrink-0 border-t border-border pt-1">
-          {actions.map(({ name, icon, run }) => <button key={name} type="button"
-            className="flex min-h-7 w-full items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-accent focus-visible:bg-accent"
-            onClick={() => { setOpen(false); run() }}>
-            <HugeiconsIcon icon={icon} aria-hidden className="size-3.5" />{name}
-          </button>)}
-        </div>
       </PopoverContent>
     </Popover>
   )

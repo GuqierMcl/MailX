@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -30,12 +30,13 @@ import { LocalFoldersPane } from './local-folders-pane'
 import { ReceivingPane } from './receiving-pane'
 import { TagsPane } from './tags-pane'
 import { McpPane } from './mcp-pane'
+import { SyncBackupPane } from './sync-backup-pane'
 import { AboutPane } from './about-pane'
 import { ShortcutsPane } from './shortcuts-pane'
 import { cn } from '@/lib/utils'
 
 /** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
-export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'tags' | 'security' | 'translation' | 'ai' | 'mcp' | 'about'
+export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'tags' | 'security' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
 /** Where the dialog opens. */
 export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab }
 
@@ -46,7 +47,7 @@ type SettingsDialogProps = {
   target: SettingsTarget | null
   onClose: () => void
   onReplayOnboarding?: () => void
-  onViewContact?: (person: { address: string; name: string | null }) => void
+  onViewContact?: (person: { address: string; senderName?: string | null; name: string | null }) => void
 }
 
 /** Application preferences. Email accounts have their own dialog. */
@@ -82,6 +83,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
     { id: 'integrations', heading: t('settings:groupIntegrations'), items: [
       { id: 'ai', name: t('settings:ai'), icon: AiMagicIcon },
       { id: 'mcp', name: t('settings:mcp'), icon: McpServerIcon },
+      { id: 'syncBackup', name: t('settings:syncBackupNav'), icon: CloudSyncIcon },
     ] },
   ]
   const [section, setSection] = useState<SettingsSection>('general')
@@ -185,6 +187,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
               {section === 'translation' && <TranslationPane client={client} onNavigate={selectSection} />}
               {section === 'ai' && <AiPane client={client} assistantChat />}
               {section === 'mcp' && <McpPane client={client} />}
+              {section === 'syncBackup' && <SyncBackupPane client={client} />}
               {section === 'about' && <AboutPane client={client} onReplayOnboarding={onReplayOnboarding} />}
             </div>
           </main>

@@ -653,6 +653,7 @@ fn mail_search(
         limit: Some(limit),
         cursor: input.cursor,
         from_address: input.from_address,
+        from_sender_name: None,
         group_senders: false,
     })?;
     let catalog = if page.items.iter().any(|item| !item.tag_ids.is_empty()) {

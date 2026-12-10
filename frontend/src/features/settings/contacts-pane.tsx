@@ -5,7 +5,7 @@ import { errorText } from '@/i18n/errors'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { FlashIcon, Folder01Icon, Notification03Icon, UnavailableIcon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
-import type { MailCategory } from '@/generated/accounts'
+import type { ContactAggregation, ContactSenderPreview, MailCategory } from '@/generated/accounts'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
@@ -16,7 +16,9 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
+import { ContactAggregationDialog, RenameAggregationDialog } from '@/features/mail/contact-aggregation-dialog'
 import { avatarHue, formatListTime, initials } from '@/features/mail/format'
+import { defaultRuleName, effectiveRuleName, ruleKey } from '@/features/mail/use-contact-aggregation'
 import { isExactSenderAddress, normalizeSenderAddress, useSenderRules } from '@/features/mail/use-sender-rules'
 import type { MailxClient } from '@/lib/mailx-client'
 import { contactKeys, mailKeys } from '@/lib/query-client'
@@ -29,7 +31,7 @@ export type ContactsTab = 'priority' | 'categories' | 'grouped' | 'muted' | 'blo
 export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   client: MailxClient
   initialTabRequest?: { tab: ContactsTab; nonce: number }
-  onViewContact?: (person: { address: string; name: string | null }) => void
+  onViewContact?: (person: { address: string; senderName?: string | null; name: string | null }) => void
 }) {
   useTranslation()
   const queryClient = useQueryClient()
@@ -39,6 +41,9 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   const [draft, setDraft] = useState('')
   const [inputError, setInputError] = useState<string | null>(null)
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
+  const [renameRule, setRenameRule] = useState<ContactAggregation | null>(null)
+  const [addScopePrompt, setAddScopePrompt] = useState<{ address: string; preview: ContactSenderPreview } | null>(null)
+  const [inspectingAddress, setInspectingAddress] = useState(false)
   if (initialTabRequest && initialTabRequest.nonce !== appliedRequestNonce) {
     setAppliedRequestNonce(initialTabRequest.nonce)
     setTab(initialTabRequest.tab)
@@ -52,8 +57,20 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
     queryFn: () => client.listContactAggregations(),
   })
   const groupMutation = useMutation({
-    mutationFn: ({ address, aggregated }: { address: string; aggregated: boolean }) =>
-      client.setContactAggregation(address, aggregated),
+    mutationFn: ({ address, aggregated, senderName, customName }: {
+      address: string
+      aggregated: boolean
+      senderName?: string | null
+      customName?: string | null
+    }) => {
+      const hasOptions = Boolean(senderName || customName)
+      return hasOptions
+        ? client.setContactAggregation(address, aggregated, {
+            ...(senderName ? { senderName } : {}),
+            ...(customName ? { customName } : {}),
+          })
+        : client.setContactAggregation(address, aggregated)
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: contactKeys.aggregations() })
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
@@ -78,6 +95,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   const metaByAddress = useMemo(() => {
     const map = new Map<string, { name: string | null; messageCount: number; latestReceivedAt: string | null }>()
     for (const rule of aggregations.data ?? []) {
+      if (rule.senderName) continue
       map.set(normalizeSenderAddress(rule.address), {
         name: rule.name?.trim() || null,
         messageCount: rule.messageCount,
@@ -144,6 +162,20 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
     } else if (tab === 'blocked') {
       ok = await senderRules.blockSender(normalized, { silentToast: true })
     } else if (tab === 'grouped') {
+      let preview: ContactSenderPreview
+      setInspectingAddress(true)
+      try {
+        preview = await client.inspectContactAggregation(normalized)
+      } catch (error) {
+        toast.error(t('settings:contactsGroupFailed'), { description: errorText(error) })
+        return
+      } finally {
+        setInspectingAddress(false)
+      }
+      if (preview.distinctSenderCount >= 2 || preview.existingSubRuleCount > 0) {
+        setAddScopePrompt({ address: preview.address, preview })
+        return
+      }
       try {
         await groupMutation.mutateAsync({ address: normalized, aggregated: true })
         ok = true
@@ -182,7 +214,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   const tabLabel = (label: string, count: number) =>
     count > 0 ? t('settings:contactsTabCount', { label, count }) : label
 
-  const busyAdding = senderRules.isPending || groupMutation.isPending || updateNotifications.isPending
+  const busyAdding = senderRules.isPending || groupMutation.isPending || updateNotifications.isPending || inspectingAddress
   const suggestionItems = suggestions.data ?? []
 
   const groupMeta: Record<ContactsTab, { title: string; description: string; emptyIcon: IconSvgElement; emptyTitle: string; emptyDescription: string }> = {
@@ -446,24 +478,80 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
             ) : (
               <ul className="-mx-2 flex flex-col">
                 {ruleList.map((rule) => {
-                  const name = rule.name?.trim() || null
+                  const label = effectiveRuleName(rule)
+                  const nameForRow = label === rule.address ? null : label
+                  const key = ruleKey(rule.address, rule.senderName)
+                  const secondaryLine = rule.senderName
+                    ? `${t('settings:contactsScopeSender', { name: rule.senderName })} · ${rule.address}`
+                    : nameForRow
+                      ? (rule.multiSenderAddress
+                          ? `${t('settings:contactsScopeAllAtAddress')} · ${rule.address}`
+                          : rule.address)
+                      : (rule.multiSenderAddress ? t('settings:contactsScopeAllAtAddress') : null)
                   return (
                     <ContactRuleRow
-                      key={rule.address}
+                      key={key}
                       address={rule.address}
-                      name={name}
+                      name={nameForRow}
+                      secondaryLine={secondaryLine}
                       subtitle={countSubtitle(rule.messageCount, rule.latestReceivedAt)}
-                      onViewContact={onViewContact ? () => onViewContact({ address: rule.address, name }) : undefined}
+                      onViewContact={onViewContact
+                        ? () => onViewContact({ address: rule.address, senderName: rule.senderName ?? null, name: label })
+                        : undefined}
+                      secondaryActionLabel={t('settings:contactsRenameGroup')}
+                      secondaryActionAriaLabel={t('settings:contactsRenameGroupLabel', { name: label })}
+                      onSecondaryAction={() => setRenameRule(rule)}
                       actionLabel={t('settings:contactsUngroup')}
-                      actionAriaLabel={t('settings:contactsUngroupLabel', { name: name ?? rule.address })}
-                      busy={groupMutation.isPending && groupMutation.variables?.address === rule.address}
-                      onAction={() => groupMutation.mutate({ address: rule.address, aggregated: false })}
+                      actionAriaLabel={t('settings:contactsUngroupLabel', { name: label })}
+                      busy={groupMutation.isPending
+                        && groupMutation.variables?.address === rule.address
+                        && (groupMutation.variables?.senderName ?? null) === (rule.senderName ?? null)}
+                      onAction={() => groupMutation.mutate({
+                        address: rule.address,
+                        senderName: rule.senderName ?? null,
+                        aggregated: false,
+                      })}
                     />
                   )
                 })}
               </ul>
             )}
           </SettingsGroup>
+          {addScopePrompt && (
+            <ContactAggregationDialog
+              key={`add:${addScopePrompt.address}`}
+              open
+              address={addScopePrompt.address}
+              senderName={null}
+              preview={addScopePrompt.preview}
+              onClose={() => setAddScopePrompt(null)}
+              onConfirm={async (choice) => {
+                await client.setContactAggregation(addScopePrompt.address, true, {
+                  ...(choice.customName ? { customName: choice.customName } : {}),
+                })
+                void queryClient.invalidateQueries({ queryKey: contactKeys.aggregations() })
+                void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+                setDraft('')
+              }}
+            />
+          )}
+          {renameRule && (
+            <RenameAggregationDialog
+              key={ruleKey(renameRule.address, renameRule.senderName)}
+              open
+              address={renameRule.address}
+              senderName={renameRule.senderName ?? null}
+              initialCustomName={renameRule.customName ?? null}
+              defaultName={defaultRuleName(renameRule)}
+              onClose={() => setRenameRule(null)}
+              onSubmit={async (customName) => {
+                await client.renameContactAggregation(renameRule.address, customName, renameRule.senderName ?? null)
+                void queryClient.invalidateQueries({ queryKey: contactKeys.aggregations() })
+                void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+                toast.success(t(customName ? 'mail:contactRenamed' : 'mail:contactRenameReset'))
+              }}
+            />
+          )}
         </TabsContent>
 
         <TabsContent value="muted">
@@ -575,8 +663,12 @@ function ContactsEmpty({ emptyIcon, emptyTitle, emptyDescription }: {
 function ContactRuleRow({
   address,
   name,
+  secondaryLine,
   subtitle,
   onViewContact,
+  secondaryActionLabel,
+  secondaryActionAriaLabel,
+  onSecondaryAction,
   actionLabel,
   actionAriaLabel,
   busy,
@@ -584,14 +676,19 @@ function ContactRuleRow({
 }: {
   address: string
   name: string | null
+  secondaryLine?: string | null
   subtitle?: string
   onViewContact?: () => void
+  secondaryActionLabel?: string
+  secondaryActionAriaLabel?: string
+  onSecondaryAction?: () => void
   actionLabel: string
   actionAriaLabel: string
   busy: boolean
   onAction: () => void
 }) {
   const label = name ?? address
+  const secondLine = secondaryLine !== undefined ? secondaryLine : (name ? address : null)
   return (
     <li className="flex items-center gap-3 rounded-lg px-2 py-2">
       <Avatar>
@@ -601,13 +698,18 @@ function ContactRuleRow({
       </Avatar>
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-sm font-medium" title={label}>{label}</span>
-        {name && <span className="truncate text-xs text-muted-foreground" title={address}>{address}</span>}
+        {secondLine && <span className="truncate text-xs text-muted-foreground" title={secondLine}>{secondLine}</span>}
         {subtitle && <span className="truncate text-xs text-muted-foreground">{subtitle}</span>}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {onViewContact && (
           <Button type="button" variant="ghost" size="sm" onClick={onViewContact}>
             {t('mail:viewContactMail')}
+          </Button>
+        )}
+        {onSecondaryAction && secondaryActionLabel && (
+          <Button type="button" variant="ghost" size="sm" disabled={busy} aria-label={secondaryActionAriaLabel ?? secondaryActionLabel} onClick={onSecondaryAction}>
+            {secondaryActionLabel}
           </Button>
         )}
         <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={actionAriaLabel} onClick={onAction}>

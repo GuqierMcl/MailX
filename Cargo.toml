@@ -13,9 +13,17 @@ repository = "https://github.com/GuqierMcl/MailX"
 publish = false
 
 [workspace.dependencies]
+argon2 = { version = "0.5", features = ["std"] }
+chacha20poly1305 = { version = "0.10", features = ["std"] }
+getrandom = "0.3"
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
 mailx-core = { path = "core" }
 mailx-host-rpc = { path = "host-rpc" }
+percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
+subtle = "2"
 tauri = { version = "2.12.3", features = ["macos-private-api"] }
 tauri-build = { version = "2.6.3" }
 

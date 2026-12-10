@@ -70,46 +70,69 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         "ai_save_connection" => Some(
             async {
                 let args: WriteArgs<SaveAiConnection> = parse_args(payload)?;
-                to_json(ctx.ai()?.save_connection(args.request).await?)
+                let saved = ctx.ai()?.save_connection(args.request).await?;
+                if let Ok(core) = ctx.core() {
+                    core.notify_ai_dirty(Some(&saved.connection_id), false);
+                }
+                to_json(saved)
             }
             .await,
         ),
         "ai_remove_connection" => Some(
             async {
                 let args: IdArgs = parse_args(payload)?;
-                to_json(ctx.ai()?.remove_connection(&args.id).await?)
+                let res = ctx.ai()?.remove_connection(&args.id).await?;
+                if let Ok(core) = ctx.core() {
+                    core.notify_ai_dirty(Some(&args.id), true);
+                }
+                to_json(res)
             }
             .await,
         ),
         "ai_save_model" => Some(
             async {
                 let args: WriteArgs<SaveAiModel> = parse_args(payload)?;
-                to_json(ctx.ai()?.save_model(args.request).await?)
+                let res = ctx.ai()?.save_model(args.request).await?;
+                if let Ok(core) = ctx.core() {
+                    core.notify_ai_dirty(None, false);
+                }
+                to_json(res)
             }
             .await,
         ),
         "ai_remove_model" => Some(
             async {
                 let args: RemoveAiModel = parse_args(payload)?;
-                to_json(
-                    ctx.ai()?
-                        .remove_model(&args.connection_id, &args.model_id)
-                        .await?,
-                )
+                let res = ctx
+                    .ai()?
+                    .remove_model(&args.connection_id, &args.model_id)
+                    .await?;
+                if let Ok(core) = ctx.core() {
+                    core.notify_ai_dirty(None, false);
+                }
+                to_json(res)
             }
             .await,
         ),
         "ai_set_default_model" => Some(
             async {
                 let args: AiDefaultModelArgs = parse_args(payload)?;
-                to_json(ctx.ai()?.set_default_model(args.model).await?)
+                let res = ctx.ai()?.set_default_model(args.model).await?;
+                if let Ok(core) = ctx.core() {
+                    core.notify_ai_dirty(None, false);
+                }
+                to_json(res)
             }
             .await,
         ),
         "ai_set_translation_model" => Some(
             async {
                 let args: AiDefaultModelArgs = parse_args(payload)?;
-                to_json(ctx.ai()?.set_translation_model(args.model).await?)
+                let res = ctx.ai()?.set_translation_model(args.model).await?;
+                if let Ok(core) = ctx.core() {
+                    core.notify_ai_dirty(None, false);
+                }
+                to_json(res)
             }
             .await,
         ),

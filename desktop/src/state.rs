@@ -31,6 +31,7 @@ struct Inner {
     /// Called each time the core becomes ready (also after a retry).
     ready_hooks: Mutex<Vec<ReadyHook>>,
     attachment_reveals: crate::attachment_save::RevealStore,
+    staged_backups: crate::attachment_save::RevealStore,
 }
 
 type ReadyHook = Arc<dyn Fn() + Send + Sync>;
@@ -59,6 +60,7 @@ impl DesktopState {
             initialization_in_flight: AtomicBool::new(false),
             ready_hooks: Mutex::new(Vec::new()),
             attachment_reveals: crate::attachment_save::RevealStore::default(),
+            staged_backups: crate::attachment_save::RevealStore::default(),
         }))
     }
 
@@ -68,6 +70,14 @@ impl DesktopState {
 
     pub(crate) fn resolve_attachment_reveal(&self, token: &str) -> Option<PathBuf> {
         self.0.attachment_reveals.resolve(token)
+    }
+
+    pub(crate) fn register_staged_backup(&self, path: PathBuf) -> String {
+        self.0.staged_backups.register(path)
+    }
+
+    pub(crate) fn resolve_staged_backup(&self, token: &str) -> Option<PathBuf> {
+        self.0.staged_backups.resolve(token)
     }
 
     /// Registers work to run whenever the core becomes ready, for services
@@ -366,6 +376,13 @@ impl DesktopState {
                     if let Ok(activity) = self.0.activity.lock() {
                         core.set_activity(*activity);
                     }
+                    if let Ok(store) = self.settings_store() {
+                        core.attach_settings_store(store);
+                    }
+                    core.e2ee_sync()
+                        .set_github_cli_token_resolver(std::sync::Arc::new(
+                            crate::gh_cli::resolve_github_cli_token,
+                        ));
                     if let Some(snapshot) = self.notification_snapshot() {
                         core.set_mark_read_on_archive_or_delete(
                             snapshot.settings.mail.mark_read_on_archive_or_delete,

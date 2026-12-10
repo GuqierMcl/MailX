@@ -96,6 +96,59 @@ describe('Workbench Profiles', () => {
     }))
   })
 
+  it('can save edits when an untouched profile has only a removed mailbox', async () => {
+    const user = userEvent.setup()
+    const client = fixture()
+    const stale = { ...workProfile, accountIds: ['deleted'], defaultSenderAccountId: 'deleted' }
+    await client.updateSettings({ profiles: { profiles: [stale, personalProfile], activeProfileId: personalProfile.id } })
+    client.updateSettings.mockClear()
+    render(withTitleBar(<Workbench client={client} />))
+    fireEvent.click(await screen.findByRole('button', { name: '切换邮箱分组，当前为Home' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '管理邮箱分组…' }))
+
+    for (const [oldName, newName] of [['Home', 'Personal'], ['Work', 'Office']]) {
+      await user.click(await screen.findByRole('button', { name: '编辑' + oldName }))
+      const editor = within(await screen.findByRole('dialog', { name: '编辑邮箱分组' }))
+      const name = editor.getByRole('textbox', { name: '名称' })
+      await user.clear(name)
+      await user.type(name, newName)
+      await user.click(editor.getByRole('button', { name: '保存' }))
+      await screen.findByRole('button', { name: '编辑' + newName })
+    }
+
+    const prunedWork = { ...stale, accountIds: [], defaultSenderAccountId: null }
+    const renamedPersonal = { ...personalProfile, name: 'Personal' }
+    expect(client.updateSettings).toHaveBeenNthCalledWith(1, { profiles: { profiles: [prunedWork, renamedPersonal] } })
+    expect(client.updateSettings).toHaveBeenNthCalledWith(2, {
+      profiles: { profiles: [{ ...prunedWork, name: 'Office' }, renamedPersonal] },
+    })
+    expect((await client.getSettings()).settings.profiles.activeProfileId).toBe(personalProfile.id)
+  })
+
+  it('keeps profile members safe while the account tree is still loading', async () => {
+    const client = fixture()
+    await client.updateSettings({ profiles: { profiles: [workProfile, personalProfile], activeProfileId: personalProfile.id } })
+    client.updateSettings.mockClear()
+    let resolveFolders: (folders: Folder[]) => void = () => undefined
+    client.listFolders.mockReturnValueOnce(new Promise((resolve) => { resolveFolders = resolve }))
+    render(withTitleBar(<Workbench client={client} />))
+    fireEvent.click(await screen.findByRole('button', { name: '切换邮箱分组，当前为Home' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '管理邮箱分组…' }))
+
+    const edit = await screen.findByRole('button', { name: '编辑Work' })
+    expect(edit).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(edit)
+    expect(screen.queryByRole('dialog', { name: '编辑邮箱分组' })).not.toBeInTheDocument()
+    expect(client.updateSettings).not.toHaveBeenCalled()
+
+    act(() => resolveFolders([inbox(work.id)]))
+    await waitFor(() => expect(edit).toHaveAttribute('aria-disabled', 'false'))
+    fireEvent.click(edit)
+    const editor = within(await screen.findByRole('dialog', { name: '编辑邮箱分组' }))
+    expect(editor.getByRole('checkbox', { name: /Company/ })).toBeChecked()
+    expect(editor.getByRole('checkbox', { name: /Operations/ })).toBeChecked()
+  })
+
   it('sends the profile scope with unified mark-all and picks the profile sender', async () => {
     const user = userEvent.setup()
     const client = fixture()

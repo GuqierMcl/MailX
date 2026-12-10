@@ -242,6 +242,22 @@ frontend/src/features/startup/
 
 `0064_list_unsubscribe.sql` 为 `messages` 表增加可空列 `list_unsubscribe TEXT`，保存经过有界校验规范化的 RFC 2369 `List-Unsubscribe` 退订目标（仅保留合法 `http(s)://` 与 `mailto:`）。新同步的邮件头、已下载正文与导入邮件直接写入该列；迁移前已缓存正文但该列为空的旧邮件会在 `get_email` 读取时按需从本机原始 MIME 头部前缀（最多 64 KiB）惰性提取并回填，失败时静默降级为无退订入口，不影响邮件阅读。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 端到端加密配置同步与本地备份元数据
+
+`0065_e2ee_sync.sql` 新建五张 `STRICT` 侧表及两个索引（`e2ee_sync_records_dirty`、`e2ee_sync_records_kind`），不改已有业务表与数据：
+
+- `e2ee_sync_state`（`singleton = 1` 单行表）：保存本机同步 `device_id`、`vault_id`、远端后端与选项 `config_json`、本机 HLC 水位 `last_hlc`、已同步水位 `last_synced_hlc`、远端 `ETag` 与最近同步状态统计。未启用同步时不写入任何行。
+- `e2ee_sync_records`：按 `record_key`（`<kind>:<record_id>`）记录可同步配置项的 HLC 逻辑时钟、软删除墓碑（`deleted` / `deleted_at_ms`）、待推送脏标记 `dirty` 与载荷指纹 `payload_hash`。
+- `e2ee_sync_passthrough`：原样暂存更高版本客户端写入、当前版本未知 `kind` 或更高 `schemaVersion` 的加密记录信封，写回远端时无损透传。
+- `e2ee_sync_pending`：暂存父实体（如所属账号）尚未到达的子记录密文信封，待父实体同步到位后重放落库。
+- `e2ee_sync_blob_cache`：跟踪签名与模板内嵌图片加密块（`blob_id`、`plain_sha256`、`remote_present`）的远端存在状态，避免重复上传。
+
+所有邮箱密码、API 密钥、同步口令及远端存储访问令牌仍保存在系统 `SecretStore` 中，不落入 SQLite；信封格式与合并规则见[端到端加密配置同步与本地备份](e2ee-sync.md)。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 联系人聚合范围与自定义显示名称
+
+`0066_contact_aggregation_scopes.sql` 重建全局表 `contact_aggregations`，将主键由 `address` 扩展为 `(address, sender_name_key)`（`sender_name_key = ''` 表示整地址聚合，非空值表示按 ASCII 小写规范化发件人名称的单发件人聚合），新增可空列 `sender_name`（仅非空 `sender_name_key` 允许非空，表级 `CHECK` 约束保证成对）与 `custom_name`（仅允许 `NULL` 或非空文本）；已有 v65 规则原样迁入为整地址聚合（`sender_name_key = ''`、`sender_name = NULL`、`custom_name = NULL`）。同一迁移在 `messages` 上建立表达式索引 `messages_by_sender_scope`（`(lower(from_address), lower(trim(COALESCE(from_name, ''), ' ' || char(9, 10, 13))), received_at DESC, id DESC)`），用于共用地址多发件人检测与单发件人视图过滤。同一邮箱地址下整地址规则与单发件人子规则由核心事务保持互斥。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@/test/render'
+import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MailProfileDialog } from './mail-profile-dialog'
 import { exampleAccount, examplePop3Account } from './test-fixtures'
@@ -38,8 +39,9 @@ describe('MailProfileDialog', () => {
       fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(name) }))
     }
     const sender = screen.getByRole('combobox', { name: '默认发件账号' })
+    await userEvent.click(sender)
     expect(screen.queryByRole('option', { name: /Personal/ })).not.toBeInTheDocument()
-    fireEvent.change(sender, { target: { value: ops.id } })
+    await userEvent.click(await screen.findByRole('option', { name: /Operations/ }))
     fireEvent.click(create)
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(onSave).toHaveBeenCalledExactlyOnceWith({
@@ -58,12 +60,13 @@ describe('MailProfileDialog', () => {
     render(<MailProfileDialog profile={null} profiles={[taken]} shortcutSlots={[null, taken.id]}
       accounts={[company]} onSave={onSave} onClose={vi.fn()} />)
     const shortcut = screen.getByRole('combobox', { name: '键盘快捷键' })
-    expect(shortcut).toHaveValue('3')
-    expect(screen.getByRole('option', { name: `${prefix}3`, selected: true })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: `${prefix}2 · Work` })).toBeDisabled()
+    expect(shortcut).toHaveTextContent(`${prefix}3`)
     fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: 'Company' } })
     fireEvent.click(screen.getByRole('checkbox', { name: /Company/ }))
-    if (choice !== 3) fireEvent.change(shortcut, { target: { value: String(choice) } })
+    await userEvent.click(shortcut)
+    expect(await screen.findByRole('option', { name: `${prefix}3`, selected: true })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: `${prefix}2 · Work` })).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(screen.getByRole('option', { name: choice ? `${prefix}${choice}` : '无' }))
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
     const [created, slots] = onSave.mock.calls[0]
@@ -86,6 +89,17 @@ describe('MailProfileDialog', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it('renames a profile whose saved mailbox and sender no longer exist', async () => {
+    const staleProfile = { ...profile, accountIds: [ops.id] }
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(<MailProfileDialog profile={staleProfile} profiles={[staleProfile]} accounts={[company]} onSave={onSave} onClose={vi.fn()} />)
+    fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: 'Renamed Work' } })
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({
+      ...staleProfile, name: 'Renamed Work', accountIds: [], defaultSenderAccountId: null,
+    })
+  })
+
   it.each([
     { choice: 1, isMac: true, prefix: '⌘', slots: undefined },
     { choice: 0, isMac: false, prefix: 'Ctrl+', slots: [null, 'home'] },
@@ -97,10 +111,11 @@ describe('MailProfileDialog', () => {
     render(<MailProfileDialog profile={profile} profiles={[home, profile]} shortcutSlots={[profile.id, home.id]}
       accounts={[company, ops]} onSave={onSave} onClose={vi.fn()} />)
     const shortcut = screen.getByRole('combobox', { name: '键盘快捷键' })
-    expect(screen.getByRole('option', { name: `${prefix}1`, selected: true })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: `${prefix}2 · Home` })).toBeDisabled()
     fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: 'New Work' } })
-    if (choice !== 1) fireEvent.change(shortcut, { target: { value: String(choice) } })
+    await userEvent.click(shortcut)
+    expect(await screen.findByRole('option', { name: `${prefix}1`, selected: true })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: `${prefix}2 · Home` })).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(screen.getByRole('option', { name: choice ? `${prefix}${choice}` : '无' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     const renamed = { ...profile, name: 'New Work' }
     await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith(renamed, ...(slots ? [slots] : [])))

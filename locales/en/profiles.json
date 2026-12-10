@@ -38,7 +38,6 @@
   "deleteFailed": "Could not delete the profile.",
   "emptyList": "Group accounts into profiles to switch between them from the sidebar.",
   "emptyProfile": "This profile has no accounts.",
-  "assistantAllAccounts": "The assistant can access mail from all authorized accounts.",
   "switchedToAllAccounts": "Switched to All Accounts to show this item.",
   "chooseSender": "Choose a sender",
   "chooseSenderDescription": "Choose which address to send this message from.",

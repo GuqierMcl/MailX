@@ -46,9 +46,12 @@ describe('profile shortcut labels', () => {
     render(<Picker />)
     const role = count === 3 ? 'menuitemradio' : 'option'
     const trigger = screen.getByRole('button', { name: /Client 1$/ })
+    const profileNames = (items: HTMLElement[]) => items
+      .filter((item) => !item.getAttribute('data-value')?.startsWith('action:'))
+      .map((item) => item.textContent)
     expect(trigger.querySelector('kbd')).toBeNull()
     await user.click(trigger)
-    expect((await screen.findAllByRole(role)).map((item) => item.textContent)).toEqual(expected)
+    expect(profileNames(await screen.findAllByRole(role))).toEqual(expected)
     expect(screen.getByRole(role, { name: '全部账号' })).not.toHaveAttribute('aria-keyshortcuts')
     expect(screen.getByRole(role, { name: 'Client 1' })).toHaveAttribute('aria-keyshortcuts', count === 3 ? 'Meta+3' : 'Meta+4')
     if (count === 10) {
@@ -56,16 +59,16 @@ describe('profile shortcut labels', () => {
       await user.type(input, 'Client 1')
       expect(screen.getAllByRole(role).map((item) => item.textContent)).toEqual(['Client 10⌘3', 'Client 1⌘4'])
       await user.clear(input)
-      expect(screen.getAllByRole(role).map((item) => item.textContent)).toEqual(expected)
+      expect(profileNames(screen.getAllByRole(role))).toEqual(expected)
     }
     await user.click(screen.getByRole(role, { name: 'Client 2' }))
     await user.click(await screen.findByRole('button', { name: /Client 2$/ }))
-    expect((await screen.findAllByRole(role)).map((item) => item.textContent)).toEqual(expected)
+    expect(profileNames(await screen.findAllByRole(role))).toEqual(expected)
     const checked = count === 3 ? 'aria-checked' : 'aria-current'
     expect(screen.getByRole(role, { name: 'Client 2' })).toHaveAttribute(checked, 'true')
     await user.click(screen.getByRole(role, { name: '全部账号' }))
     await user.click(await screen.findByRole('button', { name: /当前为全部账号$/ }))
-    expect((await screen.findAllByRole(role)).map((item) => item.textContent)).toEqual(expected)
+    expect(profileNames(await screen.findAllByRole(role))).toEqual(expected)
     expect(screen.getByRole(role, { name: '全部账号' })).toHaveAttribute(checked, 'true')
   })
 
@@ -125,8 +128,13 @@ describe('profile shortcut labels', () => {
     const assigned = await screen.findByRole(count === 2 ? 'menuitemradio' : 'option', { name: 'Client 2' })
     expect(assigned).toHaveAttribute('aria-keyshortcuts', `${modifier}+6`)
     expect(assigned.querySelector('kbd')).toHaveTextContent(label)
-    if (count === 10) await user.type(await screen.findByRole('combobox'), 'no match')
-    else await waitFor(() => expect(screen.getByRole('menuitemradio', { name: 'Client 1' })).toHaveFocus())
+    if (count === 10) {
+      await user.type(await screen.findByRole('combobox'), 'no match')
+      await user.keyboard('{Enter}')
+      expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    } else {
+      await waitFor(() => expect(screen.getByRole('menuitemradio', { name: 'Client 1' })).toHaveFocus())
+    }
     await user.keyboard(`{${modifier}>}4{/${modifier}}{${otherModifier}>}6{/${otherModifier}}`)
     expect(onSelect).not.toHaveBeenCalled()
     await user.keyboard(`{${modifier}>}6{/${modifier}}`)
@@ -158,4 +166,23 @@ describe('profile shortcut labels', () => {
     await user.keyboard('{Enter}')
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('id-9')
   })
+
+  it.each([['新建邮箱分组…', 1], ['管理邮箱分组…', 2]] as const)(
+    'reaches %s from the search field with arrow keys',
+    async (label, steps) => {
+      const user = userEvent.setup()
+      const onSelect = vi.fn()
+      const onNew = vi.fn()
+      const onManage = vi.fn()
+      render(<ProfileSwitcher profiles={profiles} activeProfileId="id-9"
+        onSelect={onSelect} onNew={onNew} onManage={onManage} />)
+      await user.click(screen.getByRole('button', { name: /Client 10/ }))
+      await waitFor(() => expect(screen.getByRole('combobox')).toHaveFocus())
+      await user.keyboard('{ArrowDown}'.repeat(steps))
+      expect(screen.getByRole('option', { name: label })).toHaveAttribute('aria-selected', 'true')
+      await user.keyboard('{Enter}')
+      expect(steps === 1 ? onNew : onManage).toHaveBeenCalledOnce()
+      expect(onSelect).not.toHaveBeenCalled()
+    },
+  )
 })

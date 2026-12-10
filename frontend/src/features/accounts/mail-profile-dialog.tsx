@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ErrorNotice } from '@/components/error-notice'
 import { profileShortcutPrefix } from '@/features/mail/profile-shortcuts'
 import type { Account, MailProfile } from '@/generated/accounts'
@@ -43,6 +44,16 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
   const [error, setError] = useState<string | null>(null)
   const selected = accounts.filter(({ id }) => members.has(id))
   const eligible = selected.filter(canSend)
+  const senderChoices = eligible.map(({ id, displayName, emailAddress }) => ({
+    value: id,
+    label: displayName === emailAddress ? emailAddress : `${displayName} (${emailAddress})`,
+  }))
+  const shortcutChoices = SHORTCUT_NUMBERS.map((number) => {
+    const id = shortcutSlots?.[number - 1]
+    const other = id && id !== profile?.id && profiles.find((item) => item.id === id)
+    const label = `${shortcutPrefix}${number}`
+    return { value: String(number), label: other ? `${label} · ${other.name}` : label, disabled: !!other }
+  })
   const trimmedName = name.trim()
   const normalizedName = trimmedName.toLowerCase()
   const nameTaken = normalizedName === 'all accounts' || normalizedName === '全部账号'
@@ -59,7 +70,9 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
     if (!checked && sender === id) setSender('')
   }
 
-  const canSave = !!trimmedName && !nameTaken && (selected.length > 0 || profile?.accountIds.length === 0)
+  // A saved profile whose mailboxes disappeared can still be edited.
+  const needsMailbox = !profile || accounts.some(({ id }) => profile.accountIds.includes(id))
+  const canSave = !!trimmedName && !nameTaken && (selected.length > 0 || !needsMailbox)
   const shortcutOwner = shortcut ? shortcutSlots?.[shortcut - 1] : null
   const shortcutTaken = !!shortcutOwner && shortcutOwner !== profile?.id
   const save = async () => {
@@ -151,32 +164,41 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
               ))}
             </fieldset>
             {eligible.length > 1 && (
-              <label className="grid gap-1.5 text-sm font-medium">
-                {t('sender')}
-                <select value={eligible.some(({ id }) => id === sender) ? sender : ''} disabled={pending}
-                  onChange={(event) => setSender(event.target.value)}
-                  className="min-w-0 rounded-md border border-input bg-popover px-2 py-1.5 font-normal outline-ring">
-                  <option value="">{t('automatic')}</option>
-                  {eligible.map(({ id, displayName, emailAddress }) => <option key={id} value={id}>{displayName === emailAddress ? emailAddress : `${displayName} (${emailAddress})`}</option>)}
-                </select>
-              </label>
+              <div className="grid gap-1.5 text-sm font-medium">
+                <span id={`${form}-sender`}>{t('sender')}</span>
+                <Select value={eligible.some(({ id }) => id === sender) ? sender : ''} disabled={pending}
+                  items={[{ value: '', label: t('automatic') }, ...senderChoices]}
+                  onValueChange={(value) => setSender(value ?? '')}>
+                  <SelectTrigger aria-labelledby={`${form}-sender`} className="w-full min-w-0 font-normal">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectItem value="">{t('automatic')}</SelectItem>
+                    {senderChoices.map(({ value, label }) => (
+                      <SelectItem key={value} value={value}>{label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             )}
             {shortcutSlots && (
-              <label className="grid gap-1.5 text-sm font-medium">
-                {t('shortcut')}
-                <select value={shortcut} disabled={pending} aria-invalid={shortcutTaken || undefined}
-                  onChange={(event) => setShortcutChoice(Number(event.target.value))}
-                  className="min-w-0 rounded-md border border-input bg-popover px-2 py-1.5 font-normal outline-ring">
-                  <option value={0}>{t('noShortcut')}</option>
-                  {SHORTCUT_NUMBERS.map((number) => {
-                    const id = shortcutSlots[number - 1]
-                    const other = id && id !== profile?.id && profiles.find((item) => item.id === id)
-                    const label = `${shortcutPrefix}${number}`
-                    return <option key={number} value={number} disabled={!!other}>{other ? `${label} · ${other.name}` : label}</option>
-                  })}
-                </select>
+              <div className="grid gap-1.5 text-sm font-medium">
+                <span id={`${form}-shortcut`}>{t('shortcut')}</span>
+                <Select value={String(shortcut)} disabled={pending}
+                  items={[{ value: '0', label: t('noShortcut') }, ...shortcutChoices]}
+                  onValueChange={(value) => { if (value !== null) setShortcutChoice(Number(value)) }}>
+                  <SelectTrigger aria-labelledby={`${form}-shortcut`} aria-invalid={shortcutTaken || undefined} className="w-full min-w-0 font-normal">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectItem value="0">{t('noShortcut')}</SelectItem>
+                    {shortcutChoices.map(({ value, label, disabled }) => (
+                      <SelectItem key={value} value={value} disabled={disabled}>{label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
                 {shortcutTaken && <span className="text-xs text-destructive">{t('shortcutTaken')}</span>}
-              </label>
+              </div>
             )}
             {error && <ErrorNotice message={t('saveFailed')} detail={error} />}
           </form>

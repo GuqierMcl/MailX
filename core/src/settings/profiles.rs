@@ -144,7 +144,7 @@ impl ProfilesSettingsPatch {
 }
 
 impl ProfilesSettings {
-    pub(super) fn normalized(mut self) -> Result<Self, AppError> {
+    pub(crate) fn normalized(mut self) -> Result<Self, AppError> {
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
         for profile in &mut self.profiles {

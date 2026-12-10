@@ -306,7 +306,7 @@ async fn an_ews_body_uses_its_https_endpoint_and_never_the_imap_connector() {
     let id = emails(&f).remove(0).id;
     let service = Arc::new(std::sync::Mutex::new(f.service));
     let manager =
-        crate::sync::bodies::BodyManager::new(&service, tokio::runtime::Handle::current());
+        crate::sync::bodies::BodyManager::new(&service, tokio::runtime::Handle::current(), None);
     let (connector, mut imap) = tokio::sync::mpsc::unbounded_channel();
     manager.set_test_connector(connector);
     let peer = tokio::spawn(async move {

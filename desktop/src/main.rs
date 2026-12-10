@@ -15,6 +15,7 @@ mod compose_files;
 mod diagnostics;
 mod eventkit;
 mod fonts;
+mod gh_cli;
 mod identities;
 mod inbox_prefetch;
 mod lifecycle;
@@ -300,6 +301,19 @@ fn main() {
                             tasks,
                         );
                     }
+                    mailx_core::CoreEvent::E2eeSync(changed) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            changed,
+                        );
+                        if let Some(revision) = changed.settings_revision {
+                            let _ = handle.emit(
+                                "mailx://settings-changed",
+                                mailx_core::SettingsChanged { revision },
+                            );
+                        }
+                    }
                 });
             let events: mailx_core::Events = if let Ok(path) = &data_dir {
                 let diagnostics = diagnostics::Diagnostics::start(path);
@@ -432,6 +446,8 @@ fn main() {
             commands::tags_reorder,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,
+            commands::contacts_rename_aggregation,
+            commands::contacts_inspect_aggregation,
             commands::contacts_list_sender_rules,
             commands::contacts_set_sender_rule,
             commands::contacts_suggest,
@@ -585,6 +601,20 @@ fn main() {
             mcp_clients::mcp_agent_setup,
             mcp_clients::mcp_agent_remove,
             mcp_clients::mcp_diagnose,
+            commands::e2ee_sync_status,
+            commands::e2ee_sync_save_config,
+            commands::e2ee_sync_test_connection,
+            commands::e2ee_sync_setup_or_unlock,
+            commands::e2ee_sync_run_now,
+            commands::e2ee_sync_restore_from_remote,
+            commands::e2ee_sync_lock,
+            commands::e2ee_sync_disconnect,
+            commands::e2ee_sync_change_passphrase,
+            commands::e2ee_sync_clear_remote_secrets,
+            commands::e2ee_backup_export,
+            commands::e2ee_backup_pick,
+            commands::e2ee_backup_preview,
+            commands::e2ee_backup_import,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build the MailX desktop host");

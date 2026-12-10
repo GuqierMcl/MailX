@@ -204,7 +204,7 @@ fn emit_mcp_settings_and_status(
     } else {
         json!({ "state": "off" })
     };
-    runtime.emit_sse("mailx://mcp-status-changed", status.clone());
+    runtime.emit_sse(crate::mcp_http::MCP_STATUS_CHANGED, status.clone());
     status
 }
 
