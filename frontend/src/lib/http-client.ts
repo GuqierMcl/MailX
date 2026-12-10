@@ -8,6 +8,7 @@ import type {
   CreateOAuthAccount,
   Draft,
   InlineImage,
+  LocalImportReport,
   OAuthSignInResult,
   RemoteImageStatus,
   StagedSignatureImage,
@@ -43,6 +44,7 @@ import {
   type ClientFailure,
   type DocumentActions,
   type DroppedFilesAdded,
+  type LocalSaveOutcome,
   type MailxClient,
   type NativeAddOutcome,
   type NativeCalendarCapabilities,
@@ -546,14 +548,39 @@ export function createHttpClient(): MailxClient {
         canceledOAuthSessions.delete(sessionId)
       }
     },
-
     // --- Local Folders ---
-    // Folder management is shared domain RPC and comes from `createCoreRpcMethods`
-    // above; a browser page has no file picker or download path, so only the
-    // file-facing commands stay unsupported here.
-    importLocalMessages: () => unsupportedInWeb(),
-    exportLocalMessage: () => unsupportedInWeb(),
-    exportLocalFolder: () => unsupportedInWeb(),
+    // Folder management (`createLocalFolder`, `renameLocalFolder`, `deleteLocalFolder`,
+    // `saveEmailsToLocal`, `undoLocalImport`) comes from `createCoreRpcMethods` above;
+    // the browser host only adds multipart upload and browser-download helpers.
+    async importLocalMessages(folderId): Promise<LocalImportReport | null> {
+      const files = await pickBrowserFiles({
+        accept: '.eml,.mbox,.mboxrd,.mbx',
+        multiple: true,
+      })
+      if (!files) return null
+      const form = new FormData()
+      for (const file of files) {
+        form.append('files', file, file.name)
+      }
+      return requestJson<LocalImportReport>(
+        `/api/v1/folders/${encodeURIComponent(folderId)}/import`,
+        { method: 'POST', body: form },
+      )
+    },
+    async exportLocalMessage(emailId): Promise<LocalSaveOutcome> {
+      const { blob, filename } = await requestBinary(
+        `/api/v1/emails/${encodeURIComponent(emailId)}/export`,
+      )
+      triggerBrowserDownload(blob, filename === 'download.bin' ? 'mail.eml' : filename)
+      return 'saved'
+    },
+    async exportLocalFolder(folderId): Promise<LocalSaveOutcome> {
+      const { blob, filename } = await requestBinary(
+        `/api/v1/folders/${encodeURIComponent(folderId)}/export`,
+      )
+      triggerBrowserDownload(blob, filename === 'download.bin' ? 'folder.mbox' : filename)
+      return 'saved'
+    },
 
     // --- Browser Clipboard Verification Code Copy & Attachment Downloads ---
     async copyVerificationCode(emailId, recognitionId): Promise<VerificationCodeCopyOutcome> {

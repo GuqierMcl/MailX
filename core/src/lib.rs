@@ -52,14 +52,15 @@ pub use app::{
     ConnectionVerificationCode, ConnectionVerificationStage, ConnectionVerificationStatus,
     CreateOAuthAccount, DayActivity, DraftBodyBinding, DraftConnectionVerification,
     EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome, FlagChange,
-    MailOverview, MailOverviewQuery, MailxCore, MessageFlag, NewMailOverview,
-    OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
-    OAuthSignInResult, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
-    ProtocolVerification, RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection,
-    SaveAiModel, SavedAiConnection, SnoozeOutcome, TodayActivity, TranslationCacheStats,
-    TranslationInfo, TranslationKeyState, TranslationProxyPasswordState, TranslationStatus,
-    TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
-    VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
+    LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview, MailOverviewQuery, MailxCore,
+    MessageFlag, NewMailOverview, OAuthBrowserAuthorization, OAuthDeviceAuthorization,
+    OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult, OverviewActivity, OverviewCode,
+    OverviewContact, OverviewSender, ProtocolVerification, RecentAttachment, RemoteImageStatus,
+    RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection, SnoozeOutcome, TodayActivity,
+    TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
+    TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
+    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
+    VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{

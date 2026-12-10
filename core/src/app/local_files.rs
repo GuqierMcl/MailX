@@ -17,11 +17,11 @@ use crate::mail::LocalImportReport;
 use crate::mail::filename::{ensure_extension, safe_file_name};
 use crate::mail::mbox::{MboxrdReader, write_mboxrd};
 use crate::mail::render::{MAX_MESSAGE_BYTES, render};
-use crate::storage::import_export::LocalImportOutcome;
+use crate::storage::import_export::{LocalExportRow, LocalImportOutcome};
 use crate::sync::headers::parse_file_header;
 
 /// The most files one import request may name.
-const MAX_IMPORT_FILES: usize = 100;
+pub const MAX_IMPORT_FILES: usize = 100;
 
 /// One message's result inside an import.
 enum Step {
@@ -82,6 +82,39 @@ fn mbox_date(received_at: &str) -> String {
                 .to_string()
         })
         .unwrap_or_else(|_| "Thu Jan  1 00:00:00 1970".to_owned())
+}
+
+/// Prepared local folder export metadata and ordered message rows.
+///
+/// Validation (including existence and `local` origin checks) runs upfront in
+/// `MailxCore::prepare_local_folder_export`, while callers can stream each
+/// formatted mboxrd entry without buffering the entire archive in memory.
+#[derive(Debug)]
+pub struct LocalFolderExportPlan {
+    filename: String,
+    rows: Vec<LocalExportRow>,
+}
+
+impl LocalFolderExportPlan {
+    /// Safe `.mbox` filename derived from the local folder's display name.
+    pub fn filename(&self) -> &str {
+        &self.filename
+    }
+
+    /// Whether the folder currently holds no exportable messages.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+fn append_mboxrd_row(out: &mut Vec<u8>, row: &LocalExportRow, raw: &[u8]) {
+    let sender = if row.from_address.trim().is_empty() {
+        "MAILER-DAEMON"
+    } else {
+        row.from_address.as_str()
+    };
+    let envelope = format!("{sender} {}", mbox_date(&row.received_at));
+    write_mboxrd(out, &envelope, raw);
 }
 
 impl MailxCore {
@@ -167,9 +200,11 @@ impl MailxCore {
     /// The exact stored MIME of one message, for saving as `.eml`.
     pub fn export_local_message(&self, email_id: &str) -> Result<(String, Vec<u8>), AppError> {
         let service = self.accounts()?;
+        // Resolve the visible summary first so unknown or cross-tenant IDs
+        // fail consistently with `NotFound` rather than `BodyNotCached`.
+        let summary = service.email_summary(email_id)?;
         let blob = service.export_message_blob(email_id)?;
         let bytes = service.read_export_blob(&blob)?;
-        let summary = service.email_summary(email_id)?;
         Ok((
             ensure_extension(
                 safe_file_name(Some(&summary.subject), "message/rfc822"),
@@ -179,21 +214,51 @@ impl MailxCore {
         ))
     }
 
+    /// Validates a local folder for `.mbox` export and collects the ordered
+    /// message list without reading any message bodies into memory yet.
+    pub fn prepare_local_folder_export(
+        &self,
+        folder_id: &str,
+    ) -> Result<LocalFolderExportPlan, AppError> {
+        let service = self.accounts()?;
+        let name = service.export_folder_name(folder_id)?;
+        let rows = service.export_local_folder_rows(folder_id)?;
+        Ok(LocalFolderExportPlan {
+            filename: ensure_extension(
+                safe_file_name(Some(&name), "application/octet-stream"),
+                "mbox",
+            ),
+            rows,
+        })
+    }
+
+    /// Streams each message in `plan` as an mboxrd entry into `emit`, keeping
+    /// only a single message buffered in memory at a time.
+    pub fn stream_local_folder_export<E>(
+        &self,
+        plan: LocalFolderExportPlan,
+        mut emit: impl FnMut(Vec<u8>) -> Result<(), E>,
+    ) -> Result<Result<(), E>, AppError> {
+        for row in &plan.rows {
+            let raw = self.accounts()?.read_export_blob(&row.blob)?;
+            let mut chunk = Vec::with_capacity(raw.len() + 96);
+            append_mboxrd_row(&mut chunk, row, &raw);
+            if let Err(err) = emit(chunk) {
+                return Ok(Err(err));
+            }
+        }
+        Ok(Ok(()))
+    }
+
     /// Every complete message of a local folder as mboxrd, lossless.
     pub fn export_local_folder(&self, folder_id: &str) -> Result<(String, Vec<u8>), AppError> {
         let service = self.accounts()?;
         let name = service.export_folder_name(folder_id)?;
         let rows = service.export_local_folder_rows(folder_id)?;
         let mut out = Vec::new();
-        for row in rows {
+        for row in &rows {
             let raw = service.read_export_blob(&row.blob)?;
-            let sender = if row.from_address.trim().is_empty() {
-                "MAILER-DAEMON"
-            } else {
-                row.from_address.as_str()
-            };
-            let envelope = format!("{sender} {}", mbox_date(&row.received_at));
-            write_mboxrd(&mut out, &envelope, &raw);
+            append_mboxrd_row(&mut out, row, &raw);
         }
         Ok((
             ensure_extension(

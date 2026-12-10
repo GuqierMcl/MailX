@@ -76,6 +76,7 @@ pub use avatars::{AvatarImage, AvatarKind};
 pub use bodies::{BodyBinding, BodyDocument, BodyLinks, RemoteImageStatus};
 pub use draft_bodies::DraftBodyBinding;
 pub use flags::{FlagChange, MessageFlag};
+pub use local_files::{LocalFolderExportPlan, MAX_IMPORT_FILES};
 pub use organize::{
     ArchiveOutcome, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome,
 };

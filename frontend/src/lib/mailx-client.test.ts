@@ -523,4 +523,53 @@ describe('http client local folders', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('imports local files via multipart POST and exports messages and folders as downloads', async () => {
+    setActiveCsrfToken('csrf-local')
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:local')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    const file = new File(['Subject: Local\r\n\r\nhi'], 'mail.eml', { type: 'message/rfc822' })
+    const inputClick = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {
+      Object.defineProperty(this, 'files', { configurable: true, value: [file] })
+      this.dispatchEvent(new Event('change'))
+    })
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        ok: true,
+        data: { batchId: 'b1', folderId: 'f1', imported: 1, duplicates: 0, failed: 0 },
+        requestId: 'r1',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response('raw-eml', {
+        status: 200,
+        headers: { 'Content-Type': 'message/rfc822', 'Content-Disposition': 'attachment; filename="mail.eml"' },
+      }))
+      .mockResolvedValueOnce(new Response('From a@b\n', {
+        status: 200,
+        headers: { 'Content-Type': 'application/mbox', 'Content-Disposition': 'attachment; filename="folder.mbox"' },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await expect(client.importLocalMessages('f1')).resolves.toEqual({
+        batchId: 'b1', folderId: 'f1', imported: 1, duplicates: 0, failed: 0,
+      })
+      await expect(client.exportLocalMessage('e1')).resolves.toBe('saved')
+      await expect(client.exportLocalFolder('f1')).resolves.toBe('saved')
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/v1/folders/f1/import',
+        '/api/v1/emails/e1/export',
+        '/api/v1/folders/f1/export',
+      ])
+      expect(click).toHaveBeenCalledTimes(2)
+      expect(revokeObjectURL).not.toHaveBeenCalled()
+    } finally {
+      inputClick.mockRestore()
+      click.mockRestore()
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
 })

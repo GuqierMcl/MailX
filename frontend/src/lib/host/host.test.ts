@@ -90,6 +90,7 @@ describe('host capabilities', () => {
     expect(supports('nativeMenu')).toBe(false)
     expect(supports('downloadDirectory')).toBe(false)
     expect(supports('appLifecycle')).toBe(false)
+    expect(supports('localFolders')).toBe(true)
     expect(supports('dispatchCopyVerificationCode')).toBe(true)
     expect(capabilities.dispatchCopyVerificationCode).toBe('partial')
   })
