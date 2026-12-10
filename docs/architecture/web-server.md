@@ -20,7 +20,7 @@
 
 主站的 `/api/v1/rpc/{command}` 端点（`server/src/api/rpc.rs`）在 `RpcScope::Main` 下将所有宿主无关的领域命令直接委托给 `mailx-host-rpc`，与桌面端及前端 `frontend/src/lib/core-rpc-client.ts` 保持同一规范 wire 契约，不在 `server/` 中复制共享 `Args` 结构体或分发分支。
 
-`server/src/api/rpc.rs` 只处理服务端 / Web 专属命令（例如 OAuth 设备码流程、租户隔离正文令牌存储、远程 MCP 设置、页内写信状态跟踪与 Web 验证码复制）。桌面专属 OS 能力（窗口外观、托盘、开机自启、原生文件选择器、应用内更新、本地 MCP Agent 配置、原生日历等）不在 `server/` 中暴露伪无操作桩，前端统一通过 `frontend/src/lib/host/capabilities.ts` 按宿主能力门控；上述边界由 `bun run guardrails:check` 在 CI 中强制校验。
+`server/src/api/rpc.rs` 只处理服务端 / Web 专属命令（例如 OAuth 设备码流程、租户隔离正文令牌存储、远程 MCP 设置、页内写信状态跟踪与 Web 验证码复制）。本地文件夹管理（新建、改名、删除、保存到本地与撤销导入）已由 `mailx-host-rpc` 统一开放，浏览器宿主通过 `POST /api/v1/folders/{id}/import`（`field.chunk()` 边收边落盘至租户临时目录并受 100 文件 / 64 MiB 限额保护）、`GET /api/v1/emails/{id}/export`（`.eml`）和 `GET /api/v1/folders/{id}/export`（逐封流式 `mboxrd`）补齐浏览器文件导入导出（前端 `BROWSER.localFolders = 'full'`）。桌面专属 OS 能力（窗口外观、托盘、开机自启、原生目录选择器、应用内更新、本地 MCP Agent 配置、原生日历等）不在 `server/` 中暴露伪无操作桩，前端统一通过 `frontend/src/lib/host/capabilities.ts` 按宿主能力门控；上述边界由 `bun run guardrails:check` 在 CI 中强制校验。
 
 ## 独立邮件正文源
 

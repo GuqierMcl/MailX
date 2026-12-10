@@ -634,6 +634,13 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **正文完整。** 源正文未缓存时先抓齐整封 RFC 5322 MIME 再复制；抓取失败整批返回错误且不落库。目标必须是可选的本机文件夹（不能是「已删除」），否则 `validation`；源已在同一本机容器时为 `unsupported`，应改用「移动到…」。
 - **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
 - **两个独立入口。** 右键菜单、阅读区工具栏与多选工具栏分别列出「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
+- **Web 宿主 HTTP 端点。** `folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，跨租户与不存在资源统一返回 HTTP 404）：
+
+| 端点 | 方法与输入 | 成功响应与边界 |
+| --- | --- | --- |
+| `/api/v1/folders/{id}/import` | `POST` `multipart/form-data`（字段 `files`，仅限用户创建的本地文件夹） | 流式写入租户隔离临时目录并清理，返回 `ApiResult<LocalImportReport>`；最多 100 个文件（`MAX_IMPORT_FILES`），总请求体上限 64 MiB |
+| `/api/v1/emails/{id}/export` | `GET` | `message/rfc822` 原文 `.eml` 附件下载，带 `nosniff`、`private, no-store` 与安全 `Content-Disposition` |
+| `/api/v1/folders/{id}/export` | `GET`（仅限 `origin = 'local'` 的本地文件夹） | `application/mbox` 流式 `mboxrd` 导出，按单封读取正文发送分块以避免整文件夹内存峰值 |
 
 ### 归档（仅本机）
 

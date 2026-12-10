@@ -1214,6 +1214,15 @@ pub enum CloseBehavior {
     Quit,
 }
 
+/// Preferred host for desktop update checks and downloads; the other acts as fallback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateSource {
+    #[default]
+    Github,
+    Cnb,
+}
+
 /// The view the main window opens with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1234,6 +1243,9 @@ pub struct GeneralSettings {
     /// Download new versions automatically and install on a normal application
     /// exit. Update checks always run; the desktop never restarts by itself.
     pub auto_update: bool,
+    /// Preferred host for desktop update checks and downloads (`github` by
+    /// default, or `cnb` mirror); the other source acts as fallback.
+    pub update_source: UpdateSource,
     /// Ask until the user chooses whether closing should keep MailX running.
     /// The desktop host applies platform and tray availability constraints.
     pub close_behavior: CloseBehavior,
@@ -1396,6 +1408,7 @@ impl Default for GeneralSettings {
         Self {
             language: "system".into(),
             auto_update: true,
+            update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Ask,
             release_ui_in_background: false,
             show_menu_bar_icon: true,
@@ -2154,6 +2167,54 @@ impl SettingsStore {
         Ok(result)
     }
 
+    /// Applies cross-device synced preference groups while keeping strictly
+    /// device-local settings (`layout`, `mcp`, `notifications`, `badge`,
+    /// `general.download_directory`, `translation.route`, `ai.route`) untouched.
+    pub(crate) fn apply_synced_settings(
+        &self,
+        mutate: impl FnOnce(&mut AppSettings),
+    ) -> Result<SettingsSnapshot, AppError> {
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut next = state.settings.clone();
+        let local_download_dir = state.settings.general.download_directory.clone();
+        let local_close_behavior = state.settings.general.close_behavior;
+        let local_release_ui = state.settings.general.release_ui_in_background;
+        let local_menu_bar_icon = state.settings.general.show_menu_bar_icon;
+        let local_hide_dock = state.settings.general.hide_dock_in_background;
+        let local_silent_start = state.settings.general.silent_start;
+        let local_layout = state.settings.layout.clone();
+        let local_mcp = state.settings.mcp;
+        let local_notifications = state.settings.notifications.clone();
+        let local_badge = state.settings.badge.clone();
+        let local_translation_route = state.settings.translation.route.clone();
+        let local_ai_route = state.settings.ai.route.clone();
+
+        mutate(&mut next);
+
+        next.general.download_directory = local_download_dir;
+        next.general.close_behavior = local_close_behavior;
+        next.general.release_ui_in_background = local_release_ui;
+        next.general.show_menu_bar_icon = local_menu_bar_icon;
+        next.general.hide_dock_in_background = local_hide_dock;
+        next.general.silent_start = local_silent_start;
+        next.layout = local_layout;
+        next.mcp = local_mcp;
+        next.notifications = local_notifications;
+        next.badge = local_badge;
+        next.translation.route = local_translation_route;
+        next.ai.route = local_ai_route;
+
+        let normalized = next.normalized()?;
+        write_file(&self.directory, &normalized)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings: normalized,
+            stored: true,
+            recovered: false,
+        };
+        Ok(state.snapshot(self.system_locale))
+    }
+
     /// Changes only the `assistant` section under the store lock; used by the
     /// assistant service to record or revoke consent without replacing a
     /// section captured earlier by another settings edit.
@@ -2428,6 +2489,11 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                         serde_json::from_value::<StartupView>(value.clone()).is_err()
                     }) {
                         general.remove("startupView");
+                    }
+                    if general.get("updateSource").is_some_and(|value| {
+                        serde_json::from_value::<UpdateSource>(value.clone()).is_err()
+                    }) {
+                        general.remove("updateSource");
                     }
                 }
             }

@@ -34,7 +34,7 @@ describe('settings dialog navigation', () => {
     const groups = within(nav).getAllByTestId(/^settings-nav-group-/)
     expect(groups.map((group) => group.getAttribute('data-testid'))).toEqual(['settings-nav-group-app', 'settings-nav-group-mail', 'settings-nav-group-integrations'])
     const names = (group: HTMLElement) => within(group).getAllByRole('button').map((button) => button.textContent)
-    expect(groups.map(names)).toEqual([['通用', '外观', '此刻', '快捷键', '通知'], ['收信', '发信', '增强', '翻译', '联系人', '标签', '本机存储', '隐私与安全'], ['AI', 'MCP']])
+    expect(groups.map(names)).toEqual([['通用', '外观', '此刻', '快捷键', '通知'], ['收信', '发信', '增强', '翻译', '联系人', '标签', '本机存储', '隐私与安全'], ['AI', 'MCP', '同步与备份']])
     expect(groups.map((group) => group.firstElementChild?.textContent)).toEqual(['应用', '邮件', '集成'])
   })
 

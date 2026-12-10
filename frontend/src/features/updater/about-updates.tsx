@@ -4,9 +4,10 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
+import type { UpdateSource } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { useSettings, useUpdateGeneral } from '@/features/settings/settings-queries'
-import { SettingsRow } from '@/features/settings/settings-layout'
+import { SettingsRow, SettingsSaveError, SettingsSegmentedControl } from '@/features/settings/settings-layout'
 import { useUpdater } from './updater-context'
 import { failureText, restartBlockedText, retry as retryUpdate } from './details'
 import { downloadPercent, updateVersion } from './types'
@@ -92,5 +93,32 @@ export function AutoUpdateRow({ client }: { client: MailxClient }) {
         disabled={!snapshot.canInstall || !general || update.isPending}
         onCheckedChange={(checked: boolean) => update.mutate({ autoUpdate: checked })} />
     </SettingsRow>
+  )
+}
+
+/** Preferred mirror for update checks and package downloads; stays enabled for notify-only builds. */
+export function UpdateSourceRow({ client }: { client: MailxClient }) {
+  useTranslation()
+  const settings = useSettings(client)
+  const update = useUpdateGeneral(client)
+  const general = settings.data?.settings.general
+  const source: UpdateSource = general?.updateSource ?? 'github'
+  const options: { value: UpdateSource; label: string }[] = [
+    { value: 'github', label: t('updater:sourceGithub') },
+    { value: 'cnb', label: t('updater:sourceCnb') },
+  ]
+  return (
+    <>
+      <SettingsRow label={t('updater:source')} description={t('updater:sourceDescription')}>
+        <SettingsSegmentedControl
+          ariaLabel={t('updater:source')}
+          value={source}
+          options={options}
+          disabled={!general || update.isPending}
+          onChange={(next) => { if (next !== source) update.mutate({ updateSource: next }) }}
+        />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['updateSource']} />
+    </>
   )
 }

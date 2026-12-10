@@ -116,7 +116,7 @@ impl Storage {
 
     /// Transfer the active key and any interrupted rotation to the GC queue
     /// before deleting the endpoint. No keychain access is needed to remove it.
-    pub(super) fn retire_alias_smtp(tx: &Connection, id: &str) -> Result<(), AppError> {
+    pub(crate) fn retire_alias_smtp(tx: &Connection, id: &str) -> Result<(), AppError> {
         tx.execute(
             "INSERT OR IGNORE INTO secret_gc(account_id,secret_ref)
              SELECT j.account_id,k.value FROM credential_journal j,json_each(j.new_refs_json) k

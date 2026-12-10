@@ -2,12 +2,13 @@
 // Mirrors a published GitHub Release and its assets to CNB Releases
 // (https://cnb.cool/NIEEX/MailX) as a mainland China download & updater mirror.
 //
-// Three modes are supported:
+// Four modes are supported:
 //   1. Trigger CNB native build (used by GitHub Actions so large binaries are
 //      fetched and uploaded from inside CNB's network instead of over slow
 //      cross-border uplinks):
 //        bun scripts/sync-cnb-release.mjs --trigger-build --tag v0.7.1 \
-//          [--make-latest] [--promote-latest-tag v0.7.0] [--overwrite-existing]
+//          [--make-latest] [--promote-latest-tag v0.7.0] [--overwrite-existing] \
+//          [--withdraw [--skip-if-missing]]
 //
 //   2. Remote pull + mirror (used inside `.cnb.yml` with CNB's built-in
 //      `$CNB_TOKEN`; only downloads assets missing on CNB plus checksums and
@@ -18,6 +19,12 @@
 //   3. Local directory mirror (offline/repair fallback):
 //        bun scripts/sync-cnb-release.mjs --github-release release.json --assets-dir dist \
 //          [--make-latest] [--promote-latest-tag v0.7.0] [--overwrite-existing]
+//
+//   4. Withdraw rollback (demotes a reverted-to-draft or deleted release on CNB
+//      and restores CNB's `latest` alias to the current GitHub Latest without
+//      uploading any draft assets):
+//        bun scripts/sync-cnb-release.mjs --withdraw --tag v0.7.1 \
+//          [--promote-latest-tag v0.7.0]
 //
 // GitHub stays the source of record:
 //   - Draft releases are always refused.
@@ -79,6 +86,8 @@ export function parseArgs(argv, env = process.env) {
     makeLatest: false,
     promoteLatestTag: "",
     overwrite: false,
+    withdraw: false,
+    skipIfMissing: false,
   };
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
@@ -97,6 +106,8 @@ export function parseArgs(argv, env = process.env) {
     else if (arg === "--promote-latest-tag") args.promoteLatestTag = argv[++index] ?? "";
     else if (arg === "--make-latest") args.makeLatest = true;
     else if (arg === "--overwrite-existing") args.overwrite = true;
+    else if (arg === "--withdraw") args.withdraw = true;
+    else if (arg === "--skip-if-missing") args.skipIfMissing = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
   if (args.fromEnv) {
@@ -106,6 +117,7 @@ export function parseArgs(argv, env = process.env) {
     args.makeLatest = args.makeLatest || env.MAILX_MAKE_LATEST === "true";
     args.promoteLatestTag = args.promoteLatestTag || env.MAILX_PROMOTE_LATEST_TAG || "";
     args.overwrite = args.overwrite || env.MAILX_OVERWRITE === "true";
+    args.withdraw = args.withdraw || env.MAILX_WITHDRAW === "true";
   }
   if (!args.token) throw new Error("CNB_TOKEN is required");
   if (!args.repository || !/^[^/\s]+\/[^/\s]+$/.test(args.repository)) {
@@ -117,11 +129,16 @@ export function parseArgs(argv, env = process.env) {
   if (!Number.isInteger(args.downloadConcurrency) || args.downloadConcurrency < 1) {
     throw new Error("CNB_DOWNLOAD_CONCURRENCY must be a positive integer");
   }
+  if (args.withdraw && args.makeLatest) {
+    throw new Error("--withdraw cannot be combined with --make-latest");
+  }
 
   const hasLocal = Boolean(args.githubRelease || args.assetsDir);
   const hasRemote = Boolean(args.githubRepo);
   if (args.triggerBuild) {
     if (!args.tag) throw new Error("--trigger-build requires --tag TAG");
+  } else if (args.withdraw) {
+    if (!args.tag) throw new Error("--withdraw requires --tag TAG");
   } else if (hasRemote) {
     if (!/^[^/\s]+\/[^/\s]+$/.test(args.githubRepo)) {
       throw new Error(`Invalid GitHub repository path: ${args.githubRepo}`);
@@ -133,7 +150,7 @@ export function parseArgs(argv, env = process.env) {
     }
   } else {
     throw new Error(
-      "Usage: sync-cnb-release.mjs (--trigger-build --tag TAG | --github-repo OWNER/REPO --tag TAG | --github-release FILE --assets-dir DIR) [--make-latest] [--promote-latest-tag TAG] [--overwrite-existing]",
+      "Usage: sync-cnb-release.mjs (--trigger-build --tag TAG | --withdraw --tag TAG | --github-repo OWNER/REPO --tag TAG | --github-release FILE --assets-dir DIR) [--make-latest] [--promote-latest-tag TAG] [--overwrite-existing]",
     );
   }
   return args;
@@ -325,6 +342,12 @@ export class CnbClient {
   async markLatest(releaseId) {
     await this.request("PATCH", `/${this.repository}/-/releases/${releaseId}`, {
       make_latest: "true",
+    });
+  }
+
+  async markPrerelease(releaseId) {
+    await this.request("PATCH", `/${this.repository}/-/releases/${releaseId}`, {
+      prerelease: true,
     });
   }
 
@@ -555,20 +578,31 @@ export async function triggerCnbMirrorBuild(args, options = {}) {
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS;
 
+  if (args.withdraw && args.skipIfMissing) {
+    const existing = await client.getReleaseByTag(args.tag);
+    if (!existing) {
+      console.log(`CNB release ${args.tag}: not present on CNB, skipping withdrawal build.`);
+      return { sn: "", buildLogUrl: "", status: "skipped", skipped: true };
+    }
+  }
+
   const env = {
     MAILX_TAG: args.tag,
-    MAILX_MAKE_LATEST: args.makeLatest ? "true" : "false",
+    MAILX_MAKE_LATEST: args.withdraw ? "false" : args.makeLatest ? "true" : "false",
     MAILX_PROMOTE_LATEST_TAG: args.promoteLatestTag || "",
-    MAILX_OVERWRITE: args.overwrite ? "true" : "false",
+    MAILX_OVERWRITE: args.withdraw ? "false" : args.overwrite ? "true" : "false",
   };
-  if (args.githubRelease) {
+  if (args.withdraw) {
+    env.MAILX_WITHDRAW = "true";
+  }
+  if (args.githubRelease && !args.withdraw) {
     const releaseData = JSON.parse(readFileSync(resolve(args.githubRelease), "utf8"));
     env.MAILX_RELEASE_B64 = encodeReleasePayload(releaseData);
   }
   const started = await client.startBuild({
     branch: args.triggerBranch,
     event: args.triggerEvent,
-    title: `Mirror release ${args.tag}`,
+    title: args.withdraw ? `Withdraw release ${args.tag}` : `Mirror release ${args.tag}`,
     env,
   });
   if (!started?.success || !started?.sn) {
@@ -772,11 +806,51 @@ export async function syncReleaseToCnb(args, options = {}) {
   }
 }
 
+/**
+ * Demotes a withdrawn (reverted-to-draft or deleted) GitHub release on CNB and
+ * restores CNB's latest alias to the current GitHub Latest release without
+ * uploading any draft assets.
+ */
+export async function withdrawReleaseOnCnb(args, options = {}) {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const client = options.client ?? new CnbClient({
+    apiBase: args.apiBase,
+    repository: args.repository,
+    token: args.token,
+    fetchImpl,
+    transferTimeoutMs: args.transferTimeoutMs,
+  });
+
+  const existing = await client.getReleaseByTag(args.tag);
+  if (!existing) {
+    console.log(`CNB release ${args.tag}: not present on CNB, nothing to demote.`);
+  } else if (!existing.prerelease) {
+    await client.markPrerelease(existing.id);
+    console.log(`CNB release ${args.tag}: marked as prerelease after withdrawal.`);
+  } else {
+    console.log(`CNB release ${args.tag}: already marked as prerelease on CNB.`);
+  }
+
+  if (args.promoteLatestTag && args.promoteLatestTag !== args.tag) {
+    const fallback = await client.getReleaseByTag(args.promoteLatestTag);
+    if (fallback && !fallback.prerelease) {
+      await client.markLatest(fallback.id);
+      console.log(`CNB release ${args.promoteLatestTag}: restored as latest.`);
+    } else {
+      console.log(
+        `CNB release ${args.promoteLatestTag}: not present as a normal release on CNB, skipping latest restore.`,
+      );
+    }
+  }
+}
+
 if (import.meta.main || (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)) {
   try {
     const args = parseArgs(process.argv.slice(2));
     if (args.triggerBuild) {
       await triggerCnbMirrorBuild(args);
+    } else if (args.withdraw) {
+      await withdrawReleaseOnCnb(args);
     } else {
       await syncReleaseToCnb(args);
     }

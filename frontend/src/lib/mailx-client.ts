@@ -131,6 +131,20 @@ import type {
   TranslationStatus,
   TranslationTest,
   DiscoverEwsSettings,
+  E2eeBackupExportRequest,
+  E2eeBackupImportOutcome,
+  E2eeBackupImportRequest,
+  E2eeBackupPreviewRequest,
+  E2eeChangePassphraseRequest,
+  E2eeConnectionTestInput,
+  E2eeConnectionTestResult,
+  E2eeMergePreview,
+  E2eePickedBackup,
+  E2eeSetupOrUnlockOutcome,
+  E2eeSetupOrUnlockRequest,
+  E2eeSyncChanged,
+  E2eeSyncConfigInput,
+  E2eeSyncStatus,
   EwsSettingsDiscovery,
   UiArea,
 } from '@/generated/accounts'
@@ -759,6 +773,27 @@ export interface MailxClient {
   onMcpStatus(listener: (status: McpStatus) => void): () => void
   /** Every change of the update state. */
   onUpdateState(listener: (snapshot: UpdateSnapshot) => void): () => void
+
+  // --- End-to-End Encrypted Config Sync & Backup (docs/architecture/e2ee-sync.md) ---
+  e2eeSyncStatus(): Promise<E2eeSyncStatus>
+  e2eeSyncSaveConfig(request: E2eeSyncConfigInput): Promise<E2eeSyncStatus>
+  e2eeSyncTestConnection(request: E2eeConnectionTestInput): Promise<E2eeConnectionTestResult>
+  e2eeSyncSetupOrUnlock(request: E2eeSetupOrUnlockRequest): Promise<E2eeSetupOrUnlockOutcome>
+  e2eeSyncRunNow(): Promise<E2eeSyncStatus>
+  e2eeSyncRestoreFromRemote(): Promise<E2eeSyncStatus>
+  e2eeSyncLock(): Promise<E2eeSyncStatus>
+  e2eeSyncDisconnect(): Promise<E2eeSyncStatus>
+  e2eeSyncChangePassphrase(request: E2eeChangePassphraseRequest): Promise<E2eeSyncStatus>
+  e2eeSyncClearRemoteSecrets(): Promise<E2eeSyncStatus>
+  onE2eeSync(listener: (changed: E2eeSyncChanged) => void): () => void
+  /** Desktop native save dialog: exports an encrypted `.mailxbak` archive. */
+  e2eeBackupExport(request: E2eeBackupExportRequest): Promise<LocalSaveOutcome>
+  /** Desktop native open dialog: stages a `.mailxbak` file behind an opaque token. */
+  e2eeBackupPick(): Promise<E2eePickedBackup | null>
+  /** Decrypts a staged `.mailxbak` file and previews counts without writing local state. */
+  e2eeBackupPreview(request: E2eeBackupPreviewRequest): Promise<E2eeMergePreview>
+  /** Imports a staged `.mailxbak` file using the chosen merge strategy. */
+  e2eeBackupImport(request: E2eeBackupImportRequest): Promise<E2eeBackupImportOutcome>
 }
 
 /** An OS file drag over the window. `position` is in CSS pixels of the window; `null` once it left. */
@@ -1009,6 +1044,12 @@ export function createDesktopClient(): MailxClient {
     diagnoseMcp: () => call<McpDiagnostic>('mcp_diagnose'),
     reportUiFailure: (area) => call<void>('diagnostics_report_ui_failure', { area }),
     onMcpStatus: (listener) => subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
+
+    // --- Desktop Native Encrypted Backup Dialogs ---
+    e2eeBackupExport: (request) => call<LocalSaveOutcome>('e2ee_backup_export', { request }),
+    e2eeBackupPick: () => call<E2eePickedBackup | null>('e2ee_backup_pick'),
+    e2eeBackupPreview: (request) => call<E2eeMergePreview>('e2ee_backup_preview', { request }),
+    e2eeBackupImport: (request) => call<E2eeBackupImportOutcome>('e2ee_backup_import', { request }),
   }
 }
 

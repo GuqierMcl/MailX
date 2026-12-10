@@ -77,6 +77,14 @@ pub struct AccountService {
 }
 
 impl AccountService {
+    pub(crate) fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    pub(crate) fn storage_mut(&mut self) -> &mut Storage {
+        &mut self.storage
+    }
+
     pub fn open(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, AppError> {
         let mut service = Self {
             storage: Storage::open(path)?,

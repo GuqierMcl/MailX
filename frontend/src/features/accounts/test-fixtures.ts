@@ -54,7 +54,7 @@ export function exampleSyncState(overrides: Partial<AccountSyncState> = {}): Acc
 }
 
 export function testClient(rows: Account[] = [], startup: StartupStatus = { state: 'ready', revision: 1 }) {
-  let preferences: import('@/generated/accounts').AppSettings = { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
+  let preferences: import('@/generated/accounts').AppSettings = { general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
   let settingsRevision = 0
   let autostart = { enabled: false, available: true }
   const settingsSnapshot = () => ({ settings: preferences, effectiveLocale: preferences.general.language === 'en' ? 'en' as const : 'zh-CN' as const, revision: settingsRevision, stored: true, recovered: false })
@@ -415,5 +415,37 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     composeAssistSnapshot: vi.fn<MailxClient['composeAssistSnapshot']>().mockRejectedValue(new Error('no compose run')),
     onAssistantConversationsChanged: vi.fn<MailxClient['onAssistantConversationsChanged']>().mockReturnValue(() => undefined),
     onUpdateState: vi.fn<MailxClient['onUpdateState']>().mockReturnValue(() => undefined),
+    e2eeSyncStatus: vi.fn<MailxClient['e2eeSyncStatus']>().mockResolvedValue({
+      phase: 'unconfigured',
+      autoSync: true,
+      categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true },
+      backend: null,
+      route: { kind: 'direct' },
+      routePasswordConfigured: false,
+      deviceId: null,
+      vaultId: null,
+      remoteAppVersion: null,
+      remoteUpdatedByDevice: null,
+      pendingChanges: 0,
+      lastSyncAt: null,
+      lastError: null,
+      accountsNeedingOauth: [],
+      accountsNeedingSecurityConfirmation: [],
+      skippedAttachmentsCount: 0,
+    }),
+    e2eeSyncSaveConfig: vi.fn<MailxClient['e2eeSyncSaveConfig']>(),
+    e2eeSyncTestConnection: vi.fn<MailxClient['e2eeSyncTestConnection']>(),
+    e2eeSyncSetupOrUnlock: vi.fn<MailxClient['e2eeSyncSetupOrUnlock']>(),
+    e2eeSyncRunNow: vi.fn<MailxClient['e2eeSyncRunNow']>(),
+    e2eeSyncRestoreFromRemote: vi.fn<MailxClient['e2eeSyncRestoreFromRemote']>(),
+    e2eeSyncLock: vi.fn<MailxClient['e2eeSyncLock']>(),
+    e2eeSyncDisconnect: vi.fn<MailxClient['e2eeSyncDisconnect']>(),
+    e2eeSyncChangePassphrase: vi.fn<MailxClient['e2eeSyncChangePassphrase']>(),
+    e2eeSyncClearRemoteSecrets: vi.fn<MailxClient['e2eeSyncClearRemoteSecrets']>(),
+    onE2eeSync: vi.fn<MailxClient['onE2eeSync']>().mockReturnValue(() => undefined),
+    e2eeBackupExport: vi.fn<MailxClient['e2eeBackupExport']>().mockResolvedValue('saved'),
+    e2eeBackupPick: vi.fn<MailxClient['e2eeBackupPick']>().mockResolvedValue(null),
+    e2eeBackupPreview: vi.fn<MailxClient['e2eeBackupPreview']>(),
+    e2eeBackupImport: vi.fn<MailxClient['e2eeBackupImport']>(),
   }
 }

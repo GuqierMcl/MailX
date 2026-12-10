@@ -47,6 +47,10 @@
   "restartFailed": "Could not restart. Try again.",
   "autoUpdate": "Automatic updates",
   "autoUpdateDescription": "Automatically download updates, then remind you to restart or install when you quit. MailX never restarts automatically. Checks continue when this is off.",
+  "source": "Update source",
+  "sourceDescription": "Where MailX checks for and downloads updates. Falls back to the other source if unreachable.",
+  "sourceGithub": "GitHub",
+  "sourceCnb": "CNB",
   "installFailed": "The update could not be installed. Retry to prepare it again, or download the installer from GitHub.",
   "indicatorFailed": "Update to {{version}} needs attention"
 }

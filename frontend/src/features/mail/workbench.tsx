@@ -45,6 +45,7 @@ import { MailSidebar } from './mail-sidebar'
 import { ReaderToggle } from './reader-toggle'
 import { RefreshAllButton } from './refresh-all-button'
 import { SyncTasksButton } from './sync-tasks-button'
+import { E2eeSyncTitleIcon } from '@/features/settings/e2ee-sync-title-icon'
 import { useBackfillTasks } from './use-backfill-tasks'
 import { folderLabel, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
@@ -1856,6 +1857,9 @@ export function Workbench({ client }: { client: MailxClient }) {
         <TitleBarActions side="center">
           <MailSearch value={mailView ? search : EMPTY_SEARCH} scope={searchScope} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
         </TitleBarActions>
+        <FailureBoundary area="e2eeSync" onFailure={reportFailureTo(client)}>
+          <E2eeSyncTitleIcon client={client} />
+        </FailureBoundary>
         <SyncTasksButton client={client} accounts={accounts} tasks={backfillTasks} onTasksChange={setBackfillTasks} />
         <ReaderAddons slots={addons}>{({ translation }) => (
         <CommandPalette

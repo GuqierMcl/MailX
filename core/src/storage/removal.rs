@@ -152,12 +152,16 @@ impl Storage {
             }
         }
         tx.execute(
-            "INSERT INTO account_removals(account_id, revision, draft_ids) VALUES (?1, ?2, ?3)",
+            "INSERT INTO account_removals(account_id, revision, draft_ids) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id) DO UPDATE SET
+                 revision = excluded.revision,
+                 draft_ids = excluded.draft_ids",
             params![id, request.expected_revision, encode(&draft_ids)?],
         )?;
         for request_id in create_requests {
             tx.execute(
-                "INSERT INTO removed_create_requests(request_id, account_id) VALUES (?1, ?2)",
+                "INSERT INTO removed_create_requests(request_id, account_id) VALUES (?1, ?2)
+                 ON CONFLICT(request_id) DO UPDATE SET account_id = excluded.account_id",
                 params![request_id, id],
             )?;
         }

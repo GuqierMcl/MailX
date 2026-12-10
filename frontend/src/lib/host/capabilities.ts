@@ -66,7 +66,7 @@ const BROWSER: Record<Capability, CapabilityState> = {
   osDragDrop: 'none',
   dispatchCopyVerificationCode: 'partial',
   inAppUpdate: 'none',
-  localFolders: 'none',
+  localFolders: 'full',
   nativeMcpAgentSetup: 'none',
 }
 
