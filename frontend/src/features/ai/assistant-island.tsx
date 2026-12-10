@@ -21,6 +21,7 @@ import { ChatMessages } from './chat-messages'
 import { useSharedAssistantChat } from './assistant-chat-context'
 import { toast } from '@/components/ui/toast'
 import { useStickToBottom } from './use-stick-to-bottom'
+import { useDocumentVisible } from './use-document-visible'
 
 /** What the user is looking at, as the island offers it to the next message. */
 export type AssistantView = {
@@ -40,6 +41,21 @@ function placeholder(view: AssistantView | null) {
     case 'emails': return t('ai:island.placeholderEmails')
     case 'draft': return t('ai:island.placeholderDraft')
     default: return t('ai:chat.placeholder')
+  }
+}
+
+/** Candidate placeholders rotated inside the resting capsule for the current view. */
+function capsulePlaceholders(view: AssistantView | null): string[] {
+  const base = placeholder(view)
+  switch (view?.context.type) {
+    case 'email':
+      return [base, t('ai:island.capsuleHints.email.keyPoints'), t('ai:island.capsuleHints.email.todo'), t('ai:island.capsuleHints.email.reply')]
+    case 'emails':
+      return [base, t('ai:island.capsuleHints.emails.summarize'), t('ai:island.capsuleHints.emails.needReply'), t('ai:island.capsuleHints.emails.todos')]
+    case 'draft':
+      return [base, t('ai:island.capsuleHints.draft.review'), t('ai:island.capsuleHints.draft.typos'), t('ai:island.capsuleHints.draft.subject')]
+    default:
+      return [base, t('ai:island.capsuleHints.mail.important'), t('ai:island.capsuleHints.mail.needReply'), t('ai:island.capsuleHints.mail.deadlines')]
   }
 }
 
@@ -68,6 +84,8 @@ function Pill({ onClick, children }: { onClick: () => void; children: ReactNode 
 const CLOSE_DELAY_MS = 300
 /** Time between one suggestion's entrance and the next. */
 const STAGGER_MS = 40
+/** How long each rotating placeholder hint stays visible in the resting capsule. */
+export const CAPSULE_ROTATE_MS = 5500
 
 /**
  * The global AI capsule (ai-chat-ui.md 5.1): a small field-like button at the bottom right of the mail
@@ -85,8 +103,10 @@ export function AssistantCapsule({ view, onOpen, facts, onAsk }: {
 }) {
   useTranslation()
   const reduced = usePrefersReducedMotion()
+  const visible = useDocumentVisible()
   const [open, setOpen] = useState(false)
   const [picks, setPicks] = useState<{ key: string; text: string }[]>([])
+  const [hintState, setHintState] = useState({ index: 0, animated: false })
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const clear = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null } }
@@ -106,7 +126,24 @@ export function AssistantCapsule({ view, onOpen, facts, onAsk }: {
   // What is on screen changed: the suggestions were for something else.
   const key = viewKey(view)
   const [shownFor, setShownFor] = useState(key)
-  if (shownFor !== key) { setShownFor(key); setOpen(false) }
+  if (shownFor !== key) {
+    setShownFor(key)
+    setOpen(false)
+    setHintState({ index: 0, animated: false })
+  }
+
+  const hints = capsulePlaceholders(view)
+  const baseLabel = hints[0]
+  const activeIndex = reduced ? 0 : hintState.index % hints.length
+  const activeLabel = hints[activeIndex] ?? baseLabel
+
+  useEffect(() => {
+    if (reduced || !visible || open || hints.length <= 1) return
+    const id = setInterval(() => {
+      setHintState((current) => ({ index: (current.index + 1) % hints.length, animated: true }))
+    }, CAPSULE_ROTATE_MS)
+    return () => clearInterval(id)
+  }, [reduced, visible, open, key, hints.length])
 
   const buttons = () => Array.from(root.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -160,16 +197,26 @@ export function AssistantCapsule({ view, onOpen, facts, onAsk }: {
       <button
         type="button"
         data-slot="assistant-capsule"
+        aria-label={baseLabel}
         onClick={onOpen}
         aria-keyshortcuts="Meta+J Control+J"
         aria-expanded={onAsk ? open : undefined}
         className={cn(
-          'animate-chat-rise group/capsule flex h-9 max-w-full items-center gap-2 rounded-full bg-background/95 pr-3 pl-3.5 text-left text-sm text-muted-foreground shadow-md ring-1 ring-foreground/10 outline-none backdrop-blur-sm transition-[width,box-shadow,color] duration-(--motion-medium) ease-(--ease-out-soft) hover:text-foreground hover:shadow-lg focus-visible:ring-2 focus-visible:ring-ring dark:bg-card/95',
-          open ? 'w-80' : 'w-60',
+          'animate-chat-rise group/capsule flex h-9 max-w-full items-center gap-2 rounded-full bg-background/95 px-3.5 text-left text-sm text-muted-foreground shadow-md ring-1 ring-foreground/10 outline-none backdrop-blur-sm transition-[width,box-shadow,color] duration-(--motion-medium) ease-(--ease-out-soft) hover:text-foreground hover:shadow-lg focus-visible:ring-2 focus-visible:ring-ring dark:bg-card/95',
+          open ? 'w-80' : 'w-56',
         )}
       >
-        <AiMark className="size-4" />
-        <span className="min-w-0 flex-1 truncate">{placeholder(view)}</span>
+        <AiMark className="size-4 shrink-0" />
+        <span
+          key={`${key}:${activeIndex}`}
+          data-slot="assistant-capsule-label"
+          className={cn(
+            'min-w-0 flex-1 truncate',
+            !reduced && hintState.animated && 'animate-in fade-in-0 slide-in-from-bottom-1 duration-300 ease-(--ease-out-soft)',
+          )}
+        >
+          {activeLabel}
+        </span>
       </button>
     </div>
   )
