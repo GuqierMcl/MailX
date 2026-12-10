@@ -5,7 +5,12 @@
  */
 
 export const REPOSITORY = 'GuqierMcl/MailX'
+export const CNB_REPOSITORY = 'NIEEX/MailX'
 export const RELEASES_URL = `https://github.com/${REPOSITORY}/releases`
+
+export function cnbDownloadUrl(tag: string, assetName: string): string {
+  return `https://cnb.cool/${CNB_REPOSITORY}/-/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(assetName)}`
+}
 
 export type LinuxArchitecture = 'x64' | 'arm64'
 type LinuxFormat = 'appimage' | 'deb' | 'rpm'
@@ -26,6 +31,7 @@ const SUFFIXES: Record<DownloadId, string> = {
 
 export interface Download {
   url: string
+  cnbUrl: string
   size: number
 }
 
@@ -57,7 +63,7 @@ export function pickDownloads(release: GitHubRelease): LatestRelease {
   const downloads: LatestRelease['downloads'] = {}
   for (const [id, suffix] of Object.entries(SUFFIXES) as [DownloadId, string][]) {
     const asset = release.assets.find((item) => item.name === `MailX_${version}${suffix}`)
-    if (asset) downloads[id] = { url: asset.browser_download_url, size: asset.size }
+    if (asset) downloads[id] = { url: asset.browser_download_url, cnbUrl: cnbDownloadUrl(release.tag_name, asset.name), size: asset.size }
   }
   const checksums = release.assets.find((item) => item.name === 'SHA256SUMS.txt')?.browser_download_url ?? null
   return { version, date: (release.published_at ?? '').slice(0, 10), url: release.html_url, checksums, downloads }

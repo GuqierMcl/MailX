@@ -84,7 +84,7 @@ impl PackageMetadata {
             && self.target == update.target
             && self.os == std::env::consts::OS
             && self.arch == std::env::consts::ARCH
-            && self.url == update.download_url.as_str()
+            && super::policy::same_release_asset_url(&self.url, update.download_url.as_str())
             && self.signature == update.signature
             && package_name(&self.file)
     }
@@ -395,7 +395,7 @@ mod tests {
     const PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0OUVGNDc0NkZBNkU2RDcKUldUWDVxWnZkUFNlcERHV2cyYno4bjZBclFuQk13Z1FLMWdlVm9zb3JjYkx6Y3VuRCtLSitjWWU=";
     const SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWDVxWnZkUFNlcFBGMnpzanZQL0wvVFF0QkxSbldSdmFxKzRvbUsxVUV1Z3RRcC9VU3JHaUkxdjc2MnNEeTNpZDNhb3I3YlJDOUVUeWVvdDZsTUhIcldvWjVoalVNMVFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxNjQ5MDUxCWZpbGU6cGF5bG9hZAl2ZXJzaW9uOjIuMC4wCkREcTJDTE9FbDVjUW1DMmVKUkhsblpQVlZpT1pzdTFDanBQS1FvZWk0QS9YQmZrRHFHTzBCK1FNcmNySGdFUTVxVjNtbmU3NXRkRldoSnBxVVhoOUFBPT0=";
 
-    fn update() -> Update {
+    fn update_with_url(url: &str) -> Update {
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
         context.config_mut().plugins.0.insert(
             "updater".into(),
@@ -418,13 +418,17 @@ mod tests {
                 "notes": "Release notes",
                 "platforms": {
                     "cache-test": {
-                        "url": "https://example.invalid/package",
+                        "url": url,
                         "signature": SIGNATURE
                     }
                 }
             }))
             .unwrap()
             .unwrap()
+    }
+
+    fn update() -> Update {
+        update_with_url("https://example.invalid/package")
     }
 
     fn details() -> ReleaseDetails {
@@ -668,5 +672,25 @@ mod tests {
         }
         receipt.join().unwrap();
         assert!(cache.recover_installation("1.0.0").unwrap().is_some());
+    }
+
+    #[test]
+    fn verified_package_reuses_cache_across_github_and_cnb_mirrors() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::new(directory.path().into());
+        let github = update_with_url(
+            "https://github.com/GuqierMcl/MailX/releases/download/v2.0.0/MailX_2.0.0_windows-x64-setup.exe",
+        );
+        let cnb = update_with_url(
+            "https://cnb.cool/NIEEX/MailX/-/releases/download/v2.0.0/MailX_2.0.0_windows-x64-setup.exe",
+        );
+        let different = update_with_url(
+            "https://cnb.cool/NIEEX/MailX/-/releases/download/v2.0.1/MailX_2.0.1_windows-x64-setup.exe",
+        );
+        cache.store(&github, b"test", true).unwrap();
+        let loaded = cache.load(&cnb).unwrap().unwrap();
+        assert_eq!(loaded.bytes, b"test");
+        assert!(loaded.manual);
+        assert!(cache.load(&different).unwrap().is_none());
     }
 }

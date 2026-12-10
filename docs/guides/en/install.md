@@ -32,6 +32,7 @@ Check the download page for formats available for your architecture: **AppImage*
 
 MailX checks for new versions shortly after launch and while running. Manage updates under **Settings → About**.
 
+- **Update source**: defaults to **GitHub**, with **CNB** available as a mirror; MailX falls back to the other source if the selected one is unreachable. Release notes and project links always stay on GitHub.
 - **Automatic updates (default)**: once an update is downloaded, choose **Restart now**, or keep working and let it install the next time you quit MailX completely. MailX never restarts on its own.
 - **Manual checks**: click **Check for updates** at any time. If you turn off automatic updates, you can read the release notes first and choose when to download.
 

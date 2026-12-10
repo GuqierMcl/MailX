@@ -142,7 +142,7 @@ pub use settings::{
     NotificationSound, NowArrangement, NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy,
     SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot,
     SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadOrder,
-    TranslationProviderId, TranslationSettings, WeekStartsOn, mail_body_css,
+    TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};

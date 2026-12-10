@@ -39,10 +39,17 @@ test('pickDownloads finds installers by platform and ignores update packages', (
     'linux-x64-appimage', 'linux-x64-deb', 'linux-x64-rpm',
     'macos-arm64', 'macos-x64', 'windows-arm64', 'windows-x64',
   ])
-  expect(latest.downloads['macos-arm64']).toEqual({ url: 'https://example.com/MailX_0.5.0_macos-arm64.dmg', size: 19302213 })
+  expect(latest.downloads['macos-arm64']).toEqual({
+    url: 'https://example.com/MailX_0.5.0_macos-arm64.dmg',
+    cnbUrl: 'https://cnb.cool/NIEEX/MailX/-/releases/download/v0.5.0/MailX_0.5.0_macos-arm64.dmg',
+    size: 19302213,
+  })
   expect(latest.downloads['linux-x64-rpm']?.url).toBe('https://example.com/MailX_0.5.0_linux-x64.rpm')
+  expect(latest.downloads['linux-x64-rpm']?.cnbUrl).toBe('https://cnb.cool/NIEEX/MailX/-/releases/download/v0.5.0/MailX_0.5.0_linux-x64.rpm')
   expect(latest.downloads['linux-arm64-appimage']?.url).toBe('https://example.com/MailX_0.5.0_linux-arm64.AppImage')
+  expect(latest.downloads['linux-arm64-appimage']?.cnbUrl).toBe('https://cnb.cool/NIEEX/MailX/-/releases/download/v0.5.0/MailX_0.5.0_linux-arm64.AppImage')
   expect(latest.downloads['windows-arm64']?.url).toBe('https://example.com/MailX_0.5.0_windows-arm64-setup.exe')
+  expect(latest.downloads['windows-arm64']?.cnbUrl).toBe('https://cnb.cool/NIEEX/MailX/-/releases/download/v0.5.0/MailX_0.5.0_windows-arm64-setup.exe')
   expect(latest.checksums).toBe('https://example.com/SHA256SUMS.txt')
 })
 

@@ -21,7 +21,7 @@ Verification codes are recognized locally. Automatically copying incoming codes 
 | --- | --- | --- |
 | Your mail provider | Signing in, receiving and sending mail, and downloading recent inbox messages if enabled | Your sign-in details and your mail |
 | Microsoft sign-in | Adding an Outlook or Microsoft 365 account and staying signed in | Sign-in details; your password is typed only in the browser |
-| GitHub | Checking for updates at launch and while running; automatic download can be turned off | No mail content |
+| GitHub or CNB | Checking for and downloading updates at launch and while running (GitHub by default, or CNB if selected under Settings → About; falls back to the other source if unreachable; automatic download can be turned off) | No mail content |
 | A translation service | After you agree to and use translation | The subject and text of the message |
 | The AI provider you add | After you agree to and use AI | See below |
 | models.dev | Opening AI settings | Downloads the public list of AI providers and models and their icons; no mail content or keys |
