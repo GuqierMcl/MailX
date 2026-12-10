@@ -1,5 +1,15 @@
 <svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
     <defs>
+        <linearGradient id="ogd-mailx-plate" x1="512" y1="65" x2="512" y2="959" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#26282e"/>
+            <stop offset="0.45" stop-color="#17181c"/>
+            <stop offset="1" stop-color="#0e0f12"/>
+        </linearGradient>
+        <linearGradient id="ogd-mailx-rim" x1="512" y1="65" x2="512" y2="959" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+            <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.07"/>
+            <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
+        </linearGradient>
         <clipPath id="clipPath1">
             <path fill="#000000" stroke="none" d="M 60 125 L 380 125 L 380 445 L 60 445 Z"/>
         </clipPath>
@@ -8,11 +18,11 @@
     <path fill="#000000" stroke="#35383b" d="M 64 554 L 1136 554"/>
     <g clip-path="url(#clipPath1)">
         <g transform="matrix(0.3125 0 0 0.3125 60 125)">
-            <path fill="#000000" stroke="#242428" stroke-width="2" d="M 272 65 L 752 65 C 866.32294 65 959 157.67706 959 272 L 959 752 C 959 866.32294 866.32294 959 752 959 L 272 959 C 157.67706 959 65 866.32294 65 752 L 65 272 C 65 157.67706 157.67706 65 272 65 Z"/>
+            <path fill="url(#ogd-mailx-plate)" stroke="none" d="M 272 65 L 752 65 C 866.32294 65 959 157.67706 959 272 L 959 752 C 959 866.32294 866.32294 959 752 959 L 272 959 C 157.67706 959 65 866.32294 65 752 L 65 272 C 65 157.67706 157.67706 65 272 65 Z"/>
+            <path fill="none" stroke="url(#ogd-mailx-rim)" stroke-width="8" d="M 272 69 L 752 69 C 864.1139 69 955 159.8862 955 272 L 955 752 C 955 864.1139 864.1139 955 752 955 L 272 955 C 159.8862 955 69 864.1139 69 752 L 69 272 C 69 159.8862 159.8862 69 272 69 Z"/>
             <g>
-                <path fill="#ffffff" stroke="#ffffff" stroke-width="24" stroke-linejoin="round" d="M 224 256 L 256 256 L 512 480 L 768 256 L 800 256 L 800 688 L 712 600 L 712 432 L 512 608 L 312 432 L 312 600 L 224 688 Z"/>
-                <path fill="#ffffff" stroke="#ffffff" stroke-width="24" stroke-linejoin="round" d="M 224 768 L 344 768 L 512 616 L 448 560 Z"/>
-                <path fill="#ffffff" stroke="#ffffff" stroke-width="24" stroke-linejoin="round" d="M 800 768 L 680 768 L 512 616 L 576 560 Z"/>
+                <path fill="#929bb0" stroke="none" d="M 339 569.608 L 398.629 520.874 L 456.94904 568.78 L 338.712 665.416 C 338.904 663.61707 339.00012 661.80914 339 660 Z M 479.179 455.03903 L 488.58502 447.35104 C 502.20917 436.2157 521.79083 436.2157 535.415 447.35104 L 544.821 455.03903 L 512 482 Z M 685 569.608 L 685 660 C 684.9999 661.80914 685.096 663.61707 685.288 665.416 L 567.051 568.78 L 625.371 520.874 Z"/>
+                <path fill="#f8fafc" stroke="none" d="M 251 660 L 251 364 C 251.00006 349.6907 259.25104 336.66425 272.1878 330.54907 C 285.1246 324.43393 300.42773 326.32648 311.485 335.409 L 512 500.11798 L 712.515 335.409 C 723.57227 326.32648 738.87537 324.43393 751.8122 330.54907 C 764.7489 336.66425 772.9999 349.6907 773 364 L 773 660 C 773 680.4345 756.4345 697 736 697 C 715.5655 697 699 680.4345 699 660 L 699 442.275 L 535.485 576.591 C 521.8355 587.8028 502.16443 587.8028 488.515 576.591 L 325 442.275 L 325 660 C 325 680.4345 308.43454 697 288 697 C 267.56546 697 251 680.4345 251 660 Z"/>
             </g>
         </g>
     </g>
