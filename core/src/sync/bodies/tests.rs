@@ -22,6 +22,7 @@ pub(crate) struct Fixture {
     pub(crate) account: Account,
     pub(crate) target: SyncTarget,
     pub(crate) messages: Vec<String>,
+    pub(crate) diagnostics: Arc<Mutex<Vec<crate::diagnostics::DiagnosticEvent>>>,
     pub(crate) connections:
         mpsc::UnboundedReceiver<oneshot::Sender<Result<imap::Session, ImapError>>>,
 }
@@ -136,7 +137,12 @@ pub(crate) fn fixture(sizes: &[Option<u32>]) -> Fixture {
     let account = create_account(&mut service, "first");
     let (target, messages) = seed(&mut service, &account, sizes);
     let service = Arc::new(Mutex::new(service));
-    let manager = BodyManager::new(&service, Handle::current());
+    let diagnostics = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = diagnostics.clone();
+    let sink: DiagnosticSink = Arc::new(move |event| {
+        sink_events.lock().unwrap().push(event);
+    });
+    let manager = BodyManager::new(&service, Handle::current(), Some(sink));
     let (connector, connections) = mpsc::unbounded_channel();
     manager.set_test_connector(connector);
     let manager = Arc::new(manager);
@@ -147,6 +153,7 @@ pub(crate) fn fixture(sizes: &[Option<u32>]) -> Fixture {
         account,
         target,
         messages,
+        diagnostics,
         connections,
     }
 }
@@ -516,7 +523,7 @@ async fn ews_accounts_prefetch_small_inbox_messages_with_prefetch_limit_and_pres
     assert_eq!(ordered.len(), 2);
 
     let service = Arc::new(Mutex::new(ews.service));
-    let manager = Arc::new(BodyManager::new(&service, Handle::current()));
+    let manager = Arc::new(BodyManager::new(&service, Handle::current(), None));
     let (imap_connector, mut imap_connections) = mpsc::unbounded_channel();
     manager.set_test_connector(imap_connector);
     let (ews_tx, mut ews_rx) = mpsc::unbounded_channel();
@@ -1199,4 +1206,122 @@ async fn provider_policy_preserves_cached_mail_and_only_an_explicit_body_retry_r
     release.send(()).unwrap();
     assert_ready(&finished(retry).await.unwrap());
     peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn body_fetch_emits_typed_diagnostics_for_download_cache_hit_rebuild_and_failure() {
+    let mut fixture = fixture(&[None, None]);
+
+    // 1) Failed download emits Failed with controlled error code and no private text.
+    let failed_job = fetch(&fixture, 0);
+    assert!(
+        connection(&mut fixture)
+            .await
+            .send(Err(ImapError::Net(crate::net::NetError::Connect(
+                "private.example.invalid".into(),
+            ))))
+            .is_ok()
+    );
+    assert_eq!(
+        finished(failed_job).await.unwrap().body_failure,
+        Some(BodyFailureCode::Network)
+    );
+
+    // 2) Subsequent download succeeds and emits Downloaded with bytes_received.
+    let ok_job = fetch(&fixture, 0);
+    let req = connection(&mut fixture).await;
+    let (ready, release, peer) = session(1, 7, RAW).await;
+    assert!(req.send(Ok(ready)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(ok_job).await.unwrap());
+    peer.await.unwrap();
+
+    // 3) Re-fetching cached message emits CacheHit without opening connection.
+    assert_ready(
+        &fixture
+            .manager
+            .fetch(fixture.messages[0].clone())
+            .await
+            .unwrap(),
+    );
+
+    // 4) Outdated sanitizer version triggers local rebuild and emits Rebuilt.
+    {
+        let db =
+            rusqlite::Connection::open(fixture._directory.path().join("mailx.sqlite3")).unwrap();
+        db.execute("UPDATE message_bodies SET sanitizer_version = 0", [])
+            .unwrap();
+    }
+    fixture
+        .manager
+        .refresh(fixture.messages[0].clone())
+        .await
+        .unwrap();
+
+    // 5) UIDVALIDITY mismatch emits Stale.
+    let stale_job = fetch(&fixture, 1);
+    let req = connection(&mut fixture).await;
+    let (stale_session, release, peer) = session(2, 999, RAW).await;
+    assert!(req.send(Ok(stale_session)).is_ok());
+    drop(release);
+    assert_eq!(
+        finished(stale_job).await.unwrap().body_failure,
+        Some(BodyFailureCode::Stale)
+    );
+    peer.await.unwrap();
+
+    let events = fixture.diagnostics.lock().unwrap().clone();
+    let json = serde_json::to_string(&events).unwrap();
+    assert!(!json.contains("private.example.invalid"));
+    assert!(!json.contains("synthetic body"));
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        DiagnosticEvent::BodyFetch {
+            mode: BodyFetchMode::Foreground,
+            outcome: BodyFetchOutcome::Failed,
+            attempts: 1,
+            failure: Some(BodyFailureCode::Network),
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        DiagnosticEvent::BodyFetch {
+            mode: BodyFetchMode::Foreground,
+            outcome: BodyFetchOutcome::Downloaded,
+            bytes_received,
+            attempts: 1,
+            failure: None,
+            ..
+        } if *bytes_received == RAW.len() as u64
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        DiagnosticEvent::BodyFetch {
+            mode: BodyFetchMode::Foreground,
+            outcome: BodyFetchOutcome::CacheHit,
+            bytes_received: 0,
+            attempts: 0,
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        DiagnosticEvent::BodyFetch {
+            mode: BodyFetchMode::Refresh,
+            outcome: BodyFetchOutcome::Rebuilt,
+            failure: None,
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        DiagnosticEvent::BodyFetch {
+            mode: BodyFetchMode::Foreground,
+            outcome: BodyFetchOutcome::Stale,
+            failure: Some(BodyFailureCode::Stale),
+            ..
+        }
+    )));
 }
