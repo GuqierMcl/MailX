@@ -583,7 +583,15 @@ function Body({
   useTranslation()
   const { body, summary, bodyFailure } = email
   const canRetry = summary.offlineState !== 'bodyUnavailable'
-  if (downloading || (canRetry && !body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) {
+  const waitingDownload = downloading || (canRetry && !body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))
+  const downloadSkeletonShown = useDelayedFlag(waitingDownload, 150, 0)
+  const [skeletonHandoffId, setSkeletonHandoffId] = useState<string | null>(null)
+  if (downloadSkeletonShown && skeletonHandoffId !== summary.id) {
+    setSkeletonHandoffId(summary.id)
+  } else if (!waitingDownload && !downloadSkeletonShown && skeletonHandoffId !== null && skeletonHandoffId !== summary.id) {
+    setSkeletonHandoffId(null)
+  }
+  if (waitingDownload) {
     return <div className="min-h-[140px] px-4 py-2"><BodySkeleton /></div>
   }
   if (!body) {
@@ -616,6 +624,7 @@ function Body({
           forceBlockRemoteImages={senderBlocked}
           forceLight={forceLight}
           autoHeight
+          immediateSkeleton={skeletonHandoffId === summary.id}
           onDocumentActions={actionItems?.setL1Items}
           onActionItemClick={actionItems?.openItem}
           onMailto={onMailto}
