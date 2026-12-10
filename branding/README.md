@@ -1,6 +1,6 @@
 # MailX 品牌资源
 
-MailX 自有品牌的正式主稿为 [logo.svg](logo.svg)，即维护者确认的优化版本。根目录旧稿与评审候选已移除，MailX 派生图标由这一份主稿生成。设计仍可随项目演化调整。
+MailX 自有品牌的正式主稿为 [logo.svg](logo.svg)（深石墨微渐变底板与镂空折纸飘带 `O1-B` 设计），所有活跃派生图标（含瓷白浅色版）均由这一份主稿自动生成；第一代经典标志源稿与预览图保留在 [archive/v1-classic/](archive/v1-classic/README.md) 留档。设计仍可随项目演化调整。
 
 本页的主稿和 `icons:generate` / `icons:check` 仅适用于 MailX 自有品牌。邮箱服务商图标单独维护可验证的官方原件并本地打包，PNG 可直接使用，不要求转为 SVG；没有合适官方素材时使用通用图标配名称，不自行补画。素材保留规则、来源与尺寸及哈希记录、小尺寸浅深主题验证见[服务商图标维护规范](../frontend/src/assets/providers/README.md)。
 
@@ -10,17 +10,18 @@ MailX 自有品牌的正式主稿为 [logo.svg](logo.svg)，即维护者确认�
 
 | 位置 | 资源 | 用途 |
 | --- | --- | --- |
-| `branding/logo.svg` | 1024 × 1024 主 Logo，透明外边距、黑色圆角底板 | 唯一需要维护的图形源稿；README、品牌展示 |
-| `branding/variants/` | 满底色版、安全裁切版、黑白单色标记、纯字标、横版与竖版组合 | 文档、页头、关于页面、设计稿、宣传物料 |
-| `branding/png/` | 主图标 16–2048 px、单色标记、透明背景组合 Logo | 不支持 SVG 的环境、截图、演示和导出 |
+| `branding/logo.svg` | 1024 × 1024 主 Logo，透明外边距、深石墨微渐变圆角底板 | 唯一需要维护的图形源稿；README、品牌展示 |
+| `branding/variants/` | 瓷白浅色版 `logo-light.svg`、满底色版、安全裁切版、黑白单色标记、纯字标、横版与竖版组合 | 文档、页头、关于页面、设计稿、宣传物料 |
+| `branding/png/` | 主图标 16–2048 px、浅色图标 32–1024 px、单色标记、透明背景组合 Logo | 不支持 SVG 的环境、截图、演示和导出 |
 | `branding/social/` | 1200 × 630 Open Graph 图、1280 × 640 GitHub 分享图，均含深浅两版；400 / 1024 px 头像 | 网站分享、仓库社交预览、项目头像；尚未上传远程 |
 | `branding/mobile/android/` | mdpi–xxxhdpi 的普通、圆形、背景、前景和单色图标，以及 adaptive-icon XML | 后续 Android 使用时的预备资源 |
 | `branding/mobile/ios/` | Tauri 生成的 iPhone / iPad / App Store 常见尺寸，RGB 无透明通道 | 后续 iOS 使用时的预备资源 |
 | `branding/fonts/` | 生成文字路径使用的固定 Inter 派生字体与 OFL 许可证 | 只用于离线生成，保证不同机器上的字标一致 |
-| `desktop/icons/` | 多尺寸 `icon.ico`、`icon.icns`、PNG、Windows 商店图标、主稿副本 | Tauri 桌面窗口及未来安装包 |
+| `branding/archive/v1-classic/` | 第一代经典几何信封 + X 标志源稿与预览图留档 | 仅作历史归档，不参与自动生成 |
+| `desktop/icons/` | 多尺寸 `icon.ico`、`icon.icns`、PNG、浅色运行期派生 PNG（`icon-light.png`、`128x128@2x-light.png`、`32x32-light.png`）、Windows 商店图标、主稿副本 | Tauri 桌面窗口、运行期浅色图标与安装包 |
 | `desktop/icons/mcp/` | 多尺寸 `mailx-mcp.ico`（16–256 px）；源图为 `branding/variants/mcp-app.svg`，预览 PNG 在 `branding/png/mcp-app-*.png` | 本地 MCP 转发程序 `mailx-mcp.exe` 的 Windows 文件图标，由 `mcp-bridge/build.rs` 嵌入 |
-| `desktop/icons/tray/` | 黑白透明图标 16 / 20 / 24 / 32 / 40 / 48 / 64 px；macOS template 22 / 44 px | macOS 菜单栏 template 资源；Windows/Linux 通知区域使用有底色的 32px 应用图标 |
-| `frontend/public/` | SVG / ICO / PNG favicon、180 px Apple Touch、Safari mask、主稿副本、Web manifest | 浏览器标签、网站收藏、当前页面 Logo |
+| `desktop/icons/tray/` | 黑白透明图标 16 / 20 / 24 / 32 / 40 / 48 / 64 px；macOS template 22 / 44 px | macOS 菜单栏 template 资源；Windows/Linux 通知区域使用有底色的应用图标 |
+| `frontend/public/` | SVG / ICO / PNG favicon、180 px Apple Touch、Safari mask、主稿副本、浅色版 `logo-light.svg`、Web manifest | 浏览器标签、网站收藏、当前页面 Logo 与深/浅图标展示 |
 | `frontend/public/pwa/` | 192 / 512 px 普通和 maskable 图标 | 未来 Web 安装入口与系统裁切 |
 | `branding/generated-assets.json` | 每个生成文件的路径、字节数、SHA-256 与 PNG 尺寸 | 核对产物和发现过期资源 |
 
@@ -28,9 +29,9 @@ MailX 自有品牌的正式主稿为 [logo.svg](logo.svg)，即维护者确认�
 
 ## 选择合适的版本
 
-- **应用主图标**：使用 `logo.svg` 或 `png/app-*.png`，保留透明外边距和黑色圆角底板。
+- **应用主图标**：使用 `logo.svg` 或 `png/app-*.png`，保留透明外边距和深石墨微渐变圆角底板；浅色图标派生版为 `variants/logo-light.svg` 与 `png/app-light-*.png`。
 - **浅色背景上的组合 Logo**：使用 `logo-horizontal-black.svg` / `logo-stacked-black.svg`；`black` 指文字颜色。
-- **深色背景上的组合 Logo**：使用对应的 `white` 版本；应用图标仍保留原有黑色底板。
+- **深色背景上的组合 Logo**：使用对应的 `white` 版本；应用图标仍保留原有深石墨底板。
 - **只有符号、不需要底板**：使用 `mark-black.svg` 或 `mark-white.svg`。适合工具栏、托盘、单色印刷和水印。
 - **只要名称**：使用 `wordmark-black.svg` / `wordmark-white.svg`。所有字标已转成路径，不需要接收方安装字体。
 - **由系统裁切外形的场合**：使用 `app-maskable.svg` 或专用 maskable PNG。底色铺满，白色标记收在中心安全区，避免圆形裁切切掉图形。
