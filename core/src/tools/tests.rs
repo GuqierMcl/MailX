@@ -289,6 +289,11 @@ async fn mail_help_returns_input_schema_for_a_named_tool() {
         .find(|tool| tool.id == "mail_move")
         .unwrap();
     assert_eq!(help["inputSchema"], descriptor.input_schema);
+    assert_eq!(
+        f.call(&ctx, "mail_help", json!({ "tool": "mailx_mail_move" }))
+            .unwrap(),
+        help
+    );
     for key in ["emailIds", "accountId", "sourceFolderId", "targetFolderId"] {
         assert!(help["inputSchema"]["properties"][key].is_object(), "{key}");
     }

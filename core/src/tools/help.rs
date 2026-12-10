@@ -150,7 +150,8 @@ fn help(call: &ToolCall<'_>, input: HelpInput) -> Result<HelpOutput, ToolError> 
         })
         .collect();
     let (detail, input_schema) = match input.tool.as_deref() {
-        Some(id) => {
+        Some(raw_id) => {
+            let id = raw_id.strip_prefix("mailx_").unwrap_or(raw_id);
             let tool = call
                 .catalog()
                 .iter()

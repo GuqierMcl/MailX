@@ -641,17 +641,30 @@ async fn handle_get_inner(state: Arc<AppState>, headers: HeaderMap) -> Response 
     }
 
     let (events, sse_guard) = runtime.subscribe_sse();
-    let notifications = BroadcastStream::new(events).filter_map(move |event| {
-        let _keep_alive = (&runtime, &sse_guard);
-        // A lagged receiver may have missed a catalog change and should refresh.
-        let refresh = event.map_or(true, |payload| payload.event == MCP_STATUS_CHANGED);
-        std::future::ready(refresh.then(|| {
-            Ok::<_, Infallible>(
-                Event::default()
-                    .data(r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#),
-            )
-        }))
-    });
+    let runtime_for_gate = Arc::clone(&runtime);
+    let notifications = BroadcastStream::new(events)
+        .take_while(move |event| {
+            let enabled = match event {
+                Ok(payload) if payload.event == MCP_STATUS_CHANGED => {
+                    payload.data.get("state").and_then(Value::as_str) != Some("off")
+                        && runtime_for_gate.mcp_enabled()
+                }
+                Ok(_) => true,
+                Err(_) => runtime_for_gate.mcp_enabled(),
+            };
+            std::future::ready(enabled)
+        })
+        .filter_map(move |event| {
+            let _keep_alive = (&runtime, &sse_guard);
+            // A lagged receiver may have missed a catalog change and should refresh.
+            let refresh = event.map_or(true, |payload| payload.event == MCP_STATUS_CHANGED);
+            std::future::ready(refresh.then(|| {
+                Ok::<_, Infallible>(
+                    Event::default()
+                        .data(r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#),
+                )
+            }))
+        });
     Sse::new(notifications)
         .keep_alive(keep_alive)
         .into_response()
@@ -1830,5 +1843,23 @@ mod tests {
             notification,
             json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
         );
+
+        assert_eq!(runtime.active_sse_count(), 1);
+        api::rpc::dispatch(
+            &state,
+            &runtime,
+            "mcp_set_enabled",
+            json!({ "enabled": false }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), stream.frame())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        drop(stream);
+        assert_eq!(runtime.active_sse_count(), 0);
     }
 }
