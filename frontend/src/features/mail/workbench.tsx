@@ -371,7 +371,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const composeActions = useRef<ReturnType<typeof useComposeActions> | null>(null)
   const inline = useInlineComposer(client, {
     onShow: () => {
-      if (!singleReading || (!nowPage && !singlePane)) setReaderChoice(false)
+      if (readerCollapsed && (!singleReading || (!nowPage && !singlePane))) setReaderChoice(false)
       setMailbox((current) => current.kind === 'now' ? INITIAL_MAILBOX : current)
     },
     onContinue: (draftId) => void composeActions.current?.openDraft(draftId),
@@ -1119,7 +1119,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         // Now, drafts and the outbox have no reader: leave them for the inbox,
         // or the message would open where nothing shows it.
         setMailbox((current) => isMailView(current) ? current : INITIAL_MAILBOX)
-        if (!singleReading) setReaderChoice(false)
+        if (readerCollapsed && !singleReading) setReaderChoice(false)
         setOpened({ id: emailId, accountId, source: account.mailboxSourceId })
         const nextSession = ++threadSessionSeq.current
         savedThreadStates.current.clear()
@@ -1139,7 +1139,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       showMailbox({ kind: 'folder', folder: inbox })
     })
     return true
-  }, [exitSelection, leaveInlineFor, openOutsideProfile, selectOutboxItem, settingsQuery.isPending, showMailbox, singleReading])
+  }, [exitSelection, leaveInlineFor, openOutsideProfile, readerCollapsed, selectOutboxItem, settingsQuery.isPending, showMailbox, singleReading])
   useEffect(() => {
     let active = true
     const ready = () => { if (active) setNotificationListenerReady(true) }
@@ -1540,7 +1540,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     savedThreadStates.current.clear()
     lostInSession.current.clear()
     setThreadSession({ sessionId: nextSession, anchorId: email.id, entryId: email.id })
-    if (!singleReading) setReaderCollapsed(false)
+    if (readerCollapsed && !singleReading) setReaderCollapsed(false)
     // Opening a message (from search or the palette) ends picking, so the reader can show it.
     exitSelection()
   }
@@ -2283,7 +2283,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 listDensity={listDensity}
                 listDividers={listDividers}
                 mailboxLabel={mailboxLabel}
-                onSelect={(id) => { leaveInlineFor(); setDraftChoice(id); setReaderCollapsed(false) }}
+                onSelect={(id) => { leaveInlineFor(); setDraftChoice(id); if (readerCollapsed) setReaderCollapsed(false) }}
               />
             ) : activeMailbox.kind === 'outbox' ? (
               <OutboxList
@@ -2295,7 +2295,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 listDensity={listDensity}
                 listDividers={listDividers}
                 mailboxLabel={mailboxLabel}
-                onSelect={(id) => { leaveInlineFor(); setOutboxChoice(id); setReaderCollapsed(false) }}
+                onSelect={(id) => { leaveInlineFor(); setOutboxChoice(id); if (readerCollapsed) setReaderCollapsed(false) }}
               />
             ) : (
             // The whole pane content slides as one piece on a base <-> category <-> contact switch; the

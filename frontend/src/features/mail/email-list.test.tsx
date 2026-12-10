@@ -619,7 +619,7 @@ describe('row actions', () => {
         hasMore={false} loadingMore={false} refreshing={false} stale={false} loadMoreError={null} error={null}
         filter="all" search="" selectedId={null} previewLines={previewLines}
         onFilterChange={vi.fn()} onSelect={vi.fn()} onLoadMore={vi.fn()}
-        onFlag={vi.fn()} onArchive={vi.fn()} onDelete={vi.fn()} canArchive={() => true}
+        onFlag={vi.fn()} onArchive={vi.fn()} onSnooze={vi.fn()} canSnooze={() => true} onDelete={vi.fn()} canArchive={() => true}
       />,
     )
     const row = screen.getByRole('listitem')

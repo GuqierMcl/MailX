@@ -5,12 +5,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, News01Icon, Notification03Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines, SnippetSegment, WeekStartsOn } from '@/generated/accounts'
+import type { Account, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines, SnippetSegment } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { displayName, formatFullTime, formatListTime, formatScheduledTime, recipientsLabel } from './format'
-import { SnoozePopover } from './snooze-picker'
 import { EmailRowTags } from './tag-badge'
 import { LocalOnlyMarker } from './local-only-marker'
 import { OfflineReadyMarker } from './offline-ready-marker'
@@ -109,11 +108,8 @@ type EmailCardProps = {
   ref: React.Ref<HTMLDivElement>
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
-  onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
-  canSnooze?: (email: EmailSummary) => boolean
   snoozedView?: boolean
-  weekStartsOn?: WeekStartsOn
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   canArchive?: (email: EmailSummary) => boolean
@@ -143,7 +139,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // While picking messages the opened-message highlight and the quick actions step aside.
@@ -166,17 +162,14 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const selected = opened && !selectionMode && !isGroup
   const canChangeFlags = !selectionMode && !isGroup && Boolean(onFlag) && !email.localOnly
   const canChangeArchive = !selectionMode && !isGroup && !snoozedView && Boolean(onArchive && !email.localOnly && canArchive?.(email))
-  const canChangeSnooze = !selectionMode && !isGroup && Boolean(onSnooze && !email.localOnly && (canSnooze?.(email) ?? canArchive?.(email)))
   const canQuickUnsnooze = !selectionMode && !isGroup && snoozedView && Boolean(onUnsnooze && email.snoozedUntil && !email.localOnly)
   const canDelete = !selectionMode && !isGroup && Boolean(onDelete) && !email.localOnly
   const canRemoveLocal = !selectionMode && !isGroup && Boolean(onRemoveLocal) && email.localOnly
   const proposedCode = !selectionMode && !isGroup && !email.localOnly ? readyVerificationCode(verification?.status(email.id)) : null
-  const hasActions = canChangeFlags || canChangeArchive || canChangeSnooze || canQuickUnsnooze || canDelete || canRemoveLocal || Boolean(proposedCode)
+  const hasActions = canChangeFlags || canChangeArchive || canQuickUnsnooze || canDelete || canRemoveLocal || Boolean(proposedCode)
   const [actionsMounted, setActionsMounted] = useState(false)
   const [actionsVisible, setActionsVisible] = useState(false)
   const [actionsArmed, setActionsArmed] = useState(false)
-  const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false)
-  const snoozeMenuOpenRef = useRef(false)
   const [hoverOrigin, setHoverOrigin] = useState<'enter' | 'shift'>('enter')
   // A result arriving under the pointer must not replace a button the user was
   // about to press. Adopt a new code only when a new toolbar session opens.
@@ -236,7 +229,6 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
     }
   }
   const hideActions = () => {
-    if (snoozeMenuOpenRef.current) return
     wantsActionsVisible.current = false
     setActionsVisible(false)
     clearHideTimer()
@@ -333,29 +325,6 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       <HugeiconsIcon icon={Cancel01Icon} />
     </IconButton>
   )
-  const snoozeButton = (
-    <SnoozePopover
-      dataRowAction
-      buttonSize="icon-xs"
-      buttonClassName={QUICK_ACTION_CLASS}
-      currentUntil={email.snoozedUntil ?? null}
-      weekStartsOn={weekStartsOn}
-      open={snoozeMenuOpen}
-      onOpenChange={(next) => {
-        snoozeMenuOpenRef.current = next
-        setSnoozeMenuOpen(next)
-        if (next) {
-          clearHideTimer()
-          wantsActionsVisible.current = true
-          setActionsVisible(true)
-        } else if (!pointerHovered.current && (!keyboardFocus.current || !rowRef.current?.contains(document.activeElement))) {
-          hideActions()
-        }
-      }}
-      onPick={(date) => onSnooze?.(email, date)}
-      onUnsnooze={email.snoozedUntil && onUnsnooze ? () => onUnsnooze(email) : undefined}
-    />
-  )
   // A starred message keeps a small star beside its subject, whatever the preview setting.
   const starMarker = email.isStarred && !isGroup && (
     <HugeiconsIcon icon={StarIcon} aria-label={t('mail:starred')} fill="currentColor" className="size-3.5 shrink-0 text-amber-500" />
@@ -378,7 +347,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const categoryPreviewLine = categoryGroup
     ? [email.subject || t('mail:noSubject'), previewText(email)].filter(Boolean).join(' — ')
     : null
-  const hideTime = hasActions && (actionsVisible || snoozeMenuOpen)
+  const hideTime = hasActions && actionsVisible
   return (
     <div
       ref={setRowNode}
@@ -441,7 +410,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         onSelect({ toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
       }}
       data-picked={selectionMode && !isGroup && picked ? '' : undefined}
-      data-menu-open={menuOpen || snoozeMenuOpen ? '' : undefined}
+      data-menu-open={menuOpen ? '' : undefined}
       data-sender-group={group ? '' : undefined}
       data-category-group={categoryGroup ? categoryGroup.category : undefined}
       data-density={listDensity}
@@ -450,7 +419,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         selectionMode && !isGroup
           ? 'mail-pick has-focus-visible:outline-2 has-focus-visible:outline-ring has-focus-visible:-outline-offset-1'
           : 'hover:bg-foreground/5',
-        (menuOpen || snoozeMenuOpen) && 'bg-foreground/5',
+        menuOpen && 'bg-foreground/5',
         selected && 'mail-selected',
       )}
     >
@@ -724,7 +693,6 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 {canChangeFlags && readButton}
                 {canChangeArchive && archiveButton}
                 {canQuickUnsnooze && unsnoozeButton}
-                {canChangeSnooze && snoozeButton}
               </>}
               {canDelete && (
                 <IconButton
