@@ -752,11 +752,15 @@ describe('mock contact views and sender aggregation', () => {
     expect(grouped).toHaveLength(plain.length - own.length + 1)
     const row = grouped.find((item) => item.senderGroup)!
     expect(row.id).toBe(own[0].id)
-    expect(row.senderGroup).toEqual({ address, total, unread: own.filter((item) => !item.isRead).length })
+    expect(row.senderGroup).toMatchObject({ address, total, unread: own.filter((item) => !item.isRead).length })
     // Counts follow the other filters, and a search or a sender view never groups.
     const unread = (await client.listEmails({ ...inbox, groupSenders: true, unread: true })).items
     const unreadOwn = own.filter((item) => !item.isRead)
-    expect(unread.find((item) => item.senderGroup)?.senderGroup).toEqual(unreadOwn.length ? { address, total: unreadOwn.length, unread: unreadOwn.length } : undefined)
+    if (unreadOwn.length) {
+      expect(unread.find((item) => item.senderGroup)?.senderGroup).toMatchObject({ address, total: unreadOwn.length, unread: unreadOwn.length })
+    } else {
+      expect(unread.find((item) => item.senderGroup)).toBeUndefined()
+    }
     expect((await client.listEmails({ ...inbox, groupSenders: true, fromAddress: address })).items).toHaveLength(total)
     expect((await client.listEmails({ ...inbox, groupSenders: true, text: address })).items.every((item) => item.senderGroup === null)).toBe(true)
     // Group rows are not selectable; the grouped sender's messages are left out.
@@ -770,6 +774,15 @@ describe('mock contact views and sender aggregation', () => {
     expect(await client.listContactAggregations()).toEqual([])
     expect((await client.listEmails({ ...inbox, groupSenders: true })).items).toHaveLength(plain.length)
     await expect(client.setContactAggregation('nope', true)).rejects.toMatchObject({ failure: { code: 'validation', field: 'address' } })
+
+    // Renaming and clearing custom display name on a grouped contact.
+    await client.setContactAggregation(address, true)
+    const renamed = await client.renameContactAggregation(address, '  VIP 发件人  ')
+    expect(renamed.customName).toBe('VIP 发件人')
+    expect(renamed.displayName).toBe('VIP 发件人')
+    const cleared = await client.renameContactAggregation(address, '   ')
+    expect(cleared.customName).toBeUndefined()
+    await client.setContactAggregation(address, false)
   })
 })
 

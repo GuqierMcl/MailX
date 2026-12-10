@@ -47,7 +47,7 @@ type SettingsDialogProps = {
   target: SettingsTarget | null
   onClose: () => void
   onReplayOnboarding?: () => void
-  onViewContact?: (person: { address: string; name: string | null }) => void
+  onViewContact?: (person: { address: string; senderName?: string | null; name: string | null }) => void
 }
 
 /** Application preferences. Email accounts have their own dialog. */

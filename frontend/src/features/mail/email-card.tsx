@@ -146,13 +146,20 @@ export type RowClick = { toggle: boolean; range: boolean }
 export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
-  // In a sent view the row is about who the mail went to. The avatar follows
-  // the same person, so it never shows the account owner on every row.
-  const counterpart = sentView ? email.to.addresses[0] ?? email.from : email.from
   // While picking messages the opened-message highlight and the quick actions step aside.
   // A group row stands for a whole sender or category: it opens a list, never a message, so it has
   // no opened state, no quick actions and nothing to pick.
   const group = email.senderGroup
+  const groupDisplayName = group
+    ? (group.customName?.trim() || group.displayName?.trim() || displayName(email.from))
+    : null
+  // In a sent view the row is about who the mail went to. The avatar follows
+  // the same person, so it never shows the account owner on every row.
+  const counterpart = sentView
+    ? email.to.addresses[0] ?? email.from
+    : group && groupDisplayName
+      ? { name: groupDisplayName === group.address ? null : groupDisplayName, address: group.address }
+      : email.from
   const categoryGroup = email.categoryGroup ?? null
   const isGroup = Boolean(group || categoryGroup)
   const avatarSelectable = canSelect && !isGroup
@@ -568,7 +575,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 unread: categoryGroup.unread,
               })
             : group
-              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: displayName(email.from), total: group.total, unread: group.unread })
+              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: groupDisplayName ?? displayName(email.from), total: group.total, unread: group.unread })
               : undefined}
           className="order-3 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
         >
@@ -583,7 +590,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                     categoryGroup && categoryGroup.unread > 0 ? 'font-medium' : 'font-normal',
                     mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate',
                   )}>
-                    {categoryTitle ?? (sentView ? recipientsLabel(email.to) : displayName(email.from))}
+                    {categoryTitle ?? (sentView ? recipientsLabel(email.to) : (groupDisplayName ?? displayName(email.from)))}
                   </span>
                   {categoryGroup && (
                     <>

@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, typ
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Storage, decode, encode};
+use super::{Storage, contacts::SENDER_NAME_KEY_SQL, decode, encode};
 use crate::{
     AppError, ErrorCode,
     events::NewMailMessage,
@@ -715,17 +715,39 @@ impl Storage {
         Ok(folders)
     }
 
-    fn aggregated_senders(&self, query: &EmailListQuery) -> Result<Vec<String>, AppError> {
+    fn has_aggregated_rules(&self, query: &EmailListQuery) -> Result<bool, AppError> {
+        if !grouping(query) {
+            return Ok(false);
+        }
+        Ok(self
+            .db
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM contact_aggregations)")?
+            .query_row([], |row| row.get(0))?)
+    }
+
+    fn aggregated_rules(
+        &self,
+        query: &EmailListQuery,
+    ) -> Result<Vec<AggregatedRuleMeta>, AppError> {
         if !grouping(query) {
             return Ok(Vec::new());
         }
-        let mut stmt = self
-            .db
-            .prepare_cached("SELECT address FROM contact_aggregations ORDER BY address")?;
-        let addresses = stmt
-            .query_map([], |row| row.get(0))?
+        let mut stmt = self.db.prepare_cached(
+            "SELECT address, sender_name_key, sender_name, custom_name
+             FROM contact_aggregations
+             ORDER BY address, sender_name_key",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(AggregatedRuleMeta {
+                    address: row.get(0)?,
+                    sender_name_key: row.get(1)?,
+                    sender_name: row.get(2)?,
+                    custom_name: row.get(3)?,
+                })
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(addresses)
+        Ok(rows)
     }
 
     fn has_pending_moves(&self) -> Result<bool, AppError> {
@@ -762,7 +784,7 @@ impl Storage {
         } else {
             base_content.clone()
         };
-        let aggregated = self.aggregated_senders(query)?;
+        let aggregated = self.aggregated_rules(query)?;
         let has_grouping = !aggregated.is_empty();
         let has_moves = self.has_pending_moves()?;
         let not_moving = if has_moves {
@@ -785,20 +807,24 @@ impl Storage {
         let mut ctes: Vec<String> = Vec::new();
         let mut arms: Vec<String> = Vec::new();
         if has_grouping {
-            // One row per aggregated sender: the newest message that passes
-            // every filter except the page cursor, with the counts of that
-            // same set. The cursor then applies to the newest message, so a
+            // One row per aggregated rule (either whole-address or address + sender name):
+            // the newest message that passes every filter except the page cursor, with the
+            // counts of that same set. The cursor then applies to the newest message, so a
             // group appears on exactly one page.
             let scope = ScopeFilter::new(query)?;
             let mut cte_clauses = scope.clauses;
             let mut cte_values = scope.values;
             cte_clauses.extend(content.clauses.iter().cloned());
             cte_values.extend(content.values.iter().cloned());
-            let agg_clause = if aggregated.len() <= 64 {
-                cte_values.extend(aggregated.iter().cloned().map(Value::from));
+            let mut distinct_addresses: Vec<String> =
+                aggregated.iter().map(|rule| rule.address.clone()).collect();
+            distinct_addresses.sort();
+            distinct_addresses.dedup();
+            let agg_clause = if distinct_addresses.len() <= 64 {
+                cte_values.extend(distinct_addresses.iter().cloned().map(Value::from));
                 format!(
-                    "lower(m.from_address) IN ({})",
-                    vec!["?"; aggregated.len()].join(",")
+                    "lower(m.from_address) IN ({}) AND {SENDER_GROUPED}",
+                    vec!["?"; distinct_addresses.len()].join(",")
                 )
             } else {
                 SENDER_GROUPED.to_owned()
@@ -810,13 +836,18 @@ impl Storage {
                 "m.received_at"
             };
             ctes.push(format!(
-                "g AS (SELECT id, addr, total, unread, effective_at FROM (
-                    SELECT id, addr, effective_at,
-                           COUNT(*) OVER (PARTITION BY addr) AS total,
-                           SUM(unread_flag) OVER (PARTITION BY addr) AS unread,
-                           ROW_NUMBER() OVER (PARTITION BY addr ORDER BY effective_at DESC, id DESC) AS rn
+                "g AS (SELECT id, grp_key, total, unread, effective_at FROM (
+                    SELECT id, grp_key, effective_at,
+                           COUNT(*) OVER (PARTITION BY grp_key) AS total,
+                           SUM(unread_flag) OVER (PARTITION BY grp_key) AS unread,
+                           ROW_NUMBER() OVER (PARTITION BY grp_key ORDER BY effective_at DESC, id DESC) AS rn
                     FROM (
-                        SELECT m.id AS id, lower(m.from_address) AS addr,
+                        SELECT m.id AS id,
+                               (SELECT r.address || char(9) || r.sender_name_key
+                                  FROM contact_aggregations r
+                                 WHERE r.address = lower(m.from_address)
+                                   AND (r.sender_name_key = '' OR r.sender_name_key = {SENDER_NAME_KEY_SQL})
+                                 LIMIT 1) AS grp_key,
                                CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END AS unread_flag,
                                {group_sort_expr} AS effective_at
                         {VISIBLE_MESSAGES}{not_moving} AND {} AND {agg_clause}
@@ -1005,7 +1036,7 @@ impl Storage {
                 ""
             };
             arms.push(format!(
-                "SELECT {SUMMARY_COLUMNS}, g.addr, g.total, g.unread, NULL, NULL, NULL, NULL, g.effective_at FROM g JOIN messages m ON m.id = g.id JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id{cursor_sql} ORDER BY g.effective_at DESC, m.id DESC LIMIT ?"
+                "SELECT {SUMMARY_COLUMNS}, g.grp_key, g.total, g.unread, NULL, NULL, NULL, NULL, g.effective_at FROM g JOIN messages m ON m.id = g.id JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id{cursor_sql} ORDER BY g.effective_at DESC, m.id DESC LIMIT ?"
             ));
             values.push(page_limit.into());
         }
@@ -1078,6 +1109,41 @@ impl Storage {
         };
         self.attach_snoozes(&mut items)?;
         self.attach_tags(&mut items)?;
+        if !aggregated.is_empty() {
+            let meta_by_key: std::collections::HashMap<(&str, &str), &AggregatedRuleMeta> =
+                aggregated
+                    .iter()
+                    .map(|meta| ((meta.address.as_str(), meta.sender_name_key.as_str()), meta))
+                    .collect();
+            for item in &mut items {
+                if let Some(group) = item.sender_group.as_mut() {
+                    let key_sn = group.sender_name.take().unwrap_or_default();
+                    let from_name = item
+                        .from
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(meta) = meta_by_key.get(&(group.address.as_str(), key_sn.as_str()))
+                    {
+                        group.sender_name = meta.sender_name.clone();
+                        group.custom_name = meta.custom_name.clone();
+                        let display = if let Some(custom) = &meta.custom_name {
+                            custom.clone()
+                        } else if let Some(rule_sn) = &meta.sender_name {
+                            from_name.unwrap_or(rule_sn).to_owned()
+                        } else if self.address_has_multiple_senders(&group.address)? {
+                            group.address.clone()
+                        } else {
+                            from_name.unwrap_or(&group.address).to_owned()
+                        };
+                        group.display_name = Some(display);
+                    } else {
+                        group.display_name = Some(from_name.unwrap_or(&group.address).to_owned());
+                    }
+                }
+            }
+        }
         if let Some(terms) = &terms {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
             let mut snippets = self.search_snippets(terms, &ids)?;
@@ -1269,7 +1335,7 @@ impl Storage {
             self.attach_selected_tags(&mut items)?;
             return Ok(EmailSelection { items, truncated });
         }
-        let has_grouping = !self.aggregated_senders(query)?.is_empty();
+        let has_grouping = self.has_aggregated_rules(query)?;
         let has_awakened = !matches!(query.archive, Some(ArchiveScope::Only))
             && scoped_folders.iter().any(|folder| folder.role == "inbox")
             && self.has_awakened_snoozes()?;
@@ -2208,9 +2274,16 @@ fn list_summary(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary, bool, S
     let count = |index| -> rusqlite::Result<u32> {
         Ok(u32::try_from(row.get::<_, i64>(index)?).unwrap_or(u32::MAX))
     };
-    if let Some(address) = row.get::<_, Option<String>>(SUMMARY_LEN)? {
+    if let Some(group_key) = row.get::<_, Option<String>>(SUMMARY_LEN)? {
+        let (address, sender_name_key) = group_key
+            .split_once('\t')
+            .map(|(a, k)| (a.to_owned(), k.to_owned()))
+            .unwrap_or((group_key, String::new()));
         item.sender_group = Some(SenderGroup {
             address,
+            sender_name: (!sender_name_key.is_empty()).then_some(sender_name_key),
+            display_name: None,
+            custom_name: None,
             total: count(SUMMARY_LEN + 1)?,
             unread: count(SUMMARY_LEN + 2)?,
         });
@@ -2269,9 +2342,18 @@ fn grouping(query: &EmailListQuery) -> bool {
         && !matches!(query.blocked, Some(BlockedScope::Only))
 }
 
-/// A sender with an aggregation rule; written NULL-safe so it works as `NOT`.
-const SENDER_GROUPED: &str =
-    "EXISTS (SELECT 1 FROM contact_aggregations r WHERE r.address = lower(m.from_address))";
+/// Metadata for one active row in `contact_aggregations` used to enrich
+/// `SenderGroup` rows returned by `list_emails`.
+struct AggregatedRuleMeta {
+    address: String,
+    sender_name_key: String,
+    sender_name: Option<String>,
+    custom_name: Option<String>,
+}
+
+/// A message matching an active contact aggregation rule (either address-wide
+/// or `(address + senderName)`). Written NULL-safe so it works as `NOT`.
+const SENDER_GROUPED: &str = "EXISTS (SELECT 1 FROM contact_aggregations r WHERE r.address = lower(m.from_address) AND (r.sender_name_key = '' OR r.sender_name_key = lower(trim(COALESCE(m.from_name, ''), ' ' || char(9, 10, 13)))))";
 
 /// A folder in a list query's scope, with the sync-coverage columns the
 /// coverage report needs. Read once per request and shared by the page query
@@ -2404,6 +2486,16 @@ fn content_filters(
             "lower(json_extract(o.envelope, '$.from')) = ?",
             address.clone(),
         );
+        if let Some(sender_name_key) = &query.from_sender_name {
+            filter.add(
+                &format!("{SENDER_NAME_KEY_SQL} = ?"),
+                sender_name_key.clone(),
+            );
+            local.add(
+                "lower(trim(COALESCE(json_extract(o.envelope, '$.fromName'), ''), ' ' || char(9, 10, 13))) = ?",
+                sender_name_key.clone(),
+            );
+        }
     }
     if let Some(category) = query.category {
         filter.add(

@@ -254,6 +254,10 @@ frontend/src/features/startup/
 
 所有邮箱密码、API 密钥、同步口令及远端存储访问令牌仍保存在系统 `SecretStore` 中，不落入 SQLite；信封格式与合并规则见[端到端加密配置同步与本地备份](e2ee-sync.md)。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 联系人聚合范围与自定义显示名称
+
+`0066_contact_aggregation_scopes.sql` 重建全局表 `contact_aggregations`，将主键由 `address` 扩展为 `(address, sender_name_key)`（`sender_name_key = ''` 表示整地址聚合，非空值表示按 ASCII 小写规范化发件人名称的单发件人聚合），新增可空列 `sender_name`（仅非空 `sender_name_key` 允许非空，表级 `CHECK` 约束保证成对）与 `custom_name`（仅允许 `NULL` 或非空文本）；已有 v65 规则原样迁入为整地址聚合（`sender_name_key = ''`、`sender_name = NULL`、`custom_name = NULL`）。同一迁移在 `messages` 上建立表达式索引 `messages_by_sender_scope`（`(lower(from_address), lower(trim(COALESCE(from_name, ''), ' ' || char(9, 10, 13))), received_at DESC, id DESC)`），用于共用地址多发件人检测与单发件人视图过滤。同一邮箱地址下整地址规则与单发件人子规则由核心事务保持互斥。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

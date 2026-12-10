@@ -273,9 +273,11 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "sync_backfill_tasks",
     "sync_load_older_folder",
     "sync_control_backfill",
-    // contacts (5)
+    // contacts (7)
     "contacts_list_aggregations",
     "contacts_set_aggregation",
+    "contacts_rename_aggregation",
+    "contacts_inspect_aggregation",
     "contacts_list_sender_rules",
     "contacts_set_sender_rule",
     "contacts_suggest",
@@ -476,6 +478,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
 
         "contacts_list_aggregations"
         | "contacts_set_aggregation"
+        | "contacts_rename_aggregation"
+        | "contacts_inspect_aggregation"
         | "contacts_list_sender_rules"
         | "contacts_set_sender_rule"
         | "contacts_suggest" => Some(RpcDomain::Contacts),

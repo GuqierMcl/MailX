@@ -18,7 +18,29 @@ pub struct SuggestContactsArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetContactAggregationArgs {
     pub address: String,
+    #[serde(default)]
+    pub sender_name: Option<String>,
     pub aggregated: bool,
+    #[serde(default)]
+    pub custom_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenameContactAggregationArgs {
+    pub address: String,
+    #[serde(default)]
+    pub sender_name: Option<String>,
+    #[serde(default)]
+    pub custom_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InspectContactAggregationArgs {
+    pub address: String,
+    #[serde(default)]
+    pub sender_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -52,11 +74,45 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         "contacts_set_aggregation" => Some(
             async {
                 let args: SetContactAggregationArgs = parse_args(payload)?;
-                ctx.run_core(move |core| {
-                    core.set_contact_aggregation(&args.address, args.aggregated)
-                })
-                .await?;
-                Ok(Value::Null)
+                let previous = ctx
+                    .run_core(move |core| {
+                        core.set_contact_aggregation(
+                            &args.address,
+                            args.sender_name.as_deref(),
+                            args.aggregated,
+                            args.custom_name.as_deref(),
+                        )
+                    })
+                    .await?;
+                to_json(previous)
+            }
+            .await,
+        ),
+        "contacts_rename_aggregation" => Some(
+            async {
+                let args: RenameContactAggregationArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.rename_contact_aggregation(
+                            &args.address,
+                            args.sender_name.as_deref(),
+                            args.custom_name.as_deref(),
+                        )
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "contacts_inspect_aggregation" => Some(
+            async {
+                let args: InspectContactAggregationArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.inspect_contact_aggregation(&args.address, args.sender_name.as_deref())
+                    })
+                    .await?,
+                )
             }
             .await,
         ),

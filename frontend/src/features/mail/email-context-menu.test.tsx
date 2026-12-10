@@ -17,6 +17,7 @@ function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary 
 type ContactCallbacks =
   | 'onViewContact'
   | 'onAggregate'
+  | 'onRenameAggregation'
   | 'isAggregated'
   | 'onSetPriority'
   | 'isPriority'

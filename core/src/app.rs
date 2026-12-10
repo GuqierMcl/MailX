@@ -24,9 +24,9 @@ use crate::drafts::types::{
 use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events};
 use crate::mail::{
-    ContactAggregation, ContactSuggestion, ConversationPage, EmailDeletion, EmailDetail,
-    EmailListQuery, EmailMove, EmailPage, EmailSelection, Folder, SenderRuleState,
-    SenderRulesSnapshot,
+    ContactAggregation, ContactSenderPreview, ContactSuggestion, ConversationPage, EmailDeletion,
+    EmailDetail, EmailListQuery, EmailMove, EmailPage, EmailSelection, Folder,
+    SavedContactAggregation, SenderRuleState, SenderRulesSnapshot,
 };
 use crate::secrets::SecretStore;
 use crate::send::types::{
@@ -971,11 +971,42 @@ impl MailxCore {
         self.accounts()?.mail_contacts(query, limit)
     }
 
-    /// Starts or stops aggregating a sender address (case-insensitive,
-    /// all accounts). Idempotent.
-    pub fn set_contact_aggregation(&self, address: &str, aggregated: bool) -> Result<(), AppError> {
+    /// Starts or stops aggregating an email address or `(address + senderName)`
+    /// pair across all accounts, returning the replaced/removed rules for undo.
+    pub fn set_contact_aggregation(
+        &self,
+        address: &str,
+        sender_name: Option<&str>,
+        aggregated: bool,
+        custom_name: Option<&str>,
+    ) -> Result<Vec<SavedContactAggregation>, AppError> {
+        self.accounts()?.set_contact_aggregation_scoped(
+            address,
+            sender_name,
+            aggregated,
+            custom_name,
+        )
+    }
+
+    /// Updates or clears the local custom display name on an existing aggregation rule.
+    pub fn rename_contact_aggregation(
+        &self,
+        address: &str,
+        sender_name: Option<&str>,
+        custom_name: Option<&str>,
+    ) -> Result<ContactAggregation, AppError> {
         self.accounts()?
-            .set_contact_aggregation(address, aggregated)
+            .rename_contact_aggregation(address, sender_name, custom_name)
+    }
+
+    /// Inspects distinct sender names and existing aggregation rules on `address`.
+    pub fn inspect_contact_aggregation(
+        &self,
+        address: &str,
+        sender_name: Option<&str>,
+    ) -> Result<ContactSenderPreview, AppError> {
+        self.accounts()?
+            .inspect_contact_aggregation(address, sender_name)
     }
 
     /// Configured global priority and local block sender rules, together with
