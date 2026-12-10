@@ -747,5 +747,22 @@
   "removeTagName": "移除标签 {{name}}",
   "tagSaveFailed": "无法保存标签",
   "tagDeleteFailed": "无法删除标签",
-  "tagApplyFailed": "无法更新邮件标签"
+  "tagApplyFailed": "无法更新邮件标签",
+  "quickReply": "回复此邮件",
+  "quickReplyAll": "全部回复此邮件",
+  "quickForward": "转发此邮件",
+  "viewInLightMode": "以浅色查看此邮件",
+  "restoreDarkMode": "恢复深色背景",
+  "locationLabel": "位置：",
+  "headerDetailsToggle": "详情",
+  "previewAttachment": "预览附件 {{filename}}",
+  "imagePreviewTitle": "预览图片",
+  "closeImagePreview": "关闭图片预览",
+  "loadingImage": "正在加载图片",
+  "imageLoadFailed": "无法加载图片预览",
+  "zoomIn": "放大",
+  "zoomOut": "缩小",
+  "resetZoom": "重置缩放",
+  "previousImage": "上一张图片",
+  "nextImage": "下一张图片"
 }

@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { AttachmentDisplay, SyncWindow, ThreadOrder } from '@/generated/accounts'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { Image01Icon, Pdf01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
@@ -30,9 +32,15 @@ function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
   const [open, setOpen] = useState(false)
   const label = t('mail:showFiles')
   const files = (
-    <div className="flex gap-2">
-      {['report.pdf', 'photo.jpg'].map((name) => (
-        <span key={name} className="rounded-md bg-background px-2 py-1 ring-1 ring-border">{name}</span>
+    <div className="flex flex-wrap gap-2">
+      {[
+        { name: 'report.pdf', icon: Pdf01Icon, color: 'text-red-600 dark:text-red-400' },
+        { name: 'photo.jpg', icon: Image01Icon, color: 'text-emerald-600 dark:text-emerald-400' },
+      ].map((file) => (
+        <span key={file.name} className="inline-flex items-center gap-1.5 rounded-lg bg-background/85 px-2.5 py-1.5 font-medium text-foreground dark:bg-white/[0.06]">
+          <HugeiconsIcon icon={file.icon} className={`size-3.5 shrink-0 ${file.color}`} aria-hidden="true" />
+          <span>{file.name}</span>
+        </span>
       ))}
     </div>
   )

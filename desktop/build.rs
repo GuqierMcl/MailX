@@ -126,6 +126,8 @@ fn main() {
             "contacts_suggest",
             "attachments_save",
             "attachments_reveal",
+            "attachments_preview_image",
+            "emails_preview_body_image",
             "avatars_get",
             "image_cache_clear",
             "translation_status",

@@ -20,6 +20,8 @@
   "allow-templates-add-attachments",
   "allow-drafts-apply-template",
   "allow-attachments-reveal",
+  "allow-attachments-preview-image",
+  "allow-emails-preview-body-image",
   "allow-settings-list-system-fonts",
   "allow-settings-pick-download-directory",
   "allow-settings-clear-download-directory",

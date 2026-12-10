@@ -159,4 +159,96 @@ describe('body link menu resilience and host script behavior', () => {
     })
     expect(await screen.findByRole('menuitem', { name: '复制链接' })).toBeInTheDocument()
   })
+
+  it('intercepts clicks on standalone >=64x64 mailx-body images without leaking tokens, ignoring linked or tiny images', () => {
+    const script = loadLinkMenuScript()
+    const posted: { msg: Record<string, unknown>; target: string }[] = []
+    const iframe = document.createElement('iframe')
+    document.body.appendChild(iframe)
+    try {
+      const win = iframe.contentWindow as (Window & typeof globalThis) | null
+      const doc = iframe.contentDocument
+      if (!win || !doc) throw new Error('iframe window/document unavailable')
+
+      Object.defineProperty(win, 'parent', {
+        configurable: true,
+        value: {
+          postMessage(msg: Record<string, unknown>, target: string) {
+            posted.push({ msg, target })
+          },
+        },
+      })
+      win.Element.prototype.getBoundingClientRect = function (this: Element) {
+        if (this.id === 'pixel') {
+          return { left: 0, top: 0, right: 1, bottom: 1, width: 1, height: 1, x: 0, y: 0, toJSON: () => ({}) }
+        }
+        return { left: 0, top: 0, right: 160, bottom: 100, width: 160, height: 100, x: 0, y: 0, toJSON: () => ({}) }
+      }
+
+      Object.defineProperty(win.HTMLImageElement.prototype, 'complete', {
+        configurable: true,
+        get(this: HTMLImageElement) {
+          return this.hasAttribute('data-w')
+        },
+      })
+      Object.defineProperty(win.HTMLImageElement.prototype, 'naturalWidth', {
+        configurable: true,
+        get(this: HTMLImageElement) {
+          return Number(this.getAttribute('data-w') ?? 0)
+        },
+      })
+      Object.defineProperty(win.HTMLImageElement.prototype, 'naturalHeight', {
+        configurable: true,
+        get(this: HTMLImageElement) {
+          return Number(this.getAttribute('data-h') ?? 0)
+        },
+      })
+
+      win.eval(script)
+
+      doc.body.innerHTML = `
+        <img id="hero" data-w="320" data-h="200" src="mailx-body://localhost/part/secret-mail/cid-hero?token=secret-tok" alt="Hero">
+        <a id="linked" href="mailx-body://localhost/link/secret-mail/0?token=secret-tok">
+          <img id="linked-img" data-w="320" data-h="200" src="mailx-body://localhost/remote/secret-mail/0?token=secret-tok" alt="Linked">
+        </a>
+        <img id="pixel" data-w="1" data-h="1" src="mailx-body://localhost/remote/secret-mail/1?token=secret-tok" alt="Tracker">
+        <img id="remote-ok" data-w="400" data-h="300" src="http://mailx-body.localhost/remote/secret-mail/2?token=secret-tok" alt="Photo">
+      `
+
+      // 1. Standalone >= 64x64 image posts mailx:body-image-open with full gallery, zero token/emailId.
+      const heroClick = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      doc.getElementById('hero')!.dispatchEvent(heroClick)
+      expect(heroClick.defaultPrevented).toBe(true)
+      expect(posted).toEqual([{
+        msg: {
+          type: 'mailx:body-image-open',
+          activeIndex: 0,
+          items: [
+            { kind: 'part', cid: 'cid-hero', alt: 'Hero' },
+            { kind: 'remote', index: 2, alt: 'Photo' },
+          ],
+        },
+        target: '*',
+      }])
+
+      // 2. Image wrapped in <a href> is ignored so the link click wins.
+      const linkedClick = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      doc.getElementById('linked-img')!.dispatchEvent(linkedClick)
+      expect(linkedClick.defaultPrevented).toBe(false)
+      expect(posted).toHaveLength(1)
+
+      // 3. 1x1 tracking pixel is ignored.
+      const pixelClick = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      doc.getElementById('pixel')!.dispatchEvent(pixelClick)
+      expect(pixelClick.defaultPrevented).toBe(false)
+      expect(posted).toHaveLength(1)
+
+      // 4. Serialized messages never leak documentToken or emailId.
+      const serialized = JSON.stringify(posted)
+      expect(serialized).not.toContain('secret-tok')
+      expect(serialized).not.toContain('secret-mail')
+    } finally {
+      iframe.remove()
+    }
+  })
 })

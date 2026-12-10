@@ -2,7 +2,6 @@ import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
@@ -23,10 +22,10 @@ import { CommandPalette } from './command-palette'
 import { MailSearch } from './mail-search'
 import { localDateFromKey, resolveDateSearch, type MailSearchQuery } from './date-search'
 import { useLocalDate } from './use-local-date'
-import { ConversationView, SingleModeThreadBar } from './conversation-view'
 import { neighborAfterRemoval, type SavedThreadUiState, type ThreadMode } from './conversation-state'
 import { useBodyDownloadQueue } from './body-download-queue'
-import { EmailView, RemoveLocalCopyDialog } from './email-view'
+import { RemoveLocalCopyDialog } from './email-view'
+import { MailReaderPane } from './mail-reader-pane'
 import { TranslationConsentDialog } from './translation/translation-consent-dialog'
 import { emailQuery } from './format'
 import { NAV_DEFAULT } from '@/features/shell/nav-width'
@@ -778,8 +777,16 @@ export function Workbench({ client }: { client: MailxClient }) {
   // Check localOnly on the entry message (not the currently focused card) so
   // activating a local sent copy inside a conversation never tears down the thread.
   const entryMessage = threadPage?.messages.find((message) => message.id === threadSession?.entryId) ?? threadPosition
-  // One-message threads, local-only entry copies, and loading or failed lookups keep today's reader.
+  // One-message threads, local-only entry copies, and loading or failed lookups keep the single-message view.
   const threaded = Boolean(threadPage && threadPage.messages.length >= 2 && threadPosition && !entryMessage?.localOnly)
+  const conversationPending = Boolean(anchorId && opened && !closedByAccount && conversation.isPending && !entryMessage?.localOnly)
+  const openedFallbackSummary = useMemo(() => {
+    if (!opened) return null
+    if (body.email?.summary.id === opened.id) return body.email.summary
+    return emails.find((item) => item.id === opened.id)
+      ?? rawThreadPage?.messages.find((item) => item.id === opened.id)
+      ?? null
+  }, [body.email?.summary, emails, opened, rawThreadPage?.messages])
   const { setFlag, setFlags } = useMessageFlags(client)
   useMailStateChanges(client)
   useEmailPreviews(client)
@@ -801,6 +808,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   const latestTree = useRef({ accounts, folders })
   useLayoutEffect(() => { latestTree.current = { accounts, folders } }, [accounts, folders])
   const [removeError, setRemoveError] = useState<string | null>(null)
+  const readerActiveBody = useMemo(() => ({
+    email: body.email,
+    loading: body.detail.isPending,
+    error: body.detail.isError ? errorText(body.detail.error) : removeError,
+    downloading: body.pending,
+    onDownload: body.download,
+    onRetryDetail: () => { void body.detail.refetch() },
+  }), [body.detail, body.download, body.email, body.pending, removeError])
   // A message that left the view lets go of the reader. When a keyboard shortcut
   // archived or deleted the opened message, its neighbour in the list opens instead.
   const advanceAfter = useRef<{ id: string; next: EmailSummary | null } | null>(null)
@@ -2532,35 +2547,25 @@ export function Workbench({ client }: { client: MailxClient }) {
               />
             ) : selecting ? (
               <SelectionSummary items={selection.items} accounts={displayAccounts} />
-            ) : threaded && threadPage && threadSession && opened && threadMode === 'thread' ? (
-            <FailureBoundary
-              key={`thread:${threadSession.sessionId}`}
-              area="readingPane"
-              onFailure={reportFailureTo(client)}
-              fallback={(retry) => <ErrorNotice layout="centered" message={t('mail:readingPaneFailed')} actionLabel={t('mail:retry')} onAction={retry} />}
-            >
+            ) : (
             <ReaderAddons slots={addons}>{({ translation, summary, verification }) => (
-            <ConversationView
-              attachmentDisplay={settingsQuery.data?.settings.appearance.attachmentDisplay}
-              key={`thread:${threadSession.sessionId}`}
-              page={threadPage}
-              entryId={threadSession.entryId}
-              activeMessageId={opened.id}
-              activeBody={{
-                email: body.email,
-                loading: body.detail.isPending,
-                error: body.detail.isError ? errorText(body.detail.error) : removeError,
-                downloading: body.pending,
-                onDownload: body.download,
-                onRetryDetail: () => { void body.detail.refetch() },
-              }}
-              identity={body.identity}
-              selfAddress={accounts.find((account) => account.id === opened.accountId)?.emailAddress ?? null}
-              providerId={accounts.find((account) => account.id === opened.accountId)?.providerId ?? null}
-              folders={folders}
+            <MailReaderPane
               client={client}
+              opened={opened}
+              fallbackSummary={openedFallbackSummary}
+              activeBody={readerActiveBody}
+              identity={body.identity}
+              accounts={displayAccounts}
+              folders={folders}
               downloadQueue={bodyDownloadQueue}
+              attachmentDisplay={settingsQuery.data?.settings.appearance.attachmentDisplay}
+              threaded={threaded}
+              conversationPending={conversationPending}
+              threadPage={threadPage}
+              threadSession={threadSession}
+              threadMode={threadMode}
               threadOrder={threadOrder}
+              onThreadModeChange={setThreadMode}
               onThreadOrderChange={(nextOrder) => {
                 updateAppearance.mutate({ threadOrder: nextOrder }, {
                   onError: (error) => {
@@ -2568,16 +2573,15 @@ export function Workbench({ client }: { client: MailxClient }) {
                   },
                 })
               }}
+              savedThreadState={threadSession ? savedThreadStates.current.get(threadSession.sessionId) : undefined}
+              onSaveThreadState={saveThreadUiState}
+              onActivateInThread={activateInThread}
+              onMarkReadInThread={markReadInThread}
+              autoMarkAsRead={autoMarkAsRead}
               hidden={readerHidden}
               backButton={singlePane ? backButton : undefined}
-              savedState={savedThreadStates.current.get(threadSession.sessionId)}
-              onSaveState={saveThreadUiState}
-              onModeChange={setThreadMode}
-              onActivate={activateInThread}
               onClose={closeReader}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
-              onMarkRead={markReadInThread}
-              autoMarkAsRead={autoMarkAsRead}
               onRespond={(emailId, kind, intent) => void compose.respond(emailId, kind, intent)}
               onDelete={deleteEmail.request}
               onRemoveLocal={removeLocalCopy}
@@ -2602,60 +2606,6 @@ export function Workbench({ client }: { client: MailxClient }) {
               onSelectTag={(tagId) => selectMailbox({ kind: 'tag', tagId })}
             />
             )}</ReaderAddons>
-            </FailureBoundary>
-            ) : (
-            <FailureBoundary
-              key={`${opened?.id ?? ''}:${body.identity}`}
-              area="readingPane"
-              onFailure={reportFailureTo(client)}
-              fallback={(retry) => <ErrorNotice layout="centered" message={t('mail:readingPaneFailed')} actionLabel={t('mail:retry')} onAction={retry} />}
-            >
-            <ReaderAddons slots={addons}>{({ translation, summary, verification }) => (
-            <EmailView
-              attachmentDisplay={settingsQuery.data?.settings.appearance.attachmentDisplay}
-              verification={verification ?? undefined}
-              hidden={readerHidden}
-              backButton={singlePane ? backButton : undefined}
-              key={`${opened?.id ?? ''}:${body.identity}`}
-              client={client}
-              onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
-              onClose={closeReader}
-              email={opened ? body.email : null}
-              providerId={accounts.find((account) => account.id === opened?.accountId)?.providerId ?? null}
-              loading={opened !== null && body.detail.isPending}
-              error={opened && body.detail.isError ? errorText(body.detail.error) : removeError}
-              downloading={body.pending}
-              onDownload={body.download}
-              onRespond={(kind, intent) => opened && void compose.respond(opened.id, kind, intent)}
-              onRemoveLocal={removeLocalCopy}
-              translation={translation ?? undefined}
-              aiSummary={summary ?? undefined}
-              onAskAi={openAssistant}
-              onOpenAiSettings={() => setSettings({ section: 'ai' })}
-              onDelete={deleteEmail.request}
-              moving={moving}
-              frame={threaded && threadPage && opened ? (content) => (
-                <SingleModeThreadBar
-                  count={threadPage.messages.length}
-                  mode={threadMode}
-                  onModeChange={setThreadMode}
-                >{content}</SingleModeThreadBar>
-              ) : undefined}
-              onArchive={body.email && canArchive(body.email.summary, folders) ? (email, archive) => void archiveEmail(email, archive) : undefined}
-              onSnooze={body.email && canSnoozeEmail(body.email.summary, folders) ? handleSnoozeOne : undefined}
-              onUnsnooze={body.email?.summary.snoozedUntil ? handleUnsnoozeOne : undefined}
-              weekStartsOn={weekStartsOn}
-              addressActions={addressActions}
-              onMailto={(url) => handleMailto(url, body.email?.summary.accountId ?? opened?.accountId)}
-              tags={mailTags.tags}
-              tagsById={mailTags.tagsById}
-              tagBusy={mailTags.busy}
-              onToggleTag={(email, tagId, attach) => toggleTagForIds([email.id], tagId, attach)}
-              onCreateAndApplyTag={(email, name, color) => createAndApplyTagForIds([email.id], name, color)}
-              onSelectTag={(tagId) => selectMailbox({ kind: 'tag', tagId })}
-            />
-            )}</ReaderAddons>
-            </FailureBoundary>
             )}
           </ResizablePanel>
         </ResizablePanelGroup>

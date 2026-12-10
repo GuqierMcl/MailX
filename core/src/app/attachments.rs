@@ -84,6 +84,23 @@ impl MailxCore {
         .map_err(|_| AppError::new(ErrorCode::Internal))?
     }
 
+    /// A validated, re-encoded static raster preview (JPEG or PNG) of an image
+    /// attachment from the local raw copy. Rejects SVG, HTML, scripts, and any
+    /// bytes that fail bounded raster decoding.
+    pub async fn attachment_image_preview(
+        &self,
+        email_id: String,
+        attachment_id: String,
+    ) -> Result<render::InlineImage, AppError> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let file = core.attachment_content_blocking(&email_id, &attachment_id)?;
+            render::validate_image(&file.bytes, &file.info.mime_type).map_err(|_| missing())
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+
     /// Build the selected entries from one checked, size-limited local MIME snapshot.
     pub async fn attachment_archive(
         &self,
@@ -150,5 +167,58 @@ impl MailxCore {
             return Err(missing());
         }
         Ok(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+
+    #[tokio::test]
+    async fn attachment_image_preview_validates_raster_and_rejects_disguised_files() {
+        let dir = TempDir::new().unwrap();
+        let raw = format!(
+            "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=mix\r\n\r\n\
+             --mix\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n\
+             --mix\r\nContent-Type: image/png\r\nContent-Disposition: attachment; filename=\"photo.png\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n\
+             --mix\r\nContent-Type: image/png\r\nContent-Disposition: attachment; filename=\"fake.png\"\r\n\r\n\
+             <svg onload=alert(1)></svg>\r\n\
+             --mix--\r\n"
+        );
+        let (core, ids) = MailxCore::body_test_fixture(
+            dir.path(),
+            tokio::runtime::Handle::current(),
+            &[raw.as_bytes()],
+        )
+        .unwrap();
+        let detail = core.get_email(&ids[0]).unwrap();
+        let photo = detail
+            .attachments
+            .iter()
+            .find(|a| a.filename == "photo.png")
+            .expect("photo attachment");
+        let fake = detail
+            .attachments
+            .iter()
+            .find(|a| a.filename == "fake.png")
+            .expect("fake attachment");
+
+        let preview = core
+            .attachment_image_preview(ids[0].clone(), photo.id.clone())
+            .await
+            .expect("valid png previews");
+        assert_eq!(preview.mime_type, "image/png");
+        assert!(preview.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let err = core
+            .attachment_image_preview(ids[0].clone(), fake.id.clone())
+            .await
+            .err()
+            .expect("disguised svg rejected");
+        assert_eq!(err.code, ErrorCode::NotFound);
     }
 }

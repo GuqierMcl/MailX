@@ -1019,4 +1019,58 @@ describe('auto-height body document and feedback guard', () => {
     expect(original.closest('div.absolute')).toBeNull()
     expect(translated.closest('div.absolute')).not.toBeNull()
   })
+
+  it('portals remote-image pill into ImageDetailsSlot when provided', async () => {
+    const { client } = setup()
+    const slot = document.createElement('span')
+    document.body.appendChild(slot)
+    try {
+      render(
+        <ImageDetailsSlot.Provider value={slot}>
+          <BodyDocument client={client} emailId="one" hasRemoteImages senderAddress="news@example.com" />
+        </ImageDetailsSlot.Provider>,
+      )
+      await frame()
+      const loadBtn = await screen.findByRole('button', { name: '加载图片' })
+      expect(slot.contains(loadBtn)).toBe(true)
+    } finally {
+      slot.remove()
+    }
+  })
+
+  it('toggles forceLight dark-mode override via URL without re-calling prepareBody', async () => {
+    document.documentElement.classList.add('dark')
+    try {
+      const { client } = setup()
+      const { rerender } = render(<BodyDocument client={client} emailId="one" forceLight={false} />)
+      const iframe = await frame()
+      expect(iframe.getAttribute('src')).toContain('scheme=dark')
+      expect(client.prepareBody).toHaveBeenCalledTimes(1)
+
+      rerender(<BodyDocument client={client} emailId="one" forceLight />)
+      await waitFor(() => expect(iframe.getAttribute('src')).not.toContain('scheme=dark'))
+      expect(client.prepareBody).toHaveBeenCalledTimes(1)
+    } finally {
+      document.documentElement.classList.remove('dark')
+    }
+  })
+
+  it('recalls cached auto-height immediately when remounting the same email with the same client', async () => {
+    const { client } = setup()
+    const first = render(<BodyDocument client={client} emailId="cached-mail" autoHeight />)
+    const iframe1 = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe1.contentWindow,
+        data: { type: 'mailx:body-height', height: 612, clamped: false },
+      }))
+    })
+    await waitFor(() => expect(iframe1.style.height).toBe('612px'))
+    first.unmount()
+
+    render(<BodyDocument client={client} emailId="cached-mail" autoHeight />)
+    const iframe2 = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    expect(iframe2.style.height).toBe('612px')
+  })
 })
