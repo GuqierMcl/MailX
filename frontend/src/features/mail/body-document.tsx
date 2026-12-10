@@ -61,7 +61,7 @@ export type BodyTranslation = {
   onFailed: (failure: unknown) => void
 }
 
-export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteImages = false, forceBlockRemoteImages = false, forceLight = false, autoHeight = false, banner, translated = null, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto }: {
+export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteImages = false, forceBlockRemoteImages = false, forceLight = false, autoHeight = false, immediateSkeleton = false, banner, translated = null, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto }: {
   client: MailxClient; emailId: string; senderAddress?: string | null; hasRemoteImages?: boolean
   /** Always keep remote images blocked (e.g. for locally blocked senders), overriding user security settings. */
   forceBlockRemoteImages?: boolean
@@ -69,6 +69,8 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
   forceLight?: boolean
   /** Auto-size the iframe to its rendered content height (used in unified message card stream). */
   autoHeight?: boolean
+  /** Keep the loading skeleton visible immediately (no fresh delay) when handing off from a body download skeleton. */
+  immediateSkeleton?: boolean
   /** A notice shown above the body's own notices, inside the same column. */
   banner?: ReactNode
   translated?: BodyTranslation | null
@@ -84,7 +86,7 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
   const { visible, settings, dark } = useBodyEnvironment(client)
   const [version, setVersion] = useState(0)
   if (!visible) return null
-  if (settings.isPending) return <BodySkeleton />
+  if (settings.isPending) return <BodySkeleton immediate={immediateSkeleton} />
   // A settings read failure never silently grants remote access, and blocked senders always stay isolated.
   const securitySettings = settings.data?.settings.security
   const policy: RemoteImagePolicy = forceBlockRemoteImages ? 'never' : (securitySettings?.remoteImages ?? 'ask')
@@ -96,13 +98,13 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
   return <Reader key={`${emailId}:${version}:${policy}:${dark}:${detect}:${mailTypography}`} client={client} emailId={emailId}
     senderAddress={senderAddress} senderTrusted={senderTrusted} securitySettings={securitySettings}
     policy={policy} dark={dark} forceLight={forceLight}
-    hasRemoteImages={hasRemoteImages} autoHeight={autoHeight} banner={banner} translated={translated}
+    hasRemoteImages={hasRemoteImages} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton} banner={banner} translated={translated}
     onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={onHeightChange} onFocus={onFocus} onMailto={onMailto}
     onReload={() => setVersion((value) => value + 1)} />
 }
 
-function Reader({ client, emailId, senderAddress, senderTrusted, securitySettings, policy, dark, forceLight, hasRemoteImages, autoHeight, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
-  client: MailxClient; emailId: string; senderAddress: string | null; senderTrusted: boolean; securitySettings?: SecuritySettings; policy: RemoteImagePolicy; dark: boolean; forceLight: boolean; hasRemoteImages: boolean; autoHeight: boolean; banner: ReactNode
+function Reader({ client, emailId, senderAddress, senderTrusted, securitySettings, policy, dark, forceLight, hasRemoteImages, autoHeight, immediateSkeleton, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+  client: MailxClient; emailId: string; senderAddress: string | null; senderTrusted: boolean; securitySettings?: SecuritySettings; policy: RemoteImagePolicy; dark: boolean; forceLight: boolean; hasRemoteImages: boolean; autoHeight: boolean; immediateSkeleton: boolean; banner: ReactNode
   translated: BodyTranslation | null
   onDocumentActions?: (items: DetectedActionItem[]) => void
   onActionItemClick?: (item: DetectedActionItem) => void
@@ -241,7 +243,7 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
     <div className={cn(autoHeight ? 'relative' : 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', lightOverrideFrame && (autoHeight ? 'mx-3 overflow-hidden rounded-lg bg-white' : 'overflow-hidden rounded-lg bg-white'))}>
       <div className={originalClass} inert={showTranslated}>
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={!showTranslated ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-          <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} showing={!showTranslated} dark={effectiveDark} autoHeight={autoHeight} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={!showTranslated ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
+          <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} showing={!showTranslated} dark={effectiveDark} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton && !granted} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={!showTranslated ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
       </div>
       {translationMounted && <div className={translatedClass} inert={!showTranslated}>
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated autoHeight={autoHeight} onHeightChange={showTranslated ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
@@ -254,8 +256,8 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
 }
 
 /** The host binds this read-only session to either a saved draft revision or an email. */
-export function BodySession({ client, emailId, allowImages = false, hasRemoteImages = false, showing = true, dark, autoHeight = false, draftRevision, translation, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
-  client: MailxClient; emailId: string; allowImages?: boolean; hasRemoteImages?: boolean; dark: boolean; autoHeight?: boolean; draftRevision?: number
+export function BodySession({ client, emailId, allowImages = false, hasRemoteImages = false, showing = true, dark, autoHeight = false, immediateSkeleton = false, draftRevision, translation, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+  client: MailxClient; emailId: string; allowImages?: boolean; hasRemoteImages?: boolean; dark: boolean; autoHeight?: boolean; immediateSkeleton?: boolean; draftRevision?: number
   /** Target language of the translated variant of the email body; the original when absent. */
   translation?: string
   showing?: boolean
@@ -610,7 +612,8 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   }, [client, emailId, documentToken, allowImages, hasRemoteImages, frameReady, showing, inspection])
 
   const autoHeightReady = measuredHeight !== null || heightTimedOut
-  const showAutoHeightSkeleton = useDelayedFlag(effectiveAutoHeight && !autoHeightReady, 180)
+  const delayedAutoHeightSkeleton = useDelayedFlag(effectiveAutoHeight && !autoHeightReady, 180)
+  const showAutoHeightSkeleton = effectiveAutoHeight && !autoHeightReady && (immediateSkeleton || delayedAutoHeightSkeleton)
 
   if (error?.operation === 'prepare') {
     return <ErrorNotice layout="centered" message={t('mail:bodyPreviewFailed')} detail={errorDetail(error.cause)}
@@ -736,15 +739,27 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     </FailureBoundary>
     {!documentToken ? (
       <div className={sessionPad} style={effectiveAutoHeight ? { minHeight: `${autoHeightPx}px` } : undefined}>
-        <BodySkeleton />
+        <BodySkeleton immediate={immediateSkeleton} />
       </div>
     ) : effectiveAutoHeight ? (
-      <div ref={containerRef} className="relative w-full">
-        {showAutoHeightSkeleton && (
-          <div className={cn('pointer-events-none absolute inset-0 z-10 flex flex-col gap-2 overflow-hidden py-1', sessionPad)} aria-hidden="true">
-            <Skeleton className="h-4 w-4/5" />
-            <Skeleton className="h-4 w-3/5" />
-            <Skeleton className="h-24 w-full" />
+      <div
+        ref={containerRef}
+        className={cn('relative w-full', !autoHeightReady && 'overflow-hidden')}
+        style={!autoHeightReady ? { height: `${autoHeightPx}px` } : undefined}
+      >
+        {!autoHeightReady && (
+          <div
+            data-testid="body-autosize-mask"
+            className={cn('pointer-events-none absolute inset-0 z-10 flex flex-col gap-2 overflow-hidden py-1', surface, sessionPad)}
+            aria-hidden="true"
+          >
+            {showAutoHeightSkeleton && (
+              <>
+                <Skeleton className="h-4 w-4/5" />
+                <Skeleton className="h-4 w-3/5" />
+                <Skeleton className="h-24 w-full" />
+              </>
+            )}
           </div>
         )}
         <iframe
@@ -756,7 +771,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
           scrolling={!heightClamped && !heightTimedOut ? 'no' : undefined}
           src={bodyDocumentUrl(emailId, documentToken, { dark, autoSize: true })}
           style={{ height: `${autoHeightPx}px` }}
-          className={cn('block w-full border-0 transition-opacity duration-100', surface, !autoHeightReady && 'opacity-0')}
+          className={cn('block w-full border-0', surface)}
           onLoad={handleFrameLoad}
         />
       </div>
@@ -778,7 +793,13 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   </div>
 }
 
-export function BodySkeleton() {
+export function BodySkeleton({ immediate = false }: { immediate?: boolean } = {}) {
   useTranslation()
-  return <Delayed><div role="status" aria-label={t('mail:loadingBody')} className="flex flex-col gap-3"><Skeleton className="h-4 w-2/3" /><Skeleton className="h-40 w-full" /></div></Delayed>
+  const skeleton = (
+    <div role="status" aria-label={t('mail:loadingBody')} className="flex flex-col gap-3">
+      <Skeleton className="h-4 w-2/3" />
+      <Skeleton className="h-40 w-full" />
+    </div>
+  )
+  return immediate ? skeleton : <Delayed>{skeleton}</Delayed>
 }

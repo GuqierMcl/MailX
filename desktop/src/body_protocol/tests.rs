@@ -1429,6 +1429,7 @@ async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css()
     assert!(link_pos < head_end && script_pos < head_end && head_end < body_start);
     assert!(auto_html.contains("mailx-autosize-active"));
     assert!(auto_html.contains("mailx-autosize-clamped"));
+    assert!(auto_html.contains("flushPaint"));
     assert!(!auto_html.contains("max-height"));
     assert!(!auto_html.contains("orientation"));
     assert!(auto_html.contains("max-width"));

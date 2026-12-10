@@ -601,7 +601,9 @@ describe('auto-height body document and feedback guard', () => {
     expect(iframe).toHaveAttribute('sandbox', 'allow-scripts')
     expect(iframe).toHaveAttribute('scrolling', 'no')
     expect(iframe).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1&autosize=1')
-    expect(iframe.className).toContain('opacity-0')
+    expect(iframe.className).not.toContain('opacity-0')
+    expect(iframe.className).not.toContain('transition-opacity')
+    expect(screen.getByTestId('body-autosize-mask')).toBeInTheDocument()
 
     // Wrong origin or wrong source is ignored (and receives no ACK or focus).
     act(() => {
@@ -645,6 +647,7 @@ describe('auto-height body document and feedback guard', () => {
     })
     expect(iframe.style.height).toBe('343px')
     expect(iframe.className).not.toContain('opacity-0')
+    expect(screen.queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
     expect(iframe).toHaveAttribute('scrolling', 'no')
     expect(onHeightChange).toHaveBeenLastCalledWith(343)
     expect(postSpy).toHaveBeenCalledWith({ type: 'mailx:body-height-ack', overflow: 'hidden' }, '*')
@@ -668,9 +671,12 @@ describe('auto-height body document and feedback guard', () => {
     const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
     vi.useFakeTimers()
     fireEvent.load(iframe)
-    expect(iframe.className).toContain('opacity-0')
+    expect(iframe.className).not.toContain('opacity-0')
+    expect(iframe.className).not.toContain('transition-opacity')
+    expect(screen.getByTestId('body-autosize-mask')).toBeInTheDocument()
     act(() => { vi.advanceTimersByTime(AUTOSIZE_TIMEOUT_MS + 10) })
     expect(iframe.className).not.toContain('opacity-0')
+    expect(screen.queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
     expect(iframe.style.height).toBe(`${FALLBACK_AUTO_HEIGHT}px`)
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -1072,5 +1078,60 @@ describe('auto-height body document and feedback guard', () => {
     render(<BodyDocument client={client} emailId="cached-mail" autoHeight />)
     const iframe2 = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
     expect(iframe2.style.height).toBe('612px')
+    expect(screen.queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
+  })
+
+  it('hands off seamlessly from a visible download skeleton to the opaque autosize mask without hiding the iframe', async () => {
+    const { client } = setup()
+    let resolvePrepare!: (prepared: { documentToken: string }) => void
+    client.prepareBody.mockReturnValueOnce(new Promise<{ documentToken: string }>((resolve) => { resolvePrepare = resolve }))
+    const missingEmail: EmailDetail = {
+      summary: {
+        id: 'fresh-mail', accountId: 'a', folderId: 'f', subject: 'Fresh', from: { name: null, address: 'a@example.com' },
+        receivedAt: '2026-12-10T00:43:00Z', preview: '', bodyState: 'missing', previewState: 'missing', offlineState: 'headersOnly',
+        isRead: false, isStarred: false, hasAttachment: false, pendingChanges: false, matchSnippet: null, senderGroup: null,
+        to: { addresses: [], total: 0 }, localOnly: false, archived: false,
+      },
+      to: [], cc: [], replyTo: [], receivedAs: null, bodyFailure: null,
+      body: null, attachments: [],
+    }
+    const readyEmail: EmailDetail = {
+      ...missingEmail,
+      summary: { ...missingEmail.summary, bodyState: 'ready', offlineState: 'offlineReady' },
+      body: { text: 'hello', hasHtml: true, truncated: false, remoteImagesBlocked: 0 },
+    }
+    vi.useFakeTimers()
+    const { rerender } = render(
+      <EmailView client={client} email={missingEmail} loading={false} error={null} downloading onDownload={() => undefined} onFlag={() => undefined} onClose={() => undefined} onRespond={() => undefined} />,
+    )
+    // Wait past the 150ms download skeleton delay so the download skeleton becomes visible.
+    await act(async () => { await vi.advanceTimersByTimeAsync(160) })
+    expect(screen.getByRole('status', { name: '正在加载正文' })).toBeInTheDocument()
+
+    // Download completes while prepareBody is still pending: skeleton stays visible immediately (no blank delay).
+    rerender(
+      <EmailView client={client} email={readyEmail} loading={false} error={null} downloading={false} onDownload={() => undefined} onFlag={() => undefined} onClose={() => undefined} onRespond={() => undefined} />,
+    )
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('status', { name: '正在加载正文' })).toBeInTheDocument()
+
+    // prepareBody resolves: iframe mounts at opacity: 1 behind the opaque mask with immediate skeletons until height arrives.
+    await act(async () => { resolvePrepare({ documentToken: 'fresh-token' }) })
+    const iframe = screen.getByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    expect(iframe.className).not.toContain('opacity-0')
+    expect(iframe.className).not.toContain('transition-opacity')
+    const mask = screen.getByTestId('body-autosize-mask')
+    expect(mask.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(3)
+
+    // Once height arrives, the mask unmounts immediately and reveals the full-height iframe.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-height', height: 520, clamped: false },
+      }))
+    })
+    expect(iframe.style.height).toBe('520px')
+    expect(screen.queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
   })
 })
