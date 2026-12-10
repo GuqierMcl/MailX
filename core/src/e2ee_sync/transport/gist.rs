@@ -9,7 +9,7 @@ use hyper::header::{self, HeaderName, HeaderValue};
 use serde_json::Value;
 use url::Url;
 
-use crate::net::NetRoute;
+use crate::net::{CertificatePin, NetRoute};
 use crate::secrets::SecretValue;
 
 use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest};
@@ -31,8 +31,8 @@ pub struct GistTransport {
     filename: String,
     token: SecretValue,
     route: NetRoute,
-    #[cfg(test)]
-    allow_test_http: bool,
+    allow_insecure_http: bool,
+    certificate_pin: Option<CertificatePin>,
 }
 
 #[cfg(test)]
@@ -58,16 +58,67 @@ pub(crate) fn override_github_api_base_for_test(base: String) -> TestGithubApiBa
     TestGithubApiBaseGuard
 }
 
+fn normalize_gists_api_base(
+    provider: GistProvider,
+    raw_api_url: &str,
+) -> Result<Url, SyncTransportError> {
+    let trimmed = raw_api_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        let default = match provider {
+            GistProvider::GitHub => "https://api.github.com/gists",
+            GistProvider::Gitee => "https://gitee.com/api/v5/gists",
+        };
+        return Url::parse(default).map_err(|_| SyncTransportError::InvalidConfig);
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| SyncTransportError::InvalidConfig)?;
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return Err(SyncTransportError::InvalidConfig);
+    }
+    let path = parsed.path().trim_end_matches('/');
+    let host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .unwrap_or_default();
+    let final_str = match provider {
+        GistProvider::GitHub => {
+            if path.ends_with("/gists") {
+                trimmed.to_owned()
+            } else if host == "github.com" && path.is_empty() {
+                "https://api.github.com/gists".to_owned()
+            } else if host == "api.github.com" || path.ends_with("/api/v3") || !path.is_empty() {
+                format!("{trimmed}/gists")
+            } else {
+                format!("{trimmed}/api/v3/gists")
+            }
+        }
+        GistProvider::Gitee => {
+            if path.ends_with("/gists") {
+                trimmed.to_owned()
+            } else if path.is_empty() {
+                format!("{trimmed}/api/v5/gists")
+            } else {
+                format!("{trimmed}/gists")
+            }
+        }
+    };
+    Url::parse(&final_str).map_err(|_| SyncTransportError::InvalidConfig)
+}
+
 impl GistTransport {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         provider: GistProvider,
+        api_url: &str,
         gist_id: String,
         filename: String,
         token: SecretValue,
         route: NetRoute,
+        allow_insecure_http: bool,
+        certificate_pin: Option<CertificatePin>,
     ) -> Result<Self, SyncTransportError> {
         #[cfg(test)]
         if provider == GistProvider::GitHub
+            && api_url.trim().is_empty()
             && let Ok(slot) = TEST_GITHUB_API_BASE.lock()
             && let Some(override_base) = slot.as_deref()
         {
@@ -79,15 +130,24 @@ impl GistTransport {
                 token,
                 route,
                 true,
+                None,
             );
         }
-        let base = match provider {
-            GistProvider::GitHub => "https://api.github.com/gists",
-            GistProvider::Gitee => "https://gitee.com/api/v5/gists",
-        };
-        Self::with_api_base(provider, base, gist_id, filename, token, route, false)
+        let base = normalize_gists_api_base(provider, api_url)?;
+        Self::from_parsed_base(
+            provider,
+            base,
+            gist_id,
+            filename,
+            token,
+            route,
+            allow_insecure_http,
+            certificate_pin,
+        )
     }
 
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_api_base(
         provider: GistProvider,
         api_base: &str,
@@ -95,9 +155,36 @@ impl GistTransport {
         filename: String,
         token: SecretValue,
         route: NetRoute,
-        #[allow(unused_variables)] allow_test_http: bool,
+        allow_insecure_http: bool,
+        certificate_pin: Option<CertificatePin>,
     ) -> Result<Self, SyncTransportError> {
-        let api_base = Url::parse(api_base).map_err(|_| SyncTransportError::InvalidConfig)?;
+        let base = normalize_gists_api_base(provider, api_base)?;
+        Self::from_parsed_base(
+            provider,
+            base,
+            gist_id,
+            filename,
+            token,
+            route,
+            allow_insecure_http,
+            certificate_pin,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_parsed_base(
+        provider: GistProvider,
+        api_base: Url,
+        gist_id: String,
+        filename: String,
+        token: SecretValue,
+        route: NetRoute,
+        allow_insecure_http: bool,
+        certificate_pin: Option<CertificatePin>,
+    ) -> Result<Self, SyncTransportError> {
+        if api_base.scheme() == "http" && !allow_insecure_http {
+            return Err(SyncTransportError::Tls);
+        }
         let filename = if filename.trim().is_empty() {
             SYNC_DOCUMENT_FILENAME.to_owned()
         } else {
@@ -114,20 +201,13 @@ impl GistTransport {
             filename,
             token,
             route,
-            #[cfg(test)]
-            allow_test_http,
+            allow_insecure_http,
+            certificate_pin,
         })
     }
 
     fn allow_http(&self) -> bool {
-        #[cfg(test)]
-        {
-            self.allow_test_http
-        }
-        #[cfg(not(test))]
-        {
-            false
-        }
+        self.allow_insecure_http
     }
 
     fn gist_url(&self, id: &str) -> Result<Url, SyncTransportError> {
@@ -173,7 +253,7 @@ impl GistTransport {
             url: &url,
             route: &self.route,
             allow_insecure_http: self.allow_http(),
-            certificate_pin: None,
+            certificate_pin: self.certificate_pin.clone(),
             headers: self.auth_headers(),
             body: None,
             timeout: DEFAULT_TIMEOUT,
@@ -248,13 +328,18 @@ impl SyncTransport for GistTransport {
             {
                 let raw_url =
                     Url::parse(raw_url_str).map_err(|_| SyncTransportError::Unavailable)?;
+                let same_host = raw_url.host() == self.api_base.host();
                 // Never forward PAT Authorization header to raw_url host.
                 let raw_reply = http::send(SyncHttpRequest {
                     method: Method::GET,
                     url: &raw_url,
                     route: &self.route,
-                    allow_insecure_http: self.allow_http(),
-                    certificate_pin: None,
+                    allow_insecure_http: same_host && self.allow_http(),
+                    certificate_pin: if same_host {
+                        self.certificate_pin.clone()
+                    } else {
+                        None
+                    },
                     headers: Vec::new(),
                     body: None,
                     timeout: DEFAULT_TIMEOUT,
@@ -327,7 +412,7 @@ impl SyncTransport for GistTransport {
                 url: &url,
                 route: &self.route,
                 allow_insecure_http: self.allow_http(),
-                certificate_pin: None,
+                certificate_pin: self.certificate_pin.clone(),
                 headers,
                 body: Some(body_bytes),
                 timeout: DEFAULT_TIMEOUT,
@@ -466,6 +551,7 @@ mod tests {
             SecretValue::new("ghp_test".into()),
             NetRoute::default(),
             true,
+            None,
         )
         .unwrap();
         let created = creator
@@ -482,6 +568,7 @@ mod tests {
             SecretValue::new("ghp_test".into()),
             NetRoute::default(),
             true,
+            None,
         )
         .unwrap();
         let probe = reader.probe().await.unwrap();

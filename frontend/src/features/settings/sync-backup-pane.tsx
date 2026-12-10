@@ -39,16 +39,47 @@ import {
   SettingsSegmentedControl,
 } from './settings-layout'
 
+const DEFAULT_GIST_FILENAME = 'mailx-sync.v1.json'
+const DEFAULT_REPO_FILE_PATH = 'mailx/mailx-sync.v1.json'
+
+function isOfficialManagedUrl(kind: E2eeBackendKind, rawUrl: string): boolean {
+  if (kind === 'webdav' || kind === 's3') return false
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return true
+  let host: string
+  try {
+    host = new URL(trimmed).hostname.toLowerCase()
+  } catch {
+    return false
+  }
+  const matches = (domain: string) => host === domain || host.endsWith(`.${domain}`)
+  if (kind === 'githubGist') return matches('github.com')
+  if (kind === 'gitee') return matches('gitee.com')
+  if (kind === 'gitea') return matches('gitea.com')
+  if (kind === 'gitlab') return matches('gitlab.com')
+  return matches('cnb.cool') || matches('cnb.build')
+}
+
+function defaultManagedUrl(kind: E2eeBackendKind): string {
+  if (kind === 'githubGist') return 'https://api.github.com'
+  if (kind === 'gitee') return 'https://gitee.com/api/v5'
+  if (kind === 'gitea') return 'https://gitea.com'
+  if (kind === 'gitlab') return 'https://gitlab.com'
+  if (kind === 'cnb') return 'https://cnb.cool'
+  return ''
+}
+
 type BackendFormState = {
   kind: E2eeBackendKind
+  // Shared self-hosted dangerous options (only valid for non-official hosts)
+  allowInsecureHttp: boolean
+  trustedCert: string
   // WebDAV
   webdavUrl: string
   webdavRemotePath: string
   webdavUsername: string
   webdavPassword: string
   webdavPasswordDirty: boolean
-  webdavAllowInsecureHttp: boolean
-  webdavTrustedCert: string
   // S3
   s3Endpoint: string
   s3Region: string
@@ -58,25 +89,30 @@ type BackendFormState = {
   s3SecretAccessKey: string
   s3SecretDirty: boolean
   s3PathStyle: boolean
-  s3AllowInsecureHttp: boolean
-  s3TrustedCert: string
   // GitHub Gist / Gitee
   gistId: string
   gistFilename: string
+  gistApiUrl: string
   gistToken: string
   gistTokenDirty: boolean
+  // Gitea / GitLab / CNB repositories
+  repoServerUrl: string
+  repoSlug: string
+  repoFilePath: string
+  repoToken: string
+  repoTokenDirty: boolean
 }
 
 function emptyBackendForm(summary: E2eeBackendSummary | null, fallbackKind: E2eeBackendKind = 'webdav'): BackendFormState {
   const base: BackendFormState = {
     kind: summary?.kind ?? fallbackKind,
+    allowInsecureHttp: false,
+    trustedCert: '',
     webdavUrl: '',
-    webdavRemotePath: 'mailx/mailx-sync.v1.json',
+    webdavRemotePath: DEFAULT_REPO_FILE_PATH,
     webdavUsername: '',
     webdavPassword: '',
     webdavPasswordDirty: false,
-    webdavAllowInsecureHttp: false,
-    webdavTrustedCert: '',
     s3Endpoint: '',
     s3Region: 'auto',
     s3Bucket: '',
@@ -85,12 +121,16 @@ function emptyBackendForm(summary: E2eeBackendSummary | null, fallbackKind: E2ee
     s3SecretAccessKey: '',
     s3SecretDirty: false,
     s3PathStyle: false,
-    s3AllowInsecureHttp: false,
-    s3TrustedCert: '',
     gistId: '',
-    gistFilename: 'mailx-sync.v1.json',
+    gistFilename: DEFAULT_GIST_FILENAME,
+    gistApiUrl: '',
     gistToken: '',
     gistTokenDirty: false,
+    repoServerUrl: '',
+    repoSlug: '',
+    repoFilePath: DEFAULT_REPO_FILE_PATH,
+    repoToken: '',
+    repoTokenDirty: false,
   }
   if (!summary) return base
   if (summary.kind === 'webdav') {
@@ -100,8 +140,8 @@ function emptyBackendForm(summary: E2eeBackendSummary | null, fallbackKind: E2ee
       webdavUrl: summary.url,
       webdavRemotePath: summary.remotePath,
       webdavUsername: summary.username,
-      webdavAllowInsecureHttp: summary.allowInsecureHttp,
-      webdavTrustedCert: summary.trustedCertificate ?? '',
+      allowInsecureHttp: summary.allowInsecureHttp,
+      trustedCert: summary.trustedCertificate ?? '',
     }
   }
   if (summary.kind === 's3') {
@@ -114,36 +154,49 @@ function emptyBackendForm(summary: E2eeBackendSummary | null, fallbackKind: E2ee
       s3Prefix: summary.prefix,
       s3AccessKeyId: summary.accessKeyId,
       s3PathStyle: summary.pathStyle,
-      s3AllowInsecureHttp: summary.allowInsecureHttp,
-      s3TrustedCert: summary.trustedCertificate ?? '',
+      allowInsecureHttp: summary.allowInsecureHttp,
+      trustedCert: summary.trustedCertificate ?? '',
+    }
+  }
+  if (summary.kind === 'githubGist' || summary.kind === 'gitee') {
+    return {
+      ...base,
+      kind: summary.kind,
+      gistId: summary.gistId,
+      gistFilename: summary.filename || DEFAULT_GIST_FILENAME,
+      gistApiUrl: summary.apiUrl,
+      allowInsecureHttp: summary.allowInsecureHttp,
+      trustedCert: summary.trustedCertificate ?? '',
     }
   }
   return {
     ...base,
     kind: summary.kind,
-    gistId: summary.gistId,
-    gistFilename: summary.filename || 'mailx-sync.v1.json',
+    repoServerUrl: summary.serverUrl,
+    repoSlug: summary.repo,
+    repoFilePath: summary.filePath || DEFAULT_REPO_FILE_PATH,
+    allowInsecureHttp: summary.allowInsecureHttp,
+    trustedCert: summary.trustedCertificate ?? '',
   }
 }
 
 function toBackendInput(form: BackendFormState): E2eeBackendConfigInput {
   const secretOf = (value: string, dirty: boolean): SecretUpdate =>
     dirty ? { action: 'replace', value } : { action: 'keep' }
+  const normalizedCert = form.trustedCert.trim().toLowerCase() || null
 
   if (form.kind === 'webdav') {
-    const cert = form.webdavTrustedCert.trim().toLowerCase()
     return {
       kind: 'webdav',
       url: form.webdavUrl.trim(),
       remotePath: form.webdavRemotePath.trim(),
       username: form.webdavUsername.trim(),
       password: secretOf(form.webdavPassword, form.webdavPasswordDirty),
-      allowInsecureHttp: form.webdavAllowInsecureHttp,
-      trustedCertificate: cert || null,
+      allowInsecureHttp: form.allowInsecureHttp,
+      trustedCertificate: normalizedCert,
     }
   }
   if (form.kind === 's3') {
-    const cert = form.s3TrustedCert.trim().toLowerCase()
     return {
       kind: 's3',
       endpoint: form.s3Endpoint.trim(),
@@ -153,32 +206,37 @@ function toBackendInput(form: BackendFormState): E2eeBackendConfigInput {
       accessKeyId: form.s3AccessKeyId.trim(),
       secretAccessKey: secretOf(form.s3SecretAccessKey, form.s3SecretDirty),
       pathStyle: form.s3PathStyle,
-      allowInsecureHttp: form.s3AllowInsecureHttp,
-      trustedCertificate: cert || null,
+      allowInsecureHttp: form.allowInsecureHttp,
+      trustedCertificate: normalizedCert,
     }
   }
-  if (form.kind === 'githubGist') {
+  if (form.kind === 'githubGist' || form.kind === 'gitee') {
+    const official = isOfficialManagedUrl(form.kind, form.gistApiUrl)
     return {
-      kind: 'githubGist',
+      kind: form.kind,
       gistId: form.gistId.trim(),
-      filename: form.gistFilename.trim() || 'mailx-sync.v1.json',
+      filename: form.gistFilename.trim() || DEFAULT_GIST_FILENAME,
+      apiUrl: form.gistApiUrl.trim(),
       token: secretOf(form.gistToken, form.gistTokenDirty),
+      allowInsecureHttp: official ? false : form.allowInsecureHttp,
+      trustedCertificate: official ? null : normalizedCert,
     }
   }
+  const official = isOfficialManagedUrl(form.kind, form.repoServerUrl)
   return {
-    kind: 'gitee',
-    gistId: form.gistId.trim(),
-    filename: form.gistFilename.trim() || 'mailx-sync.v1.json',
-    token: secretOf(form.gistToken, form.gistTokenDirty),
+    kind: form.kind,
+    serverUrl: form.repoServerUrl.trim(),
+    repo: form.repoSlug.trim(),
+    filePath: form.repoFilePath.trim() || DEFAULT_REPO_FILE_PATH,
+    token: secretOf(form.repoToken, form.repoTokenDirty),
+    allowInsecureHttp: official ? false : form.allowInsecureHttp,
+    trustedCertificate: official ? null : normalizedCert,
   }
 }
 
 function backendHasDangerousOption(summary: E2eeBackendSummary | null): boolean {
   if (!summary) return false
-  if (summary.kind === 'webdav' || summary.kind === 's3') {
-    return summary.allowInsecureHttp || Boolean(summary.trustedCertificate?.trim())
-  }
-  return false
+  return summary.allowInsecureHttp || Boolean(summary.trustedCertificate?.trim())
 }
 
 function phaseBadgeStyle(phase: E2eeSyncPhase): string {
@@ -301,14 +359,27 @@ function ModalField({
 }
 
 type PendingDangerConfirm =
-  | { kind: 'http'; target: 'webdav' | 's3' }
-  | { kind: 'cert'; target: 'webdav' | 's3'; fingerprint: string }
+  | { kind: 'http' }
+  | { kind: 'cert'; fingerprint: string }
 
-const PROVIDER_BUTTONS: { kind: E2eeBackendKind; key: 'providerWebdavShort' | 'providerS3Short' | 'providerGithubShort' | 'providerGiteeShort' }[] = [
+const PROVIDER_BUTTONS: {
+  kind: E2eeBackendKind
+  key:
+    | 'providerWebdavShort'
+    | 'providerS3Short'
+    | 'providerGithubShort'
+    | 'providerGiteeShort'
+    | 'providerGiteaShort'
+    | 'providerGitlabShort'
+    | 'providerCnbShort'
+}[] = [
   { kind: 'webdav', key: 'providerWebdavShort' },
   { kind: 's3', key: 'providerS3Short' },
   { kind: 'githubGist', key: 'providerGithubShort' },
   { kind: 'gitee', key: 'providerGiteeShort' },
+  { kind: 'gitea', key: 'providerGiteaShort' },
+  { kind: 'gitlab', key: 'providerGitlabShort' },
+  { kind: 'cnb', key: 'providerCnbShort' },
 ]
 
 export function SyncBackupPane({ client }: { client: MailxClient }) {
@@ -690,6 +761,8 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
 
   // Modal derived flags
   const normalizeRelPath = (value: string) => value.trim().replace(/^\/+|\/+$/g, '')
+  const normalizeBaseUrl = (value: string, fallback: string) =>
+    value.trim().replace(/\/+$/g, '') || fallback
   const isEditingSameUnlockedBackend = (() => {
     if (!providerModalKind || !status.backend || status.backend.kind !== providerModalKind || !isUnlocked) {
       return false
@@ -711,28 +784,41 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         saved.pathStyle === modalForm.s3PathStyle
       )
     }
-    const savedFilename = saved.filename.trim() || 'mailx-sync.v1.json'
-    const formFilename = modalForm.gistFilename.trim() || 'mailx-sync.v1.json'
-    return saved.gistId.trim() === modalForm.gistId.trim() && savedFilename === formFilename
+    if (saved.kind === 'githubGist' || saved.kind === 'gitee') {
+      const defUrl = defaultManagedUrl(saved.kind)
+      const savedFilename = saved.filename.trim() || DEFAULT_GIST_FILENAME
+      const formFilename = modalForm.gistFilename.trim() || DEFAULT_GIST_FILENAME
+      return (
+        normalizeBaseUrl(saved.apiUrl, defUrl) === normalizeBaseUrl(modalForm.gistApiUrl, defUrl) &&
+        saved.gistId.trim() === modalForm.gistId.trim() &&
+        savedFilename === formFilename
+      )
+    }
+    const defUrl = defaultManagedUrl(saved.kind)
+    return (
+      normalizeBaseUrl(saved.serverUrl, defUrl) === normalizeBaseUrl(modalForm.repoServerUrl, defUrl) &&
+      normalizeRelPath(saved.repo) === normalizeRelPath(modalForm.repoSlug) &&
+      (normalizeRelPath(saved.filePath) || DEFAULT_REPO_FILE_PATH) ===
+        (normalizeRelPath(modalForm.repoFilePath) || DEFAULT_REPO_FILE_PATH)
+    )
   })()
-  const modalIsSelfHosted = modalForm.kind === 'webdav' || modalForm.kind === 's3'
+  const modalIsRepoKind =
+    modalForm.kind === 'gitea' || modalForm.kind === 'gitlab' || modalForm.kind === 'cnb'
   const modalCurrentUrl =
-    modalForm.kind === 'webdav' ? modalForm.webdavUrl : modalForm.kind === 's3' ? modalForm.s3Endpoint : ''
+    modalForm.kind === 'webdav'
+      ? modalForm.webdavUrl
+      : modalForm.kind === 's3'
+        ? modalForm.s3Endpoint
+        : modalForm.kind === 'githubGist' || modalForm.kind === 'gitee'
+          ? modalForm.gistApiUrl
+          : modalForm.repoServerUrl
+  const modalIsSelfHosted = !isOfficialManagedUrl(modalForm.kind, modalCurrentUrl)
   const modalIsHttpUrl = modalCurrentUrl.trim().toLowerCase().startsWith('http://')
-  const modalAllowHttp =
-    modalForm.kind === 'webdav'
-      ? modalForm.webdavAllowInsecureHttp
-      : modalForm.kind === 's3'
-        ? modalForm.s3AllowInsecureHttp
-        : false
-  const modalCertPin =
-    modalForm.kind === 'webdav'
-      ? modalForm.webdavTrustedCert.trim()
-      : modalForm.kind === 's3'
-        ? modalForm.s3TrustedCert.trim()
-        : ''
+  const modalAllowHttp = modalIsSelfHosted && modalForm.allowInsecureHttp
+  const modalCertPin = modalIsSelfHosted ? modalForm.trustedCert.trim() : ''
   const modalHasDangerousActive = modalIsSelfHosted && (modalAllowHttp || modalCertPin.length > 0)
   const modalCredentialConfigured = status.backend?.kind === modalForm.kind ? status.backend.credentialConfigured : false
+  const githubCliSupported = supports('githubCliAuth')
 
   const openProviderModal = (kind: E2eeBackendKind) => {
     const existingSame = status.backend?.kind === kind ? status.backend : null
@@ -748,18 +834,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const applyDangerConfirm = () => {
     if (!dangerConfirm) return
     if (dangerConfirm.kind === 'http') {
-      setModalForm((prev) =>
-        dangerConfirm.target === 'webdav'
-          ? { ...prev, webdavAllowInsecureHttp: true }
-          : { ...prev, s3AllowInsecureHttp: true },
-      )
+      setModalForm((prev) => ({ ...prev, allowInsecureHttp: true, trustedCert: '' }))
     } else {
       const normalized = dangerConfirm.fingerprint.trim().toLowerCase()
-      setModalForm((prev) =>
-        dangerConfirm.target === 'webdav'
-          ? { ...prev, webdavTrustedCert: normalized }
-          : { ...prev, s3TrustedCert: normalized },
-      )
+      setModalForm((prev) => ({ ...prev, trustedCert: normalized, allowInsecureHttp: false }))
     }
     setDangerConfirm(null)
   }
@@ -789,10 +867,23 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         location: `${b.bucket}${b.prefix ? `/${b.prefix}` : ''}`,
       }
     }
-    const provider = b.kind === 'githubGist' ? 'GitHub Gist' : 'Gitee'
-    const idText = b.gistId.trim() || t('syncBackup.serverAutoCreateGist')
-    const location = b.filename ? `${idText} (${b.filename})` : idText
-    return { provider, location }
+    if (b.kind === 'githubGist' || b.kind === 'gitee') {
+      const provider =
+        b.kind === 'githubGist'
+          ? !b.credentialConfigured && githubCliSupported
+            ? 'GitHub Gist (gh)'
+            : 'GitHub Gist'
+          : 'Gitee'
+      const idText = b.gistId.trim() || t('syncBackup.serverAutoCreateGist')
+      const location = b.filename ? `${idText} (${b.filename})` : idText
+      return { provider, location }
+    }
+    const provider = b.kind === 'gitea' ? 'Gitea' : b.kind === 'gitlab' ? 'GitLab' : 'CNB'
+    const filePath = b.filePath || DEFAULT_REPO_FILE_PATH
+    return {
+      provider,
+      location: `${b.repo} (${filePath})`,
+    }
   })()
 
   const syncRowDescription = !status.backend
@@ -814,7 +905,13 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         ? t('syncBackup.modalS3Title')
         : providerModalKind === 'githubGist'
           ? t('syncBackup.modalGithubTitle')
-          : t('syncBackup.modalGiteeTitle')
+          : providerModalKind === 'gitee'
+            ? t('syncBackup.modalGiteeTitle')
+            : providerModalKind === 'gitea'
+              ? t('syncBackup.modalGiteaTitle')
+              : providerModalKind === 'gitlab'
+                ? t('syncBackup.modalGitlabTitle')
+                : t('syncBackup.modalCnbTitle')
 
   const modalDesc =
     providerModalKind === 'webdav'
@@ -822,8 +919,16 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       : providerModalKind === 's3'
         ? t('syncBackup.modalS3Desc')
         : providerModalKind === 'githubGist'
-          ? t('syncBackup.modalGithubDesc')
-          : t('syncBackup.modalGiteeDesc')
+          ? githubCliSupported
+            ? t('syncBackup.modalGithubDescWithGhCli')
+            : t('syncBackup.modalGithubDesc')
+          : providerModalKind === 'gitee'
+            ? t('syncBackup.modalGiteeDesc')
+            : providerModalKind === 'gitea'
+              ? t('syncBackup.modalGiteaDesc')
+              : providerModalKind === 'gitlab'
+                ? t('syncBackup.modalGitlabDesc')
+                : t('syncBackup.modalCnbDesc')
 
   return (
     <SettingsPage>
@@ -889,65 +994,74 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           </span>
         }
       >
-        {/* Row 1: Server */}
-        <SettingsRow
-          label={t('syncBackup.serverLabel')}
-          description={
-            serverSummaryLines ? (
-              <span className="flex flex-col gap-1">
-                <span>{t('syncBackup.serverSavedIn', { provider: serverSummaryLines.provider })}</span>
-                <span className="break-all font-mono text-[11px] text-muted-foreground/90">
-                  {serverSummaryLines.location}
-                </span>
+        {/* Row 1: Server (stacked so full vault location & actions never fight the 7 provider buttons) */}
+        <div data-settings-row="" className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1.5">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="text-sm leading-snug font-medium">{t('syncBackup.serverLabel')}</div>
                 {savedDangerousActive && (
                   <span
                     data-testid="e2ee-dangerous-badge"
-                    className="mt-0.5 inline-flex w-fit items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
                   >
                     <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3" />
                     {t('syncBackup.dangerousActiveBadge')}
                   </span>
                 )}
-                <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                  {isUnlocked && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
-                      onClick={() => {
-                        setChangePassError(null)
-                        setChangePassOpen(true)
-                      }}
-                    >
-                      {t('syncBackup.changePassphrase')}
-                    </button>
-                  )}
-                  {isUnlocked && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
-                      onClick={() => lockMutation.mutate()}
-                    >
-                      {t('syncBackup.lockDevice')}
-                    </button>
-                  )}
+              </div>
+              {serverSummaryLines ? (
+                <>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t('syncBackup.serverSavedIn', { provider: serverSummaryLines.provider })}
+                  </p>
+                  <p className="break-all font-mono text-[11px] leading-relaxed text-muted-foreground/90">
+                    {serverSummaryLines.location}
+                  </p>
+                </>
+              ) : (
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {t('syncBackup.serverUnconfiguredDesc')}
+                </p>
+              )}
+            </div>
+            {serverSummaryLines && (
+              <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs">
+                {isUnlocked && (
                   <button
                     type="button"
                     disabled={busy}
-                    className="text-muted-foreground underline-offset-4 transition-colors hover:text-destructive hover:underline disabled:opacity-50"
-                    onClick={() => disconnectMutation.mutate()}
+                    className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
+                    onClick={() => {
+                      setChangePassError(null)
+                      setChangePassOpen(true)
+                    }}
                   >
-                    {t('syncBackup.disconnect')}
+                    {t('syncBackup.changePassphrase')}
                   </button>
-                </span>
-              </span>
-            ) : (
-              t('syncBackup.serverUnconfiguredDesc')
-            )
-          }
-        >
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                )}
+                {isUnlocked && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
+                    onClick={() => lockMutation.mutate()}
+                  >
+                    {t('syncBackup.lockDevice')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="text-muted-foreground underline-offset-4 transition-colors hover:text-destructive hover:underline disabled:opacity-50"
+                  onClick={() => disconnectMutation.mutate()}
+                >
+                  {t('syncBackup.disconnect')}
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
             {PROVIDER_BUTTONS.map(({ kind, key }) => {
               const active = status.backend?.kind === kind
               return (
@@ -966,7 +1080,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
               )
             })}
           </div>
-        </SettingsRow>
+        </div>
 
         {/* Row 2: Auto sync */}
         <SettingsRow
@@ -1229,8 +1343,8 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                       setModalForm((prev) => ({
                         ...prev,
                         webdavUrl: nextUrl,
-                        webdavAllowInsecureHttp: nextUrl.trim().toLowerCase().startsWith('http://')
-                          ? prev.webdavAllowInsecureHttp
+                        allowInsecureHttp: nextUrl.trim().toLowerCase().startsWith('http://')
+                          ? prev.allowInsecureHttp
                           : false,
                       }))
                     }}
@@ -1298,8 +1412,8 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                       setModalForm((prev) => ({
                         ...prev,
                         s3Endpoint: nextUrl,
-                        s3AllowInsecureHttp: nextUrl.trim().toLowerCase().startsWith('http://')
-                          ? prev.s3AllowInsecureHttp
+                        allowInsecureHttp: nextUrl.trim().toLowerCase().startsWith('http://')
+                          ? prev.allowInsecureHttp
                           : false,
                       }))
                     }}
@@ -1389,16 +1503,24 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 <ModalField
                   id="e2ee-gist-token"
                   label={t('syncBackup.gistTokenLabel')}
-                  hint={modalCredentialConfigured ? t('syncBackup.credentialSavedHint') : t('syncBackup.gistTokenHint')}
+                  hint={
+                    modalCredentialConfigured && !modalForm.gistTokenDirty
+                      ? t('syncBackup.credentialSavedHint')
+                      : modalForm.kind === 'githubGist' && githubCliSupported
+                        ? t('syncBackup.githubTokenHintGhCli')
+                        : t('syncBackup.gistTokenHint')
+                  }
                 >
                   <Input
                     id="e2ee-gist-token"
                     type="password"
                     value={modalForm.gistToken}
                     placeholder={
-                      modalCredentialConfigured
+                      modalCredentialConfigured && !modalForm.gistTokenDirty
                         ? t('syncBackup.credentialPlaceholderSaved')
-                        : t('syncBackup.credentialPlaceholder')
+                        : modalForm.kind === 'githubGist' && githubCliSupported
+                          ? t('syncBackup.githubTokenPlaceholderGhCli')
+                          : t('syncBackup.credentialPlaceholder')
                     }
                     autoComplete="off"
                     onChange={(e) =>
@@ -1409,6 +1531,26 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                       }))
                     }
                   />
+                  {modalForm.kind === 'githubGist' &&
+                    githubCliSupported &&
+                    modalCredentialConfigured &&
+                    !modalForm.gistTokenDirty && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          className="text-[11px] text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+                          onClick={() =>
+                            setModalForm((prev) => ({
+                              ...prev,
+                              gistToken: '',
+                              gistTokenDirty: true,
+                            }))
+                          }
+                        >
+                          {t('syncBackup.useGithubCliClearSavedToken')}
+                        </button>
+                      </div>
+                    )}
                 </ModalField>
                 <ModalField
                   id="e2ee-gist-id"
@@ -1432,16 +1574,117 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   <Input
                     id="e2ee-gist-filename"
                     value={modalForm.gistFilename}
-                    placeholder="mailx-sync.v1.json"
+                    placeholder={DEFAULT_GIST_FILENAME}
                     autoComplete="off"
                     spellCheck={false}
                     onChange={(e) => setModalForm((prev) => ({ ...prev, gistFilename: e.target.value }))}
                   />
                 </ModalField>
+                <ModalField id="e2ee-gist-api-url" label={t('syncBackup.apiUrlOptionalLabel')}>
+                  <Input
+                    id="e2ee-gist-api-url"
+                    value={modalForm.gistApiUrl}
+                    placeholder={defaultManagedUrl(modalForm.kind)}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(e) => {
+                      const nextUrl = e.target.value
+                      const official = isOfficialManagedUrl(modalForm.kind, nextUrl)
+                      setModalForm((prev) => ({
+                        ...prev,
+                        gistApiUrl: nextUrl,
+                        allowInsecureHttp:
+                          !official && nextUrl.trim().toLowerCase().startsWith('http://')
+                            ? prev.allowInsecureHttp
+                            : false,
+                        trustedCert: official ? '' : prev.trustedCert,
+                      }))
+                    }}
+                  />
+                </ModalField>
               </>
             )}
 
-            {/* Dangerous Options — strictly self-hosted WebDAV & S3 */}
+            {modalIsRepoKind && (
+              <>
+                <ModalField
+                  id="e2ee-repo-token"
+                  label={t('syncBackup.gistTokenLabel')}
+                  hint={
+                    modalCredentialConfigured && !modalForm.repoTokenDirty
+                      ? t('syncBackup.credentialSavedHint')
+                      : modalForm.kind === 'gitea'
+                        ? t('syncBackup.giteaTokenHint')
+                        : modalForm.kind === 'gitlab'
+                          ? t('syncBackup.gitlabTokenHint')
+                          : t('syncBackup.cnbTokenHint')
+                  }
+                >
+                  <Input
+                    id="e2ee-repo-token"
+                    type="password"
+                    value={modalForm.repoToken}
+                    placeholder={
+                      modalCredentialConfigured && !modalForm.repoTokenDirty
+                        ? t('syncBackup.credentialPlaceholderSaved')
+                        : t('syncBackup.credentialPlaceholder')
+                    }
+                    autoComplete="off"
+                    onChange={(e) =>
+                      setModalForm((prev) => ({
+                        ...prev,
+                        repoToken: e.target.value,
+                        repoTokenDirty: true,
+                      }))
+                    }
+                  />
+                </ModalField>
+                <ModalField id="e2ee-repo-server-url" label={t('syncBackup.serverUrlOptionalLabel')}>
+                  <Input
+                    id="e2ee-repo-server-url"
+                    value={modalForm.repoServerUrl}
+                    placeholder={defaultManagedUrl(modalForm.kind)}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(e) => {
+                      const nextUrl = e.target.value
+                      const official = isOfficialManagedUrl(modalForm.kind, nextUrl)
+                      setModalForm((prev) => ({
+                        ...prev,
+                        repoServerUrl: nextUrl,
+                        allowInsecureHttp:
+                          !official && nextUrl.trim().toLowerCase().startsWith('http://')
+                            ? prev.allowInsecureHttp
+                            : false,
+                        trustedCert: official ? '' : prev.trustedCert,
+                      }))
+                    }}
+                  />
+                </ModalField>
+                <ModalField id="e2ee-repo-slug" label={t('syncBackup.repoLabel')}>
+                  <Input
+                    id="e2ee-repo-slug"
+                    value={modalForm.repoSlug}
+                    placeholder={t('syncBackup.repoPlaceholder')}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(e) => setModalForm((prev) => ({ ...prev, repoSlug: e.target.value }))}
+                  />
+                </ModalField>
+                <ModalField id="e2ee-repo-file-path" label={t('syncBackup.repoFilePathLabel')}>
+                  <Input
+                    id="e2ee-repo-file-path"
+                    value={modalForm.repoFilePath}
+                    placeholder={DEFAULT_REPO_FILE_PATH}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(e) => setModalForm((prev) => ({ ...prev, repoFilePath: e.target.value }))}
+                  />
+                </ModalField>
+              </>
+            )}
+
+            {/* Dangerous Options — strictly self-hosted endpoints (never shown for official managed hosts) */}
             {modalIsSelfHosted && modalIsHttpUrl && (
               <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2.5">
                 <div className="min-w-0 flex-1">
@@ -1457,16 +1700,9 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   checked={modalAllowHttp}
                   onCheckedChange={(checked) => {
                     if (checked) {
-                      setDangerConfirm({
-                        kind: 'http',
-                        target: modalForm.kind === 'webdav' ? 'webdav' : 's3',
-                      })
+                      setDangerConfirm({ kind: 'http' })
                     } else {
-                      setModalForm((prev) =>
-                        prev.kind === 'webdav'
-                          ? { ...prev, webdavAllowInsecureHttp: false }
-                          : { ...prev, s3AllowInsecureHttp: false },
-                      )
+                      setModalForm((prev) => ({ ...prev, allowInsecureHttp: false }))
                     }
                   }}
                 />
@@ -1488,13 +1724,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() =>
-                      setModalForm((prev) =>
-                        prev.kind === 'webdav'
-                          ? { ...prev, webdavTrustedCert: '' }
-                          : { ...prev, s3TrustedCert: '' },
-                      )
-                    }
+                    onClick={() => setModalForm((prev) => ({ ...prev, trustedCert: '' }))}
                   >
                     {t('syncBackup.clearTrustedCert')}
                   </Button>
@@ -1506,11 +1736,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     onClick={() => {
                       const fp = modalTestResult?.certificateRejected?.sha256 ?? ''
                       setCertDraft(fp)
-                      setDangerConfirm({
-                        kind: 'cert',
-                        target: modalForm.kind === 'webdav' ? 'webdav' : 's3',
-                        fingerprint: fp,
-                      })
+                      setDangerConfirm({ kind: 'cert', fingerprint: fp })
                     }}
                   >
                     {t('syncBackup.configureTrustedCert')}
@@ -1617,11 +1843,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                           onClick={() => {
                             const fp = modalTestResult.certificateRejected!.sha256
                             setCertDraft(fp)
-                            setDangerConfirm({
-                              kind: 'cert',
-                              target: modalForm.kind === 'webdav' ? 'webdav' : 's3',
-                              fingerprint: fp,
-                            })
+                            setDangerConfirm({ kind: 'cert', fingerprint: fp })
                           }}
                         >
                           {t('syncBackup.trustThisCertificate')}
@@ -1657,6 +1879,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 disabled={
                   saveProviderMutation.isPending ||
                   modalTestMutation.isPending ||
+                  (modalIsRepoKind && modalForm.repoSlug.trim().length === 0) ||
                   (!isEditingSameUnlockedBackend && modalPassphrase.length === 0)
                 }
                 onClick={() =>

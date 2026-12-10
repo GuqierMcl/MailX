@@ -14,6 +14,12 @@ use crate::settings::ServiceRoute;
 use super::crypto::KeySlot;
 
 pub const SYNC_DOCUMENT_FILENAME: &str = "mailx-sync.v1.json";
+pub const DEFAULT_REPO_SYNC_FILE_PATH: &str = "mailx/mailx-sync.v1.json";
+pub const DEFAULT_GITHUB_API_URL: &str = "https://api.github.com";
+pub const DEFAULT_GITEE_API_URL: &str = "https://gitee.com/api/v5";
+pub const DEFAULT_GITEA_SERVER_URL: &str = "https://gitea.com";
+pub const DEFAULT_GITLAB_SERVER_URL: &str = "https://gitlab.com";
+pub const DEFAULT_CNB_SERVER_URL: &str = "https://cnb.cool";
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GIST_MAX_INLINE_BLOB_BYTES: usize = 256 * 1024;
 pub const GIST_MAX_TOTAL_INLINE_BYTES: usize = 2 * 1024 * 1024;
@@ -70,6 +76,65 @@ pub enum E2eeBackendKind {
     S3,
     GithubGist,
     Gitee,
+    Gitea,
+    Gitlab,
+    Cnb,
+}
+
+/// Returns `true` when `raw_url` points to an official managed host for `kind`
+/// (or is blank, meaning the official default host). Official managed hosts
+/// NEVER allow `allow_insecure_http` or `trusted_certificate`.
+pub fn is_official_provider_url(kind: E2eeBackendKind, raw_url: &str) -> bool {
+    if matches!(kind, E2eeBackendKind::Webdav | E2eeBackendKind::S3) {
+        return false;
+    }
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    let matches_domain = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    match kind {
+        E2eeBackendKind::GithubGist => matches_domain("github.com"),
+        E2eeBackendKind::Gitee => matches_domain("gitee.com"),
+        E2eeBackendKind::Gitea => matches_domain("gitea.com"),
+        E2eeBackendKind::Gitlab => matches_domain("gitlab.com"),
+        E2eeBackendKind::Cnb => matches_domain("cnb.cool") || matches_domain("cnb.build"),
+        E2eeBackendKind::Webdav | E2eeBackendKind::S3 => false,
+    }
+}
+
+fn normalized_base_url(raw: &str, default: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        default.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn normalized_repo_file_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        DEFAULT_REPO_SYNC_FILE_PATH.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn normalized_gist_filename(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        SYNC_DOCUMENT_FILENAME.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// Persisted (non-secret) backend configuration stored in `e2ee_sync_state.config_json`.
@@ -106,12 +171,57 @@ pub(crate) enum StoredBackendConfig {
         gist_id: String,
         #[serde(default)]
         filename: String,
+        #[serde(default)]
+        api_url: String,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default)]
+        trusted_certificate: Option<String>,
     },
     Gitee {
         #[serde(default)]
         gist_id: String,
         #[serde(default)]
         filename: String,
+        #[serde(default)]
+        api_url: String,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default)]
+        trusted_certificate: Option<String>,
+    },
+    Gitea {
+        #[serde(default)]
+        server_url: String,
+        repo: String,
+        #[serde(default)]
+        file_path: String,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default)]
+        trusted_certificate: Option<String>,
+    },
+    Gitlab {
+        #[serde(default)]
+        server_url: String,
+        repo: String,
+        #[serde(default)]
+        file_path: String,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default)]
+        trusted_certificate: Option<String>,
+    },
+    Cnb {
+        #[serde(default)]
+        server_url: String,
+        repo: String,
+        #[serde(default)]
+        file_path: String,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default)]
+        trusted_certificate: Option<String>,
     },
 }
 
@@ -127,15 +237,33 @@ impl StoredBackendConfig {
                 path_style,
                 ..
             } => format!("s3:{}:{}:{}", endpoint.trim(), bucket.trim(), path_style),
-            Self::GithubGist { .. } => "github-gist".to_owned(),
-            Self::Gitee { .. } => "gitee".to_owned(),
+            Self::GithubGist { api_url, .. } => format!(
+                "github-gist:{}",
+                normalized_base_url(api_url, DEFAULT_GITHUB_API_URL)
+            ),
+            Self::Gitee { api_url, .. } => format!(
+                "gitee:{}",
+                normalized_base_url(api_url, DEFAULT_GITEE_API_URL)
+            ),
+            Self::Gitea { server_url, .. } => format!(
+                "gitea:{}",
+                normalized_base_url(server_url, DEFAULT_GITEA_SERVER_URL)
+            ),
+            Self::Gitlab { server_url, .. } => format!(
+                "gitlab:{}",
+                normalized_base_url(server_url, DEFAULT_GITLAB_SERVER_URL)
+            ),
+            Self::Cnb { server_url, .. } => format!(
+                "cnb:{}",
+                normalized_base_url(server_url, DEFAULT_CNB_SERVER_URL)
+            ),
         }
     }
 
     /// Full remote vault location identity used to detect when the user points
     /// sync at a different remote vault (different gist ID, filename, path,
-    /// prefix, bucket, or server) so stale vault IDs, DEKs, ETags, blob caches,
-    /// and tracking rows are cleanly reset.
+    /// repo, prefix, bucket, or server) so stale vault IDs, DEKs, ETags, blob
+    /// caches, and tracking rows are cleanly reset.
     pub(crate) fn vault_location_identity(&self) -> String {
         match self {
             Self::Webdav {
@@ -164,18 +292,67 @@ impl StoredBackendConfig {
                 prefix.trim().trim_matches('/'),
                 path_style
             ),
-            Self::GithubGist { gist_id, filename } => {
-                format!("github-gist:{}:{}", gist_id.trim(), filename.trim())
-            }
-            Self::Gitee { gist_id, filename } => {
-                format!("gitee:{}:{}", gist_id.trim(), filename.trim())
-            }
+            Self::GithubGist {
+                gist_id,
+                filename,
+                api_url,
+                ..
+            } => format!(
+                "github-gist:{}:{}:{}",
+                normalized_base_url(api_url, DEFAULT_GITHUB_API_URL),
+                gist_id.trim(),
+                normalized_gist_filename(filename)
+            ),
+            Self::Gitee {
+                gist_id,
+                filename,
+                api_url,
+                ..
+            } => format!(
+                "gitee:{}:{}:{}",
+                normalized_base_url(api_url, DEFAULT_GITEE_API_URL),
+                gist_id.trim(),
+                normalized_gist_filename(filename)
+            ),
+            Self::Gitea {
+                server_url,
+                repo,
+                file_path,
+                ..
+            } => format!(
+                "gitea:{}:{}:{}",
+                normalized_base_url(server_url, DEFAULT_GITEA_SERVER_URL),
+                repo.trim().trim_matches('/'),
+                normalized_repo_file_path(file_path)
+            ),
+            Self::Gitlab {
+                server_url,
+                repo,
+                file_path,
+                ..
+            } => format!(
+                "gitlab:{}:{}:{}",
+                normalized_base_url(server_url, DEFAULT_GITLAB_SERVER_URL),
+                repo.trim().trim_matches('/'),
+                normalized_repo_file_path(file_path)
+            ),
+            Self::Cnb {
+                server_url,
+                repo,
+                file_path,
+                ..
+            } => format!(
+                "cnb:{}:{}:{}",
+                normalized_base_url(server_url, DEFAULT_CNB_SERVER_URL),
+                repo.trim().trim_matches('/'),
+                normalized_repo_file_path(file_path)
+            ),
         }
     }
 
     /// Credential boundary identity used to ensure `SecretUpdate::Keep` NEVER
-    /// reuses a stored password/token across a different provider, host, bucket,
-    /// or username/access-key.
+    /// reuses a stored password/token across a different provider, host, repo,
+    /// bucket, or username/access-key.
     pub(crate) fn credential_scope_identity(&self) -> String {
         match self {
             Self::Webdav { url, username, .. } => {
@@ -192,8 +369,35 @@ impl StoredBackendConfig {
                 bucket.trim(),
                 access_key_id.trim()
             ),
-            Self::GithubGist { .. } => "github-gist".to_owned(),
-            Self::Gitee { .. } => "gitee".to_owned(),
+            Self::GithubGist { api_url, .. } => format!(
+                "github-gist:{}",
+                normalized_base_url(api_url, DEFAULT_GITHUB_API_URL)
+            ),
+            Self::Gitee { api_url, .. } => format!(
+                "gitee:{}",
+                normalized_base_url(api_url, DEFAULT_GITEE_API_URL)
+            ),
+            Self::Gitea {
+                server_url, repo, ..
+            } => format!(
+                "gitea:{}:{}",
+                normalized_base_url(server_url, DEFAULT_GITEA_SERVER_URL),
+                repo.trim().trim_matches('/')
+            ),
+            Self::Gitlab {
+                server_url, repo, ..
+            } => format!(
+                "gitlab:{}:{}",
+                normalized_base_url(server_url, DEFAULT_GITLAB_SERVER_URL),
+                repo.trim().trim_matches('/')
+            ),
+            Self::Cnb {
+                server_url, repo, ..
+            } => format!(
+                "cnb:{}:{}",
+                normalized_base_url(server_url, DEFAULT_CNB_SERVER_URL),
+                repo.trim().trim_matches('/')
+            ),
         }
     }
 }
@@ -265,16 +469,67 @@ pub enum E2eeBackendConfigInput {
         gist_id: String,
         #[serde(default)]
         filename: String,
+        #[serde(default)]
+        api_url: String,
         #[serde(default = "default_secret_update")]
         token: SecretUpdate,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default)]
+        trusted_certificate: Option<String>,
     },
     Gitee {
         #[serde(default)]
         gist_id: String,
         #[serde(default)]
         filename: String,
+        #[serde(default)]
+        api_url: String,
         #[serde(default = "default_secret_update")]
         token: SecretUpdate,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default)]
+        trusted_certificate: Option<String>,
+    },
+    Gitea {
+        #[serde(default)]
+        server_url: String,
+        repo: String,
+        #[serde(default)]
+        file_path: String,
+        #[serde(default = "default_secret_update")]
+        token: SecretUpdate,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default)]
+        trusted_certificate: Option<String>,
+    },
+    Gitlab {
+        #[serde(default)]
+        server_url: String,
+        repo: String,
+        #[serde(default)]
+        file_path: String,
+        #[serde(default = "default_secret_update")]
+        token: SecretUpdate,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default)]
+        trusted_certificate: Option<String>,
+    },
+    Cnb {
+        #[serde(default)]
+        server_url: String,
+        repo: String,
+        #[serde(default)]
+        file_path: String,
+        #[serde(default = "default_secret_update")]
+        token: SecretUpdate,
+        #[serde(default)]
+        allow_insecure_http: bool,
+        #[serde(default)]
+        trusted_certificate: Option<String>,
     },
 }
 
@@ -308,12 +563,42 @@ pub enum E2eeBackendSummary {
     GithubGist {
         gist_id: String,
         filename: String,
+        api_url: String,
         credential_configured: bool,
+        allow_insecure_http: bool,
+        trusted_certificate: Option<String>,
     },
     Gitee {
         gist_id: String,
         filename: String,
+        api_url: String,
         credential_configured: bool,
+        allow_insecure_http: bool,
+        trusted_certificate: Option<String>,
+    },
+    Gitea {
+        server_url: String,
+        repo: String,
+        file_path: String,
+        credential_configured: bool,
+        allow_insecure_http: bool,
+        trusted_certificate: Option<String>,
+    },
+    Gitlab {
+        server_url: String,
+        repo: String,
+        file_path: String,
+        credential_configured: bool,
+        allow_insecure_http: bool,
+        trusted_certificate: Option<String>,
+    },
+    Cnb {
+        server_url: String,
+        repo: String,
+        file_path: String,
+        credential_configured: bool,
+        allow_insecure_http: bool,
+        trusted_certificate: Option<String>,
     },
 }
 

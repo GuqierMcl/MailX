@@ -18,13 +18,54 @@ describe('SyncBackupPane', () => {
     const secretsSwitch = screen.getByRole('switch', { name: /同步敏感凭据/ })
     expect(secretsSwitch).toHaveAttribute('aria-checked', 'false')
 
-    // Opening GitHub modal shows GitHub Gist fields without WebDAV HTTP/cert options.
+    // All 7 provider buttons render cleanly
+    for (const label of ['WebDAV', 'S3', 'GitHub', 'Gitee', 'Gitea', 'GitLab', 'CNB']) {
+      expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
+    }
+
+    // Opening GitHub modal shows GitHub Gist fields + API URL + gh CLI hint, without self-hosted HTTP/cert options.
     await userEvent.click(screen.getByRole('button', { name: 'GitHub' }))
     expect(await screen.findByText('GitHub Gist 代码片段')).toBeInTheDocument()
-    expect(screen.getByLabelText('访问令牌（Token）')).toBeInTheDocument()
+    expect(screen.getByLabelText('访问令牌（Token）')).toHaveAttribute(
+      'placeholder',
+      '留空则使用 GitHub CLI（gh）',
+    )
+    expect(screen.getByLabelText('API 地址（可选）')).toBeInTheDocument()
     expect(screen.getByLabelText('同步密码')).toBeInTheDocument()
     expect(screen.queryByLabelText('服务器地址')).not.toBeInTheDocument()
     expect(screen.queryByText('信任指定服务器证书')).not.toBeInTheDocument()
+  })
+
+  it('supports GitHub CLI empty-token setup, self-hosted Gitea danger gating, and CNB repository setup', async () => {
+    const client = createMockClient()
+    render(<SyncBackupPane client={client} />)
+
+    // 1. GitHub Gist with empty token -> saves without credential and shows `GitHub Gist (gh)` summary.
+    await userEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
+    await userEvent.type(await screen.findByLabelText('同步密码'), 'gh-cli-passphrase')
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(screen.getByTestId('e2ee-sync-phase-badge')).toHaveTextContent('已就绪'))
+    expect(screen.getByText(/GitHub Gist \(gh\)/)).toBeInTheDocument()
+
+    // 2. Gitea modal hides danger options on official default host, reveals HTTP danger switch on custom http:// host.
+    await userEvent.click(screen.getByRole('button', { name: 'Gitea' }))
+    expect(await screen.findByText('Gitea 仓库')).toBeInTheDocument()
+    expect(screen.queryByText('信任指定服务器证书')).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /允许不加密的 HTTP 连接/ })).not.toBeInTheDocument()
+
+    await userEvent.type(screen.getByLabelText('服务器地址（可选）'), 'http://git.lan:3000')
+    expect(await screen.findByRole('switch', { name: /允许不加密的 HTTP 连接/ })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    // 3. CNB repository setup saves repo + filePath and displays repository summary.
+    await userEvent.click(screen.getByRole('button', { name: 'CNB' }))
+    expect(await screen.findByText('CNB 仓库')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('访问令牌（Token）'), 'cnb_secret_tok')
+    await userEvent.type(screen.getByLabelText('仓库'), 'alice/mailx-backup')
+    await userEvent.type(screen.getByLabelText('同步密码'), 'cnb-vault-pass')
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(screen.getByText(/备份保存在 CNB/)).toBeInTheDocument())
+    expect(screen.getByText('alice/mailx-backup (mailx/mailx-sync.v1.json)')).toBeInTheDocument()
   })
 
   it('requires explicit confirmation before enabling unencrypted HTTP inside WebDAV setup modal', async () => {
