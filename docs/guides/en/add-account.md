@@ -35,11 +35,13 @@ Click **Sign in in browser**, finish signing in on Microsoft's page, then return
 <details>
 <summary><strong>Gmail</strong></summary>
 
+Both personal `@gmail.com` / `@googlemail.com` addresses and custom-domain work or school mailboxes hosted on Google Workspace (when your administrator allows third-party mail clients and app passwords) can use the **Gmail** entry:
+
 1. Turn on [2-Step Verification](https://support.google.com/accounts/answer/185839) for your Google Account.
 2. Create a 16-character password on Google's [App passwords](https://support.google.com/accounts/answer/185833) page.
-3. Choose **Gmail** in MailX, enter your full email address and paste that password (without spaces).
+3. Choose **Gmail** in MailX, enter your full email address and paste that password (without spaces). If the outgoing connection cannot connect on the default port `465`, open **Advanced settings** and switch the outgoing port to `587` with its matching security option.
 
-Changing your Google Account password turns off existing app passwords; generate a new one and update it in MailX. Note: accounts that use only security keys, Advanced Protection or certain work/school policies may not offer app passwords and cannot be added yet.
+Changing your Google Account password turns off existing app passwords; generate a new one and update it in MailX. Note: accounts that use only security keys, Advanced Protection, or work/school policies that disable app passwords cannot create app passwords and cannot be added yet.
 
 </details>
 

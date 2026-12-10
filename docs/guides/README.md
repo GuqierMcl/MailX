@@ -19,11 +19,11 @@ The menu follows the active window. To attach a file while writing, choose **Fil
 
 ### Gmail
 
-Turn on [2-Step Verification](https://support.google.com/accounts/answer/185839) for your Google Account, then create an [app password](https://support.google.com/accounts/answer/185833) on the App passwords page of your Google Account. Google shows a 16-character password in groups; remove the spaces when you paste it into MailX. IMAP is always on in Gmail, so there is nothing to enable in Gmail settings.
+Turn on [2-Step Verification](https://support.google.com/accounts/answer/185839) for your Google Account, then create an [app password](https://support.google.com/accounts/answer/185833) on the App passwords page of your Google Account. Google shows a 16-character password in groups; remove the spaces when you paste it into MailX. IMAP is always on for personal Gmail; for Google Workspace work or school accounts, your administrator must allow IMAP access and app passwords.
 
-Choose Gmail for a `@gmail.com` or `@googlemail.com` address. MailX fills in `imap.gmail.com:993` and `smtp.gmail.com:465`, both with implicit TLS, sharing the app password. Both usernames are your full email address.
+Choose Gmail for `@gmail.com`, `@googlemail.com`, or a custom-domain address hosted on Google Workspace. MailX fills in `imap.gmail.com:993` and `smtp.gmail.com:465` by default, both with implicit TLS, sharing the app password with your full email address as both usernames. If your network cannot connect to `smtp.gmail.com:465` (implicit TLS), open Advanced settings and switch SMTP to port `587` with `STARTTLS`.
 
-Changing your Google Account password turns off all app passwords; create a new one and update the account connection in MailX. App passwords aren't available if you use only security keys for 2-Step Verification, have Advanced Protection, or use a work or school account. MailX doesn't offer Google sign-in in the browser yet, so these accounts can't be added for now. Gmail uses labels, so the same message can appear in several folders; how this shows up in MailX hasn't been fully checked with real accounts.
+Changing your Google Account password turns off all app passwords; create a new one and update the account connection in MailX. App passwords aren't available if you use only security keys for 2-Step Verification, have Advanced Protection, or use a work or school account whose organization disables app passwords (or relies only on external SSO). MailX doesn't offer Google sign-in in the browser yet, so those accounts can't be added for now. Gmail uses labels, so the same message can appear in several folders; how this shows up in MailX hasn't been fully checked with real accounts.
 
 ### iCloud Mail
 

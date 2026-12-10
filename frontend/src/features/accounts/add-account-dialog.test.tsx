@@ -199,7 +199,7 @@ describe('add account wizard', () => {
     expect(client.createAccount.mock.calls[0][0].config).toMatchObject({ ...expected, useProviderIcon: true })
   })
 
-  it.each(['Synthetic@GMAIL.COM', 'synthetic@googlemail.com'])('tests and saves %s with the Gmail endpoints and an app password', async (emailAddress) => {
+  it.each(['Synthetic@GMAIL.COM', 'synthetic@googlemail.com', 'member@workspace.example'])('tests and saves %s with the Gmail endpoints and an app password', async (emailAddress) => {
     const { client, dialog, onCreated } = renderDialog()
     await chooseProvider(dialog, GMAIL_PROVIDER)
     expect(within(dialog).getByLabelText('应用专用密码')).toHaveAttribute('placeholder', '输入应用专用密码')
@@ -222,6 +222,38 @@ describe('add account wizard', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
     expect(await within(dialog).findByLabelText('账号名称')).toHaveValue(emailAddress)
     expect(within(dialog).getByLabelText('账号名称').parentElement!.querySelector('img')).toHaveAttribute('src', GMAIL_PROVIDER.logo)
+    await userEvent.click(within(dialog).getByRole('button', { name: '完成' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
+    expect(client.createAccount.mock.calls[0][0].config).toMatchObject({ ...expected, useProviderIcon: true })
+  })
+
+  it('allows switching Gmail SMTP to port 587 STARTTLS in Advanced settings for a Workspace address', async () => {
+    const { client, dialog, onCreated } = renderDialog()
+    await chooseProvider(dialog, GMAIL_PROVIDER)
+    fireEvent.change(within(dialog).getByLabelText('邮箱地址'), { target: { value: 'member@workspace.example' } })
+    fireEvent.change(within(dialog).getByLabelText('应用专用密码'), { target: { value: 'abcdefghijklmnop' } })
+    await userEvent.click(within(dialog).getByText('高级设置'))
+    const smtpPort = within(dialog).getByLabelText('SMTP 端口')
+    expect(smtpPort).not.toHaveAttribute('readonly')
+    fireEvent.change(smtpPort, { target: { value: '587' } })
+    await userEvent.click(within(dialog).getByRole('combobox', { name: 'SMTP 连接安全' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'STARTTLS' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: '测试登录' }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('收发均已通过', { description: '登录验证通过，尚未测试实际投递。' }))
+    const expected = {
+      emailAddress: 'member@workspace.example', providerId: 'gmail',
+      imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: 'member@workspace.example' },
+      smtp: { host: 'smtp.gmail.com', port: 587, tls: 'startTls', username: 'member@workspace.example' },
+      authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'abcdefghijklmnop' } },
+      route: { kind: 'direct' },
+    }
+    expect(client.verifyDraftConnection.mock.calls[0][0]).toEqual(expected)
+    await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+    await within(dialog).findByLabelText('账号名称')
+    await userEvent.click(within(dialog).getByRole('button', { name: '上一步' }))
+    expect(within(dialog).getByLabelText('SMTP 端口')).toHaveValue('587')
+    await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+    await within(dialog).findByLabelText('账号名称')
     await userEvent.click(within(dialog).getByRole('button', { name: '完成' }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
     expect(client.createAccount.mock.calls[0][0].config).toMatchObject({ ...expected, useProviderIcon: true })
