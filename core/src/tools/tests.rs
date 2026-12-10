@@ -276,6 +276,36 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
 }
 
 #[tokio::test]
+async fn mail_help_returns_input_schema_for_a_named_tool() {
+    let f = fx();
+    let ctx = mcp();
+    let help = f
+        .call(&ctx, "mail_help", json!({ "tool": "mail_move" }))
+        .unwrap();
+    let descriptor = f
+        .tools
+        .list_for(&ctx)
+        .into_iter()
+        .find(|tool| tool.id == "mail_move")
+        .unwrap();
+    assert_eq!(help["inputSchema"], descriptor.input_schema);
+    assert_eq!(
+        f.call(&ctx, "mail_help", json!({ "tool": "mailx_mail_move" }))
+            .unwrap(),
+        help
+    );
+    for key in ["emailIds", "accountId", "sourceFolderId", "targetFolderId"] {
+        assert!(help["inputSchema"]["properties"][key].is_object(), "{key}");
+    }
+    assert!(
+        f.call(&ctx, "mail_help", json!({}))
+            .unwrap()
+            .get("inputSchema")
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_tool_visible_to_one_audience_is_hidden_and_uncallable_from_the_other() {
     let mut f = fx();
     #[derive(serde::Deserialize, schemars::JsonSchema)]

@@ -110,7 +110,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 | `mailx_mail_conversation` | `emailId, limit?, cursor?` | `emails[]`（同搜索摘要）、`possiblyIncomplete, nextCursor?`，旧到新 | `mail:read` |
 | `mailx_mail_contacts` | `query, accountId?, limit?` | `contacts[]{name?,address}, accountIds[]`，仅本机授权范围内的往来地址 | `mail:read` |
 | `mailx_mail_save_attachment` | `emailId, attachmentId` | `filePath, name, size`，写入宿主受控导出目录中的新文件 | `mail:read` + `files:write` |
-| `mailx_mail_help` | `tool?` | `tools[]`（调用方可用工具的 `id, title, summary`）、`overview`；给出 `tool` 时另有 `detail`（该工具的长说明，未知工具报 `invalidInput`）；内置 Agent 同样可用 | `mail:read` |
+| `mailx_mail_help` | `tool?` | `tools[]`（调用方可用工具的 `id, title, summary`）、`overview`；给出 `tool`（可带或不带 `mailx_` 前缀）时另有 `detail`（该工具的长说明）与 `inputSchema`（该工具的输入参数 JSON Schema，未知或未授权工具报 `invalidInput`）；内置 Agent 同样可用 | `mail:read` |
 
 搜索增强：`fromAddress` 是忽略 ASCII 大小写的精确发件地址筛选，可与文本及其他筛选组合；游标包含该条件，不能跨条件继续使用。`to` 只含最多三个收件人与总数，`matchSnippet` 是有界纯文本片段的 `{text,hit}` 数组，没有正文或附件名命中时省略。搜索不会因此下载正文。
 
