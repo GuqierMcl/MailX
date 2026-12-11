@@ -446,7 +446,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 ### OpenPGP
 
-自动测试（`core/src/openpgp/` 下的 `tests.rs`、`message_tests.rs`、`manage_tests.rs`、`compose_tests.rs`，`core/src/app/openpgp/` 下的各测试，`core/src/send/openpgp_tests.rs`，`frontend/src/features/settings/encryption-pane.test.tsx`、`openpgp-key-management.test.tsx`，`frontend/src/features/composer/composer-openpgp.test.tsx`，`frontend/src/features/mail/openpgp/`）覆盖解析、清理、合并、私钥重新保护、整次导入的原子性、生成、改有效期、吊销、备份、在线查找（本地模拟服务器）、解密、三种签名检查、解密后 HTML 与内嵌图片、明文不写入正文缓存与发件箱摘要、解压上限、加密 / 签名发送（含匿名密送收件人、缺公钥不入队、幂等冲突）及界面流程。GnuPG 互通用仓库内由 GnuPG 2.4 生成的测试密钥与邮件（签名并加密的 PGP/MIME、先签名后加密、只签名的 `multipart/signed`、明文签名、内联 PGP、加密给其他密钥的邮件），生成步骤见 `core/src/openpgp/fixtures/README.md`；MailX 生成的签名与加密邮件可用同一说明中的步骤交给 `gpg` 校验。真实验收另需：
+自动测试（`core/src/openpgp/` 下的 `tests.rs`、`message_tests.rs`、`manage_tests.rs`、`compose_tests.rs`，`core/src/app/openpgp/` 下的各测试，`core/src/send/openpgp_tests.rs`，`frontend/src/features/settings/encryption-pane.test.tsx`，`frontend/src/features/composer/composer-openpgp.test.tsx`，`frontend/src/features/mail/openpgp/`）覆盖解析、清理、合并、私钥重新保护、整次导入的原子性、生成、改有效期、吊销、备份、在线查找（本地模拟服务器）、解密、三种签名检查、解密后 HTML 与内嵌图片、明文不写入正文缓存与发件箱摘要、解压上限、加密 / 签名发送（含匿名密送收件人、缺公钥不入队、幂等冲突）及界面流程。GnuPG 互通用仓库内由 GnuPG 2.4 生成的测试密钥与邮件（签名并加密的 PGP/MIME、先签名后加密、只签名的 `multipart/signed`、明文签名、内联 PGP、加密给其他密钥的邮件），生成步骤见 `core/src/openpgp/fixtures/README.md`；MailX 生成的签名与加密邮件可用同一说明中的步骤交给 `gpg` 校验。真实验收另需：
 
 - 分别导入 GnuPG、Thunderbird（OpenPGP 密钥管理器导出的公钥与私钥备份）和 Proton / keys.openpgp.org 下载的公钥：ASCII 与二进制文件各一次、多个密钥合在一个文件中一次。核对指纹与 `gpg --fingerprint` 一致，到期时间、用途与子密钥显示正确。
 - 受口令保护的私钥：不填与填错口令时不导入任何密钥并就近提示；填对后显示“私钥”。重启应用后私钥仍在；在系统凭据库中能看到 `mailx/openpgp/…` 条目（macOS 为保险库内条目），删除该密钥后条目消失。

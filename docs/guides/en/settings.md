@@ -60,7 +60,7 @@ Under **Settings → Sync & Backup**, you can keep your MailX configuration in s
 
 ## OpenPGP keys
 
-Under **Settings → End-to-End Encryption** you can keep your OpenPGP keys in MailX, the same kind of keys Thunderbird, GnuPG and other OpenPGP apps use.
+Under **Settings → Mail Encryption** you can keep your OpenPGP keys in MailX, the same kind of keys Thunderbird, GnuPG and other OpenPGP apps use. This protects the mail itself; it is separate from the passphrase under **Sync & Backup**, which encrypts synced settings.
 
 - **Create key…**: makes a new key for one of your addresses. ECC (Curve25519) is recommended; RSA is there for contacts on old software. Choose how long it stays valid (three years by default). If the address has no personal key yet, the new key becomes it.
 - **Import keys…**: paste a key block, or choose a key file (`.asc`, `.gpg`, `.pgp` or `.key`). MailX shows which keys it found; untick the ones you don't want. A file can hold several keys, and both your own keys (with their secret key) and your contacts' public keys can be imported.
