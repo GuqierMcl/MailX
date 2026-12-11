@@ -159,7 +159,12 @@ impl MailxCore {
         else {
             return self.openpgp_check_signed(&bytes, &sender);
         };
-        let recipients = message::recipients(&encrypted.payload)?;
+        // Parsing attacker-controlled PKESK data stays inside the add-on boundary
+        // (docs/architecture/reading-first.md): a panic fails this message only.
+        let recipients = crate::diagnostics::addon(
+            || message::recipients(&encrypted.payload),
+            || Err(AppError::new(ErrorCode::OpenPgpDecryptFailed)),
+        )?;
 
         let (secret_rows, public_rows, secrets) = {
             let service = self.accounts()?;
