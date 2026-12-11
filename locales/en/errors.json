@@ -84,6 +84,7 @@
   "syncLocked": "The sync vault is locked. Enter your sync passphrase to unlock it.",
   "syncPassphraseInvalid": "Incorrect sync passphrase. Unable to decrypt remote or backup data.",
   "syncRecoveryKeyInvalid": "Incorrect recovery key. Check the 24 words; each one only opens the vault it came from.",
+  "syncRecoveryKeyVaultMismatch": "This recovery key belongs to a different sync vault. This device is bound to another vault or holds local data — disconnect first, rejoin that vault with its sync passphrase, then reset the passphrase.",
   "syncVaultIncompatible": "This sync vault or backup uses a newer format version. Upgrade MailX before syncing.",
   "syncCorruptData": "Sync or backup integrity verification failed. Data may be damaged or tampered with; your local data was kept untouched.",
   "syncRemoteConflict": "The remote sync document was updated by another device at the same time. Try again.",

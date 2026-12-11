@@ -766,10 +766,16 @@ pub struct E2eeRecoveryKeyRequest {
 
 /// The recovery phrase, split into words so the UI can number or wrap them.
 /// It is the vault key in readable form: show it, copy it or save it, never log it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct E2eeRecoveryKey {
     pub words: Vec<String>,
+}
+
+impl std::fmt::Debug for E2eeRecoveryKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("E2eeRecoveryKey([REDACTED])")
+    }
 }
 
 /// Resets the sync passphrase with the recovery phrase instead of the old one.

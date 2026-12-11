@@ -134,6 +134,54 @@ fn a_phrase_from_another_vault_is_rejected_rather_than_unlocking_nothing() {
 }
 
 #[test]
+fn a_phrase_pasted_into_the_passphrase_field_still_opens_the_archive() {
+    let (bytes, phrase) = archive_with_recovery_phrase();
+    // Users paste the words they saved into whichever field the dialog shows
+    // first; spacing and case must not matter there either.
+    let messy = format!("  {}\n", phrase.to_uppercase().replace(' ', "  "));
+    let (_dir, service, _, _) = fresh_reader();
+    let preview = preview_backup_bytes(&service, &bytes, VaultUnlock::Passphrase(&messy)).unwrap();
+    assert_eq!(preview.remote_account_count, 1);
+}
+
+#[test]
+fn the_snapshot_written_during_a_recovery_key_import_reopens_with_the_same_words() {
+    let (bytes, phrase) = archive_with_recovery_phrase();
+    let (dir, mut service, settings, secrets) = fresh_reader();
+    import_backup_bytes(
+        &mut service,
+        &settings,
+        &*secrets,
+        dir.path(),
+        &bytes,
+        VaultUnlock::RecoveryKey(&phrase),
+        &phrase,
+        E2eeMergeStrategy::Merge,
+    )
+    .unwrap();
+
+    let snapshots: Vec<_> = std::fs::read_dir(dir.path().join("sync-backups"))
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("before-merge-"))
+        })
+        .collect();
+    assert_eq!(snapshots.len(), 1, "a pre-restore snapshot must be written");
+
+    let snapshot = std::fs::read(&snapshots[0]).unwrap();
+    let messy = format!("  {}\n", phrase.to_uppercase().replace(' ', "\t"));
+    let preview =
+        preview_backup_bytes(&service, &snapshot, VaultUnlock::Passphrase(&messy)).unwrap();
+    assert_eq!(
+        preview.source_kind,
+        Some(crate::e2ee_sync::model::E2eeDocumentSource::SafetySnapshot)
+    );
+}
+
+#[test]
 fn a_malformed_phrase_names_the_recovery_key_not_the_passphrase() {
     let (bytes, _) = archive_with_recovery_phrase();
     let (_dir, service, _, _) = fresh_reader();

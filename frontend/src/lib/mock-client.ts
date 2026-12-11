@@ -3516,6 +3516,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         throw new MailxClientError({ code: 'syncRecoveryKeyInvalid', message: '恢复密钥不正确。', field: null })
       }
       e2eeSyncPassphrase = request.newPassphrase
+      // A reset leaves this device unlocked, exactly like the real core.
+      const nowMs = Date.now()
+      e2eeSyncStatusState = {
+        ...e2eeSyncStatusState,
+        vaultId: e2eeSyncStatusState.vaultId ?? 'mock-vault-0001',
+        phase: 'idle',
+        lastSyncAt: new Date(nowMs).toISOString(),
+        lastError: null,
+      }
       emitE2eeSync(0)
       return structuredClone(e2eeSyncStatusState)
     },

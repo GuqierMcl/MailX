@@ -84,6 +84,7 @@
   "syncLocked": "同步保险库尚未解锁，请输入同步口令。",
   "syncPassphraseInvalid": "同步口令不正确，无法解密远端或备份数据。",
   "syncRecoveryKeyInvalid": "恢复密钥不正确，请核对这 24 个词；它只能打开生成它的那个同步库。",
+  "syncRecoveryKeyVaultMismatch": "这段恢复密钥属于另一个同步库。本机已绑定其他同步库或已有本地数据，请先断开同步，再用同步密码加入该库后重设密码。",
   "syncVaultIncompatible": "远端同步或备份格式版本高于当前 MailX，请升级后再试。",
   "syncCorruptData": "同步或备份数据校验失败，内容可能已损坏或被篡改，本地数据已保留。",
   "syncRemoteConflict": "远端同步文件同时被其他设备修改，请稍后重试。",

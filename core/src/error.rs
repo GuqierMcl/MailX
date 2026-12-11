@@ -111,6 +111,8 @@ pub enum ErrorCode {
     SyncPassphraseInvalid,
     /// The recovery phrase is malformed, or belongs to a different vault.
     SyncRecoveryKeyInvalid,
+    /// The recovery phrase is for another vault than the one this device holds.
+    SyncRecoveryKeyVaultMismatch,
     /// Remote vault or backup uses a newer format version than this build supports.
     SyncVaultIncompatible,
     /// Remote vault or backup failed authenticated decryption or MAC verification.
@@ -249,6 +251,9 @@ impl AppError {
             ErrorCode::SyncPassphraseInvalid => "同步口令不正确，无法解密远端或备份数据。",
             ErrorCode::SyncRecoveryKeyInvalid => {
                 "恢复密钥不正确，请核对这 24 个词；它只能用于生成时对应的那个同步库。"
+            }
+            ErrorCode::SyncRecoveryKeyVaultMismatch => {
+                "这段恢复密钥属于另一个同步库。本机已绑定其他同步库或已有本地数据，请先断开同步，再用同步密码加入该库后重设密码。"
             }
             ErrorCode::SyncVaultIncompatible => {
                 "远端同步或备份格式版本高于当前 MailX，请升级后再试。"

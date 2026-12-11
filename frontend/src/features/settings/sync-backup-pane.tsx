@@ -440,6 +440,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const [recoveryPass, setRecoveryPass] = useState('')
   const [recoveryWords, setRecoveryWords] = useState<string[] | null>(null)
   const [recoveryCopyState, setRecoveryCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const [recoverySaved, setRecoverySaved] = useState(false)
   const [recoveryError, setRecoveryError] = useState<unknown>(null)
   const [resetPassOpen, setResetPassOpen] = useState(false)
   const [resetRecoveryKey, setResetRecoveryKey] = useState('')
@@ -688,13 +689,19 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       updateCachedStatus(next)
       invalidateSyncedCaches(queryClient)
     },
-    onError: (err) => setResetPassError(err),
+    onError: (err) => {
+      // A rejected push leaves the core on the old passphrase; re-read the real
+      // phase so the page never shows a state the backend does not have.
+      setResetPassError(err)
+      void queryClient.invalidateQueries({ queryKey: e2eeSyncKeys.status() })
+    },
   })
 
   const saveRecoveryKeyMutation = useMutation({
     mutationFn: (text: string) => client.saveSyncRecoveryKey(text),
     onSuccess: (outcome) => {
-      if (outcome === 'saved') setNoticeText(t('syncBackup.recoveryKeySavedNotice'))
+      // The page-level notice sits behind the modal, so confirm inside it too.
+      setRecoverySaved(outcome === 'saved')
     },
     onError: (err) => setRecoveryError(err),
   })
@@ -735,7 +742,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       setActionError(null)
       if (picked) {
         setPickedBackup(picked)
+        // A second archive must not inherit the first one's unlock material.
+        setImportUnlockMode('passphrase')
         setImportPass('')
+        setImportRecoveryKey('')
         setImportPreview(null)
         setImportStrategy('merge')
         setImportOutcome(null)
@@ -781,7 +791,9 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       setImportOutcome(outcome)
       setPickedBackup(null)
       setImportPreview(null)
+      setImportUnlockMode('passphrase')
       setImportPass('')
+      setImportRecoveryKey('')
       setNoticeText(t('syncBackup.backupImportedNotice', { count: outcome.appliedRecords }))
       invalidateSyncedCaches(queryClient)
       void queryClient.invalidateQueries({ queryKey: e2eeSyncKeys.status() })
@@ -2276,6 +2288,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             setRecoveryPass('')
             setRecoveryWords(null)
             setRecoveryCopyState('idle')
+            setRecoverySaved(false)
             setRecoveryError(null)
           }
         }}
@@ -2294,6 +2307,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   id="e2ee-recovery-passphrase"
                   type="password"
                   value={recoveryPass}
+                  aria-label={t('syncBackup.recoveryKeyPassphraseLabel')}
                   placeholder={t('syncBackup.passphrasePlaceholder')}
                   autoComplete="off"
                   onChange={(e) => setRecoveryPass(e.target.value)}
@@ -2337,7 +2351,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   onClick={() => recoveryKeyMutation.mutate()}
                 >
                   {recoveryKeyMutation.isPending
-                    ? t('syncBackup.phase_syncing')
+                    ? t('syncBackup.recoveryKeyShowing')
                     : t('syncBackup.recoveryKeyShowButton')}
                 </Button>
               </>
@@ -2351,6 +2365,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     setRecoveryPass('')
                     setRecoveryWords(null)
                     setRecoveryCopyState('idle')
+                    setRecoverySaved(false)
                   }}
                 >
                   {t('syncBackup.recoveryKeyDone')}
@@ -2378,13 +2393,20 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   }
                   disabled={saveRecoveryKeyMutation.isPending}
                 >
-                  {t('syncBackup.recoveryKeySave')}
+                  {saveRecoveryKeyMutation.isPending
+                    ? t('syncBackup.recoveryKeySaving')
+                    : t('syncBackup.recoveryKeySave')}
                 </Button>
               </>
             )}
           </DialogFooter>
           {recoveryCopyState === 'failed' && (
             <p className="text-xs text-destructive">{t('syncBackup.recoveryKeyCopyFailed')}</p>
+          )}
+          {recoverySaved && (
+            <p data-testid="e2ee-recovery-saved" className="text-xs text-emerald-700 dark:text-emerald-300">
+              {t('syncBackup.recoveryKeySavedNotice')}
+            </p>
           )}
           {recoveryWords !== null && (
             <p className="text-xs text-muted-foreground">{t('syncBackup.recoveryKeyFileHint')}</p>
@@ -2426,6 +2448,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             <Input
               type="password"
               value={resetNextPass}
+              aria-label={t('syncBackup.newPassphrasePlaceholder')}
               placeholder={t('syncBackup.newPassphrasePlaceholder')}
               autoComplete="off"
               onChange={(e) => setResetNextPass(e.target.value)}
@@ -2433,6 +2456,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             <Input
               type="password"
               value={resetNextPassConfirm}
+              aria-label={t('syncBackup.confirmPassphrasePlaceholder')}
               placeholder={t('syncBackup.confirmPassphrasePlaceholder')}
               autoComplete="off"
               onChange={(e) => setResetNextPassConfirm(e.target.value)}
@@ -2545,7 +2569,9 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         onOpenChange={(open) => {
           if (!open && !previewBackupMutation.isPending && !importBackupMutation.isPending) {
             setPickedBackup(null)
+            setImportUnlockMode('passphrase')
             setImportPass('')
+            setImportRecoveryKey('')
             setImportPreview(null)
             setImportError(null)
           }

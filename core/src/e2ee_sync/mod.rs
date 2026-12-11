@@ -116,6 +116,15 @@ struct RuntimeStatus {
     last_error: Option<AppError>,
 }
 
+/// The diagnostic metadata of a document that was just pushed after re-wrapping
+/// its key slot, kept so the local row can record it once the push succeeded.
+struct RepackedDocument {
+    vault_id: String,
+    app_version: Option<String>,
+    updated_by_device: String,
+    updated_at_ms: u64,
+}
+
 struct SyncingGuard<'a>(&'a Mutex<RuntimeStatus>);
 
 impl Drop for SyncingGuard<'_> {
@@ -1672,8 +1681,14 @@ impl CloudSyncManager {
                 .map_err(|_| AppError::new(ErrorCode::SyncLocked))?
         };
         validate_remote_document(&doc, &dek)?;
-        self.push_rewrapped_slot(&*transport, doc, remote_raw.etag.as_deref(), &dek, new_pw)
-            .await
+        let (repacked, put_outcome) = self
+            .push_rewrapped_slot(&*transport, doc, remote_raw.etag.as_deref(), &dek, new_pw)
+            .await?;
+        self.record_repack(repacked, put_outcome)?;
+
+        let status = self.status()?;
+        self.emit_status(status.clone(), 0, None);
+        Ok(status)
     }
 
     /// Returns the vault key as a recovery phrase after checking the passphrase.
@@ -1709,9 +1724,11 @@ impl CloudSyncManager {
 
     /// Sets a new sync passphrase using the recovery phrase instead of the old one.
     ///
-    /// Works while the vault is locked: the phrase unwraps nothing by itself, so
-    /// the derived key is checked against the document MAC, and a phrase from
-    /// another vault fails here instead of producing a broken key slot.
+    /// The phrase unwraps nothing by itself, so the derived key is checked
+    /// against the document MAC before any local state changes. Joining a vault
+    /// this device is not bound to is only allowed when there is no local data:
+    /// anything else needs the merge preview in `setup_or_unlock`, which this
+    /// call cannot ask for.
     pub async fn reset_passphrase(
         &self,
         req: E2eeResetPassphraseRequest,
@@ -1728,21 +1745,53 @@ impl CloudSyncManager {
         validate_remote_document(&doc, &dek)
             .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
 
-        // The phrase proved possession of the vault key, so this device can stay
-        // unlocked with it instead of asking for the new passphrase again.
-        self.secrets.set(
-            &dek_secret_key(&doc.vault_id),
-            &SecretValue::new(dek.to_secret_string().to_string()),
-        )?;
-        {
+        let (already_bound, bound_elsewhere, has_local_accounts) = {
             let svc = lock_service(&self.service);
-            let mut row = svc.storage().ensure_e2ee_sync_state()?;
-            row.vault_id = Some(doc.vault_id.clone());
-            svc.storage().save_e2ee_sync_state(&row)?;
+            let vault_id = svc.storage().ensure_e2ee_sync_state()?.vault_id;
+            let bound = vault_id.as_deref() == Some(doc.vault_id.as_str());
+            (
+                bound,
+                vault_id.is_some() && !bound,
+                !svc.storage().export_synced_accounts()?.is_empty(),
+            )
+        };
+        if bound_elsewhere || (!already_bound && has_local_accounts) {
+            return Err(AppError::new(ErrorCode::SyncRecoveryKeyVaultMismatch));
         }
 
-        self.push_rewrapped_slot(&*transport, doc, remote_raw.etag.as_deref(), &dek, new_pw)
-            .await
+        // Push first: if the backend rejects the new slot, this device must stay
+        // locked against the old one instead of claiming to be unlocked.
+        let (repacked, put_outcome) = self
+            .push_rewrapped_slot(&*transport, doc, remote_raw.etag.as_deref(), &dek, new_pw)
+            .await?;
+        self.secrets.set(
+            &dek_secret_key(&repacked.vault_id),
+            &SecretValue::new(dek.to_secret_string().to_string()),
+        )?;
+        if !already_bound {
+            let svc = lock_service(&self.service);
+            let mut row = svc.storage().ensure_e2ee_sync_state()?;
+            row.config.account_id_aliases.clear();
+            row.config.profiles_projection = None;
+            row.last_remote_etag = None;
+            row.last_remote_updated_at = None;
+            row.last_synced_hlc = None;
+            row.vault_id = Some(repacked.vault_id.clone());
+            svc.storage().reset_e2ee_vault_tracking()?;
+            svc.storage().save_e2ee_sync_state(&row)?;
+        }
+        self.record_repack(repacked, put_outcome)?;
+
+        // Joining for the first time adopts the remote records as the baseline,
+        // exactly like `setup_or_unlock` does on an empty device.
+        if !already_bound {
+            self.run_sync_internal_locked(true, E2eeMergeStrategy::Merge, true)
+                .await?;
+        }
+
+        let status = self.status()?;
+        self.emit_status(status.clone(), 0, None);
+        Ok(status)
     }
 
     async fn fetch_remote_document(
@@ -1771,6 +1820,10 @@ impl CloudSyncManager {
 
     /// Re-wraps the vault key with `new_passphrase` and pushes the document.
     /// Records are never re-encrypted: only the slot around the key changes.
+    ///
+    /// Local state is left untouched: the caller binds this device only after
+    /// the backend accepted the new slot, so a failed push never leaves the
+    /// device unlocked against a document that still holds the old passphrase.
     async fn push_rewrapped_slot(
         &self,
         transport: &dyn SyncTransport,
@@ -1778,7 +1831,7 @@ impl CloudSyncManager {
         remote_etag: Option<&str>,
         dek: &VaultDek,
         new_passphrase: &str,
-    ) -> Result<E2eeSyncStatus, AppError> {
+    ) -> Result<(RepackedDocument, transport::PutOutcome), AppError> {
         let state_row = {
             let svc = lock_service(&self.service);
             svc.storage().ensure_e2ee_sync_state()?
@@ -1826,26 +1879,36 @@ impl CloudSyncManager {
             .await
             .map_err(|e| e.to_app_error())?;
 
-        {
-            let svc = lock_service(&self.service);
-            let mut row = svc.storage().ensure_e2ee_sync_state()?;
-            if let Some(etag) = put_outcome.etag {
-                row.last_remote_etag = Some(etag);
-            }
-            if let Some(updated) = put_outcome.updated_at {
-                row.last_remote_updated_at = Some(updated);
-            }
-            row.config.last_remote_meta = Some(StoredRemoteMeta {
-                app_version: doc.app_version,
-                updated_by_device: Some(doc.updated_by_device),
-                updated_at_ms: Some(doc.updated_at_ms),
-            });
-            svc.storage().save_e2ee_sync_state(&row)?;
-        }
+        let repacked = RepackedDocument {
+            vault_id: doc.vault_id.clone(),
+            app_version: doc.app_version,
+            updated_by_device: doc.updated_by_device,
+            updated_at_ms: doc.updated_at_ms,
+        };
+        Ok((repacked, put_outcome))
+    }
 
-        let status = self.status()?;
-        self.emit_status(status.clone(), 0, None);
-        Ok(status)
+    /// Records the version token and diagnostic metadata of a pushed document.
+    fn record_repack(
+        &self,
+        repacked: RepackedDocument,
+        put_outcome: transport::PutOutcome,
+    ) -> Result<(), AppError> {
+        let svc = lock_service(&self.service);
+        let mut row = svc.storage().ensure_e2ee_sync_state()?;
+        if let Some(etag) = put_outcome.etag {
+            row.last_remote_etag = Some(etag);
+        }
+        if let Some(updated) = put_outcome.updated_at {
+            row.last_remote_updated_at = Some(updated);
+        }
+        row.config.last_remote_meta = Some(StoredRemoteMeta {
+            app_version: repacked.app_version,
+            updated_by_device: Some(repacked.updated_by_device),
+            updated_at_ms: Some(repacked.updated_at_ms),
+        });
+        svc.storage().save_e2ee_sync_state(&row)?;
+        Ok(())
     }
 
     pub fn lock(&self) -> Result<E2eeSyncStatus, AppError> {
@@ -4584,6 +4647,54 @@ mod integration_tests {
             .await
             .unwrap();
         assert_eq!(still_valid.words, key.words);
+
+        // A device with local data that is not bound to this vault must not be
+        // quietly rebound by the phrase: joining needs the merge preview.
+        let other_dir = TempDir::new().unwrap();
+        let other_core = crate::MailxCore::open(
+            other_dir.path(),
+            Arc::new(MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        )
+        .unwrap();
+        other_core
+            .create_account(make_imap_account_request(
+                "local-only@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        other_core
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Webdav {
+                    url: format!("http://{addr}/dav/"),
+                    remote_path: "mailx/mailx-sync.v1.json".into(),
+                    username: "alice".into(),
+                    password: SecretUpdate::Replace {
+                        value: SecretValue::new("dav-pass".into()),
+                    },
+                    allow_insecure_http: true,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        let mismatch = other_core
+            .e2ee_sync()
+            .reset_passphrase(E2eeResetPassphraseRequest {
+                recovery_key: SecretValue::new(phrase.clone()),
+                new_passphrase: SecretValue::new("other-pass".into()),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(mismatch.code, ErrorCode::SyncRecoveryKeyVaultMismatch);
+        // The refused device stays locked and keeps its own data.
+        assert_eq!(other_core.e2ee_sync().status().unwrap().vault_id, None);
+        assert_eq!(other_core.accounts_list().unwrap().len(), 1);
 
         server_task.abort();
     }

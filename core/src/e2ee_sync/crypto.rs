@@ -565,12 +565,15 @@ pub fn encode_recovery_key(dek: &VaultDek) -> String {
 /// checksum all give `InvalidRecoveryKey`; the caller then verifies the key
 /// against the document MAC before trusting it.
 pub fn decode_recovery_key(text: &str) -> Result<VaultDek, CryptoError> {
-    let lowered = text.to_lowercase();
+    // Retyped phrases arrive with stray whitespace and capitals; the copies made
+    // for normalisation are as sensitive as the input, so they are zeroized too.
+    let lowered = Zeroizing::new(text.to_lowercase());
     let words: Vec<&str> = lowered.split_whitespace().collect();
     if words.len() != RECOVERY_WORD_COUNT {
         return Err(CryptoError::InvalidRecoveryKey);
     }
-    let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &words.join(" "))
+    let joined = Zeroizing::new(words.join(" "));
+    let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, joined.as_str())
         .map_err(|_| CryptoError::InvalidRecoveryKey)?;
     let entropy = Zeroizing::new(mnemonic.to_entropy());
     if entropy.len() != KEY_LEN {
@@ -902,10 +905,9 @@ mod tests {
             CryptoError::InvalidRecoveryKey
         );
 
-        // All-zero entropy pads with the checksum "art"; repeating the word
-        // instead breaks that checksum while every word stays in the list.
-        let mut bad_checksum = vec!["abandon".to_owned(); RECOVERY_WORD_COUNT];
-        bad_checksum[RECOVERY_WORD_COUNT - 1] = "abandon".into();
+        // All-zero entropy pads with the checksum "art"; repeating "abandon" for
+        // all 24 words instead breaks that checksum while every word stays valid.
+        let bad_checksum = vec!["abandon".to_owned(); RECOVERY_WORD_COUNT];
         assert_eq!(
             decode_recovery_key(&bad_checksum.join(" ")).unwrap_err(),
             CryptoError::InvalidRecoveryKey

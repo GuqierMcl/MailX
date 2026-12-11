@@ -1015,7 +1015,8 @@ pub(crate) async fn attachments_save(
     request: tauri::ipc::Request<'_>,
 ) -> Result<ApiResult<crate::attachment_save::AttachmentSaveOutcome>, ()> {
     use crate::attachment_save::{
-        AttachmentSaveOutcome, usable_directory, write_atomically, write_unique_in_dir,
+        AttachmentSaveOutcome, usable_directory, write_atomically, write_atomically_private,
+        write_unique_in_dir,
     };
     use tauri_plugin_dialog::DialogExt;
     let args = authorize(&window, "attachments_save")
@@ -1024,14 +1025,16 @@ pub(crate) async fn attachments_save(
         let args = args?;
         let core = state.core()?;
         // Reads the local copy; the metadata is checked before any dialog opens.
-        let (name, bytes, force_prompt) = match args {
+        // `private` marks bytes that are a secret in readable form, written
+        // owner-only on Unix.
+        let (name, bytes, force_prompt, private) = match args {
             AttachmentArgs::Single {
                 email_id,
                 attachment_id,
                 prompt,
             } => {
                 let file = core.attachment_content(email_id, attachment_id).await?;
-                (file.info.file_name, file.bytes, prompt)
+                (file.info.file_name, file.bytes, prompt, false)
             }
             AttachmentArgs::Archive {
                 email_id,
@@ -1041,6 +1044,7 @@ pub(crate) async fn attachments_save(
                 "attachments.zip".to_owned(),
                 core.attachment_archive(email_id, attachment_ids).await?,
                 prompt,
+                false,
             ),
             AttachmentArgs::Decrypted {
                 email_id,
@@ -1050,11 +1054,12 @@ pub(crate) async fn attachments_save(
                 let file = core
                     .openpgp_decrypted_attachment(email_id, decrypted_index)
                     .await?;
-                (file.info.file_name, file.bytes, prompt)
+                (file.info.file_name, file.bytes, prompt, false)
             }
             AttachmentArgs::SyncRecoveryKey { text } => (
                 "MailX-sync-recovery-key.txt".to_owned(),
                 text.into_bytes(),
+                true,
                 true,
             ),
             AttachmentArgs::OpenPgpBackup { request } => {
@@ -1065,7 +1070,7 @@ pub(crate) async fn attachments_save(
                         .map_err(|_| {
                             mailx_core::AppError::new(mailx_core::ErrorCode::Internal)
                         })??;
-                (file.info.file_name, file.bytes, true)
+                (file.info.file_name, file.bytes, true, true)
             }
         };
         let (configured_dir, ask_location) = state
@@ -1132,9 +1137,15 @@ pub(crate) async fn attachments_save(
             .into_path()
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
         let saved_path = destination.clone();
-        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        tauri::async_runtime::spawn_blocking(move || {
+            if private {
+                write_atomically_private(&destination, &bytes)
+            } else {
+                write_atomically(&destination, &bytes)
+            }
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
         let token = state.register_attachment_reveal(saved_path);
         Ok(AttachmentSaveOutcome::Saved {
             reveal_token: Some(token),
