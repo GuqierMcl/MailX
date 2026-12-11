@@ -117,6 +117,7 @@
       "mail_conversation": { "running": "正在查看往来邮件…", "done_other": "找到了 {{count}} 封往来邮件" },
       "mail_contacts": { "running": "正在查找联系人…", "done_other": "找到了 {{count}} 位联系人" },
       "mail_read": { "running": "正在阅读邮件…", "done_other": "阅读了 {{count}} 封邮件" },
+      "mail_read_attachment": { "running": "正在读取附件…", "done_other": "读取了 {{count}} 封邮件的附件" },
       "accounts_list": { "running": "正在查看账号…", "done": "查看了账号" },
       "mail_folders": { "running": "正在查看文件夹…", "done": "查看了文件夹" },
       "tags_list": { "running": "正在查看标签…", "done": "查看了标签" },

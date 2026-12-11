@@ -26,8 +26,10 @@ mod ui;
 
 pub use accounts::{AccountInfo, ListAccountsInput, ListAccountsOutput, SyncStatus};
 pub use attachments::{
-    AddDraftAttachmentInput, AddDraftAttachmentOutput, RemoveDraftAttachmentInput,
-    RemoveDraftAttachmentOutput, SaveEmailAttachmentInput, SaveEmailAttachmentOutput,
+    AddDraftAttachmentInput, AddDraftAttachmentOutput, ReadAttachmentEncoding,
+    ReadAttachmentFormat, ReadEmailAttachmentInput, ReadEmailAttachmentOutput,
+    RemoveDraftAttachmentInput, RemoveDraftAttachmentOutput, SaveEmailAttachmentInput,
+    SaveEmailAttachmentOutput,
 };
 pub use audit::{NoAudit, ToolAudit, ToolCallRecord};
 pub use context::{AccountScope, Action, Audience, Grant, Principal, RequestContext};

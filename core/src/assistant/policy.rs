@@ -51,6 +51,7 @@ const READ_TOOLS: &[&str] = &[
     "signatures_list",
     "templates_list",
     "outbox_read",
+    "mail_read_attachment",
     "mail_help",
 ];
 const ORGANIZE_TOOLS: &[&str] = &[

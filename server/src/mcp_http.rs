@@ -57,7 +57,9 @@ Permanently deleting received mail is unavailable; moving mail to Trash requires
 Sending needs no per-message confirmation. accepted is not delivery confirmation; never automatically resend unknown results. \
 Choose a sender with mailx_accounts_list and report the returned senderEmailAddress. \
 Use mailx_mail_conversation for a thread and mailx_mail_contacts to find recipient candidates. \
-Create draft results include revision for subsequent edits or sends. Read individual bodies with mailx_mail_read.";
+Create draft results include revision for subsequent edits or sends. Read individual bodies with mailx_mail_read. \
+Read received attachments with mailx_mail_read_attachment and manage draft attachments with mailx_draft_attachments \
+(action add with contentBase64 and fileName).";
 
 #[derive(Clone)]
 struct McpSessionEntry {
@@ -1760,6 +1762,8 @@ mod tests {
             "mailx_mail_conversation",
             "mailx_mail_contacts",
             "mailx_mail_read",
+            "mailx_mail_read_attachment",
+            "mailx_draft_attachments",
         ] {
             assert!(INSTRUCTIONS.contains(expected), "{INSTRUCTIONS}");
         }
@@ -1861,5 +1865,449 @@ mod tests {
         );
         drop(stream);
         assert_eq!(runtime.active_sse_count(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_mcp_exposes_shared_attachment_tools_with_tenant_and_grant_isolation() {
+        let idp = MockOidc::start(true, "unused".to_owned()).await;
+        let dir = TempDir::new().unwrap();
+        let state = test_state(dir.path(), Some(&idp.issuer), true);
+        let user_a = provision_and_enable(&state, "subject-a", "a@example.test").await;
+        let _user_b = provision_and_enable(&state, "subject-b", "b@example.test").await;
+        let runtime_a = state.tenants.get_or_open(&user_a).await.unwrap();
+        let app = api::router(Arc::clone(&state));
+
+        let (status_a, headers_a, init_a) = initialize(&app, "oauth-a").await;
+        assert_eq!(status_a, StatusCode::OK);
+        let instructions = init_a["result"]["instructions"].as_str().unwrap();
+        assert!(
+            instructions.contains("mailx_mail_read_attachment"),
+            "{instructions}"
+        );
+        assert!(
+            instructions.contains("mailx_draft_attachments"),
+            "{instructions}"
+        );
+        let sid_a = headers_a[MCP_SESSION_HEADER].to_str().unwrap().to_owned();
+
+        let listed_tools = response_body(
+            app.clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/mcp",
+                    Some("oauth-a"),
+                    None,
+                    Some(&sid_a),
+                    Some(tools_list_body(2)),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let tool_names: Vec<&str> = listed_tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"mailx_mail_read_attachment"));
+        assert!(tool_names.contains(&"mailx_draft_attachments"));
+        assert!(!tool_names.contains(&"mailx_mail_save_attachment"));
+
+        // mailx_mail_help includes schemas for both shared tools.
+        let help_draft_att = response_body(
+            app.clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/mcp",
+                    Some("oauth-a"),
+                    None,
+                    Some(&sid_a),
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": 20,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mailx_mail_help",
+                            "arguments": { "tool": "mailx_draft_attachments" }
+                        }
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            help_draft_att["result"]["structuredContent"]["inputSchema"]["properties"]
+                ["contentBase64"]
+                .is_object(),
+            "{help_draft_att}"
+        );
+
+        let folder = runtime_a
+            .core
+            .create_local_folder("Attachments", None)
+            .unwrap();
+        let eml_path = dir.path().join("sample-attachment.eml");
+        std::fs::write(
+            &eml_path,
+            b"From: sender@example.test\r\nTo: a@example.test\r\nSubject: Attachment Test\r\nMessage-ID: <remote-att-1@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nBody line\r\n--b1\r\nContent-Type: text/plain; charset=utf-8; name=\"note.txt\"\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\n\r\nHello remote MCP attachment\r\n--b1--\r\n",
+        )
+        .unwrap();
+        let report = runtime_a
+            .core
+            .import_local_messages(&folder.id, std::slice::from_ref(&eml_path))
+            .unwrap();
+        assert_eq!(report.imported, 1);
+
+        let page = runtime_a
+            .core
+            .list_emails(&mailx_core::EmailListQuery {
+                folder_id: Some(folder.id.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let email_id = page.items[0].id.clone();
+
+        let read_mail = response_body(
+            app.clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/mcp",
+                    Some("oauth-a"),
+                    None,
+                    Some(&sid_a),
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mailx_mail_read",
+                            "arguments": { "emailId": email_id }
+                        }
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let attachment_id = read_mail["result"]["structuredContent"]["attachments"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let att_utf8 = response_body(
+            app.clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/mcp",
+                    Some("oauth-a"),
+                    None,
+                    Some(&sid_a),
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mailx_mail_read_attachment",
+                            "arguments": {
+                                "emailId": email_id,
+                                "attachmentId": attachment_id
+                            }
+                        }
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_ne!(att_utf8["result"]["isError"], true, "{att_utf8}");
+        assert_eq!(att_utf8["result"]["structuredContent"]["encoding"], "utf8");
+        assert_eq!(
+            att_utf8["result"]["structuredContent"]["content"]
+                .as_str()
+                .unwrap()
+                .trim(),
+            "Hello remote MCP attachment"
+        );
+
+        let att_too_large = response_body(
+            app.clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/mcp",
+                    Some("oauth-a"),
+                    None,
+                    Some(&sid_a),
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mailx_mail_read_attachment",
+                            "arguments": {
+                                "emailId": email_id,
+                                "attachmentId": attachment_id,
+                                "maxBytes": 2
+                            }
+                        }
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(att_too_large["result"]["isError"], true, "{att_too_large}");
+        assert!(
+            att_too_large["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"code\":\"attachmentTooLarge\""),
+            "{att_too_large}"
+        );
+
+        // Tenant B cannot read Tenant A's attachment.
+        let (status_b, headers_b, _) = initialize(&app, "oauth-b").await;
+        assert_eq!(status_b, StatusCode::OK);
+        let sid_b = headers_b[MCP_SESSION_HEADER].to_str().unwrap().to_owned();
+        let b_read = response_body(
+            app.clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/mcp",
+                    Some("oauth-b"),
+                    None,
+                    Some(&sid_b),
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mailx_mail_read_attachment",
+                            "arguments": {
+                                "emailId": email_id,
+                                "attachmentId": attachment_id
+                            }
+                        }
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(b_read["result"]["isError"], true, "{b_read}");
+        assert!(
+            b_read["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"code\":\"notFound\""),
+            "{b_read}"
+        );
+
+        // Create account + draft for Tenant A to verify draft_attachments end-to-end.
+        let create_req: mailx_core::CreateAccountRequest = serde_json::from_value(json!({
+            "requestId": Uuid::new_v4().to_string(),
+            "config": {
+                "displayName": "Remote MCP User",
+                "emailAddress": "a@example.test",
+                "providerId": null,
+                "imap": { "host": "127.0.0.1", "port": 1143, "tls": "none", "username": "a" },
+                "smtp": { "host": "127.0.0.1", "port": 1025, "tls": "none", "username": "a" },
+                "authentication": {
+                    "kind": "password",
+                    "mode": "shared",
+                    "password": { "action": "replace", "value": "secret" }
+                },
+                "route": { "kind": "direct" }
+            }
+        }))
+        .unwrap();
+        runtime_a.core.create_account(create_req).unwrap();
+
+        let created_draft = response_body(
+            app.clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/mcp",
+                    Some("oauth-a"),
+                    None,
+                    Some(&sid_a),
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": 7,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mailx_draft_create",
+                            "arguments": {
+                                "to": [{ "address": "dest@example.test" }],
+                                "subject": "Draft Attach",
+                                "bodyHtml": "<p>Hello</p>"
+                            }
+                        }
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let draft_id = created_draft["result"]["structuredContent"]["draftId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let rev = created_draft["result"]["structuredContent"]["revision"]
+            .as_u64()
+            .unwrap();
+
+        // Hosted remote MCP rejects filePath (no files:read grant).
+        let file_path_denied = response_body(
+            app.clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/mcp",
+                    Some("oauth-a"),
+                    None,
+                    Some(&sid_a),
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": 8,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mailx_draft_attachments",
+                            "arguments": {
+                                "action": "add",
+                                "draftId": draft_id,
+                                "expectedRevision": rev,
+                                "filePath": "/etc/passwd"
+                            }
+                        }
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            file_path_denied["result"]["isError"], true,
+            "{file_path_denied}"
+        );
+        assert!(
+            file_path_denied["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"code\":\"notPermitted\""),
+            "{file_path_denied}"
+        );
+
+        // Hosted remote MCP succeeds with contentBase64 + fileName.
+        let added = response_body(
+            app.clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/mcp",
+                    Some("oauth-a"),
+                    None,
+                    Some(&sid_a),
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": 9,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mailx_draft_attachments",
+                            "arguments": {
+                                "action": "add",
+                                "draftId": draft_id,
+                                "expectedRevision": rev,
+                                "fileName": "brief.txt",
+                                "contentBase64": base64::engine::general_purpose::STANDARD.encode(b"remote mcp draft bytes")
+                            }
+                        }
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_ne!(added["result"]["isError"], true, "{added}");
+        assert_eq!(
+            added["result"]["structuredContent"]["attachment"]["origin"],
+            "mcp"
+        );
+        let rev2 = added["result"]["structuredContent"]["revision"]
+            .as_u64()
+            .unwrap();
+        let att_id = added["result"]["structuredContent"]["attachment"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Inline-open draft protection triggers draftOpen.
+        runtime_a.set_inline_draft(Some(Uuid::parse_str(&draft_id).unwrap()));
+        let open_err = response_body(
+            app.clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/mcp",
+                    Some("oauth-a"),
+                    None,
+                    Some(&sid_a),
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "mailx_draft_attachments",
+                            "arguments": {
+                                "action": "remove",
+                                "draftId": draft_id,
+                                "expectedRevision": rev2,
+                                "attachmentId": att_id
+                            }
+                        }
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(open_err["result"]["isError"], true, "{open_err}");
+        assert!(
+            open_err["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"code\":\"draftOpen\""),
+            "{open_err}"
+        );
+        runtime_a.set_inline_draft(None);
+
+        let removed = response_body(
+            app.oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some("oauth-a"),
+                None,
+                Some(&sid_a),
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "mailx_draft_attachments",
+                        "arguments": {
+                            "action": "remove",
+                            "draftId": draft_id,
+                            "expectedRevision": rev2,
+                            "attachmentId": att_id
+                        }
+                    }
+                })),
+            ))
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            removed["result"]["structuredContent"]["removed"], true,
+            "{removed}"
+        );
     }
 }

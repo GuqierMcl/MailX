@@ -185,6 +185,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "outbox_read",
             "outbox_cancel",
             "draft_attachments",
+            "mail_read_attachment",
         ];
         if audience == Audience::Mcp {
             expected.insert(14, "mail_move");
@@ -267,6 +268,7 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "signatures_list",
             "templates_list",
             "tags_list",
+            "mail_read_attachment",
             "show_in_app",
             "mail_conversation",
             "mail_contacts",

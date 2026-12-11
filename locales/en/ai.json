@@ -120,6 +120,7 @@
       "mail_conversation": { "running": "Looking at the conversation…", "done_one": "Found {{count}} email in the conversation", "done_other": "Found {{count}} emails in the conversation" },
       "mail_contacts": { "running": "Looking for contacts…", "done_one": "Found {{count}} contact", "done_other": "Found {{count}} contacts" },
       "mail_read": { "running": "Reading mail…", "done_one": "Read {{count}} email", "done_other": "Read {{count}} emails" },
+      "mail_read_attachment": { "running": "Reading the attachment…", "done_one": "Read an attachment", "done_other": "Read attachments on {{count}} emails" },
       "accounts_list": { "running": "Looking at accounts…", "done": "Looked at accounts" },
       "mail_folders": { "running": "Looking at folders…", "done": "Looked at folders" },
       "tags_list": { "running": "Looking at tags…", "done": "Looked at tags" },
