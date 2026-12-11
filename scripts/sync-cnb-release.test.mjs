@@ -639,7 +639,7 @@ describe("triggerCnbMirrorBuild", () => {
       CNB_TOKEN: "secret-token",
       CNB_API_BASE: server.baseUrl,
     });
-    await expect(triggerCnbMirrorBuild(args, { pollIntervalMs: 1, timeoutMs: 5000 })).rejects.toThrow(
+    await expect(triggerCnbMirrorBuild(args, { pollIntervalMs: 1, timeoutMs: 5000, retryDelayMs: 1 })).rejects.toThrow(
       /ended with status "error"/,
     );
 
@@ -652,6 +652,17 @@ describe("triggerCnbMirrorBuild", () => {
     await expect(triggerCnbMirrorBuild(forbiddenArgs, { pollIntervalMs: 1 })).rejects.toThrow(
       /repo-cnb-trigger:rw/,
     );
+  });
+
+  test("retries a build that ended in failure and succeeds", async () => {
+    server = createFakeCnbServer({ buildStatuses: ["error", "success"] });
+    const args = parseArgs(["--trigger-build", "--tag", "v0.7.2"], {
+      CNB_TOKEN: "secret-token",
+      CNB_API_BASE: server.baseUrl,
+    });
+    const result = await triggerCnbMirrorBuild(args, { pollIntervalMs: 1, timeoutMs: 5000, retryDelayMs: 1 });
+    expect(result.status).toBe("success");
+    expect(server.events.filter((event) => event.type === "build_start")).toHaveLength(2);
   });
 
   test("passes MAILX_WITHDRAW when triggering a withdrawal rollback build and respects --skip-if-missing", async () => {
