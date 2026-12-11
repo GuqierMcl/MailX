@@ -1629,7 +1629,19 @@ where
             }
             Err(SyncError::Imap(error)) => {
                 let usable = error.session_usable();
-                let failure = match classify(error) {
+                let command = session.as_mut().and_then(Session::take_rejected_command);
+                let outcome = classify(error);
+                if let Some(log) = diagnostics
+                    && let Outcome::Transient(failure) | Outcome::Blocked(failure) = &outcome
+                    && failure.code == SyncFailureCode::Protocol
+                {
+                    log.folder_failure(
+                        super::diagnostics::folder_alias(&folder_id),
+                        failure.code,
+                        command,
+                    );
+                }
+                let failure = match outcome {
                     Outcome::Transient(failure) => failure,
                     Outcome::Blocked(failure) => {
                         shared.folder_update(token, &folder_id, |folder| {

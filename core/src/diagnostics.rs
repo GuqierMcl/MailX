@@ -149,6 +149,15 @@ pub enum DiagnosticEvent {
         code: SyncFailureCode,
         will_retry: bool,
     },
+    /// One folder's command failed. `folder` is an opaque, process-local alias
+    /// and `command` is the IMAP verb built by the client, never a folder name
+    /// or any server text.
+    SyncFolderFailure {
+        context: DiagnosticContext,
+        folder: u64,
+        code: SyncFailureCode,
+        command: Option<String>,
+    },
     SyncRetry {
         context: DiagnosticContext,
         delay_ms: u64,

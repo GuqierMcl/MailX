@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::diagnostics::{DiagnosticBackend, DiagnosticContext, DiagnosticEvent, DiagnosticSink};
 use crate::imap::Session;
-use crate::sync::manager::{SyncFailure, WorkerToken};
+use crate::sync::manager::{SyncFailure, SyncFailureCode, WorkerToken};
 
 pub(super) struct RoundDiagnostics {
     sink: DiagnosticSink,
@@ -16,6 +16,13 @@ pub(crate) fn account_alias(account_id: &str) -> u64 {
     // A new random key on every launch keeps these aliases local to this process.
     static ALIASES: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     ALIASES.hash_one(account_id)
+}
+
+/// The same opaque, per-launch treatment for folders: enough to tell two
+/// failing folders apart within one run without recording their names.
+pub(crate) fn folder_alias(folder_id: &str) -> u64 {
+    static ALIASES: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    ALIASES.hash_one(folder_id)
 }
 
 impl RoundDiagnostics {
@@ -44,6 +51,22 @@ impl RoundDiagnostics {
             context: self.context,
             code: failure.code,
             will_retry: failure.will_retry,
+        });
+    }
+
+    /// Attributes a failure to one folder. The folder travels as its alias and
+    /// the command as its verb, so the log never carries a folder name.
+    pub(super) fn folder_failure(
+        &self,
+        folder: u64,
+        code: SyncFailureCode,
+        command: Option<String>,
+    ) {
+        (self.sink)(DiagnosticEvent::SyncFolderFailure {
+            context: self.context,
+            folder,
+            code,
+            command,
         });
     }
 
