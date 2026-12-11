@@ -53,17 +53,25 @@ export const DEFAULT_REPOSITORY = "NIEEX/MailX";
 export const DEFAULT_TRIGGER_EVENT = "api_trigger_mirror_release";
 export const DEFAULT_TRIGGER_BRANCH = "main";
 export const DEFAULT_CONCURRENCY = 6;
-export const DEFAULT_DOWNLOAD_CONCURRENCY = 4;
-export const DEFAULT_MAX_ATTEMPTS = 4;
+// Large AppImages already take ~156s to cross the border on a good day; two
+// streams finish faster than four streams fighting over the same uplink.
+export const DEFAULT_DOWNLOAD_CONCURRENCY = 2;
+export const DEFAULT_MAX_ATTEMPTS = 3;
 export const DEFAULT_POLL_INTERVAL_MS = 5000;
-export const DEFAULT_BUILD_TIMEOUT_MS = 20 * 60 * 1000;
+// A build attempt may spend MAX_ATTEMPTS transfers plus backoff on one asset
+// (3 x 600s + 15s ~= 30m), so its ceiling sits above that.
+export const DEFAULT_BUILD_TIMEOUT_MS = 35 * 60 * 1000;
+// The GitHub job retries a build that ended in failure once; the retry skips
+// the assets the first attempt already uploaded and normally finishes fast.
+export const DEFAULT_BUILD_ATTEMPTS = 2;
+export const DEFAULT_BUILD_RETRY_DELAY_MS = 15_000;
 export const DEFAULT_API_TIMEOUT_MS = 30_000;
 // A single transfer's total deadline. Cross-border downloads of the largest
 // AppImage already take ~156s on a good day, and CNB runners occasionally see
-// them crawl; 240s leaves headroom while keeping the worst case (4 attempts
-// plus backoff, ~17 min) inside DEFAULT_BUILD_TIMEOUT_MS so a genuine outage
-// still reports as a download timeout rather than a build timeout.
-export const DEFAULT_TRANSFER_TIMEOUT_MS = 240_000;
+// them crawl; 600s leaves several times the healthy time as headroom, so a
+// genuine outage still reports as a download timeout instead of losing a
+// nearly finished file.
+export const DEFAULT_TRANSFER_TIMEOUT_MS = 600_000;
 
 const MANIFEST_NAME = "latest.json";
 const CHECKSUMS_NAME = "SHA256SUMS.txt";
@@ -604,43 +612,59 @@ export async function triggerCnbMirrorBuild(args, options = {}) {
     const releaseData = JSON.parse(readFileSync(resolve(args.githubRelease), "utf8"));
     env.MAILX_RELEASE_B64 = encodeReleasePayload(releaseData);
   }
-  const started = await client.startBuild({
-    branch: args.triggerBranch,
-    event: args.triggerEvent,
-    title: args.withdraw ? `Withdraw release ${args.tag}` : `Mirror release ${args.tag}`,
-    env,
-  });
-  if (!started?.success || !started?.sn) {
-    throw new Error(`CNB build trigger did not start: ${JSON.stringify(started)}`);
-  }
-  console.log(`CNB build started: sn=${started.sn}`);
-  if (started.buildLogUrl) {
-    console.log(`CNB build logs: ${started.buildLogUrl}`);
-  }
+  const buildAttempts = options.buildAttempts ?? DEFAULT_BUILD_ATTEMPTS;
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_BUILD_RETRY_DELAY_MS;
 
-  const deadline = Date.now() + timeoutMs;
-  let lastLoggedAt = 0;
-  while (Date.now() < deadline) {
-    const result = await client.getBuildStatus(started.sn);
-    const status = String(result?.status || "").toLowerCase();
-    if (status === "success" || status === "succeeded") {
-      await printBuildStageLogs(client, started.sn, result);
-      console.log(`CNB build ${started.sn} succeeded.`);
-      return { sn: started.sn, buildLogUrl: started.buildLogUrl || "", status };
+  for (let attempt = 1; attempt <= buildAttempts; attempt++) {
+    const started = await client.startBuild({
+      branch: args.triggerBranch,
+      event: args.triggerEvent,
+      title: args.withdraw ? `Withdraw release ${args.tag}` : `Mirror release ${args.tag}`,
+      env,
+    });
+    if (!started?.success || !started?.sn) {
+      throw new Error(`CNB build trigger did not start: ${JSON.stringify(started)}`);
     }
-    if (status === "error" || status === "failed" || status === "fail" || status === "cancel" || status === "cancelled" || status === "timeout") {
-      await printBuildStageLogs(client, started.sn, result);
-      const detail = started.buildLogUrl ? ` (logs: ${started.buildLogUrl})` : "";
-      throw new Error(`CNB build ${started.sn} ended with status "${status}"${detail}`);
+    console.log(`CNB build started: sn=${started.sn}${attempt > 1 ? ` (attempt ${attempt}/${buildAttempts})` : ""}`);
+    if (started.buildLogUrl) {
+      console.log(`CNB build logs: ${started.buildLogUrl}`);
     }
-    if (Date.now() - lastLoggedAt >= 30_000) {
-      console.log(`CNB build ${started.sn} status: ${status || "pending"}...`);
-      lastLoggedAt = Date.now();
+
+    const detail = started.buildLogUrl ? ` (logs: ${started.buildLogUrl})` : "";
+    const deadline = Date.now() + timeoutMs;
+    let lastLoggedAt = 0;
+    let failure = null;
+    while (Date.now() < deadline) {
+      const result = await client.getBuildStatus(started.sn);
+      const status = String(result?.status || "").toLowerCase();
+      if (status === "success" || status === "succeeded") {
+        await printBuildStageLogs(client, started.sn, result);
+        console.log(`CNB build ${started.sn} succeeded.`);
+        return { sn: started.sn, buildLogUrl: started.buildLogUrl || "", status };
+      }
+      if (status === "error" || status === "failed" || status === "fail" || status === "cancel" || status === "cancelled" || status === "timeout") {
+        await printBuildStageLogs(client, started.sn, result);
+        failure = new Error(`CNB build ${started.sn} ended with status "${status}"${detail}`);
+        break;
+      }
+      if (Date.now() - lastLoggedAt >= 30_000) {
+        console.log(`CNB build ${started.sn} status: ${status || "pending"}...`);
+        lastLoggedAt = Date.now();
+      }
+      await new Promise((resolveWait) => setTimeout(resolveWait, pollIntervalMs));
     }
-    await new Promise((resolveWait) => setTimeout(resolveWait, pollIntervalMs));
+    if (!failure) {
+      // The build may still be running; retrying now would race it for the
+      // same release assets, so a wait deadline is never retried.
+      throw new Error(`Timed out waiting for CNB build ${started.sn}${detail}`);
+    }
+    if (attempt < buildAttempts) {
+      console.warn(`${failure.message}; retrying in ${Math.round(retryDelayMs / 1000)}s.`);
+      await new Promise((resolveWait) => setTimeout(resolveWait, retryDelayMs));
+      continue;
+    }
+    throw failure;
   }
-  const detail = started.buildLogUrl ? ` (logs: ${started.buildLogUrl})` : "";
-  throw new Error(`Timed out waiting for CNB build ${started.sn}${detail}`);
 }
 
 export async function syncReleaseToCnb(args, options = {}) {

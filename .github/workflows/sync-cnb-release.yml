@@ -12,7 +12,10 @@ name: Mirror release to CNB
 
 on:
   release:
-    types: [published, unpublished, released, edited, deleted]
+    # `released` and a non-draft `edited` mirror a release that `published`
+    # already mirrored; `edited` stays only for reverting a release to draft
+    # (withdrawal), which the job condition narrows to draft releases.
+    types: [published, unpublished, deleted, edited]
   workflow_dispatch:
     inputs:
       tag:
@@ -39,13 +42,14 @@ jobs:
       github.repository == 'GuqierMcl/MailX' &&
       (
         github.event_name == 'workflow_dispatch' ||
-        github.event.release.draft == false ||
+        github.event.action == 'published' ||
         github.event.action == 'unpublished' ||
-        github.event.action == 'edited'
+        github.event.action == 'deleted' ||
+        (github.event.action == 'edited' && github.event.release.draft == true)
       )
     runs-on: ubuntu-24.04
     environment: cnb-mirror
-    timeout-minutes: 25
+    timeout-minutes: 75
     steps:
       # Always run the latest trigger script and `.cnb.yml` from main, even when
       # an older release tag is edited or backfilled.
