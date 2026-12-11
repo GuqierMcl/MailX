@@ -482,16 +482,22 @@ fn normalize_cid(cid: &str) -> String {
         .to_owned()
 }
 
+/// A part is an embedded resource only when the body can point at it: by a
+/// `Content-ID` (`cid:`), or by `Content-Location`, which some senders use for
+/// relative references. An `inline` label alone is not enough — clients also
+/// label ordinary image attachments inline, and hiding those loses the file.
+/// Such a part is listed as an attachment instead.
 fn is_inline(part: &MessagePart<'_>) -> bool {
-    if let Some(disposition) = part.content_disposition() {
-        if disposition.ctype().eq_ignore_ascii_case("attachment") {
-            return false;
-        }
-        if disposition.ctype().eq_ignore_ascii_case("inline") {
-            return true;
-        }
+    if let Some(disposition) = part.content_disposition()
+        && disposition.ctype().eq_ignore_ascii_case("attachment")
+    {
+        return false;
     }
-    part.content_id().is_some() || matches!(part.body, PartType::InlineBinary(_))
+    part.content_id()
+        .is_some_and(|id| !normalize_cid(id).is_empty())
+        || part
+            .content_location()
+            .is_some_and(|location| !location.trim().is_empty())
 }
 
 fn part_bytes<'a>(part: &'a MessagePart<'a>) -> &'a [u8] {
