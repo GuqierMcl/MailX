@@ -109,6 +109,8 @@ pub enum ErrorCode {
     SyncLocked,
     /// Sync passphrase failed to unwrap the vault key.
     SyncPassphraseInvalid,
+    /// The recovery phrase is malformed, or belongs to a different vault.
+    SyncRecoveryKeyInvalid,
     /// Remote vault or backup uses a newer format version than this build supports.
     SyncVaultIncompatible,
     /// Remote vault or backup failed authenticated decryption or MAC verification.
@@ -245,6 +247,9 @@ impl AppError {
             ErrorCode::SyncNotConfigured => "还没有配置同步后端，请先在同步与备份设置中填写。",
             ErrorCode::SyncLocked => "同步保险库尚未解锁，请输入同步口令。",
             ErrorCode::SyncPassphraseInvalid => "同步口令不正确，无法解密远端或备份数据。",
+            ErrorCode::SyncRecoveryKeyInvalid => {
+                "恢复密钥不正确，请核对这 24 个词；它只能用于生成时对应的那个同步库。"
+            }
             ErrorCode::SyncVaultIncompatible => {
                 "远端同步或备份格式版本高于当前 MailX，请升级后再试。"
             }

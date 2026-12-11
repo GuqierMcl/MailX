@@ -627,6 +627,8 @@ fn main() {
             commands::e2ee_sync_lock,
             commands::e2ee_sync_disconnect,
             commands::e2ee_sync_change_passphrase,
+            commands::e2ee_sync_recovery_key,
+            commands::e2ee_sync_reset_passphrase,
             commands::e2ee_sync_clear_remote_secrets,
             commands::e2ee_backup_export,
             commands::e2ee_backup_pick,

@@ -53,6 +53,7 @@ import {
   type OAuthDeviceCodePrompt,
   type OAuthSessionStart,
 } from './mailx-client'
+import { RECOVERY_KEY_FILE_NAME } from './recovery-key'
 
 export type WebComposerModalState = {
   draftId: string
@@ -884,5 +885,11 @@ export function createHttpClient(): MailxClient {
     e2eeBackupPick: () => unsupportedInWeb(),
     e2eeBackupPreview: () => unsupportedInWeb(),
     e2eeBackupImport: () => unsupportedInWeb(),
+    // The phrase never leaves the page here: it is already on screen, so the
+    // browser writes the same text to a download the user keeps.
+    async saveSyncRecoveryKey(text: string): Promise<LocalSaveOutcome> {
+      triggerBrowserDownload(new Blob([text], { type: 'text/plain;charset=utf-8' }), RECOVERY_KEY_FILE_NAME)
+      return 'saved'
+    },
   }
 }

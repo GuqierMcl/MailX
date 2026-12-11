@@ -73,6 +73,7 @@ whatlang = "0.18.0"
 pgp = { version = "0.21.1", default-features = false }
 # The RNG generation rPGP 0.21 takes for S2K salts.
 rand = "0.8"
+bip39 = { version = "3.0.0", features = ["zeroize"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }

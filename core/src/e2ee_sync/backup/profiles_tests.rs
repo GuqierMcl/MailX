@@ -11,7 +11,7 @@ use crate::accounts::types::{
     AccountConfigInput, AuthenticationInput, ConnectionConfig, CreateAccountRequest,
     MailConnection, PasswordAuthenticationInput, RouteInput, SecretUpdate, TlsMode,
 };
-use crate::e2ee_sync::crypto::{KdfParams, decrypt_record, encrypt_record};
+use crate::e2ee_sync::crypto::{KdfParams, VaultUnlock, decrypt_record, encrypt_record};
 use crate::e2ee_sync::merge::finalize_document;
 use crate::e2ee_sync::model::{E2eeDocumentSource, E2eeMergeStrategy, record_kinds::PROFILES_KEY};
 use crate::secrets::SecretValue;
@@ -61,7 +61,8 @@ fn create_mailbox(service: &mut AccountService) -> Uuid {
 fn archive_with_dangling_selection(bytes: &[u8]) -> Vec<u8> {
     // Normal settings saves repair a dangling selection before export. Make an
     // authenticated archive with the older or invalid data a restore might see.
-    let (mut doc, dek, blobs) = open_backup_archive(bytes, PASSPHRASE).unwrap();
+    let (mut doc, dek, blobs) =
+        open_backup_archive(bytes, VaultUnlock::Passphrase(PASSPHRASE)).unwrap();
     assert!(blobs.is_empty());
     let record = doc.records.get_mut(PROFILES_KEY).unwrap();
     let plain = decrypt_record(
@@ -167,7 +168,8 @@ fn encrypted_backup_restores_profiles_with_local_mailbox_ids_and_saved_selection
                 .windows(profile.name.len())
                 .any(|part| part == profile.name.as_bytes())
         );
-        let preview = preview_backup_bytes(&dst, bytes, PASSPHRASE).unwrap();
+        let preview =
+            preview_backup_bytes(&dst, bytes, VaultUnlock::Passphrase(PASSPHRASE)).unwrap();
         assert_eq!(preview.remote_account_count, 1);
         assert!(preview.has_remote_preferences);
         assert_eq!(preview.duplicate_account_emails, [EMAIL]);
@@ -178,6 +180,7 @@ fn encrypted_backup_restores_profiles_with_local_mailbox_ids_and_saved_selection
             &*dst_secrets,
             dst_dir.path(),
             bytes,
+            VaultUnlock::Passphrase(PASSPHRASE),
             PASSPHRASE,
             strategy,
         )

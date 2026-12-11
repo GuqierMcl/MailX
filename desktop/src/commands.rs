@@ -156,6 +156,8 @@ desktop_rpc_commands!(
     e2ee_sync_lock,
     e2ee_sync_disconnect,
     e2ee_sync_change_passphrase,
+    e2ee_sync_recovery_key,
+    e2ee_sync_reset_passphrase,
     e2ee_sync_clear_remote_secrets,
     // openpgp
     openpgp_state,
@@ -987,6 +989,12 @@ enum AttachmentArgs {
         #[serde(rename = "openpgpBackup")]
         request: mailx_core::openpgp::ExportOpenPgpSecretKeyRequest,
     },
+    /// The sync recovery phrase, already shown to the user, written to a text
+    /// file they pick. Always asks where to save: it is as sensitive as a password.
+    SyncRecoveryKey {
+        #[serde(rename = "syncRecoveryKeyText")]
+        text: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -1044,6 +1052,11 @@ pub(crate) async fn attachments_save(
                     .await?;
                 (file.info.file_name, file.bytes, prompt)
             }
+            AttachmentArgs::SyncRecoveryKey { text } => (
+                "MailX-sync-recovery-key.txt".to_owned(),
+                text.into_bytes(),
+                true,
+            ),
             AttachmentArgs::OpenPgpBackup { request } => {
                 let core = core.clone();
                 let file =
@@ -1923,7 +1936,13 @@ pub(crate) async fn e2ee_backup_preview(
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))??;
         state
-            .run(move |core| core.e2ee_sync().preview_backup(&bytes, &req.passphrase))
+            .run(move |core| {
+                core.e2ee_sync().preview_backup(
+                    &bytes,
+                    req.passphrase.as_ref(),
+                    req.recovery_key.as_ref(),
+                )
+            })
             .await
     }
     .await;
@@ -1955,8 +1974,12 @@ pub(crate) async fn e2ee_backup_import(
         .map_err(|_| AppError::new(ErrorCode::Internal))??;
         state
             .run(move |core| {
-                core.e2ee_sync()
-                    .import_backup(&bytes, &req.passphrase, req.strategy)
+                core.e2ee_sync().import_backup(
+                    &bytes,
+                    req.passphrase.as_ref(),
+                    req.recovery_key.as_ref(),
+                    req.strategy,
+                )
             })
             .await
     }

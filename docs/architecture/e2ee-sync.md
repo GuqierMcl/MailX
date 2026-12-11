@@ -30,7 +30,7 @@
 | 同步模型 | `motty`：共享目标文件 + **记录级 HLC（混合逻辑时钟）合并** + **90 天删除墓碑** + WebDAV `ETag`/`If-Match` 乐观锁（兼容弱 ETag 退回 WebDAV `If` 头、无 ETag 回退、跨主机 302 限制）；`dbx`：WebDAV 规范目录尾斜杠 `MKCOL`、支持 `.zip` 快照兼容严格 WebDAV | **完整采用记录级 HLC + 90 天墓碑 + 共享同步文档**（天然兼容 GitHub Gist / Gitee 且契合低频小体积 Layer 1）；仅将二进制资产（签名图、模板附件）在 WebDAV/S3 上拆分为内容寻址加密 Blob |
 | 恢复前兜底 | `motty`：导入或恢复前保留本地安全备份副本 | **采用**：导入 `.mailxbak` 或首次从远端全量合并前，在数据目录写入轻量本机配置快照 |
 | 同步范围与本地项 | `motty`：窗口布局、标签页、字体、快捷键、路径与云凭据留在本机；`dbx`：凭据同步可选 | **采用**：提供 5 组显式分类开关；将凭据与非敏感配置拆成独立记录，避免关闭凭据开关的设备误删远端凭据 |
-| 恢复密钥 | `motty` / `dbx` 均未强绑独立 Recovery Key，单靠 Sync Passphrase | 首期交互不强塞 Recovery Key（本地优先应用在任一在线设备上可重设口令覆写远端）；信封层预留 `key_slots` 以便未来零破坏扩展 |
+| 恢复密钥 | `motty` / `dbx` 均未强绑独立 Recovery Key，单靠 Sync Passphrase | **已实现**：把 `DEK` 编码为 24 个英文单词的恢复密钥，忘记口令时用它重设口令；不新增密钥槽位，因此不改变同步文档格式 |
 
 ---
 
@@ -104,7 +104,7 @@ Sync Passphrase (UTF-8, NFC 规范化前不做破坏性裁剪) + slot.salt (16B 
 
 关键安全属性：
 
-1. **无痛更换同步口令**：`keySlots` 为数组（首期只放 1 个 `kind: "passphrase"` 槽位，未来可零破坏追加 `kind: "recovery"` 恢复密钥槽位）。修改同步口令只需生成新 `salt`、派生新 `KEK` 重新包装现有 `DEK` 并更新 `keySlots`，**无需下载和重加密所有记录与 Blob**。
+1. **无痛更换同步口令**：`keySlots` 为数组（目前只放 1 个 `kind: "passphrase"` 槽位）。修改同步口令只需生成新 `salt`、派生新 `KEK` 重新包装现有 `DEK` 并更新 `keySlots`，**无需下载和重加密所有记录与 Blob**。恢复密钥走同一条重包装路径：它直接还原 `DEK`，不占用额外槽位，也不改变文档格式（见 §3.3）。
 2. **本机静默自动同步缓存**：用户输入一次 Sync Passphrase 解包出 `DEK` 后，仅将 **`DEK`（非明文口令）** 存入本机 `SecretStore`（键名 `mailx/e2ee-sync/vault-dek/<vault_id>`），重启后即可自动静默同步。用户可随时“锁定同步”（清除本机缓存的 DEK，需重新输入口令解锁）。
 3. **严格 AAD 绑定与文档级完整性校验**：
    - 每条记录的 AAD 固定为规范字节串：`mailx-sync-rec-v1\0{vaultId}\0{kind}\0{id}\0{hlc}\0{deleted}\0{schemaVersion}`。
@@ -173,6 +173,23 @@ Sync Passphrase (UTF-8, NFC 规范化前不做破坏性裁剪) + slot.salt (16B 
 > - **GitHub Gist / Gitee**：小体积签名图可写入 `inlineBlobs`（或按需拆为独立 Gist 文件 `blob_<id>.b64`），并受严格体积预算限制（见第 5.3 节）。
 > - **离线 `.mailxbak`**：默认采用标准 ZIP 容器封装 `sync.json` + `blobs/<blob_id>.enc`，便于任意大小签名图与模板附件无损离线导出与恢复。
 > - **诊断元数据与业务解耦**：`appVersion`（纯 SemVer，无 OS/主机名指纹）、`createdAtMs`、`sourceKind`（`cloudSync` / `manualBackup` / `safetySnapshot`）与 `updatedByDevice` 均纳入 `documentMacB64` 认证且**严格只作排障与界面展示**（包括测试连接头部探测、设置页状态对账、合并与恢复预览弹窗）；任何协议兼容拦截与数据迁移逻辑**只依据 `formatVersion` 与每条记录的 `schemaVersion`**，严禁按 `appVersion` 分支。
+
+### 3.3 恢复密钥
+
+恢复密钥是 **`DEK` 本身的可读形式**，不是额外的密钥材料：用 BIP39 英文词表把 32 字节 `DEK` 编码为 24 个单词（256 位熵 + 8 位校验和）。它带来三个直接结果：
+
+- **不改变格式**：同步文档、`.mailxbak` 与 `key_slots` 都不新增字段，`formatVersion` 不变，老版本客户端仍能读写同一份文档。
+- **按需派生、从不落盘**：用户点「查看恢复密钥」并再次输入同步口令后，核心从解锁的 `DEK` 现算这 24 个词；同一个库每次得到同样的词，数据库、`SecretStore` 与日志里都没有它的副本。
+- **重设口令 = 重包装密钥槽**：`decode_recovery_key` 还原 `DEK` 后，先以 `validate_remote_document` 校验文档 MAC，再走与「修改同步口令」相同的 `push_rewrapped_slot` 路径。记录一条都不用重加密。
+
+安全性说明：
+
+- 恢复密钥与同步口令同级：持有它即可解开全部同步数据，且**绕过 Argon2id**，因此强度完全依赖 256 位熵。界面上按口令级警告处理，文件内容只含词组与说明，不含 `vaultId` 等内部标识。
+- 词表固定英文、大小写与空白不敏感，校验和错误、词数不足或生僻词都会得到 `SyncRecoveryKeyInvalid`，而不是含糊的「口令错误」。
+- **用恢复密钥重设口令后，恢复密钥继续有效**（与 Cryptomator 一致）。要作废它只能更换 `DEK` 并重新加密全部记录与 Blob，代价极高，本期不做；文档与界面明确写出这一点。
+- 导入他人恢复密钥不会破坏本地数据：MAC 校验失败即 `SyncRecoveryKeyInvalid`，不会写出坏密钥槽，也不会覆盖远端文档。
+
+RPC 层面新增 `e2ee_sync_recovery_key`（查看）与 `e2ee_sync_reset_passphrase`（重设），`e2ee_backup_preview` / `e2ee_backup_import` 的 `passphrase` 改为可选并新增 `recoveryKey`，二者**恰好提供一个**；同时提供时返回 `validation`。两处口令字段都以 `SecretValue` 传入，不进入任何返回值或诊断日志。
 
 ---
 
@@ -407,6 +424,8 @@ frontend/src/features/settings/
 | `e2ee_sync_test_connection` | 经指定同步路由探测远端连通性、鉴权状态、证书摘要（用于信任单张证书弹窗）与远端是否已存在 Vault |
 | `e2ee_sync_setup_or_unlock` | 输入 Sync Passphrase：若远端为空则初始化新 Vault；若远端已有 Vault 则先解包 DEK 并返回首次合并预检报告（重复账号、差异统计），确认后缓存 DEK 至 `SecretStore` 并应用 |
 | `e2ee_sync_change_passphrase` | 验证旧口令（或已解锁状态）后，用新口令重包装 `key_slots` 中的 `wrappedDek` 并推送更新 |
+| `e2ee_sync_recovery_key` | 用当前同步口令解锁后，返回 `DEK` 的恢复密钥（24 个单词）；不落盘、不缓存 |
+| `e2ee_sync_reset_passphrase` | 用恢复密钥还原 `DEK` 并通过文档 MAC 校验后，设新口令并重包装密钥槽；本机随即保持解锁 |
 | `e2ee_sync_lock` / `e2ee_sync_disconnect` | 锁定（清除本机缓存 DEK）或断开同步配置（可选是否保留本地数据，默认绝不删除本地业务数据） |
 | `e2ee_sync_run_now` | 立即触发一次同步（绕过防抖并重置退避） |
 | `e2ee_sync_clear_remote_secrets` | 显式为所有 `secret_*` 记录写入删除墓碑并推送，清空远端已同步凭据 |
@@ -466,6 +485,6 @@ frontend/src/features/settings/
 ### 9.2 关键自动测试与验证边界
 
 - **密码学与安全回归**：错误口令拒绝、密文/AAD 任意 1-bit 篡改 fail-closed、跨 Record/跨 Vault 重放拒绝、修改口令不重加密记录仍可解密、未开启凭据同步时密文解密后绝不含任何密码或 API Key、OAuth `refresh_token` 永不出现在同步载荷、账号危险连接选项同步后绝不静默生效、诊断日志脱敏校验。
-- **并发与收敛测试**：模拟多设备离线编辑同一/不同实体并按 HLC 收敛、90 天墓碑删除传播与 GC 后过期设备拦截、WebDAV `412` 冲突重拉重试、弱 ETag 退回 `If` 头、`MKCOL` 尾斜杠与 `.zip` 兼容、未知 `RecordKind` 前向透传不丢失、代理失败绝不回退直连。
+- **恢复密钥回归**：`DEK` → 24 词 → `DEK` 往返一致（大小写与空白不敏感）、词数不足 / 生僻词 / 校验和错误均返回 `SyncRecoveryKeyInvalid`、他库恢复密钥被文档 MAC 拒绝且不写坏密钥槽、用它重设口令后旧口令失效而新口令可解锁、重设后同步记录无需重加密即可解密、恢复密钥在重设后仍显示同一组词、`.mailxbak` 用恢复密钥预览与导入成功。模拟多设备离线编辑同一/不同实体并按 HLC 收敛、90 天墓碑删除传播与 GC 后过期设备拦截、WebDAV `412` 冲突重拉重试、弱 ETag 退回 `If` 头、`MKCOL` 尾斜杠与 `.zip` 兼容、未知 `RecordKind` 前向透传不丢失、代理失败绝不回退直连。
 - **调度器测试（`tokio::time::pause`）**：连续变更在 10s Debounce 内合并为 1 次同步、持续变更在 30s Max-Wait 触发不饥饿、Running 期间新变更触发补推、退出 3s 超时不阻塞、同步失败不阻塞邮件阅读与发信。
 - **真实环境验收（不以自动测试替代）**：需在真实 WebDAV（如 Nextcloud / 坚果云 / OpenList / 群晖）、S3 兼容服务（如 R2 / MinIO）、GitHub Gist / Gitee 与 Windows / macOS / Linux 双机间实测首次合并、静默同步、改口令与 `.mailxbak` 跨平台导入导出，结果记入对应 PR 与 Release 说明。

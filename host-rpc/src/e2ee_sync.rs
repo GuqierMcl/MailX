@@ -1,8 +1,8 @@
 //! Shared host-agnostic E2EE configuration sync RPC commands.
 
 use mailx_core::{
-    AppError, E2eeChangePassphraseRequest, E2eeConnectionTestInput, E2eeSetupOrUnlockRequest,
-    E2eeSyncConfigInput,
+    AppError, E2eeChangePassphraseRequest, E2eeConnectionTestInput, E2eeRecoveryKeyRequest,
+    E2eeResetPassphraseRequest, E2eeSetupOrUnlockRequest, E2eeSyncConfigInput,
 };
 use serde_json::Value;
 
@@ -52,6 +52,22 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 let args: WriteArgs<E2eeChangePassphraseRequest> = parse_args(payload)?;
                 let mgr = ctx.core()?.e2ee_sync();
                 to_json(mgr.change_passphrase(args.request).await?)
+            }
+            .await,
+        ),
+        "e2ee_sync_recovery_key" => Some(
+            async {
+                let args: WriteArgs<E2eeRecoveryKeyRequest> = parse_args(payload)?;
+                let mgr = ctx.core()?.e2ee_sync();
+                to_json(mgr.recovery_key(args.request).await?)
+            }
+            .await,
+        ),
+        "e2ee_sync_reset_passphrase" => Some(
+            async {
+                let args: WriteArgs<E2eeResetPassphraseRequest> = parse_args(payload)?;
+                let mgr = ctx.core()?.e2ee_sync();
+                to_json(mgr.reset_passphrase(args.request).await?)
             }
             .await,
         ),

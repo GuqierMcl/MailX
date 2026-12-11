@@ -39,9 +39,9 @@ use self::collector::{
     ProfileTransfer, apply_remote_winners, collect_local_records, preview_remote_document,
 };
 use self::crypto::{
-    DocumentEnvelopeMeta, FORMAT_NAME, KdfParams, SUPPORTED_FORMAT_VERSION, VaultDek,
-    compute_document_mac, decrypt_blob, encrypt_blob, unwrap_dek_with_passphrase,
-    wrap_dek_with_passphrase,
+    DocumentEnvelopeMeta, FORMAT_NAME, KdfParams, SUPPORTED_FORMAT_VERSION, VaultDek, VaultUnlock,
+    compute_document_mac, decode_recovery_key, decrypt_blob, encode_recovery_key, encrypt_blob,
+    unwrap_dek_with_passphrase, wrap_dek_with_passphrase,
 };
 use self::hlc::{HlcTimestamp, now_utc_ms};
 use self::merge::{finalize_document, is_stale_device, merge_records, validate_remote_document};
@@ -49,10 +49,10 @@ use self::model::{
     CURRENT_APP_VERSION, DEFAULT_REPO_SYNC_FILE_PATH, E2eeBackendConfigInput, E2eeBackendKind,
     E2eeBackendSummary, E2eeBackupImportOutcome, E2eeChangePassphraseRequest,
     E2eeConnectionTestInput, E2eeConnectionTestResult, E2eeDocumentSource, E2eeMergeStrategy,
-    E2eeSetupOrUnlockOutcome, E2eeSetupOrUnlockRequest, E2eeSyncChanged, E2eeSyncConfigInput,
-    E2eeSyncPhase, E2eeSyncStatus, GIST_MAX_INLINE_BLOB_BYTES, GIST_MAX_TOTAL_INLINE_BYTES,
-    InlineBlob, StoredBackendConfig, StoredRemoteMeta, StoredSyncConfig, SyncDocument,
-    is_official_provider_url, record_kinds,
+    E2eeRecoveryKey, E2eeRecoveryKeyRequest, E2eeResetPassphraseRequest, E2eeSetupOrUnlockOutcome,
+    E2eeSetupOrUnlockRequest, E2eeSyncChanged, E2eeSyncConfigInput, E2eeSyncPhase, E2eeSyncStatus,
+    GIST_MAX_INLINE_BLOB_BYTES, GIST_MAX_TOTAL_INLINE_BYTES, InlineBlob, StoredBackendConfig,
+    StoredRemoteMeta, StoredSyncConfig, SyncDocument, is_official_provider_url, record_kinds,
 };
 use self::scheduler::{CloudSyncScheduler, SchedulerTimings, SyncRunKind, SyncRunOutcome};
 use self::transport::gist::{GistProvider, GistTransport};
@@ -73,6 +73,40 @@ fn dek_secret_key(vault_id: &str) -> String {
 
 fn now_rfc3339() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn parse_remote_document(bytes: &[u8]) -> Result<SyncDocument, AppError> {
+    let doc: SyncDocument =
+        serde_json::from_slice(bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    if doc.format_version > SUPPORTED_FORMAT_VERSION {
+        return Err(AppError::new(ErrorCode::SyncVaultIncompatible));
+    }
+    Ok(doc)
+}
+
+/// Picks how a `.mailxbak` archive is unlocked, and which passphrase protects the
+/// pre-restore safety snapshot written before the import changes local data.
+///
+/// The snapshot reuses what the user typed, so the file they already hold opens
+/// it too. A recovery phrase is normalised first: retyping it with different
+/// spacing must not lock the user out of their own pre-restore copy.
+fn backup_unlock<'a>(
+    passphrase: Option<&'a SecretValue>,
+    recovery_key: Option<&'a SecretValue>,
+) -> Result<(VaultUnlock<'a>, String), AppError> {
+    match (passphrase, recovery_key) {
+        (Some(passphrase), None) => {
+            let text = passphrase.expose_secret();
+            Ok((VaultUnlock::Passphrase(text), text.to_owned()))
+        }
+        (None, Some(key)) => {
+            let text = key.expose_secret();
+            let dek = decode_recovery_key(text)
+                .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
+            Ok((VaultUnlock::RecoveryKey(text), encode_recovery_key(&dek)))
+        }
+        _ => Err(AppError::validation("unlock")),
+    }
 }
 
 #[derive(Default)]
@@ -1617,30 +1651,8 @@ impl CloudSyncManager {
             return Err(AppError::validation("newPassphrase"));
         }
         let _guard = self.sync_lock.lock().await;
-        let state_row = {
-            let svc = lock_service(&self.service);
-            svc.storage().ensure_e2ee_sync_state()?
-        };
-        let backend = state_row
-            .config
-            .backend
-            .clone()
-            .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
-        let route = self.build_route(&state_row.config.route, None)?;
-        let transport = self
-            .build_transport(&backend, &route, CredentialSource::Stored)
-            .await?;
-
-        let remote_raw = transport
-            .fetch_document()
-            .await
-            .map_err(|e| e.to_app_error())?
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-        let mut doc: SyncDocument = serde_json::from_slice(&remote_raw.bytes)
-            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
-        if doc.format_version > SUPPORTED_FORMAT_VERSION {
-            return Err(AppError::new(ErrorCode::SyncVaultIncompatible));
-        }
+        let (transport, remote_raw) = self.fetch_remote_document().await?;
+        let doc = parse_remote_document(&remote_raw.bytes)?;
 
         // Unwrap DEK either from supplied current_passphrase or cached local DEK.
         let dek = if let Some(curr) = req.current_passphrase.as_ref() {
@@ -1660,14 +1672,123 @@ impl CloudSyncManager {
                 .map_err(|_| AppError::new(ErrorCode::SyncLocked))?
         };
         validate_remote_document(&doc, &dek)?;
+        self.push_rewrapped_slot(&*transport, doc, remote_raw.etag.as_deref(), &dek, new_pw)
+            .await
+    }
 
-        // Re-wrap existing DEK with the new passphrase (zero record re-encryption needed!).
+    /// Returns the vault key as a recovery phrase after checking the passphrase.
+    ///
+    /// The phrase is derived on demand from the unlocked key, so nothing extra is
+    /// stored and every device shows the same words for the same vault.
+    pub async fn recovery_key(
+        &self,
+        req: E2eeRecoveryKeyRequest,
+    ) -> Result<E2eeRecoveryKey, AppError> {
+        let passphrase = req.passphrase.expose_secret();
+        if passphrase.is_empty() {
+            return Err(AppError::validation("passphrase"));
+        }
+        let _guard = self.sync_lock.lock().await;
+        let (_transport, remote_raw) = self.fetch_remote_document().await?;
+        let doc = parse_remote_document(&remote_raw.bytes)?;
+        let dek = unwrap_dek_with_passphrase(
+            &doc.vault_id,
+            doc.format_version,
+            &doc.key_slots,
+            passphrase,
+        )
+        .map_err(|_| AppError::new(ErrorCode::SyncPassphraseInvalid))?;
+        validate_remote_document(&doc, &dek)?;
+        Ok(E2eeRecoveryKey {
+            words: encode_recovery_key(&dek)
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+        })
+    }
+
+    /// Sets a new sync passphrase using the recovery phrase instead of the old one.
+    ///
+    /// Works while the vault is locked: the phrase unwraps nothing by itself, so
+    /// the derived key is checked against the document MAC, and a phrase from
+    /// another vault fails here instead of producing a broken key slot.
+    pub async fn reset_passphrase(
+        &self,
+        req: E2eeResetPassphraseRequest,
+    ) -> Result<E2eeSyncStatus, AppError> {
+        let new_pw = req.new_passphrase.expose_secret();
+        if new_pw.is_empty() {
+            return Err(AppError::validation("newPassphrase"));
+        }
+        let _guard = self.sync_lock.lock().await;
+        let (transport, remote_raw) = self.fetch_remote_document().await?;
+        let doc = parse_remote_document(&remote_raw.bytes)?;
+        let dek = decode_recovery_key(req.recovery_key.expose_secret())
+            .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
+        validate_remote_document(&doc, &dek)
+            .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
+
+        // The phrase proved possession of the vault key, so this device can stay
+        // unlocked with it instead of asking for the new passphrase again.
+        self.secrets.set(
+            &dek_secret_key(&doc.vault_id),
+            &SecretValue::new(dek.to_secret_string().to_string()),
+        )?;
+        {
+            let svc = lock_service(&self.service);
+            let mut row = svc.storage().ensure_e2ee_sync_state()?;
+            row.vault_id = Some(doc.vault_id.clone());
+            svc.storage().save_e2ee_sync_state(&row)?;
+        }
+
+        self.push_rewrapped_slot(&*transport, doc, remote_raw.etag.as_deref(), &dek, new_pw)
+            .await
+    }
+
+    async fn fetch_remote_document(
+        &self,
+    ) -> Result<(Box<dyn SyncTransport>, transport::RemoteDocument), AppError> {
+        let state_row = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
+        let backend = state_row
+            .config
+            .backend
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
+        let route = self.build_route(&state_row.config.route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
+        let remote_raw = transport
+            .fetch_document()
+            .await
+            .map_err(|e| e.to_app_error())?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        Ok((transport, remote_raw))
+    }
+
+    /// Re-wraps the vault key with `new_passphrase` and pushes the document.
+    /// Records are never re-encrypted: only the slot around the key changes.
+    async fn push_rewrapped_slot(
+        &self,
+        transport: &dyn SyncTransport,
+        mut doc: SyncDocument,
+        remote_etag: Option<&str>,
+        dek: &VaultDek,
+        new_passphrase: &str,
+    ) -> Result<E2eeSyncStatus, AppError> {
+        let state_row = {
+            let svc = lock_service(&self.service);
+            svc.storage().ensure_e2ee_sync_state()?
+        };
         let new_slot = wrap_dek_with_passphrase(
             &doc.vault_id,
             doc.format_version,
             "slot_primary",
-            new_pw,
-            &dek,
+            new_passphrase,
+            dek,
             KdfParams::generate_default().map_err(|_| AppError::new(ErrorCode::Internal))?,
         )
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
@@ -1690,7 +1811,7 @@ impl CloudSyncManager {
             source_kind: doc.source_kind,
         };
         doc.document_mac_b64 = compute_document_mac(
-            &dek,
+            dek,
             doc.format_version,
             &doc.vault_id,
             &doc.tombstone_gc_watermark_hlc,
@@ -1701,7 +1822,7 @@ impl CloudSyncManager {
 
         let bytes = serde_json::to_vec(&doc).map_err(|_| AppError::new(ErrorCode::Internal))?;
         let put_outcome = transport
-            .put_document(bytes, remote_raw.etag.as_deref())
+            .put_document(bytes, remote_etag)
             .await
             .map_err(|e| e.to_app_error())?;
 
@@ -3031,18 +3152,22 @@ impl CloudSyncManager {
     pub fn preview_backup(
         &self,
         bytes: &[u8],
-        passphrase: &SecretValue,
+        passphrase: Option<&SecretValue>,
+        recovery_key: Option<&SecretValue>,
     ) -> Result<model::E2eeMergePreview, AppError> {
+        let (unlock, _) = backup_unlock(passphrase, recovery_key)?;
         let svc = lock_service(&self.service);
-        preview_backup_bytes(&svc, bytes, passphrase.expose_secret())
+        preview_backup_bytes(&svc, bytes, unlock)
     }
 
     pub fn import_backup(
         &self,
         bytes: &[u8],
-        passphrase: &SecretValue,
+        passphrase: Option<&SecretValue>,
+        recovery_key: Option<&SecretValue>,
         strategy: E2eeMergeStrategy,
     ) -> Result<E2eeBackupImportOutcome, AppError> {
+        let (unlock, snapshot_passphrase) = backup_unlock(passphrase, recovery_key)?;
         let settings = self.settings_store();
         let (outcome, settings_rev, affected) = {
             let mut svc = lock_service(&self.service);
@@ -3052,7 +3177,8 @@ impl CloudSyncManager {
                 &*self.secrets,
                 &self.data_dir,
                 bytes,
-                passphrase.expose_secret(),
+                unlock,
+                &snapshot_passphrase,
                 strategy,
             )?
         };
@@ -3471,7 +3597,12 @@ mod integration_tests {
         let mut dst_svc = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
         let dst_settings = SettingsStore::open(dst_dir.path()).unwrap();
 
-        let preview = preview_backup_bytes(&dst_svc, &bak_no_sec, "backup-pass-1").unwrap();
+        let preview = preview_backup_bytes(
+            &dst_svc,
+            &bak_no_sec,
+            VaultUnlock::Passphrase("backup-pass-1"),
+        )
+        .unwrap();
         assert_eq!(preview.format_version, SUPPORTED_FORMAT_VERSION);
         assert_eq!(preview.app_version.as_deref(), Some(CURRENT_APP_VERSION));
         assert_eq!(preview.source_kind, Some(E2eeDocumentSource::ManualBackup));
@@ -3490,6 +3621,7 @@ mod integration_tests {
             &*dst_secrets,
             dst_dir.path(),
             &bak_no_sec,
+            VaultUnlock::Passphrase("backup-pass-1"),
             "backup-pass-1",
             E2eeMergeStrategy::Merge,
         )
@@ -3537,7 +3669,12 @@ mod integration_tests {
         let dst2_secrets = Arc::new(MemorySecrets::default());
         let mut dst2_svc = AccountService::open(dst2_dir.path(), dst2_secrets.clone()).unwrap();
         let dst2_settings = SettingsStore::open(dst2_dir.path()).unwrap();
-        let preview2 = preview_backup_bytes(&dst2_svc, &bak_with_sec, "backup-pass-2").unwrap();
+        let preview2 = preview_backup_bytes(
+            &dst2_svc,
+            &bak_with_sec,
+            VaultUnlock::Passphrase("backup-pass-2"),
+        )
+        .unwrap();
         assert!(preview2.has_remote_secrets);
         let _ = import_backup_bytes(
             &mut dst2_svc,
@@ -3545,6 +3682,7 @@ mod integration_tests {
             &*dst2_secrets,
             dst2_dir.path(),
             &bak_with_sec,
+            VaultUnlock::Passphrase("backup-pass-2"),
             "backup-pass-2",
             E2eeMergeStrategy::Merge,
         )
@@ -4210,8 +4348,12 @@ mod integration_tests {
         let snap_bytes = std::fs::read(snapshot_files.last().unwrap()).unwrap();
         let preview_dir = TempDir::new().unwrap();
         let preview_svc = AccountService::open(preview_dir.path(), secrets).unwrap();
-        let snap_preview =
-            preview_backup_bytes(&preview_svc, &snap_bytes, "restore-vault-pass").unwrap();
+        let snap_preview = preview_backup_bytes(
+            &preview_svc,
+            &snap_bytes,
+            VaultUnlock::Passphrase("restore-vault-pass"),
+        )
+        .unwrap();
         assert_eq!(
             snap_preview.source_kind,
             Some(E2eeDocumentSource::SafetySnapshot)
@@ -4220,6 +4362,228 @@ mod integration_tests {
             snap_preview.remote_tag_count, 2,
             "safety snapshot must preserve both local tags from before the restore"
         );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn recovery_key_opens_a_locked_vault_and_resets_its_passphrase() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let stored: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stored_bg = stored.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let stored = stored_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let header_str = String::from_utf8_lossy(&buf[..pos]);
+                            for line in header_str.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else {
+                        return;
+                    };
+                    let header_str = String::from_utf8_lossy(&buf[..end]);
+                    let method = header_str
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().next())
+                        .unwrap_or("");
+                    let body = &buf[end..buf.len().min(end + content_len)];
+                    match method {
+                        "PUT" => {
+                            *stored.lock().unwrap() = Some(body.to_vec());
+                            let resp = format!(
+                                "HTTP/1.1 201 Created\r\nETag: \"v-{}\"\r\nContent-Length: 0\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        }
+                        "GET" => {
+                            let data = stored.lock().unwrap().clone();
+                            match data {
+                                Some(bytes) => {
+                                    let head = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"v-{}\"\r\nContent-Length: {}\r\n\r\n",
+                                        bytes.len(),
+                                        bytes.len()
+                                    );
+                                    let _ = sock.write_all(head.as_bytes()).await;
+                                    let _ = sock.write_all(&bytes).await;
+                                }
+                                None => {
+                                    let _ = sock
+                                        .write_all(
+                                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                                        )
+                                        .await;
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let core =
+            crate::MailxCore::open(dir.path(), secrets.clone(), Handle::current(), noop_events)
+                .unwrap();
+        core.create_account(make_imap_account_request(
+            "recovery@example.test",
+            TlsMode::Implicit,
+        ))
+        .unwrap();
+        core.e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Webdav {
+                    url: format!("http://{addr}/dav/"),
+                    remote_path: "mailx/mailx-sync.v1.json".into(),
+                    username: "alice".into(),
+                    password: SecretUpdate::Replace {
+                        value: SecretValue::new("dav-pass".into()),
+                    },
+                    allow_insecure_http: true,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        let init = core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("vault-pass-old".into()),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(init, E2eeSetupOrUnlockOutcome::Ready { .. }));
+
+        // Viewing the phrase is gated by the passphrase itself.
+        let denied = core
+            .e2ee_sync()
+            .recovery_key(E2eeRecoveryKeyRequest {
+                passphrase: SecretValue::new("not-the-passphrase".into()),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, ErrorCode::SyncPassphraseInvalid);
+
+        let key = core
+            .e2ee_sync()
+            .recovery_key(E2eeRecoveryKeyRequest {
+                passphrase: SecretValue::new("vault-pass-old".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(key.words.len(), crypto::RECOVERY_WORD_COUNT);
+        let phrase = key.words.join(" ");
+
+        // Derived on demand: asking twice gives the same words, nothing is stored.
+        let again = core
+            .e2ee_sync()
+            .recovery_key(E2eeRecoveryKeyRequest {
+                passphrase: SecretValue::new("vault-pass-old".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(again.words, key.words);
+
+        // A well-formed phrase from another vault must not re-slot this one.
+        let foreign = encode_recovery_key(&VaultDek::generate().unwrap());
+        let rejected = core
+            .e2ee_sync()
+            .reset_passphrase(E2eeResetPassphraseRequest {
+                recovery_key: SecretValue::new(foreign),
+                new_passphrase: SecretValue::new("vault-pass-new".into()),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.code, ErrorCode::SyncRecoveryKeyInvalid);
+
+        // Forgetting the passphrase: lock first, then reset from the phrase alone.
+        core.e2ee_sync().lock().unwrap();
+        let status = core
+            .e2ee_sync()
+            .reset_passphrase(E2eeResetPassphraseRequest {
+                recovery_key: SecretValue::new(phrase.clone()),
+                new_passphrase: SecretValue::new("vault-pass-new".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(status.phase, E2eeSyncPhase::Idle);
+
+        // The old passphrase no longer opens the vault; the new one does, and the
+        // synced records survived because only the key slot was re-wrapped.
+        core.e2ee_sync().lock().unwrap();
+        let stale = core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("vault-pass-old".into()),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(stale.code, ErrorCode::SyncPassphraseInvalid);
+
+        let reopened = core
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("vault-pass-new".into()),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(reopened, E2eeSetupOrUnlockOutcome::Ready { .. }));
+        assert_eq!(core.accounts_list().unwrap().len(), 1);
+
+        // The phrase keeps working after a reset, as Cryptomator's does.
+        let still_valid = core
+            .e2ee_sync()
+            .recovery_key(E2eeRecoveryKeyRequest {
+                passphrase: SecretValue::new("vault-pass-new".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(still_valid.words, key.words);
 
         server_task.abort();
     }
@@ -4528,6 +4892,7 @@ mod integration_tests {
                 &*dst_secrets,
                 dst_dir.path(),
                 &bak,
+                VaultUnlock::Passphrase("sep-pass"),
                 "sep-pass",
                 E2eeMergeStrategy::Merge,
             )

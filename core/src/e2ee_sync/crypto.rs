@@ -48,6 +48,8 @@ type HmacSha256 = Hmac<Sha256>;
 pub enum CryptoError {
     InvalidParams,
     InvalidPassphrase,
+    /// The text is not a 24-word recovery phrase with a valid checksum.
+    InvalidRecoveryKey,
     TamperedOrCorrupt,
     RngFailed,
 }
@@ -515,6 +517,70 @@ pub fn verify_document_mac(
     }
 }
 
+/// What the user typed to unlock a vault: the sync passphrase, or the recovery
+/// phrase that stands in for it when the passphrase is gone.
+#[derive(Clone, Copy, Debug)]
+pub enum VaultUnlock<'a> {
+    Passphrase(&'a str),
+    RecoveryKey(&'a str),
+}
+
+impl VaultUnlock<'_> {
+    /// Unwraps the vault key. A recovery phrase is checked against the document
+    /// MAC by the caller, so a phrase from a different vault lands there as
+    /// `TamperedOrCorrupt` rather than silently producing a broken document.
+    pub fn unwrap_key(
+        self,
+        vault_id: &str,
+        format_version: u16,
+        slots: &[KeySlot],
+    ) -> Result<VaultDek, CryptoError> {
+        match self {
+            VaultUnlock::Passphrase(passphrase) => {
+                unwrap_dek_with_passphrase(vault_id, format_version, slots, passphrase)
+            }
+            VaultUnlock::RecoveryKey(phrase) => decode_recovery_key(phrase),
+        }
+    }
+}
+
+/// How many words a sync recovery key holds: 256-bit entropy plus its BIP39 checksum.
+pub const RECOVERY_WORD_COUNT: usize = 24;
+
+/// Writes the vault key as a recovery phrase.
+///
+/// The phrase is the key itself, not a separate secret: it is derived whenever
+/// the user asks to see it and is never stored, so the same vault always yields
+/// the same words and a forgotten passphrase can be reset from them.
+pub fn encode_recovery_key(dek: &VaultDek) -> String {
+    bip39::Mnemonic::from_entropy(dek.as_bytes())
+        .expect("a 32-byte vault key is a valid BIP39 entropy length")
+        .to_string()
+}
+
+/// Reads a recovery phrase back into the vault key.
+///
+/// Spacing and letter case do not matter, so a phrase copied out of a text file
+/// or retyped by hand still works. A wrong word, a missing one or a broken
+/// checksum all give `InvalidRecoveryKey`; the caller then verifies the key
+/// against the document MAC before trusting it.
+pub fn decode_recovery_key(text: &str) -> Result<VaultDek, CryptoError> {
+    let lowered = text.to_lowercase();
+    let words: Vec<&str> = lowered.split_whitespace().collect();
+    if words.len() != RECOVERY_WORD_COUNT {
+        return Err(CryptoError::InvalidRecoveryKey);
+    }
+    let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &words.join(" "))
+        .map_err(|_| CryptoError::InvalidRecoveryKey)?;
+    let entropy = Zeroizing::new(mnemonic.to_entropy());
+    if entropy.len() != KEY_LEN {
+        return Err(CryptoError::InvalidRecoveryKey);
+    }
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    key.copy_from_slice(&entropy);
+    Ok(VaultDek(key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -780,6 +846,69 @@ mod tests {
                 &mac,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn recovery_key_is_the_bip39_phrase_of_the_vault_key() {
+        let dek = VaultDek(Zeroizing::new([0u8; KEY_LEN]));
+        let words: Vec<String> = encode_recovery_key(&dek)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(words.len(), RECOVERY_WORD_COUNT);
+        assert!(words[..23].iter().all(|word| word == "abandon"));
+        assert_eq!(words[23], "art");
+
+        let decoded = decode_recovery_key(&words.join(" ")).unwrap();
+        assert_eq!(decoded.as_bytes(), &[0u8; KEY_LEN]);
+    }
+
+    #[test]
+    fn recovery_key_round_trips_ignoring_case_and_spacing() {
+        let dek = VaultDek::generate().unwrap();
+        let phrase = encode_recovery_key(&dek);
+        assert_eq!(
+            decode_recovery_key(&phrase).unwrap().as_bytes(),
+            dek.as_bytes()
+        );
+
+        let messy = format!("  {}\n", phrase.to_uppercase().replace(' ', "\n\t "));
+        assert_eq!(
+            decode_recovery_key(&messy).unwrap().as_bytes(),
+            dek.as_bytes()
+        );
+    }
+
+    #[test]
+    fn recovery_key_rejects_bad_length_unknown_words_and_broken_checksum() {
+        let dek = VaultDek::generate().unwrap();
+        let phrase = encode_recovery_key(&dek);
+        let words: Vec<String> = phrase.split_whitespace().map(str::to_owned).collect();
+
+        assert_eq!(
+            decode_recovery_key(&words[..12].join(" ")).unwrap_err(),
+            CryptoError::InvalidRecoveryKey
+        );
+        assert_eq!(
+            decode_recovery_key("   ").unwrap_err(),
+            CryptoError::InvalidRecoveryKey
+        );
+
+        let mut unknown = words.clone();
+        unknown[5] = "notaword".into();
+        assert_eq!(
+            decode_recovery_key(&unknown.join(" ")).unwrap_err(),
+            CryptoError::InvalidRecoveryKey
+        );
+
+        // All-zero entropy pads with the checksum "art"; repeating the word
+        // instead breaks that checksum while every word stays in the list.
+        let mut bad_checksum = vec!["abandon".to_owned(); RECOVERY_WORD_COUNT];
+        bad_checksum[RECOVERY_WORD_COUNT - 1] = "abandon".into();
+        assert_eq!(
+            decode_recovery_key(&bad_checksum.join(" ")).unwrap_err(),
+            CryptoError::InvalidRecoveryKey
         );
     }
 

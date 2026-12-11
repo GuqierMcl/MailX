@@ -19,8 +19,8 @@ use super::collector::{
     ProfileTransfer, apply_remote_winners, collect_local_records, preview_remote_document,
 };
 use super::crypto::{
-    KdfParams, KeySlot, SUPPORTED_FORMAT_VERSION, VaultDek, decrypt_blob, encrypt_blob,
-    unwrap_dek_with_passphrase, wrap_dek_with_passphrase,
+    KdfParams, KeySlot, SUPPORTED_FORMAT_VERSION, VaultDek, VaultUnlock, decrypt_blob,
+    encrypt_blob, wrap_dek_with_passphrase,
 };
 use super::hlc::{HlcTimestamp, now_utc_ms};
 use super::merge::{finalize_document, validate_remote_document};
@@ -153,7 +153,10 @@ fn export_backup_bytes_with_vault(
 
 type OpenedBackupArchive = (SyncDocument, VaultDek, BTreeMap<String, Vec<u8>>);
 
-fn open_backup_archive(bytes: &[u8], passphrase: &str) -> Result<OpenedBackupArchive, AppError> {
+fn open_backup_archive(
+    bytes: &[u8],
+    unlock: VaultUnlock<'_>,
+) -> Result<OpenedBackupArchive, AppError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
 
@@ -172,19 +175,25 @@ fn open_backup_archive(bytes: &[u8], passphrase: &str) -> Result<OpenedBackupArc
     if doc.format_version > SUPPORTED_FORMAT_VERSION {
         return Err(AppError::new(ErrorCode::SyncVaultIncompatible));
     }
-    let dek = unwrap_dek_with_passphrase(
-        &doc.vault_id,
-        doc.format_version,
-        &doc.key_slots,
-        passphrase,
-    )
-    .map_err(|e| match e {
-        super::crypto::CryptoError::InvalidPassphrase => {
-            AppError::new(ErrorCode::SyncPassphraseInvalid)
-        }
-        _ => AppError::new(ErrorCode::SyncCorruptData),
-    })?;
-    validate_remote_document(&doc, &dek)?;
+    let dek = unlock
+        .unwrap_key(&doc.vault_id, doc.format_version, &doc.key_slots)
+        .map_err(|e| match e {
+            super::crypto::CryptoError::InvalidPassphrase => {
+                AppError::new(ErrorCode::SyncPassphraseInvalid)
+            }
+            super::crypto::CryptoError::InvalidRecoveryKey => {
+                AppError::new(ErrorCode::SyncRecoveryKeyInvalid)
+            }
+            _ => AppError::new(ErrorCode::SyncCorruptData),
+        })?;
+    // A well-formed phrase from another vault decodes fine and then fails the
+    // MAC, which is the only thing that can tell the two apart.
+    if let Err(err) = validate_remote_document(&doc, &dek) {
+        return Err(match unlock {
+            VaultUnlock::RecoveryKey(_) => AppError::new(ErrorCode::SyncRecoveryKeyInvalid),
+            VaultUnlock::Passphrase(_) => err.into(),
+        });
+    }
 
     let mut blobs = BTreeMap::new();
     for i in 0..archive.len() {
@@ -214,25 +223,33 @@ fn open_backup_archive(bytes: &[u8], passphrase: &str) -> Result<OpenedBackupArc
 pub fn preview_backup_bytes(
     service: &AccountService,
     bytes: &[u8],
-    passphrase: &str,
+    unlock: VaultUnlock<'_>,
 ) -> Result<E2eeMergePreview, AppError> {
-    let (doc, dek, _) = open_backup_archive(bytes, passphrase)?;
+    let (doc, dek, _) = open_backup_archive(bytes, unlock)?;
     preview_remote_document(service, &doc, &dek, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn import_backup_bytes(
     service: &mut AccountService,
     settings: &SettingsStore,
     secrets: &dyn SecretStore,
     data_dir: &Path,
     bytes: &[u8],
-    passphrase: &str,
+    unlock: VaultUnlock<'_>,
+    passphrase_for_snapshot: &str,
     strategy: E2eeMergeStrategy,
 ) -> Result<(E2eeBackupImportOutcome, Option<u64>, Vec<String>), AppError> {
-    let (doc, dek, blobs) = open_backup_archive(bytes, passphrase)?;
+    let (doc, dek, blobs) = open_backup_archive(bytes, unlock)?;
 
     // Save a local pre-restore safety snapshot before mutating local data.
-    let _ = write_local_safety_snapshot(service, settings, secrets, data_dir, passphrase);
+    let _ = write_local_safety_snapshot(
+        service,
+        settings,
+        secrets,
+        data_dir,
+        passphrase_for_snapshot,
+    );
 
     let categories = E2eeSyncCategories {
         accounts: true,
@@ -557,3 +574,5 @@ fn write_safety_snapshot_file(data_dir: &Path, bytes: &[u8]) -> Result<(), AppEr
 
 #[cfg(test)]
 mod profiles_tests;
+#[cfg(test)]
+mod recovery_tests;

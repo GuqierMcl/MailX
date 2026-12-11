@@ -160,6 +160,9 @@ import type {
   E2eeConnectionTestResult,
   E2eeMergePreview,
   E2eePickedBackup,
+  E2eeRecoveryKey,
+  E2eeRecoveryKeyRequest,
+  E2eeResetPassphraseRequest,
   E2eeSetupOrUnlockOutcome,
   E2eeSetupOrUnlockRequest,
   E2eeSyncChanged,
@@ -860,6 +863,10 @@ export interface MailxClient {
   e2eeSyncLock(): Promise<E2eeSyncStatus>
   e2eeSyncDisconnect(): Promise<E2eeSyncStatus>
   e2eeSyncChangePassphrase(request: E2eeChangePassphraseRequest): Promise<E2eeSyncStatus>
+  /** Returns the vault key as a recovery phrase once the passphrase is confirmed. */
+  e2eeSyncRecoveryKey(request: E2eeRecoveryKeyRequest): Promise<E2eeRecoveryKey>
+  /** Sets a new passphrase from the recovery phrase, without the old one. */
+  e2eeSyncResetPassphrase(request: E2eeResetPassphraseRequest): Promise<E2eeSyncStatus>
   e2eeSyncClearRemoteSecrets(): Promise<E2eeSyncStatus>
   onE2eeSync(listener: (changed: E2eeSyncChanged) => void): () => void
   /** Desktop native save dialog: exports an encrypted `.mailxbak` archive. */
@@ -870,6 +877,11 @@ export interface MailxClient {
   e2eeBackupPreview(request: E2eeBackupPreviewRequest): Promise<E2eeMergePreview>
   /** Imports a staged `.mailxbak` file using the chosen merge strategy. */
   e2eeBackupImport(request: E2eeBackupImportRequest): Promise<E2eeBackupImportOutcome>
+  /**
+   * Saves the sync recovery phrase to a text file the user picks.
+   * Takes the finished file text so the desktop host never re-reads the vault.
+   */
+  saveSyncRecoveryKey(text: string): Promise<LocalSaveOutcome>
 }
 
 /** An OS file drag over the window. `position` is in CSS pixels of the window; `null` once it left. */
@@ -1146,6 +1158,12 @@ export function createDesktopClient(): MailxClient {
     e2eeBackupPick: () => call<E2eePickedBackup | null>('e2ee_backup_pick'),
     e2eeBackupPreview: (request) => call<E2eeMergePreview>('e2ee_backup_preview', { request }),
     e2eeBackupImport: (request) => call<E2eeBackupImportOutcome>('e2ee_backup_import', { request }),
+    saveSyncRecoveryKey: async (text) => {
+      const outcome = await call<AttachmentSaveOutcome>('attachments_save', {
+        syncRecoveryKeyText: text,
+      })
+      return outcome.status === 'saved' ? 'saved' : 'cancelled'
+    },
   }
 }
 
