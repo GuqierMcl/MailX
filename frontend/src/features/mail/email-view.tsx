@@ -28,6 +28,8 @@ import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import type { MailxClient } from '@/lib/mailx-client'
 import { AttachmentList } from './attachment-list'
 import { BodyDocument, BodySkeleton } from './body-document'
+import { DecryptedBody, OpenPgpNotice } from './openpgp/openpgp-panel'
+import { looksOpenPgp, useOpenPgpMessage } from './openpgp/use-openpgp-message'
 import { ImageDetailsSlot } from './image-status'
 import { formatScheduledTime } from './format'
 import type { AddressActions } from './address-popover'
@@ -407,6 +409,9 @@ function EmailCardContent({
   const senderBlocked = isSenderBlockedSafe(summary, props.addressActions)
   const attachments = email?.attachments ?? []
   const recipientCount = email ? email.to.length + email.cc.length : summary.to.total
+  // Decrypts in memory when the message is OpenPGP-encrypted; ordinary mail never asks.
+  const openPgp = useOpenPgpMessage(props.client, email)
+  const decrypted = openPgp.data?.status === 'decrypted' ? openPgp.data.message : null
 
   useLayoutEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0
@@ -450,9 +455,9 @@ function EmailCardContent({
         <div className="flex flex-col gap-2 px-1">
           <h2
             className="text-base leading-snug font-semibold break-words"
-            title={props.translation?.subject ? summary.subject : undefined}
+            title={decrypted?.subject || props.translation?.subject ? summary.subject : undefined}
           >
-            {props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}
+            {decrypted?.subject ?? props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}
           </h2>
           <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
             <ReaderTagChips
@@ -513,24 +518,44 @@ function EmailCardContent({
                   <div className="min-h-[140px] px-4 py-2">
                     <BodySkeleton />
                   </div>
-                ) : email ? (
-                  <Body
-                    email={email}
-                    providerId={props.providerId}
-                    client={props.client}
-                    downloading={props.downloading}
-                    onDownload={props.onDownload}
-                    translation={props.translation}
-                    actionItems={actionItems}
-                    senderBlocked={senderBlocked}
-                    forceLight={forceLight}
-                    onMailto={props.onMailto}
-                  />
-                ) : null}
+                ) : email ? (() => {
+                  const body = (
+                    <Body
+                      email={email}
+                      providerId={props.providerId}
+                      client={props.client}
+                      downloading={props.downloading}
+                      onDownload={props.onDownload}
+                      translation={props.translation}
+                      actionItems={actionItems}
+                      senderBlocked={senderBlocked}
+                      forceLight={forceLight}
+                      onMailto={props.onMailto}
+                    />
+                  )
+                  // A failing panel falls back to the original, still-encrypted body.
+                  if (decrypted) {
+                    return (
+                      <FailureBoundary area="openPgp" onFailure={report} resetKey={summary.id} fallback={() => body}>
+                        <DecryptedBody client={props.client} emailId={summary.id} sender={summary.from.address} message={decrypted} attachmentDisplay={props.attachmentDisplay} forceLight={forceLight} />
+                      </FailureBoundary>
+                    )
+                  }
+                  return (
+                    <>
+                      <div className="px-4 empty:hidden">
+                        <FailureBoundary area="openPgp" onFailure={report} resetKey={summary.id}>
+                          <OpenPgpNotice query={openPgp} kind={looksOpenPgp(email)} sender={summary.from.address} />
+                        </FailureBoundary>
+                      </div>
+                      {body}
+                    </>
+                  )
+                })() : null}
               </ImageDetailsSlot.Provider>
             </div>
 
-            {attachments.some((attachment) => !attachment.isInline) && (
+            {!decrypted && attachments.some((attachment) => !attachment.isInline) && (
               <AttachmentList key={summary.id} mode={props.attachmentDisplay} client={props.client} emailId={summary.id} attachments={attachments} />
             )}
 

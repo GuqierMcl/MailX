@@ -1,4 +1,5 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
+import { createMockOpenPgp } from './mock-openpgp'
 import type {
   AiCatalogProvider,
   AiConnectionState,
@@ -1287,6 +1288,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const items = [...regularItems, ...categoryItems].sort(sortRows)
     return { inScope, items, individual: mainRows.filter((email) => !ruleKeyFor(email)) }
   }
+
+  const openPgp = createMockOpenPgp(() => [
+    ...accounts.filter((account) => account.emailAddress).map((account) => account.emailAddress),
+    ...aliases.filter((alias) => !alias.isWildcard).map((alias) => alias.address),
+  ])
 
   const client: MailxClient = {
     available: true,
@@ -2901,6 +2907,22 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       identityListeners.add(listener)
       return () => { identityListeners.delete(listener) }
     },
+    openPgpState: openPgp.openPgpState,
+    previewOpenPgpImport: openPgp.previewOpenPgpImport,
+    importOpenPgpKeys: openPgp.importOpenPgpKeys,
+    deleteOpenPgpKey: openPgp.deleteOpenPgpKey,
+    exportOpenPgpPublicKey: openPgp.exportOpenPgpPublicKey,
+    setOpenPgpSenderKey: openPgp.setOpenPgpSenderKey,
+    decryptOpenPgpMessage: async () => ({ status: 'notEncrypted' as const }),
+    saveOpenPgpAttachment: async () => ({ status: 'downloaded' as const }),
+    prepareOpenPgpBody: async () => { throw new MailxClientError({ code: 'notFound', message: '账号不存在。', field: null }) },
+    generateOpenPgpKey: openPgp.generateOpenPgpKey,
+    setOpenPgpExpiry: openPgp.setOpenPgpExpiry,
+    revokeOpenPgpKey: openPgp.revokeOpenPgpKey,
+    setOpenPgpSenderDefaults: openPgp.setOpenPgpSenderDefaults,
+    lookupOpenPgpKey: openPgp.lookupOpenPgpKey,
+    saveOpenPgpSecretKeyBackup: openPgp.saveOpenPgpSecretKeyBackup,
+    openPgpComposeStatus: openPgp.openPgpComposeStatus,
     async listSignatures() { return currentSignaturesState() },
     async saveSignature(request) {
       const name = request.name.trim()

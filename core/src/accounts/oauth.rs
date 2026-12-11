@@ -1145,6 +1145,7 @@ pub(crate) mod tests {
                     expected_revision: draft.revision,
                     client_mutation_id: new_id(),
                     scheduled_at: None,
+                    openpgp: None,
                 },
                 0,
                 now,

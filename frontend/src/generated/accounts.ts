@@ -1,6 +1,6 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "openPgpNoKeys" | "openPgpKeyTooLarge" | "openPgpPassphraseRequired" | "openPgpWrongPassphrase" | "openPgpNoSecretKey" | "openPgpDecryptFailed" | "openPgpLookupFailed" | "openPgpRecipientKeyMissing" | "openPgpSenderKeyMissing" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
 export type AppError = { code: ErrorCode, message: string, field: string | null,
 /**
@@ -1713,6 +1713,245 @@ bcc?: Array<string>, };
 
 export type SetDefaultIdentityRequest = { accountId: string, identityId: string | null, };
 
+export type OpenPgpKeySource = { "kind": "armored", text: string, } | { "kind": "file", base64: string, };
+
+export type OpenPgpKeyStatus = "valid" | "expired" | "revoked";
+
+export type OpenPgpUserId = {
+/**
+ * The User ID as written, usually `Name <address>`.
+ */
+value: string, name: string | null,
+/**
+ * Lowercased address, when the User ID has one.
+ */
+email: string | null, primary: boolean, revoked: boolean, };
+
+export type OpenPgpSubkey = { fingerprint: string, keyId: string,
+/**
+ * Display label such as `RSA 4096` or `Curve25519`.
+ */
+algorithm: string, createdAt: string, expiresAt: string | null, status: OpenPgpKeyStatus, canEncrypt: boolean, canSign: boolean, canAuthenticate: boolean, };
+
+export type OpenPgpKeyInfo = {
+/**
+ * Uppercase hex fingerprint of the primary key.
+ */
+fingerprint: string, keyId: string, version: number, algorithm: string, createdAt: string, expiresAt: string | null, status: OpenPgpKeyStatus,
+/**
+ * Primary User ID first.
+ */
+userIds: Array<OpenPgpUserId>, subkeys: Array<OpenPgpSubkey>,
+/**
+ * A usable (unexpired, unrevoked) component can encrypt.
+ */
+canEncrypt: boolean,
+/**
+ * A usable component can sign.
+ */
+canSign: boolean,
+/**
+ * The secret key is stored in MailX.
+ */
+hasSecret: boolean,
+/**
+ * When this key was first imported; `null` in an import preview.
+ */
+importedAt: string | null, };
+
+export type OpenPgpExisting = "none" | "public" | "secret";
+
+export type OpenPgpImportCandidate = { key: OpenPgpKeyInfo,
+/**
+ * The secret key is passphrase protected; importing it needs the passphrase.
+ */
+secretLocked: boolean, existing: OpenPgpExisting, };
+
+export type OpenPgpImportPreview = { candidates: Array<OpenPgpImportCandidate>,
+/**
+ * Keys in the data that MailX cannot use (no valid self-signed User ID,
+ * unsupported algorithm or damaged packets).
+ */
+skipped: number, };
+
+export type ImportOpenPgpKeysRequest = { source: OpenPgpKeySource,
+/**
+ * Fingerprints from the preview the user chose to import.
+ */
+fingerprints: Array<string>,
+/**
+ * Unlocks protected secret keys. MailX then protects them with its own
+ * passphrase in the system secret store; this one is not kept.
+ */
+passphrase: string | null, };
+
+export type OpenPgpImportChange = "added" | "updated" | "unchanged";
+
+export type OpenPgpImportOutcome = { fingerprint: string, change: OpenPgpImportChange,
+/**
+ * This import added the secret key.
+ */
+secretAdded: boolean, };
+
+export type OpenPgpImportResult = { outcomes: Array<OpenPgpImportOutcome>, state: OpenPgpState, };
+
+export type OpenPgpSenderKey = { address: string, fingerprint: string,
+/**
+ * New messages from this address start with encryption on.
+ */
+encryptByDefault: boolean,
+/**
+ * New messages from this address start with signing on.
+ */
+signByDefault: boolean, };
+
+export type OpenPgpState = {
+/**
+ * Keys with a secret key first, then by primary User ID.
+ */
+keys: Array<OpenPgpKeyInfo>,
+/**
+ * The user's own sending addresses (lowercased, wildcards excluded).
+ */
+ownAddresses: Array<string>, senderKeys: Array<OpenPgpSenderKey>, };
+
+export type DeleteOpenPgpKeyRequest = { fingerprint: string,
+/**
+ * Required to delete a key whose secret key is stored: without a backup
+ * the user can no longer read mail encrypted to it.
+ */
+confirmSecret: boolean, };
+
+export type SetOpenPgpSenderKeyRequest = { address: string,
+/**
+ * `null` turns OpenPGP off for the address.
+ */
+fingerprint: string | null, };
+
+export type OpenPgpEncryptionKind = "pgpMime" | "inline";
+
+export type OpenPgpSignatureStatus = { "kind": "unsigned" } | { "kind": "verified", fingerprint: string,
+/**
+ * The signing key's primary User ID.
+ */
+signer: string | null, keyStatus: OpenPgpKeyStatus,
+/**
+ * Addresses in the signing key's valid User IDs.
+ */
+signerAddresses: Array<string>,
+/**
+ * One of `signer_addresses` is the message's `From` address. When not,
+ * the content is intact but the sender is not who the key says.
+ */
+matchesSender: boolean, } | { "kind": "unknownKey", keyId: string | null, } | { "kind": "invalid", fingerprint: string | null, };
+
+export type OpenPgpDecryptedAttachment = {
+/**
+ * Pass to `openpgp_save_attachment` (via the attachment save command).
+ */
+index: number, fileName: string, mimeType: string, size: number, };
+
+export type OpenPgpDecryptedMessage = { encryption: OpenPgpEncryptionKind,
+/**
+ * Fingerprint of the stored key that decrypted it.
+ */
+decryptedWith: string,
+/**
+ * The protected subject inside the encryption, when there is one.
+ */
+subject: string | null,
+/**
+ * The decrypted content as plain text; HTML is converted to text.
+ */
+text: string,
+/**
+ * The decrypted content has an HTML body: the reader shows it in the
+ * isolated body view (`openpgp_prepare_body`) and falls back to `text`.
+ */
+hasHtml: boolean,
+/**
+ * Inline PGP only: the message also has text outside the encrypted
+ * block. It is not protected, so it is left out of `text`.
+ */
+hasUnencryptedText: boolean, truncated: boolean, attachments: Array<OpenPgpDecryptedAttachment>, signature: OpenPgpSignatureStatus, };
+
+export type OpenPgpMessageResult = { "status": "notEncrypted" } | { "status": "signed", signature: OpenPgpSignatureStatus, } | { "status": "noSecretKey", encryption: OpenPgpEncryptionKind,
+/**
+ * Key IDs (or fingerprints) the message is encrypted to.
+ */
+recipientKeyIds: Array<string>, } | { "status": "decrypted", message: OpenPgpDecryptedMessage, };
+
+export type OpenPgpKeyAlgorithm = "curve25519" | "rsa3072" | "rsa4096";
+
+export type GenerateOpenPgpKeyRequest = { address: string,
+/**
+ * Display name in the User ID; empty means the address only.
+ */
+name: string, algorithm: OpenPgpKeyAlgorithm,
+/**
+ * Days until the key expires; `null` never expires.
+ */
+expiresInDays: number | null, };
+
+export type OpenPgpGenerateResult = { fingerprint: string, state: OpenPgpState, };
+
+export type SetOpenPgpExpiryRequest = { fingerprint: string,
+/**
+ * Days from now; `null` never expires.
+ */
+expiresInDays: number | null, };
+
+export type OpenPgpRevocationReason = "noReason" | "superseded" | "compromised" | "retired";
+
+export type RevokeOpenPgpKeyRequest = { fingerprint: string, reason: OpenPgpRevocationReason,
+/**
+ * Must be `true`: revocation is permanent.
+ */
+confirm: boolean, };
+
+export type ExportOpenPgpSecretKeyRequest = { fingerprint: string, passphrase: string, };
+
+export type LookupOpenPgpKeyRequest = { accountId: string, address: string, };
+
+export type OpenPgpLookupSource = "wkd" | "keysOpenpgpOrg";
+
+export type OpenPgpLookupResult = { "status": "notFound" } | { "status": "found", source: OpenPgpLookupSource, armored: string, preview: OpenPgpImportPreview, };
+
+export type OpenPgpSendOptions = {
+/**
+ * Encrypt to every recipient and to the sender; sending fails when any
+ * recipient has no usable public key, never falling back to plain text.
+ */
+encrypt: boolean,
+/**
+ * Sign with the sending address's personal key.
+ */
+sign: boolean, };
+
+export type OpenPgpComposeStatusRequest = {
+/**
+ * The sending address; `null` means the account's primary address.
+ */
+accountId: string, senderAddress: string | null, recipients: Array<string>, };
+
+export type OpenPgpRecipientKey = { address: string,
+/**
+ * The key mail would be encrypted to; `null` when none is usable.
+ */
+fingerprint: string | null, };
+
+export type OpenPgpComposeStatus = {
+/**
+ * The sending address's personal key, when it has a usable one.
+ */
+senderKey: string | null,
+/**
+ * Defaults for new messages from this address.
+ */
+encryptByDefault: boolean, signByDefault: boolean, recipients: Array<OpenPgpRecipientKey>, };
+
+export type SetOpenPgpSenderDefaultsRequest = { address: string, encryptByDefault: boolean, signByDefault: boolean, };
+
 export type TemplateImage = { id: string, fileName: string, mediaType: string, size: number, contentId: string, };
 
 export type TemplateAttachment = { id: string, fileName: string, mediaType: string, size: number, };
@@ -1867,7 +2106,12 @@ export type QueueSendRequest = { draftId: string, expectedRevision: number, clie
 /**
  * Optional RFC 3339 future timestamp for scheduled sending.
  */
-scheduledAt?: string, };
+scheduledAt?: string,
+/**
+ * Sign and/or encrypt with OpenPGP (docs/architecture/openpgp.md).
+ * Absent sends the message as composed.
+ */
+openpgp?: OpenPgpSendOptions, };
 
 export type ResolveUnknownRequest = { id: string, resolution: UnknownResolution, clientMutationId: string, };
 
@@ -2281,7 +2525,7 @@ export type CachedEmailActionItems = { items: Array<DetectedActionItem>,
  */
 updatedAt: string, };
 
-export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard" | "e2eeSync";
+export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard" | "e2eeSync" | "openPgp";
 
 export type StartRun = { kind: RunKind, };
 

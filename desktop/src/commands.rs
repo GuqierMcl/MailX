@@ -157,6 +157,20 @@ desktop_rpc_commands!(
     e2ee_sync_disconnect,
     e2ee_sync_change_passphrase,
     e2ee_sync_clear_remote_secrets,
+    // openpgp
+    openpgp_state,
+    openpgp_preview_import,
+    openpgp_import,
+    openpgp_delete_key,
+    openpgp_export_public_key,
+    openpgp_set_sender_key,
+    openpgp_set_sender_defaults,
+    openpgp_generate_key,
+    openpgp_set_expiry,
+    openpgp_revoke_key,
+    openpgp_lookup_key,
+    openpgp_compose_status,
+    openpgp_decrypt_message,
 );
 
 pub(crate) fn parse<T: DeserializeOwned>(body: &InvokeBody) -> Result<T, AppError> {
@@ -957,6 +971,22 @@ enum AttachmentArgs {
         #[serde(default)]
         prompt: bool,
     },
+    /// An attachment inside an OpenPGP-encrypted message, decrypted again for
+    /// this save (docs/architecture/openpgp.md).
+    Decrypted {
+        #[serde(rename = "emailId")]
+        email_id: String,
+        #[serde(rename = "decryptedIndex")]
+        decrypted_index: u32,
+        #[serde(default)]
+        prompt: bool,
+    },
+    /// A backup of an OpenPGP secret key, protected with the passphrase the
+    /// user just chose. Always asks where to save.
+    OpenPgpBackup {
+        #[serde(rename = "openpgpBackup")]
+        request: mailx_core::openpgp::ExportOpenPgpSecretKeyRequest,
+    },
 }
 
 #[derive(Deserialize)]
@@ -1004,6 +1034,26 @@ pub(crate) async fn attachments_save(
                 core.attachment_archive(email_id, attachment_ids).await?,
                 prompt,
             ),
+            AttachmentArgs::Decrypted {
+                email_id,
+                decrypted_index,
+                prompt,
+            } => {
+                let file = core
+                    .openpgp_decrypted_attachment(email_id, decrypted_index)
+                    .await?;
+                (file.info.file_name, file.bytes, prompt)
+            }
+            AttachmentArgs::OpenPgpBackup { request } => {
+                let core = core.clone();
+                let file =
+                    tokio::task::spawn_blocking(move || core.openpgp_export_secret_key(request))
+                        .await
+                        .map_err(|_| {
+                            mailx_core::AppError::new(mailx_core::ErrorCode::Internal)
+                        })??;
+                (file.info.file_name, file.bytes, true)
+            }
         };
         let (configured_dir, ask_location) = state
             .settings(|store| store.get())

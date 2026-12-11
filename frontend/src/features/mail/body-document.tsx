@@ -256,8 +256,10 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
 }
 
 /** The host binds this read-only session to either a saved draft revision or an email. */
-export function BodySession({ client, emailId, allowImages = false, hasRemoteImages = false, showing = true, dark, autoHeight = false, immediateSkeleton = false, draftRevision, translation, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+export function BodySession({ client, emailId, allowImages = false, hasRemoteImages = false, showing = true, dark, autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
   client: MailxClient; emailId: string; allowImages?: boolean; hasRemoteImages?: boolean; dark: boolean; autoHeight?: boolean; immediateSkeleton?: boolean; draftRevision?: number
+  /** The decrypted HTML of an OpenPGP message, held in memory by the host; never remote images, translation or action items. */
+  openpgp?: boolean
   /** Target language of the translated variant of the email body; the original when absent. */
   translation?: string
   showing?: boolean
@@ -411,7 +413,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       )
     })
     const seenActions = new Set<string>()
-    const stopAction = draftRevision === undefined
+    const stopAction = draftRevision === undefined && !openpgp
       ? client.onActionItemRequest((event) => {
           if (!live || !active.current || !loaded.current || document.visibilityState === 'hidden' || event.emailId !== emailId ||
             event.documentToken !== currentToken.current || !event.requestId || seenActions.has(event.requestId)) return
@@ -419,7 +421,9 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
           handleActionClick(event.item)
         })
       : () => undefined
-    const preparation = draftRevision !== undefined
+    const preparation = openpgp
+      ? client.prepareOpenPgpBody(emailId)
+      : draftRevision !== undefined
       ? client.prepareDraftBody(emailId, draftRevision)
       : translation === undefined ? client.prepareBody(emailId, allowImages) : client.prepareBody(emailId, allowImages, translation)
     void preparation.then((prepared) => {
@@ -441,7 +445,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       currentToken.current = null
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the failure callback is only read when preparing fails
-  }, [client, emailId, allowImages, draftRevision, translation, attempt])
+  }, [client, emailId, allowImages, draftRevision, openpgp, translation, attempt])
 
   const reloadFrame = () => {
     loaded.current = false
@@ -639,7 +643,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       }
       if (documentToken) {
         checkDelivery(documentToken)
-        if (translation === undefined && draftRevision === undefined && onDocumentActions) {
+        if (translation === undefined && draftRevision === undefined && !openpgp && onDocumentActions) {
           void client.listDocumentActions(emailId, documentToken).then(
             (listed) => { if (active.current && currentToken.current === documentToken) onDocumentActions(listed.items) },
             () => undefined,

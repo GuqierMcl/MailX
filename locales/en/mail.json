@@ -815,5 +815,22 @@
   "zoomOut": "Zoom out",
   "resetZoom": "Reset zoom",
   "previousImage": "Previous image",
-  "nextImage": "Next image"
+  "nextImage": "Next image",
+  "openpgpDecrypting": "Decrypting…",
+  "openpgpDecryptFailed": "Couldn't decrypt this message",
+  "openpgpNoSecretKey": "This message is encrypted with OpenPGP, but none of your keys can decrypt it.",
+  "openpgpRecipients": "Encrypted to: {{ids}}",
+  "openpgpImportHint": "If you have the secret key, import it under Settings → End-to-End Encryption.",
+  "openpgpStatus": "OpenPGP",
+  "openpgpDecrypted": "Decrypted",
+  "openpgpUnsigned": "Not signed",
+  "openpgpSignedBy": "Signed by {{signer}}",
+  "openpgpSignerNotSender": "Signed by {{signer}}, which is not the sender's address ({{sender}})",
+  "openpgpSignedWith_expired": "Signed by {{signer}} with a key that has expired",
+  "openpgpSignedWith_revoked": "Signed by {{signer}} with a key that has been revoked",
+  "openpgpUnknownSigner": "Signed by a key you haven't imported",
+  "openpgpUnknownSignerId": "Signed by a key you haven't imported ({{id}})",
+  "openpgpBadSignature": "The signature doesn't match. The message may have been changed.",
+  "openpgpCheckFailed": "Couldn't check this message's signature",
+  "openpgpUnencryptedText": "This message also has text that wasn't encrypted. It isn't shown here."
 }

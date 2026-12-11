@@ -29,17 +29,17 @@ fn t0() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 10, 23, 12, 0, 0).unwrap()
 }
 
-fn id() -> String {
+pub(super) fn id() -> String {
     Uuid::new_v4().to_string()
 }
 
-struct Fx {
+pub(super) struct Fx {
     dir: TempDir,
-    core: MailxCore,
+    pub(super) core: MailxCore,
     clock: Clock,
     events: Arc<Mutex<Vec<CoreEvent>>>,
     tls: TestTls,
-    secrets: Arc<MemorySecrets>,
+    pub(super) secrets: Arc<MemorySecrets>,
 }
 
 fn open_core(
@@ -67,7 +67,7 @@ fn open_core(
     (core, events)
 }
 
-fn fixture() -> Fx {
+pub(super) fn fixture() -> Fx {
     fixture_with(Timeouts::for_tests(Duration::from_millis(500)))
 }
 
@@ -88,7 +88,7 @@ fn fixture_with(timeouts: Timeouts) -> Fx {
 }
 
 impl Fx {
-    async fn server(&self, change: impl FnOnce(&mut Script)) -> (u16, Seen) {
+    pub(super) async fn server(&self, change: impl FnOnce(&mut Script)) -> (u16, Seen) {
         let mut script = Script::new(Mode::Implicit(self.tls.server.clone()));
         script.password = PASSWORD;
         change(&mut script);
@@ -106,7 +106,7 @@ impl Fx {
         value
     }
 
-    fn account(&self, email: &str, smtp_port: u16) -> Account {
+    pub(super) fn account(&self, email: &str, smtp_port: u16) -> Account {
         let imap = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -122,7 +122,7 @@ impl Fx {
             .unwrap()
     }
 
-    fn draft(&self, account: &Account) -> Draft {
+    pub(super) fn draft(&self, account: &Account) -> Draft {
         self.draft_from(account, None)
     }
 
@@ -189,6 +189,7 @@ impl Fx {
             expected_revision: draft.revision,
             client_mutation_id: id(),
             scheduled_at: None,
+            openpgp: None,
         }
     }
 

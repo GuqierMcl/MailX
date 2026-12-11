@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     AppError, AppearanceSettings, BodyBinding, DraftBodyBinding, ErrorCode, MailxCore,
-    mail::render::InlineImage, settings::mail_body_css,
+    OpenPgpBodyBinding, mail::render::InlineImage, settings::mail_body_css,
 };
 
 /// Default lifetime of a single-reading isolated body document token.
@@ -71,13 +71,16 @@ pub fn prune_body_tokens<T>(
 
 /// Unified reader source shared across isolated host body protocols.
 ///
-/// Both received emails and draft previews share token lifecycle, CSP, and
-/// resource routing while keeping their core bindings distinct; a draft can
-/// never fetch remote images or address inline parts by index.
+/// Received emails, draft previews and decrypted OpenPGP messages share token
+/// lifecycle, CSP, and resource routing while keeping their core bindings
+/// distinct; a draft can never fetch remote images or address inline parts by
+/// index, and a decrypted message (held only in memory, docs/architecture/openpgp.md)
+/// never fetches remote images and is never translated.
 #[derive(Clone)]
 pub enum BodySource {
     Email(BodyBinding),
     Draft(DraftBodyBinding),
+    OpenPgp(OpenPgpBodyBinding),
 }
 
 impl From<BodyBinding> for BodySource {
@@ -92,6 +95,12 @@ impl From<DraftBodyBinding> for BodySource {
     }
 }
 
+impl From<OpenPgpBodyBinding> for BodySource {
+    fn from(binding: OpenPgpBodyBinding) -> Self {
+        Self::OpenPgp(binding)
+    }
+}
+
 fn missing() -> AppError {
     AppError::new(ErrorCode::NotFound)
 }
@@ -101,6 +110,7 @@ impl BodySource {
         match self {
             Self::Email(binding) => binding.email_id(),
             Self::Draft(binding) => binding.draft_id(),
+            Self::OpenPgp(binding) => binding.email_id(),
         }
     }
 
@@ -108,6 +118,7 @@ impl BodySource {
         match self {
             Self::Email(binding) => binding.account_id(),
             Self::Draft(binding) => binding.account_id(),
+            Self::OpenPgp(binding) => binding.account_id(),
         }
     }
 
@@ -120,7 +131,7 @@ impl BodySource {
     pub fn email(&self) -> Result<BodyBinding, AppError> {
         match self {
             Self::Email(binding) => Ok(binding.clone()),
-            Self::Draft(_) => Err(missing()),
+            Self::Draft(_) | Self::OpenPgp(_) => Err(missing()),
         }
     }
 
@@ -128,6 +139,7 @@ impl BodySource {
         match self {
             Self::Email(binding) => Ok(core.body_document_bound(binding.clone()).await?.html),
             Self::Draft(binding) => core.draft_body_document(binding.clone()).await,
+            Self::OpenPgp(binding) => core.openpgp_body_document(binding.clone()).await,
         }
     }
 
@@ -138,6 +150,7 @@ impl BodySource {
                 .await?
                 .links),
             Self::Draft(binding) => core.draft_body_links(binding.clone()).await,
+            Self::OpenPgp(binding) => core.openpgp_body_links(binding.clone()).await,
         }
     }
 
@@ -147,7 +160,7 @@ impl BodySource {
                 core.body_link(binding.email_id().to_owned(), index, Some(binding.clone()))
                     .await
             }
-            Self::Draft(_) => self
+            Self::Draft(_) | Self::OpenPgp(_) => self
                 .links(core)
                 .await?
                 .get(index)
@@ -160,6 +173,7 @@ impl BodySource {
         match self {
             Self::Email(binding) => core.body_part(binding.clone(), cid).await,
             Self::Draft(binding) => core.draft_body_part(binding.clone(), cid).await,
+            Self::OpenPgp(binding) => core.openpgp_body_part(binding.clone(), cid).await,
         }
     }
 
@@ -172,6 +186,7 @@ impl BodySource {
             Self::Email(binding) => core.body_part_at(binding.clone(), index).await,
             // Drafts always name their images by Content-ID.
             Self::Draft(_) => Err(missing()),
+            Self::OpenPgp(binding) => core.openpgp_body_part_at(binding.clone(), index).await,
         }
     }
 }

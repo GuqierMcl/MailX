@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/sidebar'
 import type { MailxClient } from '@/lib/mailx-client'
 import { SecurityPane } from './security-pane'
+import { EncryptionPane } from './encryption-pane'
 import { AiPane } from './ai-pane'
 import { TranslationPane } from './translation-pane'
 import { AppearancePane } from './appearance-pane'
@@ -36,7 +37,7 @@ import { ShortcutsPane } from './shortcuts-pane'
 import { cn } from '@/lib/utils'
 
 /** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
-export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'tags' | 'security' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
+export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
 /** Where the dialog opens. */
 export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab }
 
@@ -78,6 +79,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
         { id: 'tags', name: t('settings:tags'), icon: Tag01Icon },
         { id: 'localFolders', name: t('settings:localFolders'), icon: HardDriveIcon },
         { id: 'security', name: t('settings:security'), icon: Shield01Icon },
+        { id: 'encryption', name: t('settings:encryption'), icon: SquareLock02Icon },
       ],
     },
     { id: 'integrations', heading: t('settings:groupIntegrations'), items: [
@@ -184,6 +186,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
               {section === 'localFolders' && <LocalFoldersPane client={client} />}
               {section === 'tags' && <TagsPane client={client} />}
               {section === 'security' && <SecurityPane client={client} />}
+              {section === 'encryption' && <EncryptionPane client={client} />}
               {section === 'translation' && <TranslationPane client={client} onNavigate={selectSection} />}
               {section === 'ai' && <AiPane client={client} assistantChat />}
               {section === 'mcp' && <McpPane client={client} />}

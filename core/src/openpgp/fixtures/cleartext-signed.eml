@@ -1,0 +1,28 @@
+From: GnuPG Test <gnupg-test@example.com>
+To: GnuPG Test <gnupg-test@example.com>
+Subject: Cleartext signed
+Message-ID: <pgp-signed@example.com>
+Date: Tue, 08 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Clear and signed.
+- - dashed line
+
+-----BEGIN PGP SIGNATURE-----
+
+iQGzBAEBCgAdFiEEAY3TVJOREbRYBmCATjpSLstYFu4FAmsYrwwACgkQTjpSLstY
+Fu68fgv/SN6qVPSvd7Gb1BQlPid1zYDjK18HUeI6uarRh77Bxl5ilNAg9ws12DHE
+c2Yde6Xbdw8zwcU/p7S7SXOId0USUMPjYyTBvy5vAWvctj598lsQVuC/REP5VDfb
+I08i2dDY6wTRspWH8w+L+RFqjPOjQC4Gld1un/u3+MOgtsV0N2k47GD6C8KQlM0t
+UGCPUEMLzsCRcauL1QN7NVcDAl383wj8sfwLdUpYHP9sco/7Ohqmh7kGT5dfCQKG
+/Av070E2Us7zemMiT5aonG2fMp5au363G2b+VHeNO/o2C8DAvILOKtTrOYVzwEkp
+3Hf/sfdILVrlO9ZChvFJrxf5Aee7Zh8gcpmRG8SkXoRR82pUbBxIhjLmaBsgyo7K
+yfXOm60bY96gbhdUkYHHplLGXcFMIATJUZo4CiO55mx8X2RbYzjcKW4vuossBLOq
+/4B5Ytmg3MYbaFt+QUU0ZL+NDio9c3rlU8MBNl3mZip1Hk/L85F+IEa3nX15uh/C
+7rMjH/2N
+=IdEC
+-----END PGP SIGNATURE-----

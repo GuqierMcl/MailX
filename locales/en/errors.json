@@ -92,5 +92,14 @@
   "syncTls": "Cannot establish a secure connection to the sync backend. Check TLS settings.",
   "syncCertificate": "The sync backend's certificate is not trusted by the system. Test the connection to inspect its fingerprint.",
   "syncTimeout": "The sync backend took too long to respond. Try again later.",
-  "syncUnavailable": "The sync backend is temporarily unavailable or over quota. Try again later."
+  "syncUnavailable": "The sync backend is temporarily unavailable or over quota. Try again later.",
+  "openPgpNoKeys": "No usable OpenPGP key was found.",
+  "openPgpKeyTooLarge": "This key file is too large to import.",
+  "openPgpPassphraseRequired": "This secret key is password protected. Enter its password.",
+  "openPgpWrongPassphrase": "The password doesn't unlock this secret key.",
+  "openPgpNoSecretKey": "None of your keys can decrypt this message.",
+  "openPgpDecryptFailed": "This message can't be decrypted. It may be damaged or use an unsupported format.",
+  "openPgpLookupFailed": "Couldn't look up keys online. Check your network or proxy settings.",
+  "openPgpRecipientKeyMissing": "Some recipients have no usable public key, so this message can't be sent encrypted.",
+  "openPgpSenderKeyMissing": "The sending address has no usable personal key to sign or encrypt with."
 }

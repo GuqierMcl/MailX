@@ -49,6 +49,15 @@ To have a message go out at a later time, click the clock button to the right of
 Scheduled sends run locally in MailX. Keep MailX running (or minimized to the background) so messages go out on time; if MailX is closed at the scheduled time, they are sent the next time you open the app.
 :::
 
+## Encrypting and signing
+
+If the address you send from has a personal OpenPGP key (see [Settings](settings.md#openpgp-keys)), the bottom bar shows an OpenPGP button. Use it to encrypt or sign this message; new messages start with the defaults you chose for the address.
+
+- **Encrypt**: only recipients whose public key you have, and you, can read the message, and its subject is hidden from everyone else. If a recipient has no public key, MailX says who and does not send until you add their key or turn encryption off; it never sends the message unencrypted on its own. Bcc recipients stay hidden from the other recipients.
+- **Sign**: recipients with OpenPGP can check that the message is from you and unchanged. Others see an extra `OpenPGP_signature.asc` attachment.
+- Encrypted messages have no preview in Outbox and Sent, and their text isn't searchable.
+- Messages sent through MCP or the built-in assistant are not encrypted or signed.
+
 ## Outbox and Sent
 
 - **Outbox**: shows messages that are queued, scheduled to send later, failed or have an uncertain outcome.

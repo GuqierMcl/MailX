@@ -209,6 +209,7 @@ async fn stale_open_and_queued_drafts_fail_before_file_io() {
                 expected_revision: f.draft.revision,
                 client_mutation_id: uuid::Uuid::new_v4().to_string(),
                 scheduled_at: None,
+                openpgp: None,
             },
             30,
         )

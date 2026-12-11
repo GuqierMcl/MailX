@@ -1,0 +1,27 @@
+From: GnuPG Test <gnupg-test@example.com>
+To: GnuPG Test <gnupg-test@example.com>
+Subject: Inline
+Message-ID: <pgp-inline@example.com>
+Date: Tue, 08 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=us-ascii
+
+Before the block.
+
+-----BEGIN PGP MESSAGE-----
+
+hQGMAzZt6jsnfUcXAQv+PGNlf2Fyx9e9w6TInmOUQDnLvGU9vrFwY/DY94mfZCjr
+WKCk2YrpYQwQuzDoy1q7pHgi4RDfi3y+mQxwA1U/qXIZYLwNFc0xcu/PKhe5mdag
+03jCkwSI7A7+liOXi8lYlylZ3KwH1JOTsq6syYObhO6mlc8LFS6A5R4fZVzFvSW6
+Xd2VnZVfzAeMNfInZVL+MfMo3SinVdWHfK82rYUu2n5kvkkWilDouuKOhdpgjygB
+Uawg1yRVS3ttMhLYebBxcBt2trhRmknH4zZCYDaee7sTABE/73zZkJWiWx/HNjdq
+XVz1iJrgV2eXhx2Xeup0GYwJWjpCItJN+F4aq0D2WJXNcELrl7jfVfQ0KXVRiA06
+2Vu/IkKUG2cn6Jz3pnNXWP1CmHE8XV2jnuc1VJyTqUkG3YH7ZF8uJZEXFYEhtN/x
+ExkaTThuTBqLSPgBCZ7j1P0w5w8zaoOXpMvApoNZcTf/n1DAwNigaGIHQryn33Ae
+e6HYvOLLp0Smno0p5o100lQB1ZW/w8U0Oa/1al7EieVbIkcabvuHaJIDBVsU/8dN
+LHfA0umZmTVAPaiYBxDW7h8oKbu3pDfZ/aZg/ANpFnIY5dLYEfraCXDjeB72AXKk
+powI6OU=
+=NWOu
+-----END PGP MESSAGE-----
+
+After the block.

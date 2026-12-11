@@ -92,5 +92,14 @@
   "syncTls": "无法与同步后端建立安全连接，请检查证书或加密设置。",
   "syncCertificate": "同步后端的证书不受系统信任，请测试连接并核对指纹后再决定是否信任。",
   "syncTimeout": "同步后端响应超时，请稍后重试。",
-  "syncUnavailable": "同步后端暂时不可用或配额不足，请稍后重试。"
+  "syncUnavailable": "同步后端暂时不可用或配额不足，请稍后重试。",
+  "openPgpNoKeys": "没有找到可用的 OpenPGP 密钥。",
+  "openPgpKeyTooLarge": "密钥文件太大，无法导入。",
+  "openPgpPassphraseRequired": "这个私钥受密码保护，请输入密码。",
+  "openPgpWrongPassphrase": "密码不正确，无法解锁私钥。",
+  "openPgpNoSecretKey": "没有能解密这封邮件的私钥。",
+  "openPgpDecryptFailed": "无法解密这封邮件，它可能已损坏或使用了不支持的格式。",
+  "openPgpLookupFailed": "暂时无法在线查找公钥，请检查网络或代理设置。",
+  "openPgpRecipientKeyMissing": "有收件人没有可用的公钥，无法加密发送。",
+  "openPgpSenderKeyMissing": "发件地址没有可用的个人密钥，无法签名或加密。"
 }

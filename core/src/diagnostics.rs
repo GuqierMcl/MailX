@@ -246,6 +246,8 @@ pub enum UiArea {
     Assistant,
     ContactCard,
     E2eeSync,
+    /// The OpenPGP decryption panel in the reader.
+    OpenPgp,
 }
 
 /// Runs an optional add-on of reading (quote folding, date detection, calendar

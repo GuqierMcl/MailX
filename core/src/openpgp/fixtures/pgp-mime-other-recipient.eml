@@ -1,0 +1,35 @@
+From: GnuPG Test <gnupg-test@example.com>
+To: GnuPG Test <gnupg-test@example.com>
+Subject: Not for you
+Message-ID: <pgp-fixture@example.com>
+Date: Tue, 08 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="outer"
+
+This is an OpenPGP/MIME encrypted message (RFC 4880 and 3156)
+--outer
+Content-Type: application/pgp-encrypted
+Content-Description: PGP/MIME version identification
+
+Version: 1
+
+--outer
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Description: OpenPGP encrypted message
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+hF4DY/64t2LRMM4SAQdAh9qTBQ4OPXGxqcAbsP9olnWo98kWCoq7lpdEeZqGyE4w
+ESgbVB69Rloo47Rrk2PkY/QVFVhDE10fyGTtk2whLvqdi8Hc1dxK1IHK/WoqOS97
+0sCIAekCs6pbKqFLtZNyZtd4qr3r/tGh8b07yiQZzY9Yjf3iS6AFlXoqGZkKe0Q7
+Y1GCCAiOzo9ugZVn+Chtjsr9BRYaJ7uMuUo0bjgiqYbmu61rwHkYyVBCPZuhnMS5
+e4fCzMYPIclU/h9NPG2DeQaJv9wGggKowp+CCdux/RRWUwoyE91G7bXC2GtEV+u3
+tUNhAofOvyy+1B9EgLYN0PBhjf0w8QprUSdpJ+uJoGf+uSa+zgQpOWFcbdpCWrAQ
+CR9ufGVyycyMg8PCIhBES8+tnATTDIDvBCTBa8/ulGR5SzX0H/cS9Xtg91PpW6uq
+/7BT3aDJPwx1bpt14E25uvCTjUNIsNl9qx5llBnpDpOj023NkVNqUlRGPY5PlBfo
+0Mpn49eaAanLxeUHz3arY3B0nJpUkARKKLfokRl4znkhMUvEfIRlHKXdgw==
+=80km
+-----END PGP MESSAGE-----
+
+--outer--

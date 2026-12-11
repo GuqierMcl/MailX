@@ -764,5 +764,22 @@
   "zoomOut": "缩小",
   "resetZoom": "重置缩放",
   "previousImage": "上一张图片",
-  "nextImage": "下一张图片"
+  "nextImage": "下一张图片",
+  "openpgpDecrypting": "正在解密…",
+  "openpgpDecryptFailed": "无法解密这封邮件",
+  "openpgpNoSecretKey": "这封邮件使用 OpenPGP 加密，但你的密钥都无法解密。",
+  "openpgpRecipients": "加密给：{{ids}}",
+  "openpgpImportHint": "如果你有对应的私钥，请在设置 → 端到端加密中导入。",
+  "openpgpStatus": "OpenPGP",
+  "openpgpDecrypted": "已解密",
+  "openpgpUnsigned": "未签名",
+  "openpgpSignedBy": "由 {{signer}} 签名",
+  "openpgpSignerNotSender": "由 {{signer}} 签名，但这不是发件人的地址（{{sender}}）",
+  "openpgpSignedWith_expired": "由 {{signer}} 签名，但该密钥已过期",
+  "openpgpSignedWith_revoked": "由 {{signer}} 签名，但该密钥已吊销",
+  "openpgpUnknownSigner": "由你尚未导入的密钥签名",
+  "openpgpUnknownSignerId": "由你尚未导入的密钥签名（{{id}}）",
+  "openpgpBadSignature": "签名不匹配，邮件可能已被改动。",
+  "openpgpCheckFailed": "无法检查这封邮件的签名",
+  "openpgpUnencryptedText": "这封邮件中还有未加密的文字，这里没有显示。"
 }
