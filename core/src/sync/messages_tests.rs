@@ -1294,12 +1294,18 @@ async fn every_completed_folder_rejection_continues_on_the_same_connection() {
             ));
         }
         let index = if rejected_step >= 3 { 4 } else { rejected_step };
-        inbox.truncate(index + 1);
+        // A rejected STATUS now falls back to EXAMINE for the same folder, so
+        // that case rejects both commands before the folder gives up.
+        let fallback = rejected_step == 0;
+        inbox.truncate(index + if fallback { 2 } else { 1 });
         inbox[index].1 = if rejected_step >= 3 {
             header(2, "Must not commit") + "{tag} NO private rejected contents\r\n"
         } else {
             "{tag} NO private rejected contents\r\n".into()
         };
+        if fallback {
+            inbox[index + 1].1 = "{tag} NO private rejected contents\r\n".into();
+        }
         script.extend(inbox);
         script.extend(folder_commands("Later", 21, &[2]));
         add_headers(&mut script, &[(2, "Later mail")]);
@@ -1351,6 +1357,50 @@ async fn every_completed_folder_rejection_continues_on_the_same_connection() {
         );
         assert!(state.folders.iter().all(|folder| folder.data_revision > 0));
     }
+}
+
+#[tokio::test]
+async fn a_rejected_folder_command_is_attributed_without_server_text() {
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("INBOX", true)]);
+    let mut script = authenticate_commands();
+    let mut inbox = folder_commands("INBOX", 21, &[2]);
+    // STATUS and its EXAMINE fallback are both rejected, so the folder fails.
+    inbox.truncate(2);
+    inbox[0].1 = "{tag} NO private rejected contents\r\n".into();
+    inbox[1].1 = "{tag} BAD private rejected contents\r\n".into();
+    script.extend(inbox);
+    script.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+    let (session, server) = scripted_session(script).await;
+
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink: DiagnosticSink = {
+        let records = records.clone();
+        Arc::new(move |event| records.lock().unwrap().push(event))
+    };
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink, &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        Some(&diagnostics),
+        || async { Err(ImapError::Timeout) },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Partial(_)));
+    server.await.unwrap();
+
+    let records = records.lock().unwrap();
+    let [DiagnosticEvent::SyncFolderFailure { code, command, .. }] = records.as_slice() else {
+        panic!("expected one folder failure event, got {records:?}")
+    };
+    assert_eq!(*code, SyncFailureCode::Protocol);
+    assert_eq!(command.as_deref(), Some("EXAMINE"));
+    assert!(!format!("{records:?}").contains("private"));
 }
 
 #[tokio::test(start_paused = true)]

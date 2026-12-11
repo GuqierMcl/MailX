@@ -174,12 +174,6 @@ impl From<ImapProtocolError> for ImapError {
 /// server-controlled text: the library's parse errors embed the raw response.
 fn read_failure(command: &str, error: &std::io::Error) -> ImapError {
     use std::io::ErrorKind;
-    let verb = command
-        .split_whitespace()
-        .take(2)
-        .filter(|word| word.chars().all(|c| c.is_ascii_uppercase()))
-        .collect::<Vec<_>>()
-        .join(" ");
     let cause = match error.kind() {
         // The library reports undecodable responses as `io::ErrorKind::Other`.
         ErrorKind::Other => "server response could not be parsed",
@@ -191,11 +185,23 @@ fn read_failure(command: &str, error: &std::io::Error) -> ImapError {
         ErrorKind::OutOfMemory => "response exceeded the buffer limit",
         _ => "network error while reading response",
     };
-    ImapError::Protocol(if verb.is_empty() {
-        cause.into()
-    } else {
-        format!("{verb}: {cause}")
+    ImapError::Protocol(match command_verb(command) {
+        Some(verb) => format!("{verb}: {cause}"),
+        None => cause.into(),
     })
+}
+
+/// The leading upper-case verb(s) of a command, such as `STATUS` or
+/// `UID SEARCH`. Command strings are built by this module, so the result names
+/// the operation without quoting any server response.
+fn command_verb(command: &str) -> Option<String> {
+    let verb = command
+        .split_whitespace()
+        .take(2)
+        .filter(|word| word.chars().all(|c| c.is_ascii_uppercase()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!verb.is_empty()).then_some(verb)
 }
 
 async fn step<T, E: Into<ImapError>>(
@@ -219,6 +225,9 @@ pub(crate) struct Session {
     capabilities: Vec<String>,
     compatibility: &'static dyn ProviderCompatibility,
     diagnostics: Option<(DiagnosticSink, DiagnosticContext)>,
+    /// Verb of the last command the server completed with NO/BAD, so a failure
+    /// can be attributed without forwarding any server text.
+    last_rejected_command: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -747,6 +756,7 @@ async fn authenticate(
         capabilities: Vec::new(),
         compatibility: crate::providers::for_imap_host(&login.host),
         diagnostics: None,
+        last_rejected_command: None,
     };
     // The library collector drops tagged NO/BAD. Use the same checked
     // completion boundary as mailbox commands so policy refusals cannot vanish.
@@ -792,6 +802,12 @@ impl Session {
 
     pub(crate) fn compatibility(&self) -> &'static dyn ProviderCompatibility {
         self.compatibility
+    }
+
+    /// The verb of the command the server last completed with NO/BAD, if any.
+    /// Reading it clears it so each rejection is attributed once.
+    pub(crate) fn take_rejected_command(&mut self) -> Option<String> {
+        self.last_rejected_command.take()
     }
 
     /// Whether the server announced a capability atom such as `MOVE`.
@@ -980,9 +996,11 @@ impl Session {
     ) -> Result<(FolderStatus, Option<ExaminedMailbox>), ImapError> {
         match self.status(name).await {
             Ok(status) => return Ok((status, None)),
-            // Only completed OK with unusable data is eligible. Rejections and
-            // broken/incomplete connections retain their normal failure paths.
-            Err(ImapError::Mailbox(_)) => {}
+            // Only a completed OK with unusable data, or a completed NO/BAD, is
+            // eligible. Some servers refuse STATUS for particular folders while
+            // still allowing them to be opened, so read those directly. Broken
+            // or incomplete connections retain their normal failure paths.
+            Err(ImapError::Mailbox(_) | ImapError::Rejected) => {}
             Err(error) => return Err(error),
         }
         let mut mailbox = self.examine(name).await?;
@@ -1589,8 +1607,17 @@ impl Session {
                             Status::Ok if collection_failed => Err(ImapError::Mailbox(
                                 "command returned invalid mailbox data".into(),
                             )),
-                            Status::Ok => Ok(results),
-                            Status::No | Status::Bad => Err(ImapError::Rejected),
+                            Status::Ok => {
+                                // A clean completion ends any earlier rejection:
+                                // only a command rejected since the last success
+                                // can be attributed to this failure.
+                                self.last_rejected_command = None;
+                                Ok(results)
+                            }
+                            Status::No | Status::Bad => {
+                                self.last_rejected_command = command_verb(command);
+                                Err(ImapError::Rejected)
+                            }
                             _ => Err(ImapError::Protocol("unexpected completion status".into())),
                         };
                     }
@@ -2936,11 +2963,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejected_or_interrupted_status_never_attempts_the_fallback() {
+    async fn rejected_status_falls_back_to_examine_but_broken_responses_do_not() {
+        // A completed NO/BAD means the folder may still open, so read it directly.
         for reply in [
             "{tag} NO private\r\n",
             "{tag} BAD private\r\n",
             "* STATUS INBOX (MESSAGES 3 UNSEEN 2)\r\n{tag} NO private\r\n",
+        ] {
+            let (mut session, server) = header_session(vec![
+                ("STATUS".into(), reply.into()),
+                (
+                    "EXAMINE".into(),
+                    "* 2 EXISTS\r\n* OK [UIDVALIDITY 9] valid\r\n{tag} OK\r\n".into(),
+                ),
+                (
+                    "UID SEARCH UNSEEN".into(),
+                    "* SEARCH 7\r\n{tag} OK\r\n".into(),
+                ),
+            ])
+            .await;
+            let (status, examined) = session.status_or_examine("INBOX").await.unwrap();
+            assert_eq!((status.messages, status.unseen), (2, 1));
+            assert!(examined.is_some());
+            server.await.unwrap();
+        }
+        // An incomplete or broken response keeps its normal failure path.
+        for reply in [
             "* STATUS INBOX (MESSAGES 3 UNSEEN 2)\r\n",
             "* BYE private\r\n",
         ] {
@@ -2948,6 +2996,22 @@ mod tests {
             assert!(session.status_or_examine("INBOX").await.is_err());
             server.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_rejected_command_is_named_once_for_diagnostics() {
+        let (mut session, server) = header_session(vec![
+            ("STATUS".into(), "{tag} NO private\r\n".into()),
+            (
+                "EXAMINE".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 9] valid\r\n{tag} BAD private\r\n".into(),
+            ),
+        ])
+        .await;
+        assert!(session.status_or_examine("INBOX").await.is_err());
+        assert_eq!(session.take_rejected_command().as_deref(), Some("EXAMINE"));
+        assert_eq!(session.take_rejected_command(), None);
+        server.await.unwrap();
     }
 
     #[tokio::test]
