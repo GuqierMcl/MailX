@@ -219,6 +219,21 @@ fn write_create_new(destination: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// overwrite. A symbolic link at the destination is refused rather than
 /// followed: the dialog shows the link's name, not where it leads.
 pub(crate) fn write_atomically(destination: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    write_atomically_with_mode(destination, bytes, false)
+}
+
+/// Like [`write_atomically`], for files that hold a secret in readable form
+/// (a recovery phrase): on Unix the file is created owner-only, since the
+/// default umask would otherwise leave it group- and world-readable.
+pub(crate) fn write_atomically_private(destination: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    write_atomically_with_mode(destination, bytes, true)
+}
+
+fn write_atomically_with_mode(
+    destination: &Path,
+    bytes: &[u8],
+    owner_only: bool,
+) -> Result<(), AppError> {
     let directory = destination.parent().ok_or_else(storage_error)?;
     let name = destination.file_name().ok_or_else(storage_error)?;
     match fs::symlink_metadata(destination) {
@@ -235,10 +250,19 @@ pub(crate) fn write_atomically(destination: &Path, bytes: &[u8]) -> Result<(), A
         Uuid::new_v4()
     ));
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // A recovery phrase is a password in readable form; the default umask
+        // would leave the file readable by other users on the same machine.
+        #[cfg(unix)]
+        if owner_only {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        // Windows has no equivalent mode on creation: ACLs inherit from the
+        // destination folder, so there is nothing to tighten here.
+        #[cfg(not(unix))]
+        let _ = owner_only;
+        let mut file = options.open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);

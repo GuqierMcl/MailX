@@ -28,6 +28,7 @@ import { errorDetail, errorText } from '@/i18n/errors'
 import { supports } from '@/lib/host/capabilities'
 import type { MailxClient } from '@/lib/mailx-client'
 import { e2eeSyncKeys, invalidateSyncedCaches } from '@/lib/query-client'
+import { recoveryKeyText } from '@/lib/recovery-key'
 import { cn } from '@/lib/utils'
 import { ProxyPasswordFields, ProxyRows } from './proxy-rows'
 import {
@@ -434,6 +435,19 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const [nextPassConfirm, setNextPassConfirm] = useState('')
   const [changePassError, setChangePassError] = useState<unknown>(null)
 
+  // Recovery key: viewing it (passphrase first) and resetting a forgotten passphrase
+  const [recoveryOpen, setRecoveryOpen] = useState(false)
+  const [recoveryPass, setRecoveryPass] = useState('')
+  const [recoveryWords, setRecoveryWords] = useState<string[] | null>(null)
+  const [recoveryCopyState, setRecoveryCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const [recoverySaved, setRecoverySaved] = useState(false)
+  const [recoveryError, setRecoveryError] = useState<unknown>(null)
+  const [resetPassOpen, setResetPassOpen] = useState(false)
+  const [resetRecoveryKey, setResetRecoveryKey] = useState('')
+  const [resetNextPass, setResetNextPass] = useState('')
+  const [resetNextPassConfirm, setResetNextPassConfirm] = useState('')
+  const [resetPassError, setResetPassError] = useState<unknown>(null)
+
   // Local `.mailxbak` backup dialogs
   const [exportDialogOpen, setExportDialogOpen] = useState(false)
   const [exportPass, setExportPass] = useState('')
@@ -441,7 +455,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false)
   const [exportError, setExportError] = useState<unknown>(null)
   const [pickedBackup, setPickedBackup] = useState<E2eePickedBackup | null>(null)
+  // `.mailxbak` archives open with either their passphrase or their recovery key.
+  const [importUnlockMode, setImportUnlockMode] = useState<'passphrase' | 'recoveryKey'>('passphrase')
   const [importPass, setImportPass] = useState('')
+  const [importRecoveryKey, setImportRecoveryKey] = useState('')
   const [importPreview, setImportPreview] = useState<E2eeMergePreview | null>(null)
   const [importStrategy, setImportStrategy] = useState<E2eeMergeStrategy>('merge')
   const [importOutcome, setImportOutcome] = useState<E2eeBackupImportOutcome | null>(null)
@@ -642,6 +659,53 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
     onError: (err) => setChangePassError(err),
   })
 
+  const recoveryKeyMutation = useMutation({
+    mutationFn: () => client.e2eeSyncRecoveryKey({ passphrase: recoveryPass }),
+    onSuccess: (result) => {
+      setRecoveryError(null)
+      setRecoveryCopyState('idle')
+      setRecoveryWords(result.words)
+    },
+    onError: (err) => {
+      setRecoveryWords(null)
+      setRecoveryError(err)
+    },
+  })
+
+  const resetPassMutation = useMutation({
+    mutationFn: () =>
+      client.e2eeSyncResetPassphrase({
+        recoveryKey: resetRecoveryKey,
+        newPassphrase: resetNextPass,
+      }),
+    onSuccess: (next) => {
+      setResetPassError(null)
+      setActionError(null)
+      setResetPassOpen(false)
+      setResetRecoveryKey('')
+      setResetNextPass('')
+      setResetNextPassConfirm('')
+      setNoticeText(t('syncBackup.passphraseResetNotice'))
+      updateCachedStatus(next)
+      invalidateSyncedCaches(queryClient)
+    },
+    onError: (err) => {
+      // A rejected push leaves the core on the old passphrase; re-read the real
+      // phase so the page never shows a state the backend does not have.
+      setResetPassError(err)
+      void queryClient.invalidateQueries({ queryKey: e2eeSyncKeys.status() })
+    },
+  })
+
+  const saveRecoveryKeyMutation = useMutation({
+    mutationFn: (text: string) => client.saveSyncRecoveryKey(text),
+    onSuccess: (outcome) => {
+      // The page-level notice sits behind the modal, so confirm inside it too.
+      setRecoverySaved(outcome === 'saved')
+    },
+    onError: (err) => setRecoveryError(err),
+  })
+
   const clearRemoteSecretsMutation = useMutation({
     mutationFn: () => client.e2eeSyncClearRemoteSecrets(),
     onSuccess: (next) => {
@@ -678,7 +742,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       setActionError(null)
       if (picked) {
         setPickedBackup(picked)
+        // A second archive must not inherit the first one's unlock material.
+        setImportUnlockMode('passphrase')
         setImportPass('')
+        setImportRecoveryKey('')
         setImportPreview(null)
         setImportStrategy('merge')
         setImportOutcome(null)
@@ -688,12 +755,17 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
     onError: (err) => setActionError(err),
   })
 
+  const importUnlock =
+    importUnlockMode === 'recoveryKey'
+      ? { recoveryKey: importRecoveryKey }
+      : { passphrase: importPass }
+
   const previewBackupMutation = useMutation({
     mutationFn: () => {
       if (!pickedBackup) throw new Error('no backup selected')
       return client.e2eeBackupPreview({
         backupToken: pickedBackup.backupToken,
-        passphrase: importPass,
+        ...importUnlock,
       })
     },
     onSuccess: (preview) => {
@@ -709,7 +781,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       if (!pickedBackup) throw new Error('no backup selected')
       return client.e2eeBackupImport({
         backupToken: pickedBackup.backupToken,
-        passphrase: importPass,
+        ...importUnlock,
         strategy: importStrategy,
       })
     },
@@ -719,7 +791,9 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       setImportOutcome(outcome)
       setPickedBackup(null)
       setImportPreview(null)
+      setImportUnlockMode('passphrase')
       setImportPass('')
+      setImportRecoveryKey('')
       setNoticeText(t('syncBackup.backupImportedNotice', { count: outcome.appliedRecords }))
       invalidateSyncedCaches(queryClient)
       void queryClient.invalidateQueries({ queryKey: e2eeSyncKeys.status() })
@@ -1038,6 +1112,22 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     }}
                   >
                     {t('syncBackup.changePassphrase')}
+                  </button>
+                )}
+                {isUnlocked && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
+                    onClick={() => {
+                      setRecoveryError(null)
+                      setRecoveryPass('')
+                      setRecoveryWords(null)
+                      setRecoveryCopyState('idle')
+                      setRecoveryOpen(true)
+                    }}
+                  >
+                    {t('syncBackup.recoveryKeyOpen')}
                   </button>
                 )}
                 {isUnlocked && (
@@ -1970,6 +2060,17 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 onChange={(e) => setUnlockPassphrase(e.target.value)}
               />
             </ModalField>
+            <button
+              type="button"
+              className="self-start text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+              onClick={() => {
+                setUnlockDialogOpen(false)
+                setResetPassError(null)
+                setResetPassOpen(true)
+              }}
+            >
+              {t('syncBackup.recoveryKeyForgot')}
+            </button>
           </div>
           <DialogFooter>
             <Button
@@ -2178,6 +2279,220 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         </DialogContent>
       </Dialog>
 
+      {/* Recovery Key Dialog: the passphrase gates it, then the words appear */}
+      <Dialog
+        open={recoveryOpen}
+        onOpenChange={(open) => {
+          if (!open && !recoveryKeyMutation.isPending) {
+            setRecoveryOpen(false)
+            setRecoveryPass('')
+            setRecoveryWords(null)
+            setRecoveryCopyState('idle')
+            setRecoverySaved(false)
+            setRecoveryError(null)
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t('syncBackup.recoveryKeyDialogTitle')}</DialogTitle>
+            <DialogDescription>{t('syncBackup.recoveryKeyDialogDesc')}</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            {recoveryError != null && <ErrorNotice message={errorText(recoveryError)} />}
+            {recoveryWords === null ? (
+              <>
+                <p className="text-xs text-muted-foreground">{t('syncBackup.recoveryKeyPassphraseHint')}</p>
+                <Input
+                  id="e2ee-recovery-passphrase"
+                  type="password"
+                  value={recoveryPass}
+                  aria-label={t('syncBackup.recoveryKeyPassphraseLabel')}
+                  placeholder={t('syncBackup.passphrasePlaceholder')}
+                  autoComplete="off"
+                  onChange={(e) => setRecoveryPass(e.target.value)}
+                />
+              </>
+            ) : (
+              <>
+                <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+                  {t('syncBackup.recoveryKeyWarning')}
+                </p>
+                <div
+                  data-testid="e2ee-recovery-words"
+                  className="max-h-56 overflow-y-auto rounded-lg bg-muted/50 px-3 py-2.5 font-mono text-[13px] leading-relaxed break-words select-all"
+                >
+                  {recoveryWords.join(' ')}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {t('syncBackup.recoveryKeyWordCount', { count: recoveryWords.length })}
+                </p>
+              </>
+            )}
+          </div>
+          <DialogFooter>
+            {recoveryWords === null ? (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={recoveryKeyMutation.isPending}
+                  onClick={() => {
+                    setRecoveryOpen(false)
+                    setRecoveryPass('')
+                    setRecoveryError(null)
+                  }}
+                >
+                  {t('syncBackup.cancel')}
+                </Button>
+                <Button
+                  type="button"
+                  disabled={recoveryKeyMutation.isPending || recoveryPass.length === 0}
+                  onClick={() => recoveryKeyMutation.mutate()}
+                >
+                  {recoveryKeyMutation.isPending
+                    ? t('syncBackup.recoveryKeyShowing')
+                    : t('syncBackup.recoveryKeyShowButton')}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setRecoveryOpen(false)
+                    setRecoveryPass('')
+                    setRecoveryWords(null)
+                    setRecoveryCopyState('idle')
+                    setRecoverySaved(false)
+                  }}
+                >
+                  {t('syncBackup.recoveryKeyDone')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(recoveryWords.join(' '))
+                      setRecoveryCopyState('copied')
+                    } catch {
+                      setRecoveryCopyState('failed')
+                    }
+                  }}
+                >
+                  {recoveryCopyState === 'copied'
+                    ? t('syncBackup.recoveryKeyCopied')
+                    : t('syncBackup.recoveryKeyCopy')}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() =>
+                    saveRecoveryKeyMutation.mutate(recoveryKeyText(recoveryWords))
+                  }
+                  disabled={saveRecoveryKeyMutation.isPending}
+                >
+                  {saveRecoveryKeyMutation.isPending
+                    ? t('syncBackup.recoveryKeySaving')
+                    : t('syncBackup.recoveryKeySave')}
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+          {recoveryCopyState === 'failed' && (
+            <p className="text-xs text-destructive">{t('syncBackup.recoveryKeyCopyFailed')}</p>
+          )}
+          {recoverySaved && (
+            <p data-testid="e2ee-recovery-saved" className="text-xs text-emerald-700 dark:text-emerald-300">
+              {t('syncBackup.recoveryKeySavedNotice')}
+            </p>
+          )}
+          {recoveryWords !== null && (
+            <p className="text-xs text-muted-foreground">{t('syncBackup.recoveryKeyFileHint')}</p>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Reset Passphrase With Recovery Key Dialog */}
+      <Dialog
+        open={resetPassOpen}
+        onOpenChange={(open) => {
+          if (!open && !resetPassMutation.isPending) {
+            setResetPassOpen(false)
+            setResetRecoveryKey('')
+            setResetNextPass('')
+            setResetNextPassConfirm('')
+            setResetPassError(null)
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('syncBackup.resetPassphraseTitle')}</DialogTitle>
+            <DialogDescription>{t('syncBackup.resetPassphraseDesc')}</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            {resetPassError != null && <ErrorNotice message={errorText(resetPassError)} />}
+            <textarea
+              id="e2ee-reset-recovery-key"
+              aria-label={t('syncBackup.recoveryKey')}
+              value={resetRecoveryKey}
+              placeholder={t('syncBackup.recoveryKeyPlaceholder')}
+              autoComplete="off"
+              spellCheck={false}
+              rows={3}
+              className="w-full resize-none rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-[13px] leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              onChange={(e) => setResetRecoveryKey(e.target.value)}
+            />
+            <Input
+              type="password"
+              value={resetNextPass}
+              aria-label={t('syncBackup.newPassphrasePlaceholder')}
+              placeholder={t('syncBackup.newPassphrasePlaceholder')}
+              autoComplete="off"
+              onChange={(e) => setResetNextPass(e.target.value)}
+            />
+            <Input
+              type="password"
+              value={resetNextPassConfirm}
+              aria-label={t('syncBackup.confirmPassphrasePlaceholder')}
+              placeholder={t('syncBackup.confirmPassphrasePlaceholder')}
+              autoComplete="off"
+              onChange={(e) => setResetNextPassConfirm(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={resetPassMutation.isPending}
+              onClick={() => {
+                setResetPassOpen(false)
+                setResetRecoveryKey('')
+                setResetNextPass('')
+                setResetNextPassConfirm('')
+                setResetPassError(null)
+              }}
+            >
+              {t('syncBackup.cancel')}
+            </Button>
+            <Button
+              type="button"
+              disabled={
+                resetPassMutation.isPending ||
+                resetRecoveryKey.trim().length === 0 ||
+                resetNextPass.length === 0 ||
+                resetNextPass !== resetNextPassConfirm
+              }
+              onClick={() => resetPassMutation.mutate()}
+            >
+              {t('syncBackup.resetPassphraseButton')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Export Local Encrypted Backup Dialog */}
       <Dialog
         open={exportDialogOpen}
@@ -2254,7 +2569,9 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         onOpenChange={(open) => {
           if (!open && !previewBackupMutation.isPending && !importBackupMutation.isPending) {
             setPickedBackup(null)
+            setImportUnlockMode('passphrase')
             setImportPass('')
+            setImportRecoveryKey('')
             setImportPreview(null)
             setImportError(null)
           }
@@ -2275,13 +2592,38 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           {importError != null && <ErrorNotice message={errorText(importError)} />}
           {!importPreview ? (
             <div className="flex flex-col gap-3">
-              <Input
-                type="password"
-                value={importPass}
-                placeholder={t('syncBackup.backupPassphrasePlaceholder')}
-                autoComplete="off"
-                onChange={(e) => setImportPass(e.target.value)}
+              <SettingsSegmentedControl
+                ariaLabel={t('syncBackup.unlockModeLabel')}
+                value={importUnlockMode}
+                options={[
+                  { value: 'passphrase', label: t('syncBackup.passphraseLabel') },
+                  { value: 'recoveryKey', label: t('syncBackup.recoveryKey') },
+                ]}
+                onChange={(mode) => {
+                  setImportUnlockMode(mode)
+                  setImportError(null)
+                }}
               />
+              {importUnlockMode === 'passphrase' ? (
+                <Input
+                  type="password"
+                  value={importPass}
+                  placeholder={t('syncBackup.backupPassphrasePlaceholder')}
+                  autoComplete="off"
+                  onChange={(e) => setImportPass(e.target.value)}
+                />
+              ) : (
+                <textarea
+                  aria-label={t('syncBackup.recoveryKey')}
+                  value={importRecoveryKey}
+                  placeholder={t('syncBackup.recoveryKeyPlaceholder')}
+                  autoComplete="off"
+                  spellCheck={false}
+                  rows={3}
+                  className="w-full resize-none rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-[13px] leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  onChange={(e) => setImportRecoveryKey(e.target.value)}
+                />
+              )}
             </div>
           ) : (
             <div className="flex flex-col gap-3 text-sm">
@@ -2305,7 +2647,9 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
               disabled={previewBackupMutation.isPending || importBackupMutation.isPending}
               onClick={() => {
                 setPickedBackup(null)
+                setImportUnlockMode('passphrase')
                 setImportPass('')
+                setImportRecoveryKey('')
                 setImportPreview(null)
                 setImportError(null)
               }}
@@ -2315,7 +2659,12 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             {!importPreview ? (
               <Button
                 type="button"
-                disabled={previewBackupMutation.isPending || importPass.length === 0}
+                disabled={
+                  previewBackupMutation.isPending ||
+                  (importUnlockMode === 'recoveryKey'
+                    ? importRecoveryKey.trim().length === 0
+                    : importPass.length === 0)
+                }
                 onClick={() => previewBackupMutation.mutate()}
               >
                 {t('syncBackup.decryptPreviewButton')}

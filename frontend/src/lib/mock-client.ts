@@ -3498,6 +3498,37 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       emitE2eeSync(0)
       return structuredClone(e2eeSyncStatusState)
     },
+    async e2eeSyncRecoveryKey(request) {
+      if (!request.passphrase) {
+        throw new MailxClientError({ code: 'syncPassphraseInvalid', message: '同步口令不正确。', field: null })
+      }
+      return {
+        words: [
+          'abandon', 'ability', 'able', 'about', 'above', 'absent',
+          'absorb', 'abstract', 'absurd', 'abuse', 'access', 'accident',
+          'account', 'accuse', 'achieve', 'acid', 'acoustic', 'acquire',
+          'across', 'act', 'action', 'actor', 'actress', 'actual',
+        ],
+      }
+    },
+    async e2eeSyncResetPassphrase(request) {
+      if (!request.recoveryKey.trim() || !request.newPassphrase) {
+        throw new MailxClientError({ code: 'syncRecoveryKeyInvalid', message: '恢复密钥不正确。', field: null })
+      }
+      e2eeSyncPassphrase = request.newPassphrase
+      // A reset leaves this device unlocked, exactly like the real core.
+      const nowMs = Date.now()
+      e2eeSyncStatusState = {
+        ...e2eeSyncStatusState,
+        vaultId: e2eeSyncStatusState.vaultId ?? 'mock-vault-0001',
+        phase: 'idle',
+        lastSyncAt: new Date(nowMs).toISOString(),
+        lastError: null,
+      }
+      emitE2eeSync(0)
+      return structuredClone(e2eeSyncStatusState)
+    },
+    saveSyncRecoveryKey: async () => 'saved',
     async e2eeSyncClearRemoteSecrets() {
       e2eeSyncStatusState = {
         ...e2eeSyncStatusState,
@@ -3517,7 +3548,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       sizeBytes: 4096,
     }),
     async e2eeBackupPreview(request) {
-      if (!request.passphrase) {
+      if (!request.passphrase && !request.recoveryKey) {
         throw new MailxClientError({ code: 'syncPassphraseInvalid', message: '备份密码错误。', field: 'passphrase' })
       }
       const nowMs = Date.now()

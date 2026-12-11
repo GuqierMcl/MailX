@@ -1,6 +1,6 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "openPgpNoKeys" | "openPgpKeyTooLarge" | "openPgpPassphraseRequired" | "openPgpWrongPassphrase" | "openPgpNoSecretKey" | "openPgpDecryptFailed" | "openPgpLookupFailed" | "openPgpRecipientKeyMissing" | "openPgpSenderKeyMissing" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncRecoveryKeyInvalid" | "syncRecoveryKeyVaultMismatch" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "openPgpNoKeys" | "openPgpKeyTooLarge" | "openPgpPassphraseRequired" | "openPgpWrongPassphrase" | "openPgpNoSecretKey" | "openPgpDecryptFailed" | "openPgpLookupFailed" | "openPgpRecipientKeyMissing" | "openPgpSenderKeyMissing" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
 export type AppError = { code: ErrorCode, message: string, field: string | null,
 /**
@@ -2825,6 +2825,12 @@ export type E2eeSetupOrUnlockOutcome = { "state": "ready", status: E2eeSyncStatu
 
 export type E2eeChangePassphraseRequest = { currentPassphrase?: string, newPassphrase: string, };
 
+export type E2eeRecoveryKeyRequest = { passphrase: string, };
+
+export type E2eeRecoveryKey = { words: Array<string>, };
+
+export type E2eeResetPassphraseRequest = { recoveryKey: string, newPassphrase: string, };
+
 export type E2eeSyncPhase = "unconfigured" | "locked" | "idle" | "debouncing" | "syncing" | "error";
 
 export type E2eeSyncStatus = { phase: E2eeSyncPhase, autoSync: boolean, categories: E2eeSyncCategories, backend: E2eeBackendSummary | null, route: ServiceRoute, routePasswordConfigured: boolean, deviceId: string | null, vaultId: string | null, remoteAppVersion: string | null, remoteUpdatedByDevice: string | null, remoteUpdatedAtMs?: number, pendingChanges: number, lastSyncAt: string | null, lastError: AppError | null, accountsNeedingOauth: Array<string>, accountsNeedingSecurityConfirmation: Array<string>, skippedAttachmentsCount: number, };
@@ -2833,9 +2839,17 @@ export type E2eeBackupExportRequest = { passphrase: string, includeSecrets: bool
 
 export type E2eePickedBackup = { backupToken: string, fileName: string, sizeBytes: number, };
 
-export type E2eeBackupPreviewRequest = { backupToken: string, passphrase: string, };
+export type E2eeBackupPreviewRequest = { backupToken: string,
+/**
+ * The sync passphrase of the archive, when the user still has it.
+ */
+passphrase?: string,
+/**
+ * The archive's recovery phrase; exactly one of the two unlocks it.
+ */
+recoveryKey?: string, };
 
-export type E2eeBackupImportRequest = { backupToken: string, passphrase: string, strategy: E2eeMergeStrategy, };
+export type E2eeBackupImportRequest = { backupToken: string, passphrase?: string, recoveryKey?: string, strategy: E2eeMergeStrategy, };
 
 export type E2eeBackupImportOutcome = { appliedRecords: number, accountsNeedingOauth: Array<string>, accountsNeedingSecurityConfirmation: Array<string>, };
 

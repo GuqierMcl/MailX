@@ -47,6 +47,9 @@ import type {
   E2eeChangePassphraseRequest,
   E2eeConnectionTestInput,
   E2eeConnectionTestResult,
+  E2eeRecoveryKey,
+  E2eeRecoveryKeyRequest,
+  E2eeResetPassphraseRequest,
   E2eeSetupOrUnlockOutcome,
   E2eeSetupOrUnlockRequest,
   E2eeSyncChanged,
@@ -644,6 +647,10 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     e2eeSyncDisconnect: () => call<E2eeSyncStatus>('e2ee_sync_disconnect'),
     e2eeSyncChangePassphrase: (request: E2eeChangePassphraseRequest) =>
       call<E2eeSyncStatus>('e2ee_sync_change_passphrase', { request }),
+    e2eeSyncRecoveryKey: (request: E2eeRecoveryKeyRequest) =>
+      call<E2eeRecoveryKey>('e2ee_sync_recovery_key', { request }),
+    e2eeSyncResetPassphrase: (request: E2eeResetPassphraseRequest) =>
+      call<E2eeSyncStatus>('e2ee_sync_reset_passphrase', { request }),
     e2eeSyncClearRemoteSecrets: () => call<E2eeSyncStatus>('e2ee_sync_clear_remote_secrets'),
     onE2eeSync: (listener: (changed: E2eeSyncChanged) => void) =>
       subscribe<E2eeSyncChanged>(HOST_EVENTS.e2eeSync, listener),

@@ -489,11 +489,14 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     e2eeSyncLock: vi.fn<MailxClient['e2eeSyncLock']>(),
     e2eeSyncDisconnect: vi.fn<MailxClient['e2eeSyncDisconnect']>(),
     e2eeSyncChangePassphrase: vi.fn<MailxClient['e2eeSyncChangePassphrase']>(),
+    e2eeSyncRecoveryKey: vi.fn<MailxClient['e2eeSyncRecoveryKey']>(),
+    e2eeSyncResetPassphrase: vi.fn<MailxClient['e2eeSyncResetPassphrase']>(),
     e2eeSyncClearRemoteSecrets: vi.fn<MailxClient['e2eeSyncClearRemoteSecrets']>(),
     onE2eeSync: vi.fn<MailxClient['onE2eeSync']>().mockReturnValue(() => undefined),
     e2eeBackupExport: vi.fn<MailxClient['e2eeBackupExport']>().mockResolvedValue('saved'),
     e2eeBackupPick: vi.fn<MailxClient['e2eeBackupPick']>().mockResolvedValue(null),
     e2eeBackupPreview: vi.fn<MailxClient['e2eeBackupPreview']>(),
     e2eeBackupImport: vi.fn<MailxClient['e2eeBackupImport']>(),
+    saveSyncRecoveryKey: vi.fn<MailxClient['saveSyncRecoveryKey']>().mockResolvedValue('saved'),
   }
 }

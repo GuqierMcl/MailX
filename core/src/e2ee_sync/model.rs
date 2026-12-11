@@ -756,6 +756,38 @@ pub struct E2eeChangePassphraseRequest {
     pub new_passphrase: SecretValue,
 }
 
+/// Asks for the vault's recovery phrase after checking the sync passphrase.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct E2eeRecoveryKeyRequest {
+    #[ts(type = "string")]
+    pub passphrase: SecretValue,
+}
+
+/// The recovery phrase, split into words so the UI can number or wrap them.
+/// It is the vault key in readable form: show it, copy it or save it, never log it.
+#[derive(Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct E2eeRecoveryKey {
+    pub words: Vec<String>,
+}
+
+impl std::fmt::Debug for E2eeRecoveryKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("E2eeRecoveryKey([REDACTED])")
+    }
+}
+
+/// Resets the sync passphrase with the recovery phrase instead of the old one.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct E2eeResetPassphraseRequest {
+    #[ts(type = "string")]
+    pub recovery_key: SecretValue,
+    #[ts(type = "string")]
+    pub new_passphrase: SecretValue,
+}
+
 #[derive(Clone, Debug, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct E2eeBackupExportRequest {
@@ -778,16 +810,26 @@ pub struct E2eePickedBackup {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct E2eeBackupPreviewRequest {
     pub backup_token: String,
-    #[ts(type = "string")]
-    pub passphrase: SecretValue,
+    /// The sync passphrase of the archive, when the user still has it.
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub passphrase: Option<SecretValue>,
+    /// The archive's recovery phrase; exactly one of the two unlocks it.
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub recovery_key: Option<SecretValue>,
 }
 
 #[derive(Clone, Debug, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct E2eeBackupImportRequest {
     pub backup_token: String,
-    #[ts(type = "string")]
-    pub passphrase: SecretValue,
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub passphrase: Option<SecretValue>,
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub recovery_key: Option<SecretValue>,
     #[serde(default)]
     pub strategy: E2eeMergeStrategy,
 }

@@ -8,6 +8,7 @@ use std::path::Path;
 
 use chrono::Utc;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::accounts::AccountService;
@@ -19,11 +20,11 @@ use super::collector::{
     ProfileTransfer, apply_remote_winners, collect_local_records, preview_remote_document,
 };
 use super::crypto::{
-    KdfParams, KeySlot, SUPPORTED_FORMAT_VERSION, VaultDek, decrypt_blob, encrypt_blob,
-    unwrap_dek_with_passphrase, wrap_dek_with_passphrase,
+    self, KdfParams, KeySlot, SUPPORTED_FORMAT_VERSION, VaultDek, VaultUnlock, decode_recovery_key,
+    decrypt_blob, encrypt_blob, unwrap_dek_with_passphrase, wrap_dek_with_passphrase,
 };
 use super::hlc::{HlcTimestamp, now_utc_ms};
-use super::merge::{finalize_document, validate_remote_document};
+use super::merge::{MergeError, finalize_document, validate_remote_document};
 use super::model::{
     E2eeBackupImportOutcome, E2eeDocumentSource, E2eeMergePreview, E2eeMergeStrategy,
     E2eeSyncCategories, SyncDocument,
@@ -153,7 +154,75 @@ fn export_backup_bytes_with_vault(
 
 type OpenedBackupArchive = (SyncDocument, VaultDek, BTreeMap<String, Vec<u8>>);
 
-fn open_backup_archive(bytes: &[u8], passphrase: &str) -> Result<OpenedBackupArchive, AppError> {
+/// Unwraps the archive's vault key and proves it belongs to this archive.
+///
+/// A recovery phrase also works in the passphrase field: the safety snapshot
+/// written before a recovery-key import is protected by that same phrase, and
+/// users retype it from the file they saved, spacing and case included. So a
+/// passphrase that is really a phrase is retried normalized, and then as a
+/// recovery key (for archives whose key slot is wrapped by the phrase itself).
+fn unlock_archive_key(doc: &SyncDocument, unlock: VaultUnlock<'_>) -> Result<VaultDek, AppError> {
+    let failure = match unlock.unwrap_key(&doc.vault_id, doc.format_version, &doc.key_slots) {
+        Ok(dek) => match validate_remote_document(doc, &dek) {
+            Ok(()) => return Ok(dek),
+            Err(err) => archive_key_error(unlock, ArchiveKeyFailure::Merge(err)),
+        },
+        Err(err) => archive_key_error(unlock, ArchiveKeyFailure::Crypto(err)),
+    };
+    if let VaultUnlock::Passphrase(text) = unlock {
+        let lowered = Zeroizing::new(text.to_lowercase());
+        let normalized = Zeroizing::new(lowered.split_whitespace().collect::<Vec<_>>().join(" "));
+        for candidate in [normalized.as_str(), text] {
+            if let Ok(dek) = unwrap_dek_with_passphrase(
+                &doc.vault_id,
+                doc.format_version,
+                &doc.key_slots,
+                candidate,
+            ) && validate_remote_document(doc, &dek).is_ok()
+            {
+                return Ok(dek);
+            }
+            if let Ok(dek) = decode_recovery_key(candidate)
+                && validate_remote_document(doc, &dek).is_ok()
+            {
+                return Ok(dek);
+            }
+        }
+    }
+    Err(failure)
+}
+
+enum ArchiveKeyFailure {
+    Crypto(crypto::CryptoError),
+    Merge(MergeError),
+}
+
+/// Maps a failed unlock to the error the user should see. Only a wrong key is
+/// blamed on the field they typed in; a damaged archive keeps its own message,
+/// because telling someone to recheck 24 correct words they copied verbatim
+/// hides the real problem.
+fn archive_key_error(unlock: VaultUnlock<'_>, failure: ArchiveKeyFailure) -> AppError {
+    match failure {
+        ArchiveKeyFailure::Crypto(crypto::CryptoError::InvalidPassphrase) => {
+            AppError::new(ErrorCode::SyncPassphraseInvalid)
+        }
+        ArchiveKeyFailure::Crypto(crypto::CryptoError::InvalidRecoveryKey) => match unlock {
+            VaultUnlock::RecoveryKey(_) => AppError::new(ErrorCode::SyncRecoveryKeyInvalid),
+            VaultUnlock::Passphrase(_) => AppError::new(ErrorCode::SyncPassphraseInvalid),
+        },
+        ArchiveKeyFailure::Merge(MergeError::IntegrityCheckFailed) => match unlock {
+            VaultUnlock::RecoveryKey(_) => AppError::new(ErrorCode::SyncRecoveryKeyInvalid),
+            VaultUnlock::Passphrase(_) => AppError::new(ErrorCode::SyncPassphraseInvalid),
+        },
+        ArchiveKeyFailure::Crypto(_) => AppError::new(ErrorCode::SyncCorruptData),
+        ArchiveKeyFailure::Merge(err) => err.into(),
+    }
+}
+
+fn open_backup_archive(
+    bytes: &[u8],
+    unlock: VaultUnlock<'_>,
+) -> Result<OpenedBackupArchive, AppError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
 
@@ -172,19 +241,7 @@ fn open_backup_archive(bytes: &[u8], passphrase: &str) -> Result<OpenedBackupArc
     if doc.format_version > SUPPORTED_FORMAT_VERSION {
         return Err(AppError::new(ErrorCode::SyncVaultIncompatible));
     }
-    let dek = unwrap_dek_with_passphrase(
-        &doc.vault_id,
-        doc.format_version,
-        &doc.key_slots,
-        passphrase,
-    )
-    .map_err(|e| match e {
-        super::crypto::CryptoError::InvalidPassphrase => {
-            AppError::new(ErrorCode::SyncPassphraseInvalid)
-        }
-        _ => AppError::new(ErrorCode::SyncCorruptData),
-    })?;
-    validate_remote_document(&doc, &dek)?;
+    let dek = unlock_archive_key(&doc, unlock)?;
 
     let mut blobs = BTreeMap::new();
     for i in 0..archive.len() {
@@ -214,25 +271,33 @@ fn open_backup_archive(bytes: &[u8], passphrase: &str) -> Result<OpenedBackupArc
 pub fn preview_backup_bytes(
     service: &AccountService,
     bytes: &[u8],
-    passphrase: &str,
+    unlock: VaultUnlock<'_>,
 ) -> Result<E2eeMergePreview, AppError> {
-    let (doc, dek, _) = open_backup_archive(bytes, passphrase)?;
+    let (doc, dek, _) = open_backup_archive(bytes, unlock)?;
     preview_remote_document(service, &doc, &dek, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn import_backup_bytes(
     service: &mut AccountService,
     settings: &SettingsStore,
     secrets: &dyn SecretStore,
     data_dir: &Path,
     bytes: &[u8],
-    passphrase: &str,
+    unlock: VaultUnlock<'_>,
+    passphrase_for_snapshot: &str,
     strategy: E2eeMergeStrategy,
 ) -> Result<(E2eeBackupImportOutcome, Option<u64>, Vec<String>), AppError> {
-    let (doc, dek, blobs) = open_backup_archive(bytes, passphrase)?;
+    let (doc, dek, blobs) = open_backup_archive(bytes, unlock)?;
 
     // Save a local pre-restore safety snapshot before mutating local data.
-    let _ = write_local_safety_snapshot(service, settings, secrets, data_dir, passphrase);
+    let _ = write_local_safety_snapshot(
+        service,
+        settings,
+        secrets,
+        data_dir,
+        passphrase_for_snapshot,
+    );
 
     let categories = E2eeSyncCategories {
         accounts: true,
@@ -557,3 +622,5 @@ fn write_safety_snapshot_file(data_dir: &Path, bytes: &[u8]) -> Result<(), AppEr
 
 #[cfg(test)]
 mod profiles_tests;
+#[cfg(test)]
+mod recovery_tests;

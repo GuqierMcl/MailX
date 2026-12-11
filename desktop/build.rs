@@ -294,6 +294,8 @@ fn main() {
             "e2ee_sync_lock",
             "e2ee_sync_disconnect",
             "e2ee_sync_change_passphrase",
+            "e2ee_sync_recovery_key",
+            "e2ee_sync_reset_passphrase",
             "e2ee_sync_clear_remote_secrets",
             "e2ee_backup_export",
             "e2ee_backup_pick",
