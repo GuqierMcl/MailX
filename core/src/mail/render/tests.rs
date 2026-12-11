@@ -651,6 +651,37 @@ fn attachment_labelled_parts_and_cid_case_differences_still_resolve() {
 }
 
 #[test]
+fn an_inline_labelled_image_without_a_resource_id_is_an_attachment() {
+    let raw = email(
+        "multipart/mixed; boundary=m",
+        &format!(
+            "--m\r\nContent-Type: text/plain\r\n\r\nbody\r\n\
+             --m\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=data.csv\r\n\r\nA,B\r\n\
+             --m\r\nContent-Type: image/png\r\nContent-Disposition: inline; filename=photo.png\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m--\r\n"
+        ),
+    );
+    // No Content-ID or Content-Location: the body cannot point at this part, so
+    // the inline label must not hide an attachment the sender meant to send.
+    let result = render(&raw, "owner").unwrap();
+    assert!(result.parts.iter().all(|part| !part.is_inline));
+    let names: Vec<_> = attachment_contents(&raw)
+        .unwrap()
+        .into_iter()
+        .filter_map(|file| file.file_name)
+        .collect();
+    assert_eq!(names, ["data.csv", "photo.png"]);
+    let photo = result
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("photo.png"))
+        .unwrap();
+    assert_eq!(
+        attachment_content(&raw, photo.part_index).unwrap().bytes,
+        STANDARD.decode(PNG).unwrap()
+    );
+}
+
+#[test]
 fn relative_and_content_location_references_resolve_to_parts() {
     let raw = email(
         "multipart/related; boundary=m",
