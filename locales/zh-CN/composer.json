@@ -156,6 +156,8 @@
     "horizontalRule": "分隔线",
     "indent": "增加缩进",
     "outdent": "减少缩进",
+    "firstIndent": "首行缩进",
+    "firstIndentTip": "首行缩进（两字符）",
     "indentShortcut": "增加缩进（{{mod}}+]）",
     "outdentShortcut": "减少缩进（{{mod}}+[）",
     "indentListShortcut": "增加缩进（Tab）",

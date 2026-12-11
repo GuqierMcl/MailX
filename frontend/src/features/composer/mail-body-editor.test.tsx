@@ -618,4 +618,41 @@ describe('MailBodyEditor', () => {
     expect(editor.getHTML()).toBe('<ul><li><p>Item</p></li></ul>')
   })
 
+  it('toggles a first-line indent on paragraphs only, and clears it with Backspace or clear formatting', async () => {
+    renderEditor('<p>First</p><h2>Heading</h2>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    act(() => editor.commands.setTextSelection(2))
+    const toggle = screen.getByRole('button', { name: '首行缩进' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await userEvent.click(toggle)
+    expect(body.querySelector('p')).toHaveAttribute('data-first-indent', '1')
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(toggle)
+    expect(body.querySelector('p')).not.toHaveAttribute('data-first-indent')
+
+    // A heading takes no first-line indent.
+    act(() => editor.commands.setTextSelection(10))
+    expect(screen.getByRole('button', { name: '首行缩进' })).toBeDisabled()
+
+    // Backspace at offset 0 removes the first-line indent before the block indent.
+    act(() => {
+      editor.commands.setContent('<p data-first-indent="1" data-indent="1">Alpha</p>')
+      editor.commands.setTextSelection(1)
+    })
+    expect(key(editor, 'Backspace').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p data-indent="1">Alpha</p>')
+    expect(key(editor, 'Backspace').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p>Alpha</p>')
+
+    // Clear formatting resets it alongside the other block attributes.
+    act(() => {
+      editor.commands.setContent('<p data-first-indent="1"><strong>Styled</strong></p>')
+      editor.commands.selectAll()
+    })
+    await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
+    expect(editor.getHTML()).toBe('<p>Styled</p>')
+  })
+
 })

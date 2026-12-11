@@ -9,6 +9,9 @@ import { foldsReplyQuote, forwardHeaderIndex } from '../reply-quote'
 const WRAPPER = /^\s*<(draft|text|original_email|instruction)>\s*/i
 const WRAPPER_END = /\s*<\/(draft|text|original_email|instruction)>\s*$/i
 
+/** A line that opens an ordered or bullet list item in Markdown. */
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/
+
 /** The answer without the section tags a model copied from its input. */
 export function withoutWrapperTags(text: string): string {
   return text.replace(WRAPPER, '').replace(WRAPPER_END, '').trim()
@@ -84,7 +87,7 @@ export function normalizeParagraphs(markdown: string): string {
       continue
     }
     if (!line.trim()) { out.push(''); inList = false; continue }
-    const listItem = /^\s*(?:[-*+]|\d+[.)])\s/.test(line)
+    const listItem = LIST_ITEM.test(line)
     const indented = /^\s{2,}/.test(line)
     const continuation: boolean = inList && indented
     const previous = out[out.length - 1]
@@ -159,6 +162,25 @@ export function markdownHtml(editor: Editor, markdown: string): string {
 }
 
 /**
+ * Adjacent list-item blocks become one list. Models often put a blank line between list items;
+ * parsed apart, each block is its own one-item list, and a mail client that ignores
+ * `<ol start>` (or any list restart) then numbers every item "1.". Joined, Markdown reads one
+ * list and the numbering is intrinsic rather than carried by an attribute.
+ */
+function joinListBlocks(blocks: string[]): string[] {
+  const joined: string[] = []
+  for (const block of blocks) {
+    const previous = joined[joined.length - 1]
+    if (previous !== undefined && LIST_ITEM.test(previous) && LIST_ITEM.test(block)) {
+      joined[joined.length - 1] = `${previous}\n${block}`
+    } else {
+      joined.push(block)
+    }
+  }
+  return joined
+}
+
+/**
  * The one form of an answer (ai-chat-ui.md 5.3): the section tags a model echoed and the output
  * dialect of paragraphs are settled here, then the editor's own parser and filter turn it into
  * HTML. The preview shows this string and taking it inserts this same string, so what the card
@@ -170,9 +192,11 @@ export function answerHtml(editor: Editor, text: string): string {
   // other, like lines the user typed back to back.
   // Split on the blank lines the model wrote first: normalizing then turns each block's single
   // newlines into paragraphs without inventing empties the model did not write.
-  return splitOutsideFences(withoutWrapperTags(text).replace(/\r\n?/g, '\n'))
-    .map((block) => normalizeParagraphs(block))
-    .filter((block) => block !== '')
+  return joinListBlocks(
+    splitOutsideFences(withoutWrapperTags(text).replace(/\r\n?/g, '\n'))
+      .map((block) => normalizeParagraphs(block))
+      .filter((block) => block !== ''),
+  )
     .map((block) => markdownHtml(editor, block))
     .join('<p></p>')
 }

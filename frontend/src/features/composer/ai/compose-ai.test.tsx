@@ -246,6 +246,25 @@ describe('writing help', () => {
     }
   })
 
+  it('keeps a list in one list when the model separates its items with blank lines', async () => {
+    const { Editor } = await import('@tiptap/core')
+    const { mailEditorOptions } = await import('../mail-body-editor-schema')
+    const { answerHtml } = await import('./compose-ai')
+    const editor = new Editor({ ...mailEditorOptions(), content: '<p></p>' })
+    try {
+      // One list: the numbering belongs to the list, not to a `start` a client may ignore.
+      const html = answerHtml(editor, '1. 康复训练\n\n2. 交流\n\n3. 专业\n4. 行政\n5. 五年')
+      expect(html).toBe('<ol><li><p>康复训练</p></li><li><p>交流</p></li><li><p>专业</p></li><li><p>行政</p></li><li><p>五年</p></li></ol>')
+      expect(html).not.toContain('start=')
+      // A paragraph between two lists ends the first, so the lists stay apart.
+      expect(answerHtml(editor, '- 甲\n\n- 乙\n\n说明\n\n- 丙')).toBe(
+        '<ul><li><p>甲</p></li><li><p>乙</p></li></ul><p></p><p>说明</p><p></p><ul><li><p>丙</p></li></ul>',
+      )
+    } finally {
+      editor.destroy()
+    }
+  })
+
   it('opens the AI menu non-modally, dismisses open toolbar popups, and closes on Escape', async () => {
     await setup({ bodyHtml: '<p>你好</p>' })
     // Open a MailFormatToolbar popup first (Paragraph style), then interact with AI 写作 in leadingSlot.

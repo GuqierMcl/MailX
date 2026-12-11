@@ -51,6 +51,13 @@ export type MailStoredTextAlign = Exclude<MailTextAlign, 'left'>
 export const MAIL_MAX_INDENT = 6
 export type MailIndent = 1 | 2 | 3 | 4 | 5 | 6
 
+/**
+ * First-line paragraph indent (`text-indent: 2em`), stored as `data-first-indent="1"`.
+ * One level only: a paragraph starts two characters in, the way Chinese body text does.
+ */
+export const MAIL_FIRST_INDENT = '1'
+export type MailFirstIndent = typeof MAIL_FIRST_INDENT
+
 export function isMailColor(value: unknown): value is MailColor {
   return MAIL_COLORS.some((color) => color.name === value)
 }
@@ -80,4 +87,8 @@ export function parseMailIndent(value: unknown): MailIndent | null {
   if (isMailIndent(value)) return value
   if (typeof value === 'string' && /^[1-6]$/.test(value)) return Number(value) as MailIndent
   return null
+}
+
+export function isMailFirstIndent(value: unknown): value is MailFirstIndent {
+  return value === MAIL_FIRST_INDENT
 }
