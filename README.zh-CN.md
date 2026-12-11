@@ -14,7 +14,7 @@
 [![Discord: Join](https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&labelColor=1f1f22&logo=discord&logoColor=white)](https://discord.gg/QqDvZ4yDGV)
 [![LINUX DO: Community](https://img.shields.io/badge/LINUX%20DO-Community-1C7ED6?style=flat-square&labelColor=1f1f22)](https://linux.do)
 
-[English](README.md) | 简体中文
+[English](README.md) | 简体中文 | [Türkçe](README.tr.md)
 
 [官网](https://mailxapp.com/zh-CN/) · [文档](https://mailxapp.com/zh-CN/docs/) · [发布版本](https://github.com/GuqierMcl/MailX/releases)
 
