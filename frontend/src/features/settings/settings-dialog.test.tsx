@@ -110,7 +110,7 @@ describe('settings dialog', () => {
     for (const name of ['外观', '收信', '发信', '增强', '翻译', '联系人', '标签', '本机存储', '隐私与安全', '关于']) expect(within(dialog).getByRole('button', { name })).toBeInTheDocument()
     const mailGroup = within(dialog).getByTestId('settings-nav-group-mail')
     const mailNavLabels = within(mailGroup).getAllByRole('button').map((button) => button.textContent)
-    expect(mailNavLabels).toEqual(['收信', '发信', '增强', '翻译', '联系人', '标签', '本机存储', '隐私与安全', '端到端加密'])
+    expect(mailNavLabels).toEqual(['收信', '发信', '增强', '翻译', '联系人', '标签', '本机存储', '隐私与安全', '邮件加密'])
     // Signatures live on the Compose page, and About is the entry at the foot of the navigation.
     expect(within(dialog).queryByRole('button', { name: '签名' })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: '安全性' })).not.toBeInTheDocument()
