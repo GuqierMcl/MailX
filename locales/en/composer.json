@@ -160,6 +160,8 @@
     "horizontalRule": "Divider",
     "indent": "Increase indent",
     "outdent": "Decrease indent",
+    "firstIndent": "First-line indent",
+    "firstIndentTip": "Indent the first line (two characters)",
     "indentShortcut": "Increase indent ({{mod}}+])",
     "outdentShortcut": "Decrease indent ({{mod}}+[)",
     "indentListShortcut": "Increase indent (Tab)",

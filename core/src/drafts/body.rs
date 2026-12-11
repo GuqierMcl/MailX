@@ -719,7 +719,10 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
     let mut tag_attrs = [
         ("a", HashSet::from(["href"])),
         ("ol", HashSet::from(["start"])),
-        ("p", HashSet::from(["data-align", "data-indent"])),
+        (
+            "p",
+            HashSet::from(["data-align", "data-indent", "data-first-indent"]),
+        ),
         ("h1", HashSet::from(["data-align", "data-indent"])),
         ("h2", HashSet::from(["data-align", "data-indent"])),
         ("h3", HashSet::from(["data-align", "data-indent"])),
@@ -771,6 +774,8 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             ("p" | "h1" | "h2" | "h3", "data-indent") => {
                 block_indent(value).map(|_| Cow::Borrowed(value))
             }
+            // One level only: the first line starts two characters in.
+            ("p", "data-first-indent") => (value == "1").then_some(Cow::Borrowed("1")),
             ("span", "data-color") if palette_color(TEXT_COLORS, value).is_some() => {
                 Some(Cow::Borrowed(value))
             }
@@ -1205,6 +1210,15 @@ fn serialize_nodes(
             let indent = (!quoting && matches!(tag, "p" | "h1" | "h2" | "h3") && !inside_li)
                 .then(|| element.value().attr("data-indent").and_then(block_indent))
                 .flatten();
+            // A first-line indent belongs to a body paragraph only: a heading or a
+            // list item does not take one.
+            let first_indent = tag == "p"
+                && !quoting
+                && !inside_li
+                && element
+                    .value()
+                    .attr("data-first-indent")
+                    .is_some_and(|value| value == "1");
             let color = (!quoting && tag == "span")
                 .then(|| element.value().attr("data-color"))
                 .flatten()
@@ -1389,6 +1403,7 @@ fn serialize_nodes(
                     for (attribute, value) in [
                         ("data-align", align),
                         ("data-indent", indent_str.as_deref()),
+                        ("data-first-indent", first_indent.then_some("1")),
                         ("data-color", color),
                         ("data-font", font),
                         ("data-size", size),
@@ -1450,6 +1465,11 @@ fn serialize_nodes(
                     };
                     if let Some(align) = align {
                         push_style(&mut style, &format!("text-align:{align}"));
+                    }
+                    // A first-line indent on a centered or right-aligned paragraph would
+                    // shift its line off the alignment, so the alignment wins.
+                    if first_indent && align.is_none() {
+                        push_style(&mut style, "text-indent:2em");
                     }
                     if let Some(color) = color.and_then(|name| palette_color(TEXT_COLORS, name)) {
                         push_style(&mut style, &format!("color:{color}"));
@@ -3130,6 +3150,51 @@ mod tests {
         );
 
         let quoted = quote_source(Some("<p data-indent=\"2\">Original</p>"), "");
+        assert_eq!(quoted, "<p>Original</p>");
+    }
+
+    #[test]
+    fn first_line_indent_whitelist_email_style_and_quote_stripping() {
+        let input = concat!(
+            "<p data-first-indent=\"1\">First</p>",
+            "<p data-first-indent=\"2\">Two</p>",
+            "<p data-first-indent=\"\">Empty</p>",
+            "<h1 data-first-indent=\"1\">Title</h1>",
+            "<ul><li><p data-first-indent=\"1\">Item</p></li></ul>",
+            "<p data-indent=\"1\" data-first-indent=\"1\">Both</p>",
+            "<p data-align=\"center\" data-first-indent=\"1\">Centered</p>",
+        );
+        let body = normalize(input).unwrap();
+        assert_eq!(
+            body.html,
+            concat!(
+                "<p data-first-indent=\"1\">First</p>",
+                "<p>Two</p>",
+                "<p>Empty</p>",
+                "<h1>Title</h1>",
+                "<ul><li><p>Item</p></li></ul>",
+                "<p data-indent=\"1\" data-first-indent=\"1\">Both</p>",
+                "<p data-align=\"center\" data-first-indent=\"1\">Centered</p>",
+            )
+        );
+
+        let email = email_document(&body.html);
+        assert!(
+            email.contains("<p style=\"margin:0;text-indent:2em\">First</p>"),
+            "{email}"
+        );
+        // The block indent and the first-line indent compose.
+        assert!(
+            email.contains("<p style=\"margin:0 0 0 2em;text-indent:2em\">Both</p>"),
+            "{email}"
+        );
+        // Alignment wins over the first-line indent.
+        assert!(
+            email.contains("<p style=\"margin:0;text-align:center\">Centered</p>"),
+            "{email}"
+        );
+
+        let quoted = quote_source(Some("<p data-first-indent=\"1\">Original</p>"), "");
         assert_eq!(quoted, "<p>Original</p>");
     }
 }

@@ -210,6 +210,16 @@ describe('heading, alignment and palette mail schema', () => {
     expect(editor.getHTML()).toBe('<h2 data-indent="6">Six</h2><p data-indent="1">One</p><p>Zero</p><p>Seven</p><p>Unit</p><ul><li><p>InList</p></li></ul>')
     expect(editor.getHTML()).not.toContain('style=')
   })
+
+  it('preserves a first-line indent on paragraphs only, rejecting other values and list-nested paragraphs', () => {
+    const editor = engine()
+    // The heading keeps the pasted paragraphs from merging into the empty one.
+    editor.view.pasteHTML(
+      '<h2>Heading</h2><p data-first-indent="1">First</p><p data-first-indent="2">Two</p><p data-first-indent="">Empty</p><p data-first-indent="1" data-align="center">Centered</p><ul><li><p data-first-indent="1">InList</p></li></ul>',
+      new Event('paste') as ClipboardEvent,
+    )
+    expect(editor.getHTML()).toBe('<h2>Heading</h2><p data-first-indent="1">First</p><p>Two</p><p>Empty</p><p data-align="center" data-first-indent="1">Centered</p><ul><li><p>InList</p></li></ul>')
+  })
 })
 
 describe('signature block authoring mode', () => {
