@@ -19,8 +19,8 @@
         "title": "MailX",
         "width": 1180,
         "height": 800,
-        "minWidth": 480,
-        "minHeight": 360
+        "minWidth": 900,
+        "minHeight": 600
       }
     ],
     "security": {

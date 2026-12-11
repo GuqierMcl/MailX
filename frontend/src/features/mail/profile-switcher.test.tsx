@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import userEvent from '@testing-library/user-event'
-import { fireEvent, render, screen, waitFor } from '@/test/render'
+import { act, fireEvent, render, screen, waitFor } from '@/test/render'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProfileSwitcher } from './profile-switcher'
 
@@ -12,20 +12,100 @@ vi.mock('@/lib/host', async (importOriginal) => ({
 }))
 
 describe('ProfileSwitcher', () => {
-  it('switches accounts and opens management from the collapsed sidebar', async () => {
+  it('switches accounts, shows a separator before actions, and opens management from the title bar', async () => {
     const onSelect = vi.fn()
     const onManage = vi.fn()
-    render(<ProfileSwitcher profiles={[profile]} activeProfileId={profile.id} collapsed
+    render(<ProfileSwitcher profiles={[profile]} activeProfileId={profile.id}
       onSelect={onSelect} onNew={vi.fn()} onManage={onManage} />)
     const trigger = screen.getByRole('button', { name: '切换邮箱分组，当前为Work' })
+    expect(trigger).toHaveTextContent('Work')
     fireEvent.click(trigger)
     expect(await screen.findByRole('menuitemradio', { name: 'Work', checked: true })).toBeInTheDocument()
+    expect(screen.getByRole('menu').querySelector('[role="separator"]')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('menuitemradio', { name: '全部账号' }))
     expect(onSelect).toHaveBeenCalledExactlyOnceWith(null)
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
     fireEvent.click(trigger)
     fireEvent.click(await screen.findByRole('menuitem', { name: '管理邮箱分组…' }))
     await waitFor(() => expect(onManage).toHaveBeenCalledOnce())
+  })
+
+  it('keeps All Accounts collapsed on initial load, reveals on switch back, and pauses collapse while hovered', async () => {
+    vi.useFakeTimers()
+    try {
+      function Harness() {
+        const [active, setActive] = useState<string | null>(null)
+        return (
+          <>
+            <ProfileSwitcher profiles={[profile]} activeProfileId={active}
+              onSelect={setActive} onNew={vi.fn()} onManage={vi.fn()} />
+            <button type="button" onClick={() => setActive(profile.id)}>to-work</button>
+            <button type="button" onClick={() => setActive(null)}>to-all</button>
+          </>
+        )
+      }
+      const { container } = render(<Harness />)
+      // Cold start on All Accounts starts resting as icon-only.
+      const label = container.querySelector('[data-slot="profile-all-label"]')!
+      expect(label).toHaveAttribute('data-expanded', 'false')
+
+      // Switching to a custom profile shows the rounded-rect chip.
+      fireEvent.click(screen.getByRole('button', { name: 'to-work' }))
+      expect(screen.getByRole('button', { name: '切换邮箱分组，当前为Work' })).toHaveTextContent('Work')
+
+      // Switching back to All Accounts briefly reveals "全部账号", then collapses after 1400ms.
+      fireEvent.click(screen.getByRole('button', { name: 'to-all' }))
+      const revealed = container.querySelector('[data-slot="profile-all-label"]')!
+      expect(revealed).toHaveAttribute('data-expanded', 'true')
+
+      // Hovering pauses the collapse timer.
+      const trigger = screen.getByRole('button', { name: '切换邮箱分组，当前为全部账号' })
+      fireEvent.mouseEnter(trigger)
+      act(() => { vi.advanceTimersByTime(2000) })
+      expect(revealed).toHaveAttribute('data-expanded', 'true')
+
+      // Moving pointer away restarts the 1400ms timer and contracts to icon-only.
+      fireEvent.mouseLeave(trigger)
+      act(() => { vi.advanceTimersByTime(1399) })
+      expect(revealed).toHaveAttribute('data-expanded', 'true')
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(revealed).toHaveAttribute('data-expanded', 'false')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('animates pill width and label when switching between custom profiles', () => {
+    const secondProfile = { id: 'personal', name: 'Personal Workspace', color: '#16a34a', accountIds: ['b'], defaultSenderAccountId: null }
+    const originalRect = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      const label = this.getAttribute('aria-label') ?? ''
+      const width = label.includes('Personal Workspace') ? 132 : 76
+      return { width, height: 24, top: 0, left: 0, bottom: 24, right: width, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    }
+    try {
+      function Harness() {
+        const [active, setActive] = useState<string | null>(profile.id)
+        return (
+          <>
+            <ProfileSwitcher profiles={[profile, secondProfile]} activeProfileId={active}
+              onSelect={setActive} onNew={vi.fn()} onManage={vi.fn()} />
+            <button type="button" onClick={() => setActive(secondProfile.id)}>to-personal</button>
+          </>
+        )
+      }
+      render(<Harness />)
+      const initialTrigger = screen.getByRole('button', { name: '切换邮箱分组，当前为Work' })
+      expect(initialTrigger.querySelector('.profile-label-enter')).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: 'to-personal' }))
+      const nextTrigger = screen.getByRole('button', { name: '切换邮箱分组，当前为Personal Workspace' })
+      expect(nextTrigger.querySelector('.profile-label-enter')).toHaveTextContent('Personal Workspace')
+      expect(nextTrigger.style.width).toBe('132px')
+      expect(nextTrigger.style.transition).toContain('width')
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect
+    }
   })
 })
 

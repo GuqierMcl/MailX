@@ -33,5 +33,6 @@
   "toggleAccountList": "展开或收起账号列表",
   "loading": "加载中",
   "dismissToast": "关闭提示",
-  "notifications": "通知"
+  "notifications": "通知",
+  "moreActions": "更多操作"
 }

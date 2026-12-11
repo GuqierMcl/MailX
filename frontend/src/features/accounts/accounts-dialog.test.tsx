@@ -33,6 +33,7 @@ describe('accounts dialog', () => {
       onClose={vi.fn()} onAccountsChanged={vi.fn()} onAddAccount={vi.fn()}
       profiles={{ items: [shared, empty], shortcutSlots: [null, shared.id], busy: false, onNew: vi.fn(), onEdit, onReorder: vi.fn() }} />)
     const profilesNav = screen.getByRole('button', { name: '邮箱分组' })
+    expect(profilesNav.closest('[data-sidebar="footer"]')).not.toBeNull()
     expect(profilesNav).toHaveAttribute('aria-current', 'page')
     expect(profilesNav).toHaveAttribute('data-active')
     const row = screen.getByRole('button', { name: '编辑Shared' })
@@ -678,4 +679,64 @@ it('scrolls the detail pane inside an inner container below the close-button cle
   expect(main.firstElementChild).not.toBe(scroller)
   const closeButton = within(dialog).getByRole('button', { name: '关闭' })
   expect(closeButton).toHaveClass('z-10')
+})
+
+it('confirms inline profile deletion and lets accounts toggle profile membership with sole-member protection', async () => {
+  const user = userEvent.setup()
+  const mailboxes = [exampleAccount({ displayName: 'Primary' }), second]
+  const soloProfile = { id: 'solo', name: 'Solo', accountIds: [mailboxes[0].id], color: '#2563eb', defaultSenderAccountId: null }
+  const sharedProfile = { id: 'shared', name: 'Shared', accountIds: mailboxes.map((a) => a.id), color: '#16a34a', defaultSenderAccountId: null }
+  const onDelete = vi.fn().mockResolvedValue(undefined)
+  const onToggleAccount = vi.fn().mockResolvedValue(undefined)
+  const profilesManager = {
+    items: [soloProfile, sharedProfile],
+    busy: false,
+    onNew: vi.fn(),
+    onEdit: vi.fn(),
+    onReorder: vi.fn().mockResolvedValue(undefined),
+    onDelete,
+    onToggleAccount,
+  }
+
+  const { rerender } = render(
+    <AccountsDialog
+      client={testClient(mailboxes)}
+      target={{ accountId: mailboxes[0].id }}
+      accounts={mailboxes}
+      syncStates={{}}
+      onClose={vi.fn()}
+      onAccountsChanged={vi.fn()}
+      onAddAccount={vi.fn()}
+      profiles={profilesManager}
+    />,
+  )
+
+  const soloCheck = await screen.findByRole('checkbox', { name: 'Solo' })
+  const sharedCheck = screen.getByRole('checkbox', { name: 'Shared' })
+  expect(soloCheck).toHaveAttribute('aria-checked', 'true')
+  expect(soloCheck).toBeDisabled()
+  expect(sharedCheck).toHaveAttribute('aria-checked', 'true')
+  expect(sharedCheck).not.toBeDisabled()
+
+  await user.click(sharedCheck)
+  expect(onToggleAccount).toHaveBeenCalledExactlyOnceWith('shared', mailboxes[0].id, false)
+
+  rerender(
+    <AccountsDialog
+      client={testClient(mailboxes)}
+      target={{ section: 'profiles' }}
+      accounts={mailboxes}
+      syncStates={{}}
+      onClose={vi.fn()}
+      onAccountsChanged={vi.fn()}
+      onAddAccount={vi.fn()}
+      profiles={profilesManager}
+    />,
+  )
+
+  await user.click(await screen.findByRole('button', { name: '删除Solo' }))
+  const confirm = await screen.findByRole('alertdialog')
+  expect(within(confirm).getByText('邮箱账号和邮件都会保留。')).toBeInTheDocument()
+  await user.click(within(confirm).getByRole('button', { name: '删除邮箱分组' }))
+  await waitFor(() => expect(onDelete).toHaveBeenCalledExactlyOnceWith('solo'))
 })

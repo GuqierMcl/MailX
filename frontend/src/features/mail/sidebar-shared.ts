@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
 import type { Account, AccountSyncState, CreateMailTagRequest, Folder, FolderRole, MailTag, UpdateMailTagRequest } from '@/generated/accounts'
@@ -26,7 +25,7 @@ export const ROLE_ICONS: Record<FolderRole, IconSvgElement> = {
 }
 
 export type MailSidebarProps = {
-  profileSwitcher?: ReactNode
+  profileScopeKey?: string | null
   accounts: Account[]
   folders: Folder[]
   loading: boolean

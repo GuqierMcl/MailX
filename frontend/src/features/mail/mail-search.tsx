@@ -38,7 +38,7 @@ export function MailSearch({ value, scope, onOpen, onClear }: MailSearchProps) {
   }, [])
 
   return (
-    <div className="relative w-full max-w-md">
+    <div className="@container relative w-full max-w-md">
       <button
         type="button"
         aria-label={t('mail:searchMail')}
@@ -54,7 +54,7 @@ export function MailSearch({ value, scope, onOpen, onClear }: MailSearchProps) {
         <HugeiconsIcon icon={Search01Icon} className="size-3.5 shrink-0" />
         {dateLabel && <span className="max-w-[60%] shrink-0 truncate rounded-full bg-muted px-2 text-muted-foreground">{dateLabel}</span>}
         <span className="min-w-0 flex-1 truncate">{active ? value.text : t('mail:searchIn', { scope })}</span>
-        {!active && <kbd className="shrink-0 font-sans text-[0.65rem] text-muted-foreground/70">{SHORTCUT}</kbd>}
+        {!active && <kbd className="hidden shrink-0 font-sans text-[0.65rem] text-muted-foreground/70 @[220px]:inline">{SHORTCUT}</kbd>}
       </button>
       {active && <span id={descriptionId} className="sr-only">{[dateLabel, value.text].filter(Boolean).join(' · ')}</span>}
       {active && (

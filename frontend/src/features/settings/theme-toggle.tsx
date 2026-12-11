@@ -24,13 +24,23 @@ export function ThemeToggle({ client }: { client: MailxClient }) {
 
   const next = ORDER[(ORDER.indexOf(appearance.theme) + 1) % ORDER.length]
   const label = t('settings:themeToggle', { current: LABELS[appearance.theme], next: LABELS[next] })
+  const icon = <HugeiconsIcon icon={ICONS[appearance.theme]} strokeWidth={2} />
   return (
-    <TitleBarActions side="trailing">
+    <TitleBarActions
+      side="trailing"
+      overflow={{
+        id: 'theme',
+        priority: 1,
+        label,
+        icon,
+        onSelect: () => update.mutate({ ...appearance, theme: next }),
+      }}
+    >
       <Tooltip>
         <TooltipTrigger
           render={
             <Button variant="ghost" size="icon-sm" aria-label={label} onClick={() => update.mutate({ ...appearance, theme: next })}>
-              <HugeiconsIcon icon={ICONS[appearance.theme]} strokeWidth={2} />
+              {icon}
             </Button>
           }
         />

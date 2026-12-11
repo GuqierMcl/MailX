@@ -20,14 +20,13 @@ async function startOnNow(client = createMockClient()) {
 afterEach(() => localStorage.clear())
 
 describe('Now page in the workbench', () => {
-  it('opens from the sidebar below the profile switcher, without the reader toggle', async () => {
+  it('opens from the sidebar below compose, without the reader toggle', async () => {
     render(withTitleBar(<Workbench client={createMockClient()} />))
     await screen.findByRole('list', { name: '邮件列表' })
     expect(await screen.findByRole('button', { name: '收起邮件内容' })).toBeInTheDocument()
     const buttons = nav().getAllByRole('button').map((button) => button.textContent)
     const composeIndex = buttons.findIndex((label) => label?.startsWith('写邮件'))
-    expect(composeIndex).toBeGreaterThan(0)
-    expect(buttons[composeIndex - 1]).toBe('全部账号')
+    expect(composeIndex).toBe(0)
     expect(buttons[composeIndex + 1]).toBe('此刻')
     expect(buttons.indexOf('此刻')).toBeLessThan(buttons.indexOf('收件箱'))
 

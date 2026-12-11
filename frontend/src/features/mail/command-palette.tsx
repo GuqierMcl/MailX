@@ -14,6 +14,7 @@ import {
   Folder01Icon,
   InboxIcon,
   LanguagesIcon,
+  Layers01Icon,
   Mail01Icon,
   News01Icon,
   Notification03Icon,
@@ -340,7 +341,7 @@ function PaletteBody({
   ]
 
   const shownJumps = jumps.filter((entry) => matches(trimmed, entry))
-  const profileEntries = profileCommands.map((profile) => ({ ...profile, icon: SidebarLeftIcon, keywords: 'profile 账号组' }))
+  const profileEntries = profileCommands.map((profile) => ({ ...profile, icon: Layers01Icon, keywords: 'profile 邮箱分组 分组 账号组' }))
   const exactSwitch = profileEntries.find((entry) => entry.preferExactMatch && entry.title.toLowerCase() === trimmed.toLowerCase())
   const shownCommands = [...commands, ...profileEntries].filter((entry) => entry !== exactSwitch && matches(trimmed, entry))
   const mails = previewEnabled ? results.data?.items ?? [] : []
