@@ -368,6 +368,51 @@ html[data-translucent].dark .app-canvas {
   pointer-events: none;
 }
 
+/* Sidebar account row: keep full name width when the right status slot is empty,
+   and softly fade the name's right edge under unread counts, failure warnings,
+   or the hover/focus/spinning refresh action without opaque backing patches
+   (which would clash with translucent macOS sidebar vibrancy). */
+@property --account-fade-alpha {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
+}
+@property --account-fade-clear {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+.sidebar-account-name {
+  --account-fade-clear: var(--account-fade-active, 1.125rem);
+  --account-fade-alpha: 1;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - var(--account-fade-clear) - 1rem),
+    rgb(0 0 0 / var(--account-fade-alpha)) calc(100% - var(--account-fade-clear))
+  );
+  mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - var(--account-fade-clear) - 1rem),
+    rgb(0 0 0 / var(--account-fade-alpha)) calc(100% - var(--account-fade-clear))
+  );
+  transition: --account-fade-alpha 150ms ease-out, --account-fade-clear 150ms ease-out;
+}
+.sidebar-account-row[data-fade-rest] .sidebar-account-name {
+  --account-fade-clear: var(--account-fade-rest);
+  --account-fade-alpha: 0;
+  text-overflow: clip;
+}
+.sidebar-account-row:is(:hover, :has([data-slot="account-sync"]:focus-within), :has([data-sync-active])) .sidebar-account-name {
+  --account-fade-clear: var(--account-fade-active, 1.125rem);
+  --account-fade-alpha: 0;
+  text-overflow: clip;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-account-name {
+    transition: none;
+  }
+}
+
 /* Optional hairline between adjacent list rows (appearance.listDividers).
    Sits in the inter-row gap without changing row height, and steps aside
    next to selected, picked, menu-open, hovered, focused or swiped rows. */

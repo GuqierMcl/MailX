@@ -36,6 +36,7 @@ function sidebar(sync: AccountSyncState | undefined, onRefresh = vi.fn().mockRes
 }
 
 const accountRow = () => screen.getByTitle(account.emailAddress).closest('li')!
+const accountHeader = () => accountRow().querySelector<HTMLElement>('[data-slot="account-row-header"]')!
 /** The top 收件箱 row; the account tree starts collapsed. */
 const folderRow = () => screen.getByRole('button', { name: '收件箱' }).closest('li')!
 const syncSlot = () => within(accountRow().querySelector<HTMLElement>('[data-slot="account-sync"]')!)
@@ -85,12 +86,106 @@ describe('account sync indicator', () => {
     expect(accountRow().querySelector('[data-slot="account-sync"]')).toHaveClass('[--show:0]')
   })
 
-  it('reserves room for one slot only, so the name keeps the space the hidden refresh button does not use', () => {
+  it('uses an overlay fade instead of reserved right padding when resting with unread mail', () => {
     sidebar(exampleSyncState({ accountId: account.id, mailboxSourceId: account.mailboxSourceId, phase: 'idle' }))
     const row = screen.getByTitle(account.emailAddress)
-    expect(row.style.paddingRight).toBe('calc(2ch + 1rem)')
+    expect(row.style.paddingRight).toBe('')
+    expect(row).toHaveClass('pr-2!')
+    expect(within(row).getByText(account.displayName)).toHaveClass('sidebar-account-name')
+    expect(accountHeader()).toHaveAttribute('data-fade-rest', '')
+    expect(accountHeader().style.getPropertyValue('--account-fade-rest')).toBe('max(1.125rem, calc(1ch + 0.375rem))')
+    expect(accountHeader().style.getPropertyValue('--account-fade-active')).toBe('max(1.125rem, calc(1ch + 0.375rem))')
     // Count and refresh button sit in the same box: the button covers it.
     expect(syncSlot().getByRole('button')).toHaveClass('absolute', 'inset-0')
+  })
+
+  it('keeps full name width at rest when unread is zero and no failure is visible', () => {
+    render(
+      <TooltipProvider>
+        <MailSidebar
+          accounts={[account]}
+          folders={[{ ...inbox, unreadCount: 0 }]}
+          loading={false}
+          syncStates={{ [account.id]: exampleSyncState({ accountId: account.id, mailboxSourceId: account.mailboxSourceId, phase: 'idle' }) }}
+          mailbox={{ kind: 'unified', role: 'inbox' }}
+          onSelect={vi.fn()}
+          onOpenAccounts={vi.fn()}
+          onOpenSettings={vi.fn()} onCompose={vi.fn()} draftCount={0} outboxCount={0}
+          onRefresh={vi.fn().mockResolvedValue(undefined)}
+        />
+      </TooltipProvider>,
+    )
+    const row = screen.getByTitle(account.emailAddress)
+    expect(row.style.paddingRight).toBe('')
+    expect(accountHeader()).not.toHaveAttribute('data-fade-rest')
+    expect(accountHeader().style.getPropertyValue('--account-fade-rest')).toBe('')
+    expect(accountHeader().style.getPropertyValue('--account-fade-active')).toBe('1.125rem')
+  })
+
+  it('marks data-sync-active while manually refreshing and clears fade vars for failure without unread', async () => {
+    const onRefresh = vi.fn().mockResolvedValue(undefined)
+    const failedSync = exampleSyncState({
+      accountId: account.id,
+      mailboxSourceId: account.mailboxSourceId,
+      phase: 'failed',
+      sequence: 1,
+      failureSince: '2026-01-01T00:00:00Z',
+      failure: { code: 'network', message: 'Network error', detail: null, willRetry: false },
+    })
+    const view = render(
+      <TooltipProvider>
+        <MailSidebar
+          accounts={[account]}
+          folders={[{ ...inbox, unreadCount: 0 }]}
+          loading={false}
+          syncStates={{ [account.id]: failedSync }}
+          mailbox={{ kind: 'unified', role: 'inbox' }}
+          onSelect={vi.fn()}
+          onOpenAccounts={vi.fn()}
+          onOpenSettings={vi.fn()} onCompose={vi.fn()} draftCount={0} outboxCount={0}
+          onRefresh={onRefresh}
+        />
+      </TooltipProvider>,
+    )
+    expect(accountHeader()).toHaveAttribute('data-fade-rest', '')
+    expect(accountHeader().style.getPropertyValue('--account-fade-rest')).toBe('1.125rem')
+    expect(accountHeader().style.getPropertyValue('--account-fade-active')).toBe('2.625rem')
+
+    await userEvent.click(syncSlot().getByRole('button', { name: `立即同步 ${account.displayName}` }))
+    view.rerender(
+      <TooltipProvider>
+        <MailSidebar
+          accounts={[account]}
+          folders={[{ ...inbox, unreadCount: 0 }]}
+          loading={false}
+          syncStates={{ [account.id]: { ...failedSync, phase: 'syncing', sequence: 2 } }}
+          mailbox={{ kind: 'unified', role: 'inbox' }}
+          onSelect={vi.fn()}
+          onOpenAccounts={vi.fn()}
+          onOpenSettings={vi.fn()} onCompose={vi.fn()} draftCount={0} outboxCount={0}
+          onRefresh={onRefresh}
+        />
+      </TooltipProvider>,
+    )
+    const slotEl = accountRow().querySelector('[data-slot="account-sync"]')!
+    await waitFor(() => expect(slotEl).toHaveAttribute('data-sync-active', ''), { timeout: 1500 })
+
+    view.rerender(
+      <TooltipProvider>
+        <MailSidebar
+          accounts={[account]}
+          folders={[{ ...inbox, unreadCount: 0 }]}
+          loading={false}
+          syncStates={{ [account.id]: { ...failedSync, phase: 'idle', failure: null, sequence: 3 } }}
+          mailbox={{ kind: 'unified', role: 'inbox' }}
+          onSelect={vi.fn()}
+          onOpenAccounts={vi.fn()}
+          onOpenSettings={vi.fn()} onCompose={vi.fn()} draftCount={0} outboxCount={0}
+          onRefresh={onRefresh}
+        />
+      </TooltipProvider>,
+    )
+    await waitFor(() => expect(slotEl).not.toHaveAttribute('data-sync-active'), { timeout: 1500 })
   })
 
   it('exposes background sync and the last successful sync on hover and focus without restarting it', async () => {
