@@ -58,7 +58,12 @@ export const DEFAULT_MAX_ATTEMPTS = 4;
 export const DEFAULT_POLL_INTERVAL_MS = 5000;
 export const DEFAULT_BUILD_TIMEOUT_MS = 20 * 60 * 1000;
 export const DEFAULT_API_TIMEOUT_MS = 30_000;
-export const DEFAULT_TRANSFER_TIMEOUT_MS = 180_000;
+// A single transfer's total deadline. Cross-border downloads of the largest
+// AppImage already take ~156s on a good day, and CNB runners occasionally see
+// them crawl; 240s leaves headroom while keeping the worst case (4 attempts
+// plus backoff, ~17 min) inside DEFAULT_BUILD_TIMEOUT_MS so a genuine outage
+// still reports as a download timeout rather than a build timeout.
+export const DEFAULT_TRANSFER_TIMEOUT_MS = 240_000;
 
 const MANIFEST_NAME = "latest.json";
 const CHECKSUMS_NAME = "SHA256SUMS.txt";
