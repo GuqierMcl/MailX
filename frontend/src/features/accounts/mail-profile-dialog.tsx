@@ -1,14 +1,21 @@
 import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Tick02Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { CustomColorSwatch } from '@/components/custom-color-swatch'
+import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { ErrorNotice } from '@/components/error-notice'
 import { profileShortcutPrefix } from '@/features/mail/profile-shortcuts'
 import type { Account, MailProfile } from '@/generated/accounts'
 import { errorText } from '@/i18n/errors'
+import { cn } from '@/lib/utils'
+import { AccountAvatar } from './account-avatar'
 import { ACCOUNT_COLORS, nextAccountColor } from './account-color'
+import { AccountBar } from './account-mark'
 import { canSend } from './account-status'
 
 const SHORTCUT_NUMBERS = [1, 2, 3, 4, 5, 6]
@@ -24,8 +31,9 @@ type MailProfileDialogProps = {
 }
 
 export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, onSave, onDelete, onClose }: MailProfileDialogProps) {
-  const { t } = useTranslation('profiles')
+  const { t } = useTranslation(['profiles', 'accounts'])
   const form = useId()
+  const colorLegendId = `${form}-color-label`
   const nameInput = useRef<HTMLInputElement>(null)
   const cancelButton = useRef<HTMLButtonElement>(null)
   const [name, setName] = useState(profile?.name ?? '')
@@ -44,6 +52,7 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
   const [error, setError] = useState<string | null>(null)
   const selected = accounts.filter(({ id }) => members.has(id))
   const eligible = selected.filter(canSend)
+  const customColor = !ACCOUNT_COLORS.some((preset) => preset.value === color)
   const senderChoices = eligible.map(({ id, displayName, emailAddress }) => ({
     value: id,
     label: displayName === emailAddress ? emailAddress : `${displayName} (${emailAddress})`,
@@ -137,31 +146,76 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
               {nameTaken && <span className="text-xs text-destructive">{t('nameTaken')}</span>}
             </label>
             <fieldset disabled={pending} className="min-w-0">
-              <legend className="mb-2 text-sm font-medium">{t('color')}</legend>
-              <div className="flex flex-wrap gap-2">
-                {ACCOUNT_COLORS.map((choice) => (
-                  <label key={choice.value} className="relative" title={choice.name}>
-                    <input type="radio" name={`${form}-color`} value={choice.value} aria-label={choice.name} checked={color === choice.value}
-                      onChange={() => setColor(choice.value)} className="peer sr-only" />
-                    <span className="block size-5 rounded-full ring-offset-2 ring-offset-popover peer-checked:ring-2 peer-checked:ring-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:opacity-50"
-                      style={{ backgroundColor: choice.value }} />
-                  </label>
-                ))}
+              <legend id={colorLegendId} className="mb-2 text-sm font-medium">{t('color')}</legend>
+              <div role="radiogroup" aria-labelledby={colorLegendId} className="flex flex-wrap items-center gap-2">
+                {ACCOUNT_COLORS.map((choice) => {
+                  const checked = color === choice.value
+                  return (
+                    <button
+                      key={choice.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={checked}
+                      aria-label={choice.name}
+                      title={choice.name}
+                      disabled={pending}
+                      onClick={() => setColor(choice.value)}
+                      style={{ backgroundColor: choice.value }}
+                      className={cn(
+                        'flex size-6 items-center justify-center rounded-full text-white outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover disabled:opacity-50',
+                        checked && 'ring-2 ring-foreground ring-offset-2 ring-offset-popover',
+                      )}
+                    >
+                      {checked && <HugeiconsIcon icon={Tick02Icon} aria-hidden className="size-3.5" strokeWidth={2.5} />}
+                    </button>
+                  )
+                })}
+                <CustomColorSwatch
+                  value={color}
+                  checked={customColor}
+                  label={t('accounts:customColor')}
+                  disabled={pending}
+                  className="size-6 ring-offset-2 ring-offset-popover data-checked:ring-2 data-checked:ring-foreground"
+                  onChange={setColor}
+                  onCommit={setColor}
+                />
               </div>
             </fieldset>
             <fieldset disabled={pending} className="min-w-0">
-              <legend className="mb-1 text-sm font-medium">{t('accounts')}</legend>
+              <legend className="mb-1.5 text-sm font-medium">{t('accounts')}</legend>
               {accounts.length === 0 && <p className="text-sm text-muted-foreground">{t('emptyProfile')}</p>}
-              {accounts.map((account) => (
-                <label key={account.id} className="flex min-w-0 items-center gap-3 rounded-md px-1.5 py-1 hover:bg-accent">
-                  <input type="checkbox" checked={members.has(account.id)} onChange={(event) => toggleAccount(account.id, event.target.checked)}
-                    className="size-4 shrink-0 accent-primary focus-visible:outline-ring" />
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm">{account.displayName}</span>
-                    {account.emailAddress !== account.displayName && <span className="block truncate text-xs text-muted-foreground">{account.emailAddress}</span>}
-                  </span>
-                </label>
-              ))}
+              <div className="flex flex-col gap-0.5">
+                {accounts.map((account) => {
+                  const accountLabel = account.displayName === account.emailAddress
+                    ? account.emailAddress
+                    : `${account.displayName} (${account.emailAddress})`
+                  return (
+                    <label key={account.id} className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-accent">
+                      <Checkbox
+                        checked={members.has(account.id)}
+                        disabled={pending}
+                        aria-label={accountLabel}
+                        onCheckedChange={(checked) => toggleAccount(account.id, checked === true)}
+                      />
+                      <AccountBar color={account.color} className="h-4 w-[3px]" />
+                      <AccountAvatar
+                        displayName={account.displayName}
+                        color={account.color}
+                        providerId={account.providerId}
+                        useProviderIcon={account.useProviderIcon}
+                        showColorRing={false}
+                        className="size-[18px] text-[10px]"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm">{account.displayName}</span>
+                        {account.emailAddress !== account.displayName && (
+                          <span className="block truncate text-xs text-muted-foreground">{account.emailAddress}</span>
+                        )}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
             </fieldset>
             {eligible.length > 1 && (
               <div className="grid gap-1.5 text-sm font-medium">

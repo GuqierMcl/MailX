@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
@@ -115,8 +116,14 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ profileSwitcher, accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [] }: Omit<MailSidebarProps, 'loading'>) {
+export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [] }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
+  const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
+  const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
+  if (profileScopeKey !== undefined && profileScopeKey !== prevScopeKey) {
+    setPrevScopeKey(profileScopeKey)
+    setSwapPhase((current) => (current === 'a' ? 'b' : 'a'))
+  }
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
   const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
   const unifiedCountsKnown = inboxes.every((folder) => folder.countsKnown)
@@ -133,7 +140,6 @@ export function MailRail({ profileSwitcher, accounts, folders, syncStates, mailb
 
   return (
     <div data-slot="mail-rail" className="flex h-full min-h-0 flex-col items-center gap-1 py-2">
-      {profileSwitcher}
       <RailItem icon={PencilEdit02Icon} label={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })} onClick={(event) => onCompose(openIntent(event))} />
       <div className="mt-3 flex flex-col items-center gap-1">
         <RailItem icon={SunriseIcon} label={t('mail:nowView')} active={mailbox.kind === 'now'} onClick={choose({ kind: 'now' })} />
@@ -244,7 +250,7 @@ export function MailRail({ profileSwitcher, accounts, folders, syncStates, mailb
         )}
       </div>
       {/* Accounts scroll on their own, so compose and the footer stay put. */}
-      <div className="mt-3 flex min-h-0 w-full flex-1 flex-col items-stretch gap-1 overflow-y-auto py-1 [scrollbar-width:none]">
+      <div data-profile-swap={swapPhase ?? undefined} className="mt-3 flex min-h-0 w-full flex-1 flex-col items-stretch gap-1 overflow-y-auto py-1 [scrollbar-width:none]">
         {accounts.filter((account) => account.authentication.kind !== 'local').map((account) => {
           const own = folders.filter((folder) => folder.accountId === account.id)
           const tree = buildFolderTree(own)

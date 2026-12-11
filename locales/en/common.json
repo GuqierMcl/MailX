@@ -33,5 +33,6 @@
   "toggleAccountList": "Expand or collapse account list",
   "loading": "Loading",
   "dismissToast": "Dismiss notification",
-  "notifications": "Notifications"
+  "notifications": "Notifications",
+  "moreActions": "More actions"
 }

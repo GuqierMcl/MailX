@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, Layers01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, Layers01Icon, Mail01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { Account, AccountRemoval, AccountSyncState } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
@@ -13,6 +13,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
@@ -25,6 +26,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { SETTINGS_CARD_CLASS, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
 import { useSettings, useUpdateLayout } from '@/features/settings/settings-queries'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { cn } from '@/lib/utils'
 import { sortAccountsForDisplay } from './account-order'
 import { AccountHeader, type ProfilePreview } from './account-header'
 import { accountIssues, connectionMethod, credentialProblem } from './account-status'
@@ -140,28 +142,31 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                       })} />
                   </SidebarGroupContent>
                 </SidebarGroup>
-                {profiles && (
-                  <SidebarGroup className="px-2 pt-0 pb-2">
-                    <SidebarGroupContent>
-                      <SidebarMenu>
-                        <SidebarMenuItem>
-                          <SidebarMenuButton
-                            type="button"
-                            isActive={showProfiles}
-                            aria-current={showProfiles ? 'page' : undefined}
-                            disabled={removing}
-                            onClick={() => setShowProfiles(true)}
-                            className="h-8.5 gap-2.5 rounded-lg px-2.5 text-[0.8125rem]"
-                          >
-                            <HugeiconsIcon icon={Layers01Icon} aria-hidden />
-                            <span>{t('profiles:title')}</span>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
-                      </SidebarMenu>
-                    </SidebarGroupContent>
-                  </SidebarGroup>
-                )}
               </SidebarContent>
+              {profiles && (
+                <SidebarFooter className="px-2 pt-0 pb-2 md:pt-1 md:pb-2.5">
+                  <SidebarMenu>
+                    <SidebarMenuItem>
+                      <SidebarMenuButton
+                        type="button"
+                        isActive={showProfiles}
+                        aria-current={showProfiles ? 'page' : undefined}
+                        disabled={removing}
+                        onClick={() => setShowProfiles(true)}
+                        className="h-8.5 gap-2.5 rounded-lg px-2.5 text-[0.8125rem]"
+                      >
+                        <HugeiconsIcon icon={Layers01Icon} aria-hidden />
+                        <span className="flex-1 truncate">{t('profiles:title')}</span>
+                        {profiles.items.length > 0 && (
+                          <span aria-hidden className={cn('text-xs tabular-nums', showProfiles ? 'text-primary-foreground/80' : 'text-muted-foreground')}>
+                            {profiles.items.length}
+                          </span>
+                        )}
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  </SidebarMenu>
+                </SidebarFooter>
+              )}
             </Sidebar>
             <main className="flex min-h-0 min-w-0 flex-1 transform-gpu flex-col overflow-hidden bg-(--settings-canvas)">
               <div aria-hidden className="hidden h-11 shrink-0 md:block" />
@@ -174,6 +179,7 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                     client={client}
                     accountId={activeId}
                     sync={syncStates[activeId]}
+                    profiles={profiles}
                     onSaved={onAccountsChanged}
                     onEditConnection={() => setEditingConnection(activeId)}
                     onRemoved={removed}
@@ -223,6 +229,7 @@ type AccountDetailProps = {
   client: MailxClient
   accountId: string
   sync: AccountSyncState | undefined
+  profiles?: MailProfilesManager
   onSaved: () => void
   onEditConnection: () => void
   onRemoved: (result: AccountRemoval) => void
@@ -230,7 +237,7 @@ type AccountDetailProps = {
 }
 
 /** Loads one account; remounted per account and after its connection changes. */
-function AccountDetail({ client, accountId, sync, onSaved, onEditConnection, onRemoved, onRemovingChange }: AccountDetailProps) {
+function AccountDetail({ client, accountId, sync, profiles, onSaved, onEditConnection, onRemoved, onRemovingChange }: AccountDetailProps) {
   useTranslation()
   const { account, error, reload, replace } = useAccount(client, accountId)
   const edits = useRef<RemovalBarrier>({ removed: false, wait: Promise.resolve() })
@@ -270,7 +277,7 @@ function AccountDetail({ client, accountId, sync, onSaved, onEditConnection, onR
       </SettingsPage>
     )
   }
-  return <LoadedAccount client={client} account={account} sync={sync} edits={edits} holdEdits={holdEdits} dropEdits={dropEdits} reload={reload} replace={replace}
+  return <LoadedAccount client={client} account={account} sync={sync} profiles={profiles} edits={edits} holdEdits={holdEdits} dropEdits={dropEdits} reload={reload} replace={replace}
     onSaved={onSaved} onEditConnection={onEditConnection} onRemoved={onRemoved} onRemovingChange={onRemovingChange} />
 }
 
@@ -279,7 +286,7 @@ function AccountDetail({ client, accountId, sync, onSaved, onEditConnection, onR
  * the page; events (a failed save, a sign-in) are toasts. The risky action sits
  * on the left of the fixed footer, the everyday ones on the right.
  */
-function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, reload, replace, onSaved, onEditConnection, onRemoved, onRemovingChange }: Omit<AccountDetailProps, 'accountId'> & {
+function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, dropEdits, reload, replace, onSaved, onEditConnection, onRemoved, onRemovingChange }: Omit<AccountDetailProps, 'accountId'> & {
   account: Account
   edits: RefObject<RemovalBarrier>
   holdEdits: (busy: boolean) => void
@@ -312,6 +319,7 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
       <fieldset disabled={removing} className="contents"><ProfileEditor
         client={client}
         account={account}
+        profiles={profiles}
         removal={edits}
         onPreview={(patch) => setPreview((current) => ({ ...current, ...patch }))}
         onSaved={(saved) => {
@@ -398,6 +406,7 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
 type ProfileEditorProps = {
   client: MailxClient
   account: Account
+  profiles?: MailProfilesManager
   onSaved: (account: Account) => void
   /** Follows the fields as they are edited, before anything is saved. */
   onPreview: (patch: Partial<ProfilePreview>) => void
@@ -413,7 +422,7 @@ type SaveStatus = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' }
  * request at a time, always sending the latest committed profile. A name left
  * mid-edit is saved when the editor goes away.
  */
-function ProfileEditor({ client, account, onSaved, onPreview, removal }: ProfileEditorProps) {
+function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal }: ProfileEditorProps) {
   useTranslation()
   const settings = useSettings(client)
   const [displayName, setDisplayName] = useState(account.displayName)
@@ -549,7 +558,51 @@ function ProfileEditor({ client, account, onSaved, onPreview, removal }: Profile
           save({ syncWindow: next })
         }}
       />
+      {profiles && profiles.items.length > 0 && profiles.onToggleAccount && (
+        <AccountProfileMembership accountId={account.id} profiles={profiles} />
+      )}
     </SettingsGroup>
+  )
+}
+
+function AccountProfileMembership({ accountId, profiles }: { accountId: string; profiles: MailProfilesManager }) {
+  useTranslation('profiles')
+  const { items, busy, onToggleAccount } = profiles
+  return (
+    <SettingsRow label={t('profiles:memberProfiles')} description={t('profiles:memberProfilesHint')}>
+      <div role="group" aria-label={t('profiles:memberProfiles')} className="flex flex-wrap justify-end gap-1.5">
+        {items.map((profile) => {
+          const included = profile.accountIds.includes(accountId)
+          const soleMember = included && profile.accountIds.length === 1
+          return (
+            <button
+              key={profile.id}
+              type="button"
+              role="checkbox"
+              aria-checked={included}
+              disabled={busy || soleMember}
+              title={soleMember ? t('profiles:lastAccountHint') : undefined}
+              onClick={() => {
+                if (!onToggleAccount) return
+                void onToggleAccount(profile.id, accountId, !included).catch((cause) => {
+                  toast.error(t('profiles:membershipSaveFailed'), { description: errorText(cause) })
+                })
+              }}
+              className={cn(
+                'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+                included
+                  ? 'bg-foreground/[0.06] text-foreground ring-1 ring-foreground/15 hover:bg-foreground/[0.09]'
+                  : 'text-muted-foreground ring-1 ring-border/70 hover:bg-foreground/[0.03] hover:text-foreground',
+              )}
+            >
+              <span aria-hidden className="h-3 w-[3px] shrink-0 rounded-full" style={{ backgroundColor: profile.color }} />
+              <span className="max-w-32 truncate">{profile.name}</span>
+              {included && <HugeiconsIcon icon={Tick02Icon} aria-hidden className="size-3 shrink-0" strokeWidth={2.5} />}
+            </button>
+          )
+        })}
+      </div>
+    </SettingsRow>
   )
 }
 

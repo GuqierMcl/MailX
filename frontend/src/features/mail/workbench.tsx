@@ -1815,8 +1815,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     enabled: desktopProfileKeys && isMac && showProfiles && !savingProfiles,
     onSelect: selectProfile,
   })
-  const switcher = (collapsed: boolean) => showProfiles ? (
-    <ProfileSwitcher profiles={profiles} activeProfileId={activeProfileId} collapsed={collapsed} disabled={savingProfiles} shortcutSlots={desktopProfileKeys ? profileSlots : undefined}
+  const switcher = showProfiles ? (
+    <ProfileSwitcher profiles={profiles} activeProfileId={activeProfileId} disabled={savingProfiles} shortcutSlots={desktopProfileKeys ? profileSlots : undefined}
       onSelect={selectProfile} onNew={newProfile} onManage={manageProfiles} />
   ) : undefined
 
@@ -1889,6 +1889,31 @@ export function Workbench({ client }: { client: MailxClient }) {
           onReorder: (items) => saveProfiles({ profiles: items }),
           onNew: newProfile,
           onEdit: (id) => setProfileEditor({ id }),
+          onDelete: async (id) => {
+            if (id === activeProfileId) resetProfileView(INITIAL_MAILBOX)
+            await saveProfiles({
+              profiles: profiles.filter((profile) => profile.id !== id),
+              ...(id === activeProfileId ? { activeProfileId: null } : {}),
+            })
+          },
+          onToggleAccount: async (profileId, accountId, member) => {
+            const targetProfile = profiles.find((profile) => profile.id === profileId)
+            if (!targetProfile) return
+            const nextAccountIds = member
+              ? (targetProfile.accountIds.includes(accountId) ? targetProfile.accountIds : [...targetProfile.accountIds, accountId])
+              : targetProfile.accountIds.filter((id) => id !== accountId)
+            if (nextAccountIds.length === 0) return
+            const nextProfiles = profiles.map((profile) => {
+              if (profile.id !== profileId) return profile
+              return {
+                ...profile,
+                accountIds: nextAccountIds,
+                defaultSenderAccountId: !member && profile.defaultSenderAccountId === accountId ? null : profile.defaultSenderAccountId,
+              }
+            })
+            if (profileId === activeProfileId) resetProfileView(INITIAL_MAILBOX)
+            await saveProfiles({ profiles: nextProfiles })
+          },
         } : undefined}
       />
       {profileEditor && <MailProfileDialog
@@ -2083,6 +2108,7 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   // What the full sidebar and its icon rail both show.
   const sidebarProps = {
+    profileScopeKey: activeProfileId ?? 'all',
     accounts: navAccounts,
     folders: navFolders,
     syncStates: currentSyncStates,
@@ -2116,10 +2142,13 @@ export function Workbench({ client }: { client: MailxClient }) {
         navCollapsed={navCollapsed}
         menuBlocked={menuBlocked}
         animateNavEntrance={navEntrance}
-        navActions={<RefreshAllButton accounts={accounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />}
+        navActions={<>
+          {switcher}
+          <RefreshAllButton accounts={accounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />
+        </>}
         onNavChange={saveLayout}
-        nav={<MailSidebar {...sidebarProps} loading={treeLoading} profileSwitcher={switcher(false)} />}
-        rail={<MailRail {...sidebarProps} profileSwitcher={switcher(true)} />}
+        nav={<MailSidebar {...sidebarProps} loading={treeLoading} />}
+        rail={<MailRail {...sidebarProps} />}
         asideRoom={assistantShown ? { aside: assistantWidth, content: mailView ? READER_MIN : LIST_MIN + READER_MIN } : undefined}
         aside={assistantShown ? (overlay) => (
           <FailureBoundary area="assistant" onFailure={reportFailureTo(client)}>

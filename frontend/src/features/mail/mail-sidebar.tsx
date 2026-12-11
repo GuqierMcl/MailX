@@ -84,8 +84,14 @@ import { TagDialog } from './tag-dialog'
 /** What the right-click menu can do with a local folder. */
 type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
 
-export function MailSidebar({ profileSwitcher, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
+export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
   useTranslation()
+  const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
+  const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
+  if (profileScopeKey !== undefined && profileScopeKey !== prevScopeKey) {
+    setPrevScopeKey(profileScopeKey)
+    setSwapPhase((current) => (current === 'a' ? 'b' : 'a'))
+  }
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
   const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)
   const [removingLocal, setRemovingLocal] = useState<Folder | null>(null)
@@ -319,7 +325,6 @@ export function MailSidebar({ profileSwitcher, accounts, folders, loading, syncS
     <div data-slot="mail-sidebar" className="flex h-full min-h-0 flex-col">
       <SidebarHeader>
         <SidebarMenu>
-          {profileSwitcher && <SidebarMenuItem>{profileSwitcher}</SidebarMenuItem>}
           <SidebarMenuItem>
             <SidebarMenuButton onClick={(event) => onCompose(openIntent(event))} className="font-medium" title={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })}>
               <HugeiconsIcon icon={PencilEdit02Icon} />
@@ -506,7 +511,7 @@ export function MailSidebar({ profileSwitcher, accounts, folders, loading, syncS
         <SidebarGroup>
           <SidebarGroupLabel>{t('mail:mailboxes')}</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu>
+            <SidebarMenu data-profile-swap={swapPhase ?? undefined}>
               {loading &&
                 Array.from({ length: 4 }, (_, index) => (
                   <SidebarMenuItem key={index}>

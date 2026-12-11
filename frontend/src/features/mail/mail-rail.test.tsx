@@ -32,9 +32,9 @@ describe('mail rail', () => {
     expect(rail.queryByText('邮箱')).not.toBeInTheDocument()
     const names = rail.getAllByRole('button').map((button) => button.getAttribute('aria-label') ?? '')
     const composeIndex = names.findIndex((name) => name.startsWith('写邮件'))
-    expect(composeIndex).toBeGreaterThan(0)
-    expect(names[composeIndex - 1]).toBe('切换邮箱分组，当前为全部账号')
+    expect(composeIndex).toBe(0)
     expect(names[composeIndex + 1]).toBe('此刻')
+    expect(screen.getByRole('banner')).toContainElement(screen.getByRole('button', { name: '切换邮箱分组，当前为全部账号' }))
     await userEvent.click(rail.getByRole('button', { name: '此刻' }))
     expect(rail.getByRole('button', { name: '此刻' })).toHaveAttribute('aria-current', 'page')
 

@@ -24,8 +24,23 @@ export function McpTitleIcon({ client }: { client: MailxClient }) {
   const text = status?.state === 'running' && clients.length === 0 ? t('mcpStatusRunningNone') : mcpStatusText(status, true)
   const label = t('mcpTitleLabel', { status: text })
   const dot = status?.state === 'running' && status.clients.length > 0 ? 'bg-emerald-500' : status?.state === 'failed' ? 'bg-destructive' : null
+  const dotSeverity = status?.state === 'failed' ? 'error' : status?.state === 'running' && status.clients.length > 0 ? 'success' : undefined
+  const overflowLabel = clients.length > 0 ? `${label} · ${t('mcpTitleConnected', { names: clients.join(t('mcpClientSeparator')) })}` : label
   return (
-    <TitleBarActions side="trailing" order={-2} visible={visible}>
+    <TitleBarActions
+      side="trailing"
+      order={-2}
+      visible={visible}
+      overflow={{
+        id: 'mcp',
+        priority: 2,
+        label: overflowLabel,
+        icon: <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />,
+        dot,
+        dotSeverity,
+        onSelect: () => requestSettings({ section: 'mcp' }),
+      }}
+    >
       <Tooltip>
         <TooltipTrigger
           render={<Button variant="ghost" size="icon-sm" aria-label={label} onClick={() => requestSettings({ section: 'mcp' })} />}

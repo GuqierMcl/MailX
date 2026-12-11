@@ -64,8 +64,9 @@ describe('workbench', () => {
     render(withTitleBar(<Workbench client={client} />))
     await screen.findByRole('navigation', { name: '邮箱导航' })
     const toggle = screen.getByRole('button', { name: '收起侧边栏' })
+    const picker = await screen.findByRole('button', { name: '切换邮箱分组，当前为全部账号' })
     const refresh = screen.getByRole('button', { name: '立即同步全部账号' })
-    expect(within(toggle.parentElement!).getAllByRole('button')).toEqual([toggle, refresh])
+    expect(within(toggle.parentElement!).getAllByRole('button')).toEqual([toggle, picker, refresh])
 
     await userEvent.click(toggle)
     expect(screen.getByRole('button', { name: '展开侧边栏' })).toBeInTheDocument()

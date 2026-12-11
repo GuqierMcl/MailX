@@ -34,8 +34,27 @@ export function UpdateIndicator({ snapshot, onOpen }: { snapshot: UpdateSnapshot
     : phase === 'failed'
       ? 'text-destructive'
       : 'text-sky-600 dark:text-sky-400'
+  const overflowIcon = phase === 'downloading'
+    ? <ProgressRing percent={percent ?? 0} />
+    : <HugeiconsIcon icon={CircleArrowUp01Icon} strokeWidth={2} className={iconTone} />
+  const overflowDot = phase === 'failed' ? 'bg-destructive' : phase === 'ready' ? 'bg-emerald-500' : phase === 'available' ? 'bg-sky-500' : null
+  const overflowSeverity = phase === 'failed' ? 'error' : phase === 'ready' ? 'success' : 'info'
+
   return (
-    <TitleBarActions side="trailing" order={-1} visible={visible}>
+    <TitleBarActions
+      side="trailing"
+      order={-1}
+      visible={visible}
+      overflow={{
+        id: 'updater',
+        priority: 4,
+        label: display.label,
+        icon: overflowIcon,
+        dot: overflowDot,
+        dotSeverity: overflowSeverity,
+        onSelect: onOpen,
+      }}
+    >
       <Tooltip>
         <TooltipTrigger
           render={(

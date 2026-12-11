@@ -310,6 +310,74 @@ describe('TitleBarActions', () => {
       vi.useRealTimers()
     }
   })
+
+  it('collapses lower-priority trailing actions into the overflow menu and keeps fixed items visible', async () => {
+    const user = userEvent.setup()
+    const { host } = fakeHost({ platform: 'windows', trailing: ['minimize', 'maximize', 'close'] })
+    const onTheme = vi.fn()
+    const onMcp = vi.fn()
+    const onReader = vi.fn()
+    const observers: ResizeObserverCallback[] = []
+    const originalRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) { observers.push(cb) }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver
+
+    try {
+      render(
+        <TitleBarSlotsProvider>
+          <TitleBar host={host} />
+          <TitleBarActions side="leading"><button type="button">折叠</button></TitleBarActions>
+          <TitleBarActions side="center"><input aria-label="搜索" /></TitleBarActions>
+          <TitleBarActions side="trailing" order={-2} overflow={{ id: 'mcp', priority: 2, label: 'MCP · 运行中', icon: <span />, dot: 'bg-destructive', dotSeverity: 'error', onSelect: onMcp }}>
+            <button type="button">MCP</button>
+          </TitleBarActions>
+          <TitleBarActions side="trailing" order={0} overflow={{ id: 'theme', priority: 1, label: '切换主题', icon: <span />, onSelect: onTheme }}>
+            <button type="button">主题</button>
+          </TitleBarActions>
+          <TitleBarActions side="trailing" order={1}>
+            <button type="button" onClick={onReader}>阅读区</button>
+          </TitleBarActions>
+        </TitleBarSlotsProvider>,
+      )
+
+      const header = screen.getByRole('banner')
+      await vi.waitFor(() => expect(header.dataset.platform).toBe('windows'))
+
+      Object.defineProperty(header, 'clientWidth', { configurable: true, value: 460 })
+      const leading = header.querySelector('[data-slot="title-bar-leading"]')!
+      const trailing = header.querySelector('[data-slot="title-bar-trailing"]')!
+      Object.defineProperty(leading, 'offsetWidth', { configurable: true, value: 40 })
+      Object.defineProperty(trailing, 'offsetWidth', { configurable: true, value: 64 })
+      const appMenu = header.querySelector('[data-app-menu-trigger]')!
+      const controls = header.querySelector('[data-slot="window-controls"]')!
+      Object.defineProperty(appMenu, 'offsetWidth', { configurable: true, value: 28 })
+      Object.defineProperty(controls, 'offsetWidth', { configurable: true, value: 138 })
+
+      act(() => {
+        observers.forEach((cb) => cb([], {} as ResizeObserver))
+      })
+
+      // Reader toggle (fixed) stays visible, while overflow items move under "更多操作".
+      expect(screen.getByRole('button', { name: '阅读区' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: '主题' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'MCP' })).not.toBeInTheDocument()
+
+      const more = screen.getByRole('button', { name: '更多操作' })
+      expect(more.querySelector('[data-testid="title-bar-overflow-dot"]')).toHaveClass('bg-destructive')
+
+      await user.click(more)
+      const mcpItem = await screen.findByRole('menuitem', { name: 'MCP · 运行中' })
+      expect(screen.getByRole('menuitem', { name: '切换主题' })).toBeInTheDocument()
+      await user.click(mcpItem)
+      expect(onMcp).toHaveBeenCalledOnce()
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
+  })
 })
 
 describe('previewPlatformFromUrl', () => {

@@ -143,9 +143,23 @@ export function E2eeSyncTitleIcon({ client }: { client: MailxClient }) {
     : display.kind === 'locked'
       ? 'bg-amber-500'
       : null
+  const dotSeverity = display.kind === 'error' ? 'error' : display.kind === 'locked' ? 'warning' : undefined
 
   return (
-    <TitleBarActions side="trailing" order={-4} visible={visible}>
+    <TitleBarActions
+      side="trailing"
+      order={-4}
+      visible={visible}
+      overflow={{
+        id: 'e2ee-sync',
+        priority: 3,
+        label: display.label,
+        icon: <HugeiconsIcon icon={CloudSyncIcon} strokeWidth={2} className={cn('size-4', iconTone)} />,
+        dot,
+        dotSeverity,
+        onSelect: () => requestSettings({ section: 'syncBackup' }),
+      }}
+    >
       <Tooltip>
         <TooltipTrigger
           render={
