@@ -14,7 +14,12 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, ReadBuf};
 
 /// Largest accepted MCP message (one JSON line), in bytes.
-pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+///
+/// Sized so the transport never rejects a request the tools would accept: one
+/// draft attachment is capped at 20 MiB by the account attachment policy, and
+/// `draft_attachments` can carry it inline as base64, which inflates it by 4/3
+/// to about 28 MiB.
+pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) struct LimitedRead<R> {
     inner: R,

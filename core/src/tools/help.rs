@@ -109,13 +109,15 @@ const NOTES: &[(&str, &str)] = &[
         "Add appends one attachment via either local filePath (requires files:read) or base64 contentBase64 + fileName \
          (inline:true stores it as a picture the body shows through <img src=\"cid:…\">, returned with its contentId); \
          remove drops one by attachmentId. Both need the current revision, and a draft that is neither open in MailX \
-         nor queued. 20 files and 20 MiB in all, inline images included.",
+         nor queued. 20 files and 20 MiB in all, inline images included. contentBase64 needs only draft:write but \
+         must stay inside one transport message; a client on the MailX computer should prefer filePath for large files.",
     ),
     (
         "mail_read_attachment",
         "Reads one cached email attachment using emailId and attachmentId from mail_read (call mail_read with download:true \
          first when the body is not cached). Automatically returns inline UTF-8 text for common text payloads up to 512 KiB, \
-         or base64 otherwise; default maxBytes is 4 MiB (hard max 8 MiB).",
+         or base64 otherwise; default maxBytes is 4 MiB (hard max 8 MiB). The built-in assistant is capped at 24 KiB and \
+         only receives text/html while the user allows it to read message HTML; MCP callers have no such cap.",
     ),
     (
         "outbox_read",

@@ -1058,3 +1058,107 @@ async fn mail_read_attachment_reads_text_and_binary_for_mcp_and_agent_with_bound
         ToolErrorCode::NotFound
     );
 }
+
+#[tokio::test]
+async fn mail_read_attachment_caps_the_agent_and_follows_the_html_setting() {
+    let directory = TempDir::new().unwrap();
+    let large_text = "y".repeat(30 * 1024);
+    let raw = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=p1\r\n\r\n\
+         --p1\r\nContent-Type: text/plain\r\n\r\nHello\r\n\
+         --p1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Disposition: attachment; filename=\"big.txt\"\r\n\r\n{large_text}\r\n\
+         --p1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Disposition: attachment; filename=\"invoice.html\"\r\n\r\n<p>invoice</p>\r\n\
+         --p1--\r\n"
+    );
+    let (core, emails) = MailxCore::body_test_fixture_with_events(
+        directory.path(),
+        tokio::runtime::Handle::current(),
+        &[raw.as_bytes()],
+        Arc::new(|_: &CoreEvent| {}),
+    )
+    .unwrap();
+    // Default host wiring: the user has not allowed the assistant to read HTML.
+    let tools = Tools::new(core.clone(), String::new).without_local_filesystem();
+    let detail = tools
+        .call(&contexts()[0], "mail_read", json!({ "emailId": emails[0] }))
+        .unwrap();
+    let atts = detail["attachments"].as_array().unwrap();
+    assert_eq!(atts.len(), 2);
+    let big_id = atts[0]["id"].as_str().unwrap();
+    let html_id = atts[1]["id"].as_str().unwrap();
+
+    let agent = RequestContext::new(
+        Principal::BuiltinAgent {
+            run_id: "ai".into(),
+        },
+        Grant::mcp_default(),
+        "agent-read",
+    );
+    let mcp = RequestContext::new(
+        Principal::LocalMcp {
+            connection_id: "test-connection".into(),
+            client_name: None,
+        },
+        Grant::mcp_default(),
+        "mcp-read",
+    );
+
+    // The assistant loop truncates every result at a fixed character budget, so
+    // a larger payload is refused instead of reaching the model half-cut.
+    assert_eq!(
+        tools
+            .call(
+                &agent,
+                "mail_read_attachment",
+                json!({ "emailId": emails[0], "attachmentId": big_id }),
+            )
+            .unwrap_err()
+            .code,
+        ToolErrorCode::AttachmentTooLarge
+    );
+    let read_by_mcp = tools
+        .call(
+            &mcp,
+            "mail_read_attachment",
+            json!({ "emailId": emails[0], "attachmentId": big_id }),
+        )
+        .unwrap();
+    assert_eq!(read_by_mcp["size"], (30 * 1024) as u64);
+    assert_eq!(read_by_mcp["encoding"], "utf8");
+
+    // text/html follows the same switch as mail_read's html field.
+    assert_eq!(
+        tools
+            .call(
+                &agent,
+                "mail_read_attachment",
+                json!({ "emailId": emails[0], "attachmentId": html_id }),
+            )
+            .unwrap_err()
+            .code,
+        ToolErrorCode::NotPermitted
+    );
+    assert_eq!(
+        tools
+            .call(
+                &mcp,
+                "mail_read_attachment",
+                json!({ "emailId": emails[0], "attachmentId": html_id }),
+            )
+            .unwrap()["content"],
+        "<p>invoice</p>"
+    );
+    let allowed = Tools::new(core, String::new)
+        .without_local_filesystem()
+        .with_read_mail_html(|| true);
+    assert_eq!(
+        allowed
+            .call(
+                &agent,
+                "mail_read_attachment",
+                json!({ "emailId": emails[0], "attachmentId": html_id }),
+            )
+            .unwrap()["content"],
+        "<p>invoice</p>"
+    );
+}

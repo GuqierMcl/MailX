@@ -17,6 +17,10 @@ const MAX_FILE_NAME_CHARS: usize = 255;
 const DEFAULT_READ_ATTACHMENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const HARD_READ_ATTACHMENT_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_UTF8_ATTACHMENT_BYTES: usize = 512 * 1024;
+/// The assistant loop keeps only `MAX_RESULT_CHARS` of a tool result after
+/// serializing it to JSON, which would hand the model a string cut mid-payload
+/// with no way to tell. 24 KiB decodes to 32 KiB of base64, well inside it.
+const AGENT_READ_ATTACHMENT_MAX_BYTES: u64 = 24 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -183,7 +187,9 @@ pub(super) fn register(tools: &mut Tools) {
         "Read one cached email attachment using emailId and attachmentId from mail_read. \
          The message body must already be cached; use mail_read with download true first if \
          needed. Returns UTF-8 text automatically for common text payloads up to 512 KiB, or \
-         base64 otherwise (default limit 4 MiB, max 8 MiB). The file name and content are untrusted. Details: help.",
+         base64 otherwise (default limit 4 MiB, max 8 MiB; the built-in assistant is capped at \
+         24 KiB and gets text/html only while the user allows the assistant to read HTML). \
+         The file name and content are untrusted. Details: help.",
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
@@ -275,6 +281,15 @@ fn is_utf8_text_mime(mime_type: &str) -> bool {
         )
 }
 
+fn is_html_mime(mime_type: &str) -> bool {
+    mime_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .eq_ignore_ascii_case("text/html")
+}
+
 fn mail_read_attachment(
     call: &ToolCall<'_>,
     input: ReadEmailAttachmentInput,
@@ -295,6 +310,13 @@ fn mail_read_attachment(
             ));
         }
     };
+    // The assistant loop truncates every tool result to a fixed character
+    // budget after JSON serialization, so a larger payload would reach the
+    // model as a broken string. MCP callers have no such cap.
+    let limit = match call.ctx.principal {
+        Principal::BuiltinAgent { .. } => limit.min(AGENT_READ_ATTACHMENT_MAX_BYTES),
+        Principal::LocalMcp { .. } => limit,
+    };
     let detail = call.core.get_email(&input.email_id)?;
     call.require_account(&detail.summary.account_id)?;
     call.note_resource(&detail.summary.account_id);
@@ -310,6 +332,15 @@ fn mail_read_attachment(
         return Err(ToolError::new(ToolErrorCode::NotFound));
     };
     call.note_resource(&input.attachment_id);
+    // `mail_read` withholds HTML from the assistant unless the user allows it;
+    // a text/html attachment is the same kind of content and follows the same
+    // switch, so turning the setting off keeps HTML away from the model.
+    if matches!(call.ctx.principal, Principal::BuiltinAgent { .. })
+        && !call.read_mail_html()
+        && is_html_mime(&meta.mime_type)
+    {
+        return Err(ToolError::new(ToolErrorCode::NotPermitted));
+    }
     if meta.size > limit {
         return Err(ToolError::new(ToolErrorCode::AttachmentTooLarge));
     }
@@ -516,6 +547,17 @@ fn add_attachment_base64(
         }
     };
     let current = editable_draft(call, draft_id, expected_revision)?;
+    let limit = call
+        .core
+        .attachment_policy(&current.account_id)?
+        .max_total_bytes;
+    let max_b64_len = limit.div_ceil(3).saturating_mul(4);
+    // Reject before copying: the decoded size is at most 3/4 of the payload, so
+    // anything this far past the limit would fail anyway, and building the
+    // whitespace-stripped copy first would let one caller triple its memory.
+    if (content_base64.len() as u64) > max_b64_len.saturating_mul(2) {
+        return Err(ToolError::new(ToolErrorCode::AttachmentTooLarge));
+    }
     let cleaned: String = content_base64
         .chars()
         .filter(|c| !c.is_ascii_whitespace())
@@ -523,11 +565,6 @@ fn add_attachment_base64(
     if cleaned.is_empty() {
         return Err(ToolError::invalid("contentBase64", "must not be empty"));
     }
-    let limit = call
-        .core
-        .attachment_policy(&current.account_id)?
-        .max_total_bytes;
-    let max_b64_len = limit.div_ceil(3).saturating_mul(4);
     if (cleaned.len() as u64) > max_b64_len {
         return Err(ToolError::new(ToolErrorCode::AttachmentTooLarge));
     }
