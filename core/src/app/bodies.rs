@@ -154,7 +154,7 @@ impl BodyBinding {
         // Recheck identity even on a cached lookup. Parsing happens once per
         // document, outside the account-service lock, only after an image request.
         let html = {
-            let service = core.accounts()?;
+            let service = core.read_accounts()?;
             check(&service, self)?;
             if let Some(slots) = self.remote_slots.get() {
                 return Ok(slots);
@@ -251,7 +251,7 @@ impl MailxCore {
             let email_id = email_id.clone();
             let binding = binding.clone();
             tokio::task::spawn_blocking(move || {
-                read_links(&*core.accounts()?, &email_id, binding.as_ref())
+                read_links(&*core.read_accounts()?, &email_id, binding.as_ref())
             })
         };
         if let Some(links) = read().await.map_err(|_| internal())?? {
@@ -267,7 +267,7 @@ impl MailxCore {
         self.bodies.refresh(email_id.clone()).await?;
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            let service = core.accounts()?;
+            let service = core.read_accounts()?;
             let identity = service.body_identity(&email_id)?;
             let body = service.body_cache(&identity)?.ok_or_else(missing)?;
             if body.sanitizer_version != SANITIZER_VERSION {
@@ -297,7 +297,7 @@ impl MailxCore {
     ) -> Result<BodyDocument, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            let service = core.accounts()?;
+            let service = core.read_accounts()?;
             check(&service, &binding)?;
             let body = service.body_cache(&binding.identity)?.ok_or_else(missing)?;
             if body.raw != binding.raw || body.sanitizer_version != binding.sanitizer_version {
@@ -320,7 +320,7 @@ impl MailxCore {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
             let (blobs, raw, part) = {
-                let service = core.accounts()?;
+                let service = core.read_accounts()?;
                 check(&service, &binding)?;
                 let (raw, part) = service
                     .body_part(&binding.identity, &content_id)?
@@ -331,7 +331,7 @@ impl MailxCore {
             let raw = blobs.read(&raw)?;
             let image =
                 render::inline_image(&raw, part.part_index, &content_id).map_err(|_| missing())?;
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             Ok(image)
         })
         .await
@@ -348,7 +348,7 @@ impl MailxCore {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
             let (blobs, raw, part) = {
-                let service = core.accounts()?;
+                let service = core.read_accounts()?;
                 check(&service, &binding)?;
                 let (raw, part) = service
                     .body_attachment(&binding.identity, part_index)?
@@ -357,7 +357,7 @@ impl MailxCore {
             };
             let raw = blobs.read(&raw)?;
             let image = render::inline_image_at(&raw, part.part_index).map_err(|_| missing())?;
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             Ok(image)
         })
         .await
@@ -422,7 +422,7 @@ impl MailxCore {
     ) -> Result<Vec<RemoteImageStatus>, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             let cache = binding.remote_images.lock().map_err(|_| internal())?;
             if cache.released {
                 return Err(missing());
@@ -441,7 +441,7 @@ impl MailxCore {
     pub async fn body_retry_images(&self, binding: BodyBinding) -> Result<BodyBinding, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             let mut cache = binding.remote_images.lock().map_err(|_| internal())?;
             if cache.released || *binding.remote_cancelled.borrow() {
                 return Err(missing());
@@ -600,7 +600,7 @@ impl MailxCore {
     ) -> Result<String, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            let service = core.accounts()?;
+            let service = core.read_accounts()?;
             let identity = service.body_identity(&email_id)?;
             if let Some(binding) = binding {
                 if binding.email_id() != email_id {

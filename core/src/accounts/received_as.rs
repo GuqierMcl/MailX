@@ -35,6 +35,26 @@ impl AccountService {
     pub(crate) fn prepare_email_read(&self, id: &str) -> Result<EmailRead, AppError> {
         validate_email_id(id)?;
         let detail = self.storage.get_email(id)?;
+        Ok(self.finish_prepare_email_read(id, detail))
+    }
+
+    /// Snapshot variant for `ReadServicePool`: returns `Ok(None)` if the row
+    /// hits a one-time write-repair branch (`authoritative` corrupt body or
+    /// pre-v64 `list_unsubscribe` lazy backfill) so the caller can drop the
+    /// reader guard first and fall back to the writer connection without lock
+    /// nesting.
+    pub(crate) fn prepare_email_read_snapshot(
+        &self,
+        id: &str,
+    ) -> Result<Option<EmailRead>, AppError> {
+        validate_email_id(id)?;
+        let Some(detail) = self.storage.get_email_snapshot(id)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.finish_prepare_email_read(id, detail)))
+    }
+
+    fn finish_prepare_email_read(&self, id: &str, detail: EmailDetail) -> EmailRead {
         let source = addon(
             || {
                 let identities = self
@@ -69,11 +89,11 @@ impl AccountService {
             },
             || Err(AppError::new(ErrorCode::Internal)),
         );
-        Ok(EmailRead {
+        EmailRead {
             detail,
             source,
-            diagnostics: self.diagnostics.clone(),
-        })
+            diagnostics: self.diagnostics.get(),
+        }
     }
 }
 

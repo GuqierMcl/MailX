@@ -18,6 +18,8 @@ pub(crate) mod oauth_sessions;
 mod openpgp;
 mod openpgp_send;
 pub(crate) mod outbox;
+mod read_pool;
+pub(crate) use read_pool::{DEFAULT_READ_POOL_SIZE, ReadServiceGuard, ReadServicePool};
 pub(crate) mod received_as;
 mod removal;
 pub(crate) mod sent_copies;
@@ -67,7 +69,7 @@ pub(crate) fn lock_service(service: &Mutex<AccountService>) -> MutexGuard<'_, Ac
 /// Opening owns the data-directory lock until this service is dropped.
 pub struct AccountService {
     storage: Storage,
-    pub(crate) diagnostics: Option<crate::diagnostics::DiagnosticSink>,
+    pub(crate) diagnostics: crate::diagnostics::SharedDiagnosticSink,
     secrets: Arc<dyn SecretStore>,
     oauth_managers:
         std::sync::Mutex<std::collections::HashMap<String, Arc<crate::auth::TokenManager>>>,
@@ -88,9 +90,11 @@ impl AccountService {
     }
 
     pub fn open(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, AppError> {
+        let storage = Storage::open(path)?;
+        let diagnostics = storage.diagnostics.clone();
         let mut service = Self {
-            storage: Storage::open(path)?,
-            diagnostics: None,
+            storage,
+            diagnostics,
             secrets,
             oauth_managers: std::sync::Mutex::new(std::collections::HashMap::new()),
             oauth_registrations: std::collections::HashMap::new(),
@@ -106,13 +110,26 @@ impl AccountService {
         Ok(service)
     }
 
+    pub(crate) fn open_read_only_sibling(path: &Path, primary: &Self) -> Result<Self, AppError> {
+        Ok(Self {
+            storage: primary.storage.open_read_only_sibling(path)?,
+            diagnostics: primary.diagnostics.clone(),
+            secrets: primary.secrets.clone(),
+            oauth_managers: std::sync::Mutex::new(std::collections::HashMap::new()),
+            oauth_registrations: std::collections::HashMap::new(),
+            retired_oauth_managers: std::sync::Mutex::new(Vec::new()),
+            oauth_shutdown: false,
+            #[cfg(test)]
+            trusted_oauth_test_providers: std::collections::HashMap::new(),
+        })
+    }
+
     /// Ensures the on-demand local container exists and returns its account id.
     pub fn ensure_local_account(&mut self) -> Result<String, AppError> {
         self.storage.ensure_local_account()
     }
 
     pub(crate) fn set_diagnostics(&mut self, sink: Option<crate::diagnostics::DiagnosticSink>) {
-        self.diagnostics = sink.clone();
         self.storage.set_diagnostics(sink);
     }
 

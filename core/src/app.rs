@@ -119,6 +119,7 @@ pub struct MailxCore {
     // Declared first so it runs before the other fields are dropped.
     _closing: Arc<Closing>,
     service: Arc<Mutex<AccountService>>,
+    readers: Arc<crate::accounts::ReadServicePool>,
     sync: Arc<SyncManager>,
     pop3: Arc<crate::sync::pop3::Pop3Manager>,
     outbox: Arc<OutboxManager>,
@@ -150,6 +151,7 @@ pub struct MailxCore {
 /// have ended no new reference can appear. Both waits are bounded.
 struct Closing {
     service: std::sync::Weak<Mutex<AccountService>>,
+    readers: std::sync::Weak<crate::accounts::ReadServicePool>,
     search_backfill: tokio::task::AbortHandle,
     rethread_backfill: tokio::task::AbortHandle,
     sync: Arc<SyncManager>,
@@ -198,8 +200,10 @@ impl Drop for Closing {
         {
             pause();
         }
-        // The last `MailxCore` still holds one reference of its own.
-        while self.service.strong_count() > 1 && std::time::Instant::now() < deadline {
+        // The last `MailxCore` still holds one reference of its own to each handle.
+        while (self.service.strong_count() > 1 || self.readers.strong_count() > 1)
+            && std::time::Instant::now() < deadline
+        {
             pause();
         }
     }
@@ -234,6 +238,11 @@ impl MailxCore {
             Arc::new(std::sync::RwLock::new(Arc::new(SettingsStore::open(path)?)));
         let mut service = AccountService::open(path, secrets.clone())?;
         service.set_diagnostics(events.diagnostics());
+        let readers = Arc::new(crate::accounts::ReadServicePool::open(
+            path,
+            &service,
+            crate::accounts::DEFAULT_READ_POOL_SIZE,
+        )?);
         let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
         let accounts = service.list()?;
         let service = Arc::new(Mutex::new(service));
@@ -346,6 +355,7 @@ impl MailxCore {
         Ok(Self {
             _closing: Arc::new(Closing {
                 service: Arc::downgrade(&service),
+                readers: Arc::downgrade(&readers),
                 search_backfill,
                 rethread_backfill,
                 sync: sync.clone(),
@@ -358,6 +368,7 @@ impl MailxCore {
                 runtime: runtime.clone(),
             }),
             service,
+            readers,
             sync,
             pop3,
             outbox,
@@ -474,6 +485,10 @@ impl MailxCore {
         Ok(crate::accounts::lock_service(&self.service))
     }
 
+    pub(crate) fn read_accounts(&self) -> Result<crate::accounts::ReadServiceGuard<'_>, AppError> {
+        Ok(self.readers.checkout())
+    }
+
     #[cfg(test)]
     pub(crate) fn with_accounts_for_test<R>(&self, f: impl FnOnce(&mut AccountService) -> R) -> R {
         f(&mut self.accounts().unwrap())
@@ -486,11 +501,11 @@ impl MailxCore {
     pub(crate) fn account_identities(
         &self,
     ) -> Result<Vec<crate::accounts::types::AccountIdentity>, AppError> {
-        self.accounts()?.identities()
+        self.read_accounts()?.identities()
     }
 
     pub(crate) fn account_email_address(&self, id: &str) -> Result<String, AppError> {
-        self.accounts()?.email_address(id)
+        self.read_accounts()?.email_address(id)
     }
 
     /// The address a draft is sent from: its alias, else the account's.
@@ -507,11 +522,11 @@ impl MailxCore {
 
     /// Every account's sending addresses (identities.md).
     pub fn identities_list(&self) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identities_list()
+        self.read_accounts()?.identities_list()
     }
 
     pub fn identities_suggestions(&self) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
-        self.accounts()?.identities_suggestions()
+        self.read_accounts()?.identities_suggestions()
     }
 
     pub fn identities_dismiss_suggestion(
@@ -536,7 +551,7 @@ impl MailxCore {
         address: &str,
         account_ids: &[String],
     ) -> Result<String, AppError> {
-        self.accounts()?
+        self.read_accounts()?
             .account_of_address(address, Some(account_ids))
     }
 
@@ -545,7 +560,7 @@ impl MailxCore {
         &self,
         account_ids: &[String],
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identities_of(account_ids)
+        self.read_accounts()?.identities_of(account_ids)
     }
 
     pub fn identity_save(
@@ -932,7 +947,7 @@ impl MailxCore {
     }
 
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
-        self.accounts()?
+        self.read_accounts()?
             .mail_folders_with_options(account_id, self.unread_counts_main_list_only())
     }
 
@@ -965,18 +980,18 @@ impl MailxCore {
     }
 
     pub fn list_emails(&self, query: &EmailListQuery) -> Result<EmailPage, AppError> {
-        self.accounts()?.list_emails(query)
+        self.read_accounts()?.list_emails(query)
     }
 
     /// "Select all": the first 500 emails `list_emails` would show for the
     /// query, in the same order, ignoring its `limit` and `cursor`.
     pub fn select_emails(&self, query: &EmailListQuery) -> Result<EmailSelection, AppError> {
-        self.accounts()?.select_emails(query)
+        self.read_accounts()?.select_emails(query)
     }
 
     /// The senders aggregated into one list row, with their visible message counts.
     pub fn list_contact_aggregations(&self) -> Result<Vec<ContactAggregation>, AppError> {
-        self.accounts()?.list_contact_aggregations()
+        self.read_accounts()?.list_contact_aggregations()
     }
 
     /// Recipient suggestions for a composer address field, from mail
@@ -986,7 +1001,7 @@ impl MailxCore {
         query: &str,
         limit: Option<u32>,
     ) -> Result<Vec<ContactSuggestion>, AppError> {
-        self.accounts()?.mail_contacts(query, limit)
+        self.read_accounts()?.mail_contacts(query, limit)
     }
 
     /// Starts or stops aggregating an email address or `(address + senderName)`
@@ -1023,14 +1038,14 @@ impl MailxCore {
         address: &str,
         sender_name: Option<&str>,
     ) -> Result<ContactSenderPreview, AppError> {
-        self.accounts()?
+        self.read_accounts()?
             .inspect_contact_aggregation(address, sender_name)
     }
 
     /// Configured global priority and local block sender rules, together with
     /// the user's own addresses that cannot be blocked.
     pub fn list_sender_rules(&self) -> Result<SenderRulesSnapshot, AppError> {
-        self.accounts()?.list_sender_rules()
+        self.read_accounts()?.list_sender_rules()
     }
 
     /// Sets or clears global priority / local block flags for an exact sender
@@ -1064,13 +1079,13 @@ impl MailxCore {
 
     /// Whether the sender of `email_id` is currently blocked by local sender rules.
     pub fn is_email_sender_blocked(&self, email_id: &str) -> Result<bool, AppError> {
-        self.accounts()?.is_message_sender_blocked(email_id)
+        self.read_accounts()?.is_message_sender_blocked(email_id)
     }
 
     /// The sanitized HTML the reader shows for a message whose body is cached,
     /// for the built-in agent when the user allows it (`mail_read`).
     pub(crate) fn body_cache_for(&self, email_id: &str) -> Result<Option<String>, AppError> {
-        let service = self.accounts()?;
+        let service = self.read_accounts()?;
         let identity = service.body_identity(email_id)?;
         Ok(service
             .body_cache(&identity)?
@@ -1078,17 +1093,24 @@ impl MailxCore {
     }
 
     pub(crate) fn email_summary(&self, email_id: &str) -> Result<crate::EmailSummary, AppError> {
-        self.accounts()?.email_summary(email_id)
+        self.read_accounts()?.email_summary(email_id)
     }
 
     pub fn get_email(&self, email_id: &str) -> Result<EmailDetail, AppError> {
-        let read = self.accounts()?.prepare_email_read(email_id)?;
+        let snapshot_read = {
+            let service = self.read_accounts()?;
+            service.prepare_email_read_snapshot(email_id)?
+        };
+        let read = match snapshot_read {
+            Some(read) => read,
+            None => self.accounts()?.prepare_email_read(email_id)?,
+        };
         Ok(read.finish())
     }
 
     /// The locally known messages of the email's conversation, oldest first.
     pub fn mail_conversation(&self, email_id: &str) -> Result<ConversationPage, AppError> {
-        self.accounts()?.mail_conversation(email_id)
+        self.read_accounts()?.mail_conversation(email_id)
     }
 
     pub(crate) fn conversation_page(
@@ -1097,7 +1119,14 @@ impl MailxCore {
         after: Option<(&str, &str)>,
         limit: u32,
     ) -> Result<ConversationPage, AppError> {
-        self.accounts()?.conversation_page(email_id, after, limit)
+        let snapshot = {
+            let service = self.read_accounts()?;
+            service.conversation_page_snapshot(email_id, after, limit)?
+        };
+        match snapshot {
+            Some(page) => Ok(page),
+            None => self.accounts()?.conversation_page(email_id, after, limit),
+        }
     }
 
     /// Local contact suggestions restricted before ranking to these accounts.
@@ -1107,7 +1136,7 @@ impl MailxCore {
         limit: Option<u32>,
         account_ids: &[String],
     ) -> Result<Vec<ContactSuggestion>, AppError> {
-        self.accounts()?
+        self.read_accounts()?
             .suggest_contacts_scoped(query, limit, Some(account_ids))
     }
 
@@ -1491,12 +1520,12 @@ impl MailxCore {
     }
 
     pub fn get_draft(&self, id: &str) -> Result<Draft, AppError> {
-        self.accounts()?.get_draft(id)
+        self.read_accounts()?.get_draft(id)
     }
 
     /// Newest first; optionally only one account's drafts.
     pub fn draft_list(&self, account_id: Option<&str>) -> Result<Vec<DraftSummary>, AppError> {
-        self.accounts()?.draft_list(account_id)
+        self.read_accounts()?.draft_list(account_id)
     }
 
     pub fn draft_update(&self, request: UpdateDraftRequest) -> Result<Draft, AppError> {
@@ -1506,7 +1535,7 @@ impl MailxCore {
     }
 
     pub fn signatures_state(&self) -> Result<crate::SignaturesState, AppError> {
-        self.accounts()?.signatures_state()
+        self.read_accounts()?.signatures_state()
     }
 
     pub fn save_signature(
@@ -1822,12 +1851,12 @@ impl MailxCore {
     }
 
     pub fn attachment_policy(&self, account_id: &str) -> Result<AttachmentPolicy, AppError> {
-        self.accounts()?.attachment_policy(account_id)
+        self.read_accounts()?.attachment_policy(account_id)
     }
 
     /// Whether the draft is queued or being sent.
     pub fn draft_locked(&self, id: &str) -> Result<bool, AppError> {
-        self.accounts()?.draft_locked(id)
+        self.read_accounts()?.draft_locked(id)
     }
 
     /// Deletes the draft only if it is still at `expected_revision`;
@@ -1936,7 +1965,7 @@ impl MailxCore {
         before: Option<(&str, &str)>,
         limit: u32,
     ) -> Result<Vec<OutboxItem>, AppError> {
-        self.accounts()?
+        self.read_accounts()?
             .list_outbox_page(account_ids, states, before, limit)
     }
 
@@ -1947,11 +1976,11 @@ impl MailxCore {
         account_id: Option<&str>,
         include_all: bool,
     ) -> Result<Vec<OutboxItem>, AppError> {
-        self.accounts()?.list_outbox(account_id, include_all)
+        self.read_accounts()?.list_outbox(account_id, include_all)
     }
 
     pub fn outbox_read(&self, id: &str) -> Result<OutboxItem, AppError> {
-        self.accounts()?.outbox_read(id)
+        self.read_accounts()?.outbox_read(id)
     }
 
     /// Undo send. Succeeds only while the item is still `queued`; once the
@@ -2176,7 +2205,7 @@ impl MailxCore {
 
     /// Current historical backfill tasks across all accounts.
     pub fn backfill_tasks(&self) -> Result<Vec<AccountBackfillTask>, AppError> {
-        self.accounts()?.backfill_tasks()
+        self.read_accounts()?.backfill_tasks()
     }
 
     /// Extends one folder's covered history by 90 days earlier and wakes its worker.
@@ -2713,5 +2742,200 @@ mod tests {
         assert!(seen.waited_for(2), "deleting did not reach the POP3 worker");
         assert!(!core.sync.has_worker(&account.id));
         assert!(!core.outbox.has_worker(&account.id));
+    }
+
+    #[test]
+    fn read_pool_connections_enforce_query_only_at_sqlite_engine_level() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (core, _events) = open(&directory, &runtime);
+        let reader = core.read_accounts().unwrap();
+        assert!(reader.storage().is_read_only());
+        let query_only: i64 = reader
+            .storage()
+            .db
+            .pragma_query_value(None, "query_only", |row| row.get(0))
+            .unwrap();
+        assert_eq!(query_only, 1);
+        let temp_store: i64 = reader
+            .storage()
+            .db
+            .pragma_query_value(None, "temp_store", |row| row.get(0))
+            .unwrap();
+        assert_eq!(temp_store, 2);
+        let cache_size: i64 = reader
+            .storage()
+            .db
+            .pragma_query_value(None, "cache_size", |row| row.get(0))
+            .unwrap();
+        assert_eq!(cache_size, -16_000);
+        assert!(
+            reader
+                .storage()
+                .db
+                .execute("DELETE FROM accounts", [])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn read_queries_complete_concurrently_while_writer_holds_begin_immediate() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = runtime.block_on(crate::pop3::fake_server::start(
+            crate::pop3::fake_server::Script::new("alice", "mail-secret").with_messages(vec![
+                crate::pop3::fake_server::TestMessage::new(
+                    "m1",
+                    "Subject: Quarterly Release Plan\r\nFrom: Alice <alice@example.test>\r\n\
+                     Message-ID: <m1@example.test>\r\n\r\nHello snapshot world\r\n",
+                ),
+            ]),
+        ));
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+        assert!(seen.waited_for(1));
+        let inbox = core
+            .mail_folders(&account.id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == crate::mail::FolderRole::Inbox)
+            .unwrap();
+        let seeded = core
+            .list_emails(&crate::mail::EmailListQuery {
+                folder_id: Some(inbox.id.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+            .items;
+        assert_eq!(seeded.len(), 1);
+        let email_id = seeded[0].id.clone();
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let writer_core = core.clone();
+        let writer = std::thread::spawn(move || {
+            let guard = writer_core.accounts().unwrap();
+            guard.storage().db.execute_batch("BEGIN IMMEDIATE").unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            guard.storage().db.execute_batch("ROLLBACK").unwrap();
+        });
+        locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Four concurrent readers execute while the single writer holds BOTH
+        // `Mutex<AccountService>` and SQLite's `BEGIN IMMEDIATE` WAL write lock.
+        let mut readers = Vec::new();
+        for slot in 0..4 {
+            let reader_core = core.clone();
+            let account_id = account.id.clone();
+            let folder_id = inbox.id.clone();
+            let id = email_id.clone();
+            readers.push(std::thread::spawn(move || match slot {
+                0 => {
+                    let items = reader_core
+                        .list_emails(&crate::mail::EmailListQuery {
+                            folder_id: Some(folder_id),
+                            ..Default::default()
+                        })
+                        .unwrap()
+                        .items;
+                    assert_eq!(items.len(), 1);
+                }
+                1 => {
+                    let hits = reader_core
+                        .list_emails(&crate::mail::EmailListQuery {
+                            text: Some("snapshot".into()),
+                            ..Default::default()
+                        })
+                        .unwrap()
+                        .items;
+                    assert_eq!(hits.len(), 1);
+                }
+                2 => {
+                    let detail = reader_core.get_email(&id).unwrap();
+                    assert_eq!(detail.summary.subject, "Quarterly Release Plan");
+                }
+                _ => {
+                    let folders = reader_core.mail_folders(&account_id).unwrap();
+                    assert!(!folders.is_empty());
+                    let overview = reader_core
+                        .mail_overview(&crate::app::MailOverviewQuery::default())
+                        .unwrap();
+                    assert_eq!(overview.new_mail.total, 0);
+                }
+            }));
+        }
+        for handle in readers {
+            handle
+                .join()
+                .expect("concurrent WAL snapshot read panicked");
+        }
+        release_tx.send(()).unwrap();
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn get_email_falls_back_to_writer_for_lazy_repair_without_lock_nesting() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = runtime.block_on(crate::pop3::fake_server::start(
+            crate::pop3::fake_server::Script::new("alice", "mail-secret").with_messages(vec![
+                crate::pop3::fake_server::TestMessage::new(
+                    "m-unsub",
+                    "Subject: Digest\r\nFrom: News <news@example.test>\r\n\
+                     List-Unsubscribe: <https://example.test/unsub>\r\n\
+                     Message-ID: <m-unsub@example.test>\r\n\r\nHello\r\n",
+                ),
+            ]),
+        ));
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+        assert!(seen.waited_for(1));
+        let inbox = core
+            .mail_folders(&account.id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == crate::mail::FolderRole::Inbox)
+            .unwrap();
+        let email_id = core
+            .list_emails(&crate::mail::EmailListQuery {
+                folder_id: Some(inbox.id),
+                ..Default::default()
+            })
+            .unwrap()
+            .items[0]
+            .id
+            .clone();
+
+        // Simulate a pre-v64 row whose `list_unsubscribe` column is still NULL.
+        core.with_accounts_for_test(|service| {
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET list_unsubscribe = NULL WHERE id = ?1",
+                    [&email_id],
+                )
+                .unwrap();
+        });
+        assert!(
+            core.read_accounts()
+                .unwrap()
+                .prepare_email_read_snapshot(&email_id)
+                .unwrap()
+                .is_none(),
+            "snapshot reader must request writer fallback instead of mutating"
+        );
+
+        let detail = core.get_email(&email_id).unwrap();
+        assert!(detail.unsubscribe.is_some());
+        assert!(
+            core.read_accounts()
+                .unwrap()
+                .prepare_email_read_snapshot(&email_id)
+                .unwrap()
+                .is_some(),
+            "after one-time writer repair, subsequent opens stay on read pool"
+        );
     }
 }
