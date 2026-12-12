@@ -15,6 +15,7 @@ import {
   Folder01Icon,
   FolderExportIcon,
   InboxIcon,
+  Mail01Icon,
   MailUpload01Icon,
   MoreHorizontalIcon,
   PaintBoardIcon,
@@ -345,6 +346,12 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
           <SidebarGroupContent>
             <SidebarMenu>
               {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))}
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={mailbox.kind === 'unread'} onClick={() => onSelect({ kind: 'unread' })}>
+                  <HugeiconsIcon icon={Mail01Icon} />
+                  <span>{t('mail:allUnread')}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={mailbox.kind === 'starred'} onClick={() => onSelect({ kind: 'starred' })}>
                   <HugeiconsIcon icon={StarIcon} />

@@ -9,6 +9,7 @@ import {
   Delete02Icon,
   File01Icon,
   InboxIcon,
+  Mail01Icon,
   MailUpload01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
@@ -173,6 +174,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
             mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
           />
         )}
+        <RailItem icon={Mail01Icon} label={t('mail:allUnread')} active={mailbox.kind === 'unread'} onClick={choose({ kind: 'unread' })} />
         <RailItem icon={StarIcon} label={t('mail:starredView')} active={mailbox.kind === 'starred'} onClick={choose({ kind: 'starred' })} />
         {showSnoozed && (
           <RailItem

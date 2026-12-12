@@ -284,6 +284,30 @@ describe('synced inbox headers', () => {
     expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ unread: true, cursor: null, limit: 100 }))
   })
 
+  it('retries the same All Unread page and refreshes it when a custom folder changes', async () => {
+    const { client, emit } = setup()
+    const custom = { ...inbox, id: 'rules', name: 'Rules', role: 'other' as const }
+    client.listFolders.mockResolvedValue([inbox, custom])
+    let failing = true
+    client.listEmails.mockImplementation(async (query) => {
+      if (!query.unread) return page([email('first')])
+      if (!query.cursor) return page([email('first')], 'more')
+      if (failing) throw new Error('offline')
+      return page([email('first'), email('second', { folderId: custom.id })])
+    })
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('button', { name: '全部未读' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('操作未完成，请重试。')
+    expect(rows()).toHaveLength(1)
+    failing = false
+    await userEvent.click(screen.getByRole('button', { name: '加载更多' }))
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    client.listEmails.mockClear()
+    emit(exampleSyncState({ sequence: 2, folders: [exampleFolderSyncState('inbox'), exampleFolderSyncState('rules', { dataRevision: 1 })] }))
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'more', unread: true, folderRole: null })))
+  })
+
   it('keeps existing rows and retries the same cursor after a pagination failure', async () => {
     const { client } = setup([email('first')])
     let failing = true

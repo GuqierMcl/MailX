@@ -334,6 +334,7 @@
   "agentArchived_other": "{{source}} 已在本机归档 {{count}} 封邮件",
   "agentUnarchived_other": "{{source}} 已在本机将 {{count}} 封邮件移回收件箱",
   "undoArchiveFailed": "无法撤销此次归档操作",
+  "allUnread": "全部未读",
   "starredView": "星标",
   "nowView": "此刻",
   "askAi": "问 AI",

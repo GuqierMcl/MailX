@@ -354,6 +354,7 @@
   "agentUnarchived_one": "{{source}} moved {{count}} message back to the inbox on this device",
   "agentUnarchived_other": "{{source}} moved {{count}} messages back to the inbox on this device",
   "undoArchiveFailed": "Couldn’t undo this archive operation",
+  "allUnread": "All Unread",
   "starredView": "Starred",
   "nowView": "Now",
   "askAi": "Ask AI",

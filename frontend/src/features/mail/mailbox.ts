@@ -12,6 +12,7 @@ export type Mailbox =
   | { kind: 'now' }
   | { kind: 'unified'; role: FolderRole }
   | { kind: 'folder'; folder: Folder }
+  | { kind: 'unread' }
   | { kind: 'starred' }
   | { kind: 'snoozed'; accountId: string | null }
   | { kind: 'archived'; accountId: string | null }
@@ -56,6 +57,7 @@ export function mailboxTitle(mailbox: Mailbox, tags?: readonly MailTag[], profil
     case 'now': return t('mail:nowView')
     case 'unified': return (profileScoped ? ROLE_LABELS[mailbox.role] : null) ?? UNIFIED_TITLES[mailbox.role]
     case 'folder': return folderLabel(mailbox.folder)
+    case 'unread': return t('mail:allUnread')
     case 'starred': return t('mail:starredView')
     case 'snoozed': return mailbox.accountId ? t('mail:snoozedFolder') : t('mail:allSnoozed')
     case 'archived': return mailbox.accountId || profileScoped ? t('mail:archivedFolder') : t('mail:allArchived')
@@ -68,7 +70,7 @@ export function mailboxTitle(mailbox: Mailbox, tags?: readonly MailTag[], profil
 
 /** Whether the island shows mail (list and reader) rather than a local view or the Now page. */
 export const isMailView = (mailbox: Mailbox) =>
-  mailbox.kind === 'unified' || mailbox.kind === 'folder' || mailbox.kind === 'starred' || mailbox.kind === 'snoozed' || mailbox.kind === 'archived' || mailbox.kind === 'blocked' || mailbox.kind === 'tag'
+  mailbox.kind === 'unified' || mailbox.kind === 'folder' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'snoozed' || mailbox.kind === 'archived' || mailbox.kind === 'blocked' || mailbox.kind === 'tag'
 
 /** Total actively snoozed inbox messages across all selectable inboxes (or one account). */
 export function totalSnoozedCount(folders: Folder[], accountId: string | null = null): number {
