@@ -228,6 +228,12 @@ pub enum DiagnosticEvent {
         attempts: u32,
         failure: Option<crate::mail::BodyFailureCode>,
     },
+    /// A Windows unread indicator could not be painted after having been
+    /// painted once, so the number the interface shows and the one on the icon
+    /// may disagree. Only the surface name: the count stays out of the log.
+    UnreadIndicatorFailed {
+        surface: UnreadSurface,
+    },
 }
 
 /// Interface areas that report their own render failures. Names only, so a
@@ -248,6 +254,16 @@ pub enum UiArea {
     E2eeSync,
     /// The OpenPGP decryption panel in the reader.
     OpenPgp,
+}
+
+/// The Windows surfaces that carry the unread number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadSurface {
+    /// The dot and tooltip on the notification-area icon.
+    Tray,
+    /// The number drawn over the main window's taskbar button.
+    TaskbarOverlay,
 }
 
 /// Runs an optional add-on of reading (quote folding, date detection, calendar

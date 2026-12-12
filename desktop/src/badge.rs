@@ -7,6 +7,12 @@
 //! background after events that can change unread counts, so it stays right
 //! while the main window is hidden. Bursts are coalesced and unchanged
 //! numbers are skipped after a successful update.
+//!
+//! A surface can also lose a number it was rightly given: Windows ties the
+//! taskbar overlay to the button, which a recreated window replaces, and the
+//! tray icon can come and go with the notification area. So the last number is
+//! put back on a slow timer and whenever the main window comes to the front,
+//! without reading the count again.
 
 /// Whether this platform can show a number on the app icon.
 pub(crate) const SUPPORTED: bool = cfg!(any(
@@ -32,14 +38,45 @@ pub(crate) fn refresh(app: &tauri::AppHandle) {
     let _ = app;
 }
 
-/// Lays the last number over the main window's taskbar button again. Windows
-/// ties the overlay to the button, which goes away while the window is hidden
-/// or released, so this runs whenever the main window comes to the front.
+/// Lays the last number over the main window's taskbar button and on the tray
+/// icon again, without reading the count. Windows ties the overlay to the
+/// button, which goes away while the window is hidden or released, so this
+/// runs whenever the main window comes to the front.
 pub(crate) fn reapply(app: &tauri::AppHandle) {
     #[cfg(target_os = "windows")]
-    imp::reapply_overlay(app);
+    imp::repaint_soon(app);
     #[cfg(not(target_os = "windows"))]
     let _ = app;
+}
+
+/// What one attempt to paint a surface did. Windows only: the other platforms
+/// keep their number on an icon the system does not take away.
+#[cfg(any(test, target_os = "windows"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Painted {
+    /// The surface took the number.
+    Shown,
+    /// The surface is not there right now (no window, no tray icon). Nothing
+    /// failed: the repaint pass puts the number back once it returns.
+    Absent,
+    /// The surface was there and refused the number.
+    Failed,
+}
+
+/// Whether this attempt starts a new break, which is what gets recorded: a
+/// surface that keeps failing is one problem, not one per attempt. An
+/// absent surface is neither a failure nor a recovery, so it leaves the
+/// break latch alone.
+#[cfg(any(test, target_os = "windows"))]
+fn first_break(failed: &std::sync::atomic::AtomicBool, painted: Painted) -> bool {
+    match painted {
+        Painted::Failed => !failed.swap(true, std::sync::atomic::Ordering::SeqCst),
+        Painted::Shown => {
+            failed.store(false, std::sync::atomic::Ordering::SeqCst);
+            false
+        }
+        Painted::Absent => false,
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -47,9 +84,15 @@ mod imp {
     use std::sync::Arc;
     use std::time::Duration;
 
+    #[cfg(target_os = "windows")]
+    use mailx_core::diagnostics::{DiagnosticEvent, UnreadSurface};
+    #[cfg(target_os = "windows")]
+    use std::sync::atomic::Ordering;
     use tauri::{AppHandle, Manager};
     use tokio::sync::Notify;
 
+    #[cfg(target_os = "windows")]
+    use super::Painted;
     use crate::state::DesktopState;
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     use crate::window_chrome::MAIN_WINDOW;
@@ -89,6 +132,20 @@ mod imp {
         let ready_app = app.clone();
         app.state::<DesktopState>()
             .add_ready_hook(move || refresh(&ready_app));
+        // A surface can lose a number it was rightly given: a recreated taskbar
+        // button, a tray icon the notification area took away and gave back.
+        // Nothing tells us that happened, so the number is put back on a slow
+        // timer. A repaint costs one icon draw and one shell call.
+        #[cfg(target_os = "windows")]
+        {
+            let timer_app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(RECONCILE).await;
+                    repaint(&timer_app).await;
+                }
+            });
+        }
         refresh(app);
     }
 
@@ -127,34 +184,69 @@ mod imp {
     }
 
     /// The number Windows should show, kept for when the main window (and
-    /// with it the taskbar button) comes back.
+    /// with it the taskbar button) comes back, and for the repaint pass.
     #[cfg(target_os = "windows")]
     #[derive(Default)]
-    struct Overlay(std::sync::atomic::AtomicU32);
+    struct Overlay {
+        count: std::sync::atomic::AtomicU32,
+        /// Whether the last paint of each surface failed, so one break is
+        /// recorded once rather than on every attempt.
+        tray_failed: std::sync::atomic::AtomicBool,
+        overlay_failed: std::sync::atomic::AtomicBool,
+    }
+
+    /// How often both surfaces are repainted from the stored number. A repaint
+    /// never reads the count, so the storage layer is left alone.
+    #[cfg(target_os = "windows")]
+    const RECONCILE: std::time::Duration = std::time::Duration::from_secs(60);
 
     /// Stores the number, then updates the tray dot and, when the main window
-    /// exists, the taskbar overlay. Reports whether the overlay was set, so
-    /// with no window the same number is tried again on the next refresh;
-    /// `reapply_overlay` also catches up whenever the window is shown.
+    /// exists, the taskbar overlay. Each surface reports for itself, so one
+    /// being absent does not make the other look unapplied.
     #[cfg(target_os = "windows")]
     async fn apply_badge(app: &AppHandle, count: Option<i64>) -> bool {
         let count = count.map_or(0, |value| u32::try_from(value).unwrap_or(u32::MAX));
-        app.state::<Overlay>()
-            .0
-            .store(count, std::sync::atomic::Ordering::SeqCst);
-        crate::tray::set_unread(app, count);
-        reapply_overlay(app)
+        let overlay = app.state::<Overlay>();
+        overlay.count.store(count, Ordering::SeqCst);
+        let tray = crate::tray::set_unread(app, count).await;
+        let taskbar = paint_overlay(app);
+        note(app, &overlay, UnreadSurface::Tray, tray);
+        note(app, &overlay, UnreadSurface::TaskbarOverlay, taskbar);
+        // Absent surfaces are not retried here: the repaint pass puts the
+        // number back as soon as the window or the icon returns, and reading
+        // the count again for that would cost a database pass.
+        tray != Painted::Failed && taskbar != Painted::Failed
+    }
+
+    /// Puts the stored number on both surfaces again, without reading it and
+    /// without ending a new-mail flash.
+    #[cfg(target_os = "windows")]
+    async fn repaint(app: &AppHandle) {
+        let Some(overlay) = app.try_state::<Overlay>() else {
+            return;
+        };
+        let tray = crate::tray::repaint(app).await;
+        let taskbar = paint_overlay(app);
+        note(app, &overlay, UnreadSurface::Tray, tray);
+        note(app, &overlay, UnreadSurface::TaskbarOverlay, taskbar);
     }
 
     #[cfg(target_os = "windows")]
-    pub(super) fn reapply_overlay(app: &AppHandle) -> bool {
+    pub(super) fn repaint_soon(app: &AppHandle) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { repaint(&app).await });
+    }
+
+    /// Lays the stored number over the main window's taskbar button.
+    #[cfg(target_os = "windows")]
+    fn paint_overlay(app: &AppHandle) -> Painted {
         let Some(overlay) = app.try_state::<Overlay>() else {
-            return false;
+            return Painted::Failed;
         };
         let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
-            return false;
+            return Painted::Absent;
         };
-        let count = overlay.0.load(std::sync::atomic::Ordering::SeqCst);
+        let count = overlay.count.load(Ordering::SeqCst);
         let image = crate::unread_icons::overlay(count).map(|pixels| {
             tauri::image::Image::new_owned(
                 pixels,
@@ -162,7 +254,23 @@ mod imp {
                 crate::unread_icons::SIZE,
             )
         });
-        window.set_overlay_icon(image).is_ok()
+        if window.set_overlay_icon(image).is_ok() {
+            Painted::Shown
+        } else {
+            Painted::Failed
+        }
+    }
+
+    /// Records a surface that refused the number, once per break.
+    #[cfg(target_os = "windows")]
+    fn note(app: &AppHandle, overlay: &Overlay, surface: UnreadSurface, painted: Painted) {
+        let failed = match surface {
+            UnreadSurface::Tray => &overlay.tray_failed,
+            UnreadSurface::TaskbarOverlay => &overlay.overlay_failed,
+        };
+        if super::first_break(failed, painted) {
+            crate::diagnostics::record(app, DiagnosticEvent::UnreadIndicatorFailed { surface });
+        }
     }
 
     pub(super) fn refresh(app: &AppHandle) {
@@ -235,6 +343,17 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::*;
+
+    #[test]
+    fn one_break_is_recorded_once_and_a_recovery_rearms_it() {
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        assert!(first_break(&failed, Painted::Failed));
+        assert!(!first_break(&failed, Painted::Failed));
+        assert!(!first_break(&failed, Painted::Absent));
+        assert!(!first_break(&failed, Painted::Failed));
+        assert!(!first_break(&failed, Painted::Shown));
+        assert!(first_break(&failed, Painted::Failed));
+    }
 
     #[test]
     fn zero_clears_and_only_changes_reach_the_system() {
