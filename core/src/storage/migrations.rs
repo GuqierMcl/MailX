@@ -501,8 +501,12 @@ pub(crate) fn apply(db: &mut Connection, migrations: &[Migration]) -> Result<(),
     // These connection settings are part of the storage contract and are set
     // before migration work starts. The directory lock held by Storage::open
     // prevents another MailX process from racing this change.
+    // WAL + synchronous=NORMAL keeps transactions atomic across process crashes
+    // without forcing a WAL-frame fsync on every routine sync, flag, or index
+    // commit; irreversible external side-effect barriers elevate temporarily to
+    // FULL via `with_durable_synchronous_ref`.
     db.pragma_update(None, "journal_mode", "WAL")?;
-    db.pragma_update(None, "synchronous", "FULL")?;
+    db.pragma_update(None, "synchronous", "NORMAL")?;
 
     let applied = user_version;
     for migration in migrations
@@ -512,6 +516,38 @@ pub(crate) fn apply(db: &mut Connection, migrations: &[Migration]) -> Result<(),
         apply_one(db, *migration)?;
     }
     Ok(())
+}
+
+/// Temporarily elevates a top-level autocommit WAL connection to
+/// `PRAGMA synchronous = FULL` around an irreversible external side-effect
+/// barrier (such as recording `outbox.data_started_at` before transmitting SMTP
+/// `DATA` bytes or persisting `credential_journal` / `secret_gc` intents across
+/// the host `SecretStore`), restoring `NORMAL` on drop.
+pub(crate) fn with_durable_synchronous_ref<T>(
+    db: &Connection,
+    op: impl FnOnce(&Connection) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    struct RestoreNormal<'a> {
+        db: &'a Connection,
+        active: bool,
+    }
+    impl Drop for RestoreNormal<'_> {
+        fn drop(&mut self) {
+            if self.active {
+                let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
+            }
+        }
+    }
+
+    let elevated = db.is_autocommit();
+    if elevated {
+        db.pragma_update(None, "synchronous", "FULL")?;
+    }
+    let _guard = RestoreNormal {
+        db,
+        active: elevated,
+    };
+    op(db)
 }
 
 fn validate_manifest(migrations: &[Migration]) -> Result<(), AppError> {
@@ -2691,5 +2727,89 @@ mod tests {
             apply(&mut db, &invalid).unwrap_err().code,
             ErrorCode::StorageIncompatible
         );
+    }
+
+    #[test]
+    fn apply_and_storage_open_enable_wal_with_synchronous_normal() {
+        let (directory, mut db) = open_db();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let journal_mode: String = db
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        let synchronous: i64 = db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 1, "expected PRAGMA synchronous = NORMAL (1)");
+        drop(db);
+
+        let storage = crate::storage::Storage::open(directory.path()).unwrap();
+        let open_sync: i64 = storage
+            .db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(open_sync, 1);
+    }
+
+    #[test]
+    fn durable_synchronous_guard_elevates_to_full_and_restores_normal() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &test_manifest()).unwrap();
+        let read_sync = |conn: &Connection| -> i64 {
+            conn.pragma_query_value(None, "synchronous", |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(read_sync(&db), 1);
+
+        let observed = with_durable_synchronous_ref(&db, |conn| Ok(read_sync(conn))).unwrap();
+        assert_eq!(observed, 2, "expected FULL (2) inside durable barrier");
+        assert_eq!(read_sync(&db), 1, "expected NORMAL (1) restored after Ok");
+
+        let err = with_durable_synchronous_ref::<()>(&db, |conn| {
+            assert_eq!(read_sync(conn), 2);
+            Err(AppError::new(ErrorCode::Conflict))
+        })
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert_eq!(read_sync(&db), 1, "expected NORMAL (1) restored after Err");
+
+        let tx = db.transaction().unwrap();
+        let in_tx = with_durable_synchronous_ref(&tx, |conn| Ok(read_sync(conn))).unwrap();
+        assert_eq!(in_tx, 1, "open transactions must not toggle synchronous");
+        tx.commit().unwrap();
+        assert_eq!(read_sync(&db), 1);
+    }
+
+    #[test]
+    fn external_barriers_restore_synchronous_normal_after_completion() {
+        let directory = TempDir::new().unwrap();
+        let mut storage = crate::storage::Storage::open(directory.path()).unwrap();
+        let read_sync = |conn: &Connection| -> i64 {
+            conn.pragma_query_value(None, "synchronous", |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(read_sync(&storage.db), 1);
+
+        assert_eq!(
+            storage
+                .mark_data_started("missing-outbox", chrono::Utc::now())
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(read_sync(&storage.db), 1);
+
+        assert_eq!(
+            storage
+                .remove_account(&crate::accounts::types::RemoveAccountRequest {
+                    account_id: "00000000-0000-4000-8000-000000000001".into(),
+                    expected_revision: 1,
+                    confirm_authoritative_destroy: false,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(read_sync(&storage.db), 1);
     }
 }

@@ -285,7 +285,7 @@ SELECT version, checksum FROM schema_migrations ORDER BY version;
 2. 启用连接级外键与 busy timeout，读取 `user_version` 和可用的迁移历史。
 3. 版本为 0 且不存在用户定义的 schema 对象时，认定为空库；非空无版本数据库拒绝打开，不自动接管或重建。
 4. 已有库的历史必须恰好等于内置清单的一个完整前缀：版本和 checksum 逐项相同，末项等于 `user_version`。更高版本、未知版本、缺项、缺表、校验不符或两处版本不一致，均返回 `storageIncompatible`。
-5. 完整历史通过检查后，设置并核对 WAL / FULL，按清单执行余下迁移。所有已应用项先校验完，再开始新迁移。
+5. 完整历史通过检查后，设置并核对 WAL 与默认 `synchronous=NORMAL`，按清单执行余下迁移。所有已应用项先校验完，再开始新迁移。
 6. 存储准备成功后，继续已有 `AccountService::open` 的凭证 journal 恢复；全部必要准备成功才返回服务。
 
 checksum 证明迁移文件与已记录历史一致，不代表已经检测出所有人为改表或数据库损坏。完整结构审计和健康检查不在本轮内。

@@ -23,6 +23,21 @@ impl Storage {
         &mut self,
         request: &RemoveAccountRequest,
     ) -> Result<Vec<String>, AppError> {
+        let elevated = self.db.is_autocommit();
+        if elevated {
+            self.db.pragma_update(None, "synchronous", "FULL")?;
+        }
+        let result = self.remove_account_inner(request);
+        if elevated {
+            let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
+        }
+        result
+    }
+
+    fn remove_account_inner(
+        &mut self,
+        request: &RemoveAccountRequest,
+    ) -> Result<Vec<String>, AppError> {
         let tx = self.db.transaction()?;
         let id = &request.account_id;
         let revision: Option<u32> = tx

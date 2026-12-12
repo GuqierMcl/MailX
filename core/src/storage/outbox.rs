@@ -984,11 +984,13 @@ impl Storage {
     /// Persists that the message body is about to be written. Must be durable
     /// before the first body byte is sent.
     pub(crate) fn mark_data_started(&self, id: &str, now: DateTime<Utc>) -> Result<(), AppError> {
-        let rows = self.db.execute(
-            "UPDATE outbox SET data_started_at = ?2, updated_at = ?2
-             WHERE id = ?1 AND state = 'sending'",
-            params![id, stamp(now)],
-        )?;
+        let rows = super::migrations::with_durable_synchronous_ref(&self.db, |db| {
+            Ok(db.execute(
+                "UPDATE outbox SET data_started_at = ?2, updated_at = ?2
+                 WHERE id = ?1 AND state = 'sending'",
+                params![id, stamp(now)],
+            )?)
+        })?;
         if rows == 1 {
             Ok(())
         } else {
