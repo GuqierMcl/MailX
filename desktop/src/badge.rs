@@ -5,8 +5,8 @@
 //!
 //! The number is the core's (`MailxCore::badge_count`), recomputed in the
 //! background after events that can change unread counts, so it stays right
-//! while the main window is hidden. Bursts are coalesced and the system is
-//! only called when the number changes.
+//! while the main window is hidden. Bursts are coalesced and unchanged
+//! numbers are skipped after a successful update.
 
 /// Whether this platform can show a number on the app icon.
 pub(crate) const SUPPORTED: bool = cfg!(any(
@@ -219,10 +219,10 @@ async fn run<C, F, A, AF>(
         let Some(count) = compute().await else {
             continue;
         };
-        if let Some(badge) = shown.change(count)
-            && apply(badge).await
-        {
-            shown = Shown(Some(count));
+        if let Some(badge) = shown.change(count) {
+            // Windows can update the tray before the taskbar overlay fails.
+            // The previous count is then unsafe to skip on the next refresh.
+            shown = Shown(apply(badge).await.then_some(count));
         }
     }
 }
@@ -300,6 +300,43 @@ mod tests {
         settle().await;
         assert_eq!(*applied.lock().unwrap(), [Some(3), None]);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn clears_a_partial_update_even_when_the_count_returns_to_zero() {
+        let wake = Arc::new(Notify::new());
+        let done = Notify::new();
+        // (unread count, main window available). The tray changes even without a window.
+        let mut steps = [(0, true), (1, false), (0, false), (0, true), (0, true)].into_iter();
+        let window = std::cell::Cell::new(true);
+        let mut applied = Vec::new();
+        let updater = run(
+            wake.clone(),
+            Duration::ZERO,
+            || {
+                // Queue the next refresh, finishing only after the last apply.
+                let count = steps.next().map(|(count, available)| {
+                    window.set(available);
+                    wake.notify_one();
+                    count
+                });
+                if count.is_none() {
+                    done.notify_one();
+                }
+                std::future::ready(count)
+            },
+            |badge| {
+                applied.push(badge);
+                std::future::ready(window.get())
+            },
+        );
+        wake.notify_one();
+        tokio::select! {
+            _ = updater => unreachable!(),
+            _ = done.notified() => {}
+        }
+        // Clear in the background, retry on restore, then skip the unchanged zero.
+        assert_eq!(applied, [None, Some(1), None, None]);
     }
 
     #[tokio::test]
