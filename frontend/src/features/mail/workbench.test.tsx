@@ -182,7 +182,27 @@ describe('workbench', () => {
     expect(screen.queryByRole('list', { name: '邮件列表' })).not.toBeInTheDocument()
   })
 
-  it('keeps mail opened from the Unread view listed once read, until the view changes', async () => {
+  it('collects unread mail from both accounts, including rule folders and server archives', async () => {
+    const client = createMockClient()
+    const [archive] = (await client.listEmails(emailQuery({ folderRole: 'archive' }))).items
+    await client.setFlag(archive.id, 'read', false)
+    const [local, snoozed] = (await client.listEmails(emailQuery({ folderRole: 'inbox', unread: true }))).items
+    await client.archiveEmails([local.id])
+    await client.snoozeEmails([snoozed.id], new Date(Date.now() + 3600_000).toISOString())
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('button', { name: '全部未读' }))
+    const list = within(screen.getByRole('list', { name: '邮件列表' }))
+    expect(await list.findByText('合同续签的几点意见')).toBeInTheDocument()
+    expect(list.getByText(/您的行程单/)).toBeInTheDocument()
+    expect(list.getByText(archive.subject)).toBeInTheDocument()
+    expect(list.queryByText(/恭喜您获得/)).not.toBeInTheDocument()
+    expect(list.queryByText(local.subject)).not.toBeInTheDocument()
+    expect(list.queryByText(snoozed.subject)).not.toBeInTheDocument()
+  })
+
+  it.each(['未读', '全部未读'])('keeps mail opened from %s listed once read, until the view changes', async (view) => {
+    const enter = () => userEvent.click(screen.getByRole(view === '未读' ? 'tab' : 'button', { name: view }))
     const client = createMockClient()
     let writtenBack: Parameters<typeof client.onFlagWriteBack>[0] | undefined
     client.onFlagWriteBack = (listener) => { writtenBack = listener; return () => undefined }
@@ -190,7 +210,7 @@ describe('workbench', () => {
     render(withTitleBar(<Workbench client={client} />))
     const rows = () => within(screen.getByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
     await screen.findByRole('list', { name: '邮件列表' })
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await enter()
     await waitFor(() => {
       for (const row of rows()) expect(within(row).getByLabelText('未读')).toBeInTheDocument()
     })
@@ -209,8 +229,8 @@ describe('workbench', () => {
     expect(rows()[0]).toHaveAttribute('aria-current', 'true')
 
     // Leaving the view lets it go.
-    await userEvent.click(screen.getByRole('tab', { name: '全部' }))
-    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await userEvent.click(view === '未读' ? screen.getByRole('tab', { name: '全部' }) : screen.getByRole('button', { name: '收件箱' }))
+    await enter()
     await waitFor(() => expect(rows()).toHaveLength(unreadCount - 1))
   })
 

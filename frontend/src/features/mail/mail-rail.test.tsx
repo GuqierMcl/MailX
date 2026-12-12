@@ -28,7 +28,7 @@ describe('mail rail', () => {
     const inbox = rail.getByRole('button', { name: /^收件箱 · \d+ 封未读$/ })
     expect(inbox).toHaveAttribute('aria-current', 'page')
     expect(rail.getByRole('button', { name: /^写邮件/ })).toBeInTheDocument()
-    for (const name of ['星标', '已发送', '更多', '账号', '设置']) expect(rail.getByRole('button', { name })).toBeInTheDocument()
+    for (const name of ['全部未读', '星标', '已发送', '更多', '账号', '设置']) expect(rail.getByRole('button', { name })).toBeInTheDocument()
     expect(rail.queryByText('邮箱')).not.toBeInTheDocument()
     const names = rail.getAllByRole('button').map((button) => button.getAttribute('aria-label') ?? '')
     const composeIndex = names.findIndex((name) => name.startsWith('写邮件'))

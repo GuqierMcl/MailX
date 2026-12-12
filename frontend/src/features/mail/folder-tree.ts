@@ -14,7 +14,7 @@ export type FolderNode = {
   countsKnown: boolean
 }
 
-const UNCOUNTED_ROLES: ReadonlySet<FolderRole> = new Set(['junk', 'trash', 'drafts', 'sent'])
+export const UNCOUNTED_ROLES: ReadonlySet<FolderRole> = new Set(['junk', 'trash', 'drafts', 'sent'])
 
 /** Whether a folder displays its own unread count and contributes to totals above it. */
 export function countsUnread(folder: Folder): boolean {
