@@ -155,7 +155,7 @@ fn refresh_on_main(app: &AppHandle) {
         let _ = icon.set_visible(wanted);
     }
     #[cfg(target_os = "windows")]
-    windows_icon::show(app, &state.windows, &labels);
+    let _ = windows_icon::show(app, &state.windows, &labels);
     drop(slot);
     // Read completion before availability, so a concurrent first probe cannot
     // make an old availability value look like a completed result.
@@ -277,27 +277,55 @@ pub(crate) fn session_locked(app: &AppHandle) -> bool {
 }
 
 /// The unread number behind the tray dot and tooltip (Windows). Zero also
-/// ends a flash: there is nothing left to look at.
+/// ends a flash: there is nothing left to look at. Reports what the icon did:
+/// with no icon (not created yet, or gone after Explorer restarted) the
+/// number stays in `IconState` and the repaint pass puts it there.
 #[cfg(target_os = "windows")]
-pub(crate) fn set_unread(app: &AppHandle, count: u32) {
+pub(crate) async fn set_unread(app: &AppHandle, count: u32) -> crate::badge::Painted {
     let Some(state) = app.try_state::<TrayState>() else {
-        return;
+        return crate::badge::Painted::Absent;
     };
     state
         .windows
         .unread
         .store(count, std::sync::atomic::Ordering::SeqCst);
     let handle = app.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
     let _ = app.run_on_main_thread(move || {
-        let Some(state) = handle.try_state::<TrayState>() else {
-            return;
+        let painted = match handle.try_state::<TrayState>() {
+            Some(state) => {
+                if count == 0 {
+                    windows_icon::stop(&handle, &state.windows);
+                }
+                let labels = labels(lifecycle::tray_options(&handle).0);
+                windows_icon::show(&handle, &state.windows, &labels)
+            }
+            None => crate::badge::Painted::Absent,
         };
-        if count == 0 {
-            windows_icon::stop(&handle, &state.windows);
-        }
-        let labels = labels(lifecycle::tray_options(&handle).0);
-        windows_icon::show(&handle, &state.windows, &labels);
+        let _ = tx.send(painted);
     });
+    rx.await.unwrap_or(crate::badge::Painted::Absent)
+}
+
+/// Repaints the tray from the number it already holds, without changing it
+/// and without ending a new-mail flash. Used where a surface may have been
+/// lost rather than changed: the tray icon is added back later, or the
+/// taskbar button is recreated.
+#[cfg(target_os = "windows")]
+pub(crate) async fn repaint(app: &AppHandle) -> crate::badge::Painted {
+    let handle = app.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = app.run_on_main_thread(move || {
+        let painted = match handle.try_state::<TrayState>() {
+            Some(state) => {
+                let labels = labels(lifecycle::tray_options(&handle).0);
+                windows_icon::show(&handle, &state.windows, &labels)
+            }
+            None => crate::badge::Painted::Absent,
+        };
+        let _ = tx.send(painted);
+    });
+    rx.await.unwrap_or(crate::badge::Painted::Absent)
 }
 
 /// Starts flashing the tray icon for new mail when the setting is on, the
@@ -427,14 +455,15 @@ mod windows_icon {
         }
     }
 
-    fn set_picture(app: &AppHandle, frames: &Frames, pixels: &[u8]) {
-        if let Some(icon) = app.tray_by_id(ID) {
-            let _ = icon.set_icon(Some(Image::new_owned(
+    fn set_picture(app: &AppHandle, frames: &Frames, pixels: &[u8]) -> bool {
+        app.tray_by_id(ID).is_some_and(|icon| {
+            icon.set_icon(Some(Image::new_owned(
                 pixels.to_vec(),
                 frames.size,
                 frames.size,
-            )));
-        }
+            )))
+            .is_ok()
+        })
     }
 
     fn flashing(state: &IconState) -> bool {
@@ -445,22 +474,34 @@ mod windows_icon {
             .is_some()
     }
 
-    /// The tooltip, and the steady picture unless a flash owns it.
-    pub(super) fn show(app: &AppHandle, state: &IconState, labels: &Labels) {
+    /// The tooltip, and the steady picture unless a flash owns it. Reports
+    /// whether the icon took it: without a tray icon (not created yet, or
+    /// gone after Explorer restarted) nothing is painted, and the number
+    /// stays in `IconState` for the next attempt.
+    pub(super) fn show(
+        app: &AppHandle,
+        state: &IconState,
+        labels: &Labels,
+    ) -> crate::badge::Painted {
+        use crate::badge::Painted;
+
         let unread = state.unread.load(Ordering::SeqCst);
         let Some(icon) = app.tray_by_id(ID) else {
-            return;
+            return Painted::Absent;
         };
         let tooltip = if unread == 0 {
             "MailX".to_owned()
         } else {
             labels.unread.replace("{count}", &unread.to_string())
         };
-        let _ = icon.set_tooltip(Some(tooltip));
-        if !flashing(state)
-            && let Some(frames) = frames()
-        {
-            set_picture(app, frames, steady(frames, unread));
+        let tooltip = icon.set_tooltip(Some(tooltip)).is_ok();
+        // A flash owns the picture while it runs; the tooltip is still ours.
+        let picture = flashing(state)
+            || frames().is_none_or(|frames| set_picture(app, frames, steady(frames, unread)));
+        if tooltip && picture {
+            Painted::Shown
+        } else {
+            Painted::Failed
         }
     }
 

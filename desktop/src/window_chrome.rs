@@ -136,7 +136,8 @@ fn focus_main_on_ui_thread(app: &AppHandle) {
 
 /// The main window was just shown or brought forward, possibly without a
 /// focus event (one created already focused gets none): a tray flash has
-/// been seen, and on Windows the new taskbar button needs the unread overlay.
+/// been seen, and on Windows the new taskbar button needs the unread overlay
+/// (the repaint also puts the number back on the tray icon).
 fn main_window_shown(app: &AppHandle) {
     crate::tray::stop_flashing(app);
     crate::badge::reapply(app);
