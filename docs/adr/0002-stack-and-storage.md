@@ -18,7 +18,7 @@ Rust / Cargo、Tauri、React + Vite + shadcn、rusqlite 与 ts-rs 已采用。�
 
 前端采用 React + TypeScript + Vite，组件基础采用 shadcn `base-mira` preset，路由依赖采用 React Router；这些是可随实现验证调整的工程起点，不是产品功能完成的承诺。根目录使用 Bun 工作区，包管理器版本以 `package.json` 为准；Tauri CLI 作为前端开发依赖安装，根脚本统一提供前端、桌面和检查命令。初始界面只含账号导航、列表和配置表单，之后已扩展为邮件工作台；外壳使用自有组件，其余界面按现有 shadcn 配置组合。前端通过 MailxClient 访问 Tauri，跨边界类型由 Rust DTO 使用 ts-rs 生成并检查漂移。
 
-账号配置采用 SQLite + `rusqlite`，以单连接同步服务提供简单的事务边界；宿主在阻塞工作线程调用同步存储，避免阻塞 UI。数据直接存用户数据目录，独占锁限制一个写入核心，启用 WAL、外键、FULL 同步和迁移校验。凭证由宿主 SecretStore 提供，更新 journal 协调两种存储的恢复。选择该组合便于用临时数据库和故障替身验证一致性；初始阶段暂不引入读连接池。FTS5、中文查询和后台协议执行模型随后已有实现与针对性测试。草稿与队列是需保护的本地源数据，可重建缓存与索引区别处理；附件与大对象的 blob 方案也已落地，当前执行边界以存储与同步设计为准。
+账号配置采用 SQLite + `rusqlite`，以单连接同步服务提供简单的事务边界；宿主在阻塞工作线程调用同步存储，避免阻塞 UI。数据直接存用户数据目录，独占锁限制一个写入核心，启用 WAL、外键、默认 `NORMAL` 同步（不可逆外部动作如 SMTP `DATA` 发送前标记与 `SecretStore` 凭证日志提交临时提升至 `FULL`）和迁移校验。凭证由宿主 SecretStore 提供，更新 journal 协调两种存储的恢复。选择该组合便于用临时数据库和故障替身验证一致性；初始阶段暂不引入读连接池。FTS5、中文查询和后台协议执行模型随后已有实现与针对性测试。草稿与队列是需保护的本地源数据，可重建缓存与索引区别处理；附件与大对象的 blob 方案也已落地，当前执行边界以存储与同步设计为准。
 
 初版拟覆盖 IMAP / SMTP；POP3、JMAP 与服务商 API 保留扩展空间。候选库 `async-imap` / `lettre` 需通过统一路由验证，尤其 SMTP 自定义连接、TLS 和 OAuth。`async-imap` 已用于同步；`lettre` 已通过 SMTP 自定义连接与 TLS 的路由探针（2026-10-23，见[写信与发送设计](../architecture/sending.md#4-smtp-会话)），2026-10-23 起 `lettre` 是 `mailx-core` 的普通依赖，但 `default-features = false` 且只启用 `builder`（MIME 构造与地址解析）；SMTP 会话改为手写，经 `net::connect` / `net::upgrade_tls`，不启用 lettre 的传输与 TLS 特性，依赖树中没有 `native-tls` / `openssl` / `aws-lc`，原因见[写信与发送设计](../architecture/sending.md#4-smtp-会话)。OAuth 仍待验证。验证失败时可以换库，不用绕过代理来保住选型名称。
 

@@ -677,8 +677,10 @@ impl Storage {
     }
 
     pub fn prepare(&self, journal: &Journal) -> Result<(), AppError> {
-        self.db.execute("INSERT INTO credential_journal(id,account_id,expected_revision,snapshot_json,new_refs_json,retired_refs_json,create_request_json,applied) VALUES (?1,?2,?3,?4,?5,?6,?7,0)", params![journal.id,journal.snapshot.account_id(),journal.expected_revision,encode(&journal.snapshot)?,encode(&journal.new_refs)?,encode(&journal.retired_refs)?,journal.create_request.as_ref().map(encode).transpose()?])?;
-        Ok(())
+        migrations::with_durable_synchronous_ref(&self.db, |db| {
+            db.execute("INSERT INTO credential_journal(id,account_id,expected_revision,snapshot_json,new_refs_json,retired_refs_json,create_request_json,applied) VALUES (?1,?2,?3,?4,?5,?6,?7,0)", params![journal.id,journal.snapshot.account_id(),journal.expected_revision,encode(&journal.snapshot)?,encode(&journal.new_refs)?,encode(&journal.retired_refs)?,journal.create_request.as_ref().map(encode).transpose()?])?;
+            Ok(())
+        })
     }
 
     pub fn journals(&self) -> Result<Vec<Journal>, AppError> {
@@ -814,6 +816,18 @@ impl Storage {
     }
 
     pub fn apply(&mut self, journal: &Journal) -> Result<(), AppError> {
+        let elevated = self.db.is_autocommit();
+        if elevated {
+            self.db.pragma_update(None, "synchronous", "FULL")?;
+        }
+        let result = self.apply_inner(journal);
+        if elevated {
+            let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
+        }
+        result
+    }
+
+    fn apply_inner(&mut self, journal: &Journal) -> Result<(), AppError> {
         let snapshot = match &journal.snapshot {
             CredentialSnapshot::Alias(alias) => return self.apply_alias_smtp(journal, alias),
             CredentialSnapshot::Account(account) => account,
