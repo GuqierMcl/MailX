@@ -670,7 +670,7 @@ impl AccountService {
     }
 
     /// Whether the outbox holds the draft (queued or sending).
-    pub fn draft_locked(&mut self, id: &str) -> Result<bool, AppError> {
+    pub fn draft_locked(&self, id: &str) -> Result<bool, AppError> {
         validate_uuid(id, "draftId")?;
         self.storage.draft_locked(id)
     }

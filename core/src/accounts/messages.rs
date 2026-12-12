@@ -301,6 +301,17 @@ impl AccountService {
         self.storage.conversation_page(email_id, after, limit)
     }
 
+    pub(crate) fn conversation_page_snapshot(
+        &self,
+        email_id: &str,
+        after: Option<(&str, &str)>,
+        limit: u32,
+    ) -> Result<Option<ConversationPage>, AppError> {
+        validate_email_id(email_id)?;
+        self.storage
+            .conversation_page_snapshot(email_id, after, limit)
+    }
+
     pub(crate) fn sync_folders(
         &self,
         account_id: &str,

@@ -19,7 +19,7 @@ impl MailxCore {
             return Ok(0);
         }
         badge_count_in(
-            &*self.accounts()?,
+            &*self.read_accounts()?,
             settings,
             self.unread_counts_main_list_only(),
         )

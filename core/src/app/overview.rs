@@ -214,7 +214,8 @@ impl MailxCore {
         addresses: &[String],
     ) -> Result<Vec<String>, AppError> {
         let lowered: Vec<String> = addresses.iter().map(|a| a.to_lowercase()).collect();
-        self.accounts()?.known_correspondents(account_id, &lowered)
+        self.read_accounts()?
+            .known_correspondents(account_id, &lowered)
     }
 
     /// The Now page's local statistics. Read-only, bounded and cheap enough
@@ -229,7 +230,7 @@ impl MailxCore {
         }
         let scope = OverviewScope::new(query.account_ids.as_deref())?;
         overview_at(
-            &*self.accounts()?,
+            &*self.read_accounts()?,
             since.as_deref(),
             day_starts.as_deref(),
             now,

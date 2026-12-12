@@ -20,7 +20,7 @@ user-data-dir/
 
 密钥不在该 SQLite 中明文保存。桌面存系统凭据库，后续服务端计划用外部注入主密钥保护独立密钥库，详见[网络与安全](network-security.md)。正文和附件首版默认不做应用层整体加密，磁盘与备份的加密由部署者承担。
 
-WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存。当前为单连接加锁的短事务服务，宿主在阻塞线程调用；网络 I/O 不持存储锁，读取连接池需根据后续实际负载评估。[SQLite WAL 文档](https://www.sqlite.org/wal.html)。
+WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存。核心持有单个主写入 `AccountService`（串行化写事务与目录文件锁）及有界只读 WAL 快照连接池 `ReadServicePool`（默认 4 条 `PRAGMA query_only = ON` 连接，参见 [ADR 0007](../adr/0007-wal-read-snapshot-pool.md)），宿主在阻塞线程调用；网络 I/O 不持存储锁，列表、全文搜索、概览与常规邮件读取在后台同步 `BEGIN IMMEDIATE` 写事务期间直接命中一致快照而不排队。[SQLite WAL 文档](https://www.sqlite.org/wal.html)。
 
 ## 2. 当前表与后续邮件模型
 
