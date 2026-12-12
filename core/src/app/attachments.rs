@@ -56,7 +56,7 @@ impl MailxCore {
         let index = part_index(&email_id, &attachment_id)?;
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            let service = core.accounts()?;
+            let service = core.read_accounts()?;
             let identity = service.body_identity(&email_id)?;
             let (_, part) = service
                 .body_attachment(&identity, index)?
@@ -117,7 +117,7 @@ impl MailxCore {
                 return Err(AppError::validation("attachmentIds"));
             }
             let (identity, raw, blobs) = {
-                let accounts = core.accounts()?;
+                let accounts = core.read_accounts()?;
                 let identity = accounts.body_identity(&email_id)?;
                 let (raw, _) = accounts.body_stamp(&identity)?.ok_or_else(missing)?;
                 (identity, raw, accounts.body_blobs())
@@ -137,7 +137,7 @@ impl MailxCore {
     ) -> Result<AttachmentFile, AppError> {
         let index = part_index(email_id, attachment_id)?;
         let (identity, raw, part, blobs) = {
-            let service = self.accounts()?;
+            let service = self.read_accounts()?;
             let identity = service.body_identity(email_id)?;
             let (raw, part) = service
                 .body_attachment(&identity, index)?
@@ -160,7 +160,7 @@ impl MailxCore {
     ) -> Result<Vec<u8>, AppError> {
         let message = blobs.read(raw).map_err(|_| missing())?;
         let unchanged = self
-            .accounts()?
+            .read_accounts()?
             .body_stamp(identity)?
             .is_some_and(|(current, _)| &current == raw);
         if !unchanged {

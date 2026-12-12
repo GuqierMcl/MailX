@@ -70,8 +70,12 @@ async fn decisive_recipient_and_primary_only_account_skip_raw_mime() {
     .unwrap();
     let diagnostics = Arc::new(Mutex::new(Vec::new()));
     let events = diagnostics.clone();
-    f.core.accounts().unwrap().diagnostics =
-        Some(Arc::new(move |event| events.lock().unwrap().push(event)));
+    f.core
+        .accounts()
+        .unwrap()
+        .set_diagnostics(Some(Arc::new(move |event| {
+            events.lock().unwrap().push(event);
+        })));
     assert_eq!(f.core.get_email(&f.emails[0]).unwrap().received_as, None);
     save_alias(&f, "sales@example.invalid", json!({}));
     assert_eq!(
@@ -116,8 +120,12 @@ async fn broken_delivery_header_source_logs_an_error_and_keeps_mail_readable() {
     .unwrap();
     let diagnostics = Arc::new(Mutex::new(Vec::new()));
     let events = diagnostics.clone();
-    f.core.accounts().unwrap().diagnostics =
-        Some(Arc::new(move |event| events.lock().unwrap().push(event)));
+    f.core
+        .accounts()
+        .unwrap()
+        .set_diagnostics(Some(Arc::new(move |event| {
+            events.lock().unwrap().push(event);
+        })));
     let detail = f.core.get_email(&f.emails[0]).unwrap();
     assert_eq!(detail.received_as, None);
     assert_eq!(detail, before);

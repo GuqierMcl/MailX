@@ -64,17 +64,20 @@ mod phase3_tests;
 pub(crate) struct Storage {
     pub db: Connection,
     pub(crate) blobs: bodies::BlobStore,
-    pub(crate) diagnostics: Option<crate::diagnostics::DiagnosticSink>,
+    pub(crate) diagnostics: crate::diagnostics::SharedDiagnosticSink,
     pub(crate) startup_diagnostics: Vec<crate::diagnostics::DiagnosticEvent>,
     /// Message ids already reported as `LocalBodyUnavailable`, so a list that
     /// refetches does not append the same diagnostic line on every refresh.
-    reported_local_body_anomalies: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Shared across the writer and read-only WAL snapshot connections.
+    reported_local_body_anomalies:
+        std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Test-only overrides for accounts whose real column cannot express the
     /// backend yet (Phase 1 has no `accounts.protocol_kind`). Never populated
     /// outside `cfg(test)`.
     #[cfg(test)]
-    pub(crate) test_backends: std::collections::HashMap<String, AccountBackend>,
-    _lock: File,
+    pub(crate) test_backends:
+        std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, AccountBackend>>>,
+    _lock: Option<File>,
 }
 
 /// The effective backend and capability profile of one account.
@@ -97,6 +100,34 @@ impl Storage {
         if !self.db.is_autocommit() {
             let _ = self.db.execute_batch("ROLLBACK");
         }
+    }
+
+    pub(crate) fn is_read_only(&self) -> bool {
+        self._lock.is_none()
+    }
+
+    /// Opens an additional `PRAGMA query_only = ON` connection against an
+    /// already-locked, WAL-initialized profile directory so read queries can
+    /// execute on independent WAL snapshots while a background sync transaction
+    /// holds the single writer lock.
+    pub(crate) fn open_read_only_sibling(&self, directory: &Path) -> Result<Self, AppError> {
+        let db = Connection::open(directory.join("mailx.sqlite3"))?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        db.pragma_update(None, "query_only", true)?;
+        db.pragma_update(None, "temp_store", "MEMORY")?;
+        db.pragma_update(None, "cache_size", -16_000i64)?;
+        let _ = db.pragma_update(None, "mmap_size", 268_435_456i64);
+        Ok(Self {
+            db,
+            blobs: self.blobs.clone(),
+            diagnostics: self.diagnostics.clone(),
+            startup_diagnostics: Vec::new(),
+            reported_local_body_anomalies: self.reported_local_body_anomalies.clone(),
+            #[cfg(test)]
+            test_backends: self.test_backends.clone(),
+            _lock: None,
+        })
     }
 
     pub fn open(directory: &Path) -> Result<Self, AppError> {
@@ -128,12 +159,16 @@ impl Storage {
         let mut storage = Self {
             db,
             blobs,
-            diagnostics: None,
+            diagnostics: crate::diagnostics::SharedDiagnosticSink::default(),
             startup_diagnostics: Vec::new(),
-            reported_local_body_anomalies: std::cell::RefCell::new(std::collections::HashSet::new()),
+            reported_local_body_anomalies: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashSet::new(),
+            )),
             #[cfg(test)]
-            test_backends: std::collections::HashMap::new(),
-            _lock: lock,
+            test_backends: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
+            _lock: Some(lock),
         };
         storage.migrate_outbox_snapshots()?;
         storage.backfill_outbox_list_fields()?;
@@ -144,18 +179,19 @@ impl Storage {
     }
 
     pub(crate) fn emit_diagnostic(&self, event: crate::diagnostics::DiagnosticEvent) {
-        if let Some(sink) = &self.diagnostics {
+        if let Some(sink) = self.diagnostics.get() {
             sink(event);
         }
     }
 
     /// Reports a `local_only` row without a ready body, once per message id.
     pub(crate) fn emit_local_body_unavailable(&self, message_id: &str) {
-        if self
+        let first_time = self
             .reported_local_body_anomalies
-            .borrow_mut()
-            .insert(message_id.to_owned())
-        {
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(message_id.to_owned());
+        if first_time {
             self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::LocalBodyUnavailable);
         }
     }
@@ -166,7 +202,7 @@ impl Storage {
                 active(event);
             }
         }
-        self.diagnostics = sink;
+        self.diagnostics.set(sink);
     }
 
     pub fn account_ids(&self) -> Result<Vec<String>, AppError> {
@@ -341,8 +377,14 @@ impl Storage {
 
     pub(crate) fn account_backend(&self, account_id: &str) -> Result<AccountBackend, AppError> {
         #[cfg(test)]
-        if let Some(backend) = self.test_backends.get(account_id) {
-            return Ok(*backend);
+        if let Some(backend) = self
+            .test_backends
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(account_id)
+            .copied()
+        {
+            return Ok(backend);
         }
         Self::account_backend_in(&self.db, account_id)
     }
@@ -375,13 +417,16 @@ impl Storage {
             "UPDATE accounts SET protocol_kind = ?2, mail_backend = ?3 WHERE id = ?1",
             params![account_id, backend.as_db_str(), backend.legacy_db_str()],
         );
-        self.test_backends.insert(
-            account_id.to_owned(),
-            AccountBackend {
-                backend,
-                capabilities: backend.capabilities(),
-            },
-        );
+        self.test_backends
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                account_id.to_owned(),
+                AccountBackend {
+                    backend,
+                    capabilities: backend.capabilities(),
+                },
+            );
     }
 
     #[cfg(test)]
@@ -390,12 +435,15 @@ impl Storage {
         account_id: &str,
         capabilities: BackendCapabilities,
     ) {
-        let backend = self
+        let mut map = self
             .test_backends
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let backend = map
             .get(account_id)
             .map(|profile| profile.backend)
             .unwrap_or(MailBackend::ImapSmtp);
-        self.test_backends.insert(
+        map.insert(
             account_id.to_owned(),
             AccountBackend {
                 backend,

@@ -1233,7 +1233,7 @@ impl Storage {
                     [&id],
                 )?;
                 let event = crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt;
-                if let Some(sink) = &self.diagnostics {
+                if let Some(sink) = self.diagnostics.get() {
                     sink(event);
                 } else {
                     self.startup_diagnostics.push(event);
@@ -1290,7 +1290,7 @@ impl Storage {
             let event = crate::diagnostics::DiagnosticEvent::OrphanBlobsQuarantined {
                 count: report.quarantined_orphans,
             };
-            if let Some(sink) = &self.diagnostics {
+            if let Some(sink) = self.diagnostics.get() {
                 sink(event);
             } else {
                 self.startup_diagnostics.push(event);

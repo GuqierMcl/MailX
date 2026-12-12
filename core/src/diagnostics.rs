@@ -9,6 +9,27 @@ use crate::SyncFailureCode;
 /// The host owns persistence. Callbacks run inline and should return quickly.
 pub type DiagnosticSink = Arc<dyn Fn(DiagnosticEvent) + Send + Sync>;
 
+/// Process-local diagnostic sink cell shared across the primary writer
+/// [`crate::AccountService`] and its pooled read-only WAL snapshot siblings.
+#[derive(Clone, Default)]
+pub(crate) struct SharedDiagnosticSink(std::sync::Arc<std::sync::RwLock<Option<DiagnosticSink>>>);
+
+impl SharedDiagnosticSink {
+    pub(crate) fn get(&self) -> Option<DiagnosticSink> {
+        self.0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set(&self, sink: Option<DiagnosticSink>) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = sink;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BodyFetchMode {
