@@ -188,6 +188,7 @@ async fn fetch<S: AsyncRead + AsyncWrite + Unpin>(
     let mut reader = BufReader::with_capacity(READ_CHUNK, stream);
     let mut budget = Budget::default();
     let mut body = None;
+    let mut saw_flags = false;
     loop {
         let mut raw = read_response(&mut reader, &mut budget, limits).await?;
         match classify_response(&raw, tag, uid)? {
@@ -208,6 +209,10 @@ async fn fetch<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 body = Some(raw);
             }
+            Reply::Flags => saw_flags = true,
+            // A flags-only reply without a body is still retryable. Returning
+            // None would mark the message stale and prevent another fetch.
+            Reply::Complete if saw_flags && body.is_none() => return Err(protocol()),
             Reply::Complete => return Ok(body),
             Reply::Unsolicited => {}
         }
@@ -374,6 +379,7 @@ fn append(raw: &mut Vec<u8>, bytes: &[u8], limits: Limits) -> Result<(), ImapErr
 
 enum Reply {
     Body { range: Range<usize>, quoted: bool },
+    Flags,
     Complete,
     Unsolicited,
 }
@@ -402,6 +408,11 @@ fn classify_response(raw: &[u8], tag: &str, uid: u32) -> Result<Reply, ImapError
             status: Status::Bye,
             ..
         } => Err(protocol()),
+        // Marking a message read on another connection can push a separate
+        // FETCH for this or another UID before the command completes.
+        Response::Fetch(_, attributes) if super::flags_notification(&attributes) => {
+            Ok(Reply::Flags)
+        }
         Response::Fetch(_, attributes) => {
             let mut found_uid = None;
             let mut body = None;

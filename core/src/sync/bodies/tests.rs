@@ -188,6 +188,16 @@ pub(crate) async fn session_for(
     stored: u32,
     raw: &'static [u8],
 ) -> (imap::Session, oneshot::Sender<()>, JoinHandle<()>) {
+    session_with_updates(uid, validity, stored, raw, "").await
+}
+
+async fn session_with_updates(
+    uid: u32,
+    validity: u32,
+    stored: u32,
+    raw: &'static [u8],
+    updates: &'static str,
+) -> (imap::Session, oneshot::Sender<()>, JoinHandle<()>) {
     let (client, server) = tokio::io::duplex(16 * 1024);
     let (release, released) = oneshot::channel();
     let server = tokio::spawn(async move {
@@ -224,7 +234,8 @@ pub(crate) async fn session_for(
         if released.await.is_err() {
             return;
         }
-        let mut reply = format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", raw.len()).into_bytes();
+        let mut reply =
+            format!("{updates}* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", raw.len()).into_bytes();
         reply.extend_from_slice(raw);
         reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
         let _ = server.get_mut().write_all(&reply).await;
@@ -682,6 +693,31 @@ async fn background_failure_leaves_messages_missing_and_stops_the_pass() {
     assert_eq!(state(&fixture, 0), BodyState::Missing);
     assert_eq!(state(&fixture, 1), BodyState::Missing);
     assert!(fixture.connections.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn marking_read_during_body_fetch_keeps_the_body_and_read_state() {
+    let mut fixture = fixture(&[None]);
+    let job = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (session, release, server) =
+        session_with_updates(1, 7, 7, RAW, "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n").await;
+    assert!(request.send(Ok(session)).is_ok());
+    let id = &fixture.messages[0];
+    fixture
+        .service
+        .lock()
+        .unwrap()
+        .set_message_flag(id, crate::storage::Flag::Seen, true)
+        .unwrap();
+    release.send(()).unwrap();
+    let detail = finished(job).await.unwrap();
+    server.await.unwrap();
+    assert_eq!(detail.summary.body_state, BodyState::Ready);
+    assert_eq!(detail.body_failure, None);
+    let cached = fixture.service.lock().unwrap().get_email(id).unwrap();
+    assert!(cached.summary.is_read);
+    assert_eq!(cached.body.unwrap().text.as_deref(), Some("synthetic body"));
 }
 
 #[tokio::test]
