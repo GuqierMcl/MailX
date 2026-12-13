@@ -703,9 +703,10 @@ mod tests {
             modify(McpAgentId::Zcode, &config(), &locations, false, false),
             Ok("unchanged")
         );
-        assert!(
-            snippet(McpAgentId::Zcode, &config(), None)
-                .contains("\"mcp\": {\n  \"servers\": {\n    \"mailx\"")
+        let snippet = snippet(McpAgentId::Zcode, &config(), None);
+        assert_eq!(
+            serde_json::from_str::<Value>(&snippet).unwrap(),
+            json!({"mcp":{"servers":{"mailx":entry(&config(), McpAgentId::Zcode)}}})
         );
         assert_eq!(
             modify(McpAgentId::Zcode, &config(), &locations, false, true),
@@ -740,8 +741,12 @@ mod tests {
         );
         let out = std::fs::read_to_string(&path).unwrap();
         assert!(!out.contains("https://old.example/mcp"));
-        assert!(out.contains("\"enabled\": true"));
-        assert!(out.contains("\"timeoutMs\": 60000"));
+        let repaired: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            repaired["mcp"]["servers"]["mailx"]["enabled"],
+            Value::Bool(true)
+        );
+        assert_eq!(repaired["mcp"]["servers"]["mailx"]["timeoutMs"], 60000);
         assert_eq!(
             describe(McpAgentId::Zcode, &config(), Some(&locations)).configuration,
             "configured"
