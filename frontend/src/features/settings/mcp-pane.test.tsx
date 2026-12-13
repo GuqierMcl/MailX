@@ -51,7 +51,7 @@ describe('settings dialog navigation', () => {
 describe('MCP settings page', () => {
   it('lists all requested agents and keeps manual setup explicit', async () => {
     const { client } = renderMcp()
-    for (const name of ['Claude Code', 'Codex', 'Cursor', 'OpenCode', 'Hermes', 'Trae', 'Kimi Code', 'DeepSeek Harness']) {
+    for (const name of ['Claude Code', 'Codex', 'Cursor', 'OpenCode', 'Hermes', 'Trae', 'Kimi Code', 'ZCode', 'DeepSeek Harness']) {
       expect(await screen.findByText(name)).toBeInTheDocument()
     }
     expect(screen.queryByRole('button', { name: '接入 DeepSeek Harness' })).not.toBeInTheDocument()
@@ -185,6 +185,20 @@ describe('MCP settings page', () => {
     expect(writeText).toHaveBeenLastCalledWith('mcp_servers:\n  mailx:\n    command: "/opt/MailX/mailx-mcp"\n    args:\n      - "--discovery"\n      - "/data/mcp-discovery.json"\n')
     await userEvent.click(screen.getByRole('button', { name: '复制 Kimi Code 配置' }))
     expect(JSON.parse(writeText.mock.calls.at(-1)![0] as string)).toEqual(JSON.parse(SNIPPET))
+    await userEvent.click(screen.getByRole('button', { name: '复制 ZCode 配置' }))
+    expect(JSON.parse(writeText.mock.calls.at(-1)![0] as string)).toEqual({ mcp: { servers: { mailx: { command: '/opt/MailX/mailx-mcp', args: ['--discovery', '/data/mcp-discovery.json'] } } } })
+  })
+
+  it('sets up and removes ZCode without claiming a live connection', async () => {
+    const { client } = renderMcp()
+    expect(await screen.findByText('使用 ZCode 用户级配置，已打开的任务中发送 /reload 后生效。')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '接入 ZCode' }))
+    expect(client.setupMcpAgent).toHaveBeenCalledWith('zcode', false)
+    expect(await screen.findByText('已添加配置，请重载客户端以连接。')).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: '状态' })).toHaveTextContent('已关闭')
+    await userEvent.click(screen.getByRole('button', { name: '移除 ZCode 配置' }))
+    expect(client.removeMcpAgent).toHaveBeenCalledWith('zcode')
+    expect(await screen.findByText('已移除 MailX 配置，请重载客户端以断开连接。')).toBeInTheDocument()
   })
 
   it('sets up and removes Hermes and disables automatic setup when unavailable', async () => {

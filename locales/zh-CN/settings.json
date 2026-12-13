@@ -666,6 +666,7 @@
     "manual": "手动接入"
   },
   "mcpAgentLocalHint": "使用个人客户端配置，完成后请重载客户端。",
+  "mcpAgentZcodeHint": "使用 ZCode 用户级配置，已打开的任务中发送 /reload 后生效。",
   "mcpAgentDeeplinkHint": "在 {{name}} 中完成导入，再查看上方的已连接客户端。",
   "mcpAgentManualHint": "暂未确认官方自动接入方式，可复制配置片段并参考客户端说明。",
   "mcpAgentUnavailableHint": "当前无法自动接入，可复制配置后手动添加。",

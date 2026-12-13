@@ -671,6 +671,7 @@
     "manual": "Manual setup"
   },
   "mcpAgentLocalHint": "Uses your personal client configuration. Reload the client after setup.",
+  "mcpAgentZcodeHint": "Uses your user-level ZCode configuration. Send /reload in an open ZCode task after setup.",
   "mcpAgentDeeplinkHint": "Finish importing in {{name}}, then check the connected clients above.",
   "mcpAgentManualHint": "An official automatic setup method has not been confirmed. Copy the configuration snippet and consult the client documentation.",
   "mcpAgentUnavailableHint": "Automatic setup is unavailable here. Copy the configuration to set up the client manually.",

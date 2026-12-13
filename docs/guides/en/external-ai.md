@@ -20,7 +20,7 @@ They **cannot delete mail by default**; if you want an external tool to clear un
 
 1. Open **Settings → MCP**, turn on the switch and review the authorization prompt.
 2. Under **Connect an agent**, pick your tool:
-   - **Claude Code, Codex, OpenCode, Hermes, Kimi Code**: MailX adds itself to your personal configuration while keeping your existing settings.
+   - **Claude Code, Codex, OpenCode, Hermes, Kimi Code, ZCode**: MailX adds itself to your personal configuration while keeping your existing settings. For ZCode, send `/reload` in an open task.
    - **Cursor, Trae**: opens the tool's official import flow so you can confirm inside that app.
    - **Other MCP-compatible tools**: expand manual configuration and copy the command or snippet into your tool.
 3. Reload the tool if needed, then click **Check MailX connection** to confirm setup.
