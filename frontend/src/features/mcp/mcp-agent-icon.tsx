@@ -7,6 +7,8 @@ import openCode from '@/assets/agents/opencode.svg'
 import hermesLight from '@/assets/agents/hermes-light.png'
 import hermesDark from '@/assets/agents/hermes-dark.png'
 import trae from '@/assets/agents/trae.svg'
+import kimiCodeLight from '@/assets/agents/kimi-code-light.png'
+import kimiCodeDark from '@/assets/agents/kimi-code-dark.png'
 import deepseek from '@/assets/agents/deepseek.svg'
 import type { McpAgentId } from './types'
 
@@ -16,6 +18,7 @@ const LOGOS = {
   cursor: { light: cursorLight, dark: cursorDark },
   hermes: { light: hermesLight, dark: hermesDark },
   trae: { light: trae, dark: trae },
+  kimiCode: { light: kimiCodeLight, dark: kimiCodeDark },
   deepseekHarness: { light: deepseek, dark: deepseek },
 } as const
 
