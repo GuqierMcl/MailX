@@ -290,6 +290,10 @@ async fn run_imap(
                 let _ = session.logout().await;
                 return BackfillTurn::ContinueSoon;
             }
+            Err(SyncError::Imap(ImapError::Rejected)) => {
+                record_failure(shared, token, &job, SyncFailureCode::FolderUnavailable).await;
+                return BackfillTurn::Done;
+            }
             Err(error) => {
                 if let Some(code) = failure_code_from_error(error) {
                     record_failure(shared, token, &job, code).await;
@@ -523,6 +527,10 @@ async fn run_ews(
             Ok(FolderTurn::Stopped) => return BackfillTurn::Done,
             Ok(FolderTurn::Interrupted) => return BackfillTurn::Interrupted,
             Ok(FolderTurn::ContinueSoon) => return BackfillTurn::ContinueSoon,
+            Err(SyncError::Imap(ImapError::Rejected)) => {
+                record_failure(shared, token, &job, SyncFailureCode::FolderUnavailable).await;
+                return BackfillTurn::Done;
+            }
             Err(error) => {
                 if let Some(code) = failure_code_from_error(error) {
                     record_failure(shared, token, &job, code).await;

@@ -81,6 +81,8 @@ pub enum SyncFailureCode {
     /// The server lacks something required, such as STARTTLS.
     Unsupported,
     Protocol,
+    /// A folder refused opening or folder commands with a completed `NO`/`BAD`.
+    FolderUnavailable,
     FlagsIncomplete,
     Storage,
 }
@@ -1489,6 +1491,7 @@ async fn sync_once(
             return from_sync_error(error);
         }
         *last_folder_refresh = Some(Instant::now());
+        memory.clear_rejected_examine();
     }
     let id = token.account_id.clone();
     let source = token.source.clone();
@@ -1500,6 +1503,7 @@ async fn sync_once(
         Ok(targets) => targets,
         Err(error) => return from_sync_error(error),
     };
+    memory.retain_targets(&targets);
     shared.reconcile_targets(token, &targets, listed);
     sync_targets(shared, token, targets, session, memory, diagnostics, || {
         imap::open_session(&plan.route, &plan.login)
@@ -1529,9 +1533,22 @@ where
     let mut session = Some(session);
     let mut reconnect_failures = 0u32;
     let mut failed = None;
+    let mut isolated_rejection = None;
+    let mut any_succeeded = false;
+    let has_targets = !targets.is_empty();
     for (folder_id, remote_name) in targets {
         if shared.policy_blocked(token) {
             return classify(ImapError::ProviderPolicy);
+        }
+        let is_inbox = remote_name.eq_ignore_ascii_case("INBOX");
+        if !is_inbox && let Some(cached_failure) = memory.rejected_examine(&folder_id).cloned() {
+            shared.folder_update(token, &folder_id, |folder| {
+                folder.phase = FolderSyncPhase::Failed;
+                folder.failure = Some(cached_failure.clone());
+                folder.failure_since.get_or_insert_with(now_rfc3339);
+            });
+            isolated_rejection.get_or_insert(cached_failure);
+            continue;
         }
         while session.is_none() {
             if shared.policy_blocked(token) {
@@ -1593,6 +1610,7 @@ where
         shared.announce(token, round.arrivals).await;
         match result {
             Ok(()) => {
+                any_succeeded = true;
                 reconnect_failures = 0;
                 // The folder is synced; some mails just kept their last known flags.
                 // Say so quietly and without retrying the connection: 2925 answers a
@@ -1628,17 +1646,29 @@ where
                 });
             }
             Err(SyncError::Imap(error)) => {
+                let is_rejected = matches!(error, ImapError::Rejected);
                 let usable = error.session_usable();
                 let command = session.as_mut().and_then(Session::take_rejected_command);
-                let outcome = classify(error);
+                let outcome = if is_rejected {
+                    Outcome::Transient(failure(
+                        SyncFailureCode::FolderUnavailable,
+                        Some(error.to_string()),
+                        true,
+                    ))
+                } else {
+                    classify(error)
+                };
                 if let Some(log) = diagnostics
                     && let Outcome::Transient(failure) | Outcome::Blocked(failure) = &outcome
-                    && failure.code == SyncFailureCode::Protocol
+                    && matches!(
+                        failure.code,
+                        SyncFailureCode::Protocol | SyncFailureCode::FolderUnavailable
+                    )
                 {
                     log.folder_failure(
                         super::diagnostics::folder_alias(&folder_id),
                         failure.code,
-                        command,
+                        command.clone(),
                     );
                 }
                 let failure = match outcome {
@@ -1660,7 +1690,14 @@ where
                     folder.failure_since.get_or_insert_with(now_rfc3339);
                     folder.data_revision = folder.data_revision.saturating_add(1);
                 });
-                failed.get_or_insert(failure);
+                if is_rejected && !is_inbox {
+                    if command.as_deref() == Some("EXAMINE") {
+                        memory.remember_rejected_examine(folder_id, failure.clone());
+                    }
+                    isolated_rejection.get_or_insert(failure);
+                } else {
+                    failed.get_or_insert(failure);
+                }
                 if !usable {
                     session = None;
                     reconnect_failures = reconnect_failures.saturating_add(1);
@@ -1683,7 +1720,12 @@ where
     if let Some(session) = session {
         let _ = session.logout().await;
     }
-    failed.map_or(Outcome::Synced, Outcome::Partial)
+    let account_failure = if any_succeeded || !has_targets {
+        failed
+    } else {
+        failed.or(isolated_rejection)
+    };
+    account_failure.map_or(Outcome::Synced, Outcome::Partial)
 }
 
 pub(super) fn from_sync_error(error: SyncError) -> Outcome {
@@ -1758,6 +1800,7 @@ pub(crate) fn failure(
         SyncFailureCode::Timeout => "邮件服务器响应超时。",
         SyncFailureCode::Unsupported => "邮件服务器不支持所需的功能。",
         SyncFailureCode::Protocol => "邮件服务器返回了无法识别的响应。",
+        SyncFailureCode::FolderUnavailable => "邮件服务器拒绝访问此文件夹。",
         SyncFailureCode::FlagsIncomplete => "部分邮件状态暂未更新。",
         SyncFailureCode::Storage => "无法保存同步结果。",
     };

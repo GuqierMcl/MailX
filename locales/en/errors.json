@@ -29,6 +29,7 @@
   "certificate": "The mail server's certificate can't be verified. Verify the connection in account settings to view it and decide whether to trust it.",
   "timeout": "The connection timed out. Try again later.",
   "protocol": "The mail server returned an unrecognized response.",
+  "folderUnavailable": "The mail server refused access to this folder.",
   "flagsIncomplete": "Some message statuses could not be updated yet.",
   "storage": "Cannot access local data. Check available space and permissions.",
   "accountNotFound": "This account no longer exists.",

@@ -29,6 +29,7 @@
   "certificate": "邮件服务器的证书无法验证，请到账号设置里验证连接，查看证书后决定是否信任。",
   "timeout": "连接超时，请稍后重试。",
   "protocol": "邮箱服务器返回了无法识别的回复。",
+  "folderUnavailable": "邮箱服务器拒绝访问此文件夹。",
   "flagsIncomplete": "部分邮件状态暂未更新。",
   "storage": "无法读写本地数据，请检查可用空间与访问权限。",
   "accountNotFound": "账号不存在。",

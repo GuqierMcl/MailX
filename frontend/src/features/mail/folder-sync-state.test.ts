@@ -64,4 +64,20 @@ describe('folder sync state snapshots', () => {
     })
     expect(folderSyncStatus([sent], { [account.id]: state }, false)).toEqual({ phase: 'failed', failure: '网络连接失败，请稍后重试。', windowCapped: false })
   })
+
+  it('shows folderUnavailable immediately for the rejected folder while keeping inbox idle', () => {
+    const inbox: Folder = { ...sent, id: 'inbox', name: 'INBOX', role: 'inbox' }
+    const shared: Folder = { ...sent, id: 'shared', name: 'Shared', role: 'other' }
+    const unavailable = { code: 'folderUnavailable' as const, message: '邮件服务器拒绝访问此文件夹。', detail: null, willRetry: true }
+    const state = exampleSyncState({
+      phase: 'idle',
+      failure: null,
+      folders: [
+        exampleFolderSyncState('inbox', { phase: 'idle' }),
+        exampleFolderSyncState('shared', { phase: 'failed', failure: unavailable, failureSince: new Date(Date.now() - 1_000).toISOString() }),
+      ],
+    })
+    expect(folderSyncStatus([inbox], { [account.id]: state }, false)).toEqual({ phase: 'idle', failure: null, windowCapped: false })
+    expect(folderSyncStatus([shared], { [account.id]: state }, false)).toEqual({ phase: 'failed', failure: '邮箱服务器拒绝访问此文件夹。', windowCapped: false })
+  })
 })

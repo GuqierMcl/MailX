@@ -287,6 +287,7 @@ mod tests {
             C::Timeout,
             C::Unsupported,
             C::Protocol,
+            C::FolderUnavailable,
             C::Storage,
         ] {
             assert_eq!(

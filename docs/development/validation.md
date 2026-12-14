@@ -179,7 +179,7 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 
 - `core/src/imap/mod.rs`：脚本化 IMAP 会话验证 STATUS → EXAMINE → UID SEARCH SINCE → UID FETCH，使用头部字面量；禁止 SELECT、STORE 与非 PEEK 正文读取；UID 集合压缩、BODYSTRUCTURE 附件判断，以及短 tag 的精确完成匹配。
 - `core/src/sync/headers.rs`：UTF-8 B / Q、GBK / GB2312 等 encoded-word、损坏字段兜底、地址组、收件日期优先级和 UTC 时间规范化；`mail-parser` 必须启用 `full_encoding`。
-- 全目录同步：完整 LIST → 目录解释 → SQLite → 目录调度链路，可选性来自 `\Noselect`；单目录 STATUS / EXAMINE / SEARCH / FETCH 拒绝、不完整 LIST、超时 / 断线后继续后续目录；目录新增、删除、改名、变为不可选；同 UID 跨目录隔离；STATUS 计数未知与真实零值区分。STATUS 完整成功但目录名不可用时的 EXAMINE 兼容路径（如网易企业邮箱返回问号名称）不得把无法匹配的 STATUS 行当作目标目录数据。
+- 全目录同步：完整 LIST → 目录解释 → SQLite → 目录调度链路，可选性来自 `\Noselect`；单目录 STATUS / EXAMINE / SEARCH / FETCH 拒绝、不完整 LIST、超时 / 断线后继续后续目录；非 `INBOX` 目录在 `EXAMINE` 阶段被服务器以完整 `NO` / `BAD` 拒绝时隔离为目录级 `folderUnavailable`、账号保持正常完成并在同 `LIST` 周期内冷却跳过（不递增目录修订号、不重复发命令），目录刷新或手动刷新后恢复探测，而 `INBOX` 被拒或无 `INBOX` 且全部目录被拒仍报账号部分失败；目录新增、删除、改名、变为不可选；同 UID 跨目录隔离；STATUS 计数未知与真实零值区分。STATUS 完整成功但目录名不可用时的 EXAMINE 兼容路径（如网易企业邮箱返回问号名称）不得把无法匹配的 STATUS 行当作目标目录数据。
 - 无匹配搜索：用脚本化 IMAP 服务分别验证 `UID SEARCH SINCE`、`UID SEARCH FLAGGED`、`UID SEARCH UID` 与 STATUS 计数回退的 `UID SEARCH UNSEEN`。无论 EXAMINE 报告 `0 EXISTS`、非零 EXISTS 还是未报告总数，显式空 SEARCH 和省略 SEARCH 数据的匹配 tagged OK 都视为无匹配，同步完成，计数回退提交零计数。搜索期间出现不同 UIDVALIDITY（untagged 或 tagged 响应码）时仍失败，且不删除缓存；tag 不匹配、命令拒绝和连接中断也不能被当作空结果。显式返回匹配 UID 的常规搜索仍能继续同步。真实服务商验收时，iCloud 应在有邮件但无旗标邮件的目录中完成同步。
 - 邮件头取回不完整：让首批邮件头抓取返回 tagged OK 及零条记录。定向复查无匹配后检查后续批次和同步完成状态。复查仍能找到缺失 UID，或响应报告不同 UIDVALIDITY 时，检查已取得的邮件仍可读，同步覆盖继续标记为未完成。
 - 未读搜索超过目录总数：用脚本化 IMAP 服务在有效历史未读之前返回超过 500 个过期 UID。检查有效未读仍能拉取、已消失的历史未读缓存经 FLAGS 与定向搜索完成对账，且未读计数保留 STATUS。

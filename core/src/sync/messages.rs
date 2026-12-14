@@ -13,7 +13,7 @@ use crate::imap::{ExaminedMailbox, FolderStatus, ImapError, Session};
 use crate::mail::FolderRole;
 
 use super::headers::parse_header;
-use super::manager::{Shared, SyncError, WorkerToken, with_store};
+use super::manager::{Shared, SyncError, SyncFailure, WorkerToken, with_store};
 
 const WINDOW_DAYS: i64 = 30;
 const WINDOW_LIMIT: usize = 1_000;
@@ -43,7 +43,53 @@ pub(super) struct StatusSnapshot {
     reconciled_at: Instant,
 }
 
-pub(super) type FolderMemory = HashMap<String, StatusSnapshot>;
+#[derive(Debug, Default)]
+pub(super) struct FolderMemory {
+    statuses: HashMap<String, StatusSnapshot>,
+    /// Non-INBOX folders whose `EXAMINE` completed with `NO`/`BAD` in the
+    /// current `LIST` cycle. Skipped on routine rounds until the next `LIST`
+    /// refresh or explicit full reconcile (`reconcile.all`).
+    rejected_examine: HashMap<String, SyncFailure>,
+}
+
+impl FolderMemory {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.statuses.clear();
+        self.rejected_examine.clear();
+    }
+
+    pub(super) fn clear_rejected_examine(&mut self) {
+        self.rejected_examine.clear();
+    }
+
+    pub(super) fn retain_targets(&mut self, targets: &[(String, String)]) {
+        let keep: HashSet<&str> = targets.iter().map(|(id, _)| id.as_str()).collect();
+        self.statuses.retain(|id, _| keep.contains(id.as_str()));
+        self.rejected_examine
+            .retain(|id, _| keep.contains(id.as_str()));
+    }
+
+    pub(super) fn remove(&mut self, folder_id: &str) -> Option<StatusSnapshot> {
+        self.statuses.remove(folder_id)
+    }
+
+    pub(super) fn insert(&mut self, folder_id: String, snapshot: StatusSnapshot) {
+        self.rejected_examine.remove(&folder_id);
+        self.statuses.insert(folder_id, snapshot);
+    }
+
+    pub(super) fn rejected_examine(&self, folder_id: &str) -> Option<&SyncFailure> {
+        self.rejected_examine.get(folder_id)
+    }
+
+    pub(super) fn remember_rejected_examine(&mut self, folder_id: String, failure: SyncFailure) {
+        self.rejected_examine.insert(folder_id, failure);
+    }
+}
 
 /// Only user-facing mail folders pull historical unread messages outside the
 /// ordinary window; spam, trash, drafts and sent never waste bandwidth on them.

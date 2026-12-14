@@ -1398,9 +1398,196 @@ async fn a_rejected_folder_command_is_attributed_without_server_text() {
     let [DiagnosticEvent::SyncFolderFailure { code, command, .. }] = records.as_slice() else {
         panic!("expected one folder failure event, got {records:?}")
     };
-    assert_eq!(*code, SyncFailureCode::Protocol);
+    assert_eq!(*code, SyncFailureCode::FolderUnavailable);
     assert_eq!(command.as_deref(), Some("EXAMINE"));
     assert!(!format!("{records:?}").contains("private"));
+}
+
+#[tokio::test]
+async fn non_inbox_examine_rejection_keeps_account_synced_and_cools_down_until_reconcile_or_relist()
+{
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+
+    let fixture = fixture();
+    let targets = replace_targets(
+        &fixture,
+        &[("INBOX", true), ("ContainerA", true), ("ContainerB", true)],
+    );
+    assert_eq!(targets[0].1, "INBOX");
+    assert_eq!(targets[1].1, "ContainerA");
+    assert_eq!(targets[2].1, "ContainerB");
+
+    let mut memory = FolderMemory::new();
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink: DiagnosticSink = {
+        let records = records.clone();
+        Arc::new(move |event| records.lock().unwrap().push(event))
+    };
+
+    // Round 1: INBOX syncs; ContainerA rejects STATUS and EXAMINE, ContainerB
+    // succeeds on STATUS and rejects EXAMINE. Account stays Outcome::Synced.
+    let mut round1 = authenticate_commands();
+    round1.extend(folder_commands("INBOX", 21, &[2]));
+    add_headers(&mut round1, &[(2, "Inbox mail")]);
+    let mut container_a = folder_commands("ContainerA", 22, &[]);
+    container_a.truncate(2);
+    container_a[0].1 = "{tag} NO private status refusal\r\n".into();
+    container_a[1].1 = "{tag} NO private examine refusal\r\n".into();
+    round1.extend(container_a);
+    let mut container_b = folder_commands("ContainerB", 23, &[]);
+    container_b.truncate(2);
+    container_b[1].1 = "{tag} BAD private examine refusal\r\n".into();
+    round1.extend(container_b);
+    round1.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+
+    let (session, server) = scripted_session(round1).await;
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink.clone(), &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets.clone(),
+        session,
+        &mut memory,
+        Some(&diagnostics),
+        || async { panic!("completed rejection must not reconnect") },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Synced));
+    server.await.unwrap();
+
+    {
+        let states = fixture.shared.states.lock().unwrap();
+        let state = &states[&fixture.account_id];
+        assert_eq!(state.folders[0].phase, FolderSyncPhase::Idle);
+        for index in [1, 2] {
+            assert_eq!(state.folders[index].phase, FolderSyncPhase::Failed);
+            assert_eq!(
+                state.folders[index].failure.as_ref().unwrap().code,
+                SyncFailureCode::FolderUnavailable
+            );
+        }
+    }
+    {
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 2);
+        for event in records.iter() {
+            let DiagnosticEvent::SyncFolderFailure { code, command, .. } = event else {
+                panic!("expected SyncFolderFailure, got {event:?}")
+            };
+            assert_eq!(*code, SyncFailureCode::FolderUnavailable);
+            assert_eq!(command.as_deref(), Some("EXAMINE"));
+        }
+        assert!(!format!("{records:?}").contains("private"));
+    }
+
+    // Round 2 (same LIST cycle): begin_round resets phases to Waiting, then
+    // sync_targets skips both cooled-down folders without issuing any IMAP
+    // commands, emitting no extra diagnostics, and without bumping revisions.
+    records.lock().unwrap().clear();
+    fixture.shared.begin_round(&fixture.token);
+    let before = revision_total(&fixture.shared, &fixture.token);
+    let mut round2 = authenticate_commands();
+    let mut inbox_status = folder_commands("INBOX", 21, &[2]);
+    inbox_status.truncate(1);
+    round2.extend(inbox_status);
+    round2.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+
+    let (session, server) = scripted_session(round2).await;
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink.clone(), &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets.clone(),
+        session,
+        &mut memory,
+        Some(&diagnostics),
+        || async { panic!("cooled-down folders must not reconnect") },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Synced));
+    server.await.unwrap();
+
+    assert_eq!(revision_total(&fixture.shared, &fixture.token), before);
+    assert!(records.lock().unwrap().is_empty());
+    {
+        let states = fixture.shared.states.lock().unwrap();
+        let state = &states[&fixture.account_id];
+        assert_eq!(state.folders[0].phase, FolderSyncPhase::Idle);
+        for index in [1, 2] {
+            assert_eq!(state.folders[index].phase, FolderSyncPhase::Failed);
+            assert_eq!(
+                state.folders[index].failure.as_ref().unwrap().code,
+                SyncFailureCode::FolderUnavailable
+            );
+        }
+    }
+
+    // Round 3 (after LIST refresh or manual reconcile clears cooldown):
+    // both folders are probed again and recover once the server allows EXAMINE.
+    memory.clear_rejected_examine();
+    fixture.shared.begin_round(&fixture.token);
+    let mut round3 = authenticate_commands();
+    let mut inbox_status = folder_commands("INBOX", 21, &[2]);
+    inbox_status.truncate(1);
+    round3.extend(inbox_status);
+    round3.extend(folder_commands("ContainerA", 22, &[]));
+    round3.extend(folder_commands("ContainerB", 23, &[]));
+    round3.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+
+    let (session, server) = scripted_session(round3).await;
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut memory,
+        None,
+        || async { Err(ImapError::Timeout) },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Synced));
+    server.await.unwrap();
+
+    let states = fixture.shared.states.lock().unwrap();
+    let state = &states[&fixture.account_id];
+    assert!(
+        state
+            .folders
+            .iter()
+            .all(|folder| folder.phase == FolderSyncPhase::Idle && folder.failure.is_none())
+    );
+}
+
+#[tokio::test]
+async fn all_folders_rejected_without_inbox_still_reports_partial_failure() {
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("Archive", true), ("Notes", true)]);
+    let mut script = authenticate_commands();
+    for name in ["Archive", "Notes"] {
+        let mut cmds = folder_commands(name, 21, &[]);
+        cmds.truncate(2);
+        cmds[0].1 = "{tag} NO denied\r\n".into();
+        cmds[1].1 = "{tag} NO denied\r\n".into();
+        script.extend(cmds);
+    }
+    script.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+
+    let (session, server) = scripted_session(script).await;
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        None,
+        || async { Err(ImapError::Timeout) },
+    )
+    .await;
+    let Outcome::Partial(failure) = result else {
+        panic!("expected Outcome::Partial when zero folders succeeded");
+    };
+    assert_eq!(failure.code, SyncFailureCode::FolderUnavailable);
+    server.await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

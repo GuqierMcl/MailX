@@ -54,6 +54,7 @@ fn failure_code_to_db(code: SyncFailureCode) -> &'static str {
         SyncFailureCode::Timeout => "timeout",
         SyncFailureCode::Unsupported => "unsupported",
         SyncFailureCode::Protocol => "protocol",
+        SyncFailureCode::FolderUnavailable => "folderUnavailable",
         SyncFailureCode::FlagsIncomplete => "flagsIncomplete",
         SyncFailureCode::Storage => "storage",
     }
@@ -72,6 +73,7 @@ fn failure_code_from_db(value: &str) -> SyncFailureCode {
         "certificate" => SyncFailureCode::Certificate,
         "timeout" => SyncFailureCode::Timeout,
         "unsupported" => SyncFailureCode::Unsupported,
+        "folderUnavailable" => SyncFailureCode::FolderUnavailable,
         "flagsIncomplete" => SyncFailureCode::FlagsIncomplete,
         "storage" => SyncFailureCode::Storage,
         _ => SyncFailureCode::Protocol,
