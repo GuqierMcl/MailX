@@ -546,6 +546,9 @@ impl OidcAuthProvider {
         state: &str,
         browser_token: Option<&str>,
     ) -> Result<VerifiedOidcIdentity, String> {
+        if code.trim().is_empty() {
+            return Err("missing authorization code".to_owned());
+        }
         let callback_state = state.to_owned();
         let callback_token = browser_token.map(str::to_owned);
         let tx = app_state
@@ -555,10 +558,6 @@ impl OidcAuthProvider {
             .await
             .map_err(|e| e.message())?
             .ok_or_else(|| "invalid or expired OIDC state".to_owned())?;
-
-        if code.trim().is_empty() {
-            return Err("missing authorization code".to_owned());
-        }
 
         let discovery = self.get_discovery(false).await?;
         let token_resp = self
