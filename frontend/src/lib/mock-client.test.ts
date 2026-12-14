@@ -150,6 +150,8 @@ describe('mock provider help', () => {
         sina: 'https://help.sina.com.cn/comquestiondetail/view/1566/',
         feishu: 'https://www.feishu.cn/hc/zh-CN/articles/902478147400',
         lark: 'https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client',
+        aliyun: 'https://help.aliyun.com/zh/document_detail/36576.html',
+        'aliyun-qiye': 'https://help.aliyun.com/zh/document_detail/36576.html',
       }
       for (const [providerId, url] of Object.entries(helpUrls)) {
         await client.openProviderHelp(providerId)
@@ -159,7 +161,8 @@ describe('mock provider help', () => {
         'https://example.com', 'constructor', 'netease', '139.com', '139/../', 'icloud.com', 'icloud/../', 'ICLOUD', 'gmail.com', 'GMAIL', 'google', '',
         'SINA', 'sina.com', 'fastmail', 'Fastmail', 'fastmail.com', 'fastmail ',
         'FEISHU', 'feishu/../', 'feishu-intl', 'lark-cn', 'LARK', 'larksuite',
-        helpUrls.sina, helpUrls.feishu, helpUrls.lark,
+        'ALIYUN', 'aliyun.com', 'qiye.aliyun.com', 'aliyun_qiye',
+        helpUrls.sina, helpUrls.feishu, helpUrls.lark, helpUrls.aliyun,
       ]) {
         await expect(client.openProviderHelp(providerId)).rejects.toMatchObject({ failure: { code: 'validation', field: 'providerId' } })
       }

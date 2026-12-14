@@ -84,6 +84,17 @@ If Feishu or Lark hosts your company mailbox, choose **Feishu Mail (China)** or 
 </details>
 
 <details>
+<summary><strong>Alibaba Cloud Mail / Alibaba Mail (Enterprise)</strong></summary>
+
+Choose **Alibaba Cloud Mail** for an `@aliyun.com` address, or **Alibaba Mail (Enterprise)** for a custom organization domain hosted by Alibaba Mail:
+
+1. Sign in to webmail (`mail.aliyun.com` or `qiye.aliyun.com`) and make sure client access is enabled (for enterprise accounts, your administrator must allow third-party mail clients).
+2. If **third-party client security password** is turned on or enforced, open **Settings → Account & Security → Account Security** in webmail and generate a 16-character security password.
+3. Enter your full email address and password in MailX (use the 16-character security password when enabled). If your enterprise tenant uses Hong Kong, Singapore, or legacy `mxhichina.com` servers, update the hosts in **Advanced settings**.
+
+</details>
+
+<details>
 <summary><strong>Exchange (self-hosted)</strong></summary>
 
 For a company-hosted Exchange mailbox, choose **Exchange (self-hosted)**. Enter your email address and click **Find server**, or enter the server address from your administrator, then enter your login name (such as `DOMAIN\user`) and password. If you need a proxy, set it before clicking **Find server**.

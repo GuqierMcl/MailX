@@ -1608,6 +1608,14 @@ mod tests {
                 "lark",
                 "https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client",
             ),
+            (
+                "aliyun",
+                "https://help.aliyun.com/zh/document_detail/36576.html",
+            ),
+            (
+                "aliyun-qiye",
+                "https://help.aliyun.com/zh/document_detail/36576.html",
+            ),
         ] {
             let args = parse::<ProviderHelpArgs>(&InvokeBody::Json(json!({"providerId":provider})))
                 .unwrap();
@@ -1647,13 +1655,26 @@ mod tests {
             "lark-cn",
             "LARK",
             "larksuite",
+            "ALIYUN",
+            "aliyun.com",
+            "qiye.aliyun.com",
+            "aliyun_qiye",
         ] {
             assert_eq!(
                 provider_help_url(provider).unwrap_err(),
                 AppError::validation("providerId")
             );
         }
-        for provider in ["139", "icloud", "gmail", "sina", "feishu", "lark"] {
+        for provider in [
+            "139",
+            "icloud",
+            "gmail",
+            "sina",
+            "feishu",
+            "lark",
+            "aliyun",
+            "aliyun-qiye",
+        ] {
             assert!(
                 parse::<ProviderHelpArgs>(&InvokeBody::Json(
                     json!({"providerId":provider, "url":"https://attacker.invalid"})

@@ -118,6 +118,12 @@
 - 文件：`lark.png`，700 × 700 RGBA PNG，13,052 字节。仅用于 `lark` 入口，和中国版入口分别显示完整产品名称；不通过改色、裁切或叠加角标区分两者。
 - 来源：[Lark 邮箱产品页](https://www.larksuite.com/en_us/product/email)的 `link[rel="icon"]` 引用[透明背景 PNG 原件](https://p16-hera-overseas.larksuitecdn.com/tos-mya-i-lojyj5t9n9/9b87226605154fb7b8141a9c94de22e9.png~tplv-lojyj5t9n9-origin.image)。直接保存 CDN 返回的完整文件，未重新编码；不复用中国版素材，也不从横向字标提取图形。核验日期：2026-11-20。
 
+## 阿里邮箱（阿里云邮箱 / 阿里企业邮箱）
+
+- 文件：`alimail.png`，192 × 192 RGB PNG，8,255 字节。完整保留白底与红色折叠 M 阿里邮箱产品标识，用于 `aliyun`（阿里云邮箱）与 `aliyun-qiye`（阿里企业邮箱）两个入口，分别配完整产品名称显示；不使用阿里云集团云标识替代。
+- 来源链：[阿里云邮箱登录页](https://mail.aliyun.com/) 与 [阿里企业邮箱登录页](https://qiye.aliyun.com/) 顶部「客户端」均指向[阿里邮箱官方客户端下载页](https://mail.aliyun.com/mail-pages/download.html)，其中 iOS 下载入口 `https://mail.aliyun.com/mail-pages/download/alimail_ios` 302 跳转至 Apple App Store 官方应用[阿里邮箱（`id1590302171`）](https://apps.apple.com/cn/app/id1590302171)（发布者 `Alibaba Cloud Computing Ltd.`，包名 `com.alibaba.alimail.store.catalyst2`）。经 iTunes Lookup 确认其官方应用图标原件为 [192 × 192 PNG](https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/e6/c7/99/e6c79923-2608-4aec-6de0-416111267e98/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/192x192bb.png)。直接保存 CDN 返回的 PNG 字节，未裁切、去背景、改色或重新编码。核验日期：2026-12-14。
+- 该图是全出血方形启动图标，按上文「启动图标圆角」规则在显示时设 `logoShape: 'launcher'` 加圆角，文件本身保持官方像素不变。
+
 ## 文件核验与维护
 
 QQ 邮箱与网易邮箱的核验日期：2026-10-30；中国移动 139 邮箱的核验日期：2026-11-11；iCloud Mail 的核验日期：2026-11-06；Gmail 的核验日期：2026-11-08；Microsoft Outlook 与 Microsoft 标识的核验日期：2026-11-10；Exchange 的核验日期：2026-11-16。下表记录本地文件的 SHA-256，用于发现素材更新或意外修改。
@@ -137,5 +143,6 @@ QQ 邮箱与网易邮箱的核验日期：2026-10-30；中国移动 139 邮箱�
 | `sina-mail.png` | `dfcbe0e693a306ae1ed64c20bc55c3d5b811155f8462b50729dc5a91a9038ab7` |
 | `feishu.png` | `cfd2b879c472a2674520492c84a0304c537a19964b8a2dcd3562c57de773268b` |
 | `lark.png` | `a99925e6db13b5a72c64dde7ec4d9b63b8af6d84ec2e5fd2e7c975d00a519c3c` |
+| `alimail.png` | `2df360be5294b3609c8a1f1f423faadbeae24e6537e76ddf93ffa09fa164e576` |
 
 服务商名称及图形属于各自权利人，与 MailX 自有品牌资源分开维护。

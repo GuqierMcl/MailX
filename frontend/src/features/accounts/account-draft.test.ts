@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { changeDraft, changeDraftServer, draftServer, draftToConnection, draftToRoute, initialDraft } from './account-draft'
 import { exampleAccount } from './test-fixtures'
-import { FEISHU_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, type MailProvider } from './providers'
+import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, type MailProvider } from './providers'
 import { MailxClientError } from '@/lib/mailx-client'
 
 describe('login username defaults', () => {
@@ -62,6 +62,8 @@ describe('new provider address and server boundaries', () => {
     { provider: SINA_PROVIDER, address: 'Mailbox@SINA.CN', imap: 'imap.sina.cn', smtp: 'smtp.sina.cn' },
     { provider: FEISHU_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.feishu.cn', smtp: 'smtp.feishu.cn' },
     { provider: LARK_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.larksuite.com', smtp: 'smtp.larksuite.com' },
+    { provider: ALIYUN_PROVIDER, address: 'Mailbox@ALIYUN.COM', imap: 'imap.aliyun.com', smtp: 'smtp.aliyun.com' },
+    { provider: ALIYUN_QIYE_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.qiye.aliyun.com', smtp: 'smtp.qiye.aliyun.com' },
   ])('resolves $address for $provider.id without rewriting the login or credential', ({ provider, address, imap, smtp }) => {
     const draft = presetDraft(provider, ` ${address} `)
     expect(draftToConnection(draft, null, provider)).toMatchObject({
@@ -78,7 +80,24 @@ describe('new provider address and server boundaries', () => {
     )
   })
 
-  describe.each([FEISHU_PROVIDER, LARK_PROVIDER])('$id organization addresses', (provider) => {
+  it.each(['sub.aliyun.com', 'aliyun.com.example.com', 'evil-aliyun.com', 'aliyun.com.', 'example.com'])('rejects the out-of-scope Aliyun domain %s', (domain) => {
+    expect(() => draftToConnection(presetDraft(ALIYUN_PROVIDER, `me@${domain}`), null, ALIYUN_PROVIDER)).toThrow(
+      expect.objectContaining({ failure: expect.objectContaining({ code: 'validation', field: 'emailAddress' }) }),
+    )
+  })
+
+  it('allows overriding regional hosts on Alibaba Mail (Enterprise)', () => {
+    let draft = presetDraft(ALIYUN_QIYE_PROVIDER, 'member@company.example')
+    draft = changeDraftServer(draft, 'imap', 'host', 'imaphk.qiye.aliyun.com')
+    draft = changeDraftServer(draft, 'smtp', 'host', 'smtphk.qiye.aliyun.com')
+    expect(draftToConnection(draft, null, ALIYUN_QIYE_PROVIDER)).toMatchObject({
+      providerId: 'aliyun-qiye',
+      imap: { host: 'imaphk.qiye.aliyun.com', port: 993, tls: 'implicit', username: 'member@company.example' },
+      smtp: { host: 'smtphk.qiye.aliyun.com', port: 465, tls: 'implicit', username: 'member@company.example' },
+    })
+  })
+
+  describe.each([FEISHU_PROVIDER, LARK_PROVIDER, ALIYUN_QIYE_PROVIDER])('$id organization addresses', (provider) => {
     it.each(['me@-company.com', 'me@company-.com', 'me@company..com', 'me@company.com/path', 'me@company.com:443', 'me@example.test@company.com', 'me\u0085@company.com', `me@${'a'.repeat(64)}.com`])('rejects a malformed address: %s', (address) => {
       expect(() => draftToConnection(presetDraft(provider, address), null, provider)).toThrow(
         expect.objectContaining({ failure: expect.objectContaining({ code: 'validation', field: 'emailAddress' }) }),

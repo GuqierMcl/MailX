@@ -27,6 +27,7 @@ pub fn help_url(provider_id: &str) -> Result<&'static str, AppError> {
         "netease163" | "netease126" | "neteaseYeah" => Ok(
             "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b",
         ),
+        "aliyun" | "aliyun-qiye" => Ok("https://help.aliyun.com/zh/document_detail/36576.html"),
         _ => Err(AppError::validation("providerId")),
     }
 }
