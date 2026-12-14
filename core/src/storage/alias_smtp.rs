@@ -63,35 +63,36 @@ impl Storage {
         journal: &Journal,
         alias: &AliasSmtpSnapshot,
     ) -> Result<(), AppError> {
-        let tx = self.db.transaction()?;
-        let backend = match Self::account_backend_in(&tx, &alias.account_id) {
-            Ok(profile) => Some(profile.backend),
-            Err(error) if error.code == ErrorCode::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        if backend != Some(MailBackend::ImapSmtp) {
-            return Err(AppError::new(ErrorCode::Conflict));
-        }
-        let revision: Option<u32> = tx
-            .query_row(
-                "SELECT revision FROM accounts WHERE id=?1",
-                [&alias.account_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if revision.is_none() || revision != journal.expected_revision {
-            return Err(AppError::new(ErrorCode::Conflict));
-        }
-        let profile = &alias.profile;
-        tx.execute(
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            let backend = match Self::account_backend_in(&tx, &alias.account_id) {
+                Ok(profile) => Some(profile.backend),
+                Err(error) if error.code == ErrorCode::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            if backend != Some(MailBackend::ImapSmtp) {
+                return Err(AppError::new(ErrorCode::Conflict));
+            }
+            let revision: Option<u32> = tx
+                .query_row(
+                    "SELECT revision FROM accounts WHERE id=?1",
+                    [&alias.account_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if revision.is_none() || revision != journal.expected_revision {
+                return Err(AppError::new(ErrorCode::Conflict));
+            }
+            let profile = &alias.profile;
+            tx.execute(
             "INSERT INTO auth_profiles(id,account_id,kind,config_version,generation,secret_ref,trusted_endpoints_json)
              VALUES (?1,?2,'password',1,?3,?4,?5)
              ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,secret_ref=excluded.secret_ref,
              trusted_endpoints_json=excluded.trusted_endpoints_json",
             params![profile.id, alias.account_id, profile.generation, profile.secret_ref, encode(&profile.trusted_endpoints)?],
         )?;
-        let smtp = &alias.smtp;
-        tx.execute(
+            let smtp = &alias.smtp;
+            tx.execute(
             "INSERT INTO identity_smtp(identity_id,account_id,host,port,tls,username,trusted_certificate,auth_profile_id)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
              ON CONFLICT(identity_id) DO UPDATE SET host=excluded.host, port=excluded.port, tls=excluded.tls,
@@ -99,19 +100,22 @@ impl Storage {
             params![alias.identity_id, alias.account_id, smtp.host, smtp.port, enum_name(&smtp.tls)?,
                 smtp.username, smtp.trusted_certificate, profile.id],
         )?;
-        tx.execute(
-            "UPDATE credential_journal SET applied=1 WHERE id=?1",
-            [&journal.id],
-        )?;
-        tx.commit()?;
-        Ok(())
+            tx.execute(
+                "UPDATE credential_journal SET applied=1 WHERE id=?1",
+                [&journal.id],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     pub(crate) fn remove_alias_smtp(&mut self, identity_id: &str) -> Result<(), AppError> {
-        let tx = self.db.transaction()?;
-        Self::retire_alias_smtp(&tx, identity_id)?;
-        tx.commit()?;
-        Ok(())
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            Self::retire_alias_smtp(&tx, identity_id)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Transfer the active key and any interrupted rotation to the GC queue

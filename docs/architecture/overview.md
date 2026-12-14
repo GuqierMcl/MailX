@@ -52,7 +52,7 @@ MCP bridge 完成 token 握手后只转发 MCP 消息，本地 MCP 服务与工�
 | 核心 | Rust，`MailxCore` 应用服务门面 | 账号存储为单连接加锁的短事务，宿主经阻塞线程调用；每个账号一个 tokio 后台同步任务，运行时由宿主注入；持锁期间不做网络 I/O |
 | 接收 / 发送 | `async-imap` 用于同步与标记写回；`lettre` 构建发送 MIME，SMTP 会话在 core 实现 | IMAP 与 SMTP 连接统一经过账号路由；已有受控服务器测试，通用 OAuth / XOAUTH2 已实现但生产注册为空，完整真实服务商组合仍待验证，详见[写信与发送](sending.md) |
 | MIME / HTML | `mail-parser` + `full_encoding` 与 `ammonia` 已采用 | 多字符集头部与 MIME 正文解码、HTML / CSS 净化、内嵌图片验证及 iframe + CSP 隔离已有实现 |
-| 存储 | SQLite + `rusqlite`，已采用 | 单连接、WAL、FULL 同步、外键、迁移校验与目录锁；FTS5 trigram 索引头部、预览、已缓存正文、附件名和本机已发送副本，短词退回 LIKE；覆盖边界见[存储与搜索](storage-search.md) |
+| 存储 | SQLite + `rusqlite`，已采用 | 单连接、WAL、默认 `NORMAL` 同步（外部副作用屏障临时提升至 `FULL`）、外键、迁移校验与目录锁；FTS5 trigram 索引头部、预览、已缓存正文、附件名和本机已发送副本，短词退回 LIKE；覆盖边界见[存储与搜索](storage-search.md) |
 | AI | Rust 流式适配器，支持 OpenAI 与 Anthropic 兼容接口 | Ollama 使用 OpenAI 兼容接口。模型和专用代理由用户配置，见[模型服务商配置](ai-providers.md) |
 | MCP | [官方 Rust SDK `rmcp`](https://github.com/modelcontextprotocol/rust-sdk)（仅 `server` 功能，独立 MCP 适配 crate） | 本地 IPC、stdio bridge、桌面开关与邮件工具已有实现；能力与授权边界见 [MCP 契约](../contracts/mcp.md) |
 | Web | Axum + 静态 SPA + HTTP / SSE（测试 / 未发布） | 多租户、本地密码加 TOTP、OIDC、经 `mailx-host-rpc` 复用共享领域命令、经 `BodySource` 提供独立正文源和可选远程 MCP |

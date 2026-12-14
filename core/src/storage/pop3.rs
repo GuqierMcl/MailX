@@ -776,82 +776,87 @@ impl Storage {
             return Ok(Vec::new());
         }
         let now = parse_timestamp(now)?;
-        let tx = self.db.transaction()?;
-        type CandidateRow = (
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            bool,
-        );
-        let rows: Vec<CandidateRow> = {
-            let mut statement = tx.prepare(
-                "SELECT s.id, s.uidl, s.uidl_kind, s.state, s.fetched_at,
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            type CandidateRow = (
+                String,
+                String,
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                bool,
+            );
+            let rows: Vec<CandidateRow> = {
+                let mut statement = tx.prepare(
+                    "SELECT s.id, s.uidl, s.uidl_kind, s.state, s.fetched_at,
                         s.deleted_locally_at, COALESCE(m.body_state = 'ready', 0)
                  FROM pop3_uidl_state s
                  LEFT JOIN messages m ON m.id = s.message_id
                  WHERE s.account_id = ?1 AND s.mailbox_source_id = ?2
                    AND s.state IN ('fetched', 'delete_pending')
                  ORDER BY s.fetched_at, s.uidl",
-            )?;
-            statement
-                .query_map(params![account_id, source_id], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                    ))
-                })?
-                .collect::<Result<_, _>>()?
-        };
-        let mut due = Vec::new();
-        for (id, uidl, uidl_kind, state, fetched_at, deleted_locally_at, body_ready) in rows {
-            // Later rounds may find a permanent local delete already removed
-            // the body. Requiring it again would leave a deletion the account
-            // committed to sitting on the server for ever.
-            if state == "fetched" && !body_ready {
-                continue;
-            }
-            let due_by_policy = match policy.leave_on_server {
-                LeaveOnServerPolicy::KeepForever => false,
-                LeaveOnServerPolicy::DeleteAfterFetch => true,
-                LeaveOnServerPolicy::DeleteAfterDays => {
-                    match (policy.leave_on_server_days, fetched_at.as_deref()) {
-                        (Some(days), Some(fetched_at)) if days > 0 => {
-                            let Ok(fetched_at) = parse_timestamp(fetched_at) else {
-                                continue;
-                            };
-                            fetched_at + chrono::Duration::days(i64::from(days)) <= now
-                        }
-                        _ => false,
-                    }
-                }
+                )?;
+                statement
+                    .query_map(params![account_id, source_id], |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                        ))
+                    })?
+                    .collect::<Result<_, _>>()?
             };
-            let due_by_local_delete = policy.delete_on_server_when_deleted_locally
-                && policy.supports_uidl == Some(true)
-                && deleted_locally_at.is_some();
-            if !(due_by_policy || due_by_local_delete) {
-                continue;
+            let mut due = Vec::new();
+            for (id, uidl, uidl_kind, state, fetched_at, deleted_locally_at, body_ready) in rows {
+                // Later rounds may find a permanent local delete already removed
+                // the body. Requiring it again would leave a deletion the account
+                // committed to sitting on the server for ever.
+                if state == "fetched" && !body_ready {
+                    continue;
+                }
+                let due_by_policy = match policy.leave_on_server {
+                    LeaveOnServerPolicy::KeepForever => false,
+                    LeaveOnServerPolicy::DeleteAfterFetch => true,
+                    LeaveOnServerPolicy::DeleteAfterDays => {
+                        match (policy.leave_on_server_days, fetched_at.as_deref()) {
+                            (Some(days), Some(fetched_at)) if days > 0 => {
+                                let Ok(fetched_at) = parse_timestamp(fetched_at) else {
+                                    continue;
+                                };
+                                fetched_at + chrono::Duration::days(i64::from(days)) <= now
+                            }
+                            _ => false,
+                        }
+                    }
+                };
+                let due_by_local_delete = policy.delete_on_server_when_deleted_locally
+                    && policy.supports_uidl == Some(true)
+                    && deleted_locally_at.is_some();
+                if !(due_by_policy || due_by_local_delete) {
+                    continue;
+                }
+                // Include already-`delete_pending` rows so any non-empty claim dirties
+                // the B-tree page and forces the FULL commit to fsync all preceding
+                // NORMAL WAL frames (including fetched bodies) before `DELE` is sent.
+                tx.execute(
+                    "UPDATE pop3_uidl_state SET state = 'delete_pending'
+                 WHERE id = ?1 AND state IN ('fetched', 'delete_pending')",
+                    [&id],
+                )?;
+                due.push(Pop3DueDeletion {
+                    ledger_id: id,
+                    uidl,
+                    uidl_kind,
+                });
             }
-            tx.execute(
-                "UPDATE pop3_uidl_state SET state = 'delete_pending'
-                 WHERE id = ?1 AND state = 'fetched'",
-                [&id],
-            )?;
-            due.push(Pop3DueDeletion {
-                ledger_id: id,
-                uidl,
-                uidl_kind,
-            });
-        }
-        tx.commit()?;
-        Ok(due)
+            tx.commit()?;
+            Ok(due)
+        })
     }
 
     /// Records that `DELE` was accepted for these rows. The server applies it
@@ -865,18 +870,20 @@ impl Storage {
         if ids.is_empty() {
             return Ok(());
         }
-        let tx = self.db.transaction()?;
-        {
-            let mut statement = tx.prepare(
-                "UPDATE pop3_uidl_state SET state = 'delete_issued', delete_issued_at = ?2
-                 WHERE id = ?1 AND state = 'delete_pending'",
-            )?;
-            for id in ids {
-                statement.execute(params![id, now])?;
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            {
+                let mut statement = tx.prepare(
+                    "UPDATE pop3_uidl_state SET state = 'delete_issued', delete_issued_at = ?2
+                     WHERE id = ?1 AND state = 'delete_pending'",
+                )?;
+                for id in ids {
+                    statement.execute(params![id, now])?;
+                }
             }
-        }
-        tx.commit()?;
-        Ok(())
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Records that the user removed this message's local copy. The row stops
@@ -1466,5 +1473,71 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn claim_due_pop3_deletions_touches_preexisting_delete_pending_rows_for_wal_fsync() {
+        let directory = TempDir::new().unwrap();
+        let mut storage = Storage::open(directory.path()).unwrap();
+        storage
+            .db
+            .execute(
+                "INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,
+                    sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,
+                    mail_backend,protocol_kind)
+                 VALUES ('a',1,'A','#ffffff','A',0,'days30','a@example.com',NULL,'source',
+                         '2026-01-01','2026-01-01','imapSmtp','pop3')",
+                [],
+            )
+            .unwrap();
+        storage
+            .db
+            .execute(
+                "INSERT INTO auth_profiles(account_id,id,kind,config_version,generation,secret_ref,
+                    trusted_endpoints_json)
+                 VALUES ('a','p','password',1,1,'ref','[]')",
+                [],
+            )
+            .unwrap();
+        storage
+            .db
+            .execute(
+                "INSERT INTO pop3_connections(account_id,host,port,tls,username,auth_profile_id,
+                    supports_uidl,supports_top,leave_on_server_policy,leave_on_server_days,
+                    delete_on_server_when_deleted_locally)
+                 VALUES ('a','h',995,'implicit','u','p',1,0,'deleteAfterDays',30,1)",
+                [],
+            )
+            .unwrap();
+        storage
+            .db
+            .execute(
+                "INSERT INTO pop3_uidl_state(
+                    id, account_id, mailbox_source_id, uidl, uidl_kind, state,
+                    fetched_at, first_seen_at, last_seen_at, deleted_locally_at
+                 ) VALUES (
+                    'l1', 'a', 'source', 'u1', 'uidl', 'delete_pending',
+                    '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z',
+                    '2026-01-02T00:00:00Z'
+                 )",
+                [],
+            )
+            .unwrap();
+
+        let changes_before = storage.db.total_changes();
+        let due = storage
+            .claim_due_pop3_deletions("a", "source", "2026-01-03T00:00:00Z")
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].ledger_id, "l1");
+        assert!(
+            storage.db.total_changes() > changes_before,
+            "pre-existing delete_pending rows must still dirty a WAL page so FULL commit fsyncs before DELE"
+        );
+        let synchronous: i64 = storage
+            .db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 1, "expected NORMAL (1) restored after claim");
     }
 }

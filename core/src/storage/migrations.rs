@@ -501,17 +501,101 @@ pub(crate) fn apply(db: &mut Connection, migrations: &[Migration]) -> Result<(),
     // These connection settings are part of the storage contract and are set
     // before migration work starts. The directory lock held by Storage::open
     // prevents another MailX process from racing this change.
+    // Pending schema migrations run under FULL; steady-state operation uses
+    // WAL + synchronous=NORMAL to avoid redundant per-commit WAL fsyncs while
+    // irreversible external side-effect barriers elevate temporarily to FULL
+    // via `with_durable_synchronous_ref` / `with_durable_synchronous_mut`.
     db.pragma_update(None, "journal_mode", "WAL")?;
-    db.pragma_update(None, "synchronous", "FULL")?;
 
     let applied = user_version;
-    for migration in migrations
+    let has_pending = migrations
         .iter()
-        .filter(|migration| migration.version > applied)
-    {
-        apply_one(db, *migration)?;
+        .any(|migration| migration.version > applied);
+    if has_pending {
+        db.pragma_update(None, "synchronous", "FULL")?;
+        for migration in migrations
+            .iter()
+            .filter(|migration| migration.version > applied)
+        {
+            apply_one(db, *migration)?;
+        }
     }
+    db.pragma_update(None, "synchronous", "NORMAL")?;
     Ok(())
+}
+
+/// Temporarily elevates a top-level autocommit WAL connection to
+/// `PRAGMA synchronous = FULL` around an irreversible external side-effect
+/// barrier, restoring the previous synchronous level on drop.
+///
+/// Rejects calls when a transaction is already open (`!db.is_autocommit()`)
+/// so a durability barrier can never silently downgrade to `NORMAL`.
+pub(crate) fn with_durable_synchronous_ref<T>(
+    db: &Connection,
+    op: impl FnOnce(&Connection) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    struct DurableSyncGuardRef<'a> {
+        db: &'a Connection,
+        previous_synchronous: i64,
+    }
+    impl Drop for DurableSyncGuardRef<'_> {
+        fn drop(&mut self) {
+            if !self.db.is_autocommit() {
+                let _ = self.db.execute_batch("ROLLBACK");
+            }
+            let _ = self
+                .db
+                .pragma_update(None, "synchronous", self.previous_synchronous);
+        }
+    }
+
+    if !db.is_autocommit() {
+        return Err(AppError::new(ErrorCode::Internal));
+    }
+    let previous_synchronous: i64 = db.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+    if previous_synchronous != 2 {
+        db.pragma_update(None, "synchronous", "FULL")?;
+    }
+    let guard = DurableSyncGuardRef {
+        db,
+        previous_synchronous,
+    };
+    op(guard.db)
+}
+
+/// Mutable counterpart to [`with_durable_synchronous_ref`] for callers that
+/// open a `rusqlite::Transaction` via `&mut Connection`.
+pub(crate) fn with_durable_synchronous_mut<T>(
+    db: &mut Connection,
+    op: impl FnOnce(&mut Connection) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    struct DurableSyncGuardMut<'a> {
+        db: &'a mut Connection,
+        previous_synchronous: i64,
+    }
+    impl Drop for DurableSyncGuardMut<'_> {
+        fn drop(&mut self) {
+            if !self.db.is_autocommit() {
+                let _ = self.db.execute_batch("ROLLBACK");
+            }
+            let _ = self
+                .db
+                .pragma_update(None, "synchronous", self.previous_synchronous);
+        }
+    }
+
+    if !db.is_autocommit() {
+        return Err(AppError::new(ErrorCode::Internal));
+    }
+    let previous_synchronous: i64 = db.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+    if previous_synchronous != 2 {
+        db.pragma_update(None, "synchronous", "FULL")?;
+    }
+    let guard = DurableSyncGuardMut {
+        db,
+        previous_synchronous,
+    };
+    op(guard.db)
 }
 
 fn validate_manifest(migrations: &[Migration]) -> Result<(), AppError> {
@@ -2691,5 +2775,151 @@ mod tests {
             apply(&mut db, &invalid).unwrap_err().code,
             ErrorCode::StorageIncompatible
         );
+    }
+
+    #[test]
+    fn apply_and_storage_open_enable_wal_with_synchronous_normal() {
+        let (directory, mut db) = open_db();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let journal_mode: String = db
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        let synchronous: i64 = db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(synchronous, 1, "expected PRAGMA synchronous = NORMAL (1)");
+        drop(db);
+
+        let storage = crate::storage::Storage::open(directory.path()).unwrap();
+        let open_sync: i64 = storage
+            .db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(open_sync, 1);
+    }
+
+    #[test]
+    fn durable_synchronous_guard_elevates_to_full_and_restores_normal() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &test_manifest()).unwrap();
+        let read_sync = |conn: &Connection| -> i64 {
+            conn.pragma_query_value(None, "synchronous", |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(read_sync(&db), 1);
+
+        let observed = with_durable_synchronous_ref(&db, |conn| Ok(read_sync(conn))).unwrap();
+        assert_eq!(observed, 2, "expected FULL (2) inside durable ref barrier");
+        assert_eq!(read_sync(&db), 1, "expected NORMAL (1) restored after Ok");
+
+        let observed_mut =
+            with_durable_synchronous_mut(&mut db, |conn| Ok(read_sync(conn))).unwrap();
+        assert_eq!(
+            observed_mut, 2,
+            "expected FULL (2) inside durable mut barrier"
+        );
+        assert_eq!(
+            read_sync(&db),
+            1,
+            "expected NORMAL (1) restored after mut Ok"
+        );
+
+        let err = with_durable_synchronous_ref::<()>(&db, |conn| {
+            assert_eq!(read_sync(conn), 2);
+            Err(AppError::new(ErrorCode::Conflict))
+        })
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert_eq!(read_sync(&db), 1, "expected NORMAL (1) restored after Err");
+
+        let err_mut = with_durable_synchronous_mut::<()>(&mut db, |conn| {
+            assert_eq!(read_sync(conn), 2);
+            Err(AppError::new(ErrorCode::Conflict))
+        })
+        .unwrap_err();
+        assert_eq!(err_mut.code, ErrorCode::Conflict);
+        assert_eq!(
+            read_sync(&db),
+            1,
+            "expected NORMAL (1) restored after mut Err"
+        );
+
+        // Nested autocommit re-entrancy must keep FULL until the outer guard drops.
+        with_durable_synchronous_ref(&db, |outer| {
+            assert_eq!(read_sync(outer), 2);
+            with_durable_synchronous_ref(outer, |inner| {
+                assert_eq!(read_sync(inner), 2);
+                Ok(())
+            })?;
+            assert_eq!(
+                read_sync(outer),
+                2,
+                "inner guard must not prematurely downgrade outer FULL barrier"
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(read_sync(&db), 1);
+
+        // Open transactions must be rejected rather than silently downgraded to NORMAL.
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            with_durable_synchronous_ref(&tx, |_| Ok(()))
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        tx.commit().unwrap();
+        assert_eq!(read_sync(&db), 1);
+
+        // Panic unwind (even with an unclosed raw SQL transaction) rolls back and restores NORMAL.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = with_durable_synchronous_mut::<()>(&mut db, |conn| {
+                assert_eq!(read_sync(conn), 2);
+                conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+                panic!("synthetic panic inside durable barrier");
+            });
+        }));
+        assert!(panicked.is_err());
+        assert!(db.is_autocommit());
+        assert_eq!(
+            read_sync(&db),
+            1,
+            "expected NORMAL (1) restored after panic unwind"
+        );
+    }
+
+    #[test]
+    fn external_barriers_restore_synchronous_normal_after_completion() {
+        let directory = TempDir::new().unwrap();
+        let mut storage = crate::storage::Storage::open(directory.path()).unwrap();
+        let read_sync = |conn: &Connection| -> i64 {
+            conn.pragma_query_value(None, "synchronous", |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(read_sync(&storage.db), 1);
+
+        assert_eq!(
+            storage
+                .mark_data_started("missing-outbox", chrono::Utc::now())
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(read_sync(&storage.db), 1);
+
+        assert_eq!(
+            storage
+                .remove_account(&crate::accounts::types::RemoveAccountRequest {
+                    account_id: "00000000-0000-4000-8000-000000000001".into(),
+                    expected_revision: 1,
+                    confirm_authoritative_destroy: false,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(read_sync(&storage.db), 1);
     }
 }
