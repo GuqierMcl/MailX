@@ -12,7 +12,7 @@ export function mockMcpAgents(config: McpClientConfig): McpAgent[] {
     { id: 'hermes', name: 'Hermes', method: 'config', docsUrl: 'https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp', snippet: `mcp_servers:\n  mailx:\n    command: ${JSON.stringify(config.command)}\n    args:\n${config.args.map((arg) => `      - ${JSON.stringify(arg)}\n`).join('')}` },
     { id: 'trae', name: 'Trae', method: 'deeplink', docsUrl: 'https://docs.trae.ai/ide/mcp-server-install-links', snippet },
     { id: 'kimiCode', name: 'Kimi Code', method: 'config', docsUrl: 'https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html', snippet },
-    { id: 'zcode', name: 'ZCode', method: 'config', docsUrl: 'https://zcode.z.ai/cn/docs/mcp-services', snippet: JSON.stringify({ mcp: { servers: { mailx: { command: config.command, args: config.args } } } }, null, 2) },
+    { id: 'zcode', name: 'ZCode', method: 'config', docsUrl: 'https://zcode.z.ai/docs/mcp-services', snippet: JSON.stringify({ mcp: { servers: { mailx: { command: config.command, args: config.args } } } }, null, 2) },
     { id: 'deepseekHarness', name: 'DeepSeek Harness', method: 'manual', docsUrl: 'https://github.com/deepseek-ai/deepseek-harness', snippet: `- insert:\n    - id: mailx-mcp\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: mailx\n        transport: stdio\n        command: ${JSON.stringify(config.command)}\n        args: ${JSON.stringify(config.args)}\n` },
   ].map((agent) => ({ ...agent, configuration: agent.method === 'manual' ? 'manual' : 'missing', available: agent.method !== 'manual' }) as McpAgent)
 }

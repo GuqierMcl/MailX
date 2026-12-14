@@ -55,7 +55,7 @@ bridge 读取发现文件后连接核心，先发送一行握手（bridge 协议
 | Hermes | 用户级 YAML 的 `mcp_servers.mailx`（Unix 默认 `~/.hermes/config.yaml`，Windows 默认 `%LOCALAPPDATA%\hermes\config.yaml`，支持绝对路径 `HERMES_HOME`），保留其他配置与注释；命名 profile、远程配置后端或含 `${…}` 插值路径时退回手动复制 | [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) |
 | Trae | 官方 `trae://trae.ai-ide/mcp-import?type=stdio`；单个服务配置编码方式同上，仍需在客户端确认 | [Trae 安装链接](https://docs.trae.ai/ide/mcp-server-install-links) |
 | Kimi Code | 用户级 `~/.kimi-code/mcp.json` 的 `mcpServers.mailx`（支持绝对路径 `KIMI_CODE_HOME` 覆盖），保留其他配置与注释；项目级配置与组织策略仍可能优先 | [Kimi Code MCP](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html) |
-| ZCode | 用户级 `~/.zcode/cli/config.json` 的 `mcp.servers.mailx`，保留其他 CLI 设置；严格 schema 只写 `command` 与 `args`，已打开的任务需发送 `/reload` | [ZCode MCP 文档](https://zcode.z.ai/cn/docs/mcp-services) |
+| ZCode | 用户级 `~/.zcode/cli/config.json` 的 `mcp.servers.mailx`（检测到 `ZCODE_HOME` 时退回手动复制），保留其他 CLI 设置；严格 schema 只写 `command` 与 `args`，已打开的任务需发送 `/reload` | [ZCode MCP](https://zcode.z.ai/docs/mcp-services) |
 | DeepSeek Harness | 提供 `@deepseek-ai/dsh-mcp-client` 的 Cordis YAML 配置与官方设置指引，不自动改写 Harness 的配置树 | [官方 MCP 管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-manager/README.md) |
 
 配置写入只改 MailX 条目；重复相同配置不写盘，同名不同配置需用户明确替换。完整内容先写入同目录的临时文件并同步；新建用不覆盖目标的硬链接发布。更新已有配置时先将实际文件移到唯一的 `.mailx-<UUID>.bak` 备份，再核对内容并发布；若其他程序创建了新目标则保留它并返回不可用，普通失败只在目标缺失时从备份恢复。实际备份始终保留，不根据旧快照重写，也不自动合并外部改动。硬链接不可用的文件系统拒绝自动写入，仍可复制配置。移除只删除匹配 MailX 的条目，不恢复整个旧文件。无效或无法安全解析的文件保持原样。客户端自身的项目配置或组织策略仍可能覆盖用户级配置。

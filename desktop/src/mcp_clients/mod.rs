@@ -92,6 +92,18 @@ fn resolve_kimi_code_path(
     Ok(dir.join("mcp.json"))
 }
 
+fn resolve_zcode_path(
+    home: &std::path::Path,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, ()> {
+    // ZCode's user config is fixed at ~/.zcode/cli/config.json; an override
+    // points at a different home we cannot safely identify here.
+    if env("ZCODE_HOME").is_some_and(|v| !v.is_empty()) {
+        return Err(());
+    }
+    Ok(home.join(".zcode").join("cli").join("config.json"))
+}
+
 fn resolve_hermes_path(
     home: &std::path::Path,
     windows: bool,
@@ -171,13 +183,7 @@ impl Locations {
         }
         let hermes = resolve_hermes_path(&home, cfg!(windows), |key| std::env::var_os(key));
         let kimi_code = resolve_kimi_code_path(&home, |key| std::env::var_os(key));
-        // ZCode's user config is fixed at ~/.zcode/cli/config.json; an override
-        // points at a different home we cannot safely identify here.
-        let zcode = if std::env::var_os("ZCODE_HOME").is_some_and(|v| !v.is_empty()) {
-            Err(())
-        } else {
-            Ok(home.join(".zcode").join("cli").join("config.json"))
-        };
+        let zcode = resolve_zcode_path(&home, |key| std::env::var_os(key));
         Ok(Self {
             home,
             codex,
@@ -363,7 +369,7 @@ fn describe(id: McpAgentId, config: &McpClientConfig, locations: Option<&Locatio
             "config",
             "https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html",
         ),
-        McpAgentId::Zcode => ("ZCode", "config", "https://zcode.z.ai/cn/docs/mcp-services"),
+        McpAgentId::Zcode => ("ZCode", "config", "https://zcode.z.ai/docs/mcp-services"),
         McpAgentId::DeepseekHarness => (
             "DeepSeek Harness",
             "manual",
@@ -750,6 +756,39 @@ mod tests {
         assert_eq!(
             describe(McpAgentId::Zcode, &config(), Some(&locations)).configuration,
             "configured"
+        );
+    }
+    #[test]
+    fn zcode_path_rejects_home_override_without_hiding_other_clients() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert_eq!(
+            resolve_zcode_path(home, |_| None),
+            Ok(home.join(".zcode/cli/config.json"))
+        );
+        assert_eq!(
+            resolve_zcode_path(home, |key| (key == "ZCODE_HOME").then(|| "".into())),
+            Ok(home.join(".zcode/cli/config.json"))
+        );
+        assert!(
+            resolve_zcode_path(home, |key| {
+                (key == "ZCODE_HOME").then(|| "/custom/zcode".into())
+            })
+            .is_err()
+        );
+        let mut locations = locations(home);
+        locations.zcode = Err(());
+        let agent = describe(McpAgentId::Zcode, &config(), Some(&locations));
+        assert_eq!(agent.configuration, "unavailable");
+        assert!(!agent.available);
+        assert!(agent.config_path.is_none());
+        assert_eq!(
+            modify(McpAgentId::Zcode, &config(), &locations, true, false),
+            Err(())
+        );
+        assert_eq!(
+            describe(McpAgentId::Codex, &config(), Some(&locations)).configuration,
+            "missing"
         );
     }
     #[test]

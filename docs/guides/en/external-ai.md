@@ -3,7 +3,7 @@ title: Connect other AI tools
 description: Let other AI tools on your computer (such as Claude Code, Cursor or Codex) read and handle your mail locally.
 ---
 
-In addition to the built-in assistant, MailX can expose a local connection (MCP) so other AI tools on your computer — such as Claude Code, Codex, Cursor, OpenCode, Hermes, Trae or Kimi Code — can search your mail, organize messages, prepare drafts or send email.
+In addition to the built-in assistant, MailX can expose a local connection (MCP) so other AI tools on your computer — such as Claude Code, Codex, Cursor, OpenCode, Hermes, Trae, Kimi Code or ZCode — can search your mail, organize messages, prepare drafts or send email.
 
 This feature is **off by default**.
 

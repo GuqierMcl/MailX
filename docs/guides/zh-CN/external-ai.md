@@ -3,7 +3,7 @@ title: 让其他 AI 工具访问邮件
 description: 让这台电脑上的其他 AI 工具（如 Claude Code、Cursor、Codex 等）通过本地连接读写邮件。
 ---
 
-除了内置的 AI 助手，MailX 还可以在本机开放一个本地连接（MCP），让你电脑上常用的其他 AI 工具（如 Claude Code、Codex、Cursor、OpenCode、Hermes、Trae、Kimi Code 等）直接查找邮件、整理收件箱、准备草稿或发信。
+除了内置的 AI 助手，MailX 还可以在本机开放一个本地连接（MCP），让你电脑上常用的其他 AI 工具（如 Claude Code、Codex、Cursor、OpenCode、Hermes、Trae、Kimi Code、ZCode 等）直接查找邮件、整理收件箱、准备草稿或发信。
 
 这项功能**默认关闭**，完全不会主动向外暴露。
 

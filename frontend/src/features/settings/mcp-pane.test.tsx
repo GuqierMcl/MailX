@@ -199,6 +199,14 @@ describe('MCP settings page', () => {
     await userEvent.click(screen.getByRole('button', { name: '移除 ZCode 配置' }))
     expect(client.removeMcpAgent).toHaveBeenCalledWith('zcode')
     expect(await screen.findByText('已移除 MailX 配置，请重载客户端以断开连接。')).toBeInTheDocument()
+
+    const agents = await client.getMcpAgents()
+    client.getMcpAgents.mockResolvedValueOnce(agents.map((agent) => agent.id === 'zcode' ? { ...agent, configuration: 'unavailable', available: false } : agent))
+    await userEvent.click(screen.getByRole('button', { name: '检查配置' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '接入 ZCode' })).toBeDisabled())
+    expect(screen.getByRole('button', { name: '复制 ZCode 配置' })).toBeEnabled()
+    expect(screen.getByText('当前无法自动接入，可复制配置后手动添加。')).toBeInTheDocument()
+    expect(screen.queryByText('使用 ZCode 用户级配置，已打开的任务中发送 /reload 后生效。')).not.toBeInTheDocument()
   })
 
   it('sets up and removes Hermes and disables automatic setup when unavailable', async () => {
