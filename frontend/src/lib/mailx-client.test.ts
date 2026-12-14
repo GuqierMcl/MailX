@@ -307,7 +307,7 @@ describe('desktop provider help', () => {
   it('forwards only the provider ID to the fixed-help command', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'help' })
     const client = createDesktopClient()
-    const providers = ['qq', '139', 'sina', 'feishu', 'lark']
+    const providers = ['qq', '139', 'sina', 'feishu', 'lark', 'aliyun', 'aliyun-qiye']
     for (const providerId of providers) await client.openProviderHelp(providerId)
     expect(vi.mocked(invoke).mock.calls).toEqual(providers.map((providerId) => [
       'accounts_open_provider_help', { providerId },

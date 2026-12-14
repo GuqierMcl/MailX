@@ -73,10 +73,10 @@ English | [简体中文](README.zh-CN.md)
 
 ## Supported Mailboxes
 
-These services have been tested for compatibility and for sending and receiving, with server settings filled in automatically:
+MailX includes dedicated setup entries for these services, with server settings filled in automatically:
 
 - **Browser sign-in (OAuth):** Outlook, Microsoft 365
-- **Password / app-specific password / authorization code:** Gmail, iCloud Mail, Exchange (self-hosted), QQ Mail, 163 Mail, 126 Mail, Yeah Mail, 139 Mail, Sina Free Mail, Feishu Mail, Lark Mail
+- **Password / app-specific password / authorization code:** Gmail, iCloud Mail, Exchange (self-hosted), QQ Mail, 163 Mail, 126 Mail, Yeah Mail, 139 Mail, Sina Free Mail, Feishu Mail, Lark Mail, Alibaba Cloud Mail, Alibaba Mail (Enterprise)
 
 <p align="center">
   <img src="frontend/src/assets/providers/gmail.svg" alt="Gmail" height="28">
@@ -92,9 +92,10 @@ These services have been tested for compatibility and for sending and receiving,
   <img src="frontend/src/assets/providers/sina-mail.png" alt="Sina Free Mail" height="28">
   <img src="frontend/src/assets/providers/feishu.png" alt="Feishu Mail" height="28">
   <img src="frontend/src/assets/providers/lark.png" alt="Lark Mail" height="28">
+  <img src="frontend/src/assets/providers/alimail.png" alt="Alibaba Mail" height="28">
 </p>
 
-Gmail · iCloud Mail · Outlook · Microsoft 365 · Exchange (self-hosted) · QQ Mail · 163 Mail · 126 Mail · Yeah Mail · 139 Mail · Sina Free Mail · Feishu Mail · Lark Mail
+Gmail · iCloud Mail · Outlook · Microsoft 365 · Exchange (self-hosted) · QQ Mail · 163 Mail · 126 Mail · Yeah Mail · 139 Mail · Sina Free Mail · Feishu Mail · Lark Mail · Alibaba Cloud Mail · Alibaba Mail (Enterprise)
 
 Mailboxes that are not on this list but support IMAP and SMTP can still be added by entering their server settings by hand. Setup details and requirements for each service are in the [account setup guide](docs/guides/README.md).
 

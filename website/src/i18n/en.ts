@@ -13,7 +13,7 @@ const strings: Strings = {
     platforms: 'For macOS, Windows and Linux · Free and open source',
     screenshotAlt: 'The MailX window: mailboxes on the left, the inbox in the middle, the AI assistant on the right',
     providersTitle: 'Your mailbox is probably supported',
-    providers: ['Gmail', 'iCloud Mail', 'Outlook', 'Microsoft 365', 'Exchange', 'QQ Mail', '163 Mail', '126 Mail', 'Yeah Mail', '139 Mail', 'Sina Mail', 'Feishu Mail', 'Lark Mail'],
+    providers: ['Gmail', 'iCloud Mail', 'Outlook', 'Microsoft 365', 'Exchange', 'QQ Mail', '163 Mail', '126 Mail', 'Yeah Mail', '139 Mail', 'Sina Mail', 'Feishu Mail', 'Lark Mail', 'Alibaba Cloud Mail', 'Alibaba Mail'],
     providersNote: 'Not listed? Most other mailboxes can be added by entering their server details.',
     featuresTitle: 'Email, made a little simpler',
     features: [

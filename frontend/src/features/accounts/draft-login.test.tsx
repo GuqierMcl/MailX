@@ -5,7 +5,7 @@ import { toast } from '@/components/ui/toast'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { i18n } from '@/i18n'
 import { AddAccountDialog } from './add-account-dialog'
-import { FEISHU_PROVIDER, GENERIC_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, type MailProvider } from './providers'
+import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GENERIC_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, type MailProvider } from './providers'
 import { testClient } from './test-fixtures'
 
 vi.mock('@/components/ui/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), close: vi.fn() } }))
@@ -71,6 +71,8 @@ describe('testing a connection before saving an account', () => {
       .map((provider) => ({ provider, domain: defaultDomain(provider), serverDomain: defaultDomain(provider) })),
     { provider: SINA_PROVIDER, domain: 'SINA.COM', serverDomain: 'sina.com' },
     { provider: SINA_PROVIDER, domain: 'SINA.CN', serverDomain: 'sina.cn' },
+    { provider: ALIYUN_PROVIDER, domain: 'ALIYUN.COM', serverDomain: 'aliyun.com' },
+    { provider: ALIYUN_QIYE_PROVIDER, domain: 'Mail.Example.COM', serverDomain: 'qiye.aliyun.com' },
     { provider: GENERIC_PROVIDER, domain: 'FASTMAIL.COM', serverDomain: 'fastmail.com' },
     ...regionalPresets.map((preset) => ({ ...preset, domain: 'Mail.Example.COM' })),
   ])('tests $provider.id for $domain without creating an account and retains the credential for the final save', async ({ provider, domain, serverDomain }) => {
@@ -156,6 +158,8 @@ describe('testing a connection before saving an account', () => {
     { provider: SINA_PROVIDER, address: 'me@vip.sina.com', guidance: '新浪 VIP 邮箱请使用手动配置', english: 'For Sina VIP Mail, choose manual setup' },
     { provider: FEISHU_PROVIDER, address: 'me@company.com/path', guidance: '请填写有效的中国版飞书成员邮箱地址', english: 'Enter a valid Feishu China member address' },
     { provider: LARK_PROVIDER, address: 'me@company.com/path', guidance: '请填写有效的 Lark 成员邮箱地址', english: 'Enter a valid Lark member address' },
+    { provider: ALIYUN_PROVIDER, address: 'me@company.com', guidance: '企业自定义域名请选择「阿里企业邮箱」', english: 'choose Alibaba Mail (Enterprise)' },
+    { provider: ALIYUN_QIYE_PROVIDER, address: 'me@company.com/path', guidance: '请填写有效的阿里企业邮箱地址', english: 'Enter a valid Alibaba Mail (Enterprise) address' },
   ])('blocks testing and creating $provider.id for $address, with localized correction', async ({ provider, address, guidance, english }) => {
     const { client, dialog } = setup()
     await select(provider)

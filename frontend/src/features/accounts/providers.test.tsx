@@ -2,7 +2,7 @@ import { act, render, screen } from '@/test/render'
 import { i18n } from '@/i18n'
 import { describe, expect, it } from 'vitest'
 import { ProviderBadge, ProviderIcon } from './provider-badge'
-import { FEISHU_PROVIDER, filterProviders, GENERIC_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, POP3_PROVIDER, PROVIDERS, providerOf, QQ_PROVIDER, SINA_PROVIDER } from './providers'
+import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, filterProviders, GENERIC_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, POP3_PROVIDER, PROVIDERS, providerOf, QQ_PROVIDER, SINA_PROVIDER } from './providers'
 
 describe('mail providers', () => {
   it('puts Gmail first, iCloud second and manual setup last in the default provider list', () => {
@@ -14,7 +14,7 @@ describe('mail providers', () => {
   it('lists each new provider once ahead of the manual paths without moving existing presets', () => {
     expect(PROVIDERS.map((provider) => provider.id)).toEqual([
       'gmail', 'icloud', 'microsoft-personal', 'microsoft-work', 'qq', 'netease163', 'netease126', 'neteaseYeah', '139',
-      'sina', 'feishu', 'lark', 'exchange-self-hosted', 'pop3', null,
+      'sina', 'feishu', 'lark', 'aliyun', 'aliyun-qiye', 'exchange-self-hosted', 'pop3', null,
     ])
   })
 
@@ -31,6 +31,8 @@ describe('mail providers', () => {
     ['SINA.COM', SINA_PROVIDER], ['sina.cn', SINA_PROVIDER], ['新浪免费邮', SINA_PROVIDER],
     ['飞书邮箱', FEISHU_PROVIDER], ['Feishu', FEISHU_PROVIDER], ['feishu.cn', FEISHU_PROVIDER],
     ['lark', LARK_PROVIDER], ['LARKSUITE.COM', LARK_PROVIDER], ['飞书国际版', LARK_PROVIDER],
+    ['mail.aliyun.com', ALIYUN_PROVIDER], ['阿里云邮箱', ALIYUN_PROVIDER],
+    ['qiye.aliyun.com', ALIYUN_QIYE_PROVIDER], ['mxhichina.com', ALIYUN_QIYE_PROVIDER], ['阿里企业邮箱', ALIYUN_QIYE_PROVIDER],
   ])('finds the preset for %s and resolves its persistent ID', (query, provider) => {
     expect(filterProviders(PROVIDERS, query)).toEqual([provider])
     expect(providerOf(provider.id)).toBe(provider)
@@ -41,7 +43,7 @@ describe('mail providers', () => {
     expect(providerOf('lark')).toBe(LARK_PROVIDER)
   })
 
-  it.each([SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER])('renders a provider name and decorative icon for $id', (provider) => {
+  it.each([SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER, ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER])('renders a provider name and decorative icon for $id', (provider) => {
     const { container } = render(<><ProviderIcon provider={provider} /><ProviderBadge providerId={provider.id} /></>)
     expect(screen.getByText(provider.name)).toBeInTheDocument()
     // This assertion also works after a bundled mark replaces the generic icon.
@@ -52,6 +54,8 @@ describe('mail providers', () => {
     [SINA_PROVIDER, /sina-mail\.png$/],
     [FEISHU_PROVIDER, /\/feishu\.png$/],
     [LARK_PROVIDER, /\/lark\.png$/],
+    [ALIYUN_PROVIDER, /\/alimail\.png$/],
+    [ALIYUN_QIYE_PROVIDER, /\/alimail\.png$/],
   ] as const)('uses the local $0.id mark without cropping in the picker and badge', (provider, filename) => {
     const { container } = render(<><ProviderIcon provider={provider} /><ProviderBadge providerId={provider.id} /></>)
     const images = container.querySelectorAll('img')
@@ -72,11 +76,16 @@ describe('mail providers', () => {
       expect(LARK_PROVIDER.name).toBe('Lark Mail (International)')
       expect(filterProviders(PROVIDERS, 'Lark')).toEqual([LARK_PROVIDER])
       expect(SINA_PROVIDER.name).toBe('Sina Free Mail')
+      expect(ALIYUN_PROVIDER.name).toBe('Alibaba Cloud Mail')
+      expect(ALIYUN_QIYE_PROVIDER.name).toBe('Alibaba Mail (Enterprise)')
       await act(async () => { await i18n.changeLanguage('zh-CN') })
       expect(filterProviders(PROVIDERS, '中国版托管企业邮箱')).toEqual([FEISHU_PROVIDER])
       expect(FEISHU_PROVIDER.name).toBe('飞书邮箱（中国版）')
       expect(LARK_PROVIDER.name).toBe('Lark 邮箱（国际版）')
       expect(SINA_PROVIDER.name).toBe('新浪免费邮箱')
+      expect(ALIYUN_PROVIDER.name).toBe('阿里云邮箱')
+      expect(ALIYUN_QIYE_PROVIDER.name).toBe('阿里企业邮箱')
+      expect(filterProviders(PROVIDERS, '阿里邮箱')).toEqual([ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER])
     } finally {
       await act(async () => { await i18n.changeLanguage(previous) })
     }

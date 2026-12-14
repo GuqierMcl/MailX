@@ -9,6 +9,7 @@ import mail139Logo from '@/assets/providers/mail-139.png'
 import sinaMailLogo from '@/assets/providers/sina-mail.png'
 import feishuLogo from '@/assets/providers/feishu.png'
 import larkLogo from '@/assets/providers/lark.png'
+import alimailLogo from '@/assets/providers/alimail.png'
 import icloudMailLogo from '@/assets/providers/icloud-mail.png'
 import gmailLogo from '@/assets/providers/gmail.svg'
 import outlookLogo from '@/assets/providers/outlook.svg'
@@ -359,6 +360,64 @@ function hostedMailProvider(id: keyof typeof HOSTED_MAIL): MailProvider {
 export const FEISHU_PROVIDER = hostedMailProvider('feishu')
 export const LARK_PROVIDER = hostedMailProvider('lark')
 
+export const ALIYUN_PROVIDER: MailProvider = {
+  id: 'aliyun',
+  get name() { return t('accounts:aliyunProviderName') },
+  domain: 'aliyun.com',
+  get description() { return t('accounts:aliyunProviderDescription') },
+  searchAliases: ['Aliyun', 'AliMail', 'Alibaba', 'mail.aliyun.com', '阿里邮箱', '阿里云'],
+  logo: alimailLogo,
+  logoShape: 'launcher',
+  icon: Mail01Icon,
+  preset: {
+    domains: ['aliyun.com'],
+    imap: { host: 'imap.aliyun.com', port: 993, tls: 'implicit' },
+    smtp: { host: 'smtp.aliyun.com', port: 465, tls: 'implicit' },
+  },
+  get setup(): ProviderSetup {
+    return {
+      credentialKind: 'appPassword',
+      title: t('accounts:aliyunSetupTitle'),
+      description: t('accounts:aliyunSetupDescription'),
+      emailHint: t('accounts:aliyunEmailHint'),
+      emailPlaceholder: 'you@aliyun.com',
+      emailRequired: t('accounts:aliyunEmailRequired'),
+      credentialHint: t('accounts:aliyunAppPasswordHint'),
+      authenticationHelp: t('accounts:aliyunAuthenticationHelp'),
+      providerPolicyHelp: t('accounts:aliyunProviderPolicyHelp'),
+    }
+  },
+}
+
+export const ALIYUN_QIYE_PROVIDER: MailProvider = {
+  id: 'aliyun-qiye',
+  get name() { return t('accounts:aliyunQiyeProviderName') },
+  get domain() { return t('accounts:organizationDomain') },
+  get description() { return t('accounts:aliyunQiyeProviderDescription') },
+  searchAliases: ['Aliyun', 'AliMail', 'Alibaba', 'qiye.aliyun.com', 'mxhichina.com', '阿里邮箱', '阿里云企业邮箱', '万网企业邮箱', '企业邮箱'],
+  logo: alimailLogo,
+  logoShape: 'launcher',
+  icon: Mail01Icon,
+  preset: {
+    domains: 'organization',
+    imap: { host: 'imap.qiye.aliyun.com', port: 993, tls: 'implicit' },
+    smtp: { host: 'smtp.qiye.aliyun.com', port: 465, tls: 'implicit' },
+  },
+  get setup(): ProviderSetup {
+    return {
+      credentialKind: 'appPassword',
+      title: t('accounts:aliyunQiyeSetupTitle'),
+      description: t('accounts:aliyunQiyeSetupDescription'),
+      emailHint: t('accounts:aliyunQiyeEmailHint'),
+      emailPlaceholder: 'you@company.com',
+      emailRequired: t('accounts:aliyunQiyeEmailRequired'),
+      credentialHint: t('accounts:aliyunQiyeAppPasswordHint'),
+      authenticationHelp: t('accounts:aliyunQiyeAuthenticationHelp'),
+      providerPolicyHelp: t('accounts:aliyunQiyeProviderPolicyHelp'),
+    }
+  },
+}
+
 // The ids are the host's reviewed provider ids and are also stored as the
 // account's `providerId`. Outlook uses Microsoft's product icon; the work entry
 // uses the Microsoft logo, as Microsoft's sign-in guidance asks for work or
@@ -404,7 +463,8 @@ export const MICROSOFT_WORK_PROVIDER: MailProvider = {
 export const PROVIDERS: MailProvider[] = [
   GMAIL_PROVIDER, ICLOUD_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER,
   QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER,
-  SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER, EXCHANGE_PROVIDER, POP3_PROVIDER, GENERIC_PROVIDER,
+  SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER, ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER,
+  EXCHANGE_PROVIDER, POP3_PROVIDER, GENERIC_PROVIDER,
 ]
 
 const CREDENTIAL_TEXT_KEYS = {
