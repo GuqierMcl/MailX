@@ -40,6 +40,7 @@ pub(crate) use flag_changes::{
 };
 pub(crate) mod messages;
 mod migrations;
+pub(crate) use migrations::with_durable_synchronous_mut;
 pub(crate) mod moves;
 pub(crate) mod openpgp;
 pub(crate) mod outbox;
@@ -97,6 +98,7 @@ impl Storage {
         if !self.db.is_autocommit() {
             let _ = self.db.execute_batch("ROLLBACK");
         }
+        let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
     }
 
     pub fn open(directory: &Path) -> Result<Self, AppError> {
@@ -816,79 +818,68 @@ impl Storage {
     }
 
     pub fn apply(&mut self, journal: &Journal) -> Result<(), AppError> {
-        let elevated = self.db.is_autocommit();
-        if elevated {
-            self.db.pragma_update(None, "synchronous", "FULL")?;
-        }
-        let result = self.apply_inner(journal);
-        if elevated {
-            let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
-        }
-        result
-    }
-
-    fn apply_inner(&mut self, journal: &Journal) -> Result<(), AppError> {
         let snapshot = match &journal.snapshot {
             CredentialSnapshot::Alias(alias) => return self.apply_alias_smtp(journal, alias),
             CredentialSnapshot::Account(account) => account,
         };
         let account = &snapshot.account;
-        let tx = self.db.transaction()?;
-        let existing: Option<(u32, String)> = tx
-            .query_row(
-                "SELECT revision, mailbox_source_id FROM accounts WHERE id=?1",
-                [&account.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let current = existing.as_ref().map(|(revision, _)| *revision);
-        if current != journal.expected_revision {
-            return Err(AppError::new(ErrorCode::Conflict));
-        }
-        // Whether this save moves the account to another mailbox source, which
-        // decides below what of the previous mailbox's history still applies.
-        let source_changed = existing
-            .as_ref()
-            .is_some_and(|(_, previous)| previous != &account.mailbox_source_id);
-        if current.is_none() {
-            let sync_window = account
-                .sync_window
-                .map(crate::settings::SyncWindow::as_db_str);
-            let backend = account.connection.backend();
-            tx.execute("INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",params![account.id,account.revision,account.display_name,account.color,account.sender_name,account.use_provider_icon,sync_window,account.email_address,account.provider_id,account.mailbox_source_id,account.created_at,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
-        } else {
-            let previous_source = &existing.as_ref().unwrap().1;
-            if source_changed {
-                Self::check_source_switch_guard_in(
-                    &tx,
-                    &account.id,
-                    previous_source,
-                    snapshot.local_folder_source_policy,
-                    snapshot.confirm_authoritative_destroy,
-                )?;
-                if snapshot.local_folder_source_policy
-                    == LocalFolderSourcePolicy::MigrateLocalFolders
-                {
-                    // `messages` holds a composite FK `(folder_id, account_id, mailbox_source_id)`
-                    // referencing `folders(id, account_id, mailbox_source_id)` without
-                    // `ON UPDATE CASCADE`. Defer FK enforcement to `COMMIT` so all four
-                    // tables transition atomically inside this write transaction.
-                    tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
-                }
+        migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            let existing: Option<(u32, String)> = tx
+                .query_row(
+                    "SELECT revision, mailbox_source_id FROM accounts WHERE id=?1",
+                    [&account.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let current = existing.as_ref().map(|(revision, _)| *revision);
+            if current != journal.expected_revision {
+                return Err(AppError::new(ErrorCode::Conflict));
             }
-            // A connection commit never writes the profile; those fields
-            // have their own update and must not be reverted by a replayed journal.
-            let backend = account.connection.backend();
-            tx.execute("UPDATE accounts SET revision=?2,email_address=?3,provider_id=?4,mailbox_source_id=?5,updated_at=?6,mail_backend=?7,protocol_kind=?8 WHERE id=?1",params![account.id,account.revision,account.email_address,account.provider_id,account.mailbox_source_id,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
-            if source_changed {
-                match snapshot.local_folder_source_policy {
-                    LocalFolderSourcePolicy::MigrateLocalFolders => {
-                        tx.execute(
-                            "UPDATE folders SET mailbox_source_id = ?3
+            // Whether this save moves the account to another mailbox source, which
+            // decides below what of the previous mailbox's history still applies.
+            let source_changed = existing
+                .as_ref()
+                .is_some_and(|(_, previous)| previous != &account.mailbox_source_id);
+            if current.is_none() {
+                let sync_window = account
+                    .sync_window
+                    .map(crate::settings::SyncWindow::as_db_str);
+                let backend = account.connection.backend();
+                tx.execute("INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",params![account.id,account.revision,account.display_name,account.color,account.sender_name,account.use_provider_icon,sync_window,account.email_address,account.provider_id,account.mailbox_source_id,account.created_at,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
+            } else {
+                let previous_source = &existing.as_ref().unwrap().1;
+                if source_changed {
+                    Self::check_source_switch_guard_in(
+                        &tx,
+                        &account.id,
+                        previous_source,
+                        snapshot.local_folder_source_policy,
+                        snapshot.confirm_authoritative_destroy,
+                    )?;
+                    if snapshot.local_folder_source_policy
+                        == LocalFolderSourcePolicy::MigrateLocalFolders
+                    {
+                        // `messages` holds a composite FK `(folder_id, account_id, mailbox_source_id)`
+                        // referencing `folders(id, account_id, mailbox_source_id)` without
+                        // `ON UPDATE CASCADE`. Defer FK enforcement to `COMMIT` so all four
+                        // tables transition atomically inside this write transaction.
+                        tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+                    }
+                }
+                // A connection commit never writes the profile; those fields
+                // have their own update and must not be reverted by a replayed journal.
+                let backend = account.connection.backend();
+                tx.execute("UPDATE accounts SET revision=?2,email_address=?3,provider_id=?4,mailbox_source_id=?5,updated_at=?6,mail_backend=?7,protocol_kind=?8 WHERE id=?1",params![account.id,account.revision,account.email_address,account.provider_id,account.mailbox_source_id,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
+                if source_changed {
+                    match snapshot.local_folder_source_policy {
+                        LocalFolderSourcePolicy::MigrateLocalFolders => {
+                            tx.execute(
+                                "UPDATE folders SET mailbox_source_id = ?3
                              WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'local'",
-                            params![account.id, previous_source, account.mailbox_source_id],
-                        )?;
-                        tx.execute(
+                                params![account.id, previous_source, account.mailbox_source_id],
+                            )?;
+                            tx.execute(
                             "UPDATE messages SET mailbox_source_id = ?3
                              WHERE account_id = ?1 AND mailbox_source_id = ?2
                                AND folder_id IN (
@@ -897,7 +888,7 @@ impl Storage {
                                )",
                             params![account.id, previous_source, account.mailbox_source_id],
                         )?;
-                        tx.execute(
+                            tx.execute(
                             "UPDATE message_deletions SET mailbox_source_id = ?3
                              WHERE account_id = ?1 AND mailbox_source_id = ?2
                                AND folder_id IN (
@@ -906,7 +897,7 @@ impl Storage {
                                )",
                             params![account.id, previous_source, account.mailbox_source_id],
                         )?;
-                        tx.execute(
+                            tx.execute(
                             "UPDATE message_moves SET mailbox_source_id = ?3
                              WHERE account_id = ?1 AND mailbox_source_id = ?2
                                AND folder_id IN (
@@ -919,150 +910,151 @@ impl Storage {
                                )",
                             params![account.id, previous_source, account.mailbox_source_id],
                         )?;
-                        bodies::retire_folder_blobs_where(
-                            &tx,
-                            "f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.origin = 'remote'",
-                            params![account.id, previous_source],
-                            "source_switch_remote",
-                            &account.updated_at,
-                        )?;
-                        tx.execute(
+                            bodies::retire_folder_blobs_where(
+                                &tx,
+                                "f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.origin = 'remote'",
+                                params![account.id, previous_source],
+                                "source_switch_remote",
+                                &account.updated_at,
+                            )?;
+                            tx.execute(
                             "DELETE FROM folders
                              WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'",
                             params![account.id, previous_source],
                         )?;
-                    }
-                    LocalFolderSourcePolicy::Reject => {
-                        bodies::retire_folder_blobs_where(
-                            &tx,
-                            "f.account_id = ?1 AND f.mailbox_source_id = ?2",
-                            params![account.id, previous_source],
-                            "source_switch_destroy",
-                            &account.updated_at,
-                        )?;
-                        tx.execute(
-                            "DELETE FROM folders
+                        }
+                        LocalFolderSourcePolicy::Reject => {
+                            bodies::retire_folder_blobs_where(
+                                &tx,
+                                "f.account_id = ?1 AND f.mailbox_source_id = ?2",
+                                params![account.id, previous_source],
+                                "source_switch_destroy",
+                                &account.updated_at,
+                            )?;
+                            tx.execute(
+                                "DELETE FROM folders
                              WHERE account_id = ?1 AND mailbox_source_id = ?2",
-                            params![account.id, previous_source],
-                        )?;
+                                params![account.id, previous_source],
+                            )?;
+                        }
                     }
-                }
-                // A ledger entry identifies one message on one server. Nothing
-                // it says is true of the server the account now points at, so
-                // the old server's records leave with it rather than growing
-                // without bound.
-                tx.execute(
-                    "DELETE FROM pop3_uidl_state
+                    // A ledger entry identifies one message on one server. Nothing
+                    // it says is true of the server the account now points at, so
+                    // the old server's records leave with it rather than growing
+                    // without bound.
+                    tx.execute(
+                        "DELETE FROM pop3_uidl_state
                      WHERE account_id = ?1 AND mailbox_source_id = ?2",
-                    params![account.id, previous_source],
-                )?;
+                        params![account.id, previous_source],
+                    )?;
+                }
             }
-        }
-        // A UIDL/TOP probe describes the server, not the settings the user
-        // just saved, so it survives the rewrite of the connection rows below.
-        // The first-sync stamp belongs to this mailbox's history and survives
-        // too; moving to another server starts a new mailbox, where the
-        // one-time option may apply again.
-        let pop3_probe = Storage::pop3_probe_in(&tx, &account.id)?;
-        let pop3_initial_sync = if source_changed {
-            None
-        } else {
-            Storage::pop3_initial_sync_completed_at_in(&tx, &account.id)?
-        };
-        let pop3_carried = crate::storage::pop3::Pop3Carried {
-            probe: pop3_probe,
-            initial_sync_completed_at: pop3_initial_sync.as_deref(),
-        };
-        tx.execute(
-            "DELETE FROM mail_connections WHERE account_id=?1",
-            [&account.id],
-        )?;
-        tx.execute(
-            "DELETE FROM ews_connections WHERE account_id=?1",
-            [&account.id],
-        )?;
-        tx.execute(
-            "DELETE FROM pop3_connections WHERE account_id=?1",
-            [&account.id],
-        )?;
-        tx.execute(
+            // A UIDL/TOP probe describes the server, not the settings the user
+            // just saved, so it survives the rewrite of the connection rows below.
+            // The first-sync stamp belongs to this mailbox's history and survives
+            // too; moving to another server starts a new mailbox, where the
+            // one-time option may apply again.
+            let pop3_probe = Storage::pop3_probe_in(&tx, &account.id)?;
+            let pop3_initial_sync = if source_changed {
+                None
+            } else {
+                Storage::pop3_initial_sync_completed_at_in(&tx, &account.id)?
+            };
+            let pop3_carried = crate::storage::pop3::Pop3Carried {
+                probe: pop3_probe,
+                initial_sync_completed_at: pop3_initial_sync.as_deref(),
+            };
+            tx.execute(
+                "DELETE FROM mail_connections WHERE account_id=?1",
+                [&account.id],
+            )?;
+            tx.execute(
+                "DELETE FROM ews_connections WHERE account_id=?1",
+                [&account.id],
+            )?;
+            tx.execute(
+                "DELETE FROM pop3_connections WHERE account_id=?1",
+                [&account.id],
+            )?;
+            tx.execute(
             "DELETE FROM auth_profiles WHERE account_id=?1 AND id NOT IN (SELECT auth_profile_id FROM identity_smtp WHERE account_id=?1)",
             [&account.id],
         )?;
-        for profile in &snapshot.profiles {
-            tx.execute("INSERT INTO auth_profiles(id,account_id,kind,config_version,generation,secret_ref,trusted_endpoints_json,oauth_binding_json) VALUES (?1,?2,?6,1,?3,?4,?5,?7)",params![profile.id,account.id,profile.generation,profile.secret_ref,encode(&profile.trusted_endpoints)?,if profile.oauth.is_some() { "oauth2" } else { "password" },profile.oauth.as_ref().map(encode).transpose()?])?;
-        }
-        match &account.connection {
-            MailConnection::ImapSmtp { imap, smtp } => {
-                for (protocol, config, auth_id) in [
-                    ("imap", imap, account.authentication.receive().id),
-                    ("smtp", smtp, account.authentication.submit().id),
-                ] {
-                    tx.execute("INSERT INTO mail_connections(account_id,protocol,host,port,tls,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![account.id,protocol,config.host,config.port,enum_name(&config.tls)?,config.username,auth_id,config.trusted_certificate])?;
+            for profile in &snapshot.profiles {
+                tx.execute("INSERT INTO auth_profiles(id,account_id,kind,config_version,generation,secret_ref,trusted_endpoints_json,oauth_binding_json) VALUES (?1,?2,?6,1,?3,?4,?5,?7)",params![profile.id,account.id,profile.generation,profile.secret_ref,encode(&profile.trusted_endpoints)?,if profile.oauth.is_some() { "oauth2" } else { "password" },profile.oauth.as_ref().map(encode).transpose()?])?;
+            }
+            match &account.connection {
+                MailConnection::ImapSmtp { imap, smtp } => {
+                    for (protocol, config, auth_id) in [
+                        ("imap", imap, account.authentication.receive().id),
+                        ("smtp", smtp, account.authentication.submit().id),
+                    ] {
+                        tx.execute("INSERT INTO mail_connections(account_id,protocol,host,port,tls,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![account.id,protocol,config.host,config.port,enum_name(&config.tls)?,config.username,auth_id,config.trusted_certificate])?;
+                    }
+                }
+                MailConnection::Ews { ews, .. } => {
+                    tx.execute("INSERT INTO ews_connections(account_id,url,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5)",params![account.id,ews.url,ews.username,account.authentication.receive().id,ews.trusted_certificate])?;
+                }
+                MailConnection::Pop3 { pop3, smtp, .. } => {
+                    let smtp_profile = smtp.as_ref().map(|_| account.authentication.submit().id);
+                    Storage::write_pop3_connection(
+                        &tx,
+                        &account.id,
+                        pop3,
+                        smtp.as_ref(),
+                        &account.authentication.receive().id,
+                        smtp_profile.as_deref(),
+                        pop3_carried,
+                    )?;
+                    // POP3 has no folder commands: the account's Inbox, Sent and
+                    // Trash are created here, in the same transaction, and are
+                    // recreated under the new source after a server change.
+                    Storage::ensure_pop3_folders(&tx, &account.id, &account.mailbox_source_id)?;
+                }
+                MailConnection::Local { .. } => {
+                    // The local container has no server connection rows.
                 }
             }
-            MailConnection::Ews { ews, .. } => {
-                tx.execute("INSERT INTO ews_connections(account_id,url,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5)",params![account.id,ews.url,ews.username,account.authentication.receive().id,ews.trusted_certificate])?;
+            tx.execute(
+                "DELETE FROM network_routes WHERE account_id=?1",
+                [&account.id],
+            )?;
+            match &account.route {
+                RouteConfig::Direct | RouteConfig::Inherit => {
+                    tx.execute(
+                        "INSERT INTO network_routes(account_id,revision,kind) VALUES (?1,?2,?3)",
+                        params![
+                            account.id,
+                            account.route_revision,
+                            if matches!(account.route, RouteConfig::Direct) {
+                                "direct"
+                            } else {
+                                "inherit"
+                            }
+                        ],
+                    )?;
+                }
+                RouteConfig::Custom {
+                    proxy_kind,
+                    host,
+                    port,
+                    dns: _,
+                    image_proxy_dns,
+                    authentication,
+                } => {
+                    tx.execute("INSERT INTO network_routes(account_id,revision,kind,proxy_kind,host,port,dns,username,secret_ref,generation,trusted_endpoint_json,image_proxy_dns) VALUES (?1,?2,'custom',?3,?4,?5,'proxy',?6,?7,?8,?9,?10)",params![account.id,account.route_revision,enum_name(proxy_kind)?,host,port,authentication.as_ref().map(|a|&a.username),snapshot.proxy_secret.as_ref().map(|s|&s.secret_ref),snapshot.proxy_secret.as_ref().map(|s|s.generation),snapshot.proxy_secret.as_ref().map(|s|encode(&s.trusted_endpoint)).transpose()?,image_proxy_dns])?;
+                }
             }
-            MailConnection::Pop3 { pop3, smtp, .. } => {
-                let smtp_profile = smtp.as_ref().map(|_| account.authentication.submit().id);
-                Storage::write_pop3_connection(
-                    &tx,
-                    &account.id,
-                    pop3,
-                    smtp.as_ref(),
-                    &account.authentication.receive().id,
-                    smtp_profile.as_deref(),
-                    pop3_carried,
-                )?;
-                // POP3 has no folder commands: the account's Inbox, Sent and
-                // Trash are created here, in the same transaction, and are
-                // recreated under the new source after a server change.
-                Storage::ensure_pop3_folders(&tx, &account.id, &account.mailbox_source_id)?;
+            if let Some((request_id, canonical)) = &journal.create_request {
+                tx.execute("INSERT INTO create_requests(request_id,account_id,canonical_config) VALUES (?1,?2,?3)",params![request_id,account.id,canonical])?;
             }
-            MailConnection::Local { .. } => {
-                // The local container has no server connection rows.
-            }
-        }
-        tx.execute(
-            "DELETE FROM network_routes WHERE account_id=?1",
-            [&account.id],
-        )?;
-        match &account.route {
-            RouteConfig::Direct | RouteConfig::Inherit => {
-                tx.execute(
-                    "INSERT INTO network_routes(account_id,revision,kind) VALUES (?1,?2,?3)",
-                    params![
-                        account.id,
-                        account.route_revision,
-                        if matches!(account.route, RouteConfig::Direct) {
-                            "direct"
-                        } else {
-                            "inherit"
-                        }
-                    ],
-                )?;
-            }
-            RouteConfig::Custom {
-                proxy_kind,
-                host,
-                port,
-                dns: _,
-                image_proxy_dns,
-                authentication,
-            } => {
-                tx.execute("INSERT INTO network_routes(account_id,revision,kind,proxy_kind,host,port,dns,username,secret_ref,generation,trusted_endpoint_json,image_proxy_dns) VALUES (?1,?2,'custom',?3,?4,?5,'proxy',?6,?7,?8,?9,?10)",params![account.id,account.route_revision,enum_name(proxy_kind)?,host,port,authentication.as_ref().map(|a|&a.username),snapshot.proxy_secret.as_ref().map(|s|&s.secret_ref),snapshot.proxy_secret.as_ref().map(|s|s.generation),snapshot.proxy_secret.as_ref().map(|s|encode(&s.trusted_endpoint)).transpose()?,image_proxy_dns])?;
-            }
-        }
-        if let Some((request_id, canonical)) = &journal.create_request {
-            tx.execute("INSERT INTO create_requests(request_id,account_id,canonical_config) VALUES (?1,?2,?3)",params![request_id,account.id,canonical])?;
-        }
-        tx.execute(
-            "UPDATE credential_journal SET applied=1 WHERE id=?1",
-            [&journal.id],
-        )?;
-        tx.commit()?;
-        Ok(())
+            tx.execute(
+                "UPDATE credential_journal SET applied=1 WHERE id=?1",
+                [&journal.id],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 }
 

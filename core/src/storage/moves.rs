@@ -678,16 +678,25 @@ impl Storage {
         uid_validity: u32,
         uid_next: Option<u32>,
     ) -> Result<(), AppError> {
-        let tx = self.db.transaction()?;
-        for id in message_ids {
-            tx.prepare_cached(
-                "UPDATE message_moves SET target_uid_validity = ?2, target_uid_next = ?3
-                 WHERE message_id = ?1 AND target_uid_validity IS NULL",
-            )?
-            .execute(params![id, uid_validity, uid_next.filter(|next| *next > 0)])?;
+        if message_ids.is_empty() {
+            return Ok(());
         }
-        tx.commit()?;
-        Ok(())
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            for id in message_ids {
+                tx.prepare_cached(
+                    "UPDATE message_moves SET target_uid_validity = ?2, target_uid_next = ?3
+                     WHERE message_id = ?1 AND target_uid_validity IS NULL",
+                )?
+                .execute(params![
+                    id,
+                    uid_validity,
+                    uid_next.filter(|next| *next > 0)
+                ])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Records what the server did. Each landing rewrites the message row to

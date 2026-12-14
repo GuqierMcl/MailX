@@ -368,14 +368,16 @@ impl Storage {
     }
 
     pub(crate) fn delete_sender_identity(&mut self, id: &str) -> Result<(), AppError> {
-        let tx = self.db.transaction()?;
-        Self::retire_alias_smtp(&tx, id)?;
-        let removed = tx.execute("DELETE FROM sender_identities WHERE id = ?1", [id])?;
-        if removed == 0 {
-            return Err(AppError::new(ErrorCode::NotFound));
-        }
-        tx.commit()?;
-        Ok(())
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            Self::retire_alias_smtp(&tx, id)?;
+            let removed = tx.execute("DELETE FROM sender_identities WHERE id = ?1", [id])?;
+            if removed == 0 {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Marks `identity_id` as the account's default (`None`: the primary).

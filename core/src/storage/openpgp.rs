@@ -107,12 +107,14 @@ impl Storage {
         fingerprint: &str,
         secret_key: &[u8],
     ) -> Result<bool, AppError> {
-        let changed = self.db.execute(
-            "UPDATE openpgp_keys SET secret_key = ?2, updated_at = ?3
-             WHERE fingerprint = ?1 AND secret_ref IS NOT NULL",
-            params![fingerprint, secret_key, timestamp()],
-        )?;
-        Ok(changed == 1)
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let changed = db.execute(
+                "UPDATE openpgp_keys SET secret_key = ?2, updated_at = ?3
+                 WHERE fingerprint = ?1 AND secret_ref IS NOT NULL",
+                params![fingerprint, secret_key, timestamp()],
+            )?;
+            Ok(changed == 1)
+        })
     }
 
     /// Removes `fingerprint` as the personal key of every address.
@@ -152,31 +154,33 @@ impl Storage {
     pub(crate) fn save_openpgp_key(&mut self, key: OpenPgpKeyWrite<'_>) -> Result<(), AppError> {
         let now = timestamp();
         let (secret_key, secret_ref) = key.secret.unzip();
-        let tx = self.db.transaction()?;
-        tx.execute(
-            "INSERT INTO openpgp_keys(fingerprint, public_key, secret_key, secret_ref, imported_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-             ON CONFLICT(fingerprint) DO UPDATE SET
-                public_key = excluded.public_key,
-                secret_key = COALESCE(openpgp_keys.secret_key, excluded.secret_key),
-                secret_ref = COALESCE(openpgp_keys.secret_ref, excluded.secret_ref),
-                updated_at = excluded.updated_at",
-            params![key.fingerprint, key.public_key, secret_key, secret_ref, now],
-        )?;
-        tx.execute(
-            "DELETE FROM openpgp_key_addresses WHERE fingerprint = ?1",
-            [key.fingerprint],
-        )?;
-        {
-            let mut insert = tx.prepare(
-                "INSERT OR IGNORE INTO openpgp_key_addresses(address, fingerprint) VALUES (?1, ?2)",
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            tx.execute(
+                "INSERT INTO openpgp_keys(fingerprint, public_key, secret_key, secret_ref, imported_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+                 ON CONFLICT(fingerprint) DO UPDATE SET
+                    public_key = excluded.public_key,
+                    secret_key = COALESCE(openpgp_keys.secret_key, excluded.secret_key),
+                    secret_ref = COALESCE(openpgp_keys.secret_ref, excluded.secret_ref),
+                    updated_at = excluded.updated_at",
+                params![key.fingerprint, key.public_key, secret_key, secret_ref, now],
             )?;
-            for address in key.addresses {
-                insert.execute(params![address, key.fingerprint])?;
+            tx.execute(
+                "DELETE FROM openpgp_key_addresses WHERE fingerprint = ?1",
+                [key.fingerprint],
+            )?;
+            {
+                let mut insert = tx.prepare(
+                    "INSERT OR IGNORE INTO openpgp_key_addresses(address, fingerprint) VALUES (?1, ?2)",
+                )?;
+                for address in key.addresses {
+                    insert.execute(params![address, key.fingerprint])?;
+                }
             }
-        }
-        tx.commit()?;
-        Ok(())
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Deletes one key with its addresses and sender bindings. Returns `None`
@@ -185,32 +189,34 @@ impl Storage {
         &mut self,
         fingerprint: &str,
     ) -> Result<Option<Option<String>>, AppError> {
-        let tx = self.db.transaction()?;
-        let secret_ref: Option<Option<String>> = tx
-            .query_row(
-                "SELECT secret_ref FROM openpgp_keys WHERE fingerprint = ?1",
-                [fingerprint],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if secret_ref.is_some() {
-            // Foreign keys cascade, but deleting explicitly keeps this correct
-            // on a connection opened without them.
-            tx.execute(
-                "DELETE FROM openpgp_sender_keys WHERE fingerprint = ?1",
-                [fingerprint],
-            )?;
-            tx.execute(
-                "DELETE FROM openpgp_key_addresses WHERE fingerprint = ?1",
-                [fingerprint],
-            )?;
-            tx.execute(
-                "DELETE FROM openpgp_keys WHERE fingerprint = ?1",
-                [fingerprint],
-            )?;
-        }
-        tx.commit()?;
-        Ok(secret_ref)
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            let secret_ref: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT secret_ref FROM openpgp_keys WHERE fingerprint = ?1",
+                    [fingerprint],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if secret_ref.is_some() {
+                // Foreign keys cascade, but deleting explicitly keeps this correct
+                // on a connection opened without them.
+                tx.execute(
+                    "DELETE FROM openpgp_sender_keys WHERE fingerprint = ?1",
+                    [fingerprint],
+                )?;
+                tx.execute(
+                    "DELETE FROM openpgp_key_addresses WHERE fingerprint = ?1",
+                    [fingerprint],
+                )?;
+                tx.execute(
+                    "DELETE FROM openpgp_keys WHERE fingerprint = ?1",
+                    [fingerprint],
+                )?;
+            }
+            tx.commit()?;
+            Ok(secret_ref)
+        })
     }
 
     /// Each sending address with a personal key, and its defaults.

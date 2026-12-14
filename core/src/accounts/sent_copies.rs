@@ -38,45 +38,55 @@ impl AccountService {
         account_id: &str,
         now: DateTime<Utc>,
     ) -> Result<NextCopy, AppError> {
-        let db = self.storage.db.transaction()?;
-        let next: Option<(String, Option<String>)> = db
-            .query_row(
-                "SELECT id, copy_next_attempt_at FROM outbox
-             WHERE account_id=?1 AND state='accepted' AND copy_status='pending'
-             ORDER BY copy_next_attempt_at, accepted_at, id LIMIT 1",
-                [account_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((id, due)) = next else {
-            return Ok(NextCopy::Wait(None));
-        };
-        if let Some(at) = due.as_deref().and_then(parse_stamp)
-            && at > now
-        {
-            return Ok(NextCopy::Wait(Some(at)));
-        }
-        // Persist this before APPEND: a crash during this attempt makes
-        // every subsequent attempt search the frozen target first.
-        let (message_id, accepted_at, attempt, hash, size): (String, String, u32, Option<String>, Option<i64>) = db.query_row(
-            "UPDATE outbox SET copy_attempts=copy_attempts+1
-             WHERE id=?1 RETURNING message_id, accepted_at, copy_attempts, snapshot_hash, snapshot_size",
-            [&id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))
-        )?;
-        let accepted_at = parse_stamp(&accepted_at)
-            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
-        db.commit()?;
-        Ok(NextCopy::Job(Box::new(CopyJob {
-            id,
-            message_id,
-            accepted_at,
-            attempt,
-            search_first: attempt > 1 || due.is_some(),
-            blobs: self.storage.blobs.clone(),
-            snapshot: hash
-                .zip(size.and_then(|size| size.try_into().ok()))
-                .map(|(sha256, size)| StoredBlob { sha256, size }),
-        })))
+        let blobs = self.storage.blobs.clone();
+        crate::storage::with_durable_synchronous_mut(&mut self.storage.db, |conn| {
+            let db = conn.transaction()?;
+            let next: Option<(String, Option<String>)> = db
+                .query_row(
+                    "SELECT id, copy_next_attempt_at FROM outbox
+                 WHERE account_id=?1 AND state='accepted' AND copy_status='pending'
+                 ORDER BY copy_next_attempt_at, accepted_at, id LIMIT 1",
+                    [account_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((id, due)) = next else {
+                return Ok(NextCopy::Wait(None));
+            };
+            if let Some(at) = due.as_deref().and_then(parse_stamp)
+                && at > now
+            {
+                return Ok(NextCopy::Wait(Some(at)));
+            }
+            // Persist this before APPEND: a crash during this attempt makes
+            // every subsequent attempt search the frozen target first.
+            let (message_id, accepted_at, attempt, hash, size): (
+                String,
+                String,
+                u32,
+                Option<String>,
+                Option<i64>,
+            ) = db.query_row(
+                "UPDATE outbox SET copy_attempts=copy_attempts+1
+                 WHERE id=?1 RETURNING message_id, accepted_at, copy_attempts, snapshot_hash, snapshot_size",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )?;
+            let accepted_at = parse_stamp(&accepted_at)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+            db.commit()?;
+            Ok(NextCopy::Job(Box::new(CopyJob {
+                id,
+                message_id,
+                accepted_at,
+                attempt,
+                search_first: attempt > 1 || due.is_some(),
+                blobs,
+                snapshot: hash
+                    .zip(size.and_then(|size| size.try_into().ok()))
+                    .map(|(sha256, size)| StoredBlob { sha256, size }),
+            })))
+        })
     }
 
     /// Recheck by frozen id and source. A same-named replacement can never qualify.
