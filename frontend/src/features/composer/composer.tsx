@@ -577,7 +577,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const senderIdentity = resolveSenderIdentity(identities ?? [], fields.accountId, fields.senderAddress)
   const autoBcc = senderIdentity?.bcc ?? []
   const reminder = reminderAt === reminderKey && !error && !hasInvalid
-  const summary = headerSummary(account?.displayName ?? fields.accountId, recipients)
+  const summaryText = summaryRecipients(fields)
+  const summary = headerSummary(account?.displayName ?? fields.accountId, summaryText)
   const grid = cn('grid', userActed && !reducedMotion && 'transition-[grid-template-rows] duration-150 ease-out')
   const acted = () => { if (!userActed) setUserActed(true) }
   const origin = editor.origin === 'mcp' ? t('composer:draft.createdViaMcp') : editor.origin === 'ai' ? t('composer:draft.createdViaAi') : null
@@ -670,7 +671,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                   {account && <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-5 text-[10px]" />}
                   <span className="max-w-[45%] shrink-0 truncate">{account?.displayName}</span>
                   <span className="shrink-0 text-muted-foreground">→</span>
-                  <span className="min-w-0 truncate">{summaryRecipients(recipients)}</span>
+                  <span className="min-w-0 truncate">{summaryText}</span>
                 </span>
                 {origin && <span aria-hidden="true" className="shrink-0 truncate text-xs text-muted-foreground">{origin}</span>}
               </button>
@@ -868,12 +869,27 @@ const dragActivation = (event: PointerEvent) => event.pointerType === 'touch'
   ? [new PointerActivationConstraints.Delay({ value: 250, tolerance: 5 })]
   : [new PointerActivationConstraints.Distance({ value: 4 })]
 
-/** The first two recipients by name, then how many there are in all. */
-function summaryRecipients(recipients: Recipient[]) {
-  const names = recipients.slice(0, 2).map((item) => item.name || item.address).join(t('composer:header.separator'))
-  return recipients.length > 2 ? t('composer:header.more', { names, total: recipients.length }) : names
+function formatRecipientGroup(list: Recipient[]) {
+  const names = list.slice(0, 2).map((item) => item.name || item.address).join(t('composer:header.separator'))
+  return list.length > 2 ? t('composer:header.more', { names, total: list.length }) : names
 }
 
-function headerSummary(accountName: string, recipients: Recipient[]) {
-  return `${accountName} → ${summaryRecipients(recipients)}`
+/** Summarizes To first and appends explicit Cc/Bcc counts when present. */
+function summaryRecipients(fields: { to: Recipient[]; cc: Recipient[]; bcc: Recipient[] }) {
+  const parts: string[] = []
+  if (fields.to.length > 0) {
+    parts.push(formatRecipientGroup(fields.to))
+    if (fields.cc.length > 0) parts.push(t('composer:header.ccCount', { count: fields.cc.length }))
+    if (fields.bcc.length > 0) parts.push(t('composer:header.bccCount', { count: fields.bcc.length }))
+  } else if (fields.cc.length > 0) {
+    parts.push(`${t('composer:field.cc')} ${formatRecipientGroup(fields.cc)}`)
+    if (fields.bcc.length > 0) parts.push(t('composer:header.bccCount', { count: fields.bcc.length }))
+  } else if (fields.bcc.length > 0) {
+    parts.push(`${t('composer:field.bcc')} ${formatRecipientGroup(fields.bcc)}`)
+  }
+  return parts.join(' · ')
+}
+
+function headerSummary(accountName: string, recipientsSummary: string) {
+  return `${accountName} → ${recipientsSummary}`
 }

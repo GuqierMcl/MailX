@@ -7,7 +7,7 @@ use mail_parser::{HeaderValue, MessageParser};
 use super::{
     body::plain_text_to_html,
     types::DraftKind,
-    validate::{DraftContent, MAX_SUBJECT_BYTES, clean_address},
+    validate::{DraftContent, MAX_NAME_CHARS, MAX_RECIPIENTS, MAX_SUBJECT_BYTES, clean_address},
 };
 use crate::mail::{EmailDetail, MailAddress};
 
@@ -38,9 +38,14 @@ pub(crate) struct SourceHeaders {
     /// Addresses from `Delivered-To`, `X-Original-To` and `Envelope-To`, used
     /// to tell which of the account's addresses the message reached.
     pub delivered_to: Vec<String>,
+    /// Recipients parsed directly from the full raw RFC 5322 message on disk,
+    /// used to complement cached header-sync metadata when generating replies.
+    pub to: Vec<MailAddress>,
+    pub cc: Vec<MailAddress>,
+    pub reply_to: Vec<MailAddress>,
 }
 
-/// Reads `References` (falling back to `In-Reply-To`) from the raw message.
+/// Reads `References` (falling back to `In-Reply-To`) and full recipient headers from the raw message.
 pub(crate) fn parse_headers(raw: &[u8], cached_message_id: Option<String>) -> SourceHeaders {
     let parsed = MessageParser::default().parse(raw);
     let ids = |value: &HeaderValue<'_>| -> Vec<String> {
@@ -68,6 +73,24 @@ pub(crate) fn parse_headers(raw: &[u8], cached_message_id: Option<String>) -> So
         })
         .map(|id| id.trim().trim_matches(['<', '>']).to_owned())
         .filter(|id| !id.is_empty());
+    let to = parsed
+        .as_ref()
+        .map(|message| crate::sync::headers::collect_addresses(message.all_to()))
+        .unwrap_or_default();
+    let cc = parsed
+        .as_ref()
+        .map(|message| crate::sync::headers::collect_addresses(message.all_cc()))
+        .unwrap_or_default();
+    let reply_to = parsed
+        .as_ref()
+        .map(|message| {
+            crate::sync::headers::collect_addresses(
+                message
+                    .header_values(mail_parser::HeaderName::ReplyTo)
+                    .filter_map(|value| value.as_address()),
+            )
+        })
+        .unwrap_or_default();
     SourceHeaders {
         delivered_to: crate::identities::delivery_addresses(raw),
         has_html: parsed.as_ref().is_some_and(|message| {
@@ -84,6 +107,9 @@ pub(crate) fn parse_headers(raw: &[u8], cached_message_id: Option<String>) -> So
             .map(|id| id.trim().trim_matches(['<', '>']).to_owned())
             .filter(|id| valid_id(id))
             .collect(),
+        to,
+        cc,
+        reply_to,
     }
 }
 
@@ -148,9 +174,37 @@ fn format_date(received_at: &str, offset: FixedOffset) -> String {
         .unwrap_or_else(|_| received_at.to_owned())
 }
 
+/// Sanitizes an untrusted incoming recipient entry so long or control-char
+/// display names never cause a valid email address to be dropped on reply.
+fn sanitize_incoming_recipient(entry: &MailAddress) -> Option<MailAddress> {
+    let address = entry
+        .address
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim();
+    let name = entry.name.as_deref().and_then(|raw| {
+        let collapsed: String = raw
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let truncated: String = collapsed.chars().take(MAX_NAME_CHARS).collect();
+        let trimmed = truncated.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    });
+    clean_address(&MailAddress {
+        name,
+        address: address.to_owned(),
+    })
+}
+
 /// Adds entries whose address is neither one of `own` (also as a `+tag`
-/// sub-address) nor already present (case-insensitively). Unusable entries
-/// are dropped.
+/// sub-address) nor already present (case-insensitively), respecting
+/// `MAX_RECIPIENTS` across the whole composed draft. Unusable entries are
+/// dropped.
 fn add_recipients(
     into: &mut Vec<MailAddress>,
     taken: &mut Vec<String>,
@@ -158,7 +212,10 @@ fn add_recipients(
     from: &[MailAddress],
 ) {
     for entry in from {
-        let Some(entry) = clean_address(entry) else {
+        if taken.len() >= MAX_RECIPIENTS {
+            break;
+        }
+        let Some(entry) = sanitize_incoming_recipient(entry) else {
             continue;
         };
         let key = entry.address.to_ascii_lowercase();
@@ -197,18 +254,26 @@ pub(crate) fn compose(
         format!("{}{original}", plain_text_to_html(&header))
     } else {
         let mut taken = Vec::new();
-        let primary = if source.reply_to.is_empty() {
-            std::slice::from_ref(&summary.from)
+        if !source.reply_to.is_empty() || !headers.reply_to.is_empty() {
+            add_recipients(&mut to, &mut taken, own_addresses, &source.reply_to);
+            add_recipients(&mut to, &mut taken, own_addresses, &headers.reply_to);
         } else {
-            &source.reply_to[..]
-        };
-        add_recipients(&mut to, &mut taken, own_addresses, primary);
+            add_recipients(
+                &mut to,
+                &mut taken,
+                own_addresses,
+                std::slice::from_ref(&summary.from),
+            );
+        }
         if kind == DraftKind::ReplyAll {
             add_recipients(&mut to, &mut taken, own_addresses, &source.to);
+            add_recipients(&mut to, &mut taken, own_addresses, &headers.to);
             add_recipients(&mut cc, &mut taken, own_addresses, &source.cc);
+            add_recipients(&mut cc, &mut taken, own_addresses, &headers.cc);
         } else if to.is_empty() {
             // Answering a message the account sent itself goes to its recipients.
             add_recipients(&mut to, &mut taken, own_addresses, &source.to);
+            add_recipients(&mut to, &mut taken, own_addresses, &headers.to);
         }
         format!(
             "{}<blockquote>{original}</blockquote>",

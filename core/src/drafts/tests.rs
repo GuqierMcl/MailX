@@ -731,6 +731,97 @@ async fn reply_all_excludes_own_address_and_dedupes_case_insensitively() {
 }
 
 #[tokio::test]
+async fn reply_all_recovers_cc_from_raw_headers_and_sanitizes_dirty_names() {
+    let raw = concat!(
+        "From: Ann <ann@example.com>\r\n",
+        "To: Me <fixture@example.invalid>, Bob <bob@example.com>\r\n",
+        "Cc: First <first@example.com>,\r\n",
+        " Second <second@example.com>\r\n",
+        "Cc: Third <third@example.com>\r\n",
+        "Subject: Multi-line CC\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n",
+        "\r\n",
+        "hello\r\n",
+    )
+    .as_bytes()
+    .to_vec();
+    let f = fixture(&[raw]);
+    // Simulate cached header sync missing Cc while carrying dirty display names and brackets.
+    let long_name = "张".repeat(300);
+    let dirty_cc = serde_json::json!([
+        {"name": format!("Tab\tName\nLine"), "address": "<dirty@example.com>"},
+        {"name": long_name, "address": "longname@example.com"}
+    ])
+    .to_string();
+    f.set_headers(
+        0,
+        "Multi-line CC",
+        ("Ann", "ann@example.com"),
+        (
+            r#"[{"name":"Me","address":"fixture@example.invalid"}]"#,
+            &dirty_cc,
+            "[]",
+        ),
+        None,
+    );
+
+    let draft = f.derive(0, DraftKind::ReplyAll).unwrap();
+    assert_eq!(
+        draft.to,
+        vec![
+            who(Some("Ann"), "ann@example.com"),
+            who(Some("Bob"), "bob@example.com"),
+        ]
+    );
+    assert_eq!(
+        draft
+            .cc
+            .iter()
+            .map(|entry| entry.address.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "dirty@example.com",
+            "longname@example.com",
+            "first@example.com",
+            "second@example.com",
+            "third@example.com",
+        ]
+    );
+    assert_eq!(draft.cc[0].name.as_deref(), Some("Tab Name Line"));
+    assert_eq!(
+        draft.cc[1].name.as_deref().map(|n| n.chars().count()),
+        Some(super::validate::MAX_NAME_CHARS)
+    );
+}
+
+#[tokio::test]
+async fn reply_all_caps_recipient_count_at_max_recipients() {
+    let f = fixture(&[plain("announcement")]);
+    let cc_entries: Vec<_> = (0..120)
+        .map(|i| serde_json::json!({"name": format!("User {i}"), "address": format!("cc{i}@example.com")}))
+        .collect();
+    f.set_headers(
+        0,
+        "All hands",
+        ("Ann", "ann@example.com"),
+        (
+            r#"[{"name":"Me","address":"fixture@example.invalid"}]"#,
+            &serde_json::to_string(&cc_entries).unwrap(),
+            "[]",
+        ),
+        None,
+    );
+
+    let draft = f.derive(0, DraftKind::ReplyAll).unwrap();
+    assert_eq!(
+        draft.to.len() + draft.cc.len(),
+        super::validate::MAX_RECIPIENTS
+    );
+    assert_eq!(draft.to.len(), 1);
+    assert_eq!(draft.cc.len(), super::validate::MAX_RECIPIENTS - 1);
+}
+
+#[tokio::test]
 async fn forward_has_a_header_block_and_the_original_text_and_no_threading() {
     let raw = b"Message-ID: <orig@example.com>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\xe4\xbd\xa0\xe5\xa5\xbd\r\nsecond\r\n".to_vec();
     let f = fixture(&[raw]);

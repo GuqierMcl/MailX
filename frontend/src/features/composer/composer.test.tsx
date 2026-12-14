@@ -896,12 +896,29 @@ describe('header collapse', () => {
     // Nothing the user did caused it (a reply opens with the body focused), so it does not animate.
     expect(headerRows().className).not.toContain('transition')
     expect(headerRows().firstElementChild).toHaveAttribute('inert')
-    expect(summary()).toHaveAccessibleName('展开发件人和收件人：工作邮箱 → 张三、li@example.org 等 3 人')
+    expect(summary()).toHaveAccessibleName('展开发件人和收件人：工作邮箱 → 张三、li@example.org · 抄送 1 人')
     expect(summary().parentElement).not.toHaveAttribute('inert')
     expect(screen.getByRole('textbox', { name: '主题' })).toBeVisible()
     // The subject is part of the header that stays; focusing it keeps the summary.
     act(() => screen.getByRole('textbox', { name: '主题' }).focus())
     expect(rowsCollapsed()).toBe(true)
+  })
+
+  it('shows Cc count clearly in the collapsed summary and reveals all Cc chips when expanded', async () => {
+    const cc1 = { name: '抄送一', address: 'cc1@example.com' }
+    const cc2 = { name: '抄送二', address: 'cc2@example.com' }
+    const cc3 = { name: '抄送三', address: 'cc3@example.com' }
+    setup(draft({ kind: 'replyAll', to: [zhang], cc: [cc1, cc2, cc3], subject: 'Re: 评审' }))
+    const text = await body()
+    act(() => text.focus())
+    expect(rowsCollapsed()).toBe(true)
+    expect(summary()).toHaveAccessibleName('展开发件人和收件人：工作邮箱 → 张三 · 抄送 3 人')
+
+    await userEvent.click(summary())
+    expect(rowsCollapsed()).toBe(false)
+    expect(screen.getByRole('combobox', { name: '抄送' })).toBeVisible()
+    expect(screen.getByText('抄送一')).toBeInTheDocument()
+    expect(screen.getByText('抄送三')).toBeInTheDocument()
   })
 
   it('waits for a click to finish before folding, so the text under the pointer stays put', async () => {
