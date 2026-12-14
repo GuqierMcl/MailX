@@ -24,8 +24,8 @@ export function useOutbox(client: MailxClient) {
   })
 }
 
-/** How one open was asked for. `flip`: Shift-click, so this once the other place than the setting. `accountId`: override the sender account. */
-export type OpenIntent = { flip?: boolean; accountId?: string; prefill?: Partial<ComposePrefill> }
+/** How one open was asked for. `flip`: Shift-click, so this once the other place than the setting. `accountId`: override the sender account. `externalSender`: external OS `mailto:` launch that resolves sender globally rather than from the current folder/profile. */
+export type OpenIntent = { flip?: boolean; accountId?: string; prefill?: Partial<ComposePrefill>; externalSender?: boolean }
 
 /**
  * The intent of a click: Shift with the mouse flips the open mode (sending.md
@@ -52,14 +52,18 @@ export function useComposeActions(
   const busyRef = useRef(false)
   const place = useCallback((intent?: OpenIntent): ComposeOpenMode => intent?.flip ? (mode === 'inline' ? 'window' : 'inline') : mode, [mode])
 
-  const exclusive = useCallback(async (where: ComposeOpenMode, step: () => Promise<void>) => {
+  const exclusive = useCallback(async (where: ComposeOpenMode, step: () => Promise<void>, externalSender = false) => {
     if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
     try {
       await step()
     } catch (cause) {
-      toast.error(where === 'inline' ? t('mail:inlineComposeOpenFailed') : t('composer:toast.openFailed'), { description: errorText(cause) })
+      if (externalSender && clientFailureCode(cause) === 'notFound') {
+        toast.error(t('mail:noSendableAccountForMailto'))
+      } else {
+        toast.error(where === 'inline' ? t('mail:inlineComposeOpenFailed') : t('composer:toast.openFailed'), { description: errorText(cause) })
+      }
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -78,10 +82,28 @@ export function useComposeActions(
         await client.openComposer(await create(), true)
       }
       void queryClient.invalidateQueries({ queryKey: composeKeys.drafts() })
-    })
+    }, Boolean(intent?.externalSender))
   }, [client, exclusive, inline, place, queryClient])
 
   const compose = useCallback((intent?: OpenIntent) => {
+    if (intent?.externalSender) {
+      if (!accounts.some(canSend)) {
+        toast.error(t('mail:noSendableAccountForMailto'))
+        return Promise.resolve()
+      }
+      return run(async () => {
+        const draft = await client.createDraft({
+          accountId: null,
+          to: intent.prefill?.to ?? [],
+          cc: intent.prefill?.cc ?? [],
+          bcc: intent.prefill?.bcc ?? [],
+          subject: intent.prefill?.subject ?? '',
+          bodyHtml: intent.prefill?.bodyHtml ?? '',
+          clientMutationId: crypto.randomUUID(),
+        })
+        return draft.id
+      }, intent)
+    }
     // A receive-only mailbox (POP3 without SMTP, or the local container) cannot send.
     const requested = intent?.accountId ?? contextAccountId
     const known = requested && accounts.some((account) => account.id === requested && canSend(account)) ? requested : null

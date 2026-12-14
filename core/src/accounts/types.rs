@@ -744,6 +744,7 @@ pub(crate) struct AccountIdentity {
     pub id: String,
     pub display_name: String,
     pub email_address: String,
+    pub can_send: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

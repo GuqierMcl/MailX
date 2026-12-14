@@ -1200,9 +1200,42 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   // Cmd/Ctrl+N writes a new mail from anywhere in the main window.
   const composeNew = compose.compose
+  const externalMailtoReady = !treeLoading && !settingsQuery.isPending
+  const pendingExternalMailtoRef = useRef<string[]>([])
+  const drainingExternalMailtoRef = useRef(false)
+  const handleExternalMailto = useCallback(async (mailtoUrl: string) => {
+    const prefill = parseMailtoUrl(mailtoUrl)
+    if (!prefill) {
+      toast.error(t('mail:invalidMailtoLink'))
+      return
+    }
+    await composeNew({ externalSender: true, prefill })
+  }, [composeNew])
+  const handleExternalMailtoRef = useRef(handleExternalMailto)
+  useEffect(() => { handleExternalMailtoRef.current = handleExternalMailto }, [handleExternalMailto])
+  const drainExternalMailto = useCallback(() => {
+    if (!externalMailtoReady || drainingExternalMailtoRef.current || pendingExternalMailtoRef.current.length === 0) return
+    drainingExternalMailtoRef.current = true
+    void (async () => {
+      try {
+        while (pendingExternalMailtoRef.current.length > 0) {
+          const next = pendingExternalMailtoRef.current.shift()
+          if (next) await handleExternalMailtoRef.current(next)
+        }
+      } finally {
+        drainingExternalMailtoRef.current = false
+      }
+    })()
+  }, [externalMailtoReady])
+  useEffect(() => { drainExternalMailto() }, [drainExternalMailto])
   useSettingsRequests(setSettings)
   useDesktopActions((action) => {
-    if (typeof action === 'object') {
+    if (typeof action === 'object' && 'mailto' in action) {
+      if (pendingExternalMailtoRef.current.length < 8) {
+        pendingExternalMailtoRef.current.push(action.mailto)
+      }
+      drainExternalMailto()
+    } else if (typeof action === 'object') {
       if (document.querySelector(menuModalSelector) || !invokeAppMenuCommand(action.menuCommand)) {
         toast.info(t('appMenu:unavailable'))
       }

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Categories={{categories}}
+{{#if comment}}
+Comment={{comment}}
+{{/if}}
+Exec={{exec}} %U
+Icon={{icon}}
+MimeType=x-scheme-handler/mailto;
+Name={{name}}
+Terminal=false
+Type=Application

@@ -37,17 +37,20 @@
     "targets": ["app", "dmg", "nsis", "deb", "rpm", "appimage"],
     "linux": {
       "deb": {
-        "depends": ["libasound2t64 | libasound2", "libdbus-1-3", "libssl3t64 | libssl3"]
+        "depends": ["libasound2t64 | libasound2", "libdbus-1-3", "libssl3t64 | libssl3"],
+        "desktopTemplate": "linux/mailx.desktop"
       },
       "rpm": {
-        "depends": ["libasound.so.2()(64bit)", "libdbus-1.so.3()(64bit)", "libssl.so.3()(64bit)"]
+        "depends": ["libasound.so.2()(64bit)", "libdbus-1.so.3()(64bit)", "libssl.so.3()(64bit)"],
+        "desktopTemplate": "linux/mailx.desktop"
       }
     },
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico",
         "installMode": "currentUser",
-        "languages": ["English", "SimpChinese"]
+        "languages": ["English", "SimpChinese"],
+        "installerHooks": "windows/hooks.nsh"
       }
     },
     "externalBin": [

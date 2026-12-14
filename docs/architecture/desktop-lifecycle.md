@@ -68,3 +68,13 @@ Linux 依赖 tao 运行时加载的 `libunity`（Unity LauncherEntry），安装
 系统全局策略、macOS 后台项目审批、Linux 桌面环境是否执行 XDG Autostart，仍可能阻止启动，应用的注册查询不能保证系统最终放行。移动 app bundle / AppImage 后需从新位置重新开启以刷新路径；卸载前关闭可移除启动项，直接删除应用可能留下指向旧路径的启动项。
 
 实现：`desktop/src/autostart/`、`autostart.rs`、`lifecycle.rs` 与前端 `autostart-settings.tsx`。
+
+## 系统默认邮件应用与 `mailto:` 唤起
+
+设置 → 通用 → 默认邮件应用提供当前系统默认 `mailto:` 处理器状态检测与一键设置 / 跳转入口，启动时绝不主动弹窗催促修改默认应用。
+
+- **协议声明**：Windows 通过 NSIS `installerHooks`（`desktop/windows/hooks.nsh`）在 `HKCU` 下按微软 Default Programs 规范注册独立 ProgID `MailX.mailto`、`Software\Clients\Mail\MailX\Capabilities\URLAssociations` 与 `Software\RegisteredApplications`（卸载时仅清理自有键，不改动共享的 `Software\Classes\mailto`）；macOS 在 `desktop/Info.plist` 声明 `CFBundleURLTypes`（`mailto`、`Editor`）；Linux 在 `.deb` / `.rpm` 的 `.desktop` 模板（`desktop/linux/mailx.desktop`）声明 `MimeType=x-scheme-handler/mailto;` 与 `Exec={{exec}} %U`，AppImage 在用户主动点击设置默认时原子写入 `~/.local/share/applications/com.mailxapp.desktop.desktop` 并对路径执行桌面规范转义（含 `%` 翻倍为 `%%`）。
+- **状态检测与设置**：主窗口通过 `default_mail_get` / `default_mail_set` 查询与操作，窗口重新获得焦点时自动刷新；macOS 运行时校验 `operatingSystemVersion.majorVersion >= 12` 及 `.app` 安装路径后通过 `NSWorkspace` 检测并触发系统确认框；Windows 只读 `UserChoice\ProgId` 并在用户点击时确保 `HKCU` 注册后打开 `ms-settings:defaultapps`；Linux 经 `xdg-settings` / `xdg-mime` 检测与设置。开发态与 `MAILX_DATA_DIR` 隔离环境禁用实际修改。
+- **唤起与防重放**：Windows / Linux 经冷启动 `argv` 与 `single_instance` 捕获 `mailto:`，macOS 经 `RunEvent::Opened` 捕获；`autostart::foreground_environment` 剥离一次性 `mailto:` 参数防止更新器重启重放。`compose.openMode == window` 时在异步任务中调用核心 `parse_mailto_url` 与 `draft_create` 并直接弹出居中独立写信窗口，不把隐藏或最小化的主窗口强行拉至浏览器前（冷启动带 `mailto:` 且具备后台入口时先隐藏创建主窗口，核心初始化失败时自动显露主窗口以展示恢复界面）；`inline` 模式或无可用发信账号 / 链接非法时经 `LifecycleState` 独立有界 FIFO 队列（上限 8 条）唤醒主窗口处理。
+
+实现：`desktop/src/default_mail.rs`、`desktop/src/default_mail/`、`desktop/src/mailto.rs`、`core/src/drafts/mailto.rs` 与前端 `default-mail-settings.tsx`。

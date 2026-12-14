@@ -57,5 +57,9 @@ for root in "$scratch/deb" "$scratch/rpm" "$scratch/squashfs-root"; do
   check_elf "$root/usr/bin/mailx-desktop"
   check_elf "$root/usr/bin/mailx-mcp"
 done
+for root in "$scratch/deb" "$scratch/rpm"; do
+  grep -Eq '^MimeType=.*x-scheme-handler/mailto;' "$root"/usr/share/applications/*.desktop \
+    || fail "Missing x-scheme-handler/mailto MimeType in desktop entry under $root"
+done
 
 echo "Verified DEB, RPM and AppImage executables for $1."

@@ -26,14 +26,23 @@ pub(super) const ENTRY_ID: &str = "com.mailxapp.desktop.autostart";
 #[derive(Default)]
 pub(crate) struct StartupIntent(AtomicBool);
 
-/// The login marker is a one-shot launch source. In particular the Windows
-/// updater captures this managed Env before its installer exits the process.
+pub(crate) fn is_mailto_arg(arg: &std::ffi::OsStr) -> bool {
+    let text = arg.to_string_lossy();
+    let trimmed = text.trim_start();
+    trimmed.len() >= 7 && trimmed.as_bytes()[..7].eq_ignore_ascii_case(b"mailto:")
+}
+
+/// The login marker and one-shot `mailto:` launch URLs must not survive a
+/// relaunch. In particular the Windows updater captures this managed Env before
+/// its installer exits the process.
 pub(crate) fn foreground_environment(mut environment: tauri::Env) -> tauri::Env {
     environment.args_os = environment
         .args_os
         .into_iter()
         .enumerate()
-        .filter_map(|(index, arg)| (index == 0 || arg != MARKER).then_some(arg))
+        .filter_map(|(index, arg)| {
+            (index == 0 || (arg != MARKER && !is_mailto_arg(&arg))).then_some(arg)
+        })
         .collect();
     environment
 }
@@ -222,9 +231,16 @@ mod tests {
     #[test]
     fn relaunches_keep_other_arguments_but_do_not_inherit_the_login_source() {
         let mut environment = tauri::Env::default();
-        environment.args_os = ["MailX", MARKER, "--other", "value"]
-            .map(Into::into)
-            .to_vec();
+        environment.args_os = [
+            "MailX",
+            MARKER,
+            "mailto:alice@example.com?subject=Hi",
+            "  MAILTO:bob@example.com",
+            "--other",
+            "value",
+        ]
+        .map(Into::into)
+        .to_vec();
         let expected = ["MailX", "--other", "value"].map(std::ffi::OsString::from);
         let environment = foreground_environment(environment);
         assert_eq!(environment.args_os, expected);

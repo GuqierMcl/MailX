@@ -41,6 +41,8 @@ fn main() {
             "app_desktop_ready",
             "autostart_get",
             "autostart_set",
+            "default_mail_get",
+            "default_mail_set",
             "accounts_list",
             "accounts_get",
             "accounts_create",
