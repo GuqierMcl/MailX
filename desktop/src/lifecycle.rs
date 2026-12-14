@@ -16,6 +16,7 @@ use crate::window_chrome::{self, MAIN_WINDOW, Platform};
 
 const EVENT: &str = "mailx://lifecycle";
 const DESKTOP_ACTION_EVENT: &str = "mailx://desktop-action";
+const MAX_PENDING_MAILTO: usize = 8;
 
 /// How long after the main window exists its page may take to make its first
 /// call. Past this a page that still has not is treated as blank: no close
@@ -56,6 +57,7 @@ struct Inner {
     /// Tauri's `ExitRequested { code: None }` does not quit the background core.
     expect_empty_exit: bool,
     pending_desktop_action: Option<serde_json::Value>,
+    pending_mailto: std::collections::VecDeque<String>,
     pending_open_request: Option<crate::notifications::OpenRequest>,
     generation: u64,
     revision: u64,
@@ -91,6 +93,7 @@ impl Default for LifecycleState {
             login_deferred: false,
             expect_empty_exit: false,
             pending_desktop_action: None,
+            pending_mailto: std::collections::VecDeque::new(),
             pending_open_request: None,
             generation: 0,
             revision: 0,
@@ -462,6 +465,23 @@ pub(crate) fn dispatch_desktop_action(app: &AppHandle, payload: serde_json::Valu
         );
     } else if let Some(state) = app.try_state::<LifecycleState>() {
         state.lock().pending_desktop_action = Some(payload);
+    }
+}
+
+pub(crate) fn dispatch_mailto_to_main(app: &AppHandle, url: String) {
+    let immediate = app.get_webview_window(MAIN_WINDOW).is_some() && desktop_ready(app);
+    window_chrome::focus_main_window(app);
+    if immediate {
+        let _ = app.emit_to(
+            EventTarget::webview_window(MAIN_WINDOW),
+            DESKTOP_ACTION_EVENT,
+            serde_json::json!({ "mailto": url }),
+        );
+    } else if let Some(state) = app.try_state::<LifecycleState>() {
+        let mut inner = state.lock();
+        if inner.pending_mailto.len() < MAX_PENDING_MAILTO {
+            inner.pending_mailto.push_back(url);
+        }
     }
 }
 
@@ -867,17 +887,18 @@ pub(crate) fn app_desktop_ready(
             .and_then(|_| parse::<ReadyArgs>(request.body()))
             .map(|args| {
                 let app = window.app_handle();
-                let (pending_action, pending_open) = {
+                let (pending_action, pending_mailto, pending_open) = {
                     let state = app.state::<LifecycleState>();
                     let mut inner = state.lock();
                     inner.desktop_ready = args.ready;
                     if args.ready {
                         (
                             inner.pending_desktop_action.take(),
+                            std::mem::take(&mut inner.pending_mailto),
                             inner.pending_open_request.take(),
                         )
                     } else {
-                        (None, None)
+                        (None, std::collections::VecDeque::new(), None)
                     }
                 };
                 crate::tray::refresh(app);
@@ -886,6 +907,13 @@ pub(crate) fn app_desktop_ready(
                         EventTarget::webview_window(MAIN_WINDOW),
                         DESKTOP_ACTION_EVENT,
                         action,
+                    );
+                }
+                for url in pending_mailto {
+                    let _ = app.emit_to(
+                        EventTarget::webview_window(MAIN_WINDOW),
+                        DESKTOP_ACTION_EVENT,
+                        serde_json::json!({ "mailto": url }),
                     );
                 }
                 if let Some(open) = pending_open {
@@ -975,5 +1003,35 @@ mod tests {
         let second = state.lock().expect_empty_exit;
         assert!(first);
         assert!(!second);
+    }
+
+    #[test]
+    fn pending_mailto_queue_is_bounded_and_independent_of_desktop_action() {
+        let state = LifecycleState::default();
+        {
+            let mut inner = state.lock();
+            inner.pending_desktop_action = Some(serde_json::json!("settings"));
+            for i in 0..12 {
+                if inner.pending_mailto.len() < MAX_PENDING_MAILTO {
+                    inner
+                        .pending_mailto
+                        .push_back(format!("mailto:u{i}@example.com"));
+                }
+            }
+        }
+        let inner = state.lock();
+        assert_eq!(
+            inner.pending_desktop_action,
+            Some(serde_json::json!("settings"))
+        );
+        assert_eq!(inner.pending_mailto.len(), MAX_PENDING_MAILTO);
+        assert_eq!(
+            inner.pending_mailto.front().map(String::as_str),
+            Some("mailto:u0@example.com")
+        );
+        assert_eq!(
+            inner.pending_mailto.back().map(String::as_str),
+            Some("mailto:u7@example.com")
+        );
     }
 }

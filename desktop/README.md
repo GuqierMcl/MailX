@@ -21,7 +21,7 @@ bun run tauri dev
 - `capabilities/main.json` / `composer.json`：分别为本地主窗口与写信窗口开放所需命令；没有通用文件系统、Shell、网络插件、`updater:*` 插件权限或远程来源授权。`build.rs` 生成命令权限，宿主同时校验调用窗口标签及来源 URL；写信窗口不能继承主窗口的账号管理或 MCP 开关权限。
 - `src/secret_store.rs`：使用 keyring 3.6 的原生后端，凭据 service 固定为 `MailX`（与 identifier 无关）；macOS 上经 `src/secret_vault.rs` 把所有密码合并为一个钥匙串条目，使启动时最多一次授权，旧的逐账号条目在首次读取时迁入、下次启动清理（设计见[凭据保险库](../docs/architecture/secret-vault.md)）；macOS 使用 apple-native，Windows 使用 windows-native，Linux 使用 sync-secret-service + crypto-rust。其他平台明确不支持，不使用 mock 或明文 fallback。适配代码存在不代表该平台已完成运行验证。
 - `src/body_protocol.rs`：按需正文与图片的隔离协议；`src/attachment_save.rs` 与 `compose_files.rs` 负责系统文件对话框及写信附件桥接。
-- `src/compose.rs`：独立写信窗口、草稿绑定与窗口权限；`lifecycle.rs`、`tray.rs` / `tray_support.rs` 负责后台运行、托盘恢复和等待草稿 / 发送的安全退出；`autostart.rs` 负责用户主动开启的登录启动，静默偏好仅影响登录自动启动。
+- `src/compose.rs`：独立写信窗口、草稿绑定与窗口权限；`lifecycle.rs`、`tray.rs` / `tray_support.rs` 负责后台运行、托盘恢复和等待草稿 / 发送的安全退出；`autostart.rs` 负责用户主动开启的登录启动，静默偏好仅影响登录自动启动；`default_mail.rs` 与 `mailto.rs` 负责默认邮件应用状态检测、三平台协议注册与外部 `mailto:` 链接唤起接力。
 - `src/notifications/`：新邮件原生通知、提示音和点击打开；`src/mcp.rs` / `mcp_sidecar.rs`：本地 MCP 启停、状态事件、客户端配置和随应用打包的 `mailx-mcp` bridge。
 - 根目录 `frontend/`：React + TypeScript + Vite + shadcn 邮件工作台、设置与富文本写信界面，经 `MailxClient` 调用宿主。
 - `icons/`：从 `branding/logo.svg` 生成的正式应用图标，包含 Windows ICO、macOS ICNS、Linux PNG 和 Windows 商店尺寸；`tray/` 提供当前托盘使用的黑白与 macOS template 资源。

@@ -330,6 +330,17 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 `general.silentStart` 默认 false，属于已有设置快照与事件协议。关闭自启动后保留该偏好但不生效；手动打开显示窗口。静默仅适用于收到固定登录启动标记、系统启动项启用且后台恢复入口可用的本次启动。平台机制、外部系统限制与路径变化见[桌面生命周期](../architecture/desktop-lifecycle.md#登录自动启动与静默启动)。
 
+### 桌面默认邮件应用（`mailto:`）
+
+| MailxClient | Tauri IPC | 返回 |
+| --- | --- | --- |
+| `getDefaultMailClient()` | `default_mail_get`，无参数 | `{ isDefault: boolean, available: boolean, opensSystemSettings: boolean }` |
+| `setDefaultMailClient()` | `default_mail_set`，无参数 | 同形快照（Windows 侧打开系统默认应用设置页后重读） |
+
+仅本地可信 main 窗口可调用，composer / 正文 / MCP 均不可访问；不要求邮件核心 Ready。输入拒绝额外字段，不接受调用方传入路径或命令。开发构建、浏览器预览和 `MAILX_DATA_DIR` 隔离配置返回 `available=false, isDefault=false`，调用修改返回 `unsupported`。读取或修改失败统一返回受控错误 `storageUnavailable`、`field: "defaultMail"`，不暴露原生错误或本机路径。
+
+外部系统唤起的 `mailto:` URL 在桌面宿主入口（冷启动 argv、单实例二次唤起、macOS `RunEvent::Opened`）统一过滤与限量缓存，并按 RFC 6068 规则（`mailx_core::parse_mailto_url`，与前端 `mailto.ts` 共享测试向量，忽略 `attach` 等危险参数）预填草稿；当 `compose.openMode` 为 `window` 时直接创建草稿并打开独立写信窗口而不拉起后台主窗口，发件账号仅从可发信账号（`Account::can_send()`）中按默认账号 / 最近发信 / 首个可发信顺序解析；无可用发信账号或链接非法时回退唤醒主窗口并提示用户。
+
 ### 应用偏好设置
 
 | MailxClient 方法 | Tauri 命令与参数 | 核心组件 | 成功结果 |

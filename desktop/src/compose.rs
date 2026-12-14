@@ -434,7 +434,7 @@ pub(crate) async fn open_agent_draft(
     open_checked_draft(app, state, id, false, Some(account_id), None).await
 }
 
-async fn open_checked_draft(
+pub(crate) async fn open_checked_draft(
     app: &AppHandle,
     state: &DesktopState,
     id: uuid::Uuid,
@@ -497,6 +497,8 @@ fn dismiss_composer(window: WebviewWindow) -> Result<(), AppError> {
         .hide()
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
     let app = window.app_handle().clone();
+    #[cfg(target_os = "macos")]
+    crate::tray::refresh(&app);
     let label = window.label().to_owned();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(CLOSE_SETTLE).await;
@@ -598,6 +600,8 @@ fn open_composer(
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.unminimize();
         let _ = existing.show();
+        #[cfg(target_os = "macos")]
+        crate::tray::refresh(app);
         return existing.set_focus();
     }
     let slot = composer_windows(app).len();
@@ -618,19 +622,31 @@ fn open_composer(
     );
     let builder = match placement(app, slot) {
         Some((x, y)) => builder.position(x, y),
-        None => builder,
+        None => builder.center(),
     };
     let window = builder.build()?;
     window_chrome::watch_state(&window);
     watch_close(&window);
     window.show()?;
+    #[cfg(target_os = "macos")]
+    crate::tray::refresh(app);
     crate::app_menu::windows_changed(app);
     window.set_focus()
+}
+
+fn should_cascade_from_main(visible: bool, minimized: bool) -> bool {
+    visible && !minimized
 }
 
 /// Logical position for the next composer, relative to the main window.
 fn placement(app: &AppHandle, slot: usize) -> Option<(f64, f64)> {
     let main = app.get_webview_window(MAIN_WINDOW)?;
+    if !should_cascade_from_main(
+        main.is_visible().unwrap_or(false),
+        main.is_minimized().unwrap_or(false),
+    ) {
+        return None;
+    }
     let scale = main.scale_factor().ok()?;
     let origin = main.outer_position().ok()?;
     let monitor = main.current_monitor().ok().flatten().map(|monitor| {
@@ -1034,5 +1050,13 @@ mod tests {
             })))
             .is_err()
         );
+    }
+
+    #[test]
+    fn only_visible_unminimized_main_window_anchors_composer_cascade() {
+        assert!(should_cascade_from_main(true, false));
+        assert!(!should_cascade_from_main(true, true));
+        assert!(!should_cascade_from_main(false, false));
+        assert!(!should_cascade_from_main(false, true));
     }
 }

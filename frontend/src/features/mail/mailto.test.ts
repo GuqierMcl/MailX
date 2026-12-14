@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { isValidDraftAddress, parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
+import { isValidDraftAddress, parseMailtoUrl, sanitizeDraftRecipient, type ComposePrefill } from './mailto'
+import sharedVectors from './__fixtures__/mailto-vectors.json'
 
 describe('mailto parsing and draft recipient sanitization', () => {
+  it('matches the shared mailto vector fixture used by mailx-core', () => {
+    for (const vector of sharedVectors as { name: string; input: string; expected: ComposePrefill | null }[]) {
+      expect(parseMailtoUrl(vector.input), vector.name).toEqual(vector.expected)
+    }
+  })
   it('validates and sanitizes recipient addresses to match core draft rules', () => {
     expect(isValidDraftAddress('alice@example.com')).toBe(true)
     expect(isValidDraftAddress('user+tag@sub.example.com')).toBe(true)

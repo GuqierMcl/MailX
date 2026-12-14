@@ -467,18 +467,25 @@ impl Storage {
     }
 
     pub(crate) fn account_identities(&self) -> Result<Vec<AccountIdentity>, AppError> {
-        let mut statement = self.db.prepare(
-            "SELECT id, display_name, email_address FROM accounts ORDER BY created_at, id",
-        )?;
-        Ok(statement
-            .query_map([], |row| {
-                Ok(AccountIdentity {
-                    id: row.get(0)?,
-                    display_name: row.get(1)?,
-                    email_address: row.get(2)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?)
+        let rows: Vec<(String, String, String)> = {
+            let mut statement = self.db.prepare(
+                "SELECT id, display_name, email_address FROM accounts ORDER BY created_at, id",
+            )?;
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut identities = Vec::with_capacity(rows.len());
+        for (id, display_name, email_address) in rows {
+            let can_send = self.account_capabilities(&id)?.supports_send;
+            identities.push(AccountIdentity {
+                id,
+                display_name,
+                email_address,
+                can_send,
+            });
+        }
+        Ok(identities)
     }
 
     pub(crate) fn account_revision(&self, id: &str) -> Result<u32, AppError> {

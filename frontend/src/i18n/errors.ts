@@ -14,6 +14,7 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
   if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string') {
     const code = failure.code as keyof typeof messages
     if ('field' in failure && failure.field === 'autostart') return t('settings:autostartSystemError')
+    if ('field' in failure && failure.field === 'defaultMail') return t('settings:defaultMailSystemError')
     if (code === 'validation' && 'field' in failure && typeof failure.field === 'string') {
       const field = failure.field
       if (field === 'ews.url') return t('accounts:ewsInvalidUrl')

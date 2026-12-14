@@ -30,6 +30,8 @@ struct Inner {
     initialization_in_flight: AtomicBool,
     /// Called each time the core becomes ready (also after a retry).
     ready_hooks: Mutex<Vec<ReadyHook>>,
+    /// Called when core startup transitions to `Failed`.
+    failed_hooks: Mutex<Vec<ReadyHook>>,
     attachment_reveals: crate::attachment_save::RevealStore,
     staged_backups: crate::attachment_save::RevealStore,
 }
@@ -59,6 +61,7 @@ impl DesktopState {
             startup: Mutex::new(StartupStatus::Initializing { revision: 1 }),
             initialization_in_flight: AtomicBool::new(false),
             ready_hooks: Mutex::new(Vec::new()),
+            failed_hooks: Mutex::new(Vec::new()),
             attachment_reveals: crate::attachment_save::RevealStore::default(),
             staged_backups: crate::attachment_save::RevealStore::default(),
         }))
@@ -84,6 +87,14 @@ impl DesktopState {
     /// that need the core (the local MCP server, the app icon badge).
     pub(crate) fn add_ready_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
         if let Ok(mut hooks) = self.0.ready_hooks.lock() {
+            hooks.push(Arc::new(hook));
+        }
+    }
+
+    /// Registers work to run if core startup fails, so a hidden cold-start
+    /// main window can be revealed to show the error screen.
+    pub(crate) fn add_startup_failed_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
+        if let Ok(mut hooks) = self.0.failed_hooks.lock() {
             hooks.push(Arc::new(hook));
         }
     }
@@ -277,6 +288,12 @@ impl DesktopState {
         Some(self.settings_store().ok()?.get().ok()?.settings.badge)
     }
 
+    /// The compose preferences (`openMode`, `defaultAccountId`), for code
+    /// already off the async runtime. `None` when settings cannot be read.
+    pub(crate) fn compose_settings(&self) -> Option<mailx_core::ComposeSettings> {
+        Some(self.settings_store().ok()?.get().ok()?.settings.compose)
+    }
+
     pub(crate) fn notification_snapshot(&self) -> Option<mailx_core::SettingsSnapshot> {
         self.settings_store().ok()?.get().ok()
     }
@@ -437,6 +454,16 @@ impl DesktopState {
             let hooks = self
                 .0
                 .ready_hooks
+                .lock()
+                .map(|hooks| hooks.clone())
+                .unwrap_or_default();
+            for hook in hooks {
+                hook();
+            }
+        } else {
+            let hooks = self
+                .0
+                .failed_hooks
                 .lock()
                 .map(|hooks| hooks.clone())
                 .unwrap_or_default();

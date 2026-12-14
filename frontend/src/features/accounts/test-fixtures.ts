@@ -58,12 +58,15 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
   let preferences: import('@/generated/accounts').AppSettings = { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
   let settingsRevision = 0
   let autostart = { enabled: false, available: true }
+  let defaultMailClient = { isDefault: false, available: true, opensSystemSettings: false }
   const settingsSnapshot = () => ({ settings: preferences, effectiveLocale: preferences.general.language === 'en' ? 'en' as const : 'zh-CN' as const, revision: settingsRevision, stored: true, recovered: false })
   let mcpAgents = mockMcpAgents({ command: '/opt/MailX/mailx-mcp', args: ['--discovery', '/data/mcp-discovery.json'], display: { command: '/opt/MailX/mailx-mcp', discovery: '~/data/mcp-discovery.json' } })
   return {
     available: true,
     getAutostart: vi.fn<MailxClient['getAutostart']>().mockImplementation(async () => ({ ...autostart })),
     setAutostart: vi.fn<MailxClient['setAutostart']>().mockImplementation(async (enabled) => (autostart = { enabled, available: true })),
+    getDefaultMailClient: vi.fn<MailxClient['getDefaultMailClient']>().mockImplementation(async () => ({ ...defaultMailClient })),
+    setDefaultMailClient: vi.fn<MailxClient['setDefaultMailClient']>().mockImplementation(async () => (defaultMailClient = { ...defaultMailClient, isDefault: true })),
     getStartupStatus: vi.fn<MailxClient['getStartupStatus']>().mockResolvedValue(startup),
     retryStartup: vi.fn<MailxClient['retryStartup']>().mockResolvedValue(startup),
     listAccounts: vi.fn<MailxClient['listAccounts']>().mockResolvedValue(rows),

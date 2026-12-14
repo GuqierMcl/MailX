@@ -43,6 +43,8 @@ const FORBIDDEN_DESKTOP_ONLY_HOST_PREFIXES = ["server/src/", "mobile-ffi/src/"];
 export const FORBIDDEN_DESKTOP_ONLY_RPC_COMMANDS = new Set([
   "autostart_get",
   "autostart_set",
+  "default_mail_get",
+  "default_mail_set",
   "window_get_chrome",
   "window_perform",
   "window_set_theme",

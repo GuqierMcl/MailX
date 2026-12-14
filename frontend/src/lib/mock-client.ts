@@ -3250,6 +3250,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     getMcpStatus: async () => structuredClone(mcpStatus),
     getAutostart: async () => ({ enabled: false, available: false }),
     setAutostart: async () => { throw new MailxClientError({ code: 'hostUnavailable', message: '', field: null }) },
+    getDefaultMailClient: async () => ({ isDefault: false, available: false, opensSystemSettings: false }),
+    setDefaultMailClient: async () => { throw new MailxClientError({ code: 'hostUnavailable', message: '', field: null }) },
     async setMcpEnabled(enabled) {
       settings = {
         ...settings,

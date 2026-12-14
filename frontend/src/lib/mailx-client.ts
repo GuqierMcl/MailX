@@ -225,6 +225,14 @@ export interface AutostartSnapshot {
   available: boolean
 }
 
+/** Current-user OS default email (`mailto:`) handler status, managed only by the desktop host. */
+export interface DefaultMailClientSnapshot {
+  isDefault: boolean
+  available: boolean
+  /** True on Windows where setting the default opens OS Settings for user confirmation. */
+  opensSystemSettings: boolean
+}
+
 export type BodyImageSource =
   | { kind: 'part'; cid: string }
   | { kind: 'partIndex'; index: number }
@@ -580,6 +588,8 @@ export interface MailxClient {
   clearDownloadDirectory(): Promise<SettingsSnapshot>
   getAutostart(): Promise<AutostartSnapshot>
   setAutostart(enabled: boolean): Promise<AutostartSnapshot>
+  getDefaultMailClient(): Promise<DefaultMailClientSnapshot>
+  setDefaultMailClient(): Promise<DefaultMailClientSnapshot>
   /** Resolves once the host event listener is registered. */
   onSettingsChanged(listener: (change: { revision: number }) => void): Promise<() => void>
   /** Shows a sample notification with the saved notification settings. */
@@ -1030,6 +1040,8 @@ export function createDesktopClient(): MailxClient {
     clearDownloadDirectory: () => call<SettingsSnapshot>('settings_clear_download_directory'),
     getAutostart: () => call<AutostartSnapshot>('autostart_get'),
     setAutostart: (enabled) => call<AutostartSnapshot>('autostart_set', { enabled }),
+    getDefaultMailClient: () => call<DefaultMailClientSnapshot>('default_mail_get'),
+    setDefaultMailClient: () => call<DefaultMailClientSnapshot>('default_mail_set'),
     testNotification: () => call<void>('notifications_test'),
     previewSound: (sound) => call<void>('notifications_preview_sound', { sound }),
     onNotificationOpen(listener, onReady) {

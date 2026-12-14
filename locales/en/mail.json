@@ -154,6 +154,7 @@
   "emailAddressCopied": "Email address copied",
   "copyEmailAddressFailed": "Could not copy email address",
   "invalidMailtoLink": "Could not open this mail link",
+  "noSendableAccountForMailto": "Add an account that can send email before opening this mail link",
   "addressCardLabel": "Contact card for {{address}}",
   "addressCardCompose": "Compose email",
   "addressCardSearchMail": "Search mail with this address",

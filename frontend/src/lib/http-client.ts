@@ -38,6 +38,7 @@ import {
   MailxClientError,
   type AttachmentSaveOutcome,
   type AutostartSnapshot,
+  type DefaultMailClientSnapshot,
   type BodyActionItemRequest,
   type BodyLinkIdentity,
   type BodyLinkRequest,
@@ -690,6 +691,8 @@ export function createHttpClient(): MailxClient {
     // `available: false` is the whole answer: a browser cannot register autostart.
     getAutostart: async (): Promise<AutostartSnapshot> => ({ enabled: false, available: false }),
     setAutostart: async (): Promise<AutostartSnapshot> => ({ enabled: false, available: false }),
+    getDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
+    setDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
     onSettingsChanged: async (listener) => sse.subscribe<{ revision: number }>(HOST_EVENTS.settingsChanged, listener),
     // The browser shows no notifications of its own, so both fail rather than
     // let the settings pane report a sample that was never delivered.

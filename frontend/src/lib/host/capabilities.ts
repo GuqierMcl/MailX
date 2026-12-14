@@ -13,6 +13,7 @@ export type Capability =
   | 'unreadBadge'
   | 'trayFlash'
   | 'autostart'
+  | 'defaultMailClient'
   | 'systemNotification'
   | 'nativeSaveDialog'
   | 'revealInFileManager'
@@ -39,6 +40,7 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   unreadBadge: 'full',
   trayFlash: 'partial',
   autostart: 'full',
+  defaultMailClient: 'full',
   systemNotification: 'full',
   nativeSaveDialog: 'full',
   revealInFileManager: 'full',
@@ -61,6 +63,7 @@ const BROWSER: Record<Capability, CapabilityState> = {
   unreadBadge: 'none',
   trayFlash: 'none',
   autostart: 'none',
+  defaultMailClient: 'none',
   systemNotification: 'none',
   nativeSaveDialog: 'none',
   revealInFileManager: 'none',

@@ -1,0 +1,136 @@
+[
+  {
+    "name": "basic single recipient",
+    "input": "mailto:alice@example.com",
+    "expected": {
+      "to": [{ "name": null, "address": "alice@example.com" }],
+      "cc": [],
+      "bcc": [],
+      "subject": "",
+      "bodyHtml": ""
+    }
+  },
+  {
+    "name": "uppercase scheme preserves literal plus signs per RFC 6068",
+    "input": "  MAILTO:user+tag@example.com?SUBJECT=A%2BB+C&body=Line%201%2B2  ",
+    "expected": {
+      "to": [{ "name": null, "address": "user+tag@example.com" }],
+      "cc": [],
+      "bcc": [],
+      "subject": "A+B+C",
+      "bodyHtml": "<p>Line 1+2</p>"
+    }
+  },
+  {
+    "name": "quoted display names with commas, semicolons, escaped quotes, cc, bcc, dedupe, fragment",
+    "input": "mailto:%22Doe%2C%20Alice%20%5C%22A%5C%22%22%20%3Calice%40example.com%3E,%20Bob%20%3Cbob%40example.com%3E?to=ALICE@example.com&cc=carol@example.com;%20dave@example.com&bcc=eve@example.com;EVE@example.com#section",
+    "expected": {
+      "to": [
+        { "name": "Doe, Alice \"A\"", "address": "alice@example.com" },
+        { "name": "Bob", "address": "bob@example.com" }
+      ],
+      "cc": [
+        { "name": null, "address": "carol@example.com" },
+        { "name": null, "address": "dave@example.com" }
+      ],
+      "bcc": [{ "name": null, "address": "eve@example.com" }],
+      "subject": "",
+      "bodyHtml": ""
+    }
+  },
+  {
+    "name": "subject control characters and body html escaping with blank lines",
+    "input": "mailto:alice@example.com?subject=Hello%0d%0aWorld&body=%3Cscript%3Ealert('x')%3C/script%3E%0d%0a%0d%0aLine%20%26%20%222%22",
+    "expected": {
+      "to": [{ "name": null, "address": "alice@example.com" }],
+      "cc": [],
+      "bcc": [],
+      "subject": "Hello  World",
+      "bodyHtml": "<p>&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;</p><p></p><p>Line &amp; &quot;2&quot;</p>"
+    }
+  },
+  {
+    "name": "body keeps tab and strips C0/C1 control chars",
+    "input": "mailto:alice@example.com?body=Col1%09Col2%00%07%7F%C2%85%0DLine2",
+    "expected": {
+      "to": [{ "name": null, "address": "alice@example.com" }],
+      "cc": [],
+      "bcc": [],
+      "subject": "",
+      "bodyHtml": "<p>Col1\tCol2</p><p>Line2</p>"
+    }
+  },
+  {
+    "name": "malformed percent escapes preserve literal percent and decode adjacent valid UTF-8",
+    "input": "mailto:alice@example.com?subject=100%discount%20%FF%E4%B8%AD%E4%B8",
+    "expected": {
+      "to": [{ "name": null, "address": "alice@example.com" }],
+      "cc": [],
+      "bcc": [],
+      "subject": "100%discount %FF中%E4%B8",
+      "bodyHtml": ""
+    }
+  },
+  {
+    "name": "ignores attach and unknown parameters",
+    "input": "mailto:alice@example.com?attach=%2Fetc%2Fpasswd&attachment=C%3A%5Csecret.txt&x-custom=1&subject=Safe",
+    "expected": {
+      "to": [{ "name": null, "address": "alice@example.com" }],
+      "cc": [],
+      "bcc": [],
+      "subject": "Safe",
+      "bodyHtml": ""
+    }
+  },
+  {
+    "name": "query-only subject without recipients is still usable",
+    "input": "mailto:?subject=Share%20this&body=Hello",
+    "expected": {
+      "to": [],
+      "cc": [],
+      "bcc": [],
+      "subject": "Share this",
+      "bodyHtml": "<p>Hello</p>"
+    }
+  },
+  {
+    "name": "only first non-empty subject and first non-empty body win",
+    "input": "mailto:alice@example.com?subject=%20&subject=First&subject=Second&body=%20%20&body=Body1&body=Body2",
+    "expected": {
+      "to": [{ "name": null, "address": "alice@example.com" }],
+      "cc": [],
+      "bcc": [],
+      "subject": "First",
+      "bodyHtml": "<p>Body1</p>"
+    }
+  },
+  {
+    "name": "display name whitespace normalization and invalid addresses dropped",
+    "input": "mailto:%20Alice%0d%0a%09Bob%20%3Calice%40example.com%3E,bad..dot@example.com,not-an-address,good@sub.example.com",
+    "expected": {
+      "to": [
+        { "name": "Alice Bob", "address": "alice@example.com" },
+        { "name": null, "address": "good@sub.example.com" }
+      ],
+      "cc": [],
+      "bcc": [],
+      "subject": "",
+      "bodyHtml": ""
+    }
+  },
+  {
+    "name": "rejects non-mailto URL",
+    "input": "https://example.com",
+    "expected": null
+  },
+  {
+    "name": "rejects empty mailto URL",
+    "input": "mailto:",
+    "expected": null
+  },
+  {
+    "name": "rejects mailto URL with only attach or whitespace body",
+    "input": "mailto:invalid-address?attach=%2Fetc%2Fpasswd&body=%20%20",
+    "expected": null
+  }
+]

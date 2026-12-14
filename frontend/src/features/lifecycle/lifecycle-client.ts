@@ -21,7 +21,7 @@ export type LifecycleSnapshot = {
   quitTimedOut: boolean
 }
 export type CloseAction = 'background' | 'quit' | 'cancel'
-export type DesktopAction = 'settings' | 'compose' | { menuCommand: CommandId }
+export type DesktopAction = 'settings' | 'compose' | { menuCommand: CommandId } | { mailto: string }
 export type CloseChoice = { requestId: number; action: CloseAction; remember: boolean }
 
 /** Only the trusted main window owns application lifecycle controls. */

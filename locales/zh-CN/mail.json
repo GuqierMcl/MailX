@@ -154,6 +154,7 @@
   "emailAddressCopied": "已复制邮箱地址",
   "copyEmailAddressFailed": "无法复制邮箱地址",
   "invalidMailtoLink": "无法识别此邮件链接",
+  "noSendableAccountForMailto": "请先添加一个可发信的邮箱账号，再打开此邮件链接",
   "addressCardLabel": "{{address}} 联系人卡片",
   "addressCardCompose": "撰写邮件",
   "addressCardSearchMail": "搜索相关邮件",

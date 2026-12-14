@@ -39,6 +39,23 @@ describe('desktop client boundary', () => {
     expect(invoke).toHaveBeenNthCalledWith(2, 'autostart_set', { enabled: true })
   })
 
+  it('manages default email client registration through host commands with no caller-supplied arguments', async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      ok: true,
+      data: { isDefault: false, available: true, opensSystemSettings: true },
+      requestId: 'request',
+    })
+    const client = createDesktopClient()
+    await expect(client.getDefaultMailClient()).resolves.toEqual({
+      isDefault: false,
+      available: true,
+      opensSystemSettings: true,
+    })
+    await client.setDefaultMailClient()
+    expect(invoke).toHaveBeenNthCalledWith(1, 'default_mail_get', undefined)
+    expect(invoke).toHaveBeenNthCalledWith(2, 'default_mail_set', undefined)
+  })
+
   it('undoes only the archive receipt issued by the host', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'request' })
     await createDesktopClient().undoArchive('receipt-1')

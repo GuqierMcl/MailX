@@ -141,7 +141,7 @@ function splitRecipients(raw: string): string[] {
 function parseRecipientToken(token: string): MailAddress | null {
   const trimmed = token.trim()
   if (!trimmed) return null
-  const angleMatch = /^(.*?)<([^<>]+)>$/.exec(trimmed)
+  const angleMatch = /^(.*?)<([^<>]+)>$/s.exec(trimmed)
   if (angleMatch) {
     let rawName = angleMatch[1].trim()
     if (rawName.length >= 2 && rawName.startsWith('"') && rawName.endsWith('"')) {
