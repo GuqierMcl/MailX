@@ -1,9 +1,39 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, EmailDetail, EmailSummary } from '@/generated/accounts'
+import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import type { Account, AccountSyncState, BodyFailureCode, EmailDetail, EmailSummary } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import type { BodyDownloadQueue } from './body-download-queue'
+
+export const BODY_AUTO_RETRY_COOLDOWN_MS = 15_000
+const MAX_TRACKED_BODY_ATTEMPTS = 512
+const clientBodyAttempts = new WeakMap<QueryClient, Map<string, number>>()
+
+function bodyAttempts(queryClient: QueryClient) {
+  let map = clientBodyAttempts.get(queryClient)
+  if (!map) {
+    map = new Map<string, number>()
+    clientBodyAttempts.set(queryClient, map)
+  }
+  return map
+}
+
+function recordBodyAttempt(attempts: Map<string, number>, flight: string, now: number) {
+  attempts.delete(flight)
+  if (attempts.size >= MAX_TRACKED_BODY_ATTEMPTS) {
+    for (const [key, timestamp] of attempts) {
+      if (now - timestamp >= BODY_AUTO_RETRY_COOLDOWN_MS || attempts.size >= MAX_TRACKED_BODY_ATTEMPTS) {
+        attempts.delete(key)
+      }
+      if (attempts.size < MAX_TRACKED_BODY_ATTEMPTS) break
+    }
+  }
+  attempts.set(flight, now)
+}
+
+export function isRetryableBodyFailure(failure: BodyFailureCode | null | undefined) {
+  return failure == null || failure === 'network' || failure === 'protocol' || failure === 'storage'
+}
 
 // The prefix still supports invalidating email(id); the suffix prevents an old
 // account revision or worker generation from populating the new reader's cache.
@@ -28,7 +58,7 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   const identity = opened ? identities.get(opened.accountId) ?? '' : ''
   const id = opened?.id ?? ''
   const key = useMemo(() => [...mailKeys.email(id), identity] as const, [id, identity])
-  const attempted = useRef(new Set<string>())
+  const attempts = bodyAttempts(queryClient)
   const flights = useRef(new Set<string>())
   const current = useRef(identities)
   useLayoutEffect(() => { current.current = identities })
@@ -57,6 +87,7 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
         email.summary.id !== input.email.summary.id || email.summary.accountId !== input.email.summary.accountId ||
         email.summary.folderId !== input.email.summary.folderId) return
       queryClient.setQueryData(input.key, email)
+      if (email.summary.bodyState === 'ready' && email.body) attempts.delete(input.flight)
       // Invalidation retains all loaded infinite-query pages and their cursors.
       await queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     },
@@ -77,15 +108,19 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   const download = useCallback(() => {
     if (!detail.data || !identity || pending) return
     if (flights.current.has(flightKey)) return
-    attempted.current.add(flightKey)
+    recordBodyAttempt(attempts, flightKey, Date.now())
     flights.current.add(flightKey)
     mutate({ email: detail.data, identity, key, flight: flightKey })
-  }, [detail.data, identity, pending, flightKey, key, mutate])
+  }, [attempts, detail.data, identity, pending, flightKey, key, mutate])
   useEffect(() => {
     const state = detail.data?.summary.bodyState
     const canAutoDownload = detail.data?.summary.offlineState !== 'bodyUnavailable'
-    if ((state === 'missing' || state === 'fetching') && canAutoDownload && !pending && !attempted.current.has(flightKey)) download()
-  }, [detail.data, pending, flightKey, download])
+    const lastAttemptAt = attempts.get(flightKey)
+    const cooledDown = lastAttemptAt === undefined || Date.now() - lastAttemptAt >= BODY_AUTO_RETRY_COOLDOWN_MS
+    const retryableFailure = state === 'failed' && isRetryableBodyFailure(detail.data?.bodyFailure)
+    if (canAutoDownload && !pending && cooledDown &&
+      (state === 'missing' || state === 'fetching' || retryableFailure)) download()
+  }, [attempts, detail.data, pending, flightKey, download])
 
   // The message is the single source for what the reader shows, flags included:
   // the core returns the same read, starred and waiting-change values the list
@@ -116,7 +151,7 @@ export function useConversationCardBody({
 }) {
   const queryClient = useQueryClient()
   const key = useMemo(() => [...mailKeys.email(message.id), identity] as const, [message.id, identity])
-  const attempted = useRef(new Set<string>())
+  const attempts = bodyAttempts(queryClient)
   const flightAbort = useRef<AbortController | null>(null)
   const latestIdentity = useRef(identity)
   useLayoutEffect(() => { latestIdentity.current = identity })
@@ -146,10 +181,14 @@ export function useConversationCardBody({
         email.summary.accountId !== input.email.summary.accountId ||
         email.summary.folderId !== input.email.summary.folderId) return
       queryClient.setQueryData(input.key, email)
+      if (email.summary.bodyState === 'ready' && email.body) attempts.delete(input.flight)
       await queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     },
     onError: async (error, input) => {
-      if (error instanceof DOMException && error.name === 'AbortError') return
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        attempts.delete(input.flight)
+        return
+      }
       await queryClient.cancelQueries({ queryKey: input.key, exact: true })
       if (latestIdentity.current !== input.identity) return
       queryClient.setQueryData(input.key, {
@@ -166,21 +205,25 @@ export function useConversationCardBody({
 
   const download = useCallback(() => {
     if (!detail.data || !identity || pending) return
-    attempted.current.add(flightId)
+    recordBodyAttempt(attempts, flightId, Date.now())
     flightAbort.current?.abort()
     const controller = new AbortController()
     flightAbort.current = controller
     mutate({ email: detail.data, identity, key, flight: flightId, priority, signal: controller.signal })
-  }, [detail.data, identity, pending, flightId, mutate, key, priority])
+  }, [attempts, detail.data, identity, pending, flightId, mutate, key, priority])
 
   useEffect(() => {
     if (!enabled) return
     const state = detail.data?.summary.bodyState
     const canAutoDownload = detail.data?.summary.offlineState !== 'bodyUnavailable'
-    if ((state === 'missing' || state === 'fetching') && canAutoDownload && !attempted.current.has(flightId)) {
+    const lastAttemptAt = attempts.get(flightId)
+    const cooledDown = lastAttemptAt === undefined || Date.now() - lastAttemptAt >= BODY_AUTO_RETRY_COOLDOWN_MS
+    const retryableFailure = state === 'failed' && isRetryableBodyFailure(detail.data?.bodyFailure)
+    if (canAutoDownload && !pending && cooledDown &&
+      (state === 'missing' || state === 'fetching' || retryableFailure)) {
       download()
     }
-  }, [enabled, detail.data, flightId, download])
+  }, [attempts, enabled, detail.data, pending, flightId, download])
 
   return { detail, email: detail.data ?? null, pending, download }
 }
