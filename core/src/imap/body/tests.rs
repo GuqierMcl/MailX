@@ -37,6 +37,17 @@ async fn complete_message_is_binary_safe_and_uses_peek() {
 }
 
 #[tokio::test]
+async fn flag_updates_do_not_interrupt_body_fetch() {
+    let mut reply = b"* 7 FETCH (UID 42 FLAGS (\\Seen))\r\n".to_vec();
+    reply.extend(response(
+        b"fixture",
+        b"* 8 FETCH (FLAGS ())\r\n* 9 FETCH (UID 99 FLAGS (\\Flagged) MODSEQ (123))\r\nB1 OK\r\n",
+    ));
+    let fetched = scripted_fetch(reply, Limits::default()).await.unwrap();
+    assert_eq!(fetched.as_deref(), Some(b"fixture".as_slice()));
+}
+
+#[tokio::test]
 async fn notification_payload_limit_rejects_declaration_even_when_standard_body_limit_allows_it() {
     let limit = crate::mail::verification_code::MAX_EML_BYTES;
     let reply = format!("* 7 FETCH (UID 42 BODY[] {{{}}}\r\n", limit + 1);
@@ -159,11 +170,13 @@ async fn rejects_wrong_missing_duplicate_uids_and_incomplete_sections() {
 }
 
 #[tokio::test]
-async fn rejects_repeated_and_multiple_message_responses() {
+async fn rejects_repeated_bodies_and_extra_fetches_other_than_flag_updates() {
     for second in [
         "* 7 FETCH (UID 42 BODY[] {3}\r\nabc)\r\n",
         "* 7 FETCH (UID 42 BODY[] {3}\r\ndef)\r\n",
         "* 8 FETCH (UID 43 BODY[] {3}\r\nabc)\r\n",
+        "* 7 FETCH (UID 42 FLAGS (\\Seen) RFC822.SIZE 12)\r\n",
+        "* 8 FETCH (UID 43 FLAGS (\\Seen) BODY[] {3}\r\nabc)\r\n",
     ] {
         let mut reply = response(b"abc", b"");
         reply.extend_from_slice(second.as_bytes());
