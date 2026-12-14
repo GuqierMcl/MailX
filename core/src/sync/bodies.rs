@@ -1014,7 +1014,7 @@ async fn run(
                 if result.is_ok() || attempt == attempts || !result.as_ref().is_err_and(retryable) {
                     break;
                 }
-                retry_pause(attempt).await;
+                retry_pause(attempt, token.id).await;
                 if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
                     return FlightOutcome::Err(error);
                 }
@@ -1112,7 +1112,7 @@ async fn run(
                     {
                         break;
                     }
-                    retry_pause(attempt).await;
+                    retry_pause(attempt, token.id).await;
                     if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
                         return FlightOutcome::Err(error);
                     }
@@ -1207,17 +1207,21 @@ async fn fetch_ews(
 fn retryable(error: &ImapError) -> bool {
     match error {
         ImapError::Timeout | ImapError::OAuthRejected | ImapError::Protocol(_) => true,
-        ImapError::Net(error) => !matches!(error, crate::net::NetError::Certificate(_)),
+        ImapError::Net(error) => {
+            !matches!(error, crate::net::NetError::Certificate(_)) && !error.is_tls_incompatible()
+        }
         _ => false,
     }
 }
 
-async fn retry_pause(attempt: u32) {
+async fn retry_pause(attempt: u32, token_id: Uuid) {
+    let index = attempt.saturating_sub(1) as usize;
+    let seed = (token_id.as_u128() as u64).wrapping_add(u64::from(attempt) * 31);
     #[cfg(test)]
-    let base = [10, 25][attempt.saturating_sub(1) as usize];
+    let delay_ms = [10_u64, 25].get(index).copied().unwrap_or(25) + (seed % 5);
     #[cfg(not(test))]
-    let base = [80, 200][attempt.saturating_sub(1) as usize];
-    tokio::time::sleep(Duration::from_millis(base + u64::from(attempt * 3))).await;
+    let delay_ms = [80_u64, 200].get(index).copied().unwrap_or(200) + (seed % 40);
+    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
 }
 
 async fn connect(

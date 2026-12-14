@@ -883,6 +883,13 @@ async fn connection_failures_persist_only_controlled_codes_and_retry_can_succeed
             false,
         ),
         (
+            ImapError::Net(crate::net::NetError::Tls(
+                "no TLS parameters in common with the server".into(),
+            )),
+            BodyFailureCode::Network,
+            false,
+        ),
+        (
             ImapError::Net(crate::net::NetError::Connect("private-marker".into())),
             BodyFailureCode::Network,
             true,
