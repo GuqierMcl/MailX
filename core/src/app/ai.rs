@@ -354,25 +354,69 @@ impl AiService {
         self.blocking(|this| this.state_now()).await
     }
 
-    /// The route for a request: through the AI proxy when it is wanted and
-    /// set, otherwise direct. A proxy password that cannot be read fails the
-    /// request; it never goes out unsigned.
+    /// The route for a request: follows `ai_route` (`Inherit` resolves through
+    /// `AppSettings.network.route`, `Direct` connects directly, `Proxy` uses the
+    /// AI proxy when `use_proxy` is enabled). A proxy password that cannot be
+    /// read fails the request; it never goes out unsigned.
     async fn route(
         self: &Arc<Self>,
         ai_route: &ServiceRoute,
         use_proxy: bool,
+        target_base_url: Option<&str>,
     ) -> Result<NetRoute, AppError> {
-        if !use_proxy {
-            return Ok(NetRoute::default());
+        match ai_route {
+            ServiceRoute::Direct => Ok(NetRoute::default()),
+            ServiceRoute::Proxy { .. } => {
+                if !use_proxy {
+                    return Ok(NetRoute::default());
+                }
+                let password = if ai_route.needs_password() {
+                    let secrets = self.secrets.clone();
+                    self.blocking(move |_| Ok(secrets.get(PROXY_PASSWORD_SECRET)?))
+                        .await?
+                } else {
+                    None
+                };
+                Ok(ai_route.net_route_with_default(
+                    password,
+                    &crate::settings::DefaultNetworkRoute::Direct,
+                    None,
+                ))
+            }
+            ServiceRoute::Inherit => {
+                let default_route = self
+                    .blocking(|this| Ok(this.settings.get()?.settings.network.route))
+                    .await?;
+                match &default_route {
+                    crate::settings::DefaultNetworkRoute::Direct => Ok(NetRoute::default()),
+                    crate::settings::DefaultNetworkRoute::System => Ok(NetRoute::system(false)),
+                    crate::settings::DefaultNetworkRoute::Custom { .. } => {
+                        if !use_proxy
+                            && target_base_url.is_some_and(|raw| {
+                                url::Url::parse(raw)
+                                    .ok()
+                                    .and_then(|u| {
+                                        u.host_str().map(crate::net::system_proxy::is_loopback_host)
+                                    })
+                                    .unwrap_or(false)
+                            })
+                        {
+                            return Ok(NetRoute::default());
+                        }
+                        let password = if default_route.needs_password() {
+                            let secrets = self.secrets.clone();
+                            self.blocking(move |_| {
+                                Ok(secrets.get(crate::settings::NETWORK_PROXY_PASSWORD_SECRET)?)
+                            })
+                            .await?
+                        } else {
+                            None
+                        };
+                        Ok(default_route.net_route(password, false))
+                    }
+                }
+            }
         }
-        let password = if ai_route.needs_password() {
-            let secrets = self.secrets.clone();
-            self.blocking(move |_| Ok(secrets.get(PROXY_PASSWORD_SECRET)?))
-                .await?
-        } else {
-            None
-        };
-        Ok(ai_route.net_route(password))
     }
 
     // ------------------------------------------------------ connections
@@ -915,7 +959,9 @@ impl AiService {
         extra_headers: &[(String, String)],
         ai_route: &ServiceRoute,
     ) -> Result<Option<Vec<ProviderModel>>, AppError> {
-        let route = self.route(ai_route, target.use_proxy).await?;
+        let route = self
+            .route(ai_route, target.use_proxy, Some(&target.base_url))
+            .await?;
         let endpoint = Endpoint {
             thinking: None,
             protocol: target.protocol,
@@ -1083,7 +1129,9 @@ impl AiService {
             return Err(AppError::validation("modelId"));
         }
         let (connection, key, headers, ai_route) = self.load(connection_id).await?;
-        let route = self.route(&ai_route, connection.use_proxy).await?;
+        let route = self
+            .route(&ai_route, connection.use_proxy, Some(&connection.base_url))
+            .await?;
         let endpoint = Endpoint {
             thinking: None,
             protocol: connection.protocol,
@@ -1113,7 +1161,9 @@ impl AiService {
             return Err(AppError::validation("modelId"));
         }
         let (connection, key, headers, ai_route) = self.load(connection_id).await?;
-        let route = self.route(&ai_route, connection.use_proxy).await?;
+        let route = self
+            .route(&ai_route, connection.use_proxy, Some(&connection.base_url))
+            .await?;
         let endpoint = Endpoint {
             thinking: None,
             protocol: connection.protocol,
@@ -1203,7 +1253,9 @@ impl AiService {
                 ))
             })
             .await?;
-        let route = self.route(&ai_route, connection.use_proxy).await?;
+        let route = self
+            .route(&ai_route, connection.use_proxy, Some(&connection.base_url))
+            .await?;
         Ok(AiModelTarget::new(
             AiConsent {
                 connection_id: connection.id,
@@ -1376,7 +1428,9 @@ impl AiService {
                 ))
             })
             .await?;
-        let route = self.route(&ai_route, connection.use_proxy).await?;
+        let route = self
+            .route(&ai_route, connection.use_proxy, Some(&connection.base_url))
+            .await?;
         Ok(AiModelTarget::new(
             AiConsent {
                 connection_id: connection.id,
@@ -1437,7 +1491,9 @@ impl AiService {
                 ))
             })
             .await?;
-        let route = self.route(&ai_route, connection.use_proxy).await?;
+        let route = self
+            .route(&ai_route, connection.use_proxy, Some(&connection.base_url))
+            .await?;
         Ok(AiModelTarget::new(
             AiConsent {
                 connection_id: connection.id,
@@ -1492,7 +1548,7 @@ impl AiService {
         cached: Option<Arc<catalog::CatalogData>>,
     ) -> Result<Arc<catalog::CatalogData>, AppError> {
         let ai_route = self.blocking(|this| this.ai_settings()).await?.route;
-        let route = self.route(&ai_route, true).await?;
+        let route = self.route(&ai_route, true, None).await?;
         let etag = cached.as_ref().and_then(|data| data.etag.clone());
         let fetched = catalog::fetch(&route, &self.catalog_url, etag.as_deref())
             .await
@@ -1554,7 +1610,7 @@ impl AiService {
             return Ok(found);
         }
         let ai_route = self.blocking(|this| this.ai_settings()).await?.route;
-        let route = self.route(&ai_route, true).await?;
+        let route = self.route(&ai_route, true, None).await?;
         match icons::fetch(&route, &self.icon_base_url, provider_id).await {
             Ok(svg) => {
                 let (id, stored) = (provider_id.to_owned(), svg.clone());

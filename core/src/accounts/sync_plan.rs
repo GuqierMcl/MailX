@@ -297,8 +297,8 @@ impl AccountService {
         let snapshot = self.storage.load(account_id)?;
         let account = &snapshot.account;
         let route = match &account.route {
-            // The application default route is direct until a default proxy setting exists.
-            RouteConfig::Direct | RouteConfig::Inherit => NetRoute::default(),
+            RouteConfig::Direct => NetRoute::default(),
+            RouteConfig::Inherit => self.resolve_default_net_route(true)?,
             RouteConfig::Custom {
                 proxy_kind,
                 host,
@@ -334,6 +334,7 @@ impl AccountService {
                         port: *port,
                         auth,
                     }),
+                    ..NetRoute::default()
                 }
             }
         };

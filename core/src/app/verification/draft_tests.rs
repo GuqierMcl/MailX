@@ -314,7 +314,8 @@ async fn invalid_new_credentials_return_fixed_validation_without_a_socket() {
 #[tokio::test]
 async fn the_shared_imap_probe_only_authenticates_checks_liveness_and_logs_out() {
     let attempt = request(993, 465);
-    let plan = draft_connection::prepare(attempt.connection).unwrap();
+    let plan =
+        draft_connection::prepare(attempt.connection, crate::net::NetRoute::default()).unwrap();
     let (client, server) = tokio::io::duplex(4096);
     let peer = tokio::spawn(async move {
         let mut peer = BufReader::new(server);

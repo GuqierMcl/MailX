@@ -15,14 +15,14 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::accounts::AccountService;
-use crate::accounts::types::MailConnection;
+use crate::accounts::types::{MailConnection, RouteConfig};
 use crate::ai::AiSettings;
 use crate::error::{AppError, ErrorCode};
 use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
     AppearanceSettings, AssistantSettings, ComposeSettings, GeneralSettings, MailProfile,
-    MailSettings, NowSettings, ProfilesSettings, SecuritySettings, SettingsStore,
-    TranslationProviderId, TranslationSettings,
+    MailSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NowSettings, ProfilesSettings,
+    SecuritySettings, ServiceRoute, SettingsStore, TranslationProviderId, TranslationSettings,
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
@@ -238,6 +238,21 @@ struct TranslationSecretPayload {
     pub api_key: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkSecretPayload {
+    pub password: String,
+}
+
+fn network_secret_key(record_id: &str) -> Option<&'static str> {
+    match record_id {
+        "default" => Some(NETWORK_PROXY_PASSWORD_SECRET),
+        "translation" => Some("mailx/translation/proxy-password"),
+        "ai" => Some("mailx/ai/proxy-password"),
+        _ => None,
+    }
+}
+
 /// Result of collecting all local Layer 1 records ready to merge/encrypt.
 pub struct CollectedLocalState {
     pub records: BTreeMap<String, SyncRecordEnvelope>,
@@ -416,6 +431,9 @@ pub(super) fn collect_local_records(
                 continue;
             }
             acct.id = vault_acct_id.clone();
+            if !categories.network_routes {
+                acct.route = RouteConfig::Inherit;
+            }
             if categories.accounts {
                 let bytes =
                     serde_json::to_vec(&acct).map_err(|_| AppError::new(ErrorCode::Internal))?;
@@ -425,19 +443,31 @@ pub(super) fn collect_local_records(
                     bytes,
                 ));
             }
-            if categories.secrets && acct.oauth_binding.is_none() {
-                let receive_password = recv_ref
-                    .as_deref()
-                    .and_then(|r| secrets.get(r).ok().flatten())
-                    .map(|s| s.expose_secret().to_owned());
-                let submit_password = submit_ref
-                    .as_deref()
-                    .and_then(|r| secrets.get(r).ok().flatten())
-                    .map(|s| s.expose_secret().to_owned());
-                let proxy_password = proxy_ref
-                    .as_deref()
-                    .and_then(|r| secrets.get(r).ok().flatten())
-                    .map(|s| s.expose_secret().to_owned());
+            if categories.secrets {
+                let receive_password = if acct.oauth_binding.is_none() {
+                    recv_ref
+                        .as_deref()
+                        .and_then(|r| secrets.get(r).ok().flatten())
+                        .map(|s| s.expose_secret().to_owned())
+                } else {
+                    None
+                };
+                let submit_password = if acct.oauth_binding.is_none() {
+                    submit_ref
+                        .as_deref()
+                        .and_then(|r| secrets.get(r).ok().flatten())
+                        .map(|s| s.expose_secret().to_owned())
+                } else {
+                    None
+                };
+                let proxy_password = if categories.network_routes {
+                    proxy_ref
+                        .as_deref()
+                        .and_then(|r| secrets.get(r).ok().flatten())
+                        .map(|s| s.expose_secret().to_owned())
+                } else {
+                    None
+                };
                 if receive_password.is_some()
                     || submit_password.is_some()
                     || proxy_password.is_some()
@@ -593,10 +623,19 @@ pub(super) fn collect_local_records(
         }
     }
 
-    // 4. Preferences & AI/Translation API keys
-    if categories.preferences || categories.secrets {
+    // 4. Preferences, opt-in Network Routes & AI/Translation/Proxy secrets
+    if categories.preferences || categories.secrets || categories.network_routes {
         let snap = settings.get()?;
         let s = &snap.settings;
+        if categories.network_routes {
+            let bytes =
+                serde_json::to_vec(&s.network).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::PREF_NETWORK.to_owned(),
+                "singleton".to_owned(),
+                bytes,
+            ));
+        }
         if categories.preferences {
             let mut general = s.general.clone();
             general.download_directory = None;
@@ -611,9 +650,13 @@ pub(super) fn collect_local_records(
                 .map(|id| map_account_id(&id))
                 .collect();
             let mut translation = s.translation.clone();
-            translation.route = Default::default();
+            if !categories.network_routes {
+                translation.route = ServiceRoute::Inherit;
+            }
             let mut ai = s.ai.clone();
-            ai.route = Default::default();
+            if !categories.network_routes {
+                ai.route = ServiceRoute::Inherit;
+            }
             if matches!(transfer, ProfileTransfer::Backup)
                 || !s.profiles.profiles.is_empty()
                 || existing_rows
@@ -774,6 +817,24 @@ pub(super) fn collect_local_records(
                         provider.as_str().to_owned(),
                         bytes,
                     ));
+                }
+            }
+            if categories.network_routes {
+                for rec_id in ["default", "translation", "ai"] {
+                    if let Some(secret_name) = network_secret_key(rec_id)
+                        && let Some(pw) = secrets.get(secret_name).ok().flatten()
+                    {
+                        let sec = NetworkSecretPayload {
+                            password: pw.expose_secret().to_owned(),
+                        };
+                        let bytes = serde_json::to_vec(&sec)
+                            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                        plain_entries.push((
+                            record_kinds::SECRET_NETWORK.to_owned(),
+                            rec_id.to_owned(),
+                            bytes,
+                        ));
+                    }
                 }
             }
         }
@@ -1214,6 +1275,8 @@ fn apply_remote_winners_inner(
     let mut pref_assistant: Option<AssistantSettings> = None;
     let mut pref_now: Option<NowSettings> = None;
     let mut pref_ai: Option<AiSettings> = None;
+    let mut pref_network: Option<NetworkSettings> = None;
+    let mut default_network_secret_changed = false;
 
     for (key, env, plain) in &decrypted {
         let payload_hash = (!env.deleted).then(|| sha256_hex(plain));
@@ -1230,6 +1293,15 @@ fn apply_remote_winners_inner(
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
                     if let Some(mapped) = account_id_remap.get(&acct.id) {
                         acct.id = mapped.clone();
+                    }
+                    if !categories.network_routes {
+                        // Preserve this device's local per-account route when
+                        // network route sync is disabled.
+                        acct.route = service
+                            .storage()
+                            .load(&acct.id)
+                            .map(|snap| snap.account.route)
+                            .unwrap_or(RouteConfig::Inherit);
                     }
                     let refs = service.storage_mut().apply_synced_account(&acct, &now)?;
                     account_secret_refs.insert(acct.id.clone(), refs);
@@ -1528,6 +1600,14 @@ fn apply_remote_winners_inner(
                 );
                 report.applied_records += 1;
             }
+            record_kinds::PREF_NETWORK if !env.deleted && categories.network_routes => {
+                pref_network = Some(
+                    serde_json::from_slice::<NetworkSettings>(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?
+                        .sanitized(),
+                );
+                report.applied_records += 1;
+            }
             record_kinds::SECRET_ACCOUNT if categories.secrets => {
                 let target_id = account_id_remap.get(&env.id).unwrap_or(&env.id);
                 let refs = if let Some(cached) = account_secret_refs.get(target_id).cloned() {
@@ -1545,7 +1625,9 @@ fn apply_remote_winners_inner(
                         if let Some(s) = submit_ref {
                             let _ = secrets.delete(&s);
                         }
-                        if let Some(p) = proxy_ref {
+                        if let Some(p) = proxy_ref
+                            && categories.network_routes
+                        {
                             let _ = secrets.delete(&p);
                         }
                     }
@@ -1560,7 +1642,9 @@ fn apply_remote_winners_inner(
                         if let (Some(s), Some(pw)) = (submit_ref, sec.submit_password) {
                             secrets.set(&s, &SecretValue::new(pw))?;
                         }
-                        if let (Some(p), Some(pw)) = (proxy_ref, sec.proxy_password) {
+                        if categories.network_routes
+                            && let (Some(p), Some(pw)) = (proxy_ref, sec.proxy_password)
+                        {
                             secrets.set(&p, &SecretValue::new(pw))?;
                         }
                         report.accounts_changed = true;
@@ -1638,6 +1722,21 @@ fn apply_remote_winners_inner(
                     let sec: TranslationSecretPayload = serde_json::from_slice(plain)
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
                     secrets.set(&key_name, &SecretValue::new(sec.api_key))?;
+                    report.applied_records += 1;
+                }
+            }
+            record_kinds::SECRET_NETWORK if categories.network_routes && categories.secrets => {
+                if let Some(secret_name) = network_secret_key(&env.id) {
+                    if env.deleted {
+                        let _ = secrets.delete(secret_name);
+                    } else {
+                        let sec: NetworkSecretPayload = serde_json::from_slice(plain)
+                            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                        secrets.set(secret_name, &SecretValue::new(sec.password))?;
+                    }
+                    if env.id == "default" {
+                        default_network_secret_changed = true;
+                    }
                     report.applied_records += 1;
                 }
             }
@@ -1731,6 +1830,7 @@ fn apply_remote_winners_inner(
     }
 
     // Apply all preference groups atomically to SettingsStore (preserves local-only fields).
+    let applied_network = pref_network.clone();
     let profiles_changed = pref_profiles.is_some();
     let any_pref = pref_general.is_some()
         || pref_appearance.is_some()
@@ -1741,9 +1841,11 @@ fn apply_remote_winners_inner(
         || pref_assistant.is_some()
         || pref_now.is_some()
         || profiles_changed
-        || pref_ai.is_some();
+        || pref_ai.is_some()
+        || pref_network.is_some();
     if any_pref {
-        let snap = settings.apply_synced_settings(|app| {
+        let sync_routes = categories.network_routes;
+        let snap = settings.apply_synced_settings(sync_routes, |app| {
             if let Some(v) = pref_general {
                 app.general = v;
             }
@@ -1762,7 +1864,10 @@ fn apply_remote_winners_inner(
                 }
                 app.compose = v;
             }
-            if let Some(v) = pref_translation {
+            if let Some(mut v) = pref_translation {
+                if !sync_routes {
+                    v.route = app.translation.route.clone();
+                }
                 app.translation = v;
             }
             if let Some(mut v) = pref_assistant {
@@ -1782,11 +1887,35 @@ fn apply_remote_winners_inner(
                 }
                 app.profiles = v;
             }
-            if let Some(v) = pref_ai {
+            if let Some(mut v) = pref_ai {
+                if !sync_routes {
+                    v.route = app.ai.route.clone();
+                }
                 app.ai = v;
+            }
+            if let Some(v) = pref_network {
+                app.network = v;
             }
         })?;
         report.settings_revision = Some(snap.revision);
+    }
+    let network_route_changed = applied_network
+        .map(|network| service.set_default_route(network.route))
+        .unwrap_or(false);
+    if network_route_changed || default_network_secret_changed {
+        crate::net::system_proxy::invalidate_cache();
+        if default_network_secret_changed && !network_route_changed {
+            service.bump_default_route_revision();
+        }
+        if let Ok(accounts) = service.list() {
+            for account in accounts {
+                if !matches!(account.connection, MailConnection::Local { .. })
+                    && matches!(account.route, RouteConfig::Inherit)
+                {
+                    report.affected_account_ids.push(account.id);
+                }
+            }
+        }
     }
 
     if let Some((key, env, payload_hash, unavailable_accounts, retired_accounts)) = profile_tracking

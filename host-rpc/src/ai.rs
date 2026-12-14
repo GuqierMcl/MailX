@@ -139,21 +139,41 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         "ai_set_route" => Some(
             async {
                 let args: AiRouteArgs = parse_args(payload)?;
-                to_json(ctx.ai()?.set_route(args.route).await?)
+                let res = ctx.ai()?.set_route(args.route).await?;
+                if let Ok(core) = ctx.core() {
+                    core.notify_ai_dirty(None, false);
+                }
+                to_json(res)
             }
             .await,
         ),
         "ai_set_proxy_password" => Some(
             async {
                 let args: AiPasswordArgs = parse_args(payload)?;
-                to_json(ctx.ai()?.set_proxy_password(args.password).await?)
+                let res = ctx.ai()?.set_proxy_password(args.password).await?;
+                if let Ok(core) = ctx.core() {
+                    core.notify_e2ee_dirty(
+                        mailx_core::e2ee_sync::model::record_kinds::SECRET_NETWORK,
+                        "ai",
+                        false,
+                    );
+                }
+                to_json(res)
             }
             .await,
         ),
         "ai_remove_proxy_password" => Some(
             async {
                 let _: EmptyArgs = parse_args(payload)?;
-                to_json(ctx.ai()?.remove_proxy_password().await?)
+                let res = ctx.ai()?.remove_proxy_password().await?;
+                if let Ok(core) = ctx.core() {
+                    core.notify_e2ee_dirty(
+                        mailx_core::e2ee_sync::model::record_kinds::SECRET_NETWORK,
+                        "ai",
+                        true,
+                    );
+                }
+                to_json(res)
             }
             .await,
         ),

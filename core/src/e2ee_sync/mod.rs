@@ -367,23 +367,42 @@ impl CloudSyncManager {
         route: &ServiceRoute,
         password_override: Option<&SecretValue>,
     ) -> Result<NetRoute, AppError> {
-        let proxy_pw = match password_override {
-            Some(p) => Some(p.clone()),
-            None => self.secrets.get(SYNC_ROUTE_PROXY_PASSWORD_SECRET)?,
-        };
-        Ok(route.net_route(proxy_pw))
+        match route {
+            ServiceRoute::Direct => Ok(NetRoute::default()),
+            ServiceRoute::Proxy { .. } => {
+                let proxy_pw = match password_override {
+                    Some(p) => Some(p.clone()),
+                    None => self.secrets.get(SYNC_ROUTE_PROXY_PASSWORD_SECRET)?,
+                };
+                Ok(route.net_route_with_default(
+                    proxy_pw,
+                    &crate::settings::DefaultNetworkRoute::Direct,
+                    None,
+                ))
+            }
+            ServiceRoute::Inherit => {
+                let default_route = self
+                    .settings
+                    .read()
+                    .ok()
+                    .and_then(|s| s.get().ok())
+                    .map(|snap| snap.settings.network.route)
+                    .unwrap_or_default();
+                let default_pw = if default_route.needs_password() {
+                    self.secrets
+                        .get(crate::settings::NETWORK_PROXY_PASSWORD_SECRET)?
+                } else {
+                    None
+                };
+                Ok(default_route.net_route(default_pw, false))
+            }
+        }
     }
 
     fn clone_net_route(route: &NetRoute) -> NetRoute {
-        NetRoute {
-            proxy: route.proxy.as_ref().map(|p| crate::net::ProxyRoute {
-                kind: p.kind,
-                host: p.host.clone(),
-                port: p.port,
-                auth: p.auth.clone(),
-            }),
-            image_proxy_dns: false,
-        }
+        let mut cloned = route.clone();
+        cloned.image_proxy_dns = false;
+        cloned
     }
 
     async fn resolve_github_token(
@@ -1097,7 +1116,7 @@ impl CloudSyncManager {
                 auto_sync: false,
                 categories: model::E2eeSyncCategories::default(),
                 backend: None,
-                route: ServiceRoute::Direct,
+                route: ServiceRoute::Inherit,
                 route_password_configured: false,
                 device_id: None,
                 vault_id: None,
@@ -1177,7 +1196,7 @@ impl CloudSyncManager {
 
     fn route_credential_scope(route: &ServiceRoute) -> Option<String> {
         match route {
-            ServiceRoute::Direct => None,
+            ServiceRoute::Inherit | ServiceRoute::Direct => None,
             ServiceRoute::Proxy {
                 proxy_kind,
                 host,
@@ -1369,7 +1388,15 @@ impl CloudSyncManager {
             }
             SecretUpdate::Keep => None,
         };
-        let route = input.route.net_route(route_pw_override);
+        let route = match &input.route {
+            ServiceRoute::Inherit => self.build_route(&input.route, None)?,
+            ServiceRoute::Direct => NetRoute::default(),
+            ServiceRoute::Proxy { .. } => input.route.net_route_with_default(
+                route_pw_override,
+                &crate::settings::DefaultNetworkRoute::Direct,
+                None,
+            ),
+        };
 
         let transport = match self
             .build_transport(&backend, &route, CredentialSource::Override(cred_override))
@@ -3508,6 +3535,7 @@ mod integration_tests {
             compose_assets: false,
             organize: false,
             preferences: true,
+            network_routes: false,
         };
         let collected = collect_local_records(
             &source,
@@ -5761,5 +5789,457 @@ mod integration_tests {
             gitee,
             StoredBackendConfig::Gitee { ref gist_id, .. } if gist_id == "abc123def456"
         ));
+    }
+
+    #[tokio::test]
+    async fn network_routes_category_gating_and_sync_route_lockout_protection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        type StoredDoc = Arc<Mutex<Option<(u64, Vec<u8>)>>>;
+        let stored: StoredDoc = Arc::new(Mutex::new(None));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stored_bg = stored.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let stored = stored_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&buf[..pos]);
+                            for line in head.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+                    let method = req.split_whitespace().next().unwrap_or("GET");
+                    match method {
+                        "PUT" => {
+                            let body = header_end
+                                .map(|e| buf[e..buf.len().min(e + content_len)].to_vec())
+                                .unwrap_or_default();
+                            let ver = {
+                                let mut guard = stored.lock().unwrap();
+                                let next = guard.as_ref().map(|(v, _)| v + 1).unwrap_or(1);
+                                *guard = Some((next, body));
+                                next
+                            };
+                            let head = format!(
+                                "HTTP/1.1 201 Created\r\nETag: \"v{ver}\"\r\nContent-Length: 0\r\n\r\n"
+                            );
+                            let _ = sock.write_all(head.as_bytes()).await;
+                        }
+                        "GET" => {
+                            let data = stored.lock().unwrap().clone();
+                            match data {
+                                Some((ver, bytes)) => {
+                                    let head = format!(
+                                        "HTTP/1.1 200 OK\r\nETag: \"v{ver}\"\r\nContent-Length: {}\r\n\r\n",
+                                        bytes.len()
+                                    );
+                                    let _ = sock.write_all(head.as_bytes()).await;
+                                    let _ = sock.write_all(&bytes).await;
+                                }
+                                None => {
+                                    let _ = sock
+                                        .write_all(
+                                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                                        )
+                                        .await;
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let dir_a = TempDir::new().unwrap();
+        let secrets_a = Arc::new(MemorySecrets::default());
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            secrets_a.clone(),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+        let dir_b = TempDir::new().unwrap();
+        let secrets_b = Arc::new(MemorySecrets::default());
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            secrets_b.clone(),
+            Handle::current(),
+            noop_events,
+        )
+        .unwrap();
+
+        // Device A configures global custom proxy + password, translation/AI proxies, and an account with custom proxy + password.
+        let mut req_a = make_imap_account_request("route-sync@example.test", TlsMode::Implicit);
+        req_a.config.route = serde_json::from_value(serde_json::json!({
+            "kind": "custom",
+            "proxyKind": "socks5",
+            "host": "10.0.0.1",
+            "port": 1080,
+            "dns": "proxy",
+            "imageProxyDns": true,
+            "authentication": {
+                "username": "acct-user",
+                "password": { "action": "replace", "value": "acct-proxy-secret" }
+            }
+        }))
+        .unwrap();
+        core_a.create_account(req_a).unwrap();
+
+        core_a
+            .set_network_proxy_password(SecretValue::new("global-proxy-secret".into()))
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(crate::settings::SettingsPatch {
+                network: Some(crate::settings::NetworkSettings {
+                    route: crate::settings::DefaultNetworkRoute::Custom {
+                        proxy_kind: crate::ProxyKind::Socks5,
+                        host: "10.0.0.2".into(),
+                        port: 7890,
+                        username: "net-user".into(),
+                        image_proxy_dns: true,
+                    },
+                }),
+                translation: Some(crate::settings::TranslationSettings {
+                    route: ServiceRoute::Proxy {
+                        proxy_kind: crate::ProxyKind::HttpConnect,
+                        host: "10.0.0.3".into(),
+                        port: 8080,
+                        username: "tr-user".into(),
+                    },
+                    ..crate::settings::TranslationSettings::default()
+                }),
+                ..crate::settings::SettingsPatch::default()
+            })
+            .unwrap();
+        core_a
+            .set_translation_proxy_password(SecretValue::new("tr-proxy-secret".into()))
+            .await
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .update_ai(|ai| {
+                ai.route = ServiceRoute::Proxy {
+                    proxy_kind: crate::ProxyKind::Socks5,
+                    host: "10.0.0.4".into(),
+                    port: 9090,
+                    username: "ai-user".into(),
+                };
+                Ok(())
+            })
+            .unwrap();
+        secrets_a
+            .set(
+                "mailx/ai/proxy-password",
+                &SecretValue::new("ai-proxy-secret".into()),
+            )
+            .unwrap();
+
+        // Device B starts with its own device-local global route (Direct) and its own sync route (Direct).
+        core_b
+            .e2ee_sync()
+            .settings_store()
+            .patch(crate::settings::SettingsPatch {
+                network: Some(crate::settings::NetworkSettings {
+                    route: crate::settings::DefaultNetworkRoute::Direct,
+                }),
+                ..crate::settings::SettingsPatch::default()
+            })
+            .unwrap();
+
+        let webdav_backend = || {
+            Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            })
+        };
+
+        // Phase 1: `network_routes: false` (default). Device A uploads with network_routes=false; Device B joins.
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    network_routes: false,
+                    secrets: false,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("sync-pass-1".into()),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    network_routes: false,
+                    secrets: false,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("sync-pass-1".into()),
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+
+        // With network_routes=false, Device B keeps its local network/translation/AI routes,
+        // and the synced account arrives with Inherit instead of Device A's custom proxy.
+        let b_settings_1 = core_b.e2ee_sync().settings_store().get().unwrap().settings;
+        assert_eq!(
+            b_settings_1.network.route,
+            crate::settings::DefaultNetworkRoute::Direct
+        );
+        assert_eq!(b_settings_1.translation.route, ServiceRoute::Inherit);
+        assert_eq!(b_settings_1.ai.route, ServiceRoute::Inherit);
+        let b_accounts_1 = core_b.accounts_list().unwrap();
+        assert_eq!(b_accounts_1.len(), 1);
+        assert_eq!(b_accounts_1[0].route, RouteConfig::Inherit);
+        assert!(!core_b.network_proxy_password().unwrap().configured);
+        assert_eq!(
+            core_b.e2ee_sync().status().unwrap().route,
+            ServiceRoute::Direct
+        );
+
+        // Phase 2: Enable `network_routes: true` (with `secrets: false`) on both devices,
+        // then Device A updates its routes so Device A's edits have strictly newer HLCs.
+        for core in [&core_a, &core_b] {
+            core.e2ee_sync()
+                .save_config(E2eeSyncConfigInput {
+                    backend: webdav_backend(),
+                    categories: model::E2eeSyncCategories {
+                        network_routes: true,
+                        secrets: false,
+                        ..model::E2eeSyncCategories::default()
+                    },
+                    auto_sync: false,
+                    route: ServiceRoute::Direct,
+                    route_password: SecretUpdate::Keep,
+                })
+                .unwrap();
+        }
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        // Now Device A saves its global/translation/AI/account routes and pushes.
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(crate::settings::SettingsPatch {
+                network: Some(crate::settings::NetworkSettings {
+                    route: crate::settings::DefaultNetworkRoute::Custom {
+                        proxy_kind: crate::ProxyKind::Socks5,
+                        host: "10.0.0.2".into(),
+                        port: 7890,
+                        username: "net-user".into(),
+                        image_proxy_dns: true,
+                    },
+                }),
+                translation: Some(crate::settings::TranslationSettings {
+                    route: ServiceRoute::Proxy {
+                        proxy_kind: crate::ProxyKind::HttpConnect,
+                        host: "10.0.0.3".into(),
+                        port: 8080,
+                        username: "tr-user".into(),
+                    },
+                    ..crate::settings::TranslationSettings::default()
+                }),
+                ..crate::settings::SettingsPatch::default()
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .update_ai(|ai| {
+                ai.route = ServiceRoute::Proxy {
+                    proxy_kind: crate::ProxyKind::Socks5,
+                    host: "10.0.0.4".into(),
+                    port: 9090,
+                    username: "ai-user".into(),
+                };
+                Ok(())
+            })
+            .unwrap();
+        let acct_a = core_a.accounts_list().unwrap().remove(0);
+        core_a
+            .update_account_route(crate::UpdateAccountRouteRequest {
+                account_id: acct_a.id,
+                expected_revision: acct_a.revision,
+                route: serde_json::from_value(serde_json::json!({
+                    "kind": "custom",
+                    "proxyKind": "socks5",
+                    "host": "10.0.0.1",
+                    "port": 1080,
+                    "dns": "proxy",
+                    "imageProxyDns": true,
+                    "authentication": {
+                        "username": "acct-user",
+                        "password": { "action": "keep" }
+                    }
+                }))
+                .unwrap(),
+            })
+            .unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        // Device B now receives global, translation, AI, and account routes,
+        // WITHOUT proxy passwords (secrets=false), and WITHOUT overwriting its own sync transport route!
+        let b_settings_2 = core_b.e2ee_sync().settings_store().get().unwrap().settings;
+        assert!(matches!(
+            b_settings_2.network.route,
+            crate::settings::DefaultNetworkRoute::Custom { port: 7890, .. }
+        ));
+        assert!(matches!(
+            b_settings_2.translation.route,
+            ServiceRoute::Proxy { port: 8080, .. }
+        ));
+        assert!(matches!(
+            b_settings_2.ai.route,
+            ServiceRoute::Proxy { port: 9090, .. }
+        ));
+        let b_accounts_2 = core_b.accounts_list().unwrap();
+        assert!(matches!(
+            b_accounts_2[0].route,
+            RouteConfig::Custom { port: 1080, .. }
+        ));
+        assert!(!core_b.network_proxy_password().unwrap().configured);
+        assert!(
+            !core_b
+                .translation_proxy_password()
+                .await
+                .unwrap()
+                .configured
+        );
+        assert!(secrets_b.get("mailx/ai/proxy-password").unwrap().is_none());
+        assert_eq!(
+            core_b.e2ee_sync().status().unwrap().route,
+            ServiceRoute::Direct
+        );
+
+        // Phase 3: Enable `secrets: true` as well -> proxy passwords now sync, sync transport route STILL stays Direct.
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    network_routes: true,
+                    secrets: true,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    network_routes: true,
+                    secrets: true,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        assert!(core_b.network_proxy_password().unwrap().configured);
+        assert!(
+            core_b
+                .translation_proxy_password()
+                .await
+                .unwrap()
+                .configured
+        );
+        assert!(secrets_b.get("mailx/ai/proxy-password").unwrap().is_some());
+        assert_eq!(
+            core_b.e2ee_sync().status().unwrap().route,
+            ServiceRoute::Direct
+        );
+
+        // Verify test_connection with `ServiceRoute::Inherit` follows Device A's global custom proxy
+        // (never silently falling back to direct or OS system proxy).
+        let probe = core_a
+            .e2ee_sync()
+            .test_connection(E2eeConnectionTestInput {
+                backend: webdav_backend().unwrap(),
+                route: ServiceRoute::Inherit,
+                route_password: SecretUpdate::Keep,
+            })
+            .await
+            .unwrap();
+        assert!(!probe.reachable);
+        assert_eq!(
+            probe.error.as_ref().map(|e| e.code),
+            Some(ErrorCode::SyncProxy)
+        );
+
+        server_task.abort();
     }
 }

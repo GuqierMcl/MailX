@@ -57,30 +57,50 @@ export function StoredSecretRow({ id, label, description, placeholder, configure
   </SettingsRow>
 }
 
-type NetworkEdit = { mode?: 'direct' | 'proxy'; proxyKind?: ProxyKind; host?: string; port?: string; username?: string }
+type NetworkEdit = { mode?: 'inherit' | 'direct' | 'proxy'; proxyKind?: ProxyKind; host?: string; port?: string; username?: string }
 
 /**
- * The connection rows shared by the translation and AI settings: direct or through a proxy.
+ * The connection rows shared by translation, AI, and Sync & Backup: follow app
+ * default, stay direct, or use a dedicated proxy.
  * `idPrefix` keeps the field ids apart; `password` renders the password row for the page's own store.
  */
-export function ProxyRows({ idPrefix, route, networkDescription, onRouteChange, password }: {
-  idPrefix: string; route: ServiceRoute; networkDescription: string
+export function ProxyRows({ idPrefix, label, route, networkDescription, onRouteChange, password }: {
+  idPrefix: string
+  label?: string
+  route: ServiceRoute
+  networkDescription?: string
   onRouteChange: (route: ServiceRoute) => void
   password: (hasUsername: boolean) => ReactNode
 }) {
   useTranslation()
-  const [mode, setMode] = useState<'direct' | 'proxy'>(route.kind)
+  const [mode, setMode] = useState<'inherit' | 'direct' | 'proxy'>(route.kind)
   const [proxyKind, setProxyKind] = useState<ProxyKind>(route.kind === 'proxy' ? route.proxyKind : 'socks5')
   const [host, setHost] = useState(route.kind === 'proxy' ? route.host : '')
   const [port, setPort] = useState(route.kind === 'proxy' ? String(route.port) : '')
   const [username, setUsername] = useState(route.kind === 'proxy' ? route.username : '')
-  const modes: Record<string, string> = { direct: t('settings:translationNetworkDirect'), proxy: t('settings:translationNetworkProxy') }
+  const [lastRoute, setLastRoute] = useState(route)
+  if (route !== lastRoute) {
+    setLastRoute(route)
+    setMode(route.kind)
+    if (route.kind === 'proxy') {
+      setProxyKind(route.proxyKind)
+      setHost(route.host)
+      setPort(String(route.port))
+      setUsername(route.username)
+    }
+  }
+  const modes: Record<string, string> = {
+    inherit: t('settings:serviceRouteInherit'),
+    direct: t('settings:serviceRouteDirect'),
+    proxy: t('settings:serviceRouteProxy'),
+  }
   const kinds: Record<string, string> = { socks5: 'SOCKS5', httpConnect: 'HTTP' }
   const portNumber = /^\d{1,5}$/.test(port.trim()) ? Number(port.trim()) : 0
   const complete = host.trim() !== '' && portNumber >= 1 && portNumber <= 65535
   // Nothing half-filled is ever saved: until the address and port are right, the saved route stays as it was.
   const commit = (next: NetworkEdit) => {
     const kind = next.mode ?? mode
+    if (kind === 'inherit') { onRouteChange({ kind: 'inherit' }); return }
     if (kind === 'direct') { onRouteChange({ kind: 'direct' }); return }
     const nextHost = (next.host ?? host).trim()
     const nextPort = /^\d{1,5}$/.test((next.port ?? port).trim()) ? Number((next.port ?? port).trim()) : 0
@@ -89,14 +109,14 @@ export function ProxyRows({ idPrefix, route, networkDescription, onRouteChange, 
     }
   }
   return <>
-    <SettingsRow label={t('settings:translationNetwork')} htmlFor={`${idPrefix}.network`} description={networkDescription}>
+    <SettingsRow label={label ?? t('settings:translationNetwork')} htmlFor={`${idPrefix}.network`} description={networkDescription}>
       <Select value={mode} items={modes} onValueChange={(value: string | null) => {
-        if (value !== 'direct' && value !== 'proxy') return
+        if (value !== 'inherit' && value !== 'direct' && value !== 'proxy') return
         setMode(value)
         commit({ mode: value })
       }}>
         <SelectTrigger id={`${idPrefix}.network`} className="w-56"><SelectValue /></SelectTrigger>
-        <SelectContent>{Object.entries(modes).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
+        <SelectContent>{Object.entries(modes).map(([value, text]) => <SelectItem key={value} value={value}>{text}</SelectItem>)}</SelectContent>
       </Select>
     </SettingsRow>
     {mode === 'proxy' && <>
@@ -107,7 +127,7 @@ export function ProxyRows({ idPrefix, route, networkDescription, onRouteChange, 
           commit({ proxyKind: value })
         }}>
           <SelectTrigger id={`${idPrefix}.proxyKind`} className="w-56"><SelectValue /></SelectTrigger>
-          <SelectContent>{Object.entries(kinds).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
+          <SelectContent>{Object.entries(kinds).map(([value, text]) => <SelectItem key={value} value={value}>{text}</SelectItem>)}</SelectContent>
         </Select>
       </SettingsRow>
       <SettingsRow label={t('settings:translationProxyHost')} htmlFor={`${idPrefix}.proxyHost`}>

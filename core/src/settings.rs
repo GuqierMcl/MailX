@@ -823,9 +823,152 @@ impl TranslationProviderId {
     }
 }
 
-/// How requests to a third-party service (translation, AI) reach it. The mail
-/// accounts' own proxies are never used. The proxy password is a secret kept
-/// outside the settings; an empty `username` means no sign-in.
+/// SecretStore key for the global custom proxy password.
+pub const NETWORK_PROXY_PASSWORD_SECRET: &str = "mailx/network/proxy-password";
+
+/// Global default outbound route for mail accounts, translation, AI, and
+/// E2EE sync when set to inherit the application default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DefaultNetworkRoute {
+    /// Follow the operating system's static proxy configuration and bypass rules.
+    #[default]
+    System,
+    /// Connect directly via raw TCP, ignoring OS static proxy settings.
+    Direct,
+    /// Route traffic through a manually configured SOCKS5 or HTTP CONNECT proxy.
+    Custom {
+        proxy_kind: ProxyKind,
+        host: String,
+        port: u16,
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        image_proxy_dns: bool,
+    },
+}
+
+impl DefaultNetworkRoute {
+    pub(crate) fn validate(&self, field: &str) -> Result<(), AppError> {
+        if let Self::Custom {
+            host,
+            port,
+            username,
+            ..
+        } = self
+        {
+            let bad_host = host.is_empty()
+                || host.chars().count() > MAX_PROXY_HOST_CHARS
+                || host.chars().any(|c| c.is_whitespace() || c.is_control());
+            if bad_host {
+                return Err(AppError::validation(&format!("{field}.host")));
+            }
+            if *port == 0 {
+                return Err(AppError::validation(&format!("{field}.port")));
+            }
+            if !valid_proxy_username(username) {
+                return Err(AppError::validation(&format!("{field}.username")));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sanitized(mut self) -> Self {
+        if let Self::Custom { username, .. } = &mut self
+            && !valid_proxy_username(username)
+        {
+            username.clear();
+        }
+        if self.validate("network.route").is_ok() {
+            self
+        } else {
+            Self::System
+        }
+    }
+
+    pub(crate) fn needs_password(&self) -> bool {
+        matches!(self, Self::Custom { username, .. } if !username.is_empty())
+    }
+
+    pub(crate) fn net_route(
+        &self,
+        password: Option<crate::secrets::SecretValue>,
+        for_images: bool,
+    ) -> crate::net::NetRoute {
+        match self {
+            Self::System => crate::net::NetRoute::system(for_images),
+            Self::Direct => crate::net::NetRoute::default(),
+            Self::Custom {
+                proxy_kind,
+                host,
+                port,
+                username,
+                image_proxy_dns,
+            } => crate::net::NetRoute {
+                proxy: Some(crate::net::ProxyRoute {
+                    kind: *proxy_kind,
+                    host: host.clone(),
+                    port: *port,
+                    auth: (!username.is_empty()).then(|| {
+                        (
+                            username.clone(),
+                            password
+                                .unwrap_or_else(|| crate::secrets::SecretValue::new(String::new())),
+                        )
+                    }),
+                }),
+                image_proxy_dns: for_images && *image_proxy_dns,
+                ..crate::net::NetRoute::default()
+            },
+        }
+    }
+}
+
+/// Application-wide network routing preferences.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NetworkSettings {
+    pub route: DefaultNetworkRoute,
+}
+
+impl NetworkSettings {
+    pub(crate) fn normalized(self) -> Result<Self, AppError> {
+        self.route.validate("network.route")?;
+        Ok(self)
+    }
+
+    pub(crate) fn sanitized(self) -> Self {
+        Self {
+            route: self.route.sanitized(),
+        }
+    }
+}
+
+fn repair_network(value: &mut serde_json::Value) {
+    let Some(section) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(route) = section.get_mut("route").and_then(|v| v.as_object_mut()) {
+        if route.get("username").is_some_and(|v| !v.is_string()) {
+            route.remove("username");
+        }
+        if route.get("imageProxyDns").is_some_and(|v| !v.is_boolean()) {
+            route.remove("imageProxyDns");
+        }
+    }
+    section.retain(|key, v| match key.as_str() {
+        "route" => serde_json::from_value::<DefaultNetworkRoute>(v.clone()).is_ok(),
+        _ => true,
+    });
+}
+
+/// How requests to a third-party service (translation, AI, sync) reach it.
+/// The mail accounts' own proxies are never used. The proxy password is a
+/// secret kept outside the settings; an empty `username` means no sign-in.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
@@ -833,7 +976,9 @@ impl TranslationProviderId {
     rename_all_fields = "camelCase"
 )]
 pub enum ServiceRoute {
+    /// Follow `AppSettings.network.route`.
     #[default]
+    Inherit,
     Direct,
     Proxy {
         proxy_kind: ProxyKind,
@@ -883,7 +1028,7 @@ impl ServiceRoute {
         if self.validate("route").is_ok() {
             self
         } else {
-            Self::Direct
+            Self::Inherit
         }
     }
 
@@ -892,13 +1037,16 @@ impl ServiceRoute {
         matches!(self, Self::Proxy { username, .. } if !username.is_empty())
     }
 
-    /// The route a request takes. The mail account's own proxy is never used;
-    /// a password stored without a username is ignored.
-    pub(crate) fn net_route(
+    /// The route a request takes. When `Self::Inherit`, resolves via the
+    /// application's global `default_route` and optional `default_password`.
+    pub(crate) fn net_route_with_default(
         &self,
-        password: Option<crate::secrets::SecretValue>,
+        own_password: Option<crate::secrets::SecretValue>,
+        default_route: &DefaultNetworkRoute,
+        default_password: Option<crate::secrets::SecretValue>,
     ) -> crate::net::NetRoute {
         match self {
+            Self::Inherit => default_route.net_route(default_password, false),
             Self::Direct => crate::net::NetRoute::default(),
             Self::Proxy {
                 proxy_kind,
@@ -913,12 +1061,13 @@ impl ServiceRoute {
                     auth: (!username.is_empty()).then(|| {
                         (
                             username.clone(),
-                            password
+                            own_password
                                 .unwrap_or_else(|| crate::secrets::SecretValue::new(String::new())),
                         )
                     }),
                 }),
                 image_proxy_dns: false,
+                ..crate::net::NetRoute::default()
             },
         }
     }
@@ -985,7 +1134,7 @@ impl Default for TranslationSettings {
             reasoning: None,
             provider: Some(TranslationProviderId::MicrosoftFree),
             microsoft_region: String::new(),
-            route: ServiceRoute::Direct,
+            route: ServiceRoute::Inherit,
             target_language: "auto".into(),
             suggest: true,
             never_suggest: Vec::new(),
@@ -1468,12 +1617,15 @@ pub struct SettingsPatch {
     pub now: Option<NowSettings>,
     #[ts(optional)]
     pub profiles: Option<ProfilesSettingsPatch>,
+    #[ts(optional)]
+    pub network: Option<NetworkSettings>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub general: GeneralSettings,
+    pub network: NetworkSettings,
     pub mail: MailSettings,
     pub appearance: AppearanceSettings,
     pub security: SecuritySettings,
@@ -1603,6 +1755,7 @@ impl AppSettings {
         };
         Ok(Self {
             general: self.general,
+            network: self.network.normalized()?,
             mail: self.mail,
             security: self.security.normalized()?,
             layout,
@@ -1656,6 +1809,7 @@ impl AppSettings {
             },
         };
         Self {
+            network: self.network.sanitized(),
             mail: MailSettings {
                 sync_window: match self.mail.sync_window {
                     SyncWindow::Invalid => SyncWindow::Days30,
@@ -1978,6 +2132,9 @@ impl SettingsStore {
                 },
                 None => state.settings.general.clone(),
             },
+            network: patch
+                .network
+                .unwrap_or_else(|| state.settings.network.clone()),
             mail: patch.mail.unwrap_or_else(|| state.settings.mail.clone()),
             appearance: patch
                 .appearance
@@ -2205,6 +2362,7 @@ impl SettingsStore {
     /// `general.download_directory`, `translation.route`, `ai.route`) untouched.
     pub(crate) fn apply_synced_settings(
         &self,
+        sync_network_routes: bool,
         mutate: impl FnOnce(&mut AppSettings),
     ) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
@@ -2219,6 +2377,7 @@ impl SettingsStore {
         let local_mcp = state.settings.mcp;
         let local_notifications = state.settings.notifications.clone();
         let local_badge = state.settings.badge.clone();
+        let local_network = state.settings.network.clone();
         let local_translation_route = state.settings.translation.route.clone();
         let local_ai_route = state.settings.ai.route.clone();
 
@@ -2234,8 +2393,11 @@ impl SettingsStore {
         next.mcp = local_mcp;
         next.notifications = local_notifications;
         next.badge = local_badge;
-        next.translation.route = local_translation_route;
-        next.ai.route = local_ai_route;
+        if !sync_network_routes {
+            next.network = local_network;
+            next.translation.route = local_translation_route;
+            next.ai.route = local_ai_route;
+        }
 
         let normalized = next.normalized()?;
         write_file(&self.directory, &normalized)?;
@@ -2321,6 +2483,29 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
         .get_mut("settings")
         .and_then(serde_json::Value::as_object_mut)
     {
+        let pre_network = !settings.contains_key("network");
+        if let Some(network) = settings.get_mut("network") {
+            if network.is_object() {
+                repair_network(network);
+            } else {
+                settings.remove("network");
+            }
+        }
+        if pre_network {
+            // Upgrade pre-network settings files so services that never set a
+            // custom proxy follow the new application default route (`system`).
+            for section_key in ["translation", "ai"] {
+                if let Some(route) = settings
+                    .get_mut(section_key)
+                    .and_then(serde_json::Value::as_object_mut)
+                    .and_then(|s| s.get_mut("route"))
+                    .and_then(serde_json::Value::as_object_mut)
+                    && route.get("kind").and_then(serde_json::Value::as_str) == Some("direct")
+                {
+                    route.insert("kind".into(), serde_json::json!("inherit"));
+                }
+            }
+        }
         if let Some(appearance) = settings
             .get_mut("appearance")
             .and_then(serde_json::Value::as_object_mut)

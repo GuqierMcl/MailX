@@ -74,12 +74,28 @@ type RetiredOAuthManagers = Arc<std::sync::Mutex<Vec<(String, Arc<crate::auth::T
 type TrustedOAuthTestProviders =
     Arc<std::sync::RwLock<std::collections::HashMap<String, oauth::TestProviderPolicy>>>;
 
+#[derive(Clone, Debug)]
+struct DefaultRouteState {
+    route: crate::settings::DefaultNetworkRoute,
+    revision: u32,
+}
+
+impl Default for DefaultRouteState {
+    fn default() -> Self {
+        Self {
+            route: crate::settings::DefaultNetworkRoute::default(),
+            revision: 1,
+        }
+    }
+}
+
 /// Synchronous application service. Hosts must run it off their UI/event thread.
 /// Opening owns the data-directory lock until this service is dropped.
 pub struct AccountService {
     storage: Storage,
     pub(crate) diagnostics: crate::diagnostics::SharedDiagnosticSink,
     secrets: Arc<dyn SecretStore>,
+    default_route: Arc<std::sync::RwLock<DefaultRouteState>>,
     oauth_managers: OAuthManagers,
     oauth_registrations: OAuthRegistrations,
     retired_oauth_managers: RetiredOAuthManagers,
@@ -104,6 +120,7 @@ impl AccountService {
             storage,
             diagnostics,
             secrets,
+            default_route: Arc::new(std::sync::RwLock::new(DefaultRouteState::default())),
             oauth_managers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             oauth_registrations: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             retired_oauth_managers: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -125,6 +142,7 @@ impl AccountService {
             storage: primary.storage.open_read_only_sibling(path)?,
             diagnostics: primary.diagnostics.clone(),
             secrets: primary.secrets.clone(),
+            default_route: primary.default_route.clone(),
             oauth_managers: primary.oauth_managers.clone(),
             oauth_registrations: primary.oauth_registrations.clone(),
             retired_oauth_managers: primary.retired_oauth_managers.clone(),
@@ -132,6 +150,77 @@ impl AccountService {
             #[cfg(test)]
             trusted_oauth_test_providers: primary.trusted_oauth_test_providers.clone(),
         })
+    }
+
+    pub(crate) fn default_route(&self) -> crate::settings::DefaultNetworkRoute {
+        self.default_route
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .route
+            .clone()
+    }
+
+    pub(crate) fn default_route_revision(&self) -> u32 {
+        self.default_route
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .revision
+    }
+
+    /// Updates the global default route used by `RouteConfig::Inherit` accounts.
+    /// Returns `true` when the route actually changed (advancing `default_route_revision`).
+    pub fn set_default_route(&self, route: crate::settings::DefaultNetworkRoute) -> bool {
+        let mut state = self
+            .default_route
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.route == route {
+            return false;
+        }
+        state.route = route;
+        state.revision = state.revision.saturating_add(1);
+        true
+    }
+
+    /// Advances `default_route_revision` (for example after changing the global proxy password).
+    pub(crate) fn bump_default_route_revision(&self) {
+        let mut state = self
+            .default_route
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.revision = state.revision.saturating_add(1);
+    }
+
+    /// Resolves the active application default route into a `NetRoute`.
+    /// When a custom proxy username is configured, the password must be present
+    /// in `SecretStore` or `PlanError::CredentialMissing` is returned.
+    pub(crate) fn resolve_default_net_route(
+        &self,
+        for_images: bool,
+    ) -> Result<crate::net::NetRoute, sync_plan::PlanError> {
+        let route = self.default_route();
+        let password = if route.needs_password() {
+            let value = self
+                .secrets
+                .get(crate::settings::NETWORK_PROXY_PASSWORD_SECRET)?
+                .ok_or(sync_plan::PlanError::CredentialMissing)?;
+            Some(value)
+        } else {
+            None
+        };
+        Ok(route.net_route(password, for_images))
+    }
+
+    pub(crate) fn resolve_default_net_route_app(
+        &self,
+        for_images: bool,
+    ) -> Result<crate::net::NetRoute, AppError> {
+        self.resolve_default_net_route(for_images)
+            .map_err(|error| match error {
+                sync_plan::PlanError::CredentialMissing => AppError::new(ErrorCode::SecretMissing),
+                sync_plan::PlanError::Account(app) => app,
+                _ => AppError::new(ErrorCode::Internal),
+            })
     }
 
     /// Ensures the on-demand local container exists and returns its account id.
@@ -257,6 +346,9 @@ impl AccountService {
                     smtp.credential_configured = self.secrets.get(&profile.secret_ref)?.is_some();
                 }
             }
+        }
+        if matches!(account.route, RouteConfig::Inherit) {
+            account.default_route_revision = Some(self.default_route_revision());
         }
         if let RouteConfig::Custom {
             authentication: Some(auth),
@@ -392,6 +484,74 @@ impl AccountService {
         self.recover()?;
         self.storage
             .update_profile(&request.account_id, &request.profile, &now())?;
+        self.get(&request.account_id)
+    }
+
+    /// Replaces only the network route of a non-local account (IMAP/SMTP, OAuth2,
+    /// POP3 or EWS) without touching mail credentials or endpoints. Advances
+    /// `revision` and `route_revision`; callers must restart workers.
+    pub fn update_route(
+        &mut self,
+        mut request: UpdateAccountRouteRequest,
+    ) -> Result<Account, AppError> {
+        validate_uuid(&request.account_id, "accountId")?;
+        validate_route(&mut request.route)?;
+        self.recover()?;
+        let old = self.storage.load(&request.account_id)?;
+        if matches!(old.account.connection, MailConnection::Local { .. })
+            || matches!(
+                old.account.authentication,
+                AccountAuthenticationSummary::Local
+            )
+        {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        if old.account.revision != request.expected_revision {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        let mut writes = vec![];
+        let (route, proxy_secret) =
+            self.build_route(&old.account.id, request.route, Some(&old), &mut writes)?;
+        let route_changed = old.account.route != route
+            || old.proxy_secret.as_ref().map(|v| &v.secret_ref)
+                != proxy_secret.as_ref().map(|v| &v.secret_ref)
+            || old.proxy_secret.as_ref().map(|v| v.generation)
+                != proxy_secret.as_ref().map(|v| v.generation)
+            || !writes.is_empty();
+        let route_revision = if route_changed {
+            next_version(old.account.route_revision)?
+        } else {
+            old.account.route_revision
+        };
+        let mut account = old.account.clone();
+        account.revision = next_version(old.account.revision)?;
+        account.default_route_revision =
+            matches!(route, RouteConfig::Inherit).then_some(self.default_route_revision());
+        account.route = route;
+        account.route_revision = route_revision;
+        account.updated_at = now();
+        let snapshot = Snapshot {
+            account,
+            profiles: old.profiles.clone(),
+            proxy_secret,
+            local_folder_source_policy: LocalFolderSourcePolicy::default(),
+            confirm_authoritative_destroy: false,
+        };
+        let current_refs = snapshot.refs();
+        let journal = Journal {
+            id: new_id(),
+            expected_revision: Some(request.expected_revision),
+            new_refs: writes.iter().map(|w| w.0.clone()).collect(),
+            retired_refs: old
+                .refs()
+                .into_iter()
+                .filter(|key| !current_refs.contains(key))
+                .collect(),
+            snapshot: snapshot.into(),
+            create_request: None,
+            applied: false,
+        };
+        self.commit(journal, writes)?;
         self.get(&request.account_id)
     }
 
@@ -655,11 +815,8 @@ impl AccountService {
             mailbox_source_id: source,
             authentication,
             connection: config.connection,
-            default_route_revision: if matches!(route, RouteConfig::Inherit) {
-                Some(1)
-            } else {
-                None
-            },
+            default_route_revision: matches!(route, RouteConfig::Inherit)
+                .then_some(self.default_route_revision()),
             route,
             route_revision,
             connection_status: ConnectionStatus::Unverified,

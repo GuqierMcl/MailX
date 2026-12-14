@@ -93,6 +93,7 @@ fn export_backup_bytes_with_vault(
         compose_assets: true,
         organize: true,
         preferences: true,
+        network_routes: false,
     };
     let now_ms = now_utc_ms();
     let no_aliases = BTreeMap::new();
@@ -305,6 +306,7 @@ pub fn import_backup_bytes(
         compose_assets: true,
         organize: true,
         preferences: true,
+        network_routes: false,
     };
 
     // Snapshot existing Cloud Sync tracking rows so importing an offline backup

@@ -192,6 +192,8 @@ export type UpdateConnectionRequest = { accountId: string, expectedRevision: num
 
 export type UpdateProfileRequest = { accountId: string, profile: AccountProfileInput, };
 
+export type UpdateAccountRouteRequest = { accountId: string, expectedRevision: number, route: RouteInput, };
+
 export type RemoveAccountRequest = { accountId: string, expectedRevision: number, confirmAuthoritativeDestroy?: boolean, };
 
 export type AccountRemoval = { accountId: string,
@@ -1209,6 +1211,12 @@ downloadDirectory: string | null,
  */
 askDownloadLocation: boolean, };
 
+export type DefaultNetworkRoute = { "kind": "system" } | { "kind": "direct" } | { "kind": "custom", proxyKind: ProxyKind, host: string, port: number, username: string, imageProxyDns: boolean, };
+
+export type NetworkSettings = { route: DefaultNetworkRoute, };
+
+export type NetworkProxyPasswordState = { configured: boolean, };
+
 export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 
 export type MailSettings = {
@@ -1277,9 +1285,9 @@ export type ProfilesSettingsPatch = { profiles?: Array<MailProfile>,
  */
 activeProfileId?: string | null, shortcutSlots?: (string | null)[], };
 
-export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, profiles: ProfilesSettings, };
+export type AppSettings = { general: GeneralSettings, network: NetworkSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, profiles: ProfilesSettings, };
 
-export type SettingsPatch = { general?: GeneralSettings, mail?: MailSettings, appearance?: AppearanceSettings, security?: SecuritySettings, layout?: LayoutSettingsPatch, notifications?: NotificationSettings, badge?: BadgeSettings, compose?: ComposeSettings, translation?: TranslationSettings, assistant?: AssistantSettings, now?: NowSettings, profiles?: ProfilesSettingsPatch, };
+export type SettingsPatch = { general?: GeneralSettings, mail?: MailSettings, appearance?: AppearanceSettings, security?: SecuritySettings, layout?: LayoutSettingsPatch, notifications?: NotificationSettings, badge?: BadgeSettings, compose?: ComposeSettings, translation?: TranslationSettings, assistant?: AssistantSettings, now?: NowSettings, profiles?: ProfilesSettingsPatch, network?: NetworkSettings, };
 
 export type SettingsSnapshot = { settings: AppSettings,
 /**
@@ -2128,7 +2136,7 @@ export type DraftChanged = { draftId: string, accountId: string, change: DraftCh
 
 export type TranslationProviderId = "deepl" | "microsoft" | "google" | "microsoftFree" | "googleFree" | "ai";
 
-export type ServiceRoute = { "kind": "direct" } | { "kind": "proxy", proxyKind: ProxyKind, host: string, port: number, username: string, };
+export type ServiceRoute = { "kind": "inherit" } | { "kind": "direct" } | { "kind": "proxy", proxyKind: ProxyKind, host: string, port: number, username: string, };
 
 export type AiConsent = { connectionId: string, baseUrl: string, };
 
@@ -2799,7 +2807,12 @@ export type E2eeSyncCategories = { accounts: boolean,
 /**
  * Explicitly opt-in: syncs non-OAuth passwords and API keys as separate records.
  */
-secrets: boolean, composeAssets: boolean, organize: boolean, preferences: boolean, };
+secrets: boolean, composeAssets: boolean, organize: boolean, preferences: boolean,
+/**
+ * Explicitly opt-in: syncs global default network route and per-feature/account
+ * proxy routes. Never syncs Sync & Backup's own transport route.
+ */
+networkRoutes: boolean, };
 
 export type E2eeBackendKind = "webdav" | "s3" | "githubGist" | "gitee" | "gitea" | "gitlab" | "cnb";
 

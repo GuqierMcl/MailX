@@ -57,6 +57,7 @@ desktop_rpc_commands!(
     accounts_remove,
     accounts_update_connection,
     accounts_update_profile,
+    accounts_update_route,
     accounts_verify_connection,
     accounts_cancel_verification,
     accounts_verify_draft_connection,
@@ -114,9 +115,12 @@ desktop_rpc_commands!(
     contacts_list_sender_rules,
     contacts_set_sender_rule,
     contacts_suggest,
-    // settings
+    // settings & network
     settings_get,
     settings_update,
+    network_proxy_password,
+    network_set_proxy_password,
+    network_remove_proxy_password,
     // translation
     translation_status,
     translation_translate,

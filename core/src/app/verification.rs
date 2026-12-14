@@ -317,9 +317,14 @@ impl MailxCore {
                 .start(DRAFT_SLOT, &request.verification_id, None)?;
         let result = Box::pin(bounded(deadline, cancelled.clone(), async {
             let prepare_control = cancelled.clone();
+            let default_route = if matches!(request.connection.route, crate::RouteInput::Inherit) {
+                self.resolve_default_net_route(false)?
+            } else {
+                crate::net::NetRoute::default()
+            };
             let plan = tokio::task::spawn_blocking(move || {
                 check_active(&prepare_control, deadline)?;
-                let plan = draft_connection::prepare(request.connection)?;
+                let plan = draft_connection::prepare(request.connection, default_route)?;
                 check_active(&prepare_control, deadline)?;
                 Ok::<_, AppError>(plan)
             })

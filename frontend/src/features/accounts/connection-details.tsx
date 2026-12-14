@@ -1,16 +1,18 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Account, RouteConfig } from '@/generated/accounts'
+import type { Account, DefaultNetworkRoute } from '@/generated/accounts'
 import type { MailProtocol } from './connection-trust'
 import { t } from '@/i18n'
+import { formatAccountRouteSummary } from '@/features/settings/route-summary'
 import { SettingsDisclosure } from '@/features/settings/settings-layout'
 import { needsTrust } from './account-status'
 import { ProtocolOutcome } from './connection-verification'
 import type { VerificationState } from './use-connection-verification'
 
 /** The folded server, credential and route summary; verification outcomes appear under their server. */
-export function ConnectionDetails({ account, verification, open, onOpenChange, onTrustCertificate }: {
+export function ConnectionDetails({ account, defaultNetworkRoute, verification, open, onOpenChange, onTrustCertificate }: {
   account: Account
+  defaultNetworkRoute?: DefaultNetworkRoute
   verification: VerificationState
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -53,7 +55,7 @@ export function ConnectionDetails({ account, verification, open, onOpenChange, o
         )}
         {'imap' in account || 'ews' in account || 'pop3' in account ? <>
           <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
-          <DetailRow label={t('accounts:networkRoute')} value={route(account.route)} />
+          <DetailRow label={t('accounts:networkRoute')} value={formatAccountRouteSummary(account.route, defaultNetworkRoute)} />
         </> : null}
       </div>
     </SettingsDisclosure>
@@ -95,11 +97,4 @@ function credentials(account: Account, trustNeeded: boolean) {
   const mode = account.authentication.mode === 'shared' ? t('accounts:sharedPassword') : t('accounts:separatePasswords')
   const configured = account.authentication.imap.passwordConfigured && account.authentication.smtp.passwordConfigured
   return `${mode} · ${trustNeeded ? t('accounts:needsConfirmation') : configured ? t('accounts:storedInCredentialStore') : t('accounts:missingPassword')}`
-}
-
-function route(value: RouteConfig) {
-  if (value.kind === 'direct') return t('accounts:directConnection')
-  if (value.kind === 'inherit') return t('accounts:appDefaultDirect')
-  const kind = value.proxyKind === 'socks5' ? 'SOCKS5' : 'HTTP CONNECT'
-  return t('accounts:proxySummary', { kind, host: value.host, port: value.port, authentication: value.authentication ? ` · ${value.authentication.username}` : '' })
 }

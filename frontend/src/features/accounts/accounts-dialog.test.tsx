@@ -66,7 +66,7 @@ describe('accounts dialog', () => {
     expect(within(dialog).getAllByText('IMAP/SMTP').length).toBeGreaterThan(0)
     await userEvent.click(within(dialog).getByRole('button', { name: '连接详情' }))
     expect(within(dialog).getByText(/IMAP · imap\.example\.com:993 · TLS/)).toBeInTheDocument()
-    expect(within(dialog).getByText('直接连接')).toBeInTheDocument()
+    expect(within(dialog).getAllByText('保持直连').length).toBeGreaterThan(0)
     // Connection fields are not editable here.
     expect(within(dialog).queryByLabelText('IMAP 主机')).not.toBeInTheDocument()
   })
@@ -739,4 +739,75 @@ it('confirms inline profile deletion and lets accounts toggle profile membership
   expect(within(confirm).getByText('邮箱账号和邮件都会保留。')).toBeInTheDocument()
   await user.click(within(confirm).getByRole('button', { name: '删除邮箱分组' }))
   await waitFor(() => expect(onDelete).toHaveBeenCalledExactlyOnceWith('solo'))
+})
+
+it('keeps per-account network routing folded under Advanced for both IMAP and OAuth2 accounts and saves via updateAccountRoute', async () => {
+  const user = userEvent.setup()
+  const imap = exampleAccount({ route: { kind: 'inherit' } })
+  const endpoint = { id: 'oauth-profile', generation: 1, credentialConfigured: true, trust: 'trusted' as const }
+  const oauth = exampleAccount({
+    id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    displayName: 'Outlook OAuth',
+    emailAddress: 'oauth@outlook.com',
+    providerId: 'microsoft-personal',
+    route: { kind: 'inherit' },
+    authentication: {
+      kind: 'oauth2',
+      configuration: {
+        providerId: 'microsoft-personal',
+        issuer: 'https://login.microsoftonline.com/consumers/v2.0',
+        clientRegistrationId: 'desktop',
+        authorizationSubject: 'sub-1',
+        targetMailboxResource: null,
+      },
+      state: 'connected',
+      imap: endpoint,
+      smtp: endpoint,
+    },
+  })
+  const client = testClient([imap, oauth])
+  const { dialog, onAccountsChanged } = renderDialog([imap, oauth], { accountId: imap.id }, client)
+
+  // Folded by default on IMAP account
+  const toggle = await within(dialog).findByRole('button', { name: /^高级/ })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(within(dialog).queryByLabelText('连接方式')).not.toBeInTheDocument()
+
+  await user.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await user.click(within(dialog).getByRole('combobox', { name: '连接方式' }))
+  await user.click(await screen.findByRole('option', { name: '保持直连' }))
+  await user.click(within(dialog).getByRole('button', { name: '保存路由' }))
+  await waitFor(() => expect(client.updateAccountRoute).toHaveBeenCalledWith({
+    accountId: imap.id,
+    expectedRevision: imap.revision,
+    route: { kind: 'direct' },
+  }))
+  expect(onAccountsChanged).toHaveBeenCalledOnce()
+
+  // Switch to OAuth2 account: Advanced disclosure is also available and folded by default
+  await user.click(within(dialog).getByRole('button', { name: /^Outlook OAuth/ }))
+  const oauthToggle = await within(dialog).findByRole('button', { name: /^高级/ })
+  expect(oauthToggle).toHaveAttribute('aria-expanded', 'false')
+  await user.click(oauthToggle)
+  await user.click(within(dialog).getByRole('combobox', { name: '连接方式' }))
+  await user.click(await screen.findByRole('option', { name: '自定义代理' }))
+  await user.type(within(dialog).getByLabelText('代理主机'), '127.0.0.1')
+  await user.clear(within(dialog).getByLabelText('代理端口'))
+  await user.type(within(dialog).getByLabelText('代理端口'), '7890')
+  await user.click(within(dialog).getByRole('button', { name: '保存路由' }))
+  await waitFor(() => expect(client.updateAccountRoute).toHaveBeenLastCalledWith({
+    accountId: oauth.id,
+    expectedRevision: oauth.revision,
+    route: {
+      kind: 'custom',
+      proxyKind: 'socks5',
+      host: '127.0.0.1',
+      port: 7890,
+      dns: 'proxy',
+      imageProxyDns: false,
+      confirmImageProxyDns: false,
+      authentication: null,
+    },
+  }))
 })

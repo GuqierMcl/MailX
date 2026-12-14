@@ -1225,15 +1225,7 @@ impl TokenManager {
                 future.clone()
             } else {
                 let owned = Arc::clone(self);
-                let route = NetRoute {
-                    proxy: route.proxy.as_ref().map(|p| crate::net::ProxyRoute {
-                        kind: p.kind,
-                        host: p.host.clone(),
-                        port: p.port,
-                        auth: p.auth.clone(),
-                    }),
-                    image_proxy_dns: route.image_proxy_dns,
-                };
+                let route = route.clone();
                 let requested_target = target.clone();
                 let future: RefreshFuture = (Box::pin(async move {
                     let in_flight = InFlightSlot {

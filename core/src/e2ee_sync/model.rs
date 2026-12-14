@@ -56,6 +56,10 @@ pub struct E2eeSyncCategories {
     pub compose_assets: bool,
     pub organize: bool,
     pub preferences: bool,
+    /// Explicitly opt-in: syncs global default network route and per-feature/account
+    /// proxy routes. Never syncs Sync & Backup's own transport route.
+    #[serde(default)]
+    pub network_routes: bool,
 }
 
 impl Default for E2eeSyncCategories {
@@ -66,6 +70,7 @@ impl Default for E2eeSyncCategories {
             compose_assets: true,
             organize: true,
             preferences: true,
+            network_routes: false,
         }
     }
 }
@@ -945,10 +950,12 @@ pub mod record_kinds {
     pub const PREF_PROFILES: &str = "pref_profiles";
     pub const PROFILES_KEY: &str = "pref_profiles:singleton";
     pub const PREF_AI: &str = "pref_ai";
+    pub const PREF_NETWORK: &str = "pref_network";
     pub const SECRET_ACCOUNT: &str = "secret_account";
     pub const SECRET_IDENTITY_SMTP: &str = "secret_identity_smtp";
     pub const SECRET_AI: &str = "secret_ai";
     pub const SECRET_TRANSLATION: &str = "secret_translation";
+    pub const SECRET_NETWORK: &str = "secret_network";
 
     pub fn is_known(kind: &str) -> bool {
         matches!(
@@ -972,17 +979,19 @@ pub mod record_kinds {
                 | PREF_NOW
                 | PREF_PROFILES
                 | PREF_AI
+                | PREF_NETWORK
                 | SECRET_ACCOUNT
                 | SECRET_IDENTITY_SMTP
                 | SECRET_AI
                 | SECRET_TRANSLATION
+                | SECRET_NETWORK
         )
     }
 
     pub fn is_secret(kind: &str) -> bool {
         matches!(
             kind,
-            SECRET_ACCOUNT | SECRET_IDENTITY_SMTP | SECRET_AI | SECRET_TRANSLATION
+            SECRET_ACCOUNT | SECRET_IDENTITY_SMTP | SECRET_AI | SECRET_TRANSLATION | SECRET_NETWORK
         )
     }
 
@@ -992,6 +1001,7 @@ pub mod record_kinds {
             SECRET_ACCOUNT | SECRET_IDENTITY_SMTP | SECRET_AI | SECRET_TRANSLATION => {
                 categories.secrets
             }
+            SECRET_NETWORK => categories.network_routes && categories.secrets,
             SIGNATURE | SIGNATURE_BINDING | TEMPLATE | TEMPLATE_BINDING => {
                 categories.compose_assets
             }
@@ -1000,6 +1010,7 @@ pub mod record_kinds {
             | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_PROFILES | PREF_AI => {
                 categories.preferences
             }
+            PREF_NETWORK => categories.network_routes,
             _ => false,
         }
     }

@@ -4114,6 +4114,7 @@ dependencies = [
  "url",
  "uuid",
  "whatlang",
+ "winreg",
  "x509-parser",
  "zeroize",
  "zip",

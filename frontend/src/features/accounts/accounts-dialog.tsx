@@ -2,9 +2,10 @@ import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, Layers01Icon, Mail01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { Account, AccountRemoval, AccountSyncState } from '@/generated/accounts'
+import type { Account, AccountRemoval, AccountSyncState, DefaultNetworkRoute } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
 import { toast } from '@/components/ui/toast'
@@ -23,9 +24,10 @@ import {
   SidebarProvider,
 } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
-import { SETTINGS_CARD_CLASS, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
+import { SETTINGS_CARD_CLASS, SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
 import { useSettings, useUpdateLayout } from '@/features/settings/settings-queries'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { networkKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { sortAccountsForDisplay } from './account-order'
 import { AccountHeader, type ProfilePreview } from './account-header'
@@ -35,6 +37,10 @@ import { ConnectionVerificationActions, VerificationHelp, VerificationNotice, Ve
 import { useConnectionVerification, verificationFailed, verificationReport } from './use-connection-verification'
 import { trustSavedCertificate } from './connection-trust'
 import { ConnectionDetails } from './connection-details'
+import { formatAccountRouteSummary } from '@/features/settings/route-summary'
+import { RouteFields } from './connection-form'
+import { changeDraft, clearSecrets, draftToRoute, initialDraft, type AccountDraft } from './account-draft'
+import { providerOf } from './providers'
 import { Pop3PolicyFields } from './pop3-policy'
 import { SignInAgain } from './sign-in-again'
 import { ConnectionDialog } from './connection-dialog'
@@ -295,6 +301,8 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
   replace: (account: Account) => void
 }) {
   useTranslation()
+  const settings = useSettings(client)
+  const defaultNetworkRoute = settings.data?.settings.network.route
   const [confirming, setConfirming] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [preview, setPreview] = useState<ProfilePreview>(() => ({ displayName: account.displayName, color: account.color, useProviderIcon: account.useProviderIcon }))
@@ -364,7 +372,7 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
         </SettingsRow>
         <VerificationNotice state={verification.state} />
       </SettingsGroup>
-      <ConnectionDetails account={account} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen}
+      <ConnectionDetails account={account} defaultNetworkRoute={defaultNetworkRoute} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen}
         onTrustCertificate={client.available && !removing && account.authentication.kind !== 'oauth2' ? async (protocol, sha256) => {
           const saved = await trustSavedCertificate(client, account, protocol, sha256)
           replace(saved)
@@ -378,6 +386,19 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
           }} />
       )}
       <VerificationHelp report={verificationReport(verification.state)} client={client} providerId={account.providerId} />
+      {account.authentication.kind !== 'local' && (
+        <AccountRouteDisclosure
+          key={`${account.id}:${account.revision}:${account.routeRevision}`}
+          client={client}
+          account={account}
+          defaultNetworkRoute={defaultNetworkRoute}
+          disabled={removing || !client.available}
+          onSaved={(saved) => {
+            replace(saved)
+            onSaved()
+          }}
+        />
+      )}
       <section className={`${SETTINGS_CARD_CLASS} px-4`}>
         <div className="settings-group-body">
           <SettingsRow label={t('accounts:removeAccount')} description={t('accounts:removeAccountDescription')}>
@@ -603,6 +624,85 @@ function AccountProfileMembership({ accountId, profiles }: { accountId: string; 
         })}
       </div>
     </SettingsRow>
+  )
+}
+
+function AccountRouteDisclosure({ client, account, defaultNetworkRoute, disabled, onSaved }: {
+  client: MailxClient
+  account: Account
+  defaultNetworkRoute?: DefaultNetworkRoute
+  disabled: boolean
+  onSaved: (account: Account) => void
+}) {
+  useTranslation()
+  const queryClient = useQueryClient()
+  const provider = providerOf(account.providerId)
+  const [draft, setDraft] = useState<AccountDraft>(() => initialDraft(account, provider))
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<ClientFailure | null>(null)
+  const oldProxyAuth = account.route.kind === 'custom' ? account.route.authentication : null
+
+  function change<K extends keyof AccountDraft>(key: K, value: AccountDraft[K]) {
+    setDraft((current) => changeDraft(current, key, value))
+    setDirty(true)
+    setError(null)
+  }
+
+  async function save() {
+    if (saving || disabled) return
+    setError(null)
+    let route
+    try {
+      route = draftToRoute(draft)
+    } catch (cause) {
+      setDraft(clearSecrets)
+      setError(clientFailure(cause))
+      return
+    }
+    setSaving(true)
+    setDraft(clearSecrets)
+    try {
+      const saved = await client.updateAccountRoute({
+        accountId: account.id,
+        expectedRevision: account.revision,
+        route,
+      })
+      setDirty(false)
+      void queryClient.invalidateQueries({ queryKey: networkKeys.all })
+      toast.success(t('accounts:routeSaved'))
+      onSaved(saved)
+    } catch (cause) {
+      const failure = clientFailure(cause)
+      setError(failure)
+      if (!failure.field) {
+        toast.error(t('accounts:routeSaveFailed'), { description: errorText(failure) })
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <SettingsDisclosure
+      title={t('accounts:advancedSection')}
+      summary={formatAccountRouteSummary(account.route, defaultNetworkRoute)}
+    >
+      <fieldset disabled={disabled || saving} className="flex flex-col gap-4">
+        <RouteFields
+          embedded
+          draft={draft}
+          change={change}
+          error={error}
+          oldProxyAuth={oldProxyAuth}
+        />
+        <div className="flex justify-end">
+          <Button size="sm" disabled={!dirty || disabled || saving} onClick={() => void save()}>
+            {saving ? t('accounts:savingRoute') : t('accounts:saveRoute')}
+          </Button>
+        </div>
+      </fieldset>
+    </SettingsDisclosure>
   )
 }
 

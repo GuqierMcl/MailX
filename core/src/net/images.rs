@@ -137,10 +137,11 @@ pub(crate) async fn fetch(route: &NetRoute, value: String) -> Result<InlineImage
                 .unwrap_or(Err(ImageFetchError::Timeout));
             match upgraded {
                 Ok(image) => return Ok(image),
-                // A proxy-domain request may only use HTTPS. Preserve the
-                // useful HTTPS diagnostic instead of reporting a blocked HTTP
-                // fallback that we were never going to attempt.
-                Err(error) if route.proxy.is_some() => return Err(error),
+                // Do not retry over plain HTTP if the custom proxy explicitly
+                // blocks remote image DNS resolution.
+                Err(ImageFetchError::ProxyPolicyRequired) => {
+                    return Err(ImageFetchError::ProxyPolicyRequired);
+                }
                 Err(_) => {}
             }
         }

@@ -165,6 +165,10 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `createAccount(request)` | `accounts_create`，`{ request: { requestId, config } }` | `AccountService::create` | `Account` |
 | `updateConnection(request)` | `accounts_update_connection`，`{ request: { accountId, expectedRevision, connection, confirmAuthoritativeDestroy?, localFolderSourcePolicy? } }` | `AccountService::update_connection` | `Account` |
 | `updateProfile(request)` | `accounts_update_profile`，`{ request: { accountId, profile } }` | `AccountService::update_profile` | `Account` |
+| `updateAccountRoute(request)` | `accounts_update_route`，`{ request: { accountId, expectedRevision, route } }` | `AccountService::update_route` | `Account`（适用于全部非本地账号，含 OAuth2、IMAP/SMTP、POP3、Exchange；推进 `revision` 与 `routeRevision` 并立即重启同步与发件任务） |
+| `networkProxyPassword()` | `network_proxy_password`，`{}` | `MailxCore::network_proxy_password` | `NetworkProxyPasswordState { configured }` |
+| `setNetworkProxyPassword(password)` | `network_set_proxy_password`，`{ password }` | `MailxCore::set_network_proxy_password` | `NetworkProxyPasswordState { configured }`（存入 `mailx/network/proxy-password`，递增 `defaultRouteRevision` 并重启继承默认路由的账号） |
+| `removeNetworkProxyPassword()` | `network_remove_proxy_password`，`{}` | `MailxCore::remove_network_proxy_password` | `NetworkProxyPasswordState { configured }` |
 
 账号分两部分，各自一个修改请求，生命周期不同：
 
@@ -915,7 +919,7 @@ type AiCatalogProvider = { id: string; name: string; protocol: AiProtocol; baseU
 type AiProviderIcon = { mimeType: "image/svg+xml"; data: string }; // data 为 SVG 文本的 base64
 ```
 
-- 翻译与 AI 共用代理路由类型 `ServiceRoute`（原名 `TranslationRoute`，JSON 形状不变）。
+- 翻译、AI 与同步与备份共用 `ServiceRoute`（`{ kind: "inherit" } | { kind: "direct" } | { kind: "proxy", proxyKind, host, port, username }`，默认 `inherit` 跟随 `AppSettings.network.route`）。应用默认网络路由为 `AppSettings.network`（`{ route: { kind: "system" } | { kind: "direct" } | { kind: "custom", proxyKind, host, port, username, imageProxyDns } }`），经 `settings_update` 修改后立即生效；E2EE 同步类别新增默认关闭的 `E2eeSyncCategories.networkRoutes`。
 - 密钥必须是可打印 ASCII，最长 4096 字节，可以为空（本机 Ollama、LM Studio、Magpie 不需要）；接口地址只接受带主机的 `http` / `https`，不带账号、查询参数或片段；名称 1–64 字符。校验失败返回 `validation`，错误中不含密钥原值。密钥存入 `SecretStore` 的 `mailx/ai/<connectionId>/api-key`，代理密码为 `mailx/ai/proxy-password`。
 - 图标 `data` 只能作为 CSS 遮罩使用，不能插入为标记。
 - 服务商返回的原文不传给界面，只返回固定错误码：`aiNotConfigured`（连接不存在）、`aiKeyRejected`（401 / 403）、`aiQuotaExceeded`（402）、`aiModelNotFound`（测试调用 404）、`aiRateLimited`（429）、`aiRequestRejected`（其他 3xx / 4xx，含不跟随的重定向）、`aiUnavailable`（5xx）、`aiNetwork`、`aiProxy`（代理失败，不回退直连）、`aiTimeout`、`aiInvalidResponse`。

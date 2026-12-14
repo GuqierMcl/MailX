@@ -22,9 +22,11 @@ describe('SyncBackupPane', () => {
     expect(screen.getByText('云同步')).toBeInTheDocument()
     expect(screen.getByText('同步内容')).toBeInTheDocument()
 
-    // Sensitive credentials switch MUST default to off.
+    // Sensitive credentials and network routes switches MUST default to off.
     const secretsSwitch = screen.getByRole('switch', { name: /同步敏感凭据/ })
     expect(secretsSwitch).toHaveAttribute('aria-checked', 'false')
+    const networkRoutesSwitch = screen.getByRole('switch', { name: /网络与代理设置/ })
+    expect(networkRoutesSwitch).toHaveAttribute('aria-checked', 'false')
 
     // All 7 provider buttons render cleanly
     for (const label of ['WebDAV', 'S3', 'GitHub', 'Gitee', 'Gitea', 'GitLab', 'CNB']) {

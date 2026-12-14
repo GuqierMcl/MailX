@@ -1,9 +1,17 @@
 //! Settings retrieval and patch commands with synchronized core/host side effects.
 
+use mailx_core::secrets::SecretValue;
 use mailx_core::{AccountAuthenticationSummary, AppError, SettingsPatch, SettingsSnapshot};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{EmptyArgs, HostRpcContext, WriteArgs, parse_args, to_json};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkPasswordArgs {
+    pub password: SecretValue,
+}
 
 /// Applies a [`SettingsPatch`] through `ctx`, propagating mail settings
 /// (`mark_read_on_archive_or_delete`, `prefetch_inbox_bodies`, `sync_window`),
@@ -14,6 +22,7 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
 ) -> Result<SettingsSnapshot, AppError> {
     let changes_security = patch.security.is_some();
     let changes_mail = patch.mail.is_some();
+    let changes_network = patch.network.is_some();
     if let Some(profiles) = patch
         .profiles
         .as_ref()
@@ -52,6 +61,16 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
         && previous_security.remote_images_restricted_by(&snapshot.settings.security)
     {
         ctx.on_remote_images_revoked();
+    }
+    if changes_network {
+        let network = snapshot.settings.network.clone();
+        if let Ok(changed) = ctx
+            .run_core(move |core| core.apply_network_settings(network))
+            .await
+            && changed
+        {
+            ctx.on_remote_images_revoked();
+        }
     }
     let mut prefetch_started = false;
     if changes_mail {
@@ -95,6 +114,35 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             async {
                 let args: WriteArgs<SettingsPatch> = parse_args(payload)?;
                 to_json(apply_settings_patch(ctx, args.request).await?)
+            }
+            .await,
+        ),
+        "network_proxy_password" => Some(
+            async {
+                let _: EmptyArgs = parse_args(payload)?;
+                to_json(ctx.run_core(|core| core.network_proxy_password()).await?)
+            }
+            .await,
+        ),
+        "network_set_proxy_password" => Some(
+            async {
+                let args: NetworkPasswordArgs = parse_args(payload)?;
+                let state = ctx
+                    .run_core(move |core| core.set_network_proxy_password(args.password))
+                    .await?;
+                ctx.on_remote_images_revoked();
+                to_json(state)
+            }
+            .await,
+        ),
+        "network_remove_proxy_password" => Some(
+            async {
+                let _: EmptyArgs = parse_args(payload)?;
+                let state = ctx
+                    .run_core(|core| core.remove_network_proxy_password())
+                    .await?;
+                ctx.on_remote_images_revoked();
+                to_json(state)
             }
             .await,
         ),
