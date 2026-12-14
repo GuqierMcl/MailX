@@ -20,6 +20,15 @@ To keep MailX fast and light on disk space, each folder's first sync downloads t
 
 This means the network dropped at a critical moment and MailX cannot tell whether the server accepted the message. To avoid sending a duplicate, MailX will not retry automatically. Check with the recipient or your provider's webmail Sent folder first, then retry manually from the **Outbox** if needed.
 
+## Why does my whole Windows PC's internet slow down while MailX runs in the background?
+
+MailX uses almost no bandwidth in the background and never changes your system network or proxy settings. If browsers, downloads and other apps across Windows are capped to a crawl (for example around 1 MB/s) whenever MailX is open or minimized to the tray—and return to full speed as soon as you quit—a pre-installed "game network booster" utility is likely mistaking MailX's hardware-accelerated window for a running game and throttling all other traffic on your PC (common with Network Boost in Lenovo Vantage or Legion Space, ASUS GameFirst, HP OMEN Gaming Hub, MSI LAN Manager, and Intel Killer Intelligence Center).
+
+Either of the following fixes it:
+
+1. **Turn off game network prioritization (recommended)**: open your laptop or motherboard control center and turn off Network Boost / game traffic prioritization, or remove MailX from its boosted list. This also prevents throttling and unnecessary discrete GPU wakeups while the main window is open.
+2. **Turn on Background power saving in MailX**: enable **Background power saving** under **Settings → General** (see [Appearance, notifications & shortcuts](/en/docs/settings/)). Closing the main window into the background then releases the interface memory and graphics resources so booster tools no longer misclassify it, while new-mail alerts and external AI tool connections keep working.
+
 ## Where is my data stored? How do I back it up?
 
 MailX updates your local data automatically after an upgrade, and older versions may not open data prepared by a newer version. To keep a rollback copy before upgrading:
