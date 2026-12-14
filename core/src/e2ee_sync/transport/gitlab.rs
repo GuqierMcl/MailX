@@ -4,6 +4,8 @@
 //! private GitLab project via `/api/v4/projects/{id}/repository/files/{path}`,
 //! using `last_commit_id` for optimistic CAS conflict detection.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use hyper::Method;
@@ -16,9 +18,11 @@ use crate::e2ee_sync::model::{DEFAULT_GITLAB_SERVER_URL, DEFAULT_REPO_SYNC_FILE_
 use crate::net::{CertificatePin, NetRoute};
 use crate::secrets::SecretValue;
 
+use super::git_http::GitSmartHttpTransport;
 use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest};
 use super::{
-    BoxFuture, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport, SyncTransportError,
+    BoxFuture, PutCondition, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport,
+    SyncTransportError,
 };
 
 fn encode_gitlab_param(raw: &str) -> String {
@@ -52,6 +56,28 @@ pub struct GitLabTransport {
     route: NetRoute,
     allow_insecure_http: bool,
     certificate_pin: Option<CertificatePin>,
+    git_fallback: GitSmartHttpTransport,
+    use_git_fallback: AtomicBool,
+}
+
+fn clone_route(route: &NetRoute) -> NetRoute {
+    NetRoute {
+        proxy: route.proxy.as_ref().map(|p| crate::net::ProxyRoute {
+            kind: p.kind,
+            host: p.host.clone(),
+            port: p.port,
+            auth: p.auth.clone(),
+        }),
+        image_proxy_dns: route.image_proxy_dns,
+    }
+}
+
+fn is_gitlab_conflict_400(body: &[u8]) -> bool {
+    let lower = String::from_utf8_lossy(body).to_ascii_lowercase();
+    lower.contains("sha")
+        || lower.contains("commit")
+        || lower.contains("changed")
+        || lower.contains("already exist")
 }
 
 impl GitLabTransport {
@@ -78,11 +104,16 @@ impl GitLabTransport {
             "http" => return Err(SyncTransportError::Tls),
             _ => return Err(SyncTransportError::InvalidConfig),
         }
-        let api_str = if parsed.path().trim_end_matches('/').ends_with("/api/v4") {
-            base_raw.to_owned()
+        let web_base = if parsed.path().trim_end_matches('/').ends_with("/api/v4") {
+            base_raw
+                .strip_suffix("/api/v4")
+                .unwrap_or(base_raw)
+                .trim_end_matches('/')
+                .to_owned()
         } else {
-            format!("{base_raw}/api/v4")
+            base_raw.to_owned()
         };
+        let api_str = format!("{web_base}/api/v4");
         let api_v4_base = Url::parse(&api_str).map_err(|_| SyncTransportError::InvalidConfig)?;
 
         let repo_clean = repo.trim().trim_end_matches(".git");
@@ -94,6 +125,18 @@ impl GitLabTransport {
         };
         let file_path = validate_path(file_raw, 1)?;
 
+        let git_fallback = GitSmartHttpTransport::new_with_basic_user(
+            &web_base,
+            DEFAULT_GITLAB_SERVER_URL,
+            &repo,
+            &file_path,
+            "oauth2",
+            token.clone(),
+            clone_route(&route),
+            allow_insecure_http,
+            certificate_pin.clone(),
+        )?;
+
         Ok(Self {
             api_v4_base,
             repo,
@@ -102,13 +145,16 @@ impl GitLabTransport {
             route,
             allow_insecure_http,
             certificate_pin,
+            git_fallback,
+            use_git_fallback: AtomicBool::new(false),
         })
     }
 
     fn auth_headers(&self) -> Vec<(HeaderName, HeaderValue)> {
         let mut headers = vec![(header::ACCEPT, HeaderValue::from_static("application/json"))];
-        if let Some(val) = http::sensitive_header(self.token.expose_secret()) {
-            headers.push((HeaderName::from_static("private-token"), val));
+        let auth = format!("Bearer {}", self.token.expose_secret());
+        if let Some(val) = http::sensitive_header(&auth) {
+            headers.push((header::AUTHORIZATION, val));
         }
         headers
     }
@@ -133,7 +179,7 @@ impl GitLabTransport {
         Url::parse(&url).map_err(|_| SyncTransportError::InvalidConfig)
     }
 
-    async fn resolve_project_branch(&self) -> Result<String, SyncTransportError> {
+    async fn resolve_project_branch(&self) -> Result<Result<String, u16>, SyncTransportError> {
         let url = self.project_url()?;
         let reply = http::send(SyncHttpRequest {
             method: Method::GET,
@@ -157,9 +203,10 @@ impl GitLabTransport {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("main");
-                Ok(branch.to_owned())
+                Ok(Ok(branch.to_owned()))
             }
-            401 | 403 => Err(SyncTransportError::AuthFailed),
+            403 => Ok(Err(403)),
+            401 => Err(SyncTransportError::AuthFailed),
             404 => Err(SyncTransportError::NotFound),
             _ => Err(SyncTransportError::Unavailable),
         }
@@ -257,9 +304,39 @@ impl SyncTransport for GitLabTransport {
         false
     }
 
+    fn test_access(&self) -> BoxFuture<'_, Result<(), SyncTransportError>> {
+        Box::pin(async move {
+            if self.use_git_fallback.load(Ordering::Relaxed) {
+                return self.git_fallback.test_access().await;
+            }
+            match self.resolve_project_branch().await? {
+                Ok(_) => Ok(()),
+                Err(403) => {
+                    // `write_repository`-scoped tokens may be denied REST `/api/v4/projects/:id`
+                    // with 403 insufficient_scope; seamlessly fall back to Git Smart HTTP (`oauth2`).
+                    self.git_fallback.test_access().await?;
+                    self.use_git_fallback.store(true, Ordering::Relaxed);
+                    Ok(())
+                }
+                Err(_) => Err(SyncTransportError::AuthFailed),
+            }
+        })
+    }
+
     fn probe(&self) -> BoxFuture<'_, Result<RemoteProbe, SyncTransportError>> {
         Box::pin(async move {
-            let branch = self.resolve_project_branch().await?;
+            if self.use_git_fallback.load(Ordering::Relaxed) {
+                return self.git_fallback.probe().await;
+            }
+            let branch = match self.resolve_project_branch().await? {
+                Ok(b) => b,
+                Err(403) => {
+                    let res = self.git_fallback.probe().await?;
+                    self.use_git_fallback.store(true, Ordering::Relaxed);
+                    return Ok(res);
+                }
+                Err(_) => return Err(SyncTransportError::AuthFailed),
+            };
             match self.head_file_commit(&branch).await? {
                 Some(commit) => Ok(RemoteProbe {
                     exists: true,
@@ -277,7 +354,18 @@ impl SyncTransport for GitLabTransport {
 
     fn fetch_document(&self) -> BoxFuture<'_, Result<Option<RemoteDocument>, SyncTransportError>> {
         Box::pin(async move {
-            let branch = self.resolve_project_branch().await?;
+            if self.use_git_fallback.load(Ordering::Relaxed) {
+                return self.git_fallback.fetch_document().await;
+            }
+            let branch = match self.resolve_project_branch().await? {
+                Ok(b) => b,
+                Err(403) => {
+                    let res = self.git_fallback.fetch_document().await?;
+                    self.use_git_fallback.store(true, Ordering::Relaxed);
+                    return Ok(res);
+                }
+                Err(_) => return Err(SyncTransportError::AuthFailed),
+            };
             self.fetch_file_on_branch(&branch).await
         })
     }
@@ -285,38 +373,59 @@ impl SyncTransport for GitLabTransport {
     fn put_document<'a>(
         &'a self,
         bytes: Vec<u8>,
-        expected_etag: Option<&'a str>,
+        condition: PutCondition<'a>,
     ) -> BoxFuture<'a, Result<PutOutcome, SyncTransportError>> {
         Box::pin(async move {
-            let branch = self.resolve_project_branch().await?;
-            let url = self.file_url(None)?;
-            let content_b64 = B64.encode(&bytes);
-
-            let (method, payload) = if let Some(last_commit_id) = expected_etag {
-                (
-                    Method::PUT,
-                    serde_json::json!({
-                        "branch": branch,
-                        "encoding": "base64",
-                        "content": content_b64,
-                        "commit_message": "MailX E2EE sync",
-                        "last_commit_id": last_commit_id,
-                    }),
-                )
-            } else {
-                (
-                    Method::POST,
-                    serde_json::json!({
-                        "branch": branch,
-                        "encoding": "base64",
-                        "content": content_b64,
-                        "commit_message": "MailX E2EE sync",
-                    }),
-                )
+            if self.use_git_fallback.load(Ordering::Relaxed) {
+                return self.git_fallback.put_document(bytes, condition).await;
+            }
+            let branch = match self.resolve_project_branch().await? {
+                Ok(b) => b,
+                Err(403) => {
+                    let res = self.git_fallback.put_document(bytes, condition).await?;
+                    self.use_git_fallback.store(true, Ordering::Relaxed);
+                    return Ok(res);
+                }
+                Err(_) => return Err(SyncTransportError::AuthFailed),
             };
 
-            let body =
-                serde_json::to_vec(&payload).map_err(|_| SyncTransportError::InvalidConfig)?;
+            // Check actual remote file state on `branch` before choosing POST vs PUT
+            // so we never issue POST against an already-existing file.
+            let current_file = self.head_file_commit(&branch).await?;
+            let (method, last_commit_id) = match (condition, current_file) {
+                (PutCondition::CreateNew, Some(_)) => {
+                    return Err(SyncTransportError::Conflict);
+                }
+                (PutCondition::CreateNew, None) => (Method::POST, None),
+                (PutCondition::IfMatch(expected), Some(cur_commit)) => {
+                    if cur_commit.as_deref() != Some(expected) {
+                        return Err(SyncTransportError::Conflict);
+                    }
+                    (Method::PUT, Some(expected.to_owned()))
+                }
+                (PutCondition::IfMatch(_), None) => {
+                    return Err(SyncTransportError::Conflict);
+                }
+                (PutCondition::Unconditional, Some(cur_commit)) => (Method::PUT, cur_commit),
+                (PutCondition::Unconditional, None) => (Method::POST, None),
+            };
+
+            let url = self.file_url(None)?;
+            let content_b64 = B64.encode(&bytes);
+            let mut payload = serde_json::Map::new();
+            payload.insert("branch".to_owned(), Value::String(branch.clone()));
+            payload.insert("encoding".to_owned(), Value::String("base64".to_owned()));
+            payload.insert("content".to_owned(), Value::String(content_b64));
+            payload.insert(
+                "commit_message".to_owned(),
+                Value::String("MailX E2EE sync".to_owned()),
+            );
+            if let Some(cid) = last_commit_id {
+                payload.insert("last_commit_id".to_owned(), Value::String(cid));
+            }
+
+            let body = serde_json::to_vec(&Value::Object(payload))
+                .map_err(|_| SyncTransportError::InvalidConfig)?;
             let mut headers = self.auth_headers();
             headers.push((
                 header::CONTENT_TYPE,
@@ -350,8 +459,14 @@ impl SyncTransport for GitLabTransport {
                         created_gist_id: None,
                     })
                 }
-                400 | 409 => Err(SyncTransportError::Conflict),
-                401 | 403 => Err(SyncTransportError::AuthFailed),
+                409 => Err(SyncTransportError::Conflict),
+                400 if is_gitlab_conflict_400(&reply.body) => Err(SyncTransportError::Conflict),
+                403 => {
+                    let res = self.git_fallback.put_document(bytes, condition).await?;
+                    self.use_git_fallback.store(true, Ordering::Relaxed);
+                    Ok(res)
+                }
+                401 => Err(SyncTransportError::AuthFailed),
                 404 => Err(SyncTransportError::NotFound),
                 _ => Err(SyncTransportError::Unavailable),
             }
@@ -519,7 +634,7 @@ mod tests {
         assert!(!transport.probe().await.unwrap().exists);
 
         let out1 = transport
-            .put_document(br#"{"v":1}"#.to_vec(), None)
+            .put_document(br#"{"v":1}"#.to_vec(), PutCondition::CreateNew)
             .await
             .unwrap();
         assert_eq!(out1.etag.as_deref(), Some("commit-1"));
@@ -535,7 +650,10 @@ mod tests {
         // Stale last_commit_id -> Conflict
         assert_eq!(
             transport
-                .put_document(br#"{"v":2}"#.to_vec(), Some("stale-commit"))
+                .put_document(
+                    br#"{"v":2}"#.to_vec(),
+                    PutCondition::IfMatch("stale-commit")
+                )
                 .await
                 .unwrap_err(),
             SyncTransportError::Conflict
@@ -543,11 +661,82 @@ mod tests {
 
         // Fresh last_commit_id -> succeeds and HEAD probe returns commit-2
         let out2 = transport
-            .put_document(br#"{"v":2}"#.to_vec(), Some("commit-1"))
+            .put_document(br#"{"v":2}"#.to_vec(), PutCondition::IfMatch("commit-1"))
             .await
             .unwrap();
         assert_eq!(out2.etag.as_deref(), Some("commit-2"));
         let doc2 = transport.fetch_document().await.unwrap().unwrap();
         assert_eq!(doc2.bytes, br#"{"v":2}"#);
+    }
+
+    #[tokio::test]
+    async fn gitlab_uses_bearer_auth_and_falls_back_to_git_http_on_403_write_repository_scope() {
+        let saw_bearer = Arc::new(Mutex::new(false));
+        let saw_oauth2_git = Arc::new(Mutex::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let b_bg = saw_bearer.clone();
+        let g_bg = saw_oauth2_git.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let b = b_bg.clone();
+                let g = g_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    let lower = text.to_ascii_lowercase();
+                    if lower.contains("authorization: bearer glpat_write_only") {
+                        *b.lock().unwrap() = true;
+                    }
+                    let expected_basic = format!(
+                        "authorization: basic {}",
+                        B64.encode(b"oauth2:glpat_write_only")
+                    )
+                    .to_ascii_lowercase();
+                    if lower.contains(&expected_basic) {
+                        *g.lock().unwrap() = true;
+                    }
+                    let first = text.lines().next().unwrap_or("");
+                    let path = first.split_whitespace().nth(1).unwrap_or("");
+                    let (status, resp_body) = if path.starts_with("/api/v4/projects/") {
+                        (
+                            "403 Forbidden",
+                            br#"{"error":"insufficient_scope"}"#.to_vec(),
+                        )
+                    } else if path == "/alice/mailx-backup.git/info/refs?service=git-receive-pack" {
+                        let mut out = b"001f# service=git-receive-pack\n00000000".to_vec();
+                        out.truncate(out.len());
+                        ("200 OK", out)
+                    } else {
+                        ("404 Not Found", Vec::new())
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+                        resp_body.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&resp_body).await;
+                });
+            }
+        });
+
+        let transport = GitLabTransport::new(
+            &format!("http://{addr}/api/v4"),
+            "alice/mailx-backup",
+            "",
+            SecretValue::new("glpat_write_only".into()),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+
+        transport.test_access().await.unwrap();
+        assert!(*saw_bearer.lock().unwrap());
+        assert!(*saw_oauth2_git.lock().unwrap());
     }
 }

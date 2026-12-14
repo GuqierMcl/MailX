@@ -18,7 +18,8 @@ use crate::secrets::SecretValue;
 
 use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest};
 use super::{
-    BoxFuture, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport, SyncTransportError,
+    BoxFuture, PutCondition, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport,
+    SyncTransportError,
 };
 
 const PATH_SEGMENT: &AsciiSet = &CONTROLS
@@ -66,6 +67,12 @@ fn encode_segments(segments: &[String]) -> String {
         .map(|s| utf8_percent_encode(s, PATH_SEGMENT).to_string())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+#[derive(Clone, Debug, Default)]
+struct GiteaRepoInfo {
+    default_branch: Option<String>,
+    empty: bool,
 }
 
 impl GiteaTransport {
@@ -125,14 +132,32 @@ impl GiteaTransport {
         Url::parse(&url).map_err(|_| SyncTransportError::InvalidConfig)
     }
 
-    fn contents_url(&self) -> Result<Url, SyncTransportError> {
+    fn contents_url(&self, branch: Option<&str>) -> Result<Url, SyncTransportError> {
         let base = self.api_v1_base.as_str().trim_end_matches('/');
-        let url = format!(
+        let raw = format!(
             "{base}/repos/{}/contents/{}",
             encode_segments(&self.repo_segments),
             encode_segments(&self.file_segments)
         );
-        Url::parse(&url).map_err(|_| SyncTransportError::InvalidConfig)
+        let mut url = Url::parse(&raw).map_err(|_| SyncTransportError::InvalidConfig)?;
+        if let Some(b) = branch.filter(|s| !s.is_empty()) {
+            url.query_pairs_mut().append_pair("ref", b);
+        }
+        Ok(url)
+    }
+
+    fn raw_file_url(&self, branch: Option<&str>) -> Result<Url, SyncTransportError> {
+        let base = self.api_v1_base.as_str().trim_end_matches('/');
+        let raw = format!(
+            "{base}/repos/{}/raw/{}",
+            encode_segments(&self.repo_segments),
+            encode_segments(&self.file_segments)
+        );
+        let mut url = Url::parse(&raw).map_err(|_| SyncTransportError::InvalidConfig)?;
+        if let Some(b) = branch.filter(|s| !s.is_empty()) {
+            url.query_pairs_mut().append_pair("ref", b);
+        }
+        Ok(url)
     }
 
     fn auth_headers(&self) -> Vec<(HeaderName, HeaderValue)> {
@@ -145,7 +170,7 @@ impl GiteaTransport {
         headers
     }
 
-    async fn verify_repo_exists(&self) -> Result<(), SyncTransportError> {
+    async fn fetch_repo_info(&self) -> Result<GiteaRepoInfo, SyncTransportError> {
         let url = self.repo_url()?;
         let reply = http::send(SyncHttpRequest {
             method: Method::GET,
@@ -160,7 +185,42 @@ impl GiteaTransport {
         })
         .await?;
         match reply.status {
-            200..=299 => Ok(()),
+            200..=299 => {
+                let json: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+                let default_branch = json
+                    .get("default_branch")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let empty = json.get("empty").and_then(|v| v.as_bool()).unwrap_or(false);
+                Ok(GiteaRepoInfo {
+                    default_branch,
+                    empty,
+                })
+            }
+            401 | 403 => Err(SyncTransportError::AuthFailed),
+            404 => Err(SyncTransportError::NotFound),
+            _ => Err(SyncTransportError::Unavailable),
+        }
+    }
+
+    async fn fetch_raw_bytes(&self, branch: Option<&str>) -> Result<Vec<u8>, SyncTransportError> {
+        let url = self.raw_file_url(branch)?;
+        let reply = http::send(SyncHttpRequest {
+            method: Method::GET,
+            url: &url,
+            route: &self.route,
+            allow_insecure_http: self.allow_insecure_http,
+            certificate_pin: self.certificate_pin.clone(),
+            headers: self.auth_headers(),
+            body: None,
+            timeout: DEFAULT_TIMEOUT,
+            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+        })
+        .await?;
+        match reply.status {
+            200..=299 => Ok(reply.body),
             401 | 403 => Err(SyncTransportError::AuthFailed),
             404 => Err(SyncTransportError::NotFound),
             _ => Err(SyncTransportError::Unavailable),
@@ -169,8 +229,13 @@ impl GiteaTransport {
 
     async fn fetch_contents_raw(
         &self,
+        repo_info: &GiteaRepoInfo,
     ) -> Result<Option<(Vec<u8>, Option<String>)>, SyncTransportError> {
-        let url = self.contents_url()?;
+        if repo_info.empty {
+            return Ok(None);
+        }
+        let branch = repo_info.default_branch.as_deref();
+        let url = self.contents_url(branch)?;
         let reply = http::send(SyncHttpRequest {
             method: Method::GET,
             url: &url,
@@ -190,25 +255,25 @@ impl GiteaTransport {
                 if json.is_array() {
                     return Err(SyncTransportError::InvalidConfig);
                 }
-                let content_b64 = json
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .ok_or(SyncTransportError::Unavailable)?;
-                let stripped: String = content_b64.chars().filter(|c| !c.is_whitespace()).collect();
-                let bytes = B64
-                    .decode(&stripped)
-                    .map_err(|_| SyncTransportError::Unavailable)?;
                 let sha = json
                     .get("sha")
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_owned())
                     .filter(|s| !s.is_empty());
+                let size = json.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                let encoding = json.get("encoding").and_then(|v| v.as_str());
+                let content_b64 = json.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                let stripped: String = content_b64.chars().filter(|c| !c.is_whitespace()).collect();
+                let bytes = if stripped.is_empty() && (size > 0 || encoding.is_none()) {
+                    // Gitea/Forgejo omits inline base64 `content` for large files; fall back to `/raw/`.
+                    self.fetch_raw_bytes(branch).await?
+                } else {
+                    B64.decode(&stripped)
+                        .map_err(|_| SyncTransportError::Unavailable)?
+                };
                 Ok(Some((bytes, sha)))
             }
-            404 => {
-                self.verify_repo_exists().await?;
-                Ok(None)
-            }
+            404 => Ok(None),
             401 | 403 => Err(SyncTransportError::AuthFailed),
             _ => Err(SyncTransportError::Unavailable),
         }
@@ -245,9 +310,17 @@ impl SyncTransport for GiteaTransport {
         false
     }
 
+    fn test_access(&self) -> BoxFuture<'_, Result<(), SyncTransportError>> {
+        Box::pin(async move {
+            let _ = self.fetch_repo_info().await?;
+            Ok(())
+        })
+    }
+
     fn probe(&self) -> BoxFuture<'_, Result<RemoteProbe, SyncTransportError>> {
         Box::pin(async move {
-            match self.fetch_contents_raw().await? {
+            let repo_info = self.fetch_repo_info().await?;
+            match self.fetch_contents_raw(&repo_info).await? {
                 Some((_, sha)) => Ok(RemoteProbe {
                     exists: true,
                     etag: sha,
@@ -264,7 +337,8 @@ impl SyncTransport for GiteaTransport {
 
     fn fetch_document(&self) -> BoxFuture<'_, Result<Option<RemoteDocument>, SyncTransportError>> {
         Box::pin(async move {
-            let Some((bytes, sha)) = self.fetch_contents_raw().await? else {
+            let repo_info = self.fetch_repo_info().await?;
+            let Some((bytes, sha)) = self.fetch_contents_raw(&repo_info).await? else {
                 return Ok(None);
             };
             Ok(Some(RemoteDocument {
@@ -278,32 +352,58 @@ impl SyncTransport for GiteaTransport {
     fn put_document<'a>(
         &'a self,
         bytes: Vec<u8>,
-        expected_etag: Option<&'a str>,
+        condition: PutCondition<'a>,
     ) -> BoxFuture<'a, Result<PutOutcome, SyncTransportError>> {
         Box::pin(async move {
-            let url = self.contents_url()?;
+            let repo_info = self.fetch_repo_info().await?;
+            let url = self.contents_url(None)?;
             let content_b64 = B64.encode(&bytes);
+            let branch = if repo_info.empty {
+                None
+            } else {
+                repo_info.default_branch.as_deref()
+            };
 
-            let reply = if let Some(sha) = expected_etag {
-                let payload = serde_json::json!({
-                    "content": content_b64,
-                    "sha": sha,
-                    "message": "MailX E2EE sync",
-                });
-                let body =
-                    serde_json::to_vec(&payload).map_err(|_| SyncTransportError::InvalidConfig)?;
+            let current_sha = match condition {
+                PutCondition::IfMatch(expected) => Some(expected.to_owned()),
+                PutCondition::CreateNew => {
+                    if self.fetch_contents_raw(&repo_info).await?.is_some() {
+                        return Err(SyncTransportError::Conflict);
+                    }
+                    None
+                }
+                PutCondition::Unconditional => self
+                    .fetch_contents_raw(&repo_info)
+                    .await?
+                    .and_then(|(_, sha)| sha),
+            };
+
+            let reply = if let Some(sha) = current_sha {
+                let mut payload = serde_json::Map::new();
+                payload.insert("content".to_owned(), Value::String(content_b64));
+                payload.insert("sha".to_owned(), Value::String(sha));
+                payload.insert(
+                    "message".to_owned(),
+                    Value::String("MailX E2EE sync".to_owned()),
+                );
+                if let Some(b) = branch {
+                    payload.insert("branch".to_owned(), Value::String(b.to_owned()));
+                }
+                let body = serde_json::to_vec(&Value::Object(payload))
+                    .map_err(|_| SyncTransportError::InvalidConfig)?;
                 self.send_put_or_post(Method::PUT, &url, body).await?
             } else {
-                // Guard against silently overwriting a file created concurrently by another device.
-                if self.fetch_contents_raw().await?.is_some() {
-                    return Err(SyncTransportError::Conflict);
+                let mut payload = serde_json::Map::new();
+                payload.insert("content".to_owned(), Value::String(content_b64));
+                payload.insert(
+                    "message".to_owned(),
+                    Value::String("MailX E2EE sync".to_owned()),
+                );
+                if let Some(b) = branch {
+                    payload.insert("branch".to_owned(), Value::String(b.to_owned()));
                 }
-                let payload = serde_json::json!({
-                    "content": content_b64,
-                    "message": "MailX E2EE sync",
-                });
-                let body =
-                    serde_json::to_vec(&payload).map_err(|_| SyncTransportError::InvalidConfig)?;
+                let body = serde_json::to_vec(&Value::Object(payload))
+                    .map_err(|_| SyncTransportError::InvalidConfig)?;
                 let first = self
                     .send_put_or_post(Method::POST, &url, body.clone())
                     .await?;
@@ -488,7 +588,7 @@ mod tests {
         assert!(!p0.exists);
 
         let out1 = transport
-            .put_document(br#"{"v":1}"#.to_vec(), None)
+            .put_document(br#"{"v":1}"#.to_vec(), PutCondition::CreateNew)
             .await
             .unwrap();
         assert_eq!(out1.etag.as_deref(), Some("sha-v1"));
@@ -500,7 +600,7 @@ mod tests {
         // Wrong SHA -> Conflict
         assert_eq!(
             transport
-                .put_document(br#"{"v":2}"#.to_vec(), Some("stale-sha"))
+                .put_document(br#"{"v":2}"#.to_vec(), PutCondition::IfMatch("stale-sha"))
                 .await
                 .unwrap_err(),
             SyncTransportError::Conflict
@@ -508,11 +608,84 @@ mod tests {
 
         // Matching SHA -> succeeds
         let out2 = transport
-            .put_document(br#"{"v":2}"#.to_vec(), Some("sha-v1"))
+            .put_document(br#"{"v":2}"#.to_vec(), PutCondition::IfMatch("sha-v1"))
             .await
             .unwrap();
         assert_eq!(out2.etag.as_deref(), Some("sha-v2"));
         let doc2 = transport.fetch_document().await.unwrap().unwrap();
         assert_eq!(doc2.bytes, br#"{"v":2}"#);
+    }
+
+    #[tokio::test]
+    async fn gitea_handles_empty_repo_and_large_file_raw_fallback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    let first = text.lines().next().unwrap_or("");
+                    let path = first.split_whitespace().nth(1).unwrap_or("");
+                    let (status, resp_body) = match path {
+                        "/api/v1/repos/alice/empty-repo" => (
+                            "200 OK",
+                            r#"{"full_name":"alice/empty-repo","empty":true,"default_branch":"main"}"#
+                                .to_owned(),
+                        ),
+                        "/api/v1/repos/alice/big-repo" => (
+                            "200 OK",
+                            r#"{"full_name":"alice/big-repo","empty":false,"default_branch":"main"}"#
+                                .to_owned(),
+                        ),
+                        "/api/v1/repos/alice/big-repo/contents/mailx/mailx-sync.v1.json?ref=main" => (
+                            "200 OK",
+                            r#"{"sha":"big-sha-1","size":2048,"content":""}"#.to_owned(),
+                        ),
+                        "/api/v1/repos/alice/big-repo/raw/mailx/mailx-sync.v1.json?ref=main" => (
+                            "200 OK",
+                            r#"{"vault":"from-raw-endpoint"}"#.to_owned(),
+                        ),
+                        _ => ("500 Internal Server Error", "{}".to_owned()),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let empty_t = GiteaTransport::new(
+            &format!("http://{addr}"),
+            "alice/empty-repo",
+            "",
+            SecretValue::new("tok".into()),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        empty_t.test_access().await.unwrap();
+        assert!(empty_t.fetch_document().await.unwrap().is_none());
+
+        let big_t = GiteaTransport::new(
+            &format!("http://{addr}"),
+            "alice/big-repo",
+            "",
+            SecretValue::new("tok".into()),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        let doc = big_t.fetch_document().await.unwrap().unwrap();
+        assert_eq!(doc.bytes, br#"{"vault":"from-raw-endpoint"}"#);
+        assert_eq!(doc.etag.as_deref(), Some("big-sha-1"));
     }
 }

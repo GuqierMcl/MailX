@@ -121,6 +121,10 @@ pub enum ErrorCode {
     SyncRemoteConflict,
     /// Sync backend rejected authentication (401/403).
     SyncAuthFailed,
+    /// Target sync repository, bucket, or snippet was not found (or token lacks access).
+    SyncResourceNotFound,
+    /// Target sync parent folder does not exist and server refused automatic creation (e.g. WebDAV MKCOL 409).
+    SyncDirectoryMissing,
     /// Network failure reaching the sync backend.
     SyncNetwork,
     /// Proxy failure reaching the sync backend (never falls back to direct).
@@ -263,6 +267,12 @@ impl AppError {
             }
             ErrorCode::SyncRemoteConflict => "远端同步文件同时被其他设备修改，请稍后重试。",
             ErrorCode::SyncAuthFailed => "同步后端拒绝了认证，请检查账号、密钥或访问令牌。",
+            ErrorCode::SyncResourceNotFound => {
+                "未找到远端同步资源，请检查仓库名、存储桶、代码片段 ID 或令牌访问权限。"
+            }
+            ErrorCode::SyncDirectoryMissing => {
+                "远端父目录不存在且服务端不允许自动创建，请先在网盘网页或客户端中手动创建该文件夹。"
+            }
             ErrorCode::SyncNetwork => "暂时连不上同步后端，请检查网络和地址。",
             ErrorCode::SyncProxy => "无法通过同步路由设置的代理连接后端，请检查代理设置。",
             ErrorCode::SyncTls => "无法与同步后端建立安全连接，请检查证书或加密设置。",

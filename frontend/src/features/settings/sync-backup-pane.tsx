@@ -24,7 +24,7 @@ import type {
   SecretUpdate,
   ServiceRoute,
 } from '@/generated/accounts'
-import { errorDetail, errorText } from '@/i18n/errors'
+import { errorText } from '@/i18n/errors'
 import { supports } from '@/lib/host/capabilities'
 import type { MailxClient } from '@/lib/mailx-client'
 import { e2eeSyncKeys, invalidateSyncedCaches } from '@/lib/query-client'
@@ -115,13 +115,13 @@ function emptyBackendForm(summary: E2eeBackendSummary | null, fallbackKind: E2ee
     webdavPassword: '',
     webdavPasswordDirty: false,
     s3Endpoint: '',
-    s3Region: 'auto',
+    s3Region: '',
     s3Bucket: '',
     s3Prefix: 'mailx',
     s3AccessKeyId: '',
     s3SecretAccessKey: '',
     s3SecretDirty: false,
-    s3PathStyle: false,
+    s3PathStyle: true,
     gistId: '',
     gistFilename: DEFAULT_GIST_FILENAME,
     gistApiUrl: '',
@@ -408,6 +408,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const [modalRoute, setModalRoute] = useState<ServiceRoute>({ kind: 'direct' })
   const [modalRoutePassword, setModalRoutePassword] = useState<SecretUpdate>({ action: 'keep' })
   const [modalPassphrase, setModalPassphrase] = useState('')
+  const [modalPassphraseConfirm, setModalPassphraseConfirm] = useState('')
   const [modalError, setModalError] = useState<unknown>(null)
   const [modalTestResult, setModalTestResult] = useState<E2eeConnectionTestResult | null>(null)
 
@@ -437,6 +438,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
 
   // Recovery key: viewing it (passphrase first) and resetting a forgotten passphrase
   const [recoveryOpen, setRecoveryOpen] = useState(false)
+  const [recoveryIsFirstSetup, setRecoveryIsFirstSetup] = useState(false)
   const [recoveryPass, setRecoveryPass] = useState('')
   const [recoveryWords, setRecoveryWords] = useState<string[] | null>(null)
   const [recoveryCopyState, setRecoveryCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -499,6 +501,9 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
     onSuccess: (result) => {
       setModalError(null)
       setModalTestResult(result)
+      if (result.remoteVaultExists) {
+        setModalPassphraseConfirm('')
+      }
       if (result.certificateRejected) {
         setCertDraft(result.certificateRejected.sha256)
       }
@@ -516,6 +521,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       editingSameUnlocked: boolean
     }) => {
       if (!status) throw new Error('status not loaded')
+      const wasUnconfigured = status.phase === 'unconfigured' || !status.backend
       const savedStatus = await client.e2eeSyncSaveConfig({
         backend: toBackendInput(modalForm),
         categories: status.categories,
@@ -529,17 +535,32 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       if (!shouldUnlock) {
         return { kind: 'savedOnly' as const, status: savedStatus }
       }
-      const outcome = await client.e2eeSyncSetupOrUnlock({
-        passphrase: modalPassphrase,
-        confirmMerge: null,
-      })
-      return { kind: 'unlocked' as const, outcome, passphrase: modalPassphrase }
+      try {
+        const outcome = await client.e2eeSyncSetupOrUnlock({
+          passphrase: modalPassphrase,
+          confirmMerge: null,
+        })
+        return { kind: 'unlocked' as const, outcome, passphrase: modalPassphrase }
+      } catch (err) {
+        if (wasUnconfigured) {
+          // Roll back half-saved uninitialized config so closing the modal does not
+          // strand a first-time user in the confusing Locked state for a nonexistent vault.
+          try {
+            const reverted = await client.e2eeSyncDisconnect()
+            updateCachedStatus(reverted)
+          } catch {
+            // Preserve the original setup error.
+          }
+        }
+        throw err
+      }
     },
     onSuccess: (result) => {
       setModalError(null)
       setActionError(null)
       setProviderModalKind(null)
       setModalPassphrase('')
+      setModalPassphraseConfirm('')
       setModalTestResult(null)
       if (result.kind === 'savedOnly') {
         setNoticeText(t('syncBackup.savedNotice'))
@@ -555,6 +576,15 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         setNoticeText(t('syncBackup.unlockedNotice'))
         updateCachedStatus(result.outcome.status)
         invalidateSyncedCaches(queryClient)
+        if (result.outcome.createdNewVault && result.outcome.recoveryKey) {
+          setRecoveryIsFirstSetup(true)
+          setRecoveryPass('')
+          setRecoveryError(null)
+          setRecoverySaved(false)
+          setRecoveryCopyState('idle')
+          setRecoveryWords(result.outcome.recoveryKey.words)
+          setRecoveryOpen(true)
+        }
       }
     },
     onError: (err) => {
@@ -583,6 +613,15 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         setNoticeText(t('syncBackup.unlockedNotice'))
         updateCachedStatus(outcome.status)
         invalidateSyncedCaches(queryClient)
+        if (outcome.createdNewVault && outcome.recoveryKey) {
+          setRecoveryIsFirstSetup(true)
+          setRecoveryPass('')
+          setRecoveryError(null)
+          setRecoverySaved(false)
+          setRecoveryCopyState('idle')
+          setRecoveryWords(outcome.recoveryKey.words)
+          setRecoveryOpen(true)
+        }
       }
     },
     onError: (err) => {
@@ -900,10 +939,22 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
     setModalRoute(status.route)
     setModalRoutePassword({ action: 'keep' })
     setModalPassphrase('')
+    setModalPassphraseConfirm('')
     setModalError(null)
     setModalTestResult(null)
     setProviderModalKind(kind)
   }
+
+  const modalCreatingNewVault =
+    !isEditingSameUnlockedBackend && Boolean(modalTestResult?.reachable && !modalTestResult.remoteVaultExists)
+  const modalJoiningExistingVault =
+    !isEditingSameUnlockedBackend && Boolean(modalTestResult?.reachable && modalTestResult.remoteVaultExists)
+  const modalPassphraseMismatch =
+    modalCreatingNewVault &&
+    modalPassphraseConfirm.length > 0 &&
+    modalPassphrase !== modalPassphraseConfirm
+  const modalIsJianguoyun =
+    modalForm.kind === 'webdav' && modalForm.webdavUrl.toLowerCase().includes('jianguoyun.com')
 
   const applyDangerConfirm = () => {
     if (!dangerConfirm) return
@@ -1006,9 +1057,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
 
   return (
     <SettingsPage>
-      {actionError != null && (
-        <ErrorNotice message={errorText(actionError)} detail={errorDetail(actionError)} />
-      )}
+      {actionError != null && <ErrorNotice message={errorText(actionError)} />}
       {noticeText && (
         <div
           role="status"
@@ -1120,10 +1169,12 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     disabled={busy}
                     className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
                     onClick={() => {
+                      setRecoveryIsFirstSetup(false)
                       setRecoveryError(null)
                       setRecoveryPass('')
                       setRecoveryWords(null)
                       setRecoveryCopyState('idle')
+                      setRecoverySaved(false)
                       setRecoveryOpen(true)
                     }}
                   >
@@ -1415,9 +1466,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           </DialogHeader>
 
           <div className="flex flex-col gap-3.5">
-            {modalError != null && (
-              <ErrorNotice message={errorText(modalError)} detail={errorDetail(modalError)} />
-            )}
+            {modalError != null && <ErrorNotice message={errorText(modalError)} />}
 
             {modalForm.kind === 'webdav' && (
               <>
@@ -1430,6 +1479,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     spellCheck={false}
                     onChange={(e) => {
                       const nextUrl = e.target.value
+                      setModalTestResult(null)
                       setModalForm((prev) => ({
                         ...prev,
                         webdavUrl: nextUrl,
@@ -1447,7 +1497,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     placeholder="mailx/mailx-sync.v1.json"
                     autoComplete="off"
                     spellCheck={false}
-                    onChange={(e) => setModalForm((prev) => ({ ...prev, webdavRemotePath: e.target.value }))}
+                    onChange={(e) => {
+                      setModalTestResult(null)
+                      setModalForm((prev) => ({ ...prev, webdavRemotePath: e.target.value }))
+                    }}
                   />
                 </ModalField>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1457,7 +1510,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                       value={modalForm.webdavUsername}
                       autoComplete="off"
                       spellCheck={false}
-                      onChange={(e) => setModalForm((prev) => ({ ...prev, webdavUsername: e.target.value }))}
+                      onChange={(e) => {
+                        setModalTestResult(null)
+                        setModalForm((prev) => ({ ...prev, webdavUsername: e.target.value }))
+                      }}
                     />
                   </ModalField>
                   <ModalField
@@ -1485,6 +1541,14 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     />
                   </ModalField>
                 </div>
+                {modalIsJianguoyun && (
+                  <p
+                    data-testid="e2ee-webdav-jianguoyun-hint"
+                    className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200"
+                  >
+                    {t('syncBackup.webdavJianguoyunHint')}
+                  </p>
+                )}
               </>
             )}
 
@@ -1499,6 +1563,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     spellCheck={false}
                     onChange={(e) => {
                       const nextUrl = e.target.value
+                      setModalTestResult(null)
                       setModalForm((prev) => ({
                         ...prev,
                         s3Endpoint: nextUrl,
@@ -1510,14 +1575,21 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   />
                 </ModalField>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <ModalField id="e2ee-s3-region" label={t('syncBackup.s3RegionLabel')}>
+                  <ModalField
+                    id="e2ee-s3-region"
+                    label={t('syncBackup.s3RegionLabel')}
+                    hint={t('syncBackup.s3RegionHint')}
+                  >
                     <Input
                       id="e2ee-s3-region"
                       value={modalForm.s3Region}
-                      placeholder="auto"
+                      placeholder="us-east-1"
                       autoComplete="off"
                       spellCheck={false}
-                      onChange={(e) => setModalForm((prev) => ({ ...prev, s3Region: e.target.value }))}
+                      onChange={(e) => {
+                        setModalTestResult(null)
+                        setModalForm((prev) => ({ ...prev, s3Region: e.target.value }))
+                      }}
                     />
                   </ModalField>
                   <ModalField id="e2ee-s3-bucket" label={t('syncBackup.s3BucketLabel')}>
@@ -1526,7 +1598,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                       value={modalForm.s3Bucket}
                       autoComplete="off"
                       spellCheck={false}
-                      onChange={(e) => setModalForm((prev) => ({ ...prev, s3Bucket: e.target.value }))}
+                      onChange={(e) => {
+                        setModalTestResult(null)
+                        setModalForm((prev) => ({ ...prev, s3Bucket: e.target.value }))
+                      }}
                     />
                   </ModalField>
                 </div>
@@ -1537,7 +1612,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     placeholder="mailx"
                     autoComplete="off"
                     spellCheck={false}
-                    onChange={(e) => setModalForm((prev) => ({ ...prev, s3Prefix: e.target.value }))}
+                    onChange={(e) => {
+                      setModalTestResult(null)
+                      setModalForm((prev) => ({ ...prev, s3Prefix: e.target.value }))
+                    }}
                   />
                 </ModalField>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1657,7 +1735,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     placeholder={t('syncBackup.gistIdPlaceholder')}
                     autoComplete="off"
                     spellCheck={false}
-                    onChange={(e) => setModalForm((prev) => ({ ...prev, gistId: e.target.value }))}
+                    onChange={(e) => {
+                      setModalTestResult(null)
+                      setModalForm((prev) => ({ ...prev, gistId: e.target.value }))
+                    }}
                   />
                 </ModalField>
                 <ModalField id="e2ee-gist-filename" label={t('syncBackup.gistFilenameLabel')}>
@@ -1667,7 +1748,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     placeholder={DEFAULT_GIST_FILENAME}
                     autoComplete="off"
                     spellCheck={false}
-                    onChange={(e) => setModalForm((prev) => ({ ...prev, gistFilename: e.target.value }))}
+                    onChange={(e) => {
+                      setModalTestResult(null)
+                      setModalForm((prev) => ({ ...prev, gistFilename: e.target.value }))
+                    }}
                   />
                 </ModalField>
                 <ModalField id="e2ee-gist-api-url" label={t('syncBackup.apiUrlOptionalLabel')}>
@@ -1680,6 +1764,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     onChange={(e) => {
                       const nextUrl = e.target.value
                       const official = isOfficialManagedUrl(modalForm.kind, nextUrl)
+                      setModalTestResult(null)
                       setModalForm((prev) => ({
                         ...prev,
                         gistApiUrl: nextUrl,
@@ -1739,6 +1824,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     onChange={(e) => {
                       const nextUrl = e.target.value
                       const official = isOfficialManagedUrl(modalForm.kind, nextUrl)
+                      setModalTestResult(null)
                       setModalForm((prev) => ({
                         ...prev,
                         repoServerUrl: nextUrl,
@@ -1758,7 +1844,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     placeholder={t('syncBackup.repoPlaceholder')}
                     autoComplete="off"
                     spellCheck={false}
-                    onChange={(e) => setModalForm((prev) => ({ ...prev, repoSlug: e.target.value }))}
+                    onChange={(e) => {
+                      setModalTestResult(null)
+                      setModalForm((prev) => ({ ...prev, repoSlug: e.target.value }))
+                    }}
                   />
                 </ModalField>
                 <ModalField id="e2ee-repo-file-path" label={t('syncBackup.repoFilePathLabel')}>
@@ -1768,7 +1857,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     placeholder={DEFAULT_REPO_FILE_PATH}
                     autoComplete="off"
                     spellCheck={false}
-                    onChange={(e) => setModalForm((prev) => ({ ...prev, repoFilePath: e.target.value }))}
+                    onChange={(e) => {
+                      setModalTestResult(null)
+                      setModalForm((prev) => ({ ...prev, repoFilePath: e.target.value }))
+                    }}
                   />
                 </ModalField>
               </>
@@ -1838,8 +1930,18 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             {/* Sync Passphrase — completed right inside the provider setup modal */}
             <ModalField
               id="e2ee-modal-passphrase"
-              label={t('syncBackup.passphraseLabel')}
-              hint={t('syncBackup.modalPassphraseHint')}
+              label={
+                modalCreatingNewVault
+                  ? t('syncBackup.modalPassphraseNewLabel')
+                  : t('syncBackup.passphraseLabel')
+              }
+              hint={
+                modalCreatingNewVault
+                  ? t('syncBackup.modalPassphraseNewHint')
+                  : modalJoiningExistingVault
+                    ? t('syncBackup.modalPassphraseExistingHint')
+                    : t('syncBackup.modalPassphraseHint')
+              }
             >
               <Input
                 id="e2ee-modal-passphrase"
@@ -1854,6 +1956,26 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 onChange={(e) => setModalPassphrase(e.target.value)}
               />
             </ModalField>
+            {modalCreatingNewVault && (
+              <ModalField
+                id="e2ee-modal-passphrase-confirm"
+                label={t('syncBackup.confirmPassphraseLabel')}
+              >
+                <Input
+                  id="e2ee-modal-passphrase-confirm"
+                  type="password"
+                  value={modalPassphraseConfirm}
+                  placeholder={t('syncBackup.confirmPassphrasePlaceholder')}
+                  autoComplete="off"
+                  onChange={(e) => setModalPassphraseConfirm(e.target.value)}
+                />
+                {modalPassphraseMismatch && (
+                  <p className="text-[11px] text-destructive">
+                    {t('syncBackup.passphraseMismatchHint')}
+                  </p>
+                )}
+              </ModalField>
+            )}
 
             {/* Collapsed Sync-Dedicated Proxy Configuration */}
             <SettingsDisclosure
@@ -1970,7 +2092,8 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   saveProviderMutation.isPending ||
                   modalTestMutation.isPending ||
                   (modalIsRepoKind && modalForm.repoSlug.trim().length === 0) ||
-                  (!isEditingSameUnlockedBackend && modalPassphrase.length === 0)
+                  (!isEditingSameUnlockedBackend && modalPassphrase.length === 0) ||
+                  (modalCreatingNewVault && modalPassphrase !== modalPassphraseConfirm)
                 }
                 onClick={() =>
                   saveProviderMutation.mutate({ editingSameUnlocked: isEditingSameUnlockedBackend })
@@ -2047,9 +2170,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             <DialogDescription>{t('syncBackup.unlockDialogDesc')}</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">
-            {unlockError != null && (
-              <ErrorNotice message={errorText(unlockError)} detail={errorDetail(unlockError)} />
-            )}
+            {unlockError != null && <ErrorNotice message={errorText(unlockError)} />}
             <ModalField id="e2ee-passphrase" label={t('syncBackup.passphraseLabel')}>
               <Input
                 id="e2ee-passphrase"
@@ -2173,9 +2294,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             <DialogTitle>{t('syncBackup.restoreRemoteDialogTitle')}</DialogTitle>
             <DialogDescription>{t('syncBackup.restoreRemoteDialogDesc')}</DialogDescription>
           </DialogHeader>
-          {restoreRemoteError != null && (
-            <ErrorNotice message={errorText(restoreRemoteError)} detail={errorDetail(restoreRemoteError)} />
-          )}
+          {restoreRemoteError != null && <ErrorNotice message={errorText(restoreRemoteError)} />}
           {(status.remoteUpdatedByDevice || status.remoteAppVersion) && (
             <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
               {status.remoteAppVersion
@@ -2285,6 +2404,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         onOpenChange={(open) => {
           if (!open && !recoveryKeyMutation.isPending) {
             setRecoveryOpen(false)
+            setRecoveryIsFirstSetup(false)
             setRecoveryPass('')
             setRecoveryWords(null)
             setRecoveryCopyState('idle')
@@ -2295,8 +2415,16 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       >
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>{t('syncBackup.recoveryKeyDialogTitle')}</DialogTitle>
-            <DialogDescription>{t('syncBackup.recoveryKeyDialogDesc')}</DialogDescription>
+            <DialogTitle>
+              {recoveryIsFirstSetup
+                ? t('syncBackup.recoveryKeyFirstSetupTitle')
+                : t('syncBackup.recoveryKeyDialogTitle')}
+            </DialogTitle>
+            <DialogDescription>
+              {recoveryIsFirstSetup
+                ? t('syncBackup.recoveryKeyFirstSetupDesc')
+                : t('syncBackup.recoveryKeyDialogDesc')}
+            </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">
             {recoveryError != null && <ErrorNotice message={errorText(recoveryError)} />}
@@ -2362,6 +2490,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   variant="ghost"
                   onClick={() => {
                     setRecoveryOpen(false)
+                    setRecoveryIsFirstSetup(false)
                     setRecoveryPass('')
                     setRecoveryWords(null)
                     setRecoveryCopyState('idle')
@@ -2434,6 +2563,9 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           </DialogHeader>
           <div className="flex flex-col gap-3">
             {resetPassError != null && <ErrorNotice message={errorText(resetPassError)} />}
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {t('syncBackup.resetPassphraseOriginHint')}
+            </p>
             <textarea
               id="e2ee-reset-recovery-key"
               aria-label={t('syncBackup.recoveryKey')}

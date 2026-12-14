@@ -6,7 +6,7 @@
 //! Preserves all sibling files in the repository and relies on Git's atomic
 //! `old_oid -> new_oid` ref update for CAS conflict detection.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -25,12 +25,16 @@ use crate::e2ee_sync::model::{DEFAULT_CNB_SERVER_URL, DEFAULT_REPO_SYNC_FILE_PAT
 use crate::net::{CertificatePin, NetRoute};
 use crate::secrets::SecretValue;
 
-use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest};
+use super::http::{
+    self, DEFAULT_TIMEOUT, MAX_GIT_PACK_RESPONSE_BYTES, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest,
+};
 use super::{
-    BoxFuture, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport, SyncTransportError,
+    BoxFuture, PutCondition, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport,
+    SyncTransportError,
 };
 
 const ZERO_OID_HEX: &str = "0000000000000000000000000000000000000000";
+const MAX_BRANCH_MOVE_RETRIES: usize = 3;
 
 const PATH_SEGMENT: &AsciiSet = &CONTROLS
     .add(b' ')
@@ -85,6 +89,7 @@ impl GitObjKind {
 
 type GitObjectEntry = (GitObjKind, Vec<u8>);
 type GitObjectMap = HashMap<[u8; 20], GitObjectEntry>;
+type LocatedBlob = ([u8; 20], Vec<u8>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TreeEntry {
@@ -164,6 +169,12 @@ fn parse_pkt_lines(input: &[u8]) -> Result<(Vec<PktItem<'_>>, usize), SyncTransp
             usize::from_str_radix(len_str, 16).map_err(|_| SyncTransportError::Unavailable)?;
         if len == 0 {
             items.push(PktItem::Flush);
+            pos += 4;
+            continue;
+        }
+        // Git protocol v2/stateless-RPC special control packets:
+        // `0001` (delimiter) and `0002` (response-end).
+        if len == 1 || len == 2 {
             pos += 4;
             continue;
         }
@@ -266,7 +277,7 @@ fn apply_git_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, SyncTransportEr
         return Err(SyncTransportError::Unavailable);
     }
     let dst_len = read_delta_varint(delta, &mut pos)?;
-    if dst_len > MAX_SYNC_RESPONSE_BYTES {
+    if dst_len > MAX_GIT_PACK_RESPONSE_BYTES {
         return Err(SyncTransportError::Unavailable);
     }
     let mut out = Vec::with_capacity(dst_len);
@@ -356,7 +367,7 @@ fn inflate_zlib_at(
     buf: &[u8],
     expected_size: usize,
 ) -> Result<(Vec<u8>, usize), SyncTransportError> {
-    if expected_size > MAX_SYNC_RESPONSE_BYTES {
+    if expected_size > MAX_GIT_PACK_RESPONSE_BYTES {
         return Err(SyncTransportError::Unavailable);
     }
     let cursor = Cursor::new(buf);
@@ -540,6 +551,7 @@ fn build_packfile(objects: &[(GitObjKind, Vec<u8>)]) -> Result<Vec<u8>, SyncTran
 struct DiscoveredRefs {
     target_ref: String,
     head_oid: Option<[u8; 20]>,
+    refs_map: BTreeMap<String, [u8; 20]>,
     capabilities: Vec<String>,
 }
 
@@ -551,9 +563,22 @@ impl DiscoveredRefs {
     }
 }
 
+fn is_auth_rejection_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("denied")
+        || lower.contains("permission")
+        || lower.contains("unauthorized")
+        || lower.contains("authentication")
+        || lower.contains("forbidden")
+        || lower.contains("protected")
+        || lower.contains("read-only")
+        || lower.contains("not allowed")
+}
+
 fn parse_ref_discovery(body: &[u8]) -> Result<DiscoveredRefs, SyncTransportError> {
     let (items, _) = parse_pkt_lines(body)?;
     let mut refs: Vec<(String, [u8; 20])> = Vec::new();
+    let mut refs_map: BTreeMap<String, [u8; 20]> = BTreeMap::new();
     let mut capabilities: Vec<String> = Vec::new();
     let mut saw_first_ref_line = false;
 
@@ -561,6 +586,13 @@ fn parse_ref_discovery(body: &[u8]) -> Result<DiscoveredRefs, SyncTransportError
         let PktItem::Data(line) = item else {
             continue;
         };
+        if let Some(err_bytes) = line.strip_prefix(b"ERR ") {
+            let msg = String::from_utf8_lossy(err_bytes);
+            if is_auth_rejection_message(&msg) {
+                return Err(SyncTransportError::AuthFailed);
+            }
+            return Err(SyncTransportError::Unavailable);
+        }
         if line.starts_with(b"# service=") {
             continue;
         }
@@ -588,6 +620,7 @@ fn parse_ref_discovery(body: &[u8]) -> Result<DiscoveredRefs, SyncTransportError
         }
         if let Some(oid) = parse_oid_hex(oid_hex) {
             refs.push((ref_name.to_owned(), oid));
+            refs_map.insert(ref_name.to_owned(), oid);
         }
     }
 
@@ -598,27 +631,23 @@ fn parse_ref_discovery(body: &[u8]) -> Result<DiscoveredRefs, SyncTransportError
     });
 
     if let Some(ref target) = symref_target {
-        let oid = refs
-            .iter()
-            .find(|(name, _)| name == target)
-            .map(|(_, oid)| *oid);
+        let oid = refs_map.get(target).copied();
         return Ok(DiscoveredRefs {
             target_ref: target.clone(),
             head_oid: oid,
+            refs_map,
             capabilities,
         });
     }
 
-    let head_oid_direct = refs
-        .iter()
-        .find(|(name, _)| name == "HEAD")
-        .map(|(_, oid)| *oid);
+    let head_oid_direct = refs_map.get("HEAD").copied();
     if let Some(h_oid) = head_oid_direct {
         for preferred in ["refs/heads/main", "refs/heads/master"] {
-            if refs.iter().any(|(n, o)| n == preferred && *o == h_oid) {
+            if refs_map.get(preferred) == Some(&h_oid) {
                 return Ok(DiscoveredRefs {
                     target_ref: preferred.to_owned(),
                     head_oid: Some(h_oid),
+                    refs_map,
                     capabilities,
                 });
             }
@@ -630,16 +659,18 @@ fn parse_ref_discovery(body: &[u8]) -> Result<DiscoveredRefs, SyncTransportError
             return Ok(DiscoveredRefs {
                 target_ref: name.clone(),
                 head_oid: Some(h_oid),
+                refs_map,
                 capabilities,
             });
         }
     }
 
     for preferred in ["refs/heads/main", "refs/heads/master"] {
-        if let Some((_, oid)) = refs.iter().find(|(n, _)| n == preferred) {
+        if let Some(&oid) = refs_map.get(preferred) {
             return Ok(DiscoveredRefs {
                 target_ref: preferred.to_owned(),
-                head_oid: Some(*oid),
+                head_oid: Some(oid),
+                refs_map,
                 capabilities,
             });
         }
@@ -649,6 +680,7 @@ fn parse_ref_discovery(body: &[u8]) -> Result<DiscoveredRefs, SyncTransportError
         return Ok(DiscoveredRefs {
             target_ref: name.clone(),
             head_oid: Some(*oid),
+            refs_map,
             capabilities,
         });
     }
@@ -657,6 +689,7 @@ fn parse_ref_discovery(body: &[u8]) -> Result<DiscoveredRefs, SyncTransportError
     Ok(DiscoveredRefs {
         target_ref: "refs/heads/main".to_owned(),
         head_oid: None,
+        refs_map,
         capabilities,
     })
 }
@@ -687,7 +720,15 @@ fn extract_pack_from_upload_response(body: &[u8]) -> Result<Vec<u8>, SyncTranspo
     Err(SyncTransportError::Unavailable)
 }
 
-fn parse_receive_pack_status(body: &[u8], target_ref: &str) -> Result<(), SyncTransportError> {
+enum ReceivePackResult {
+    Ok,
+    Rejected(String),
+}
+
+fn parse_receive_pack_status(
+    body: &[u8],
+    target_ref: &str,
+) -> Result<ReceivePackResult, SyncTransportError> {
     let (items, _) = parse_pkt_lines(body)?;
     let mut inner_bytes = Vec::new();
     let mut plain_lines = Vec::new();
@@ -702,7 +743,10 @@ fn parse_receive_pack_status(body: &[u8], target_ref: &str) -> Result<(), SyncTr
             match chunk[0] {
                 1 => inner_bytes.extend_from_slice(&chunk[1..]),
                 2 => {}
-                3 => return Err(SyncTransportError::Unavailable),
+                3 => {
+                    let msg = String::from_utf8_lossy(&chunk[1..]).trim().to_owned();
+                    return Ok(ReceivePackResult::Rejected(msg));
+                }
                 _ => {}
             }
         } else if let Ok(s) = std::str::from_utf8(chunk) {
@@ -730,11 +774,13 @@ fn parse_receive_pack_status(body: &[u8], target_ref: &str) -> Result<(), SyncTr
         } else if line == &ok_prefix {
             ref_ok = true;
         } else if line.starts_with(&ng_prefix) {
-            return Err(SyncTransportError::Conflict);
+            return Ok(ReceivePackResult::Rejected(line.clone()));
+        } else if let Some(err_msg) = line.strip_prefix("ERR ") {
+            return Ok(ReceivePackResult::Rejected(err_msg.to_owned()));
         }
     }
     if unpack_ok && ref_ok {
-        Ok(())
+        Ok(ReceivePackResult::Ok)
     } else {
         Err(SyncTransportError::Unavailable)
     }
@@ -771,15 +817,18 @@ struct RepoSnapshot {
     head_oid: Option<[u8; 20]>,
     objects: HashMap<[u8; 20], (GitObjKind, Vec<u8>)>,
     root_tree_oid: Option<[u8; 20]>,
+    file_blob_oid: Option<[u8; 20]>,
     file_bytes: Option<Vec<u8>>,
 }
 
 impl GitSmartHttpTransport {
     #[allow(clippy::too_many_arguments)]
-    pub fn new_cnb(
+    pub fn new_with_basic_user(
         server_url: &str,
+        default_server_url: &str,
         repo: &str,
         file_path: &str,
+        basic_username: &str,
         token: SecretValue,
         route: NetRoute,
         allow_insecure_http: bool,
@@ -787,7 +836,7 @@ impl GitSmartHttpTransport {
     ) -> Result<Self, SyncTransportError> {
         let base_raw = server_url.trim().trim_end_matches('/');
         let base_raw = if base_raw.is_empty() {
-            DEFAULT_CNB_SERVER_URL
+            default_server_url
         } else {
             base_raw
         };
@@ -819,12 +868,36 @@ impl GitSmartHttpTransport {
         Ok(Self {
             repo_git_url,
             file_segments,
-            basic_username: "cnb".to_owned(),
+            basic_username: basic_username.to_owned(),
             token,
             route,
             allow_insecure_http,
             certificate_pin,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_cnb(
+        server_url: &str,
+        repo: &str,
+        file_path: &str,
+        token: SecretValue,
+        route: NetRoute,
+        allow_insecure_http: bool,
+        certificate_pin: Option<CertificatePin>,
+    ) -> Result<Self, SyncTransportError> {
+        let normalized_server = normalize_cnb_server_url(server_url);
+        Self::new_with_basic_user(
+            &normalized_server,
+            DEFAULT_CNB_SERVER_URL,
+            repo,
+            file_path,
+            "cnb",
+            token,
+            route,
+            allow_insecure_http,
+            certificate_pin,
+        )
     }
 
     fn auth_headers(&self) -> Vec<(HeaderName, HeaderValue)> {
@@ -872,6 +945,7 @@ impl GitSmartHttpTransport {
                 head_oid: None,
                 objects: HashMap::new(),
                 root_tree_oid: None,
+                file_blob_oid: None,
                 file_bytes: None,
             });
         };
@@ -915,7 +989,7 @@ impl GitSmartHttpTransport {
             headers,
             body: Some(req_body),
             timeout: DEFAULT_TIMEOUT,
-            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            max_response_bytes: MAX_GIT_PACK_RESPONSE_BYTES,
         })
         .await?;
         match reply.status {
@@ -934,13 +1008,18 @@ impl GitSmartHttpTransport {
             return Err(SyncTransportError::Unavailable);
         }
         let root_tree_oid = parse_commit_tree_oid(commit_data)?;
-        let file_bytes = Self::locate_file_in_tree(&objects, root_tree_oid, &self.file_segments)?;
+        let found = Self::locate_file_in_tree(&objects, root_tree_oid, &self.file_segments)?;
+        let (file_blob_oid, file_bytes) = match found {
+            Some((oid, bytes)) => (Some(oid), Some(bytes)),
+            None => (None, None),
+        };
 
         Ok(RepoSnapshot {
             target_ref: discovered.target_ref,
             head_oid: Some(head_oid),
             objects,
             root_tree_oid: Some(root_tree_oid),
+            file_blob_oid,
             file_bytes,
         })
     }
@@ -949,7 +1028,7 @@ impl GitSmartHttpTransport {
         objects: &HashMap<[u8; 20], (GitObjKind, Vec<u8>)>,
         root_tree_oid: [u8; 20],
         segments: &[String],
-    ) -> Result<Option<Vec<u8>>, SyncTransportError> {
+    ) -> Result<Option<LocatedBlob>, SyncTransportError> {
         let mut current_tree = root_tree_oid;
         for (idx, seg) in segments.iter().enumerate() {
             let Some((GitObjKind::Tree, tree_data)) = objects.get(&current_tree) else {
@@ -966,7 +1045,7 @@ impl GitSmartHttpTransport {
                 let Some((GitObjKind::Blob, blob_data)) = objects.get(&found.oid) else {
                     return Err(SyncTransportError::Unavailable);
                 };
-                return Ok(Some(blob_data.clone()));
+                return Ok(Some((found.oid, blob_data.clone())));
             } else {
                 if !found.is_dir() {
                     return Err(SyncTransportError::InvalidConfig);
@@ -1031,18 +1110,61 @@ impl GitSmartHttpTransport {
     }
 }
 
+fn normalize_cnb_server_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return DEFAULT_CNB_SERVER_URL.to_owned();
+    }
+    if let Ok(parsed) = Url::parse(trimmed)
+        && let Some(host) = parsed.host_str()
+        && matches!(
+            host.to_ascii_lowercase().as_str(),
+            "api.cnb.cool" | "api.cnb.build"
+        )
+    {
+        return DEFAULT_CNB_SERVER_URL.to_owned();
+    }
+    trimmed.to_owned()
+}
+
+fn build_receive_pack_command_line(
+    old_hex: &str,
+    new_commit_hex: &str,
+    target_ref: &str,
+    side_band_64k: bool,
+) -> String {
+    let mut caps = vec!["report-status", "agent=MailX"];
+    if side_band_64k {
+        caps.push("side-band-64k");
+    }
+    // Official Git Smart HTTP receive-pack wire format: space after NUL, NO trailing LF.
+    format!(
+        "{old_hex} {new_commit_hex} {target_ref}\0 {}",
+        caps.join(" ")
+    )
+}
+
 impl SyncTransport for GitSmartHttpTransport {
     fn supports_external_blobs(&self) -> bool {
         false
     }
 
+    fn test_access(&self) -> BoxFuture<'_, Result<(), SyncTransportError>> {
+        Box::pin(async move {
+            // Query `git-receive-pack` so read-only tokens (e.g. `repo-code:r`) fail immediately.
+            let _ = self.discover_refs("git-receive-pack").await?;
+            Ok(())
+        })
+    }
+
     fn probe(&self) -> BoxFuture<'_, Result<RemoteProbe, SyncTransportError>> {
         Box::pin(async move {
             let discovered = self.discover_refs("git-upload-pack").await?;
+            let commit_hex = discovered.head_oid.map(hex::encode);
             Ok(RemoteProbe {
                 exists: discovered.head_oid.is_some(),
-                etag: discovered.head_oid.map(hex::encode),
-                updated_at: None,
+                etag: None,
+                updated_at: commit_hex,
             })
         })
     }
@@ -1055,8 +1177,8 @@ impl SyncTransport for GitSmartHttpTransport {
             };
             Ok(Some(RemoteDocument {
                 bytes,
-                etag: snap.head_oid.map(hex::encode),
-                updated_at: None,
+                etag: snap.file_blob_oid.map(hex::encode),
+                updated_at: snap.head_oid.map(hex::encode),
             }))
         })
     }
@@ -1064,106 +1186,139 @@ impl SyncTransport for GitSmartHttpTransport {
     fn put_document<'a>(
         &'a self,
         bytes: Vec<u8>,
-        expected_etag: Option<&'a str>,
+        condition: PutCondition<'a>,
     ) -> BoxFuture<'a, Result<PutOutcome, SyncTransportError>> {
         Box::pin(async move {
-            let snap = self.fetch_snapshot().await?;
-            let current_head_hex = snap.head_oid.map(hex::encode);
+            let blob_oid = git_object_oid(GitObjKind::Blob, &bytes);
+            let new_blob_hex = hex::encode(blob_oid);
 
-            if let Some(expected) = expected_etag {
-                if current_head_hex.as_deref() != Some(expected) {
+            for attempt in 0..MAX_BRANCH_MOVE_RETRIES {
+                let snap = self.fetch_snapshot().await?;
+                let current_blob_hex = snap.file_blob_oid.map(hex::encode);
+
+                match condition {
+                    PutCondition::CreateNew => {
+                        if current_blob_hex.is_some() {
+                            return Err(SyncTransportError::Conflict);
+                        }
+                    }
+                    PutCondition::IfMatch(expected) => {
+                        if current_blob_hex.as_deref() != Some(expected) {
+                            return Err(SyncTransportError::Conflict);
+                        }
+                    }
+                    PutCondition::Unconditional => {}
+                }
+
+                // `git-receive-pack` does NOT advertise `HEAD` or `symref=HEAD:...`;
+                // always look up `snap.target_ref` directly in the advertised refs map.
+                let recv_refs = self.discover_refs("git-receive-pack").await?;
+                let recv_tip_oid = recv_refs.refs_map.get(&snap.target_ref).copied();
+                if recv_tip_oid != snap.head_oid {
+                    if attempt + 1 < MAX_BRANCH_MOVE_RETRIES {
+                        continue;
+                    }
                     return Err(SyncTransportError::Conflict);
                 }
-            } else if snap.file_bytes.is_some() {
-                return Err(SyncTransportError::Conflict);
-            }
 
-            let recv_refs = self.discover_refs("git-receive-pack").await?;
-            if recv_refs.head_oid != snap.head_oid {
-                return Err(SyncTransportError::Conflict);
-            }
+                let (new_root_tree_oid, mut new_objects) = Self::build_updated_trees(
+                    &snap.objects,
+                    snap.root_tree_oid,
+                    &self.file_segments,
+                    blob_oid,
+                )?;
 
-            let blob_oid = git_object_oid(GitObjKind::Blob, &bytes);
-            let (new_root_tree_oid, mut new_objects) = Self::build_updated_trees(
-                &snap.objects,
-                snap.root_tree_oid,
-                &self.file_segments,
-                blob_oid,
-            )?;
-
-            let now_secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let mut commit_text = format!("tree {}\n", hex::encode(new_root_tree_oid));
-            if let Some(parent_oid) = snap.head_oid {
-                commit_text.push_str(&format!("parent {}\n", hex::encode(parent_oid)));
-            }
-            commit_text.push_str(&format!(
-                "author MailX Sync <sync@mailx.local> {now_secs} +0000\n\
-                 committer MailX Sync <sync@mailx.local> {now_secs} +0000\n\n\
-                 MailX E2EE sync\n"
-            ));
-            let commit_bytes = commit_text.into_bytes();
-            let new_commit_oid = git_object_oid(GitObjKind::Commit, &commit_bytes);
-            let new_commit_hex = hex::encode(new_commit_oid);
-
-            let mut pack_objs = Vec::with_capacity(new_objects.len() + 2);
-            pack_objs.push((GitObjKind::Blob, bytes));
-            pack_objs.append(&mut new_objects);
-            pack_objs.push((GitObjKind::Commit, commit_bytes));
-            let pack = build_packfile(&pack_objs)?;
-
-            let old_hex = current_head_hex.as_deref().unwrap_or(ZERO_OID_HEX);
-            let mut caps = vec!["report-status"];
-            if recv_refs.has_cap("side-band-64k") {
-                caps.push("side-band-64k");
-            }
-            let cmd_line = format!(
-                "{old_hex} {new_commit_hex} {}\0{}\n",
-                snap.target_ref,
-                caps.join(" ")
-            );
-            let mut req_body = encode_pkt_line(cmd_line.as_bytes());
-            req_body.extend_from_slice(b"0000");
-            req_body.extend_from_slice(&pack);
-
-            let url = self.endpoint_url("git-receive-pack")?;
-            let mut headers = self.auth_headers();
-            headers.push((
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/x-git-receive-pack-request"),
-            ));
-            headers.push((
-                header::ACCEPT,
-                HeaderValue::from_static("application/x-git-receive-pack-result"),
-            ));
-            let reply = http::send(SyncHttpRequest {
-                method: Method::POST,
-                url: &url,
-                route: &self.route,
-                allow_insecure_http: self.allow_insecure_http,
-                certificate_pin: self.certificate_pin.clone(),
-                headers,
-                body: Some(req_body),
-                timeout: DEFAULT_TIMEOUT,
-                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
-            })
-            .await?;
-            match reply.status {
-                200..=299 => {
-                    parse_receive_pack_status(&reply.body, &snap.target_ref)?;
-                    Ok(PutOutcome {
-                        etag: Some(new_commit_hex),
-                        updated_at: None,
-                        created_gist_id: None,
-                    })
+                let now_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let mut commit_text = format!("tree {}\n", hex::encode(new_root_tree_oid));
+                if let Some(parent_oid) = snap.head_oid {
+                    commit_text.push_str(&format!("parent {}\n", hex::encode(parent_oid)));
                 }
-                401 | 403 => Err(SyncTransportError::AuthFailed),
-                404 => Err(SyncTransportError::NotFound),
-                409 => Err(SyncTransportError::Conflict),
-                _ => Err(SyncTransportError::Unavailable),
+                commit_text.push_str(&format!(
+                    "author MailX Sync <sync@mailx.local> {now_secs} +0000\n\
+                     committer MailX Sync <sync@mailx.local> {now_secs} +0000\n\n\
+                     MailX E2EE sync\n"
+                ));
+                let commit_bytes = commit_text.into_bytes();
+                let new_commit_oid = git_object_oid(GitObjKind::Commit, &commit_bytes);
+                let new_commit_hex = hex::encode(new_commit_oid);
+
+                let mut pack_objs = Vec::with_capacity(new_objects.len() + 2);
+                pack_objs.push((GitObjKind::Blob, bytes.clone()));
+                pack_objs.append(&mut new_objects);
+                pack_objs.push((GitObjKind::Commit, commit_bytes));
+                let pack = build_packfile(&pack_objs)?;
+
+                let current_head_hex = snap.head_oid.map(hex::encode);
+                let old_hex = current_head_hex.as_deref().unwrap_or(ZERO_OID_HEX);
+                let cmd_line = build_receive_pack_command_line(
+                    old_hex,
+                    &new_commit_hex,
+                    &snap.target_ref,
+                    recv_refs.has_cap("side-band-64k"),
+                );
+                let mut req_body = encode_pkt_line(cmd_line.as_bytes());
+                req_body.extend_from_slice(b"0000");
+                req_body.extend_from_slice(&pack);
+
+                let url = self.endpoint_url("git-receive-pack")?;
+                let mut headers = self.auth_headers();
+                headers.push((
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/x-git-receive-pack-request"),
+                ));
+                headers.push((
+                    header::ACCEPT,
+                    HeaderValue::from_static("application/x-git-receive-pack-result"),
+                ));
+                let reply = http::send(SyncHttpRequest {
+                    method: Method::POST,
+                    url: &url,
+                    route: &self.route,
+                    allow_insecure_http: self.allow_insecure_http,
+                    certificate_pin: self.certificate_pin.clone(),
+                    headers,
+                    body: Some(req_body),
+                    timeout: DEFAULT_TIMEOUT,
+                    max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+                })
+                .await?;
+                match reply.status {
+                    200..=299 => match parse_receive_pack_status(&reply.body, &snap.target_ref)? {
+                        ReceivePackResult::Ok => {
+                            return Ok(PutOutcome {
+                                etag: Some(new_blob_hex),
+                                updated_at: Some(new_commit_hex),
+                                created_gist_id: None,
+                            });
+                        }
+                        ReceivePackResult::Rejected(msg) => {
+                            // Disambiguate a concurrent branch update from a static permission /
+                            // protected-branch rejection so static refusals don't loop as Conflict.
+                            if let Ok(after_refs) = self.discover_refs("git-receive-pack").await
+                                && after_refs.refs_map.get(&snap.target_ref).copied()
+                                    != snap.head_oid
+                            {
+                                if attempt + 1 < MAX_BRANCH_MOVE_RETRIES {
+                                    continue;
+                                }
+                                return Err(SyncTransportError::Conflict);
+                            }
+                            if is_auth_rejection_message(&msg) {
+                                return Err(SyncTransportError::AuthFailed);
+                            }
+                            return Err(SyncTransportError::Unavailable);
+                        }
+                    },
+                    401 | 403 => return Err(SyncTransportError::AuthFailed),
+                    404 => return Err(SyncTransportError::NotFound),
+                    409 => return Err(SyncTransportError::Conflict),
+                    _ => return Err(SyncTransportError::Unavailable),
+                }
             }
+            Err(SyncTransportError::Conflict)
         })
     }
 
@@ -1420,30 +1575,34 @@ mod tests {
         .unwrap();
 
         // Initially file is absent even though repo has an initial commit with `motty/backup.mottybak`.
+        transport.test_access().await.unwrap();
         assert!(transport.fetch_document().await.unwrap().is_none());
 
         // First commit writes `mailx/mailx-sync.v1.json` while preserving `motty/backup.mottybak`.
         let out1 = transport
-            .put_document(br#"{"vault":"cnb-v1"}"#.to_vec(), None)
+            .put_document(br#"{"vault":"cnb-v1"}"#.to_vec(), PutCondition::CreateNew)
             .await
             .unwrap();
-        let commit1 = out1.etag.clone().unwrap();
+        let blob1 = out1.etag.clone().unwrap();
+        let commit1 = out1.updated_at.clone().unwrap();
         let doc1 = transport.fetch_document().await.unwrap().unwrap();
         assert_eq!(doc1.bytes, br#"{"vault":"cnb-v1"}"#);
-        assert_eq!(doc1.etag.as_deref(), Some(commit1.as_str()));
+        assert_eq!(doc1.etag.as_deref(), Some(blob1.as_str()));
+        assert_eq!(doc1.updated_at.as_deref(), Some(commit1.as_str()));
 
         // Verify sibling `motty/backup.mottybak` still exists in the new commit tree!
         {
             let guard = repo.lock().unwrap();
             let (_, commit_data) = guard.objects.get(&guard.head.unwrap()).unwrap();
             let root_oid = parse_commit_tree_oid(commit_data).unwrap();
-            let sibling = GitSmartHttpTransport::locate_file_in_tree(
+            let (_, sibling) = GitSmartHttpTransport::locate_file_in_tree(
                 &guard.objects,
                 root_oid,
                 &["motty".to_owned(), "backup.mottybak".to_owned()],
             )
+            .unwrap()
             .unwrap();
-            assert_eq!(sibling.as_deref(), Some(b"motty-encrypted-data".as_slice()));
+            assert_eq!(sibling.as_slice(), b"motty-encrypted-data");
         }
 
         // Stale expected_etag -> Conflict
@@ -1451,20 +1610,49 @@ mod tests {
             transport
                 .put_document(
                     br#"{"vault":"stale"}"#.to_vec(),
-                    Some(&hex::encode(init_commit_oid))
+                    PutCondition::IfMatch(&hex::encode(init_commit_oid))
                 )
                 .await
                 .unwrap_err(),
             SyncTransportError::Conflict
         );
 
-        // Fresh expected_etag -> second commit succeeds
+        // Fresh blob OID etag -> second commit succeeds
         let out2 = transport
-            .put_document(br#"{"vault":"cnb-v2"}"#.to_vec(), Some(&commit1))
+            .put_document(
+                br#"{"vault":"cnb-v2"}"#.to_vec(),
+                PutCondition::IfMatch(&blob1),
+            )
             .await
             .unwrap();
-        assert_ne!(out2.etag.as_deref(), Some(commit1.as_str()));
+        assert_ne!(out2.etag.as_deref(), Some(blob1.as_str()));
         let doc2 = transport.fetch_document().await.unwrap().unwrap();
         assert_eq!(doc2.bytes, br#"{"vault":"cnb-v2"}"#);
+    }
+
+    #[test]
+    fn pkt_lines_handle_0001_0002_err_and_receive_pack_wire_format() {
+        // 0001 delimiter and 0002 response-end must not fail parsing.
+        let mut wire = encode_pkt_line(b"hello\n");
+        wire.extend_from_slice(b"0001");
+        wire.extend_from_slice(&encode_pkt_line(b"world\n"));
+        wire.extend_from_slice(b"0002");
+        wire.extend_from_slice(b"0000");
+        let (items, consumed) = parse_pkt_lines(&wire).unwrap();
+        assert_eq!(consumed, wire.len());
+        assert_eq!(items.len(), 3); // hello, world, flush
+
+        // ERR pkt-line with permission error maps to AuthFailed.
+        let err_wire = encode_pkt_line(b"ERR permission denied\n");
+        assert_eq!(
+            parse_ref_discovery(&err_wire).unwrap_err(),
+            SyncTransportError::AuthFailed
+        );
+
+        // receive-pack command line has space after NUL and NO trailing LF.
+        let cmd =
+            build_receive_pack_command_line(ZERO_OID_HEX, ZERO_OID_HEX, "refs/heads/main", true);
+        assert!(cmd.contains("\0 report-status agent=MailX side-band-64k"));
+        assert!(!cmd.ends_with('\n'));
     }
 }

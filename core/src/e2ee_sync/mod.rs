@@ -55,13 +55,13 @@ use self::model::{
     StoredRemoteMeta, StoredSyncConfig, SyncDocument, is_official_provider_url, record_kinds,
 };
 use self::scheduler::{CloudSyncScheduler, SchedulerTimings, SyncRunKind, SyncRunOutcome};
-use self::transport::gist::{GistProvider, GistTransport};
+use self::transport::gist::{GistProvider, GistTransport, normalize_gist_id};
 use self::transport::git_http::GitSmartHttpTransport;
 use self::transport::gitea::GiteaTransport;
 use self::transport::gitlab::GitLabTransport;
 use self::transport::s3::S3Transport;
 use self::transport::webdav::WebDavTransport;
-use self::transport::{SyncTransport, SyncTransportError};
+use self::transport::{PutCondition, SyncTransport, SyncTransportError};
 
 const BACKEND_CREDENTIAL_SECRET: &str = "mailx/e2ee-sync/backend-credential";
 const SYNC_ROUTE_PROXY_PASSWORD_SECRET: &str = "mailx/e2ee-sync/proxy-password";
@@ -618,6 +618,67 @@ impl CloudSyncManager {
             Ok(segs.join("/"))
         };
 
+        let normalize_repo_and_server = |kind: E2eeBackendKind,
+                                         raw_server: &str,
+                                         raw_repo: &str|
+         -> Result<(String, String), AppError> {
+            let mut server = raw_server.trim().trim_end_matches('/').to_owned();
+            let repo_trimmed = raw_repo.trim();
+            let repo_slug =
+                if repo_trimmed.starts_with("http://") || repo_trimmed.starts_with("https://") {
+                    let parsed =
+                        url::Url::parse(repo_trimmed).map_err(|_| AppError::validation("repo"))?;
+                    if server.is_empty()
+                        && let Some(host) = parsed.host_str()
+                    {
+                        let origin = match parsed.port() {
+                            Some(p) => format!("{}://{host}:{p}", parsed.scheme()),
+                            None => format!("{}://{host}", parsed.scheme()),
+                        };
+                        if !is_official_provider_url(kind, &origin) {
+                            server = origin;
+                        }
+                    }
+                    let mut path = parsed.path().trim_matches('/').to_owned();
+                    if let Some(idx) = path.find("/-/") {
+                        path.truncate(idx);
+                    } else if let Some(idx) = path.find("/src/") {
+                        path.truncate(idx);
+                    }
+                    path
+                } else {
+                    repo_trimmed.to_owned()
+                };
+
+            match kind {
+                E2eeBackendKind::Gitea => {
+                    if let Some(stripped) = server.strip_suffix("/api/v1") {
+                        server = stripped.trim_end_matches('/').to_owned();
+                    }
+                }
+                E2eeBackendKind::Gitlab => {
+                    if let Some(stripped) = server.strip_suffix("/api/v4") {
+                        server = stripped.trim_end_matches('/').to_owned();
+                    }
+                }
+                E2eeBackendKind::Cnb => {
+                    if let Ok(parsed) = url::Url::parse(&server)
+                        && let Some(host) = parsed.host_str()
+                        && matches!(
+                            host.to_ascii_lowercase().as_str(),
+                            "api.cnb.cool" | "api.cnb.build"
+                        )
+                    {
+                        server.clear();
+                    }
+                }
+                _ => {}
+            }
+
+            let validated_repo = validate_repo(&repo_slug)?;
+            Ok((server, validated_repo))
+        };
+
         let normalize_repo_path = |raw: &str| -> Result<String, AppError> {
             let trimmed = raw.trim().trim_matches('/');
             if trimmed.is_empty() {
@@ -709,7 +770,7 @@ impl CloudSyncManager {
                 )?;
                 (
                     StoredBackendConfig::GithubGist {
-                        gist_id: gist_id.trim().to_owned(),
+                        gist_id: normalize_gist_id(gist_id),
                         filename: filename.trim().to_owned(),
                         api_url,
                         allow_insecure_http: *allow_insecure_http,
@@ -735,7 +796,7 @@ impl CloudSyncManager {
                 )?;
                 (
                     StoredBackendConfig::Gitee {
-                        gist_id: gist_id.trim().to_owned(),
+                        gist_id: normalize_gist_id(gist_id),
                         filename: filename.trim().to_owned(),
                         api_url,
                         allow_insecure_http: *allow_insecure_http,
@@ -752,8 +813,8 @@ impl CloudSyncManager {
                 allow_insecure_http,
                 trusted_certificate,
             } => {
-                let server_url = server_url.trim().to_owned();
-                let repo = validate_repo(repo)?;
+                let (server_url, repo) =
+                    normalize_repo_and_server(E2eeBackendKind::Gitea, server_url, repo)?;
                 let file_path = normalize_repo_path(file_path)?;
                 let pin = validate_managed_danger(
                     E2eeBackendKind::Gitea,
@@ -780,8 +841,8 @@ impl CloudSyncManager {
                 allow_insecure_http,
                 trusted_certificate,
             } => {
-                let server_url = server_url.trim().to_owned();
-                let repo = validate_repo(repo)?;
+                let (server_url, repo) =
+                    normalize_repo_and_server(E2eeBackendKind::Gitlab, server_url, repo)?;
                 let file_path = normalize_repo_path(file_path)?;
                 let pin = validate_managed_danger(
                     E2eeBackendKind::Gitlab,
@@ -808,8 +869,8 @@ impl CloudSyncManager {
                 allow_insecure_http,
                 trusted_certificate,
             } => {
-                let server_url = server_url.trim().to_owned();
-                let repo = validate_repo(repo)?;
+                let (server_url, repo) =
+                    normalize_repo_and_server(E2eeBackendKind::Cnb, server_url, repo)?;
                 let file_path = normalize_repo_path(file_path)?;
                 let pin = validate_managed_danger(
                     E2eeBackendKind::Cnb,
@@ -1330,6 +1391,35 @@ impl CloudSyncManager {
             }
         };
 
+        // Verify credentials, write permissions, target bucket/repo/snippet, and
+        // required parent folders before probing vault contents.
+        if let Err(err) = transport.test_access().await {
+            return match err {
+                SyncTransportError::Certificate(details) => Ok(E2eeConnectionTestResult {
+                    reachable: false,
+                    remote_vault_exists: false,
+                    remote_vault_id: None,
+                    remote_format_version: None,
+                    remote_app_version: None,
+                    remote_updated_at_ms: None,
+                    remote_incompatible_format: false,
+                    certificate_rejected: Some(*details),
+                    error: Some(AppError::new(ErrorCode::SyncCertificate)),
+                }),
+                other => Ok(E2eeConnectionTestResult {
+                    reachable: false,
+                    remote_vault_exists: false,
+                    remote_vault_id: None,
+                    remote_format_version: None,
+                    remote_app_version: None,
+                    remote_updated_at_ms: None,
+                    remote_incompatible_format: false,
+                    certificate_rejected: None,
+                    error: Some(other.to_app_error()),
+                }),
+            };
+        }
+
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct SyncDocumentHeaderProbe {
@@ -1479,8 +1569,14 @@ impl CloudSyncManager {
 
                 let status = self.status()?;
                 self.emit_status(status.clone(), 0, None);
+                let words = encode_recovery_key(&dek)
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect();
                 Ok(E2eeSetupOrUnlockOutcome::Ready {
                     status: Box::new(status),
+                    created_new_vault: true,
+                    recovery_key: Some(E2eeRecoveryKey { words }),
                 })
             }
             Some(remote_raw) => {
@@ -1569,6 +1665,8 @@ impl CloudSyncManager {
                 let status = self.status()?;
                 Ok(E2eeSetupOrUnlockOutcome::Ready {
                     status: Box::new(status),
+                    created_new_vault: false,
+                    recovery_key: None,
                 })
             }
         }
@@ -1630,7 +1728,7 @@ impl CloudSyncManager {
         )?;
         let bytes = serde_json::to_vec(&doc).map_err(|_| AppError::new(ErrorCode::Internal))?;
         let outcome = transport
-            .put_document(bytes, None)
+            .put_document(bytes, PutCondition::CreateNew)
             .await
             .map_err(|e| e.to_app_error())?;
 
@@ -1874,8 +1972,12 @@ impl CloudSyncManager {
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
 
         let bytes = serde_json::to_vec(&doc).map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let condition = match remote_etag {
+            Some(tag) => PutCondition::IfMatch(tag),
+            None => PutCondition::Unconditional,
+        };
         let put_outcome = transport
-            .put_document(bytes, remote_etag)
+            .put_document(bytes, condition)
             .await
             .map_err(|e| e.to_app_error())?;
 
@@ -2377,8 +2479,12 @@ impl CloudSyncManager {
             )?;
             let bytes =
                 serde_json::to_vec(&signed).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let condition = match remote_raw.etag.as_deref() {
+                Some(tag) => PutCondition::IfMatch(tag),
+                None => PutCondition::Unconditional,
+            };
             let put = transport
-                .put_document(bytes, remote_raw.etag.as_deref())
+                .put_document(bytes, condition)
                 .await
                 .map_err(|e| e.to_app_error())?;
             let svc = lock_service(&self.service);
@@ -2462,6 +2568,8 @@ impl CloudSyncManager {
             Ok(()) => SyncRunOutcome::Succeeded,
             Err(err) => match err.code {
                 ErrorCode::SyncAuthFailed
+                | ErrorCode::SyncResourceNotFound
+                | ErrorCode::SyncDirectoryMissing
                 | ErrorCode::SyncLocked
                 | ErrorCode::SyncPassphraseInvalid
                 | ErrorCode::SyncVaultIncompatible
@@ -2588,6 +2696,7 @@ impl CloudSyncManager {
         let mut total_applied = 0u32;
         let mut last_settings_rev = None;
         let mut all_affected_accounts = Vec::new();
+        let mut last_conflict_etag: Option<String> = None;
 
         for attempt in 0..MAX_CONFLICT_RETRIES {
             if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
@@ -2605,14 +2714,14 @@ impl CloudSyncManager {
                 return Err(AppError::new(ErrorCode::SyncLocked));
             }
 
-            let (remote_doc, remote_etag) = match remote_raw {
+            let (remote_doc, remote_etag, remote_updated_at) = match remote_raw {
                 Some(raw) => {
                     let doc: SyncDocument = serde_json::from_slice(&raw.bytes)
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
                     validate_remote_document(&doc, dek)?;
-                    (Some(doc), raw.etag)
+                    (Some(doc), raw.etag, raw.updated_at)
                 }
-                None => (None, None),
+                None => (None, None, None),
             };
 
             // Reconcile local<->vault account UUID aliases when two devices independently
@@ -2870,10 +2979,20 @@ impl CloudSyncManager {
                 )?;
                 let doc_bytes = serde_json::to_vec(&next_doc)
                     .map_err(|_| AppError::new(ErrorCode::Internal))?;
-                match transport
-                    .put_document(doc_bytes, remote_etag.as_deref())
-                    .await
-                {
+                let condition = if remote_doc.is_none() {
+                    PutCondition::CreateNew
+                } else if let Some(tag) = remote_etag.as_deref() {
+                    if last_conflict_etag.as_deref() == Some(tag) {
+                        // Escape stuck WebDAV/S3 conditional proxies that reject matching ETags
+                        // with 412 yet immediately return the identical ETag on re-fetch.
+                        PutCondition::Unconditional
+                    } else {
+                        PutCondition::IfMatch(tag)
+                    }
+                } else {
+                    PutCondition::Unconditional
+                };
+                match transport.put_document(doc_bytes, condition).await {
                     Ok(put_outcome) => {
                         if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
                             return Err(AppError::new(ErrorCode::SyncLocked));
@@ -2894,6 +3013,7 @@ impl CloudSyncManager {
                         return Ok((total_applied, last_settings_rev, all_affected_accounts));
                     }
                     Err(SyncTransportError::Conflict) if attempt + 1 < MAX_CONFLICT_RETRIES => {
+                        last_conflict_etag = remote_etag;
                         continue;
                     }
                     Err(err) => return Err(err.to_app_error()),
@@ -2909,6 +3029,9 @@ impl CloudSyncManager {
                 row.last_synced_hlc = Some(next_hlc.encode());
                 if let Some(etag) = remote_etag {
                     row.last_remote_etag = Some(etag);
+                }
+                if let Some(updated_at) = remote_updated_at {
+                    row.last_remote_updated_at = Some(updated_at);
                 }
                 if let Some(remote) = remote_doc.as_ref() {
                     row.config.last_remote_meta = Some(StoredRemoteMeta {
@@ -4030,9 +4153,16 @@ mod integration_tests {
         .await
         .expect("Device A initial setup must not hang")
         .unwrap();
-        let E2eeSetupOrUnlockOutcome::Ready { status: status_a } = init_a else {
+        let E2eeSetupOrUnlockOutcome::Ready {
+            status: status_a,
+            created_new_vault: created_a,
+            recovery_key: key_a,
+        } = init_a
+        else {
             panic!("expected Ready on empty remote vault");
         };
+        assert!(created_a);
+        assert_eq!(key_a.as_ref().map(|k| k.words.len()), Some(24));
         assert_eq!(status_a.phase, E2eeSyncPhase::Idle);
         assert!(status_a.last_sync_at.is_some());
 
@@ -4118,9 +4248,16 @@ mod integration_tests {
         .await
         .expect("Device B first-join merge must not deadlock")
         .unwrap();
-        let E2eeSetupOrUnlockOutcome::Ready { status: status_b } = merged_b else {
+        let E2eeSetupOrUnlockOutcome::Ready {
+            status: status_b,
+            created_new_vault: created_b,
+            recovery_key: key_b,
+        } = merged_b
+        else {
             panic!("expected Ready after confirming merge");
         };
+        assert!(!created_b);
+        assert!(key_b.is_none());
         assert_eq!(status_b.phase, E2eeSyncPhase::Idle);
         assert!(status_b.last_sync_at.is_some());
 
@@ -5562,5 +5699,67 @@ mod integration_tests {
             .unwrap();
         let seen = requested_hosts.lock().unwrap().clone();
         assert_eq!(seen, vec!["github.com".to_owned()]);
+    }
+
+    #[test]
+    fn stored_backend_normalizes_pasted_repo_and_gist_urls() {
+        let (cnb, _) = CloudSyncManager::stored_backend_from_input(
+            &E2eeBackendConfigInput::Cnb {
+                server_url: "https://api.cnb.cool/".into(),
+                repo: "https://cnb.cool/org/sub/mailx-vault.git".into(),
+                file_path: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: false,
+                trusted_certificate: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            cnb,
+            StoredBackendConfig::Cnb {
+                ref server_url,
+                ref repo,
+                ..
+            } if server_url.is_empty() && repo == "org/sub/mailx-vault"
+        ));
+
+        let (gitlab, _) = CloudSyncManager::stored_backend_from_input(
+            &E2eeBackendConfigInput::Gitlab {
+                server_url: "https://git.corp.example/api/v4/".into(),
+                repo: "https://git.corp.example/team/mailx-sync/-/tree/main".into(),
+                file_path: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: false,
+                trusted_certificate: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            gitlab,
+            StoredBackendConfig::Gitlab {
+                ref server_url,
+                ref repo,
+                ..
+            } if server_url == "https://git.corp.example" && repo == "team/mailx-sync"
+        ));
+
+        let (gitee, _) = CloudSyncManager::stored_backend_from_input(
+            &E2eeBackendConfigInput::Gitee {
+                gist_id: "https://gitee.com/alice/codes/abc123def456?tab=1".into(),
+                filename: String::new(),
+                api_url: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: false,
+                trusted_certificate: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            gitee,
+            StoredBackendConfig::Gitee { ref gist_id, .. } if gist_id == "abc123def456"
+        ));
     }
 }

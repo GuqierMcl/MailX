@@ -740,10 +740,23 @@ pub struct E2eeSetupOrUnlockRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
-#[serde(tag = "state", rename_all = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum E2eeSetupOrUnlockOutcome {
-    Ready { status: Box<E2eeSyncStatus> },
-    NeedsMergeConfirmation { preview: E2eeMergePreview },
+    Ready {
+        status: Box<E2eeSyncStatus>,
+        #[serde(default)]
+        created_new_vault: bool,
+        #[ts(optional)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery_key: Option<E2eeRecoveryKey>,
+    },
+    NeedsMergeConfirmation {
+        preview: E2eeMergePreview,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, TS)]

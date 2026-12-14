@@ -3403,6 +3403,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         throw new MailxClientError({ code: 'syncPassphraseInvalid', message: '同步密码错误。', field: 'passphrase' })
       }
       e2eeSyncPassphrase = request.passphrase
+      const createdNewVault = !e2eeSyncStatusState.vaultId
       const nowMs = Date.now()
       e2eeSyncStatusState = {
         ...e2eeSyncStatusState,
@@ -3415,7 +3416,23 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         lastError: null,
       }
       emitE2eeSync(0)
-      return { state: 'ready', status: structuredClone(e2eeSyncStatusState) }
+      return {
+        state: 'ready',
+        status: structuredClone(e2eeSyncStatusState),
+        createdNewVault,
+        ...(createdNewVault
+          ? {
+              recoveryKey: {
+                words: [
+                  'abandon', 'ability', 'able', 'about', 'above', 'absent',
+                  'absorb', 'abstract', 'absurd', 'abuse', 'access', 'accident',
+                  'account', 'accuse', 'achieve', 'acid', 'acoustic', 'acquire',
+                  'across', 'act', 'action', 'actor', 'actress', 'actual',
+                ],
+              },
+            }
+          : {}),
+      }
     },
     async e2eeSyncRunNow() {
       if (!e2eeSyncStatusState.backend) {

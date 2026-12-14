@@ -90,6 +90,8 @@
   "syncCorruptData": "Sync or backup integrity verification failed. Data may be damaged or tampered with; your local data was kept untouched.",
   "syncRemoteConflict": "The remote sync document was updated by another device at the same time. Try again.",
   "syncAuthFailed": "The sync backend rejected authentication. Check your username, key, or access token.",
+  "syncResourceNotFound": "The remote sync resource was not found. Check the repository name, bucket, snippet ID, or token access permissions.",
+  "syncDirectoryMissing": "The remote parent folder does not exist and the server refused automatic creation. Create the folder on the server first.",
   "syncNetwork": "Cannot reach the sync backend. Check your network and endpoint URL.",
   "syncProxy": "Cannot connect to the sync backend through the configured sync proxy. Check proxy settings.",
   "syncTls": "Cannot establish a secure connection to the sync backend. Check TLS settings.",
