@@ -38,11 +38,22 @@ pub struct PutOutcome {
     pub created_gist_id: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutCondition<'a> {
+    /// First-time vault creation (`If-None-Match: *` where supported; fail with `Conflict` if file already exists).
+    CreateNew,
+    /// Optimistic CAS update against a previously fetched revision token.
+    IfMatch(&'a str),
+    /// Unconditional overwrite used when updating an existing document with no ETag or escaping a stuck conditional proxy.
+    Unconditional,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncTransportError {
     AuthFailed,
     Conflict,
     NotFound,
+    DirectoryMissing,
     Proxy,
     Tls,
     Certificate(Box<CertificateDetails>),
@@ -58,15 +69,15 @@ impl SyncTransportError {
         match self {
             Self::AuthFailed => AppError::new(ErrorCode::SyncAuthFailed),
             Self::Conflict => AppError::new(ErrorCode::SyncRemoteConflict),
+            Self::NotFound => AppError::new(ErrorCode::SyncResourceNotFound),
+            Self::DirectoryMissing => AppError::new(ErrorCode::SyncDirectoryMissing),
             Self::Proxy => AppError::new(ErrorCode::SyncProxy),
             Self::Tls => AppError::new(ErrorCode::SyncTls),
             Self::Certificate(_) => AppError::new(ErrorCode::SyncCertificate),
             Self::Timeout => AppError::new(ErrorCode::SyncTimeout),
             Self::Unavailable => AppError::new(ErrorCode::SyncUnavailable),
             Self::InvalidConfig => AppError::validation("backend"),
-            Self::Network | Self::NotFound | Self::RedirectBlocked => {
-                AppError::new(ErrorCode::SyncNetwork)
-            }
+            Self::Network | Self::RedirectBlocked => AppError::new(ErrorCode::SyncNetwork),
         }
     }
 }
@@ -75,17 +86,26 @@ pub trait SyncTransport: Send + Sync {
     /// Whether this backend supports separate binary blob storage (`blobs/<id>.enc`).
     fn supports_external_blobs(&self) -> bool;
 
+    /// Verifies authentication, target container/repository existence, and required permissions
+    /// for "Test Connection" before probing vault contents.
+    fn test_access(&self) -> BoxFuture<'_, Result<(), SyncTransportError>> {
+        Box::pin(async move {
+            let _ = self.probe().await?;
+            Ok(())
+        })
+    }
+
     /// Lightweight check whether the remote sync document exists and its current version token.
     fn probe(&self) -> BoxFuture<'_, Result<RemoteProbe, SyncTransportError>>;
 
     /// Downloads the remote sync document bytes (or `Ok(None)` if not yet initialized).
     fn fetch_document(&self) -> BoxFuture<'_, Result<Option<RemoteDocument>, SyncTransportError>>;
 
-    /// Uploads the sync document bytes, using optimistic CAS with `expected_etag` where supported.
+    /// Uploads the sync document bytes, enforcing `condition` where supported.
     fn put_document<'a>(
         &'a self,
         bytes: Vec<u8>,
-        expected_etag: Option<&'a str>,
+        condition: PutCondition<'a>,
     ) -> BoxFuture<'a, Result<PutOutcome, SyncTransportError>>;
 
     /// Downloads an encrypted binary blob if external blobs are supported.

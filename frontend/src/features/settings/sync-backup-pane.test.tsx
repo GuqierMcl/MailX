@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
+import { MailxClientError } from '@/lib/mailx-client'
 import { SyncBackupPane } from './sync-backup-pane'
 
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
@@ -47,10 +48,14 @@ describe('SyncBackupPane', () => {
     const client = createMockClient()
     render(<SyncBackupPane client={client} />)
 
-    // 1. GitHub Gist with empty token -> saves without credential and shows `GitHub Gist (gh)` summary.
+    // 1. GitHub Gist with empty token -> saves without credential, opens first-setup recovery key dialog, and shows `GitHub Gist (gh)` summary.
     await userEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
     await userEvent.type(await screen.findByLabelText('同步密码'), 'gh-cli-passphrase')
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('请保存同步恢复密钥')).toBeInTheDocument()
+    const firstRecoveryDialog = screen.getByTestId('e2ee-recovery-words').closest<HTMLElement>('[role="dialog"]')
+    if (!firstRecoveryDialog) throw new Error('first setup recovery dialog missing')
+    await userEvent.click(within(firstRecoveryDialog).getByRole('button', { name: '完成' }))
     await waitFor(() => expect(screen.getByTestId('e2ee-sync-phase-badge')).toHaveTextContent('已就绪'))
     expect(screen.getByText(/GitHub Gist \(gh\)/)).toBeInTheDocument()
 
@@ -101,11 +106,15 @@ describe('SyncBackupPane', () => {
     const restoreSpy = vi.spyOn(client, 'e2eeSyncRestoreFromRemote')
     render(<SyncBackupPane client={client} />)
 
-    // One-step GitHub Gist setup: token + passphrase -> Save chains saveConfig + setupOrUnlock.
+    // One-step GitHub Gist setup: token + passphrase -> Save chains saveConfig + setupOrUnlock and presents recovery key.
     await userEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
     await userEvent.type(await screen.findByLabelText('访问令牌（Token）'), 'ghp_test_token')
     await userEvent.type(screen.getByLabelText('同步密码'), 'my-strong-passphrase')
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('请保存同步恢复密钥')).toBeInTheDocument()
+    const firstRecoveryDialog = screen.getByTestId('e2ee-recovery-words').closest<HTMLElement>('[role="dialog"]')
+    if (!firstRecoveryDialog) throw new Error('first setup recovery dialog missing')
+    await userEvent.click(within(firstRecoveryDialog).getByRole('button', { name: '完成' }))
     await waitFor(() => expect(screen.getByTestId('e2ee-sync-phase-badge')).toHaveTextContent('已就绪'))
 
     // Run immediate sync
@@ -154,6 +163,10 @@ describe('SyncBackupPane', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
     await userEvent.type(await screen.findByLabelText('同步密码'), 'vault-pass-1')
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('请保存同步恢复密钥')).toBeInTheDocument()
+    const initRecoveryDialog = screen.getByTestId('e2ee-recovery-words').closest<HTMLElement>('[role="dialog"]')
+    if (!initRecoveryDialog) throw new Error('first setup recovery dialog missing')
+    await userEvent.click(within(initRecoveryDialog).getByRole('button', { name: '完成' }))
     await waitFor(() => expect(screen.getByTestId('e2ee-sync-phase-badge')).toHaveTextContent('已就绪'))
 
     // Viewing the words needs the passphrase first.
@@ -218,5 +231,66 @@ describe('SyncBackupPane', () => {
       recoveryKey: 'abandon ability able',
     })
     expect(await screen.findByTestId('e2ee-preview-meta')).toBeInTheDocument()
+  })
+
+  it('rolls back half-saved config on failed initial setup without duplicating error text', async () => {
+    const client = createMockClient()
+    const disconnectSpy = vi.spyOn(client, 'e2eeSyncDisconnect')
+    vi.spyOn(client, 'e2eeSyncSetupOrUnlock').mockRejectedValueOnce(
+      new MailxClientError({
+        code: 'syncDirectoryMissing',
+        message: '远端父目录不存在且服务端不允许自动创建，请先在网盘网页或客户端中手动创建该文件夹。',
+        field: null,
+      }),
+    )
+    render(<SyncBackupPane client={client} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'WebDAV' }))
+    await userEvent.type(await screen.findByLabelText('服务器地址'), 'https://dav.jianguoyun.com/dav/')
+    expect(await screen.findByTestId('e2ee-webdav-jianguoyun-hint')).toHaveTextContent('第三方应用密码')
+
+    await userEvent.type(screen.getByLabelText('同步密码'), 'first-pass-123')
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(disconnectSpy).toHaveBeenCalledOnce())
+    const matches = await screen.findAllByText(
+      '远端父目录不存在且服务端不允许自动创建，请先在网盘网页或客户端中手动创建该文件夹。',
+    )
+    expect(matches).toHaveLength(1)
+
+    // Closing the modal leaves the page cleanly in 未配置 instead of 待解锁.
+    await userEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(await screen.findByTestId('e2ee-sync-phase-badge')).toHaveTextContent('未配置')
+  })
+
+  it('requires confirm passphrase when testConnection reports empty remote and defaults S3 to us-east-1 + pathStyle', async () => {
+    const client = createMockClient()
+    render(<SyncBackupPane client={client} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'S3' }))
+    const regionInput = await screen.findByLabelText('Region')
+    expect(regionInput).toHaveAttribute('placeholder', 'us-east-1')
+    expect(regionInput).toHaveValue('')
+    expect(screen.getByRole('switch', { name: /Path-Style/ })).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.type(screen.getByLabelText('Endpoint 地址'), 'https://s3.example.com')
+    await userEvent.type(screen.getByLabelText('Bucket'), 'mailx-vault')
+    await userEvent.type(screen.getByLabelText('Access Key ID'), 'ak_123')
+
+    // Probing an empty remote switches passphrase field to new-vault creation with confirmation.
+    await userEvent.click(screen.getByRole('button', { name: '测试连接' }))
+    expect(await screen.findByText('连接成功，远端尚未初始化同步库。')).toBeInTheDocument()
+    const newPassInput = await screen.findByLabelText('设置同步密码')
+    const confirmInput = screen.getByLabelText('确认同步密码')
+    const saveBtn = screen.getByRole('button', { name: '保存' })
+
+    await userEvent.type(newPassInput, 'brand-new-pass')
+    await userEvent.type(confirmInput, 'wrong-confirm')
+    expect(screen.getByText('两次输入的同步密码不一致。')).toBeInTheDocument()
+    expect(saveBtn).toBeDisabled()
+
+    await userEvent.clear(confirmInput)
+    await userEvent.type(confirmInput, 'brand-new-pass')
+    expect(saveBtn).toBeEnabled()
   })
 })

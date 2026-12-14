@@ -9,14 +9,15 @@ use hyper::Method;
 use hyper::header::{self, HeaderName, HeaderValue};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use sha2::{Digest, Sha256};
-use url::Url;
+use url::{Host, Url};
 
 use crate::net::{CertificatePin, NetRoute};
 use crate::secrets::SecretValue;
 
 use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest};
 use super::{
-    BoxFuture, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport, SyncTransportError,
+    BoxFuture, PutCondition, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport,
+    SyncTransportError,
 };
 use crate::e2ee_sync::model::SYNC_DOCUMENT_FILENAME;
 
@@ -60,7 +61,7 @@ impl S3Transport {
         let ep = endpoint.trim();
         let bucket = bucket.trim().to_owned();
         let region = if region.trim().is_empty() {
-            "auto".to_owned()
+            "us-east-1".to_owned()
         } else {
             region.trim().to_owned()
         };
@@ -107,16 +108,27 @@ impl S3Transport {
     fn object_url(&self, key: &str) -> Result<(Url, String, String), SyncTransportError> {
         let mut url = self.endpoint.clone();
         let encoded_key = utf8_percent_encode(key, SIGV4_PATH_SET).to_string();
-        if self.path_style {
+        let effective_path_style =
+            should_force_path_style(&self.endpoint, &self.bucket, self.path_style);
+        if effective_path_style {
             let base_path = url.path().trim_end_matches('/');
-            let canonical_uri = format!("{base_path}/{}/{encoded_key}", self.bucket);
+            let encoded_bucket = utf8_percent_encode(&self.bucket, SIGV4_PATH_SET).to_string();
+            let canonical_uri = format!("{base_path}/{encoded_bucket}/{encoded_key}");
             url.set_path(&canonical_uri);
         } else {
             let host = url
                 .host_str()
                 .ok_or(SyncTransportError::InvalidConfig)?
                 .to_owned();
-            let vhost = format!("{}.{host}", self.bucket);
+            let bucket_prefix = format!("{}.", self.bucket);
+            let vhost = if host
+                .to_ascii_lowercase()
+                .starts_with(&bucket_prefix.to_ascii_lowercase())
+            {
+                host
+            } else {
+                format!("{}.{host}", self.bucket)
+            };
             url.set_host(Some(&vhost))
                 .map_err(|_| SyncTransportError::InvalidConfig)?;
             let canonical_uri = format!("/{encoded_key}");
@@ -247,9 +259,114 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
+fn is_virtual_host_compatible_bucket(bucket: &str) -> bool {
+    let bytes = bucket.as_bytes();
+    if bytes.len() < 3 || bytes.len() > 63 {
+        return false;
+    }
+    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
+        return false;
+    }
+    if !bytes[bytes.len() - 1].is_ascii_lowercase() && !bytes[bytes.len() - 1].is_ascii_digit() {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    {
+        return false;
+    }
+    bucket.parse::<std::net::Ipv4Addr>().is_err()
+}
+
+fn should_force_path_style(endpoint: &Url, bucket: &str, configured_path_style: bool) -> bool {
+    if configured_path_style || !is_virtual_host_compatible_bucket(bucket) {
+        return true;
+    }
+    match endpoint.host() {
+        Some(Host::Ipv4(_) | Host::Ipv6(_)) => true,
+        Some(Host::Domain(domain)) => {
+            let lower = domain.to_ascii_lowercase();
+            lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".r2.cloudflarestorage.com")
+        }
+        None => true,
+    }
+}
+
+fn parse_s3_error_code(xml_bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(xml_bytes).ok()?;
+    let start = text.find("<Code>")? + 6;
+    let end = text[start..].find("</Code>")?;
+    let code = text[start..start + end].trim();
+    if code.is_empty() {
+        None
+    } else {
+        Some(code.to_owned())
+    }
+}
+
+fn normalize_etag_header(raw: &str) -> Option<HeaderValue> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let quoted = if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        trimmed.to_owned()
+    } else {
+        format!("\"{}\"", trimmed.trim_matches('"'))
+    };
+    HeaderValue::from_str(&quoted).ok()
+}
+
+fn is_conditional_unsupported(status: u16, body: &[u8]) -> bool {
+    if status == 501 {
+        return true;
+    }
+    if status != 400 {
+        return false;
+    }
+    if let Some(code) = parse_s3_error_code(body)
+        && matches!(
+            code.as_str(),
+            "NotImplemented" | "UnsupportedHeader" | "InvalidArgument"
+        )
+    {
+        return true;
+    }
+    let lower = String::from_utf8_lossy(body).to_ascii_lowercase();
+    lower.contains("if-match") || lower.contains("if-none-match")
+}
+
 impl SyncTransport for S3Transport {
     fn supports_external_blobs(&self) -> bool {
         true
+    }
+
+    fn test_access(&self) -> BoxFuture<'_, Result<(), SyncTransportError>> {
+        Box::pin(async move {
+            let reply = self
+                .send_object(
+                    Method::GET,
+                    &self.document_key(),
+                    vec![(header::RANGE, HeaderValue::from_static("bytes=0-0"))],
+                    None,
+                )
+                .await?;
+            match reply.status {
+                200 | 206 => Ok(()),
+                404 => {
+                    if parse_s3_error_code(&reply.body).as_deref() == Some("NoSuchBucket") {
+                        Err(SyncTransportError::NotFound)
+                    } else {
+                        Ok(())
+                    }
+                }
+                401 | 403 => Err(SyncTransportError::AuthFailed),
+                _ => Err(SyncTransportError::Unavailable),
+            }
+        })
     }
 
     fn probe(&self) -> BoxFuture<'_, Result<RemoteProbe, SyncTransportError>> {
@@ -301,7 +418,13 @@ impl SyncTransport for S3Transport {
                         .map(|s| s.trim().to_owned()),
                     bytes: reply.body,
                 })),
-                404 => Ok(None),
+                404 => {
+                    if parse_s3_error_code(&reply.body).as_deref() == Some("NoSuchBucket") {
+                        Err(SyncTransportError::NotFound)
+                    } else {
+                        Ok(None)
+                    }
+                }
                 401 | 403 => Err(SyncTransportError::AuthFailed),
                 _ => Err(SyncTransportError::Unavailable),
             }
@@ -311,21 +434,27 @@ impl SyncTransport for S3Transport {
     fn put_document<'a>(
         &'a self,
         bytes: Vec<u8>,
-        expected_etag: Option<&'a str>,
+        condition: PutCondition<'a>,
     ) -> BoxFuture<'a, Result<PutOutcome, SyncTransportError>> {
         Box::pin(async move {
             let mut extra = vec![(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/json; charset=utf-8"),
             )];
-            let had_if_match = if let Some(etag) = expected_etag
-                && !etag.trim().is_empty()
-                && let Ok(val) = HeaderValue::from_str(etag.trim())
-            {
-                extra.push((header::IF_MATCH, val));
-                true
-            } else {
-                false
+            let had_conditional = match condition {
+                PutCondition::CreateNew => {
+                    extra.push((header::IF_NONE_MATCH, HeaderValue::from_static("*")));
+                    true
+                }
+                PutCondition::IfMatch(etag) => {
+                    if let Some(val) = normalize_etag_header(etag) {
+                        extra.push((header::IF_MATCH, val));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                PutCondition::Unconditional => false,
             };
 
             let reply = self
@@ -336,8 +465,28 @@ impl SyncTransport for S3Transport {
                     Some(bytes.clone()),
                 )
                 .await?;
-            let reply = if had_if_match && matches!(reply.status, 400 | 501) {
-                // Graceful fallback for older S3-compatible services lacking If-Match.
+            let reply = if had_conditional && is_conditional_unsupported(reply.status, &reply.body)
+            {
+                // Graceful fallback for older S3-compatible services (e.g. Aliyun OSS) lacking
+                // conditional PUT headers: verify current state via HEAD before writing.
+                let probe = self.probe().await?;
+                match condition {
+                    PutCondition::CreateNew if probe.exists => {
+                        return Err(SyncTransportError::Conflict);
+                    }
+                    PutCondition::IfMatch(expected) => {
+                        let exp = expected.trim().trim_matches('"');
+                        let cur = probe
+                            .etag
+                            .as_deref()
+                            .map(|e| e.trim().trim_matches('"'))
+                            .unwrap_or("");
+                        if !probe.exists || cur != exp {
+                            return Err(SyncTransportError::Conflict);
+                        }
+                    }
+                    _ => {}
+                }
                 self.send_object(
                     Method::PUT,
                     &self.document_key(),
@@ -363,7 +512,17 @@ impl SyncTransport for S3Transport {
                     created_gist_id: None,
                 }),
                 412 => Err(SyncTransportError::Conflict),
+                404 if parse_s3_error_code(&reply.body).as_deref() == Some("NoSuchBucket") => {
+                    Err(SyncTransportError::NotFound)
+                }
                 401 | 403 => Err(SyncTransportError::AuthFailed),
+                400 if matches!(
+                    parse_s3_error_code(&reply.body).as_deref(),
+                    Some("InvalidAccessKeyId" | "SignatureDoesNotMatch")
+                ) =>
+                {
+                    Err(SyncTransportError::AuthFailed)
+                }
                 _ => Err(SyncTransportError::Unavailable),
             }
         })
@@ -500,7 +659,7 @@ mod tests {
 
         assert!(!transport.probe().await.unwrap().exists);
         let put = transport
-            .put_document(b"{\"ok\":true}".to_vec(), None)
+            .put_document(b"{\"ok\":true}".to_vec(), PutCondition::CreateNew)
             .await
             .unwrap();
         assert_eq!(put.etag.as_deref(), Some("\"s3-etag-1\""));
@@ -517,5 +676,133 @@ mod tests {
             transport.get_blob("blob1").await.unwrap().as_deref(),
             Some(b"encrypted-img".as_slice())
         );
+    }
+
+    #[test]
+    fn s3_defaults_region_and_auto_path_style_rules() {
+        // Empty region defaults to us-east-1.
+        let r2 = S3Transport::new(
+            "https://acct123.r2.cloudflarestorage.com",
+            String::new(),
+            "mailx-vault".into(),
+            String::new(),
+            "ak".into(),
+            SecretValue::new("sk".into()),
+            false,
+            NetRoute::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r2.region, "us-east-1");
+        let (r2_url, _, _) = r2.object_url("mailx/mailx-sync.v1.json").unwrap();
+        // R2 must force path-style even when path_style=false to avoid TLS wildcard mismatch.
+        assert_eq!(
+            r2_url.as_str(),
+            "https://acct123.r2.cloudflarestorage.com/mailx-vault/mailx/mailx-sync.v1.json"
+        );
+
+        // Dotted bucket forces path-style.
+        let dotted = S3Transport::new(
+            "https://s3.us-east-1.amazonaws.com",
+            "us-east-1".into(),
+            "my.dotted.bucket".into(),
+            String::new(),
+            "ak".into(),
+            SecretValue::new("sk".into()),
+            false,
+            NetRoute::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        let (dot_url, _, _) = dotted.object_url("mailx/mailx-sync.v1.json").unwrap();
+        assert_eq!(
+            dot_url.as_str(),
+            "https://s3.us-east-1.amazonaws.com/my.dotted.bucket/mailx/mailx-sync.v1.json"
+        );
+
+        // Bucket-prefixed endpoint must not double-prepend bucket.
+        let pre = S3Transport::new(
+            "https://my-bucket.oss-cn-hangzhou.aliyuncs.com",
+            "cn-hangzhou".into(),
+            "my-bucket".into(),
+            String::new(),
+            "ak".into(),
+            SecretValue::new("sk".into()),
+            false,
+            NetRoute::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        let (pre_url, _, _) = pre.object_url("mailx/mailx-sync.v1.json").unwrap();
+        assert_eq!(
+            pre_url.as_str(),
+            "https://my-bucket.oss-cn-hangzhou.aliyuncs.com/mailx/mailx-sync.v1.json"
+        );
+    }
+
+    #[tokio::test]
+    async fn s3_distinguishes_no_such_bucket_from_no_such_key() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let xml = if req.contains("/missing-bucket/") {
+                        "<Error><Code>NoSuchBucket</Code></Error>"
+                    } else {
+                        "<Error><Code>NoSuchKey</Code></Error>"
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{xml}",
+                        xml.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let missing_bucket = S3Transport::new(
+            &format!("http://{addr}"),
+            String::new(),
+            "missing-bucket".into(),
+            String::new(),
+            "ak".into(),
+            SecretValue::new("sk".into()),
+            true,
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            missing_bucket.test_access().await.unwrap_err(),
+            SyncTransportError::NotFound
+        );
+        assert_eq!(
+            missing_bucket.fetch_document().await.unwrap_err(),
+            SyncTransportError::NotFound
+        );
+
+        let existing_bucket = S3Transport::new(
+            &format!("http://{addr}"),
+            String::new(),
+            "existing-bucket".into(),
+            String::new(),
+            "ak".into(),
+            SecretValue::new("sk".into()),
+            true,
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        existing_bucket.test_access().await.unwrap();
+        assert!(existing_bucket.fetch_document().await.unwrap().is_none());
     }
 }

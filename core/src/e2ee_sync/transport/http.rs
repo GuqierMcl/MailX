@@ -20,6 +20,8 @@ use super::SyncTransportError;
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_SYNC_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_GIT_PACK_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_REDIRECT_HOPS: usize = 5;
 
 pub struct SyncHttpRequest<'a> {
     pub method: Method,
@@ -44,6 +46,67 @@ pub fn sensitive_header(value: &str) -> Option<HeaderValue> {
     let mut header_value = HeaderValue::from_str(value).ok()?;
     header_value.set_sensitive(true);
     Some(header_value)
+}
+
+pub fn is_redirect_status(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+pub fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+pub fn resolve_redirect_url(current: &Url, headers: &HeaderMap) -> Option<Url> {
+    let loc = headers.get(header::LOCATION)?.to_str().ok()?.trim();
+    if loc.is_empty() {
+        return None;
+    }
+    current.join(loc).ok()
+}
+
+pub fn strip_auth_headers(headers: &[(HeaderName, HeaderValue)]) -> Vec<(HeaderName, HeaderValue)> {
+    headers
+        .iter()
+        .filter(|(name, _)| *name != header::AUTHORIZATION && *name != header::COOKIE)
+        .cloned()
+        .collect()
+}
+
+/// Follows up to `MAX_REDIRECT_HOPS` same-origin redirects (301/302/307/308),
+/// preserving method, headers, and body. Cross-origin redirects are NOT followed here
+/// and are returned to the caller as-is so callers can decide whether to reject them
+/// or perform credential-stripped GET downloads (e.g. AList/OpenList WebDAV 302 CDN).
+pub async fn send_following_same_origin(
+    req: SyncHttpRequest<'_>,
+) -> Result<(SyncHttpReply, Url), SyncTransportError> {
+    let mut current_url = req.url.clone();
+    for _ in 0..=MAX_REDIRECT_HOPS {
+        let reply = send(SyncHttpRequest {
+            method: req.method.clone(),
+            url: &current_url,
+            route: req.route,
+            allow_insecure_http: req.allow_insecure_http,
+            certificate_pin: req.certificate_pin.clone(),
+            headers: req.headers.clone(),
+            body: req.body.clone(),
+            timeout: req.timeout,
+            max_response_bytes: req.max_response_bytes,
+        })
+        .await?;
+        if matches!(reply.status, 301 | 302 | 307 | 308)
+            && let Some(next_url) = resolve_redirect_url(&current_url, &reply.headers)
+        {
+            if same_origin(&current_url, &next_url) {
+                current_url = next_url;
+                continue;
+            }
+            return Ok((reply, current_url));
+        }
+        return Ok((reply, current_url));
+    }
+    Err(SyncTransportError::RedirectBlocked)
 }
 
 fn map_net_error(err: NetError) -> SyncTransportError {

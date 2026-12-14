@@ -233,16 +233,24 @@ RPC 层面新增 `e2ee_sync_recovery_key`（查看）与 `e2ee_sync_reset_passph
 
 ```rust
 pub trait SyncTransport: Send + Sync {
-    async fn probe(&self) -> Result<RemoteProbe, SyncTransportError>;
-    async fn fetch_document(&self) -> Result<Option<RemoteDocument>, SyncTransportError>;
-    async fn put_document(
-        &self,
+    fn supports_external_blobs(&self) -> bool;
+    fn test_access(&self) -> BoxFuture<'_, Result<(), SyncTransportError>>;
+    fn probe(&self) -> BoxFuture<'_, Result<RemoteProbe, SyncTransportError>>;
+    fn fetch_document(&self) -> BoxFuture<'_, Result<Option<RemoteDocument>, SyncTransportError>>;
+    fn put_document<'a>(
+        &'a self,
         bytes: Vec<u8>,
-        expected_etag: Option<&str>,
-    ) -> Result<PutOutcome, SyncTransportError>;
-    async fn get_blob(&self, blob_id: &str) -> Result<Option<Vec<u8>>, SyncTransportError>;
-    async fn put_blob(&self, blob_id: &str, bytes: Vec<u8>) -> Result<(), SyncTransportError>;
-    async fn delete_blob(&self, blob_id: &str) -> Result<(), SyncTransportError>;
+        condition: PutCondition<'a>,
+    ) -> BoxFuture<'a, Result<PutOutcome, SyncTransportError>>;
+    fn get_blob<'a>(
+        &'a self,
+        blob_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, SyncTransportError>>;
+    fn put_blob<'a>(
+        &'a self,
+        blob_id: &'a str,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'a, Result<(), SyncTransportError>>;
 }
 ```
 
@@ -250,13 +258,14 @@ pub trait SyncTransport: Send + Sync {
 
 面向 Nextcloud、坚果云、群晖、Nginx DAV、OpenList / AList、InfiniCLOUD 等常见服务：
 
-- **目录创建与尾斜杠规范**（吸取 `dbx` `#6448` 教训）：集合目录路径统一以单个 `/` 结尾，上传前逐级 `MKCOL` 确保父目录存在，兼容 `201` / `405`（已存在）/ `301` 响应。
+- **目录创建与坚果云 `409` 兼容**（吸取 `dbx` `#6448` 与 `motty` 经验）：集合目录路径统一以单个 `/` 结尾；`MKCOL` 收到 `409` 时不提前中断（坚果云对已存在目录及禁止自动创建的顶级目录均返回 `409`），而是交由后续 `PUT` 或 `test_access` 中的 `PROPFIND Depth: 0` 区分“目录已存在”与“父目录缺失（返回 `SyncDirectoryMissing`）”；读取端（`GET`/`HEAD`）遇到未创建父目录返回的 `409` 视作远端尚未初始化。
 - **乐观锁与 ETag 兼容**（吸取 `motty` 经验）：
+  - 首次创建（`PutCondition::CreateNew`）发送 `If-None-Match: *`，并在服务端对不存在路径误返 `412` 时经 `probe` 二次确认后回退；
   - 强 ETag（`"..."`）使用标准 `If-Match: <etag>`；
-  - 弱 ETag（`W/"..."`）按 RFC 无法直接放进 `If-Match`，自动退回 WebDAV `If: (<etag>)` 条件头；
-  - 部分服务端完全不返回 ETag 时，退回 `Last-Modified` 比对或无条件写（并在探测日志中记为 `cas_mode = none`）；
-  - 写入收到 `412 Precondition Failed` 时自动重拉、重合并并重试（最多 3 次）。
-- **跨主机 302 重定向边界**（吸取 `motty` AList 302 经验）：禁止把 WebDAV `Authorization` 头转发给不同源（host/scheme/port 变化）的 `302` 目标；默认拒绝跨主机重定向并给出明确提示（若未来需支持直链下载，仅允许在剥离认证头后跟随 HTTPS 下载且仍以原 WebDAV 资源的 `PROPFIND` ETag 作为版本依据）。
+  - 弱 ETag（`W/"..."`，如 Apache `mod_dav` / InfiniCLOUD）完整保留 `W/` 前缀写入 WebDAV `If: ([W/"..."])` 条件头；
+  - `HEAD` 返回 `405` 或缺失 `ETag` 响应头时，经 `PROPFIND Depth: 0` 解析 `207 Multi-Status` XML 中的 `<getetag>`；
+  - 写入收到 `412 Precondition Failed` 时自动重拉、重合并并重试（最多 3 次）；若重拉后 ETag 与前一次完全一致（损坏的条件写代理），下一次重试降级为 `PutCondition::Unconditional`。
+- **重定向安全边界**（吸取 `motty` AList 302 经验）：同源 `301/302/307/308` 最多跟随 5 跳；非 `GET` 的跨主机重定向一律拒绝（`RedirectBlocked`）；跨主机 `GET` 下载（如 AList / OpenList 302 CDN 直链）先通过 `PROPFIND` 获取 `<getetag>`，**剥离 `Authorization` 与 `Cookie` 请求头**后仅跟随 HTTPS（或显式开启允许 HTTP 时）下载，下载完成后复核 `<getetag>`。
 - **`.zip` 容器兼容**（吸取 `dbx` Zotero/严格 WebDAV 经验）：当用户配置的远端路径以 `.zip` 结尾时，自动将 `sync.json` 打包为 `application/zip` 上传，下载时按魔数自动识别 JSON 或 ZIP。
 
 ### 5.2 S3 兼容存储适配器
@@ -264,27 +273,29 @@ pub trait SyncTransport: Send + Sync {
 面向 Cloudflare R2、Backblaze B2、MinIO、阿里云 OSS、腾讯云 COS、AWS S3：
 
 - 复用 `core` 现有 `hyper` + `core/src/net/`，手写轻量 **AWS Signature Version 4（SigV4）**，不引入重型 AWS SDK。
-- 支持 **Path-Style**（MinIO / 自建兼容服务必需）与 **Virtual-Hosted-Style**，可配置自定义 `endpoint`、`region`、`bucket`、`prefix`。
-- 轻量探测使用 `HeadObject` 读取 `ETag`；支持 S3 条件写（`If-Match` / `If-None-Match: *`），对不支持条件写的老旧 S3 兼容实现优雅降级并重试合并。
+- 空 Region 默认回退 `us-east-1`（避免 MinIO / AWS S3 / OSS 拒绝 `auto`；Cloudflare R2 同时接受 `auto` 与 `us-east-1`）。
+- 表单默认启用 **Path-Style**；同时当 Bucket 名含 `.` 或大写、Endpoint 为 IP / `localhost`、或域名为 `*.r2.cloudflarestorage.com`（通配证书不覆盖双级子域）时自动强制 Path-Style；Virtual-Hosted 模式下若 Endpoint 主机名已带 `<bucket>.` 前缀则不重复拼接。
+- `test_access` 与 `GET` 收到 `404` 时解析 S3 XML `<Code>`，严格区分 `NoSuchBucket`（映射 `SyncResourceNotFound`）与 `NoSuchKey`（远端尚未初始化）。
+- 支持条件写（`If-None-Match: *` / `If-Match`），仅当服务端返回 `501` 或 `400` 且错误码为 `NotImplemented` / `UnsupportedHeader` 时经 `HEAD` 复核 ETag 后优雅降级。
 - 二进制资产独立存放于 `<prefix>/blobs/<blob_id>.enc`，幂等上传。
 
 ### 5.3 GitHub Gist / Gitee 代码片段适配器
 
-- 使用个人访问令牌（PAT，写入 `SecretStore`，最小权限仅需 `gist` / `gists` scope）与私有 Gist/Snippet ID（支持留空首次自动创建私有 Gist 并回填 ID），并支持可选自定义 `apiUrl`（如 GitHub Enterprise Server）。
+- 使用个人访问令牌（PAT，写入 `SecretStore`，最小权限仅需 `gist` / `gists` scope）与私有 Gist/Snippet ID（支持粘贴完整 URL 自动提取 ID，留空则首次同步自动创建私密片段并回填 ID），并支持可选自定义 `apiUrl`（如 GitHub Enterprise Server）。
+- **Gitee API v5 兼容**：鉴权通过 `access_token` 查询参数传递（并在同域 `gitee.com` 截断大文件 `raw_url` 下载时附带，绝不向第三方域名泄露）；`PATCH` 更新固定携带 `description`；响应解析兼容单元素数组 `[{...}]` 与字符串化 `files` 字段。
+- **连接测试与版本校验**：留空 ID 时 `test_access` 请求 `GET /gists?per_page=1` 真实校验令牌与代理；已填写 ID 遇到 `404` 返回 `SyncResourceNotFound`（不误报连接成功）；`PATCH` 前校验最新修订标识（GitHub `history[0].version` / `updated_at`，Gitee 文件内容 SHA-256），降低并发覆盖窗口。
 - **桌面端 GitHub CLI（`gh`）免存令牌**：桌面宿主向 `CloudSyncManager` 注入 `GithubCliTokenResolver`；当 GitHub Gist 留空访问令牌时，按需静默执行 `gh auth token --hostname <host>`（Windows 附加 `CREATE_NO_WINDOW`、3 秒超时、关闭 stdin）仅在内存中获取令牌，不落盘；实际 Gist 请求仍经 MailX 独立 `NetRoute` 发起。
-- 轻量探测读取元信息的 `updated_at`（或 `ETag`），未变化时跳过文件正文拉取。
 - **体积与资产约束**：
   - GitHub Gist API 对单文件超过 ~1 MiB 会截断内容（需走 `raw_url`），Gitee 限制更严格；
   - 因此在单文件后端（Gist / Gitee / Gitea / GitLab / CNB）下：小体积签名内嵌图（单图 ≤ 256 KiB、所有内联资产总计 ≤ 2 MiB）随 `inlineBlobs` 同步；超出上限的模板大附件或图片**不会导致整次同步失败**，而是跳过该二进制附件上传、同步其余全部文本与元数据，并在同步状态区给出清晰提示（建议改用 WebDAV 或 S3 同步大附件）。
-- **并发提示**：Gist / Gitee 的 PATCH 接口无原子 `If-Match` CAS，推送前会先拉取一次最新快照完成本地合并后再 PATCH，尽可能压缩竞态窗口。
 
 ### 5.4 Gitea / GitLab / CNB 私有仓库单文件提交适配器
 
-三者采用统一交互模型（访问令牌 + 可选服务器地址 + 已有私密仓库 `owner/repo` + 文件路径 `mailx/mailx-sync.v1.json`），每次同步形成一次 Git 提交，旧版本保留在仓库历史中：
+三者采用统一交互模型（访问令牌 + 可选服务器地址 + 已有私密仓库 `owner/repo` + 文件路径 `mailx/mailx-sync.v1.json`，支持直接粘贴仓库完整 URL 并自动清理 `/api/v1`、`/api/v4`、`api.cnb.*` 及网页路径后缀），每次同步形成一次 Git 提交，旧版本保留在仓库历史中：
 
-- **Gitea（兼 Forgejo / Gogs）**：默认 `https://gitea.com`，令牌仅需 `write:repository`，走 `/api/v1/repos/{owner}/{repo}/contents/{filepath}`（`Authorization: token <PAT>`），利用文件 `sha` 实现原生乐观锁 CAS（`409`/`422` 触发自动重拉合并）。
-- **GitLab 项目**：默认 `https://gitlab.com`，令牌仅需 `write_repository`，走 `/api/v4/projects/{encoded_repo}/repository/files/{encoded_path}`（`PRIVATE-TOKEN`），自动查询项目 `default_branch`，通过 `HEAD` 读取 `X-Gitlab-Last-Commit-Id` 轻量探测，写入携带 `last_commit_id` 实现并发乐观锁 CAS。
-- **CNB 仓库**：默认 `https://cnb.cool`，令牌仅需 `repo-code:rw`。采用 `core` 内置的**纯 Rust 内存级 Git Smart HTTP v1 传输器**（`transport/git_http.rs`，基于 `flate2` + `sha1` 与 `SyncHttpRequest`），无需安装外部 `git` 客户端也不在磁盘建立临时克隆目录；自动保留同一仓库中的其他文件（如 `README.md` 或其他应用备份），利用 `git-upload-pack` 浅拉取（`deepen 1`）与 `git-receive-pack` 原子 `old_oid -> new_oid` 引用更新实现原生 CAS。
+- **Gitea（兼 Forgejo / Gogs）**：默认 `https://gitea.com`，令牌仅需 `write:repository`，走 `/api/v1/repos/{owner}/{repo}/contents/{filepath}`（`Authorization: token <PAT>`）。先查询仓库元数据识别 0 提交空仓库（`empty: true`）与默认分支；当大文件内联 `content` 为空且 `size > 0` 时自动回退 `/raw/` 接口下载；利用文件 `sha` 实现原生乐观锁 CAS（`409`/`422` 触发自动重拉合并）。
+- **GitLab 项目**：默认 `https://gitlab.com`，令牌仅需 `write_repository`，优先使用 `Authorization: Bearer <token>` 调用 `/api/v4/projects/{encoded_repo}/repository/files/{encoded_path}`，写入前校验远端文件是否存在以准确选择 `POST`/`PUT` 并携带 `last_commit_id`；若仅具 `write_repository` 权限的令牌被 REST API 返回 `403`，自动无缝回退至内置 `GitSmartHttpTransport`（`oauth2:<token>`）。
+- **CNB 仓库**：默认 `https://cnb.cool`，令牌仅需 `repo-code:rw`。采用 `core` 内置的**纯 Rust 内存级 Git Smart HTTP v1 传输器**（`transport/git_http.rs`，基于 `flate2` + `sha1` 与 `SyncHttpRequest`，`upload-pack` 响应上限提升至 128 MiB），无需安装外部 `git` 客户端也不在磁盘建立临时克隆目录；兼容 `0001`/`0002`/`ERR ` pkt-line 与标准 `receive-pack` 能力行格式（`\0 report-status agent=MailX ...`，无尾换行）；`test_access` 直接验证 `git-receive-pack` 写权限；在 `refs_map` 中按准确分支名匹配并采用目标文件 **Git Blob OID** 做文件级 CAS（同一仓库其他文件产生无关提交时自动重试保留，静态权限/保护分支拒绝则直接报鉴权或不可用错误）。
 
 ### 5.5 离线加密备份（`.mailxbak`）
 

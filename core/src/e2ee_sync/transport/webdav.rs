@@ -2,9 +2,14 @@
 //!
 //! Incorporates battle-tested compatibility patterns from `dbx` and `motty`:
 //! - Collection directories always end with a single `/` for `MKCOL` (avoids Nginx/OpenList 409).
-//! - Strong ETag uses `If-Match`; weak ETag (`W/"..."`, e.g. Apache/InfiniCLOUD) falls back
-//!   to WebDAV `If: (<etag>)`; endpoints omitting ETags fall back cleanly to unconditional PUT.
-//! - Cross-host 302 redirects are never followed with credentials.
+//! - Jianguoyun (坚果云) compatibility: `MKCOL` `409` does not abort before `PUT` (existing folders
+//!   also return `409`, while missing top-level folders surface `DirectoryMissing` on `PUT` or
+//!   `test_access` `PROPFIND`); `GET`/`HEAD` `409` on an uncreated parent is treated as absent.
+//! - Strong ETag uses `If-Match`; weak ETag (`W/"..."`, e.g. Apache/InfiniCLOUD) uses WebDAV
+//!   `If: ([W/"..."])` preserving `W/`; `CreateNew` uses `If-None-Match: *` with probe fallback.
+//! - Same-origin redirects are followed safely; cross-origin `GET` redirects (e.g. AList/OpenList)
+//!   strip `Authorization`/`Cookie` and validate `<getetag>` via `PROPFIND`; non-`GET` cross-origin
+//!   redirects are blocked.
 //! - Remote paths ending in `.zip` wrap `sync.json` inside a ZIP container (`application/zip`),
 //!   and fetches auto-detect ZIP vs plain JSON.
 
@@ -22,11 +27,13 @@ use crate::secrets::SecretValue;
 
 use super::http::{self, DEFAULT_TIMEOUT, MAX_SYNC_RESPONSE_BYTES, SyncHttpRequest};
 use super::{
-    BoxFuture, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport, SyncTransportError,
+    BoxFuture, PutCondition, PutOutcome, RemoteDocument, RemoteProbe, SyncTransport,
+    SyncTransportError,
 };
 use crate::e2ee_sync::model::SYNC_DOCUMENT_FILENAME;
 
 pub struct WebDavTransport {
+    base_url: Url,
     document_url: Url,
     parent_dirs: Vec<Url>,
     blobs_dir_url: Url,
@@ -98,6 +105,7 @@ impl WebDavTransport {
             .map_err(|_| SyncTransportError::InvalidConfig)?;
 
         Ok(Self {
+            base_url,
             document_url,
             parent_dirs,
             blobs_dir_url,
@@ -133,7 +141,7 @@ impl WebDavTransport {
     ) -> Result<http::SyncHttpReply, SyncTransportError> {
         let mut headers = self.auth_headers();
         headers.extend(extra_headers);
-        let reply = http::send(SyncHttpRequest {
+        let (reply, final_url) = http::send_following_same_origin(SyncHttpRequest {
             method,
             url,
             route: &self.route,
@@ -145,41 +153,142 @@ impl WebDavTransport {
             max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
         })
         .await?;
-        if matches!(reply.status, 301 | 302 | 303 | 307 | 308)
-            && let Some(location) = reply
-                .headers
-                .get(header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-            && let Ok(dest) = url.join(location)
-            && (dest.host_str() != url.host_str()
-                || dest.scheme() != url.scheme()
-                || dest.port_or_known_default() != url.port_or_known_default())
+        if http::is_redirect_status(reply.status)
+            && let Some(dest) = http::resolve_redirect_url(&final_url, &reply.headers)
+            && !http::same_origin(&final_url, &dest)
         {
             return Err(SyncTransportError::RedirectBlocked);
         }
         Ok(reply)
     }
 
-    async fn ensure_dir(&self, dir_url: &Url) -> Result<(), SyncTransportError> {
+    async fn send_get_allowing_cdn_redirect(
+        &self,
+        url: &Url,
+        probe_url: Option<&Url>,
+    ) -> Result<(http::SyncHttpReply, Option<String>), SyncTransportError> {
+        let headers = self.auth_headers();
+        let (reply, final_url) = http::send_following_same_origin(SyncHttpRequest {
+            method: Method::GET,
+            url,
+            route: &self.route,
+            allow_insecure_http: self.allow_insecure_http,
+            certificate_pin: self.certificate_pin.clone(),
+            headers: headers.clone(),
+            body: None,
+            timeout: DEFAULT_TIMEOUT,
+            max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+        })
+        .await?;
+
+        if !http::is_redirect_status(reply.status) {
+            let etag = Self::extract_etag(&reply.headers);
+            return Ok((reply, etag));
+        }
+
+        let Some(mut dest) = http::resolve_redirect_url(&final_url, &reply.headers) else {
+            return Err(SyncTransportError::RedirectBlocked);
+        };
+        if http::same_origin(&final_url, &dest) {
+            return Err(SyncTransportError::RedirectBlocked);
+        }
+
+        // Cross-origin GET redirect (e.g. AList / OpenList 302 CDN download).
+        // Never downgrade to plaintext HTTP unless explicitly allowed, and NEVER send
+        // credentials (`Authorization` / `Cookie`) to the cross-origin target.
+        let pre_etag = if let Some(pu) = probe_url {
+            self.propfind_item(pu).await.ok().and_then(|p| p.etag)
+        } else {
+            None
+        };
+
+        let stripped = http::strip_auth_headers(&headers);
+        for _ in 0..http::MAX_REDIRECT_HOPS {
+            match dest.scheme() {
+                "https" => {}
+                "http" if self.allow_insecure_http => {}
+                _ => return Err(SyncTransportError::RedirectBlocked),
+            }
+            let cdn_reply = http::send(SyncHttpRequest {
+                method: Method::GET,
+                url: &dest,
+                route: &self.route,
+                allow_insecure_http: self.allow_insecure_http,
+                certificate_pin: None,
+                headers: stripped.clone(),
+                body: None,
+                timeout: DEFAULT_TIMEOUT,
+                max_response_bytes: MAX_SYNC_RESPONSE_BYTES,
+            })
+            .await?;
+            if http::is_redirect_status(cdn_reply.status) {
+                let Some(next) = http::resolve_redirect_url(&dest, &cdn_reply.headers) else {
+                    return Err(SyncTransportError::RedirectBlocked);
+                };
+                dest = next;
+                continue;
+            }
+            if (200..=299).contains(&cdn_reply.status)
+                && let (Some(pu), Some(before)) = (probe_url, pre_etag.as_deref())
+                && let Ok(post) = self.propfind_item(pu).await
+                && let Some(after) = post.etag.as_deref()
+                && after != before
+            {
+                return Err(SyncTransportError::Conflict);
+            }
+            let etag = pre_etag.or_else(|| Self::extract_etag(&cdn_reply.headers));
+            return Ok((cdn_reply, etag));
+        }
+        Err(SyncTransportError::RedirectBlocked)
+    }
+
+    async fn try_mkcol(&self, dir_url: &Url) -> Result<bool, SyncTransportError> {
         let mkcol = Method::from_bytes(b"MKCOL").expect("valid method");
         let reply = self.send_req(mkcol, dir_url, Vec::new(), None).await?;
         match reply.status {
-            200..=299 | 301 | 405 => Ok(()),
+            200..=299 | 301 | 405 => Ok(true),
             401 | 403 => Err(SyncTransportError::AuthFailed),
-            409 => Err(SyncTransportError::Unavailable),
-            500..=599 => Err(SyncTransportError::Unavailable),
-            _ => Err(SyncTransportError::Unavailable),
+            // Jianguoyun returns 409 both when a folder ALREADY exists and when
+            // MKCOL is forbidden for a top-level sync folder under `/dav/`.
+            // Record refusal and let `PUT` or `PROPFIND` disambiguate.
+            _ => Ok(false),
         }
     }
 
-    async fn ensure_parents(&self, include_blobs: bool) -> Result<(), SyncTransportError> {
+    async fn make_folders(&self, include_blobs: bool) -> Result<Option<Url>, SyncTransportError> {
+        let mut first_refused = None;
         for dir in &self.parent_dirs {
-            self.ensure_dir(dir).await?;
+            if !self.try_mkcol(dir).await? && first_refused.is_none() {
+                first_refused = Some(dir.clone());
+            }
         }
-        if include_blobs {
-            self.ensure_dir(&self.blobs_dir_url).await?;
+        if include_blobs && !self.try_mkcol(&self.blobs_dir_url).await? && first_refused.is_none() {
+            first_refused = Some(self.blobs_dir_url.clone());
         }
-        Ok(())
+        Ok(first_refused)
+    }
+
+    async fn propfind_item(&self, url: &Url) -> Result<RemoteProbe, SyncTransportError> {
+        let propfind = Method::from_bytes(b"PROPFIND").expect("valid method");
+        let headers = vec![(
+            HeaderName::from_bytes(b"depth").expect("valid header"),
+            HeaderValue::from_static("0"),
+        )];
+        let pf = self.send_req(propfind, url, headers, None).await?;
+        match pf.status {
+            200..=299 => Ok(RemoteProbe {
+                exists: true,
+                etag: Self::extract_etag(&pf.headers).or_else(|| parse_multistatus_etag(&pf.body)),
+                updated_at: Self::extract_last_modified(&pf.headers),
+            }),
+            404 | 409 => Ok(RemoteProbe {
+                exists: false,
+                etag: None,
+                updated_at: None,
+            }),
+            401 | 403 => Err(SyncTransportError::AuthFailed),
+            _ => Err(SyncTransportError::Unavailable),
+        }
     }
 
     fn extract_etag(headers: &hyper::HeaderMap) -> Option<String> {
@@ -243,32 +352,132 @@ impl WebDavTransport {
         Ok(bytes)
     }
 
-    fn conditional_headers(expected_etag: Option<&str>) -> Vec<(HeaderName, HeaderValue)> {
+    fn conditional_headers(condition: PutCondition<'_>) -> Vec<(HeaderName, HeaderValue)> {
         let mut headers = Vec::new();
-        if let Some(etag) = expected_etag {
-            let trimmed = etag.trim();
-            if trimmed.starts_with("W/") || trimmed.starts_with("w/") {
-                // Weak ETags are rejected by RFC 7232 `If-Match`; fall back to WebDAV `If`.
-                let normalized = trimmed.trim_start_matches(['W', 'w', '/']);
-                let value = format!("([{normalized}])");
-                if let (Ok(name), Ok(val)) =
-                    (HeaderName::from_bytes(b"if"), HeaderValue::from_str(&value))
-                {
-                    headers.push((name, val));
+        match condition {
+            PutCondition::CreateNew => {
+                headers.push((header::IF_NONE_MATCH, HeaderValue::from_static("*")));
+            }
+            PutCondition::Unconditional => {}
+            PutCondition::IfMatch(etag) => {
+                let trimmed = etag.trim();
+                if trimmed.is_empty() {
+                    return headers;
                 }
-            } else if !trimmed.is_empty()
-                && let Ok(val) = HeaderValue::from_str(trimmed)
-            {
-                headers.push((header::IF_MATCH, val));
+                if let Some(rest) = trimmed
+                    .strip_prefix("W/")
+                    .or_else(|| trimmed.strip_prefix("w/"))
+                {
+                    // Weak ETags are rejected by RFC 7232 `If-Match`; preserve `W/` inside
+                    // RFC 4918 WebDAV `If: ([W/"..."])` (Apache mod_dav / InfiniCLOUD).
+                    let rest = rest.trim();
+                    let quoted = if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2
+                    {
+                        rest.to_owned()
+                    } else {
+                        format!("\"{}\"", rest.trim_matches('"'))
+                    };
+                    let value = format!("([W/{quoted}])");
+                    if let (Ok(name), Ok(val)) =
+                        (HeaderName::from_bytes(b"if"), HeaderValue::from_str(&value))
+                    {
+                        headers.push((name, val));
+                    }
+                } else {
+                    let quoted =
+                        if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2
+                        {
+                            trimmed.to_owned()
+                        } else {
+                            format!("\"{}\"", trimmed.trim_matches('"'))
+                        };
+                    if let Ok(val) = HeaderValue::from_str(&quoted) {
+                        headers.push((header::IF_MATCH, val));
+                    }
+                }
             }
         }
         headers
     }
 }
 
+/// Extracts `<getetag>` / `<D:getetag>` from a WebDAV `207 Multi-Status` XML body.
+fn parse_multistatus_etag(xml_bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(xml_bytes).ok()?;
+    let lower = text.to_ascii_lowercase();
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find("getetag") {
+        let idx = search_from + rel;
+        // Ensure this is an opening tag like `<getetag>` or `<d:getetag ...>`, not a closing tag.
+        let before = &lower[..idx];
+        let Some(lt_pos) = before.rfind('<') else {
+            search_from = idx + 7;
+            continue;
+        };
+        let tag_prefix = &lower[lt_pos + 1..idx];
+        let valid_prefix = tag_prefix.is_empty()
+            || (tag_prefix.ends_with(':')
+                && !tag_prefix.starts_with('/')
+                && tag_prefix[..tag_prefix.len() - 1]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')));
+        if !valid_prefix {
+            search_from = idx + 7;
+            continue;
+        }
+        let after_name = &lower[idx + 7..];
+        let next_ch = after_name.chars().next()?;
+        if !matches!(next_ch, '>' | ' ' | '\t' | '\r' | '\n' | '/') {
+            search_from = idx + 7;
+            continue;
+        }
+        let gt_rel = after_name.find('>')?;
+        if after_name[..gt_rel].trim_end().ends_with('/') {
+            search_from = idx + 7 + gt_rel + 1;
+            continue;
+        }
+        let content_start = idx + 7 + gt_rel + 1;
+        let close_rel = lower[content_start..].find("</")?;
+        let raw = text[content_start..content_start + close_rel].trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let unescaped = raw.replace("&quot;", "\"").replace("&amp;", "&");
+        return Some(unescaped);
+    }
+    None
+}
+
 impl SyncTransport for WebDavTransport {
     fn supports_external_blobs(&self) -> bool {
         true
+    }
+
+    fn test_access(&self) -> BoxFuture<'_, Result<(), SyncTransportError>> {
+        Box::pin(async move {
+            let propfind = Method::from_bytes(b"PROPFIND").expect("valid method");
+            let headers = vec![(
+                HeaderName::from_bytes(b"depth").expect("valid header"),
+                HeaderValue::from_static("0"),
+            )];
+            let base_reply = self
+                .send_req(propfind, &self.base_url, headers, None)
+                .await?;
+            match base_reply.status {
+                200..=299 | 404 => {}
+                401 | 403 => return Err(SyncTransportError::AuthFailed),
+                _ => return Err(SyncTransportError::Unavailable),
+            }
+
+            let refused_dir = self.make_folders(false).await?;
+            if let Some(dir_url) = refused_dir {
+                let probe = self.propfind_item(&dir_url).await?;
+                if !probe.exists {
+                    return Err(SyncTransportError::DirectoryMissing);
+                }
+            }
+            Ok(())
+        })
     }
 
     fn probe(&self) -> BoxFuture<'_, Result<RemoteProbe, SyncTransportError>> {
@@ -277,42 +486,36 @@ impl SyncTransport for WebDavTransport {
                 .send_req(Method::HEAD, &self.document_url, Vec::new(), None)
                 .await?;
             match reply.status {
-                200..=299 => Ok(RemoteProbe {
-                    exists: true,
-                    etag: Self::extract_etag(&reply.headers),
-                    updated_at: Self::extract_last_modified(&reply.headers),
-                }),
-                404 => Ok(RemoteProbe {
+                200..=299 => {
+                    let etag = Self::extract_etag(&reply.headers);
+                    let updated_at = Self::extract_last_modified(&reply.headers);
+                    if etag.is_some() {
+                        Ok(RemoteProbe {
+                            exists: true,
+                            etag,
+                            updated_at,
+                        })
+                    } else if let Ok(pf) = self.propfind_item(&self.document_url).await {
+                        Ok(RemoteProbe {
+                            exists: true,
+                            etag: pf.etag,
+                            updated_at: updated_at.or(pf.updated_at),
+                        })
+                    } else {
+                        Ok(RemoteProbe {
+                            exists: true,
+                            etag: None,
+                            updated_at,
+                        })
+                    }
+                }
+                404 | 409 => Ok(RemoteProbe {
                     exists: false,
                     etag: None,
                     updated_at: None,
                 }),
                 401 | 403 => Err(SyncTransportError::AuthFailed),
-                405 => {
-                    // Fallback to PROPFIND Depth: 0.
-                    let propfind = Method::from_bytes(b"PROPFIND").expect("valid method");
-                    let headers = vec![(
-                        HeaderName::from_bytes(b"depth").expect("valid header"),
-                        HeaderValue::from_static("0"),
-                    )];
-                    let pf = self
-                        .send_req(propfind, &self.document_url, headers, None)
-                        .await?;
-                    match pf.status {
-                        200..=299 => Ok(RemoteProbe {
-                            exists: true,
-                            etag: Self::extract_etag(&pf.headers),
-                            updated_at: Self::extract_last_modified(&pf.headers),
-                        }),
-                        404 => Ok(RemoteProbe {
-                            exists: false,
-                            etag: None,
-                            updated_at: None,
-                        }),
-                        401 | 403 => Err(SyncTransportError::AuthFailed),
-                        _ => Err(SyncTransportError::Unavailable),
-                    }
-                }
+                405 | 501 => self.propfind_item(&self.document_url).await,
                 _ => Err(SyncTransportError::Unavailable),
             }
         })
@@ -320,13 +523,19 @@ impl SyncTransport for WebDavTransport {
 
     fn fetch_document(&self) -> BoxFuture<'_, Result<Option<RemoteDocument>, SyncTransportError>> {
         Box::pin(async move {
-            let reply = self
-                .send_req(Method::GET, &self.document_url, Vec::new(), None)
+            let (reply, etag_from_redirect) = self
+                .send_get_allowing_cdn_redirect(&self.document_url, Some(&self.document_url))
                 .await?;
             match reply.status {
                 200..=299 => {
-                    let etag = Self::extract_etag(&reply.headers);
+                    let mut etag =
+                        etag_from_redirect.or_else(|| Self::extract_etag(&reply.headers));
                     let updated_at = Self::extract_last_modified(&reply.headers);
+                    if etag.is_none()
+                        && let Ok(pf) = self.propfind_item(&self.document_url).await
+                    {
+                        etag = pf.etag;
+                    }
                     let bytes = Self::decode_payload(reply.body)?;
                     Ok(Some(RemoteDocument {
                         bytes,
@@ -334,7 +543,7 @@ impl SyncTransport for WebDavTransport {
                         updated_at,
                     }))
                 }
-                404 => Ok(None),
+                404 | 409 => Ok(None),
                 401 | 403 => Err(SyncTransportError::AuthFailed),
                 _ => Err(SyncTransportError::Unavailable),
             }
@@ -344,17 +553,42 @@ impl SyncTransport for WebDavTransport {
     fn put_document<'a>(
         &'a self,
         bytes: Vec<u8>,
-        expected_etag: Option<&'a str>,
+        condition: PutCondition<'a>,
     ) -> BoxFuture<'a, Result<PutOutcome, SyncTransportError>> {
         Box::pin(async move {
-            self.ensure_parents(false).await?;
+            let refused_dir = self.make_folders(false).await?;
             let (payload, content_type) = self.encode_payload(bytes)?;
-            let mut headers = Self::conditional_headers(expected_etag);
+            let mut headers = Self::conditional_headers(condition);
             headers.push((header::CONTENT_TYPE, HeaderValue::from_static(content_type)));
 
-            let reply = self
-                .send_req(Method::PUT, &self.document_url, headers, Some(payload))
+            let mut reply = self
+                .send_req(
+                    Method::PUT,
+                    &self.document_url,
+                    headers,
+                    Some(payload.clone()),
+                )
                 .await?;
+
+            // Some WebDAV servers reject `If-None-Match: *` with 412 even when the file
+            // does not exist yet. Disambiguate via PROPFIND/HEAD before treating as Conflict.
+            if reply.status == 412 && matches!(condition, PutCondition::CreateNew) {
+                let probe = self.probe().await?;
+                if probe.exists {
+                    return Err(SyncTransportError::Conflict);
+                }
+                let retry_headers =
+                    vec![(header::CONTENT_TYPE, HeaderValue::from_static(content_type))];
+                reply = self
+                    .send_req(
+                        Method::PUT,
+                        &self.document_url,
+                        retry_headers,
+                        Some(payload),
+                    )
+                    .await?;
+            }
+
             match reply.status {
                 200..=299 => {
                     let mut etag = Self::extract_etag(&reply.headers);
@@ -375,6 +609,18 @@ impl SyncTransport for WebDavTransport {
                 }
                 412 => Err(SyncTransportError::Conflict),
                 401 | 403 => Err(SyncTransportError::AuthFailed),
+                404 | 409 => {
+                    if refused_dir.is_some() {
+                        return Err(SyncTransportError::DirectoryMissing);
+                    }
+                    if let Some(parent) = self.parent_dirs.last()
+                        && let Ok(probe) = self.propfind_item(parent).await
+                        && !probe.exists
+                    {
+                        return Err(SyncTransportError::DirectoryMissing);
+                    }
+                    Err(SyncTransportError::Unavailable)
+                }
                 _ => Err(SyncTransportError::Unavailable),
             }
         })
@@ -389,10 +635,10 @@ impl SyncTransport for WebDavTransport {
                 .blobs_dir_url
                 .join(&format!("{blob_id}.enc"))
                 .map_err(|_| SyncTransportError::InvalidConfig)?;
-            let reply = self.send_req(Method::GET, &url, Vec::new(), None).await?;
+            let (reply, _) = self.send_get_allowing_cdn_redirect(&url, None).await?;
             match reply.status {
                 200..=299 => Ok(Some(reply.body)),
-                404 => Ok(None),
+                404 | 409 => Ok(None),
                 401 | 403 => Err(SyncTransportError::AuthFailed),
                 _ => Err(SyncTransportError::Unavailable),
             }
@@ -405,7 +651,7 @@ impl SyncTransport for WebDavTransport {
         bytes: Vec<u8>,
     ) -> BoxFuture<'a, Result<(), SyncTransportError>> {
         Box::pin(async move {
-            self.ensure_parents(true).await?;
+            let refused_dir = self.make_folders(true).await?;
             let url = self
                 .blobs_dir_url
                 .join(&format!("{blob_id}.enc"))
@@ -420,6 +666,7 @@ impl SyncTransport for WebDavTransport {
             match reply.status {
                 200..=299 => Ok(()),
                 401 | 403 => Err(SyncTransportError::AuthFailed),
+                404 | 409 if refused_dir.is_some() => Err(SyncTransportError::DirectoryMissing),
                 _ => Err(SyncTransportError::Unavailable),
             }
         })
@@ -438,11 +685,15 @@ mod tests {
     struct MockDavState {
         mkcol_paths: Vec<String>,
         put_if_match: Vec<Option<String>>,
+        put_if_none_match: Vec<Option<String>>,
         put_if_header: Vec<Option<String>>,
         files: HashMap<String, (Vec<u8>, String)>,
+        existing_dirs: std::collections::HashSet<String>,
         use_weak_etag: bool,
-        force_302_cross_host: bool,
+        force_302_cross_host_put: bool,
         force_412_once: bool,
+        jianguoyun_mode: bool,
+        head_returns_405: bool,
     }
 
     async fn spawn_mock_dav(state: Arc<Mutex<MockDavState>>) -> String {
@@ -491,16 +742,38 @@ mod tests {
 
                     let response = {
                         let mut st = state.lock().unwrap();
-                        if st.force_302_cross_host && method == "GET" {
+                        if st.force_302_cross_host_put && method == "PUT" {
                             b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/leak\r\nContent-Length: 0\r\n\r\n"
                                 .to_vec()
                         } else if method == "MKCOL" {
-                            st.mkcol_paths.push(path);
-                            b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n".to_vec()
+                            st.mkcol_paths.push(path.clone());
+                            if st.jianguoyun_mode {
+                                b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_vec()
+                            } else {
+                                st.existing_dirs.insert(path);
+                                b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n".to_vec()
+                            }
                         } else if method == "PUT" {
                             st.put_if_match.push(headers_map.get("if-match").cloned());
+                            st.put_if_none_match
+                                .push(headers_map.get("if-none-match").cloned());
                             st.put_if_header.push(headers_map.get("if").cloned());
-                            if st.force_412_once {
+                            if st.jianguoyun_mode {
+                                let parent = path
+                                    .rfind('/')
+                                    .map(|i| path[..=i].to_owned())
+                                    .unwrap_or_else(|| "/".to_owned());
+                                if !st.existing_dirs.contains(&parent) {
+                                    b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_vec()
+                                } else {
+                                    let etag = format!("\"jgy-v{}\"", st.files.len() + 1);
+                                    st.files.insert(path, (body, etag.clone()));
+                                    format!(
+                                        "HTTP/1.1 201 Created\r\nETag: {etag}\r\nContent-Length: 0\r\n\r\n"
+                                    )
+                                    .into_bytes()
+                                }
+                            } else if st.force_412_once {
                                 st.force_412_once = false;
                                 b"HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\n\r\n"
                                     .to_vec()
@@ -517,11 +790,16 @@ mod tests {
                                 .into_bytes()
                             }
                         } else if method == "HEAD" {
-                            if let Some((_, etag)) = st.files.get(&path) {
+                            if st.head_returns_405 {
+                                b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                                    .to_vec()
+                            } else if let Some((_, etag)) = st.files.get(&path) {
                                 format!(
                                     "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: 0\r\n\r\n"
                                 )
                                 .into_bytes()
+                            } else if st.jianguoyun_mode {
+                                b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_vec()
                             } else {
                                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
                             }
@@ -534,6 +812,24 @@ mod tests {
                                 .into_bytes();
                                 resp.extend_from_slice(data);
                                 resp
+                            } else if st.jianguoyun_mode {
+                                b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n".to_vec()
+                            } else {
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
+                            }
+                        } else if method == "PROPFIND" {
+                            if path == "/dav/" || st.existing_dirs.contains(&path) {
+                                b"HTTP/1.1 207 Multi-Status\r\nContent-Length: 0\r\n\r\n".to_vec()
+                            } else if let Some((_, etag)) = st.files.get(&path) {
+                                let xml = format!(
+                                    "<?xml version=\"1.0\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:propstat><D:prop><D:getetag>{}</D:getetag></D:prop></D:propstat></D:response></D:multistatus>",
+                                    etag.replace('"', "&quot;")
+                                );
+                                format!(
+                                    "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\r\n{xml}",
+                                    xml.len()
+                                )
+                                .into_bytes()
                             } else {
                                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()
                             }
@@ -568,26 +864,30 @@ mod tests {
         .unwrap();
 
         let put1 = transport
-            .put_document(br#"{"hello":"zip"}"#.to_vec(), None)
+            .put_document(br#"{"hello":"zip"}"#.to_vec(), PutCondition::CreateNew)
             .await
             .unwrap();
         assert_eq!(put1.etag.as_deref(), Some("W/\"v1\""));
 
-        // Verify MKCOL paths ended with trailing slash.
+        // Verify MKCOL paths ended with trailing slash and CreateNew sent If-None-Match: *.
         {
             let st = state.lock().unwrap();
             assert!(st.mkcol_paths.iter().all(|p| p.ends_with('/')));
             assert!(st.mkcol_paths.iter().any(|p| p == "/dav/MailX/"));
             assert!(st.mkcol_paths.iter().any(|p| p == "/dav/MailX/sync/"));
+            assert_eq!(st.put_if_none_match.first().unwrap().as_deref(), Some("*"));
         }
 
         // Fetch decodes the ZIP transparently.
         let fetched = transport.fetch_document().await.unwrap().unwrap();
         assert_eq!(fetched.bytes, br#"{"hello":"zip"}"#);
 
-        // Next PUT with weak ETag must send WebDAV `If` header instead of `If-Match`.
+        // Next PUT with weak ETag must preserve `W/` inside WebDAV `If` header.
         let _ = transport
-            .put_document(br#"{"hello":"v2"}"#.to_vec(), put1.etag.as_deref())
+            .put_document(
+                br#"{"hello":"v2"}"#.to_vec(),
+                PutCondition::IfMatch(put1.etag.as_deref().unwrap()),
+            )
             .await
             .unwrap();
         {
@@ -595,7 +895,7 @@ mod tests {
             assert_eq!(st.put_if_match.last().unwrap(), &None);
             assert_eq!(
                 st.put_if_header.last().unwrap().as_deref(),
-                Some("([\"v1\"])")
+                Some("([W/\"v1\"])")
             );
         }
 
@@ -603,17 +903,76 @@ mod tests {
         state.lock().unwrap().force_412_once = true;
         assert_eq!(
             transport
-                .put_document(br#"{"hello":"v3"}"#.to_vec(), Some("\"v2\""))
+                .put_document(
+                    br#"{"hello":"v3"}"#.to_vec(),
+                    PutCondition::IfMatch("\"v2\"")
+                )
                 .await
                 .unwrap_err(),
             SyncTransportError::Conflict
         );
 
-        // Cross-host 302 is blocked
-        state.lock().unwrap().force_302_cross_host = true;
+        // Cross-host 302 on PUT is blocked
+        state.lock().unwrap().force_302_cross_host_put = true;
         assert_eq!(
-            transport.fetch_document().await.unwrap_err(),
+            transport
+                .put_document(br#"{"hello":"v4"}"#.to_vec(), PutCondition::Unconditional)
+                .await
+                .unwrap_err(),
             SyncTransportError::RedirectBlocked
         );
+    }
+
+    #[tokio::test]
+    async fn webdav_jianguoyun_409_directory_and_propfind_xml_etag() {
+        let state = Arc::new(Mutex::new(MockDavState {
+            jianguoyun_mode: true,
+            ..Default::default()
+        }));
+        let base = spawn_mock_dav(state.clone()).await;
+
+        let transport = WebDavTransport::new(
+            &base,
+            "mailx/mailx-sync.v1.json",
+            "user@example.com".into(),
+            Some(SecretValue::new("app-password".into())),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+
+        // Missing parent directory: GET returns 409 -> Ok(None), but test_access & PUT report DirectoryMissing.
+        assert!(transport.fetch_document().await.unwrap().is_none());
+        assert_eq!(
+            transport.test_access().await.unwrap_err(),
+            SyncTransportError::DirectoryMissing
+        );
+        assert_eq!(
+            transport
+                .put_document(br#"{"v":1}"#.to_vec(), PutCondition::CreateNew)
+                .await
+                .unwrap_err(),
+            SyncTransportError::DirectoryMissing
+        );
+
+        // User creates the folder on Jianguoyun: MKCOL still returns 409, yet test_access and PUT succeed!
+        state
+            .lock()
+            .unwrap()
+            .existing_dirs
+            .insert("/dav/mailx/".to_owned());
+        transport.test_access().await.unwrap();
+        let put = transport
+            .put_document(br#"{"v":1}"#.to_vec(), PutCondition::CreateNew)
+            .await
+            .unwrap();
+        assert_eq!(put.etag.as_deref(), Some("\"jgy-v1\""));
+
+        // HEAD 405 falls back to PROPFIND and extracts <D:getetag> from XML body.
+        state.lock().unwrap().head_returns_405 = true;
+        let probe = transport.probe().await.unwrap();
+        assert!(probe.exists);
+        assert_eq!(probe.etag.as_deref(), Some("\"jgy-v1\""));
     }
 }
