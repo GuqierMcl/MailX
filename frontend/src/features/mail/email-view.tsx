@@ -6,7 +6,7 @@ import {
   Clock01Icon,
   MailOpen01Icon,
 } from '@hugeicons/core-free-icons'
-import type { Account, BodyFailureCode, EmailDetail, EmailSummary, Folder, MailTag, WeekStartsOn } from '@/generated/accounts'
+import type { Account, EmailDetail, EmailSummary, Folder, MailTag, WeekStartsOn } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -40,6 +40,7 @@ import { SnoozePopover } from './snooze-picker'
 import { ReaderTagChips } from './tag-badge'
 import type { MoveMenu } from './email-menu-actions'
 import { useCloseOnEscape } from './use-close-on-escape'
+import { bodyFailureMessage, canRefetchEmailBody } from './use-email-body'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
 import { TranslationBar } from './translation/translation-bar'
 import type { EmailTranslation } from './translation/use-email-translation'
@@ -84,6 +85,9 @@ export type EmailViewProps = {
   backButton?: Ref<HTMLButtonElement>
   downloading: boolean
   onDownload: () => void
+  onRefetchBody?: () => void
+  refetchingBody?: boolean
+  bodyReloadVersion?: number
   email: EmailDetail | null
   /** Cached summary from the message list so Frame 0 renders subject & header without blank flash. */
   fallbackSummary?: EmailSummary | null
@@ -163,6 +167,9 @@ export function EmailView({
   client,
   downloading,
   onDownload,
+  onRefetchBody,
+  refetchingBody = false,
+  bodyReloadVersion = 0,
   onFlag,
   onClose,
   backButton,
@@ -245,6 +252,7 @@ export function EmailView({
           client={client}
           downloading={downloading}
           onDownload={onDownload}
+          bodyReloadVersion={bodyReloadVersion}
           forceLight={effectiveForceLight}
           translation={translation}
           verification={verification}
@@ -321,6 +329,13 @@ export function EmailView({
             aiSummary={aiSummary}
             actionItems={externalActionItems !== undefined ? (externalActionItems ?? undefined) : (actionItems ?? undefined)}
             lightPreview={lightPreview}
+            onRefetchBody={
+              onRefetchBody && displaySummary && !displaySummary.localOnly &&
+              (!accounts || canRefetchEmailBody(displaySummary, accounts, folders ?? []))
+                ? onRefetchBody
+                : undefined
+            }
+            refetchingBody={refetchingBody}
             pinnedRight={toolbarPinnedRight}
             report={reportFailureTo(client)}
           />
@@ -359,6 +374,7 @@ type CardContentProps = Pick<
   | 'client'
   | 'downloading'
   | 'onDownload'
+  | 'bodyReloadVersion'
   | 'providerId'
   | 'translation'
   | 'verification'
@@ -528,6 +544,7 @@ function EmailCardContent({
                       client={props.client}
                       downloading={props.downloading}
                       onDownload={props.onDownload}
+                      reloadVersion={props.bodyReloadVersion}
                       translation={props.translation}
                       actionItems={actionItems}
                       senderBlocked={senderBlocked}
@@ -573,23 +590,13 @@ function EmailCardContent({
   )
 }
 
-const BODY_FAILURE: Record<BodyFailureCode, string> = {
-  get tooLarge() { return t('mail:messageTooLarge') },
-  get corrupt() { return t('mail:bodyCorrupt') },
-  get stale() { return t('mail:messageMovedOrDeleted') },
-  get network() { return t('mail:mailConnectionFailed') },
-  get authentication() { return t('mail:mailAuthenticationFailed') },
-  get providerPolicy() { return t('mail:mailProviderPolicyFailed') },
-  get protocol() { return t('mail:mailDownloadFailed') },
-  get storage() { return t('mail:bodyStorageFailed') },
-}
-
 function Body({
   email,
   providerId,
   client,
   downloading,
   onDownload,
+  reloadVersion = 0,
   translation,
   actionItems,
   senderBlocked = false,
@@ -601,6 +608,7 @@ function Body({
   client: MailxClient
   downloading: boolean
   onDownload: () => void
+  reloadVersion?: number
   translation?: EmailTranslation
   actionItems: EmailActionItemsState | null
   senderBlocked?: boolean
@@ -610,7 +618,7 @@ function Body({
   useTranslation()
   const { body, summary, bodyFailure } = email
   const canRetry = summary.offlineState !== 'bodyUnavailable'
-  const waitingDownload = downloading || (canRetry && !body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))
+  const waitingDownload = !body && (downloading || (canRetry && (summary.bodyState === 'missing' || summary.bodyState === 'fetching')))
   const downloadSkeletonShown = useDelayedFlag(waitingDownload, 150, 0)
   const [skeletonHandoffId, setSkeletonHandoffId] = useState<string | null>(null)
   if (downloadSkeletonShown && skeletonHandoffId !== summary.id) {
@@ -626,7 +634,7 @@ function Body({
       <div className="px-4 py-4">
         <ErrorNotice
           layout="centered"
-          message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
+          message={bodyFailure ? bodyFailureMessage(bodyFailure) : t('mail:bodyFetchFailed')}
           actionLabel={canRetry ? t('mail:retry') : undefined}
           onAction={canRetry ? onDownload : undefined}
         >
@@ -648,6 +656,8 @@ function Body({
           emailId={summary.id}
           senderAddress={summary.from.address}
           hasRemoteImages={body.remoteImagesBlocked > 0}
+          sparseText={!body.text?.trim()}
+          reloadVersion={reloadVersion}
           forceBlockRemoteImages={senderBlocked}
           forceLight={forceLight}
           autoHeight

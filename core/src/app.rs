@@ -1148,6 +1148,12 @@ impl MailxCore {
         self.bodies.fetch(email_id).await
     }
 
+    /// Explicit user-requested remote body reload. Preserves any existing ready
+    /// local body on failure (returning the failure code transiently on the DTO).
+    pub async fn refetch_body(&self, email_id: String) -> Result<EmailDetail, AppError> {
+        self.bodies.refetch(email_id).await
+    }
+
     /// The desktop opts into warming its inbox cache through the same body manager.
     pub fn set_inbox_prefetch(&self, enabled: bool, revision: u64) -> Result<bool, AppError> {
         self.bodies.set_prefetch_enabled(enabled, revision)

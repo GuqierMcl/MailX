@@ -1464,3 +1464,132 @@ async fn retiring_account_during_backoff_prevents_another_connection() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(fixture.connections.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn refetch_replaces_cached_ready_body_and_retires_superseded_blob() {
+    let mut fixture = fixture(&[None]);
+    let initial = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (ready, release, peer) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(ready)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(initial).await.unwrap());
+    peer.await.unwrap();
+
+    let updated_raw: &[u8] = b"From: Alice <alice@example.com>\r\n\
+Subject: Hello\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+Refetched complete content";
+    let manager = fixture.manager.clone();
+    let id = fixture.messages[0].clone();
+    let reload = tokio::spawn(async move { manager.refetch(id).await });
+    let request = connection(&mut fixture).await;
+    let (ready, release, peer) = session(1, 7, updated_raw).await;
+    assert!(request.send(Ok(ready)).is_ok());
+    release.send(()).unwrap();
+    let detail = finished(reload).await.unwrap();
+    peer.await.unwrap();
+
+    assert_eq!(detail.summary.body_state, BodyState::Ready);
+    assert_eq!(detail.body_failure, None);
+    assert_eq!(
+        detail.body.as_ref().and_then(|body| body.text.as_deref()),
+        Some("Refetched complete content")
+    );
+    assert_eq!(detail.summary.preview, "Refetched complete content");
+
+    let db = rusqlite::Connection::open(fixture._directory.path().join("mailx.sqlite3")).unwrap();
+    let retired_count: i64 = db
+        .query_row("SELECT COUNT(*) FROM blob_retirements", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(retired_count, 1);
+}
+
+#[tokio::test]
+async fn failed_refetch_preserves_existing_ready_body_in_storage_and_reports_transient_failure() {
+    let mut fixture = fixture(&[None]);
+    let initial = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (ready, release, peer) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(ready)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(initial).await.unwrap());
+    peer.await.unwrap();
+
+    let manager = fixture.manager.clone();
+    let id = fixture.messages[0].clone();
+    let reload = tokio::spawn(async move { manager.refetch(id).await });
+    for attempt in 0..3 {
+        assert!(
+            connection(&mut fixture)
+                .await
+                .send(Err(ImapError::Net(crate::net::NetError::Connect(
+                    "vpn.example.invalid".into(),
+                ))))
+                .is_ok()
+        );
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+    let detail = finished(reload).await.unwrap();
+    assert_eq!(detail.summary.body_state, BodyState::Ready);
+    assert_eq!(detail.body_failure, Some(BodyFailureCode::Network));
+    assert_eq!(
+        detail.body.as_ref().and_then(|body| body.text.as_deref()),
+        Some("synthetic body")
+    );
+
+    // Persisted storage remains cleanly ready with no stored failure.
+    let stored = fixture
+        .service
+        .lock()
+        .unwrap()
+        .get_email(&fixture.messages[0])
+        .unwrap();
+    assert_eq!(stored.summary.body_state, BodyState::Ready);
+    assert_eq!(stored.body_failure, None);
+    assert_eq!(
+        stored.body.as_ref().and_then(|body| body.text.as_deref()),
+        Some("synthetic body")
+    );
+}
+
+#[tokio::test]
+async fn refetch_can_recover_linked_message_previously_marked_stale() {
+    let mut fixture = fixture(&[None]);
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    // Simulate a transient UIDVALIDITY mismatch / missing-body reply that marked it stale.
+    let (mismatch, release, peer) = session(1, 99, RAW).await;
+    assert!(request.send(Ok(mismatch)).is_ok());
+    release.send(()).unwrap();
+    let failed = finished(first).await.unwrap();
+    peer.await.unwrap();
+    assert_eq!(failed.summary.body_state, BodyState::Failed);
+    assert_eq!(failed.body_failure, Some(BodyFailureCode::Stale));
+
+    // Normal fetch skips stale messages without reconnecting.
+    let skipped = fixture
+        .manager
+        .fetch(fixture.messages[0].clone())
+        .await
+        .unwrap();
+    assert_eq!(skipped.summary.body_state, BodyState::Failed);
+    assert!(fixture.connections.try_recv().is_err());
+
+    // Explicit refetch retries the remote download and recovers to ready.
+    let manager = fixture.manager.clone();
+    let id = fixture.messages[0].clone();
+    let reload = tokio::spawn(async move { manager.refetch(id).await });
+    let request = connection(&mut fixture).await;
+    let (ready, release, peer) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(ready)).is_ok());
+    release.send(()).unwrap();
+    let recovered = finished(reload).await.unwrap();
+    peer.await.unwrap();
+    assert_ready(&recovered);
+}

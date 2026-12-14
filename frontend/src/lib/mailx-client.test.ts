@@ -176,6 +176,7 @@ describe('desktop client boundary', () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'response' })
     const client = createDesktopClient()
     await client.fetchBody('email')
+    await client.fetchBody('email', { force: true })
     await client.requestPreviews(['email', 'other'])
     await client.prepareBody('email')
     await client.bodyDelivered('email', 'document')
@@ -190,6 +191,7 @@ describe('desktop client boundary', () => {
     await client.linkKind?.(request)
     expect(vi.mocked(invoke).mock.calls).toEqual([
       ['emails_fetch_body', { emailId: 'email' }],
+      ['emails_fetch_body', { emailId: 'email', force: true }],
       ['emails_request_previews', { emailIds: ['email', 'other'] }],
       ['emails_prepare_body', { emailId: 'email', loadRemoteImages: false }],
       ['emails_body_delivered', { emailId: 'email', documentToken: 'document' }],

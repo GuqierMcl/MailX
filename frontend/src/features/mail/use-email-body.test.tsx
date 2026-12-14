@@ -2,12 +2,12 @@ import { StrictMode, type ReactNode } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import type { EmailDetail } from '@/generated/accounts'
+import type { Account, EmailDetail, Folder } from '@/generated/accounts'
 import { exampleAccount, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { createQueryClient, mailKeys } from '@/lib/query-client'
 import type { MailxClient } from '@/lib/mailx-client'
 import { clearRemovedAccount } from './account-removal'
-import { BODY_AUTO_RETRY_COOLDOWN_MS, bodyIdentity, useConversationCardBody, useEmailBody } from './use-email-body'
+import { BODY_AUTO_RETRY_COOLDOWN_MS, bodyIdentity, canRefetchEmailBody, useConversationCardBody, useEmailBody } from './use-email-body'
 import { createBodyDownloadQueue } from './body-download-queue'
 
 const account = exampleAccount()
@@ -224,5 +224,87 @@ describe('on-demand body queries', () => {
     } finally {
       clock.mockRestore()
     }
+  })
+
+  it('refetches a ready body with force=true, increments reloadVersion on success, and preserves it on failure', async () => {
+    const { client, wrapper } = setup()
+    client.getEmail.mockResolvedValue(mail('one', true))
+    client.fetchBody
+      .mockResolvedValueOnce({
+        ...mail('one', true),
+        body: { text: 'freshly reloaded', hasHtml: true, truncated: false, remoteImagesBlocked: 0 },
+      })
+      .mockResolvedValueOnce({
+        ...mail('one', true),
+        body: { text: 'freshly reloaded', hasHtml: true, truncated: false, remoteImagesBlocked: 0 },
+        bodyFailure: 'network',
+      })
+      .mockRejectedValueOnce(new Error('transport down'))
+
+    const { result } = renderHook(() => useEmailBody(client, mail('one', true).summary, [account], { [account.id]: state }), { wrapper })
+    await waitFor(() => expect(result.current.email?.body?.text).toBe('cached text'))
+    expect(result.current.reloadVersion).toBe(0)
+
+    act(() => result.current.refetch())
+    await waitFor(() => expect(result.current.email?.body?.text).toBe('freshly reloaded'))
+    expect(client.fetchBody).toHaveBeenLastCalledWith('one', { force: true })
+    expect(result.current.reloadVersion).toBe(1)
+
+    // A transient backend failure during forced refetch keeps the ready body clean and intact.
+    act(() => result.current.refetch())
+    await waitFor(() => expect(client.fetchBody).toHaveBeenCalledTimes(2))
+    expect(result.current.email?.summary.bodyState).toBe('ready')
+    expect(result.current.email?.body?.text).toBe('freshly reloaded')
+    expect(result.current.email?.bodyFailure).toBeNull()
+    expect(result.current.reloadVersion).toBe(1)
+
+    // An IPC/transport rejection during forced refetch also preserves the cached ready body.
+    act(() => result.current.refetch())
+    await waitFor(() => expect(client.fetchBody).toHaveBeenCalledTimes(3))
+    expect(result.current.email?.summary.bodyState).toBe('ready')
+    expect(result.current.email?.body?.text).toBe('freshly reloaded')
+  })
+
+  it('allows body refetch only for remote-linked IMAP and EWS messages', () => {
+    const remoteFolder: Folder = {
+      id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox',
+      origin: 'remote', selectable: true, countsKnown: true, totalCount: 1, unreadCount: 0,
+      archivedCount: 0, archivedUnreadCount: 0,
+    }
+    const localFolder: Folder = { ...remoteFolder, id: 'local-f', origin: 'local' }
+    const accountBase = { ...account } as Record<string, unknown>
+    delete accountBase.imap
+    delete accountBase.smtp
+    const pop3Account: Account = {
+      ...accountBase,
+      id: 'acc-pop3',
+      backend: 'pop3',
+      pop3: { host: 'pop.example.com', port: 995, tls: 'implicit', username: 'test@example.com' },
+      smtp: null,
+      authentication: { kind: 'pop3', pop3: { credentialConfigured: true, trust: 'trusted', generation: 1 }, smtp: null },
+      serverCopyPolicy: { mode: 'keepForever', keepDays: null },
+      firstSyncMarkHistoryRead: false,
+      firstSyncCompletedAt: null,
+    } as unknown as Account
+    const localAccount: Account = {
+      ...accountBase,
+      id: 'acc-local',
+      backend: 'local',
+      authentication: { kind: 'local' },
+    } as unknown as Account
+    const ewsAccount: Account = {
+      ...accountBase,
+      id: 'acc-ews',
+      backend: 'ews',
+      ews: { url: 'https://mail.example.com/EWS/Exchange.asmx', username: 'test@example.com' },
+    } as unknown as Account
+
+    const base = mail('one', true).summary
+    expect(canRefetchEmailBody(base, [account], [remoteFolder])).toBe(true)
+    expect(canRefetchEmailBody({ ...base, accountId: ewsAccount.id }, [ewsAccount], [{ ...remoteFolder, accountId: ewsAccount.id }])).toBe(true)
+    expect(canRefetchEmailBody({ ...base, localOnly: true }, [account], [remoteFolder])).toBe(false)
+    expect(canRefetchEmailBody({ ...base, folderId: 'local-f' }, [account], [localFolder])).toBe(false)
+    expect(canRefetchEmailBody({ ...base, accountId: pop3Account.id }, [pop3Account], [{ ...remoteFolder, accountId: pop3Account.id }])).toBe(false)
+    expect(canRefetchEmailBody({ ...base, accountId: localAccount.id }, [localAccount], [{ ...remoteFolder, accountId: localAccount.id }])).toBe(false)
   })
 })

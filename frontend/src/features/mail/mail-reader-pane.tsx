@@ -34,7 +34,7 @@ import type { EmailTranslation } from './translation/use-email-translation'
 import { canArchive } from './use-archive-email'
 import { useBodyEnvironment } from './use-body-environment'
 import { useCloseOnEscape } from './use-close-on-escape'
-import type { OpenedEmail } from './use-email-body'
+import { canRefetchEmailBody, type OpenedEmail } from './use-email-body'
 import { canSnoozeEmail } from './use-snooze-email'
 import type { VerificationCodes } from './use-verification-codes'
 
@@ -202,6 +202,7 @@ export function MailReaderPane({
   const activeLocalOnly = activeSummary?.localOnly === true
   const activeArchivable = Boolean(activeSummary && !activeLocalOnly && canArchive(activeSummary, folders))
   const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && canSnoozeEmail(activeSummary, folders))
+  const canRefetchActive = canRefetchEmailBody(activeSummary, accounts, folders)
 
   const lightPreview = useMemo(() => {
     if (!bodyDark || !activeSummary || !activeEmail?.body?.hasHtml) return undefined
@@ -262,6 +263,8 @@ export function MailReaderPane({
               actionItems={actionItems ?? undefined}
               threadControls={isThreadView || holdThreadChrome ? (threadControls ?? undefined) : undefined}
               lightPreview={lightPreview}
+              onRefetchBody={canRefetchActive ? activeBody.onRefetch : undefined}
+              refetchingBody={activeBody.refetching}
               pinnedRight={pinnedRight}
               report={report}
             />
@@ -371,6 +374,9 @@ export function MailReaderPane({
                 error={opened ? activeBody.error : null}
                 downloading={activeBody.downloading}
                 onDownload={activeBody.onDownload}
+                onRefetchBody={canRefetchActive ? activeBody.onRefetch : undefined}
+                refetchingBody={activeBody.refetching}
+                bodyReloadVersion={activeBody.reloadVersion}
                 forceLight={activeSummary ? forceLightIds.has(activeSummary.id) : false}
                 onToggleForceLight={activeSummary ? () => toggleForceLight(activeSummary.id) : undefined}
                 onRespond={(kind, intent) => {

@@ -527,7 +527,7 @@ export interface MailxClient {
   getEmail(emailId: string): Promise<EmailDetail>
   /** The locally known messages of the email's conversation, oldest first. */
   getConversation(emailId: string): Promise<ConversationPage>
-  fetchBody(emailId: string): Promise<EmailDetail>
+  fetchBody(emailId: string, options?: { force?: boolean }): Promise<EmailDetail>
   /**
    * Asks for list previews of the rows now on screen. This is the complete set
    * wanted: it replaces any earlier request that has not started. Returns at
