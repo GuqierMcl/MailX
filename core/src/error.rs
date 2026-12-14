@@ -283,7 +283,9 @@ impl AppError {
             ErrorCode::OpenPgpRecipientKeyMissing => "有收件人没有可用的公钥，无法加密发送。",
             ErrorCode::OpenPgpSenderKeyMissing => "发件地址没有可用的个人密钥，无法签名或加密。",
             ErrorCode::StorageUnavailable => "无法读写本地数据，请检查可用空间与访问权限。",
-            ErrorCode::StorageIncompatible => "数据库版本或迁移校验不兼容，原有数据已保留。",
+            ErrorCode::StorageIncompatible => {
+                "本地数据版本高于或与当前程序不兼容，原有数据已保留。若刚完成更新，请确认打开的是最新版 MailX（而非指向旧安装目录的快捷方式）。"
+            }
             ErrorCode::AlreadyOpen => "此数据目录已由另一个 MailX 实例打开。",
             ErrorCode::SecretStoreLocked => "系统凭据库已锁定，请解锁后重试。",
             ErrorCode::SecretStoreUnavailable => "系统凭据库暂不可用，请稍后重试。",
