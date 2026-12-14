@@ -339,7 +339,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     getMailOverview: (query: MailOverviewQuery) => call<MailOverview>('emails_overview', { query }),
     getEmail: (emailId: string) => call<EmailDetail>('emails_get', { emailId }),
     getConversation: (emailId: string) => call<ConversationPage>('emails_get_conversation', { emailId }),
-    fetchBody: (emailId: string) => call<EmailDetail>('emails_fetch_body', { emailId }),
+    fetchBody: (emailId: string, options?: { force?: boolean }) =>
+      call<EmailDetail>('emails_fetch_body', options?.force ? { emailId, force: true } : { emailId }),
     requestPreviews: (emailIds: string[]) => call<void>('emails_request_previews', { emailIds }),
     onEmailPreviews: (listener: (previews: EmailPreviews) => void) =>
       subscribe<EmailPreviews>(HOST_EVENTS.emailPreviews, listener),

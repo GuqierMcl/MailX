@@ -60,6 +60,16 @@ describe('reader image failure severity', () => {
     statuses.push({ ...group(6, false), group: 0 })
     expect(summarizeImageFailures(statuses)).toMatchObject({ failed: 2, severe: false })
   })
+
+  it('treats all failed content images in a textless HTML email as severe even with 1-2 dimension-less images', () => {
+    const oneFailed = [group(0, true)]
+    const twoFailed = [group(0, true), group(1, true)]
+    const oneOfTwoFailed = [group(0, true), group(1, false)]
+    expect(summarizeImageFailures(oneFailed)).toMatchObject({ failed: 1, severe: false })
+    expect(summarizeImageFailures(oneFailed, { sparseText: true })).toMatchObject({ failed: 1, severe: true })
+    expect(summarizeImageFailures(twoFailed, { sparseText: true })).toMatchObject({ failed: 2, severe: true })
+    expect(summarizeImageFailures(oneOfTwoFailed, { sparseText: true })).toMatchObject({ failed: 1, severe: false })
+  })
 })
 
 describe('isolated body, inline links and image policy', () => {

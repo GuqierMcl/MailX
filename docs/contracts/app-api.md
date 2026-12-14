@@ -111,7 +111,7 @@ type EmailPage = {
 
 | MailxClient 方法 | Tauri 命令与参数 | 成功结果 |
 | --- | --- | --- |
-| `fetchBody(emailId)` | `emails_fetch_body`，`{ emailId }` | 最新 `EmailDetail` |
+| `fetchBody(emailId, options?)` | `emails_fetch_body`，`{ emailId, force?: boolean }` | 最新 `EmailDetail`；`force: true` 时仅对支持按需正文的远端关联邮件（IMAP / EWS）重新向服务器拉取原文，若已有本机 `ready` 正文则重拉失败时保持本机正文不变，仅在本次返回 DTO 上附带瞬时 `bodyFailure` |
 | `requestPreviews(emailIds)` | `emails_request_previews`，`{ emailIds: string[] }`（仅 main 窗口） | null；立即返回，结果经 `mailx://email-previews` 推送 |
 | `onEmailPreviews(listener)` | `mailx://email-previews`，`{ items: [{ emailId, preview, previewState }] }` | 取消监听函数 |
 | `onInboxBodiesCached(listener)`（桌面可选） | `mailx://inbox-bodies-cached`，`string[]`（仅 main 窗口） | 取消监听函数；正文已写入本机缓存的邮件 ID，用于刷新列表和详情 |

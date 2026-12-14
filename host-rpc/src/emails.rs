@@ -32,6 +32,14 @@ pub struct SaveToLocalArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FetchBodyArgs {
+    pub email_id: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestPreviewsArgs {
     pub email_ids: Vec<String>,
 }
@@ -235,9 +243,14 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         ),
         "emails_fetch_body" => Some(
             async {
-                let args: EmailIdArgs = parse_args(payload)?;
+                let args: FetchBodyArgs = parse_args(payload)?;
                 let core = ctx.core()?;
-                to_json(core.fetch_body(args.email_id).await?)
+                let detail = if args.force {
+                    core.refetch_body(args.email_id).await?
+                } else {
+                    core.fetch_body(args.email_id).await?
+                };
+                to_json(detail)
             }
             .await,
         ),

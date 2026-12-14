@@ -12,6 +12,7 @@ import {
   MailReply01Icon,
   MailReplyAll01Icon,
   MoreHorizontalIcon,
+  RefreshIcon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
 import type { MoveMenu } from './email-menu-actions'
@@ -19,7 +20,6 @@ import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type {
   Account,
-  BodyFailureCode,
   ConversationPage,
   DetectedActionItem,
   EmailDetail,
@@ -83,22 +83,11 @@ import { TranslationBar } from './translation/translation-bar'
 import type { EmailTranslation } from './translation/use-email-translation'
 import { canArchive } from './use-archive-email'
 import { useCloseOnEscape } from './use-close-on-escape'
-import { useConversationCardBody } from './use-email-body'
+import { bodyFailureMessage, canRefetchEmailBody, useConversationCardBody } from './use-email-body'
 import { readyVerificationCode, type VerificationCodes } from './use-verification-codes'
 import { VerificationCodeBar } from './verification-code-bar'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, ReaderStatusBand } from './reader-card-parts'
-
-const BODY_FAILURE: Record<BodyFailureCode, string> = {
-  get tooLarge() { return t('mail:messageTooLarge') },
-  get corrupt() { return t('mail:bodyCorrupt') },
-  get stale() { return t('mail:messageMovedOrDeleted') },
-  get network() { return t('mail:mailConnectionFailed') },
-  get authentication() { return t('mail:mailAuthenticationFailed') },
-  get providerPolicy() { return t('mail:mailProviderPolicyFailed') },
-  get protocol() { return t('mail:mailDownloadFailed') },
-  get storage() { return t('mail:bodyStorageFailed') },
-}
 
 /** Reading this close to the top with newest-on-top means new mail may move the view. */
 const NEW_MAIL_TOP_OFFSET = 120
@@ -108,7 +97,10 @@ export type ActiveCardBody = {
   loading: boolean
   error: string | null
   downloading: boolean
+  refetching?: boolean
+  reloadVersion?: number
   onDownload: () => void
+  onRefetch?: () => void
   onRetryDetail: () => void
 }
 
@@ -629,6 +621,13 @@ export function ConversationView({
           actionItems={actionItems ?? undefined}
           threadControls={threadControls}
           lightPreview={lightPreview}
+          onRefetchBody={
+            activeBody.onRefetch && activeSummary && !activeSummary.localOnly &&
+            (!accounts || canRefetchEmailBody(activeSummary, accounts, folders))
+              ? activeBody.onRefetch
+              : undefined
+          }
+          refetchingBody={activeBody.refetching}
           pinnedRight={(
             <Tabs className="ml-0.5 shrink-0" value="thread" onValueChange={(value) => onModeChange(value as ThreadMode)}>
               <TabsList aria-label={t('mail:threadViewLabel')}>
@@ -992,10 +991,14 @@ function ExpandedCard({
   const detailLoading = isActive ? Boolean(activeBody?.loading) : cardBody.detail.isPending
   const detailError = isActive ? activeBody?.error ?? null : (cardBody.detail.isError ? errorText(cardBody.detail.error) : null)
   const bodyDownloading = isActive ? Boolean(activeBody?.downloading) : cardBody.pending
+  const bodyRefetching = isActive ? Boolean(activeBody?.refetching) : cardBody.refetching
+  const bodyReloadVersion = isActive ? (activeBody?.reloadVersion ?? cardBody.reloadVersion) : cardBody.reloadVersion
   const onDownload = isActive ? (activeBody?.onDownload ?? cardBody.download) : cardBody.download
+  const onRefetch = isActive ? (activeBody?.onRefetch ?? cardBody.refetch) : cardBody.refetch
   const onRetryDetail = isActive ? (activeBody?.onRetryDetail ?? (() => { void cardBody.detail.refetch() })) : (() => { void cardBody.detail.refetch() })
   const summary = email?.summary ?? message
   const localOnly = summary.localOnly === true
+  const canRefetch = !localOnly && (!accounts || canRefetchEmailBody(summary, accounts, folders))
   const senderBlocked = isSenderBlockedSafe(summary, addressActions)
   const archivable = !localOnly && Boolean(onArchive) && canArchive(summary, folders)
 
@@ -1153,6 +1156,12 @@ function ExpandedCard({
                         {summary.archived ? t('mail:unarchive') : t('mail:archive')}
                       </DropdownMenuItem>
                     )}
+                    {canRefetch && (
+                      <DropdownMenuItem disabled={bodyRefetching} onClick={onRefetch}>
+                        <HugeiconsIcon icon={RefreshIcon} />
+                        {t(bodyRefetching ? 'mail:refetchingBody' : 'mail:refetchBody')}
+                      </DropdownMenuItem>
+                    )}
                   </>
                 )}
                 <DropdownMenuSeparator />
@@ -1235,6 +1244,7 @@ function ExpandedCard({
               client={client}
               downloading={bodyDownloading}
               onDownload={onDownload}
+              reloadVersion={bodyReloadVersion}
               forceBlockRemoteImages={senderBlocked}
               forceLight={forceLight}
               translation={isActive ? translation : undefined}
@@ -1267,6 +1277,7 @@ function CardBodyContent({
   client,
   downloading,
   onDownload,
+  reloadVersion = 0,
   forceBlockRemoteImages = false,
   forceLight = false,
   translation,
@@ -1281,6 +1292,7 @@ function CardBodyContent({
   client: MailxClient
   downloading: boolean
   onDownload: () => void
+  reloadVersion?: number
   forceBlockRemoteImages?: boolean
   forceLight?: boolean
   translation?: EmailTranslation
@@ -1294,7 +1306,7 @@ function CardBodyContent({
   const { body, summary, bodyFailure } = email
   const report = reportFailureTo(client)
   const canRetry = summary.offlineState !== 'bodyUnavailable'
-  const waitingDownload = downloading || (canRetry && !body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))
+  const waitingDownload = !body && (downloading || (canRetry && (summary.bodyState === 'missing' || summary.bodyState === 'fetching')))
   const downloadSkeletonShown = useDelayedFlag(waitingDownload, 150, 0)
   const [skeletonHandoffId, setSkeletonHandoffId] = useState<string | null>(null)
   if (downloadSkeletonShown && skeletonHandoffId !== summary.id) {
@@ -1309,7 +1321,7 @@ function CardBodyContent({
     return (
       <div className="px-4 py-4">
         <ErrorNotice
-          message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
+          message={bodyFailure ? bodyFailureMessage(bodyFailure) : t('mail:bodyFetchFailed')}
           actionLabel={canRetry ? t('mail:retry') : undefined}
           onAction={canRetry ? onDownload : undefined}
         >
@@ -1331,6 +1343,8 @@ function CardBodyContent({
           emailId={summary.id}
           senderAddress={summary.from.address}
           hasRemoteImages={body.remoteImagesBlocked > 0}
+          sparseText={!body.text?.trim()}
+          reloadVersion={reloadVersion}
           forceBlockRemoteImages={forceBlockRemoteImages}
           forceLight={forceLight}
           autoHeight

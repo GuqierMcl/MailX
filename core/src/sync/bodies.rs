@@ -46,6 +46,8 @@ const PREFETCH_PACE: Duration = Duration::ZERO;
 #[derive(Clone)]
 enum FlightOutcome {
     Ready,
+    /// A forced reload failed while preserving an already-cached ready body.
+    PreservedFailure(BodyFailureCode),
     /// Speculative prefetch skipped this message for a message-specific reason
     /// (e.g. actual size above cap, stale UID, or malformed MIME).
     PrefetchSkipped,
@@ -57,6 +59,7 @@ enum FlightOutcome {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadMode {
     Foreground,
+    ForceReload,
     CachedOnly,
     Prefetch,
 }
@@ -66,6 +69,8 @@ struct Token {
     id: Uuid,
     identity: BodyIdentity,
     prefetch: bool,
+    force_reload: bool,
+    preserve_ready_cache: bool,
 }
 
 struct Flight {
@@ -241,7 +246,7 @@ impl BodyManager {
             .await?
             .ok_or_else(stale)?;
         match wait_for_body(waiter).await {
-            FlightOutcome::Ready => {}
+            FlightOutcome::Ready | FlightOutcome::PreservedFailure(_) => {}
             FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted if prefetched => {
                 // A speculative request has a smaller byte and time budget. The
                 // reader gets its normal download when that budget proved too small.
@@ -250,7 +255,7 @@ impl BodyManager {
                     .await?
                     .ok_or_else(stale)?;
                 match wait_for_body(waiter).await {
-                    FlightOutcome::Ready => {}
+                    FlightOutcome::Ready | FlightOutcome::PreservedFailure(_) => {}
                     FlightOutcome::Err(error) => return Err(error),
                     FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => {
                         return Err(internal());
@@ -271,6 +276,39 @@ impl BodyManager {
             })
             .await
             .map_err(|_| internal())?
+    }
+
+    /// Re-fetches a remote-linked message body from the server even when a
+    /// local cached body is already `ready`. Existing ready caches remain
+    /// untouched in SQLite on failure, and the transient failure code is
+    /// returned on the resulting DTO only.
+    pub(crate) async fn refetch(&self, id: String) -> Result<EmailDetail, AppError> {
+        let started = Instant::now();
+        let (waiter, _) = self
+            .register(id.clone(), ReadMode::ForceReload, started)
+            .await?
+            .ok_or_else(stale)?;
+        let preserved_failure = match wait_for_body(waiter).await {
+            FlightOutcome::Ready => None,
+            FlightOutcome::PreservedFailure(code) => Some(code),
+            FlightOutcome::Err(error) => return Err(error),
+            FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => {
+                return Err(internal());
+            }
+        };
+        let service = self.shared.service.upgrade().ok_or_else(internal)?;
+        let mut detail = self
+            .runtime
+            .spawn_blocking(move || {
+                let read = crate::accounts::lock_service(&service).prepare_email_read(&id)?;
+                Ok::<_, AppError>(read.finish())
+            })
+            .await
+            .map_err(|_| internal())??;
+        if let Some(code) = preserved_failure {
+            detail.body_failure = Some(code);
+        }
+        Ok(detail)
     }
 
     /// Download from a thread that may block (`spawn_blocking`, a host
@@ -311,7 +349,7 @@ impl BodyManager {
             .await?
             .ok_or_else(stale)?;
         match wait_for_body(waiter).await {
-            FlightOutcome::Ready => Ok(()),
+            FlightOutcome::Ready | FlightOutcome::PreservedFailure(_) => Ok(()),
             FlightOutcome::Err(error) => Err(error),
             FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => Err(stale()),
         }
@@ -485,7 +523,9 @@ impl BodyManager {
                             }
                         }
                         FlightOutcome::PrefetchSkipped => continue,
-                        FlightOutcome::PrefetchAborted | FlightOutcome::Err(_) => break,
+                        FlightOutcome::PrefetchAborted
+                        | FlightOutcome::PreservedFailure(_)
+                        | FlightOutcome::Err(_) => break,
                     }
                 }
                 Ok(None) => continue,
@@ -608,12 +648,13 @@ fn register(
     let identity = service.body_identity(id)?;
     let backend = diagnostic_backend(&service, &identity.account_id);
     let diagnostic_mode = match mode {
-        ReadMode::Foreground => BodyFetchMode::Foreground,
+        ReadMode::Foreground | ReadMode::ForceReload => BodyFetchMode::Foreground,
         ReadMode::CachedOnly => BodyFetchMode::Refresh,
         ReadMode::Prefetch => BodyFetchMode::Prefetch,
     };
     let mut flights = shared.flights.lock().map_err(|_| internal())?;
     let prefetch = mode == ReadMode::Prefetch;
+    let force_reload = mode == ReadMode::ForceReload;
     if prefetch {
         if !flights.prefetch_enabled
             || flights
@@ -645,11 +686,27 @@ fn register(
     if let Some(flight) = flights.messages.get_mut(id)
         && flight.token.identity.same_message(&identity)
     {
-        if mode == ReadMode::CachedOnly && !flight.cached {
-            return Err(stale());
+        if mode == ReadMode::CachedOnly {
+            if flight.token.preserve_ready_cache {
+                let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
+                drop(tx);
+                return Ok(Some((rx, false)));
+            }
+            if !flight.cached {
+                return Err(stale());
+            }
+            flight.interruptible = false;
+            return Ok(Some((flight.result.subscribe(), flight.token.prefetch)));
         }
-        flight.interruptible = false;
-        return Ok(Some((flight.result.subscribe(), flight.token.prefetch)));
+        let can_join = if force_reload {
+            flight.token.force_reload || (!flight.token.prefetch && !flight.cached)
+        } else {
+            true
+        };
+        if can_join {
+            flight.interruptible = false;
+            return Ok(Some((flight.result.subscribe(), flight.token.prefetch)));
+        }
     }
     if let Some(flight) = flights.messages.remove(id) {
         flight.abort.abort();
@@ -665,60 +722,109 @@ fn register(
     if prefetch && cached.is_some() {
         return Ok(None);
     }
-    if cached
-        .as_ref()
-        .is_some_and(|body| body.sanitizer_version == SANITIZER_VERSION)
-    {
-        let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
-        drop(tx);
-        if mode == ReadMode::Foreground {
-            let metrics = BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
-            drop(flights);
-            drop(service);
-            metrics.emit(&shared, BodyFetchOutcome::CacheHit, None);
-        }
-        return Ok(Some((rx, false)));
-    }
-    if cached.is_none() && !service.body_can_fetch_remote(&identity)? {
-        // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`), non-linked
-        // messages (`detached`, `local_only`), and backends without on-demand
-        // body downloads never trigger a network retry.
-        let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
-        drop(tx);
-        if mode == ReadMode::Foreground {
+    let (run_cached, preserve_ready_cache) = if force_reload {
+        if !service.body_can_refetch_remote(&identity)? {
+            let on_demand = service
+                .get(&identity.account_id)?
+                .connection
+                .backend()
+                .capabilities()
+                .supports_on_demand_body;
+            let outcome = if cached.is_some() && on_demand {
+                FlightOutcome::PreservedFailure(BodyFailureCode::Stale)
+            } else {
+                FlightOutcome::Ready
+            };
+            let (tx, rx) = watch::channel(Some(outcome));
+            drop(tx);
             let metrics = BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
             drop(flights);
             drop(service);
             metrics.emit(&shared, BodyFetchOutcome::Skipped, None);
+            return Ok(Some((rx, false)));
         }
-        return if prefetch {
-            Ok(None)
-        } else {
-            Ok(Some((rx, false)))
-        };
-    }
-    if !prefetch
-        && let Some(other_id) = flights
+        if let Some(other_id) = flights
             .messages
             .iter()
             .find(|(_, flight)| {
                 flight.interruptible && flight.token.identity.account_id == identity.account_id
             })
             .map(|(id, _)| id.clone())
-    {
-        interrupt_prefetch(&mut service, &mut flights, &other_id)?;
-    }
-    if cached.is_some() && !service.body_rebuild(&identity)? {
-        return Err(stale());
-    }
-    if cached.is_none() && !service.body_begin(&identity)? {
-        // Only a previous cancelled/panicked flight can leave fetching without
-        // a registered worker. Repair it under both locks before restarting.
-        service.body_reset(&identity)?;
-        if !service.body_begin(&identity)? {
+        {
+            interrupt_prefetch(&mut service, &mut flights, &other_id)?;
+        }
+        if cached.is_some() {
+            // Keep `messages.body_state = 'ready'` untouched until a fresh MIME
+            // payload has been downloaded, parsed, and written to BlobStore.
+            (None, true)
+        } else {
+            if !service.body_begin_force(&identity)? {
+                service.body_reset(&identity)?;
+                if !service.body_begin_force(&identity)? {
+                    return Err(stale());
+                }
+            }
+            (None, false)
+        }
+    } else {
+        if cached
+            .as_ref()
+            .is_some_and(|body| body.sanitizer_version == SANITIZER_VERSION)
+        {
+            let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
+            drop(tx);
+            if mode == ReadMode::Foreground {
+                let metrics =
+                    BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+                drop(flights);
+                drop(service);
+                metrics.emit(&shared, BodyFetchOutcome::CacheHit, None);
+            }
+            return Ok(Some((rx, false)));
+        }
+        if cached.is_none() && !service.body_can_fetch_remote(&identity)? {
+            // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`), non-linked
+            // messages (`detached`, `local_only`), and backends without on-demand
+            // body downloads never trigger a network retry.
+            let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
+            drop(tx);
+            if mode == ReadMode::Foreground {
+                let metrics =
+                    BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+                drop(flights);
+                drop(service);
+                metrics.emit(&shared, BodyFetchOutcome::Skipped, None);
+            }
+            return if prefetch {
+                Ok(None)
+            } else {
+                Ok(Some((rx, false)))
+            };
+        }
+        if !prefetch
+            && let Some(other_id) = flights
+                .messages
+                .iter()
+                .find(|(_, flight)| {
+                    flight.interruptible && flight.token.identity.account_id == identity.account_id
+                })
+                .map(|(id, _)| id.clone())
+        {
+            interrupt_prefetch(&mut service, &mut flights, &other_id)?;
+        }
+        if cached.is_some() && !service.body_rebuild(&identity)? {
             return Err(stale());
         }
-    }
+        if cached.is_none() && !service.body_begin(&identity)? {
+            // Only a previous cancelled/panicked flight can leave fetching without
+            // a registered worker. Repair it under both locks before restarting.
+            service.body_reset(&identity)?;
+            if !service.body_begin(&identity)? {
+                return Err(stale());
+            }
+        }
+        (cached, false)
+    };
     let blobs = service.body_blobs();
     let gate = flights
         .accounts
@@ -729,11 +835,13 @@ fn register(
         id: Uuid::new_v4(),
         identity,
         prefetch,
+        force_reload,
+        preserve_ready_cache,
     };
     let (result, waiter) = watch::channel(None);
     let work_token = token.clone();
     let work_shared = shared.clone();
-    let is_cached = cached.is_some();
+    let is_cached = run_cached.is_some();
     let mut metrics = BodyMetrics::new(
         &token.identity.account_id,
         backend,
@@ -750,7 +858,7 @@ fn register(
             work_token.clone(),
             gate,
             blobs,
-            cached,
+            run_cached,
             &mut metrics,
         )
         .await
@@ -871,6 +979,9 @@ async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Fli
             return FlightOutcome::PrefetchSkipped;
         }
         return FlightOutcome::PrefetchAborted;
+    }
+    if token.preserve_ready_cache {
+        return FlightOutcome::PreservedFailure(code);
     }
     match store(shared, token, move |service, identity| {
         if service.body_fail(identity, code)? {

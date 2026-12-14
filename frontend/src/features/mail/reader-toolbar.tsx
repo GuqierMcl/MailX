@@ -21,6 +21,7 @@ import {
   MailReplyAll01Icon,
   Moon02Icon,
   MoreHorizontalIcon,
+  RefreshIcon,
   SortByDown02Icon,
   SortByUp02Icon,
   StarIcon,
@@ -101,6 +102,9 @@ export type ReaderToolbarProps = {
     active: boolean
     onToggle: () => void
   }
+  /** Re-fetches the remote message body from the server (IMAP / EWS only). */
+  onRefetchBody?: () => void
+  refetchingBody?: boolean
   /** Pinned right-hand slot rendered immediately before the Close button (e.g., Single / Thread Tabs). */
   pinnedRight?: ReactNode
   report: (area: UiArea) => void
@@ -122,11 +126,12 @@ const RESPOND_ACTIONS = [
 function computeMinVisibleTier(
   availableWidth: number,
   tierWidths: Record<1 | 2 | 3 | 4, number>,
+  alwaysShowOverflow = false,
 ): 1 | 2 | 3 | 4 | 5 {
   if (availableWidth <= 0) return 1
-  const totalAll = tierWidths[4] + tierWidths[3] + tierWidths[2] + tierWidths[1]
-  if (totalAll <= availableWidth) return 1
   const budget = Math.max(0, availableWidth - OVERFLOW_BUTTON_PX)
+  const totalAll = tierWidths[4] + tierWidths[3] + tierWidths[2] + tierWidths[1]
+  if (totalAll <= (alwaysShowOverflow ? budget : availableWidth)) return 1
   if (tierWidths[4] + tierWidths[3] + tierWidths[2] <= budget) return 2
   if (tierWidths[4] + tierWidths[3] <= budget) return 3
   if (tierWidths[4] <= budget) return 4
@@ -193,6 +198,8 @@ export function ReaderToolbar({
   actionItems,
   threadControls,
   lightPreview,
+  onRefetchBody,
+  refetchingBody = false,
   pinnedRight,
   report,
 }: ReaderToolbarProps) {
@@ -250,7 +257,8 @@ export function ReaderToolbar({
     return { 1: t1, 2: t2, 3: t3, 4: t4 }
   }, [localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder])
 
-  const minTier = computeMinVisibleTier(availableWidth, tierWidths)
+  const hasRefetchBody = Boolean(onRefetchBody && summary && !localOnly)
+  const minTier = computeMinVisibleTier(availableWidth, tierWidths, hasRefetchBody)
   const showT4 = minTier <= 4
   const showT3 = minTier <= 3
   const showT2 = minTier <= 2
@@ -262,6 +270,7 @@ export function ReaderToolbar({
   const hasCollapsedTier3 = !showT3
   const hasCollapsedTier4 = !showT4
   const hasOverflow = hasCollapsedTier1 || hasCollapsedTier2 || hasCollapsedTier3 || hasCollapsedTier4
+  const hasMoreMenu = hasOverflow || hasRefetchBody
 
   const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
   const snoozeEnabled = Boolean(summary && onSnooze && !localOnly)
@@ -440,8 +449,8 @@ export function ReaderToolbar({
           </div>
         )}
 
-        {/* Responsive overflow `···` menu */}
-        {hasOverflow && (
+        {/* Responsive overflow & low-frequency actions `···` menu */}
+        {hasMoreMenu && (
           <DropdownMenu onOpenChange={(next) => { if (next) setMenuOpenedAt(new Date()) }}>
             <Tooltip>
               <TooltipTrigger
@@ -659,6 +668,18 @@ export function ReaderToolbar({
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuGroup>
+              )}
+
+              {hasRefetchBody && onRefetchBody && (
+                <>
+                  {hasOverflow && <DropdownMenuSeparator />}
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem disabled={refetchingBody} onClick={onRefetchBody}>
+                      <HugeiconsIcon icon={RefreshIcon} />
+                      <span>{t(refetchingBody ? 'mail:refetchingBody' : 'mail:refetchBody')}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                </>
               )}
             </DropdownMenuContent>
           </DropdownMenu>

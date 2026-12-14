@@ -822,9 +822,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     loading: body.detail.isPending,
     error: body.detail.isError ? errorText(body.detail.error) : removeError,
     downloading: body.pending,
+    refetching: body.refetching,
+    reloadVersion: body.reloadVersion,
     onDownload: body.download,
+    onRefetch: body.refetch,
     onRetryDetail: () => { void body.detail.refetch() },
-  }), [body.detail, body.download, body.email, body.pending, removeError])
+  }), [body.detail, body.download, body.email, body.pending, body.refetch, body.refetching, body.reloadVersion, removeError])
   // A message that left the view lets go of the reader. When a keyboard shortcut
   // archived or deleted the opened message, its neighbour in the list opens instead.
   const advanceAfter = useRef<{ id: string; next: EmailSummary | null } | null>(null)

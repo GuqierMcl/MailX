@@ -4,7 +4,10 @@ import type { ImageFetchError, RemoteImageStatus } from '@/generated/accounts'
 export const ImageDetailsSlot = createContext<HTMLElement | null>(null)
 
 /** Requests for a repeated URL share one outcome. A successful copy can still be read. */
-export function summarizeImageFailures(statuses: RemoteImageStatus[]) {
+export function summarizeImageFailures(
+  statuses: RemoteImageStatus[],
+  options?: { sparseText?: boolean },
+) {
   const groups = new Map<number, RemoteImageStatus[]>()
   for (const status of statuses) {
     const copies = groups.get(status.group)
@@ -26,5 +29,10 @@ export function summarizeImageFailures(statuses: RemoteImageStatus[]) {
     if (!decorative) failedContent++
     if (copies.some((copy) => copy.role === 'important')) importantFailed = true
   }
-  return { failed, reasons, severe: importantFailed || (failedContent >= 3 && failedContent * 2 >= content) }
+  const allSparseContentFailed = Boolean(options?.sparseText && content > 0 && failedContent === content)
+  return {
+    failed,
+    reasons,
+    severe: importantFailed || allSparseContentFailed || (failedContent >= 3 && failedContent * 2 >= content),
+  }
 }

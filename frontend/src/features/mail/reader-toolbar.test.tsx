@@ -195,4 +195,56 @@ describe('ReaderToolbar responsive overflow', () => {
       spy.mockRestore()
     }
   })
+
+  it('exposes reload message content inside the more menu at wide widths and hides it for local-only copies', async () => {
+    const user = userEvent.setup()
+    const onRefetchBody = vi.fn()
+    const { rerender } = render(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          onRefetchBody={onRefetchBody}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    const reloadItem = await screen.findByRole('menuitem', { name: '重新拉取正文' })
+    await user.click(reloadItem)
+    expect(onRefetchBody).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          onRefetchBody={onRefetchBody}
+          refetchingBody
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(await screen.findByRole('menuitem', { name: '正在重新拉取…' })).toHaveAttribute('aria-disabled', 'true')
+
+    rerender(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary({ localOnly: true })}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          onRefetchBody={onRefetchBody}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+  })
 })

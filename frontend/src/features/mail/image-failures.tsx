@@ -26,13 +26,13 @@ const IMAGE_FAILURES: Record<ImageFetchError, string> = {
   get cancelled() { return t('mail:imageExpired') },
 }
 
-export function ImageFailures({ statuses, showing, settled, disabled, onRetry, onInspect }: {
-  statuses: RemoteImageStatus[]; showing: boolean; settled: boolean; disabled: boolean; onRetry: () => void; onInspect: () => void
+export function ImageFailures({ statuses, showing, settled, disabled, sparseText = false, onRetry, onInspect }: {
+  statuses: RemoteImageStatus[]; showing: boolean; settled: boolean; disabled: boolean; sparseText?: boolean; onRetry: () => void; onInspect: () => void
 }) {
   useTranslation()
   const slot = useContext(ImageDetailsSlot)
   const [dismissed, setDismissed] = useState(false)
-  const { failed, reasons, severe } = summarizeImageFailures(statuses)
+  const { failed, reasons, severe } = summarizeImageFailures(statuses, { sparseText })
   if (!showing || !failed) return null
   return <>
     {slot && createPortal(<Popover onOpenChange={(open) => { if (open) onInspect() }}>

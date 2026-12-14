@@ -645,6 +645,35 @@ fn can_fetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<boo
     }
 }
 
+fn can_refetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<bool, AppError> {
+    if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
+        return Ok(false);
+    }
+    let profile = match Storage::account_backend_in(conn, &identity.account_id) {
+        Ok(profile) => profile,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !profile.capabilities.supports_on_demand_body {
+        return Ok(false);
+    }
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT sync_link_state, body_retention FROM messages WHERE id = ?1",
+            [&identity.message_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((link_raw, retention_raw)) = row else {
+        return Ok(false);
+    };
+    let link = SyncLinkState::from_db_str(&link_raw)
+        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+    let retention = BodyRetention::from_db_str(&retention_raw)
+        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+    Ok(link == SyncLinkState::Linked && retention != BodyRetention::Authoritative)
+}
+
 impl Storage {
     /// The frozen snapshot of a local Sent copy, rendered on demand: the
     /// snapshot is the raw message and no body cache row exists for it.
@@ -761,6 +790,22 @@ impl Storage {
         can_fetch_remote_in(&self.db, identity)
     }
 
+    pub(crate) fn body_can_refetch_remote(
+        &self,
+        identity: &BodyIdentity,
+    ) -> Result<bool, AppError> {
+        if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
+            return Ok(false);
+        }
+        if !self
+            .account_capabilities(&identity.account_id)?
+            .supports_on_demand_body
+        {
+            return Ok(false);
+        }
+        can_refetch_remote_in(&self.db, identity)
+    }
+
     pub(crate) fn body_begin(&mut self, identity: &BodyIdentity) -> Result<bool, AppError> {
         if !self
             .account_capabilities(&identity.account_id)?
@@ -782,6 +827,33 @@ impl Storage {
                     OR (body_state = 'failed'
                         AND (body_failure IS NULL
                              OR body_failure NOT IN ('tooLarge', 'corrupt', 'stale'))))",
+            [&identity.message_id],
+        )? > 0;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Transitions a non-ready remote-linked message to `fetching` for a manual
+    /// reload, allowing retries even after prior `stale` / `tooLarge` failures.
+    pub(crate) fn body_begin_force(&mut self, identity: &BodyIdentity) -> Result<bool, AppError> {
+        if !self
+            .account_capabilities(&identity.account_id)?
+            .supports_on_demand_body
+        {
+            return Ok(false);
+        }
+        let tx = self.db.transaction()?;
+        if !current(&tx, identity)? {
+            return Ok(false);
+        }
+        if !can_refetch_remote_in(&tx, identity)? {
+            return Ok(false);
+        }
+        let changed = tx.execute(
+            "UPDATE messages SET body_state = 'fetching', body_failure = NULL
+             WHERE id = ?1 AND sync_link_state = 'linked'
+               AND body_retention <> 'authoritative'
+               AND body_state IN ('missing', 'fetching', 'failed')",
             [&identity.message_id],
         )? > 0;
         tx.commit()?;
