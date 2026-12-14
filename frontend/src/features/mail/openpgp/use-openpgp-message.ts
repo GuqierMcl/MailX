@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import type { EmailDetail } from '@/generated/accounts'
+import type { AttachmentSummary, EmailDetail, OpenPgpDecryptedMessage } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { openPgpKeys } from '@/lib/query-client'
 
@@ -39,3 +39,13 @@ export function useOpenPgpMessage(client: MailxClient, email: EmailDetail | null
 }
 
 export type OpenPgpMessageQuery = ReturnType<typeof useOpenPgpMessage>
+
+export function toOpenPgpAttachmentSummaries(message: OpenPgpDecryptedMessage): AttachmentSummary[] {
+  return message.attachments.map((attachment) => ({
+    id: String(attachment.index),
+    filename: attachment.fileName,
+    mimeType: attachment.mimeType,
+    size: attachment.size,
+    isInline: false,
+  }))
+}

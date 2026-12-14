@@ -7,13 +7,13 @@ import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Spinner } from '@/components/ui/spinner'
-import type { AttachmentDisplay, AttachmentSummary, OpenPgpDecryptedMessage, OpenPgpSignatureStatus } from '@/generated/accounts'
+import type { AttachmentDisplay, OpenPgpDecryptedMessage, OpenPgpSignatureStatus } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { AttachmentList } from '../attachment-list'
 import { BodySession, BodySkeleton } from '../body-document'
 import { useBodyEnvironment } from '../use-body-environment'
-import type { OpenPgpMessageQuery } from './use-openpgp-message'
+import { toOpenPgpAttachmentSummaries, type OpenPgpMessageQuery } from './use-openpgp-message'
 
 /**
  * Shown above the original body while a message decrypts, when it cannot, or
@@ -118,13 +118,7 @@ export function DecryptedBody({ client, emailId, sender, message, attachmentDisp
   forceLight?: boolean
 }) {
   useTranslation()
-  const attachments: AttachmentSummary[] = message.attachments.map((attachment) => ({
-    id: String(attachment.index),
-    filename: attachment.fileName,
-    mimeType: attachment.mimeType,
-    size: attachment.size,
-    isInline: false,
-  }))
+  const attachments = toOpenPgpAttachmentSummaries(message)
   return (
     <div className="flex flex-col gap-2" data-testid="openpgp-decrypted">
       <div className="flex flex-col gap-2 px-4">

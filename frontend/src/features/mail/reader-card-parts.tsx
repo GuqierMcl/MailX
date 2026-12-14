@@ -8,7 +8,7 @@ import {
   MailReplyAll01Icon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
-import type { Account, EmailDetail, EmailSummary, Folder, MailAddress, MailTag } from '@/generated/accounts'
+import type { Account, AttachmentSummary, EmailDetail, EmailSummary, Folder, MailAddress, MailTag } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
@@ -16,6 +16,7 @@ import { t } from '@/i18n'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
+import { HeaderAttachmentButton, type SaveOneAttachment } from './attachment-list'
 import { PriorityMarkerSlot } from './blocked-sender-banner'
 import { displayName, distinctReplyTo, formatFullTime, formatListTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
@@ -124,6 +125,8 @@ export function MessageCardHeader({
   onActivate,
   onHeaderClick,
   setImageDetailsSlot,
+  attachmentsOverride,
+  saveOneAttachment,
   trailingActions,
 }: {
   summary: EmailSummary
@@ -145,6 +148,8 @@ export function MessageCardHeader({
   onActivate?: () => void
   onHeaderClick?: (event: React.MouseEvent<HTMLDivElement>) => void
   setImageDetailsSlot: (el: HTMLSpanElement | null) => void
+  attachmentsOverride?: AttachmentSummary[]
+  saveOneAttachment?: SaveOneAttachment
   trailingActions?: ReactNode
 }) {
   useTranslation()
@@ -156,6 +161,7 @@ export function MessageCardHeader({
   const replyToAddresses = email ? distinctReplyTo(summary.from, email.replyTo) : []
   const location = resolveEmailLocation(summary, accounts, folders)
   const canExpandDetails = Boolean(email && (recipients || location || summary.from.address))
+  const headerAttachments = attachmentsOverride ?? email?.attachments ?? []
 
   return (
     <>
@@ -236,6 +242,17 @@ export function MessageCardHeader({
         <div className="flex shrink-0 items-center gap-1">
           {showInlineStar && summary.isStarred && !localOnly && (
             <HugeiconsIcon icon={StarIcon} fill="currentColor" aria-hidden="true" className="mr-0.5 size-3.5 shrink-0 text-amber-500" />
+          )}
+          {headerAttachments.some((attachment) => !attachment.isInline) && (
+            <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+              <HeaderAttachmentButton
+                key={summary.id}
+                client={client}
+                emailId={summary.id}
+                attachments={headerAttachments}
+                saveOne={saveOneAttachment}
+              />
+            </FailureBoundary>
           )}
           <span ref={setImageDetailsSlot} className="flex shrink-0 items-center gap-1 empty:hidden" />
           <time
