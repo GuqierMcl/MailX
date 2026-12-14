@@ -10,7 +10,7 @@
   "bodyNotCached": "The message body has not been downloaded. Open the message first.",
   "unsupported": "This action is not supported in this version.",
   "storageUnavailable": "Cannot access local data. Check available space and permissions.",
-  "storageIncompatible": "The database version or migration checksum is incompatible. Your data has been preserved.",
+  "storageIncompatible": "Local data was updated by a newer or incompatible version of MailX. Your data has been preserved — if you recently updated, make sure you launched the latest MailX rather than an old shortcut.",
   "alreadyOpen": "Another MailX instance is using this data directory.",
   "secretStoreLocked": "The system credential store is locked. Unlock it and try again.",
   "secretStoreUnavailable": "The system credential store is temporarily unavailable. Try again later.",

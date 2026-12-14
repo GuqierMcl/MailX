@@ -29,6 +29,15 @@ Either of the following fixes it:
 1. **Turn off game network prioritization (recommended)**: open your laptop or motherboard control center and turn off Network Boost / game traffic prioritization, or remove MailX from its boosted list. This also prevents throttling and unnecessary discrete GPU wakeups while the main window is open.
 2. **Turn on Background power saving in MailX**: enable **Background power saving** under **Settings → General** (see [Appearance, notifications & shortcuts](/en/docs/settings/)). Closing the main window into the background then releases the interface memory and graphics resources so booster tools no longer misclassify it, while new-mail alerts and external AI tool connections keep working.
 
+## After an update, launching from a shortcut says local data is incompatible
+
+If you previously installed MailX to a custom folder, a cross-version update may have left two copies of the program on disk (for example, the older copy in your custom folder and the newer copy in the default `%LOCALAPPDATA%\MailX` folder). Opening an older shortcut then runs the older binary against local data that was already upgraded by the newer version.
+
+Your local mail data (in `%APPDATA%\MailX`) is intact. Either of the following fixes it:
+
+1. **Keep using your custom folder (recommended)**: download and run the latest MailX installer manually, select the folder you want to keep, and remove the redundant copy from the other folder.
+2. **Use the newer copy in the default folder**: update your desktop or Start menu shortcut target to `%LOCALAPPDATA%\MailX\mailx-desktop.exe` (and remove the old program files from the older folder).
+
 ## Where is my data stored? How do I back it up?
 
 MailX updates your local data automatically after an upgrade, and older versions may not open data prepared by a newer version. To keep a rollback copy before upgrading:
