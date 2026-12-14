@@ -18,6 +18,8 @@ pub(crate) mod oauth_sessions;
 mod openpgp;
 mod openpgp_send;
 pub(crate) mod outbox;
+mod read_pool;
+pub(crate) use read_pool::{DEFAULT_READ_POOL_SIZE, ReadServiceGuard, ReadServicePool};
 pub(crate) mod received_as;
 mod removal;
 pub(crate) mod sent_copies;
@@ -63,19 +65,27 @@ pub(crate) fn lock_service(service: &Mutex<AccountService>) -> MutexGuard<'_, Ac
     })
 }
 
+type OAuthManagers =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<crate::auth::TokenManager>>>>;
+type OAuthRegistrations =
+    Arc<std::sync::RwLock<std::collections::HashMap<String, crate::auth::ProviderRegistration>>>;
+type RetiredOAuthManagers = Arc<std::sync::Mutex<Vec<(String, Arc<crate::auth::TokenManager>)>>>;
+#[cfg(test)]
+type TrustedOAuthTestProviders =
+    Arc<std::sync::RwLock<std::collections::HashMap<String, oauth::TestProviderPolicy>>>;
+
 /// Synchronous application service. Hosts must run it off their UI/event thread.
 /// Opening owns the data-directory lock until this service is dropped.
 pub struct AccountService {
     storage: Storage,
-    pub(crate) diagnostics: Option<crate::diagnostics::DiagnosticSink>,
+    pub(crate) diagnostics: crate::diagnostics::SharedDiagnosticSink,
     secrets: Arc<dyn SecretStore>,
-    oauth_managers:
-        std::sync::Mutex<std::collections::HashMap<String, Arc<crate::auth::TokenManager>>>,
-    oauth_registrations: std::collections::HashMap<String, crate::auth::ProviderRegistration>,
-    retired_oauth_managers: std::sync::Mutex<Vec<(String, Arc<crate::auth::TokenManager>)>>,
-    oauth_shutdown: bool,
+    oauth_managers: OAuthManagers,
+    oauth_registrations: OAuthRegistrations,
+    retired_oauth_managers: RetiredOAuthManagers,
+    oauth_shutdown: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
-    trusted_oauth_test_providers: std::collections::HashMap<String, oauth::TestProviderPolicy>,
+    trusted_oauth_test_providers: TrustedOAuthTestProviders,
 }
 
 impl AccountService {
@@ -88,16 +98,20 @@ impl AccountService {
     }
 
     pub fn open(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, AppError> {
+        let storage = Storage::open(path)?;
+        let diagnostics = storage.diagnostics.clone();
         let mut service = Self {
-            storage: Storage::open(path)?,
-            diagnostics: None,
+            storage,
+            diagnostics,
             secrets,
-            oauth_managers: std::sync::Mutex::new(std::collections::HashMap::new()),
-            oauth_registrations: std::collections::HashMap::new(),
-            retired_oauth_managers: std::sync::Mutex::new(Vec::new()),
-            oauth_shutdown: false,
+            oauth_managers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            oauth_registrations: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            retired_oauth_managers: Arc::new(std::sync::Mutex::new(Vec::new())),
+            oauth_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
-            trusted_oauth_test_providers: std::collections::HashMap::new(),
+            trusted_oauth_test_providers: Arc::new(std::sync::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
         };
         service.recover()?;
         // POP3 has no folder commands, so its container is repaired before any
@@ -106,13 +120,26 @@ impl AccountService {
         Ok(service)
     }
 
+    pub(crate) fn open_read_only_sibling(path: &Path, primary: &Self) -> Result<Self, AppError> {
+        Ok(Self {
+            storage: primary.storage.open_read_only_sibling(path)?,
+            diagnostics: primary.diagnostics.clone(),
+            secrets: primary.secrets.clone(),
+            oauth_managers: primary.oauth_managers.clone(),
+            oauth_registrations: primary.oauth_registrations.clone(),
+            retired_oauth_managers: primary.retired_oauth_managers.clone(),
+            oauth_shutdown: primary.oauth_shutdown.clone(),
+            #[cfg(test)]
+            trusted_oauth_test_providers: primary.trusted_oauth_test_providers.clone(),
+        })
+    }
+
     /// Ensures the on-demand local container exists and returns its account id.
     pub fn ensure_local_account(&mut self) -> Result<String, AppError> {
         self.storage.ensure_local_account()
     }
 
     pub(crate) fn set_diagnostics(&mut self, sink: Option<crate::diagnostics::DiagnosticSink>) {
-        self.diagnostics = sink.clone();
         self.storage.set_diagnostics(sink);
     }
 

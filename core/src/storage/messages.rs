@@ -1664,6 +1664,29 @@ impl Storage {
         limit: u32,
     ) -> Result<ConversationPage, AppError> {
         let own = self.get_email(email_id)?.summary;
+        self.conversation_page_with_seed(email_id, own, after, limit)
+    }
+
+    pub(crate) fn conversation_page_snapshot(
+        &self,
+        email_id: &str,
+        after: Option<(&str, &str)>,
+        limit: u32,
+    ) -> Result<Option<ConversationPage>, AppError> {
+        let Some(detail) = self.get_email_snapshot(email_id)? else {
+            return Ok(None);
+        };
+        self.conversation_page_with_seed(email_id, detail.summary, after, limit)
+            .map(Some)
+    }
+
+    fn conversation_page_with_seed(
+        &self,
+        email_id: &str,
+        own: EmailSummary,
+        after: Option<(&str, &str)>,
+        limit: u32,
+    ) -> Result<ConversationPage, AppError> {
         if email_id.starts_with(LOCAL_SENT_PREFIX) {
             return Ok(ConversationPage {
                 messages: if after.is_none() { vec![own] } else { vec![] },
@@ -1777,8 +1800,26 @@ impl Storage {
     }
 
     pub(crate) fn get_email(&self, id: &str) -> Result<EmailDetail, AppError> {
+        self.read_email(id, !self.is_read_only())?
+            .ok_or_else(|| AppError::new(ErrorCode::Internal))
+    }
+
+    /// Reads an email detail on a read-only WAL snapshot connection without
+    /// issuing write-repair `UPDATE` statements. Returns `Ok(None)` when the
+    /// row requires a one-time write repair (`authoritative` corrupt body or
+    /// pre-v64 `list_unsubscribe` backfill) so the caller can release its
+    /// reader slot and fall back to the primary writer connection.
+    pub(crate) fn get_email_snapshot(&self, id: &str) -> Result<Option<EmailDetail>, AppError> {
+        self.read_email(id, !self.is_read_only())
+    }
+
+    fn read_email(
+        &self,
+        id: &str,
+        allow_write_repair: bool,
+    ) -> Result<Option<EmailDetail>, AppError> {
         if let Some(outbox_id) = id.strip_prefix(LOCAL_SENT_PREFIX) {
-            return self.local_email(outbox_id);
+            return self.local_email(outbox_id).map(Some);
         }
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS}, m.to_addresses, m.cc_addresses, m.reply_to_addresses, m.body_failure, m.body_retention, m.list_unsubscribe {VISIBLE_MESSAGES} AND m.id = ?1"
@@ -1845,6 +1886,9 @@ impl Storage {
                 false
             };
             if authoritative_corrupt {
+                if !allow_write_repair {
+                    return Ok(None);
+                }
                 // An authoritative local copy has no server truth to fall back to:
                 // transition directly to permanent `corrupt` (`bodyUnavailable`),
                 // never back to `missing`.
@@ -1867,6 +1911,9 @@ impl Storage {
                         .blobs
                         .read_header_prefix(&super::bodies::StoredBlob { sha256, size }, 65_536)
                 {
+                    if !allow_write_repair {
+                        return Ok(None);
+                    }
                     let header_slice = prefix
                         .windows(4)
                         .position(|w| w == b"\r\n\r\n")
@@ -1926,7 +1973,7 @@ impl Storage {
         let unsubscribe = list_unsubscribe
             .as_deref()
             .and_then(crate::mail::unsubscribe::parse_list_unsubscribe);
-        Ok(EmailDetail {
+        Ok(Some(EmailDetail {
             summary,
             to: decode(&to)?,
             cc: decode(&cc)?,
@@ -1936,7 +1983,7 @@ impl Storage {
             body_failure,
             attachments,
             unsubscribe,
-        })
+        }))
     }
 }
 

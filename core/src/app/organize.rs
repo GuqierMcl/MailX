@@ -375,7 +375,7 @@ impl MailxCore {
     }
 
     pub fn list_mail_tags(&self) -> Result<Vec<crate::mail::MailTag>, AppError> {
-        self.accounts()?.list_mail_tags()
+        self.read_accounts()?.list_mail_tags()
     }
 
     /// Lists all tag definitions with counts restricted to the supplied accounts.
@@ -386,18 +386,20 @@ impl MailxCore {
         for account_id in account_ids.into_iter().flatten() {
             crate::accounts::validate_uuid(account_id, "accountIds")?;
         }
-        self.accounts()?.list_mail_tags_for_accounts(account_ids)
+        self.read_accounts()?
+            .list_mail_tags_for_accounts(account_ids)
     }
 
     pub(crate) fn find_mail_tag_by_id_or_name(
         &self,
         identifier: &str,
     ) -> Result<Option<crate::mail::MailTag>, AppError> {
-        self.accounts()?.find_mail_tag_by_id_or_name(identifier)
+        self.read_accounts()?
+            .find_mail_tag_by_id_or_name(identifier)
     }
 
     pub(crate) fn next_tag_preset_color(&self) -> Result<String, AppError> {
-        self.accounts()?.next_tag_preset_color()
+        self.read_accounts()?.next_tag_preset_color()
     }
 
     pub fn create_mail_tag(

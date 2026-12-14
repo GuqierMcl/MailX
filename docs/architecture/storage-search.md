@@ -20,7 +20,7 @@ user-data-dir/
 
 密钥不在该 SQLite 中明文保存。桌面存系统凭据库，后续服务端计划用外部注入主密钥保护独立密钥库，详见[网络与安全](network-security.md)。正文和附件首版默认不做应用层整体加密，磁盘与备份的加密由部署者承担。
 
-WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存。当前为单连接加锁的短事务服务，宿主在阻塞线程调用；网络 I/O 不持存储锁，读取连接池需根据后续实际负载评估。[SQLite WAL 文档](https://www.sqlite.org/wal.html)。
+WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存。核心持有单个主写入 `AccountService`（串行化写事务与目录文件锁）及有界只读 WAL 快照连接池 `ReadServicePool`（默认 4 条 `PRAGMA query_only = ON` 连接，参见 [ADR 0007](../adr/0007-wal-read-snapshot-pool.md)），宿主在阻塞线程调用；网络 I/O 不持存储锁，列表、全文搜索、概览与常规邮件读取在后台同步 `BEGIN IMMEDIATE` 写事务期间直接命中一致快照而不排队。[SQLite WAL 文档](https://www.sqlite.org/wal.html)。
 
 ## 2. 当前表与后续邮件模型
 
@@ -110,7 +110,7 @@ Web 在 M5 增加单管理员认证、Session 与 TOTP 恢复码表；不为未�
 邮件批次、flags、删除与既有游标推进事务核对账号当前来源、文件夹归属和 UIDVALIDITY。文件夹计数更新核对来源与归属，代际初始化事务负责建立或切换 UIDVALIDITY。批次邮件与最高已处理 UID 原子提交，数据库失败不推进游标；账号切换服务器、文件夹删除或代际切换后的迟到写入被拒绝。来源切换后读取立即排除旧来源，目录清理或删除文件夹时通过外键级联删除对应邮件和游标。
 
 - 当前连接设置外键校验和 `busy_timeout`，启用 WAL 与默认 `synchronous=NORMAL` 以降低高频同步、标记和索引更新的落盘写放大；待执行 schema 迁移及涉及不可逆外部副作用的持久屏障（SMTP `DATA` 发送前的 `outbox.data_started_at` 与 `250 OK` 后的 `accept` 提交、IMAP 已发送副本 `APPEND` 前的 `copy_attempts` 认领、POP3 `DELE`/`QUIT` 删信账本认领与标记、保存至本机文件夹权威副本、IMAP 首次移动锚点，以及跨 `SecretStore` 的 `credential_journal` / `secret_gc` / 别名发信 / OpenPGP 密钥 / 端到端同步凭据提交）均通过顶层 RAII 守卫临时提升至 `synchronous=FULL` 后恢复原级别（见 [ADR 0002](../adr/0002-stack-and-storage.md)）。
-- 网络、MIME 大文件解析和模型请求不能占用数据库事务；当前 `rusqlite` 调用隔离到宿主阻塞执行器，未来连接池与事务调度必须继续避免阻塞异步任务。
+- 网络、MIME 大文件解析和模型请求不能占用数据库事务；主写连接与只读快照连接池（`ReadServicePool`）的 `rusqlite` 调用均隔离到宿主阻塞执行器，避免阻塞异步任务。
 - 当前 blob 先写临时文件、同步并原子重命名，文件持久化后短事务写入正文、parts、preview 与 ready；已存在哈希复用。正常业务删除（移除账号、删除目录、本地永久删除、草稿/模板/签名与已发送快照释放）在同一事务内将待回收哈希记入 `blob_retirements`（v54）。启动持目录独占锁、后台任务开始前执行 `recover_bodies()`：清理 `.mailx-blob-*.tmp` 临时文件；对未引用且命中 `blob_retirements` 的哈希直接删除并清除退役票据（容忍文件已不存在，并同步结算仍被其他记录共享引用的退役票据）；对未登记退役记录的孤儿哈希文件不直接删除，而是原子移入 `blobs/orphans/<YYYYMMDD>/` 隔离区并记录诊断事件，满 30 天后再清理（若 `message_bodies` 与分片目录同时为空则跳过隔离区清理）；全程不跟随符号链接。运行期自动淘汰、配额与 LRU 仍保持关闭。
 - 正文提交与对应全文索引在同一事务更新；已有数据的索引由后台分批补建。索引是派生数据，可以重建。
 - 后续 GC 不删除被草稿、outbox 或备份引用的 blob；写信附件落地后，启动 GC 把 `draft_attachments` 与尚未释放的 outbox 快照算作存活引用（内嵌图片的记录同样算，包括暂未被正文引用、尚待清理的）。已发送快照在服务器对上后只清空引用，文件由下次启动 GC 回收。磁盘满时不清理用户未发送草稿来给邮件缓存腾空间。

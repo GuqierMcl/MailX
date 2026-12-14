@@ -619,7 +619,10 @@ impl AccountService {
         if !account.authentication.is_oauth() {
             return Ok(SendAdmission::NotRequired);
         }
-        if self.oauth_shutdown {
+        if self
+            .oauth_shutdown
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             return Ok(SendAdmission::Paused);
         }
         let identities = self.storage.identities_of_account(id)?;

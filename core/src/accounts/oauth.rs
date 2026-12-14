@@ -147,7 +147,8 @@ impl TestProviderPolicy {
 }
 impl AccountService {
     pub(crate) fn oauth_managers_for_shutdown(&mut self) -> Vec<Arc<TokenManager>> {
-        self.oauth_shutdown = true;
+        self.oauth_shutdown
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let mut all = self
             .oauth_managers
             .lock()
@@ -190,10 +191,13 @@ impl AccountService {
     }
     #[cfg(test)]
     pub(crate) fn trust_test_oauth_policy(&mut self, registration: &ProviderRegistration) {
-        self.trusted_oauth_test_providers.insert(
-            registration.id.clone(),
-            TestProviderPolicy::from(registration),
-        );
+        self.trusted_oauth_test_providers
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                registration.id.clone(),
+                TestProviderPolicy::from(registration),
+            );
     }
     pub(super) fn oauth_cleanup_pending(&self, key: &str) -> bool {
         self.retired_oauth_managers
@@ -246,7 +250,10 @@ impl AccountService {
         profile: &AuthRecord,
         account: &Account,
     ) -> Result<ProtocolCredential, sync_plan::PlanError> {
-        if self.oauth_shutdown {
+        if self
+            .oauth_shutdown
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             return Err(sync_plan::PlanError::CredentialMissing);
         }
         if profile.oauth.is_none() {
@@ -266,9 +273,12 @@ impl AccountService {
             .ok_or(sync_plan::PlanError::CredentialMissing)?;
         let registration = if let Some(registration) = self
             .oauth_registrations
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(&binding.client_registration_id)
+            .cloned()
         {
-            registration.clone()
+            registration
         } else {
             let registration = self.load_oauth_registration(&binding.client_registration_id)?;
             let trusted = crate::providers::oauth::lookup(&binding.provider_id)
@@ -280,6 +290,8 @@ impl AccountService {
             let trusted = trusted
                 || self
                     .trusted_oauth_test_providers
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .get(&registration.id)
                     .is_some_and(|policy| policy.matches(&registration));
             if !trusted || registration.id != binding.provider_id {
@@ -404,7 +416,10 @@ impl AccountService {
         authorization: VerifiedAuthorization,
         registration: ProviderRegistration,
     ) -> Result<Account, AppError> {
-        if self.oauth_shutdown {
+        if self
+            .oauth_shutdown
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             return Err(AppError::new(ErrorCode::CoreNotReady));
         }
         validate_uuid(account_id, "accountId")?;
@@ -495,6 +510,8 @@ impl AccountService {
         )?;
         let account = self.commit(journal, writes)?;
         self.oauth_registrations
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(registration.registration_id.clone(), registration);
         Ok(account)
     }
@@ -506,7 +523,10 @@ impl AccountService {
         authorization: VerifiedAuthorization,
         registration: ProviderRegistration,
     ) -> Result<Account, AppError> {
-        if self.oauth_shutdown {
+        if self
+            .oauth_shutdown
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             return Err(AppError::new(ErrorCode::CoreNotReady));
         }
         normalize_oauth_request(&mut request)?;
@@ -621,6 +641,8 @@ impl AccountService {
         )?;
         let account = self.commit(journal, writes)?;
         self.oauth_registrations
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(registration.registration_id.clone(), registration);
         Ok(account)
     }
