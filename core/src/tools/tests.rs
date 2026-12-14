@@ -1505,6 +1505,17 @@ async fn tool_schemas_are_portable_and_still_resolve() {
     fn walk(value: &Value, path: &str, refs: &mut Vec<String>) {
         match value {
             Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str) == Some("object")
+                    && !map
+                        .get("additionalProperties")
+                        .is_some_and(Value::is_object)
+                    && !map.contains_key("patternProperties")
+                {
+                    assert!(
+                        map.get("properties").is_some_and(Value::is_object),
+                        "{path} missing properties object"
+                    );
+                }
                 for (key, child) in map {
                     let here = format!("{path}/{key}");
                     match key.as_str() {
@@ -1529,7 +1540,8 @@ async fn tool_schemas_are_portable_and_still_resolve() {
 
     let f = fx();
     for audience in [Audience::Mcp, Audience::BuiltinAgent] {
-        for tool in f.tools.list(audience) {
+        let list = f.tools.list(audience);
+        for tool in &list {
             for (kind, schema) in [
                 ("input", &tool.input_schema),
                 ("output", &tool.output_schema),
@@ -1546,6 +1558,27 @@ async fn tool_schemas_are_portable_and_still_resolve() {
                     );
                 }
             }
+        }
+        for id in [
+            "accounts_list",
+            "signatures_list",
+            "templates_list",
+            "tags_list",
+        ] {
+            let tool = list
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap_or_else(|| panic!("{audience:?} missing {id}"));
+            assert_eq!(
+                tool.input_schema["properties"],
+                json!({}),
+                "{audience:?} {id}"
+            );
+            assert_eq!(
+                tool.input_schema["additionalProperties"],
+                json!(false),
+                "{audience:?} {id}"
+            );
         }
     }
 }

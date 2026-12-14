@@ -1408,6 +1408,44 @@ async fn tool_errors_reach_the_model_as_error_results_with_the_stable_code() {
 }
 
 #[tokio::test]
+async fn chat_advertises_explicit_properties_for_all_tools_including_parameterless_ones() {
+    let fx = Fx::new().await;
+    fx.model(vec![say("2")]);
+    let snapshot = fx.chat_and_wait("1+1?").await;
+    assert_eq!(snapshot.state, RunState::Completed);
+
+    let body = fx.request(0);
+    let tools = body["tools"].as_array().expect("tools array");
+    assert!(!tools.is_empty());
+    for tool in tools {
+        let function = &tool["function"];
+        let name = function["name"].as_str().unwrap_or("<missing>");
+        let parameters = &function["parameters"];
+        assert_eq!(parameters["type"], "object", "{name}");
+        assert!(
+            parameters["properties"].is_object(),
+            "{name} parameters missing properties object"
+        );
+    }
+    for name in [
+        "accounts_list",
+        "signatures_list",
+        "templates_list",
+        "tags_list",
+    ] {
+        let tool = tools
+            .iter()
+            .find(|t| t["function"]["name"] == name)
+            .unwrap_or_else(|| panic!("missing advertised tool {name}"));
+        assert_eq!(
+            tool["function"]["parameters"]["properties"],
+            json!({}),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn every_tool_the_agent_can_see_is_classified() {
     let fx = Fx::new().await;
     let direct = AssistantSettings {

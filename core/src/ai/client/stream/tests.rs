@@ -377,6 +377,41 @@ async fn openai_request_has_the_expected_shape() {
 }
 
 #[tokio::test]
+async fn openai_fills_empty_properties_for_parameterless_object_tools() {
+    let server = serve(vec![oa_text("ok"), oa_finish("stop"), done()]).await;
+    let tools = vec![ToolDefinition {
+        name: "accounts_list".into(),
+        description: "List accounts".into(),
+        input_schema: json!({"type": "object", "additionalProperties": false}),
+    }];
+    let request = ChatRequest {
+        model: "qwen",
+        system: None,
+        messages: &user("1+1?"),
+        tools: &tools,
+        max_output: None,
+        origin: &origin(),
+    };
+    let run = run_with(OPENAI, &server, &request, LIMITS, &NetRoute::default()).await;
+    assert_eq!(run.result, Ok(()));
+    assert_eq!(
+        server.http.last().json()["tools"],
+        json!([{
+            "type": "function",
+            "function": {
+                "name": "accounts_list",
+                "description": "List accounts",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false,
+                },
+            },
+        }])
+    );
+}
+
+#[tokio::test]
 async fn default_requests_leave_thinking_to_both_protocols() {
     let server = serve(vec![oa_text("x"), oa_finish("stop"), done()]).await;
     let request = ChatRequest {

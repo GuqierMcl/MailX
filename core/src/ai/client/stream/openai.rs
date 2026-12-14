@@ -13,6 +13,21 @@ use crate::{
     ai::reasoning::{ReasoningEcho, ReasoningField, echo_for},
 };
 
+fn parameters(schema: &Value) -> Value {
+    let mut out = schema.clone();
+    if let Some(object) = out.as_object_mut()
+        && object.get("type").and_then(Value::as_str) == Some("object")
+        && !object.contains_key("properties")
+        && !object
+            .get("additionalProperties")
+            .is_some_and(Value::is_object)
+        && !object.contains_key("patternProperties")
+    {
+        object.insert("properties".into(), Value::Object(Default::default()));
+    }
+    out
+}
+
 pub(super) fn body(request: &ChatRequest<'_>) -> Value {
     let mut messages = Vec::new();
     if let Some(system) = request.system {
@@ -71,7 +86,7 @@ pub(super) fn body(request: &ChatRequest<'_>) -> Value {
                     "function": {
                         "name": tool.name,
                         "description": tool.description,
-                        "parameters": tool.input_schema,
+                        "parameters": parameters(&tool.input_schema),
                     },
                 })
             })
