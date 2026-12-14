@@ -167,6 +167,18 @@ describe('Workbench Profiles', () => {
     expect(editor.getByRole('checkbox', { name: /Operations/ })).toBeChecked()
   })
 
+  it('limits All Unread to the current profile, including an empty profile', async () => {
+    const client = fixture()
+    await client.updateSettings({ profiles: { profiles: [workProfile, { ...personalProfile, accountIds: [] }], activeProfileId: workProfile.id } })
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('button', { name: '切换邮箱分组，当前为Work' })
+    await userEvent.click(screen.getByRole('button', { name: '全部未读' }))
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ unread: true, accountIds: ['team', 'work'] })))
+    fireEvent.click(screen.getByRole('button', { name: '切换邮箱分组，当前为Work' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Home' }))
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ unread: true, accountIds: [] })))
+  })
+
   it('sends the profile scope with unified mark-all and picks the profile sender', async () => {
     const user = userEvent.setup()
     const client = fixture()

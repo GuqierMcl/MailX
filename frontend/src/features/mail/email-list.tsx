@@ -142,6 +142,8 @@ type EmailListProps = Pick<
   onScrollOffset?: (offset: number) => void
   /** A sent-role view (a Sent folder or the unified Sent): rows name the recipients, not the sender. */
   sentView?: boolean
+  /** All Unread already filters every tab to unread messages. */
+  unreadView?: boolean
   /** The local Blocked Senders view: offers Unblock and hides the priority filter. */
   blockedView?: boolean
   /** The snoozed view: sorted ascending by due time, showing reminder times instead of date buckets. */
@@ -421,7 +423,7 @@ export function EmailList(props: EmailListProps) {
               )}
               <TabsList>
                 <TabsTrigger value="all">{t('mail:all')}</TabsTrigger>
-                <TabsTrigger value="unread">{t('mail:unread')}</TabsTrigger>
+                {!props.unreadView && <TabsTrigger value="unread">{t('mail:unread')}</TabsTrigger>}
                 {showPriorityFilter && <TabsTrigger value="priority">{t('mail:priorityFilter')}</TabsTrigger>}
               </TabsList>
             </div>
@@ -431,7 +433,7 @@ export function EmailList(props: EmailListProps) {
       {selecting && selection?.truncated && (
         <p className="-mt-1 shrink-0 px-4 pb-1 text-xs text-muted-foreground">{t('mail:selectionLimit')}</p>
       )}
-      <EmailRows {...props} selection={selectionActions ? selection : undefined} />
+      <EmailRows {...props} filter={props.unreadView && filter === 'all' ? 'unread' : filter} selection={selectionActions ? selection : undefined} />
     </Tabs>
   )
 }

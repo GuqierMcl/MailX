@@ -145,6 +145,36 @@ describe('selecting messages in the list', () => {
     expect(screen.queryByText('一次最多处理 500 封')).not.toBeInTheDocument()
   })
 
+  it('limits All Unread to the matching selection and restores failed read changes', async () => {
+    const items = Array.from({ length: 500 }, (_, i) => email(String(i), { isRead: false }))
+    const { client, user } = await setup(items.slice(0, 2))
+    client.selectEmails.mockResolvedValue({ items, truncated: true })
+    client.setFlags.mockRejectedValueOnce(new Error('offline'))
+    await user.click(screen.getByRole('button', { name: '全部未读' }))
+    expect(screen.queryByRole('tab', { name: '未读' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '搜索邮件' }))
+    const input = await screen.findByRole('combobox')
+    await user.type(input, 'report')
+    const scope = {
+      folderId: null, folderRole: null, accountIds: null, unread: true, text: 'report',
+      excludeFolderRoles: ['junk', 'trash', 'drafts', 'sent'], archive: 'exclude', snooze: 'exclude', blocked: 'exclude',
+      focusedInbox: false, groupSenders: false,
+    }
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining(scope)))
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ ...scope, limit: 100 })))
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    await user.click(toolbar().getByRole('button', { name: '全选' }))
+    expect(await toolbar().findByText('已选 500 封')).toBeInTheDocument()
+    expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({ ...scope, limit: null, cursor: null }))
+    expect(screen.getByText('一次最多处理 500 封')).toBeInTheDocument()
+    await user.click(toolbar().getByRole('button', { name: '标为已读' }))
+    expect(await screen.findByText('无法更改已读状态', { selector: 'h2' })).toBeInTheDocument()
+    expect(client.setFlags).toHaveBeenCalledWith(items.map(({ id }) => id), 'read', true)
+    expect(client.markScopeRead).not.toHaveBeenCalled()
+    expect(toolbar().getByRole('button', { name: '标为已读' })).toBeEnabled()
+  })
+
   it('offers "mark as read" while any picked message is unread, and changes them in one call', async () => {
     const { client, user } = await setup([email('a', { isRead: false }), email('b')])
     await user.click(screen.getByRole('button', { name: '选择' }))
