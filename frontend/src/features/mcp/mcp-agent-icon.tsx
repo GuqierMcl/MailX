@@ -9,6 +9,7 @@ import hermesDark from '@/assets/agents/hermes-dark.png'
 import trae from '@/assets/agents/trae.svg'
 import kimiCodeLight from '@/assets/agents/kimi-code-light.png'
 import kimiCodeDark from '@/assets/agents/kimi-code-dark.png'
+import zcode from '@/assets/agents/zcode.svg'
 import deepseek from '@/assets/agents/deepseek.svg'
 import type { McpAgentId } from './types'
 
@@ -24,9 +25,10 @@ const LOGOS = {
 
 /** Local brand assets; the adjacent client name provides the accessible label. */
 export function McpAgentIcon({ id }: { id: McpAgentId }) {
-  if (id === 'openCode') {
-    // This original SVG uses currentColor; a mask follows the app's theme.
-    const mask = `url("${openCode}")`
+  if (id === 'openCode' || id === 'zcode') {
+    // These original SVGs use currentColor; a mask follows the app's theme.
+    const source = id === 'zcode' ? zcode : openCode
+    const mask = `url("${source}")`
     return <span aria-hidden className="inline-block size-5 shrink-0 bg-current"
       style={{ maskImage: mask, WebkitMaskImage: mask, maskSize: 'contain', WebkitMaskSize: 'contain', maskRepeat: 'no-repeat', WebkitMaskRepeat: 'no-repeat', maskPosition: 'center', WebkitMaskPosition: 'center' }} />
   }

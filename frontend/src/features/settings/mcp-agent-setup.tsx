@@ -100,7 +100,7 @@ export function McpAgentSetup({ client }: { client: MailxClient }) {
           ? <AgentResult feedback={feedback[agent.id]!} />
           : <>
             <span>{t(`mcpAgentState.${agent.configuration}`)}</span>
-            <span>{t(agent.method === 'manual' ? agent.id === 'deepseekHarness' ? 'mcpAgentHarnessHint' : 'mcpAgentManualHint' : agent.method === 'deeplink' ? 'mcpAgentDeeplinkHint' : !agent.available ? 'mcpAgentUnavailableHint' : 'mcpAgentLocalHint', { name: agent.name })}</span>
+            <span>{t(agent.method === 'manual' ? agent.id === 'deepseekHarness' ? 'mcpAgentHarnessHint' : 'mcpAgentManualHint' : agent.method === 'deeplink' ? 'mcpAgentDeeplinkHint' : !agent.available ? 'mcpAgentUnavailableHint' : agent.id === 'zcode' ? 'mcpAgentZcodeHint' : 'mcpAgentLocalHint', { name: agent.name })}</span>
           </>}
       </span>}>
         {agent.method !== 'manual' && <Button variant="outline" size="sm" disabled={pending !== null || !agent.available}

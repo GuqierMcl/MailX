@@ -28,9 +28,10 @@ pub(crate) enum McpAgentId {
     Hermes,
     Trae,
     KimiCode,
+    Zcode,
     DeepseekHarness,
 }
-const AGENTS: [McpAgentId; 8] = [
+const AGENTS: [McpAgentId; 9] = [
     McpAgentId::ClaudeCode,
     McpAgentId::Codex,
     McpAgentId::Cursor,
@@ -38,6 +39,7 @@ const AGENTS: [McpAgentId; 8] = [
     McpAgentId::Hermes,
     McpAgentId::Trae,
     McpAgentId::KimiCode,
+    McpAgentId::Zcode,
     McpAgentId::DeepseekHarness,
 ];
 
@@ -69,6 +71,7 @@ struct Locations {
     opencode: PathBuf,
     hermes: Result<PathBuf, ()>,
     kimi_code: Result<PathBuf, ()>,
+    zcode: Result<PathBuf, ()>,
 }
 
 fn resolve_kimi_code_path(
@@ -87,6 +90,18 @@ fn resolve_kimi_code_path(
         return Err(());
     }
     Ok(dir.join("mcp.json"))
+}
+
+fn resolve_zcode_path(
+    home: &std::path::Path,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, ()> {
+    // ZCode's user config is fixed at ~/.zcode/cli/config.json; an override
+    // points at a different home we cannot safely identify here.
+    if env("ZCODE_HOME").is_some_and(|v| !v.is_empty()) {
+        return Err(());
+    }
+    Ok(home.join(".zcode").join("cli").join("config.json"))
 }
 
 fn resolve_hermes_path(
@@ -168,12 +183,14 @@ impl Locations {
         }
         let hermes = resolve_hermes_path(&home, cfg!(windows), |key| std::env::var_os(key));
         let kimi_code = resolve_kimi_code_path(&home, |key| std::env::var_os(key));
+        let zcode = resolve_zcode_path(&home, |key| std::env::var_os(key));
         Ok(Self {
             home,
             codex,
             opencode: config.join("opencode"),
             hermes,
             kimi_code,
+            zcode,
         })
     }
     fn path(&self, id: McpAgentId) -> Result<Option<PathBuf>, ()> {
@@ -198,6 +215,7 @@ impl Locations {
             }
             McpAgentId::Hermes => Some(self.hermes.clone()?),
             McpAgentId::KimiCode => Some(self.kimi_code.clone()?),
+            McpAgentId::Zcode => Some(self.zcode.clone()?),
             _ => None,
         })
     }
@@ -219,6 +237,9 @@ fn entry(config: &McpClientConfig, id: McpAgentId) -> Value {
 }
 
 fn json_path(id: McpAgentId, text: &str) -> Result<Vec<&'static str>, ()> {
+    if id == McpAgentId::Zcode {
+        return Ok(vec!["mcp", "servers", "mailx"]);
+    }
     if id != McpAgentId::OpenCode {
         return Ok(vec!["mcpServers", "mailx"]);
     }
@@ -295,10 +316,11 @@ fn snippet(id: McpAgentId, config: &McpClientConfig, text: Option<&str>) -> Stri
             serde_json::to_string(&config.args).unwrap_or_default()
         );
     }
-    let wrapped = if id == McpAgentId::OpenCode {
-        if text
-            .and_then(|t| json_path(id, t).ok())
-            .is_some_and(|p| p.len() == 2)
+    let wrapped = if matches!(id, McpAgentId::Zcode | McpAgentId::OpenCode) {
+        if id == McpAgentId::OpenCode
+            && text
+                .and_then(|t| json_path(id, t).ok())
+                .is_some_and(|p| p.len() == 2)
         {
             json!({"mcp":{"mailx":value}})
         } else {
@@ -347,6 +369,7 @@ fn describe(id: McpAgentId, config: &McpClientConfig, locations: Option<&Locatio
             "config",
             "https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html",
         ),
+        McpAgentId::Zcode => ("ZCode", "config", "https://zcode.z.ai/docs/mcp-services"),
         McpAgentId::DeepseekHarness => (
             "DeepSeek Harness",
             "manual",
@@ -649,7 +672,124 @@ mod tests {
             opencode: home.join(".config/opencode"),
             hermes: Ok(home.join(".hermes/config.yaml")),
             kimi_code: Ok(home.join(".kimi-code/mcp.json")),
+            zcode: Ok(home.join(".zcode/cli/config.json")),
         }
+    }
+    #[test]
+    fn zcode_uses_nested_servers_and_preserves_other_cli_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let locations = locations(dir.path());
+        let path = locations.path(McpAgentId::Zcode).unwrap().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "{\"plugins\":{\"enabledPlugins\":{\"visualize@zcode-plugins-official\":true}},\"mcp\":{\"servers\":{\"other\":{\"command\":\"npx\",\"args\":[\"-y\",\"other\"]}}}}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            describe(McpAgentId::Zcode, &config(), Some(&locations)).configuration,
+            "missing"
+        );
+        assert_eq!(
+            modify(McpAgentId::Zcode, &config(), &locations, false, false),
+            Ok("configured")
+        );
+        let out = std::fs::read_to_string(&path).unwrap();
+        assert!(out.contains("\"visualize@zcode-plugins-official\""));
+        assert!(out.contains("\"other\""));
+        assert_eq!(
+            current_entry(McpAgentId::Zcode, &out).unwrap(),
+            Some(entry(&config(), McpAgentId::Zcode))
+        );
+        assert_eq!(
+            describe(McpAgentId::Zcode, &config(), Some(&locations)).configuration,
+            "configured"
+        );
+        assert_eq!(
+            modify(McpAgentId::Zcode, &config(), &locations, false, false),
+            Ok("unchanged")
+        );
+        let snippet = snippet(McpAgentId::Zcode, &config(), None);
+        assert_eq!(
+            serde_json::from_str::<Value>(&snippet).unwrap(),
+            json!({"mcp":{"servers":{"mailx":entry(&config(), McpAgentId::Zcode)}}})
+        );
+        assert_eq!(
+            modify(McpAgentId::Zcode, &config(), &locations, false, true),
+            Ok("removed")
+        );
+        let out = std::fs::read_to_string(&path).unwrap();
+        assert!(out.contains("\"other\""));
+        assert_eq!(current_entry(McpAgentId::Zcode, &out).unwrap(), None);
+    }
+    #[test]
+    fn zcode_rejects_disabled_and_remote_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let locations = locations(dir.path());
+        let path = locations.path(McpAgentId::Zcode).unwrap().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "{\"mcp\":{\"servers\":{\"mailx\":{\"type\":\"http\",\"url\":\"https://old.example/mcp\",\"enabled\":false,\"timeoutMs\":60000}}}}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            describe(McpAgentId::Zcode, &config(), Some(&locations)).configuration,
+            "conflict"
+        );
+        assert_eq!(
+            modify(McpAgentId::Zcode, &config(), &locations, false, false),
+            Ok("conflict")
+        );
+        assert_eq!(
+            modify(McpAgentId::Zcode, &config(), &locations, true, false),
+            Ok("configured")
+        );
+        let out = std::fs::read_to_string(&path).unwrap();
+        assert!(!out.contains("https://old.example/mcp"));
+        let repaired: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            repaired["mcp"]["servers"]["mailx"]["enabled"],
+            Value::Bool(true)
+        );
+        assert_eq!(repaired["mcp"]["servers"]["mailx"]["timeoutMs"], 60000);
+        assert_eq!(
+            describe(McpAgentId::Zcode, &config(), Some(&locations)).configuration,
+            "configured"
+        );
+    }
+    #[test]
+    fn zcode_path_rejects_home_override_without_hiding_other_clients() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert_eq!(
+            resolve_zcode_path(home, |_| None),
+            Ok(home.join(".zcode/cli/config.json"))
+        );
+        assert_eq!(
+            resolve_zcode_path(home, |key| (key == "ZCODE_HOME").then(|| "".into())),
+            Ok(home.join(".zcode/cli/config.json"))
+        );
+        assert!(
+            resolve_zcode_path(home, |key| {
+                (key == "ZCODE_HOME").then(|| "/custom/zcode".into())
+            })
+            .is_err()
+        );
+        let mut locations = locations(home);
+        locations.zcode = Err(());
+        let agent = describe(McpAgentId::Zcode, &config(), Some(&locations));
+        assert_eq!(agent.configuration, "unavailable");
+        assert!(!agent.available);
+        assert!(agent.config_path.is_none());
+        assert_eq!(
+            modify(McpAgentId::Zcode, &config(), &locations, true, false),
+            Err(())
+        );
+        assert_eq!(
+            describe(McpAgentId::Codex, &config(), Some(&locations)).configuration,
+            "missing"
+        );
     }
     #[test]
     fn preserves_existing_config_repeats_and_removes_only_mailx() {
