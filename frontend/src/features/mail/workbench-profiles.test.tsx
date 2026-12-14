@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import { withTitleBar } from '@/test/title-bar'
 import { searchFor } from '@/test/search'
-import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
+import { exampleAccount, exampleEwsAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { Folder, MailProfile } from '@/generated/accounts'
 import { Workbench } from './workbench'
 
@@ -25,6 +25,32 @@ function fixture() {
 }
 
 describe('Workbench Profiles', () => {
+  it('restricts the server archive and its search to eligible Exchange accounts in the profile', async () => {
+    const client = testClient([exampleEwsAccount(work), team, exampleEwsAccount(personal)])
+    client.listFolders.mockImplementation(async (id) => [
+      inbox(id), { ...inbox(id), id: `archive-${id}`, role: 'archive', name: 'Stored' },
+    ])
+    await client.updateSettings({ profiles: { profiles: [workProfile, { ...personalProfile, accountIds: [team.id] }], activeProfileId: workProfile.id } })
+    render(withTitleBar(<Workbench client={client} />))
+    await userEvent.click(await screen.findByRole('button', { name: '更多' }))
+    await userEvent.click(screen.getByRole('button', { name: '归档' }))
+    expect(await screen.findByRole('tab', { name: '本机' })).toHaveAttribute('aria-selected', 'true')
+    expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['team', 'work'], folderRole: 'inbox', archive: 'only' }))
+    await userEvent.click(screen.getByRole('tab', { name: '服务器' }))
+    expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['work'], folderRole: 'archive', archive: null }))
+    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await searchFor('receipt')
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['work'], folderRole: 'archive', unread: true, text: 'receipt', archive: 'include' })))
+    await userEvent.click(screen.getByRole('tab', { name: '本机' }))
+    expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ folderRole: 'inbox', unread: true, text: 'receipt', archive: 'only' }))
+    fireEvent.click(screen.getByRole('button', { name: '切换邮箱分组，当前为Work' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Home' }))
+    await screen.findByRole('button', { name: '切换邮箱分组，当前为Home' })
+    await userEvent.click(screen.getByRole('button', { name: '归档' }))
+    expect(screen.queryByRole('tab', { name: '服务器' })).not.toBeInTheDocument()
+    expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['team'], archive: 'only' }))
+  })
+
   it('creates a profile, scopes inbox and search, then restores the selection when the workbench remounts', async () => {
     const user = userEvent.setup()
     const client = fixture()

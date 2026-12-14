@@ -553,6 +553,7 @@ fn folder_records(folders: &[EwsFolder]) -> Vec<FolderRecord> {
                 Some(EwsFolderRole::Drafts) => FolderRole::Drafts,
                 Some(EwsFolderRole::Deleted) => FolderRole::Trash,
                 Some(EwsFolderRole::Junk) => FolderRole::Junk,
+                Some(EwsFolderRole::Archive) => FolderRole::Archive,
                 None => FolderRole::Other,
             },
             selectable: true,

@@ -133,6 +133,46 @@ pub(crate) fn emails(f: &Fixture) -> Vec<crate::mail::EmailSummary> {
 }
 
 #[test]
+fn primary_archive_role_changes_preserve_cached_mail() {
+    let mut f = fixture_with_ews(Some("https://synthetic.invalid/EWS/Exchange.asmx"));
+    let mut folder = EwsFolder {
+        id: "remote-inbox".into(),
+        parent_id: Some("root".into()),
+        name: "存档".into(),
+        role: None,
+        total: 1,
+        unread: 1,
+    };
+    let remote = item("cached", f.now);
+    store(&mut f, &[remote], false);
+    let cached = emails(&f).remove(0);
+    for (name, role, expected) in [
+        ("存档", None, FolderRole::Other),
+        ("存档", Some(EwsFolderRole::Archive), FolderRole::Archive),
+        ("Renamed", Some(EwsFolderRole::Archive), FolderRole::Archive),
+        ("Renamed", None, FolderRole::Other),
+    ] {
+        folder.name = name.into();
+        folder.role = role;
+        let records = folder_records(std::slice::from_ref(&folder));
+        assert!(
+            f.service
+                .store_folders(&f.target.account_id, &f.target.mailbox_source_id, &records)
+                .unwrap()
+        );
+        let stored = f
+            .service
+            .mail_folders(&f.target.account_id)
+            .unwrap()
+            .remove(0);
+        assert_eq!(stored.id, f.target.folder_id);
+        assert_eq!(stored.name, name);
+        assert_eq!(stored.role, expected);
+        assert_eq!(emails(&f)[0].id, cached.id);
+    }
+}
+
+#[test]
 fn ews_polling_preserves_local_pending_flags_and_never_downloads_a_body() {
     let mut f = fixture();
     let remote = item("one", f.now);

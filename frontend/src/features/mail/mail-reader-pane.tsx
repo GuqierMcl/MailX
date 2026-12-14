@@ -70,7 +70,7 @@ export type MailReaderPaneProps = {
   onRespond: (emailId: string, kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
   onDelete: (email: EmailSummary) => void
   onRemoveLocal: (email: EmailSummary) => void
-  onArchive: (email: EmailSummary, archive: boolean) => void
+  onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze: (email: EmailSummary, until: Date) => void
   onUnsnooze: (email: EmailSummary) => void
   weekStartsOn?: WeekStartsOn

@@ -4,9 +4,8 @@ import type { Folder, FolderRole, MailTag } from '@/generated/accounts'
 /**
  * What the island shows: the Now page (now-page.md), one account folder, a role across all accounts, starred
  * mail across all accounts, the two local views that hold unfinished mail
- * (sending.md section 7), or the locally archived inbox mail of one account (or
- * of all). `archived` is the local archive, not the server's `archive` folder,
- * which is an ordinary `folder`.
+ * (sending.md section 7), or the archive of one or all accounts. The
+ * archive opens locally unless the user explicitly picks the Exchange source.
  */
 export type Mailbox =
   | { kind: 'now' }
@@ -15,7 +14,7 @@ export type Mailbox =
   | { kind: 'unread' }
   | { kind: 'starred' }
   | { kind: 'snoozed'; accountId: string | null }
-  | { kind: 'archived'; accountId: string | null }
+  | { kind: 'archived'; accountId: string | null; source?: 'server' }
   | { kind: 'blocked' }
   | { kind: 'tag'; tagId: string }
   | { kind: 'drafts' }
@@ -25,8 +24,6 @@ export const UNIFIED_TITLES: Record<FolderRole, string> = {
   get inbox() { return t('mail:allInboxes') },
   get drafts() { return t('mail:allDrafts') },
   get sent() { return t('mail:allSent') },
-  // Never selected: server archive folders are listed per account, and the one
-  // archive the user sees across accounts is the local one.
   get archive() { return t('mail:allArchived') },
   get junk() { return t('mail:allJunk') },
   get trash() { return t('mail:allTrash') },
@@ -60,7 +57,7 @@ export function mailboxTitle(mailbox: Mailbox, tags?: readonly MailTag[], profil
     case 'unread': return t('mail:allUnread')
     case 'starred': return t('mail:starredView')
     case 'snoozed': return mailbox.accountId ? t('mail:snoozedFolder') : t('mail:allSnoozed')
-    case 'archived': return mailbox.accountId || profileScoped ? t('mail:archivedFolder') : t('mail:allArchived')
+    case 'archived': return mailbox.source === 'server' ? t('mail:serverArchive') : mailbox.accountId || profileScoped ? t('mail:archivedFolder') : t('mail:allArchived')
     case 'blocked': return t('mail:blockedView')
     case 'tag': return tags?.find((tag) => tag.id === mailbox.tagId)?.name ?? t('mail:tagsGroup')
     case 'drafts': return t('mail:drafts')
