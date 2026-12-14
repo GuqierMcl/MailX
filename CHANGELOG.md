@@ -13,6 +13,26 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-14
+
+### 🚀 Feature
+
+- Add an All Unread view accessible from the sidebar and command palette to browse unread messages across Inbox, custom folders and server Archive folders within the active Profile (excluding Spam, Trash, Drafts, Sent, Blocked, Snoozed and locally archived mail) with search, pagination and select-all support. / 新增「全部未读」视图，可从侧边栏与命令面板跨文件夹汇总当前邮箱分组内收件箱、自定义文件夹与服务器归档中的未读邮件（自动排除垃圾邮件、已删除、草稿、已发送、已屏蔽、延后中及本机已归档邮件），支持搜索、分页与全选并在打开邮件后保留列表位置。 ([#518](https://github.com/GuqierMcl/MailX/pull/518))
+- Add a compact attachment count button and hover/popover attachment list in the message card header so you can inspect, preview images, save, save as or download all non-inline attachments as a ZIP without scrolling to the bottom of long emails. / 在邮件卡片信头右侧新增附件数量胶囊按钮与悬浮附件列表，无需滚至长邮件底部即可查看、预览图片、保存、另存为或打包 ZIP 下载非内嵌附件。 ([#530](https://github.com/GuqierMcl/MailX/pull/530))
+- Add Kimi Code and ZCode one-click client presets under Settings → MCP to configure, safely update or cleanly remove MailX from their user-level MCP configuration files. / 在「设置 → MCP」的接入智能体中新增 Kimi Code 与 ZCode 一键接入预设，支持自动写入、安全更新与干净移除用户级 MCP 配置。 ([#522](https://github.com/GuqierMcl/MailX/pull/522), [#523](https://github.com/GuqierMcl/MailX/pull/523))
+
+### ✨ Optimization
+
+- Improve local mailbox database concurrency and write flushing so browsing, searching and switching messages stay responsive during background sync, indexing and draft auto-save while keeping full durability on critical operations such as sending mail. / 优化本地邮件库并发读取与写入落盘策略，大幅降低后台同步、全文索引与草稿自动保存期间的界面卡顿，同时在发信等关键操作上保持严格持久化。 ([#513](https://github.com/GuqierMcl/MailX/pull/513), [#514](https://github.com/GuqierMcl/MailX/pull/514))
+- Add automatic backoff retries for transient network errors when fetching message bodies on demand, and allow the reader to recover cleanly after a short cooldown instead of staying stuck on temporary disconnects. / 为按需加载邮件正文增加瞬态网络波动自动退避重试，并在短暂冷却后自动恢复加载，减少临时断连导致的正文加载失败。 ([#406](https://github.com/GuqierMcl/MailX/pull/406))
+
+### 🩹 Fixed
+
+- Fix message bodies occasionally failing to download or parse when opening an uncached email with "Mark as read on open" enabled due to unsolicited IMAP flag notifications arriving alongside the body fetch. / 修复开启「打开邮件时自动标为已读」后，首次打开未缓存邮件时因服务器同时推送标记通知而偶发正文下载或解析失败的问题。 ([#524](https://github.com/GuqierMcl/MailX/pull/524))
+- Fix accounts on providers such as Aliyun Enterprise Mail repeatedly reporting sync errors when non-Inbox folders reject being opened by isolating unreadable folders and cooling them down per sync cycle without affecting normal folders. / 修复部分邮箱服务商（如阿里企业邮箱）包含无法打开的非收件箱目录时导致整账号持续报错并反复重试的问题，现隔离此类目录并在同步周期内冷却跳过，不影响收件箱与其余正常文件夹。 ([#528](https://github.com/GuqierMcl/MailX/pull/528))
+- Fix Windows taskbar badges and system tray icons/tooltips continuing to show stale unread counts after all unread mail is cleared, including while hidden in the background or after taskbar recreation. / 修复 Windows 端未读邮件清零后（包括窗口隐藏到后台或任务栏重建后），任务栏角标与系统托盘图标和提示仍显示旧未读数字的问题。 ([#519](https://github.com/GuqierMcl/MailX/pull/519), [#520](https://github.com/GuqierMcl/MailX/pull/520))
+- Fix notification toasts (such as delete undo prompts) freezing their countdown while minimized to the tray or unfocused and piling up with expired undo actions when returning to the window. / 修复窗口最小化到托盘或失焦时，删除撤销等提示条倒计时被冻结、恢复窗口后堆叠滞留且撤销失效的问题，现按真实时间自动过期清理。 ([#529](https://github.com/GuqierMcl/MailX/pull/529))
+
 ## [0.9.1] - 2026-12-12
 
 ### 🚀 Feature
@@ -563,7 +583,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/GuqierMcl/MailX/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/GuqierMcl/MailX/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/GuqierMcl/MailX/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/GuqierMcl/MailX/compare/v0.7.1...v0.8.0
