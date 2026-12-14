@@ -29,7 +29,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { AttachmentList } from './attachment-list'
 import { BodyDocument, BodySkeleton } from './body-document'
 import { DecryptedBody, OpenPgpNotice } from './openpgp/openpgp-panel'
-import { looksOpenPgp, useOpenPgpMessage } from './openpgp/use-openpgp-message'
+import { looksOpenPgp, toOpenPgpAttachmentSummaries, useOpenPgpMessage } from './openpgp/use-openpgp-message'
 import { ImageDetailsSlot } from './image-status'
 import { formatScheduledTime } from './format'
 import type { AddressActions } from './address-popover'
@@ -485,6 +485,8 @@ function EmailCardContent({
               addressActions={props.addressActions}
               onMailto={props.onMailto}
               setImageDetailsSlot={setImageDetailsSlot}
+              attachmentsOverride={decrypted ? toOpenPgpAttachmentSummaries(decrypted) : undefined}
+              saveOneAttachment={decrypted ? (attachment, options) => props.client.saveOpenPgpAttachment(summary.id, Number(attachment.id), options) : undefined}
             />
 
             <div className="flex flex-col gap-2 pb-1 text-sm">
