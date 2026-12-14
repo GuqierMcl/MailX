@@ -1011,7 +1011,7 @@ mod tests {
         let locations = locations(dir.path());
         let path = locations.path(McpAgentId::KimiCode).unwrap().unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "{\"mcpServers\":{\"mailx\":{\"command\":\"old\",\"args\":[],\"url\":\"https://old.example/mcp\",\"enabled\":false,\"enabledTools\":[\"mailx_mail_search\"]}}}").unwrap();
+        std::fs::write(&path, "{\"mcpServers\":{\"mailx\":{\"command\":\"old\",\"args\":[],\"url\":\"https://old.example/mcp\",\"bearerTokenEnvVar\":\"KIMI_TOKEN\",\"environment_id\":\"remote-box\",\"enabled\":false,\"enabledTools\":[\"mailx_mail_search\"]}}}").unwrap();
         assert_eq!(
             describe(McpAgentId::KimiCode, &config(), Some(&locations)).configuration,
             "conflict"
@@ -1025,9 +1025,14 @@ mod tests {
             Ok("configured")
         );
         let out = std::fs::read_to_string(&path).unwrap();
-        assert!(!out.contains("url"));
-        assert!(out.contains("\"enabled\": true"));
-        assert!(out.contains("mailx_mail_search"));
+        let saved = current_entry(McpAgentId::KimiCode, &out).unwrap().unwrap();
+        assert!(saved.get("url").is_none());
+        assert!(saved.get("bearerTokenEnvVar").is_none());
+        assert!(saved.get("environment_id").is_none());
+        assert_eq!(saved["enabled"], Value::Bool(true));
+        assert_eq!(saved["enabledTools"], json!(["mailx_mail_search"]));
+        assert_eq!(saved["command"], config().command);
+        assert_eq!(saved["args"], json!(config().args));
         assert_eq!(
             describe(McpAgentId::KimiCode, &config(), Some(&locations)).configuration,
             "configured"
@@ -1060,6 +1065,18 @@ mod tests {
             })
             .is_err()
         );
+        assert!(
+            resolve_kimi_code_path(home, |key| {
+                (key == "KIMI_CODE_HOME").then(|| "~/kimi".into())
+            })
+            .is_err()
+        );
+        assert!(
+            resolve_kimi_code_path(home, |key| {
+                (key == "KIMI_CODE_HOME").then(|| "  ".into())
+            })
+            .is_err()
+        );
         let mut locations = locations(home);
         locations.kimi_code = Err(());
         let agent = describe(McpAgentId::KimiCode, &config(), Some(&locations));
@@ -1068,7 +1085,7 @@ mod tests {
         assert!(agent.config_path.is_none());
         assert_eq!(
             modify(McpAgentId::KimiCode, &config(), &locations, true, false),
-            Ok("unavailable")
+            Err(())
         );
         assert_eq!(
             describe(McpAgentId::Codex, &config(), Some(&locations)).configuration,

@@ -17,13 +17,15 @@ describe('desktop client boundary', () => {
     await client.getMcpAgents()
     await client.setupMcpAgent('openCode')
     await client.setupMcpAgent('codex', true)
+    await client.setupMcpAgent('kimiCode')
     await client.removeMcpAgent('openCode')
     await client.diagnoseMcp()
     expect(invoke).toHaveBeenNthCalledWith(1, 'mcp_agents', undefined)
     expect(invoke).toHaveBeenNthCalledWith(2, 'mcp_agent_setup', { id: 'openCode', replace: false })
     expect(invoke).toHaveBeenNthCalledWith(3, 'mcp_agent_setup', { id: 'codex', replace: true })
-    expect(invoke).toHaveBeenNthCalledWith(4, 'mcp_agent_remove', { id: 'openCode' })
-    expect(invoke).toHaveBeenNthCalledWith(5, 'mcp_diagnose', undefined)
+    expect(invoke).toHaveBeenNthCalledWith(4, 'mcp_agent_setup', { id: 'kimiCode', replace: false })
+    expect(invoke).toHaveBeenNthCalledWith(5, 'mcp_agent_remove', { id: 'openCode' })
+    expect(invoke).toHaveBeenNthCalledWith(6, 'mcp_diagnose', undefined)
   })
 
   it('manages login startup through host commands with no caller-supplied paths', async () => {
