@@ -70,4 +70,20 @@ describe('quiet retryable failures', () => {
     })
     expect(visibleSyncFailure(sync, NOW)?.code).toBe('protocol')
   })
+
+  it('does not let an isolated folderUnavailable failure backdate a young transient account failure', () => {
+    const unavailable = { code: 'folderUnavailable' as const, message: '邮箱服务器拒绝访问此文件夹。', detail: null, willRetry: true }
+    const sync = exampleSyncState({
+      phase: 'failed',
+      failure: network,
+      failureSince: ago(1_000),
+      folders: [
+        exampleFolderSyncState('inbox', { phase: 'idle' }),
+        exampleFolderSyncState('shared', { phase: 'failed', failure: unavailable, failureSince: ago(QUIET_FOR_MS * 10) }),
+      ],
+    })
+    expect(failingSince(sync)).toBe(ago(1_000))
+    expect(visibleSyncFailure(sync, NOW)).toBeNull()
+    expect(visibleFolderFailure(sync.folders[1], NOW)).toEqual(unavailable)
+  })
 })

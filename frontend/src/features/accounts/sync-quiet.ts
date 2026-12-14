@@ -31,7 +31,7 @@ function elapsed(since: string | null, now: number): number | null {
 /** The oldest `failureSince` among the folders currently failing. */
 export function oldestFolderFailure(states: FolderSyncState[]): string | null {
   return states
-    .filter((folder) => folder.phase === 'failed' && folder.failureSince)
+    .filter((folder) => folder.phase === 'failed' && folder.failureSince && folder.failure?.code !== 'folderUnavailable')
     .map((folder) => folder.failureSince!)
     .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null
 }
