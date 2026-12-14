@@ -401,6 +401,7 @@ fn server_error(code: &str) -> EwsError {
         | "ErrorChangeKeyRequired"
         | "ErrorInvalidChangeKey"
         | "ErrorIrresolvableConflict"
+        | "ErrorInvalidExtendedProperty"
         | "ErrorInvalidPropertyRequest"
         | "ErrorInvalidPropertyForOperation"
         | "ErrorInvalidIdMalformed"
@@ -600,7 +601,8 @@ pub(super) fn archive_entries(
             Err(EwsError::Server { code })
                 if matches!(
                     code.as_str(),
-                    "ErrorInvalidPropertyRequest"
+                    "ErrorInvalidExtendedProperty"
+                        | "ErrorInvalidPropertyRequest"
                         | "ErrorInvalidPropertyForOperation"
                         | "ErrorInvalidRequest"
                 ) =>

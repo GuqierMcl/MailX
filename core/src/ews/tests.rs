@@ -798,6 +798,7 @@ async fn primary_archive_is_optional_and_based_on_identity() {
         ),
         (error("ErrorInvalidPropertyForOperation"), None),
         (error("ErrorInvalidPropertyRequest"), None),
+        (error("ErrorInvalidExtendedProperty"), None),
         (error("ErrorFolderNotFound"), None),
         (error("ErrorAccessDenied"), None),
         ("<broken".into(), None),
@@ -816,7 +817,6 @@ async fn primary_archive_is_optional_and_based_on_identity() {
                 ("sent", "Root"),
                 ("nested", "a"),
                 ("orphan", "unknown"),
-                ("Root", "Root"),
                 ("drafts", "other"),
                 ("deleted", "other"),
                 ("junk", "other"),
@@ -879,15 +879,119 @@ async fn primary_archive_is_optional_and_based_on_identity() {
         let folders = result.unwrap();
         assert_eq!(folders[0].role, Some(EwsFolderRole::Inbox));
         assert_eq!(folders[3].role, Some(EwsFolderRole::Sent));
-        assert_eq!(folders[7].role, Some(EwsFolderRole::Drafts));
-        assert_eq!(folders[8].role, Some(EwsFolderRole::Deleted));
-        assert_eq!(folders[9].role, Some(EwsFolderRole::Junk));
+        assert_eq!(folders[6].role, Some(EwsFolderRole::Drafts));
+        assert_eq!(folders[7].role, Some(EwsFolderRole::Deleted));
+        assert_eq!(folders[8].role, Some(EwsFolderRole::Junk));
         let archives: Vec<_> = folders
             .iter()
             .filter(|f| f.role == Some(EwsFolderRole::Archive))
             .map(|f| f.id.as_str())
             .collect();
         assert_eq!(archives, expected.into_iter().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn invalid_extended_property_is_only_optional_for_archive_discovery() {
+    let error = batch(
+        "GetFolder",
+        r#"<m:GetFolderResponseMessage ResponseClass="Error"><m:ResponseCode>ErrorInvalidExtendedProperty</m:ResponseCode></m:GetFolderResponseMessage>"#,
+    );
+    assert_eq!(
+        soap::check(error.as_bytes(), "GetFolderResponseMessage"),
+        Err(EwsError::Server {
+            code: "ErrorInvalidExtendedProperty".into()
+        })
+    );
+    assert_eq!(
+        soap::archive_entries(error.as_bytes(), "in", "Root", &["a"]),
+        Ok(None)
+    );
+}
+
+fn archive_folder(id: &str, parent: &str) -> EwsFolder {
+    EwsFolder {
+        id: id.into(),
+        parent_id: Some(parent.into()),
+        name: id.into(),
+        role: (id == "in").then_some(EwsFolderRole::Inbox),
+        total: 0,
+        unread: 0,
+    }
+}
+
+#[tokio::test]
+async fn primary_archive_rejects_a_root_returned_as_its_own_descendant() {
+    for parent in ["Root", "a"] {
+        let folders = [
+            archive_folder("in", "Root"),
+            archive_folder("a", "Root"),
+            archive_folder("Root", parent),
+        ];
+        // A corrupt root must be rejected before even sending an optional request.
+        let (stream, peer) = tokio::io::duplex(8192);
+        drop(peer);
+        let mut client = EwsClient::test_stream(Box::new(stream)).await;
+        assert_eq!(
+            client.primary_archive(&folders).await,
+            Ok(None),
+            "Root -> {parent}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn primary_archive_requires_consistent_complete_batches() {
+    let mut folders = vec![archive_folder("in", "Root")];
+    folders.extend((0..101).map(|i| archive_folder(&format!("a{i}"), "Root")));
+    let page = |range: std::ops::Range<usize>, hit: usize| {
+        let mut messages = folder_result("in", &archive_property("0x35FF", "AQI="));
+        messages.push_str(&folder_result("Root", ""));
+        for i in range {
+            messages.push_str(&folder_result(
+                &format!("a{i}"),
+                &archive_property("0x0FFF", if i == hit { "AQI=" } else { "AwQ=" }),
+            ));
+        }
+        batch("GetFolder", &messages)
+    };
+    for (second, expected) in [
+        (page(100..101, 0), Ok(Some("a0".to_owned()))),
+        (page(100..101, 100), Ok(None)),
+        (page(100..101, 0).replace("AQI=", "BQY="), Ok(None)),
+        (
+            batch(
+                "GetFolder",
+                r#"<m:GetFolderResponseMessage ResponseClass="Error"><m:ResponseCode>ErrorInvalidExtendedProperty</m:ResponseCode></m:GetFolderResponseMessage>"#,
+            ),
+            Ok(None),
+        ),
+        (
+            batch(
+                "GetFolder",
+                r#"<m:GetFolderResponseMessage ResponseClass="Error"><m:ResponseCode>ErrorAccessDenied</m:ResponseCode></m:GetFolderResponseMessage>"#,
+            ),
+            Err(EwsError::Authentication),
+        ),
+        ("<broken".into(), Err(EwsError::Protocol)),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let first = page(0..100, 0);
+        let server = tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            for (response, count) in [(first, 100), (second, 1)] {
+                let (_, request) = read_request(&mut peer).await;
+                let request = String::from_utf8(request).unwrap();
+                assert_eq!(request.matches("<t:FolderId ").count(), count);
+                assert_eq!(request.contains(r#"Id="a100""#), count == 1);
+                reply(&mut peer, "200 OK", "", &response).await;
+            }
+        });
+        let mut client =
+            EwsClient::test_stream(Box::new(TcpStream::connect(address).await.unwrap())).await;
+        assert_eq!(client.primary_archive(&folders).await, expected);
+        server.await.unwrap();
     }
 }
 

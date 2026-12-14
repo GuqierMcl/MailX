@@ -565,6 +565,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     accounts.filter(({ id }) => (workspaceAccountIds === null || workspaceAccountIds.includes(id)) && (!selectedAccountId || id === selectedAccountId))
       .map((account) => [account.id, account.mailboxSourceId]).sort(),
   ])
+  // A cached archive may replace another without passing through a loading state.
+  // Keep the header mounted when switching sources, but discard the previous row UI
+  // and ignore any sender lookup that was started from it.
+  const archiveScope = archivedView ? JSON.stringify([sourceIdentity, selectedAccountId]) : undefined
+  useLayoutEffect(() => {
+    contactOpenSeq.current += 1
+    if (archiveScope) liveScroll.current = 0
+  }, [archiveScope])
   const currentSyncStates = Object.fromEntries(accounts.flatMap((account) => {
     const state = syncStates[account.id]
     return state?.mailboxSourceId === account.mailboxSourceId ? [[account.id, state]] : []
@@ -2500,6 +2508,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               }}
               sentView={sentView}
               unreadView={unreadView && !contactView}
+              archiveScope={archiveScope}
               archiveSource={archivedView && !contactView && serverFolders.length > 0 ? {
                 value: serverArchive ? 'server' : 'local',
                 onChange: (value) => showMailbox({ kind: 'archived', accountId: selectedAccountId, source: value === 'server' ? 'server' : undefined }),

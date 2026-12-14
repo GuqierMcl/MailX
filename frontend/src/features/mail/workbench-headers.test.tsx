@@ -72,6 +72,47 @@ const rows = () => within(screen.getByRole('list', { name: '邮件列表' })).ge
 const listedRows = () => screen.queryAllByRole('listitem').filter((row) => row.closest('[aria-label="邮件列表"]'))
 
 describe('synced inbox headers', () => {
+  it('discards the server menu and scroll on fallback to a cached local archive', async () => {
+    const { client, emit } = setup()
+    client.listAccounts.mockResolvedValue([exampleEwsAccount(account)])
+    const archive = { ...inbox, id: 'server', role: 'archive' as const, name: 'Stored' }
+    client.listFolders.mockResolvedValue([inbox, archive])
+    const local = email('local', { archived: true })
+    const remote = email('remote', { folderId: archive.id })
+    client.listEmails.mockImplementation(async (query) => query.folderRole === 'archive'
+      ? page([remote]) : query.archive === 'only' ? page([local]) : page())
+    render(withTitleBar(<Workbench client={client} />))
+    await userEvent.click(await screen.findByRole('button', { name: '更多' }))
+    await userEvent.click(screen.getByRole('button', { name: '归档' }))
+    await screen.findByText(local.subject)
+    await userEvent.click(screen.getByRole('tab', { name: '服务器' }))
+    await screen.findByText(remote.subject)
+
+    // Let a sender lookup outlive the archive where it started.
+    const lookup = deferred<Awaited<ReturnType<typeof client.inspectContactAggregation>>>()
+    const preview = await client.inspectContactAggregation.getMockImplementation()!(remote.from.address, remote.from.name)
+    client.inspectContactAggregation.mockReturnValueOnce(lookup.promise)
+    fireEvent.contextMenu(rows()[0])
+    await userEvent.click(await screen.findByRole('menuitem', { name: '查看此联系人的邮件' }))
+    expect(client.inspectContactAggregation).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '邮件菜单' })).not.toBeInTheDocument())
+    const viewport = () => screen.getByRole('list', { name: '邮件列表' }).closest('[data-slot="scroll-area-viewport"]')!
+    viewport().scrollTop = 80
+    fireEvent.contextMenu(rows()[0])
+    const menu = await screen.findByRole('menu', { name: '邮件菜单' })
+    expect(within(menu).getByRole('menuitem', { name: '删除' })).toBeInTheDocument()
+    client.listFolders.mockResolvedValue([inbox, { ...archive, role: 'other' }])
+    emit(exampleSyncState({ sequence: 2, folderRevision: 1 }))
+    await screen.findByText(local.subject)
+    expect(menu).not.toBeInTheDocument()
+    expect(viewport().scrollTop).toBe(0)
+    await act(async () => lookup.resolve(preview))
+    expect(screen.queryByText(remote.subject)).not.toBeInTheDocument()
+    expect(client.listEmails.mock.calls.some(([query]) => query.fromAddress)).toBe(false)
+    expect(client.setFlag).not.toHaveBeenCalled()
+    expect(client.deleteEmails).not.toHaveBeenCalled()
+  })
+
   it('drops late server pages and selection on archive fallback, even when the folder returns', async () => {
     const { client, emit } = setup()
     client.listAccounts.mockResolvedValue([exampleEwsAccount(account)])

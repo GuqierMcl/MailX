@@ -144,6 +144,8 @@ type EmailListProps = Pick<
   sentView?: boolean
   /** All Unread already filters every tab to unread messages. */
   unreadView?: boolean
+  /** Remount only the rows (including their context menu) when the archive scope changes. */
+  archiveScope?: string
   archiveSource?: { value: 'local' | 'server'; onChange: (value: 'local' | 'server') => void }
   /** The local Blocked Senders view: offers Unblock and hides the priority filter. */
   blockedView?: boolean
@@ -446,7 +448,7 @@ export function EmailList(props: EmailListProps) {
       {selecting && selection?.truncated && (
         <p className="-mt-1 shrink-0 px-4 pb-1 text-xs text-muted-foreground">{t('mail:selectionLimit')}</p>
       )}
-      <EmailRows {...props} filter={props.unreadView && filter === 'all' ? 'unread' : filter} selection={selectionActions ? selection : undefined} />
+      <EmailRows key={props.archiveScope} {...props} filter={props.unreadView && filter === 'all' ? 'unread' : filter} selection={selectionActions ? selection : undefined} />
     </Tabs>
   )
 }
