@@ -252,7 +252,7 @@ The Sent folder shows a local copy until MailX matches it to the provider's save
 MailX includes a local MCP server, separate from its built-in AI assistant. MCP is off by default.
 
 1. Open Settings → MCP, turn it on and read the authorization confirmation. The master switch gives connected local clients reading, mail organizing, draft and local file attachment management, attachment export, and direct sending for all accounts, **with no per-message send confirmation**.
-2. Under Connect an agent, choose your client. Claude Code, Codex, OpenCode and Hermes use personal configurations; Cursor and Trae open their official import flow, which you finish in the client. Existing unrelated settings are preserved. A conflicting MailX entry requires an explicit replacement.
+2. Under Connect an agent, choose your client. Claude Code, Codex, OpenCode, Hermes and Kimi Code use personal configurations; Cursor and Trae open their official import flow, which you finish in the client. Existing unrelated settings are preserved. A conflicting MailX entry requires an explicit replacement.
 3. Reload the client if needed, then use Check MailX connection to check the bridge and tool list. Configuration added and a successful check do not mean the client is connected: actual sessions appear in the server's connected-client list, using names reported by the clients.
 4. Keep MailX running. MCP keeps working when the main window is closed and the app stays in the background. Fully quitting the app or turning MCP off makes the client connection unavailable. Turning MCP off does not cancel queued sends; handle those in the outbox.
 

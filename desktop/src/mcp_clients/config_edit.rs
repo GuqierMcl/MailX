@@ -25,6 +25,8 @@ pub(super) const REMOTE_FIELDS: &[&str] = &[
     "http_headers_helper",
     "bearer_token_env_var",
     "bearerToken",
+    "bearerTokenEnvVar",
+    "environment_id",
     "oauth",
     "auth",
     "ssl_verify",

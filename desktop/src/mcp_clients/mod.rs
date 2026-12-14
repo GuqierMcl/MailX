@@ -27,15 +27,17 @@ pub(crate) enum McpAgentId {
     OpenCode,
     Hermes,
     Trae,
+    KimiCode,
     DeepseekHarness,
 }
-const AGENTS: [McpAgentId; 7] = [
+const AGENTS: [McpAgentId; 8] = [
     McpAgentId::ClaudeCode,
     McpAgentId::Codex,
     McpAgentId::Cursor,
     McpAgentId::OpenCode,
     McpAgentId::Hermes,
     McpAgentId::Trae,
+    McpAgentId::KimiCode,
     McpAgentId::DeepseekHarness,
 ];
 
@@ -66,6 +68,25 @@ struct Locations {
     codex: PathBuf,
     opencode: PathBuf,
     hermes: Result<PathBuf, ()>,
+    kimi_code: Result<PathBuf, ()>,
+}
+
+fn resolve_kimi_code_path(
+    home: &std::path::Path,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, ()> {
+    let Some(custom) = env("KIMI_CODE_HOME").filter(|v| !v.is_empty()) else {
+        return Ok(home.join(".kimi-code").join("mcp.json"));
+    };
+    let text = custom.to_string_lossy();
+    if text.trim() != text || text.contains('$') || text.contains('%') {
+        return Err(());
+    }
+    let dir = PathBuf::from(custom);
+    if !dir.is_absolute() {
+        return Err(());
+    }
+    Ok(dir.join("mcp.json"))
 }
 
 fn resolve_hermes_path(
@@ -146,11 +167,13 @@ impl Locations {
             return Err(());
         }
         let hermes = resolve_hermes_path(&home, cfg!(windows), |key| std::env::var_os(key));
+        let kimi_code = resolve_kimi_code_path(&home, |key| std::env::var_os(key));
         Ok(Self {
             home,
             codex,
             opencode: config.join("opencode"),
             hermes,
+            kimi_code,
         })
     }
     fn path(&self, id: McpAgentId) -> Result<Option<PathBuf>, ()> {
@@ -174,6 +197,7 @@ impl Locations {
                 Some(if json.exists() { json } else { jsonc })
             }
             McpAgentId::Hermes => Some(self.hermes.clone()?),
+            McpAgentId::KimiCode => Some(self.kimi_code.clone()?),
             _ => None,
         })
     }
@@ -317,6 +341,11 @@ fn describe(id: McpAgentId, config: &McpClientConfig, locations: Option<&Locatio
             "Trae",
             "deeplink",
             "https://docs.trae.ai/ide/mcp-server-install-links",
+        ),
+        McpAgentId::KimiCode => (
+            "Kimi Code",
+            "config",
+            "https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html",
         ),
         McpAgentId::DeepseekHarness => (
             "DeepSeek Harness",
@@ -619,6 +648,7 @@ mod tests {
             codex: home.join(".codex"),
             opencode: home.join(".config/opencode"),
             hermes: Ok(home.join(".hermes/config.yaml")),
+            kimi_code: Ok(home.join(".kimi-code/mcp.json")),
         }
     }
     #[test]
@@ -920,5 +950,146 @@ mod tests {
         );
         std::fs::write(home.join(".hermes/active_profile"), "work\n").unwrap();
         assert!(resolve_hermes_path(home, false, |_| None).is_err());
+    }
+    #[test]
+    fn kimi_code_writes_user_level_mcp_json_and_removes_only_mailx() {
+        let dir = tempfile::tempdir().unwrap();
+        let locations = locations(dir.path());
+        let path = locations.path(McpAgentId::KimiCode).unwrap().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "{ // keep\n  \"mcpServers\": {\"other\": {\"command\": \"other\"}}\n}\n",
+        )
+        .unwrap();
+        let agent = describe(McpAgentId::KimiCode, &config(), Some(&locations));
+        assert_eq!(agent.configuration, "missing");
+        assert!(
+            agent
+                .config_path
+                .as_deref()
+                .is_some_and(|path| path.starts_with('~') && path.ends_with("mcp.json"))
+        );
+        assert_eq!(
+            agent.snippet,
+            serde_json::to_string_pretty(
+                &json!({"mcpServers":{"mailx":entry(&config(), McpAgentId::KimiCode)}})
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            modify(McpAgentId::KimiCode, &config(), &locations, false, false),
+            Ok("configured")
+        );
+        let added = std::fs::read_to_string(&path).unwrap();
+        assert!(added.contains("// keep"));
+        assert!(added.contains("\"other\""));
+        assert_eq!(
+            current_entry(McpAgentId::KimiCode, &added).unwrap(),
+            Some(entry(&config(), McpAgentId::KimiCode))
+        );
+        assert_eq!(
+            describe(McpAgentId::KimiCode, &config(), Some(&locations)).configuration,
+            "configured"
+        );
+        assert_eq!(
+            modify(McpAgentId::KimiCode, &config(), &locations, false, false),
+            Ok("unchanged")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), added);
+        assert_eq!(
+            modify(McpAgentId::KimiCode, &config(), &locations, false, true),
+            Ok("removed")
+        );
+        let removed = std::fs::read_to_string(&path).unwrap();
+        assert!(removed.contains("\"other\""));
+        assert_eq!(current_entry(McpAgentId::KimiCode, &removed), Ok(None));
+    }
+    #[test]
+    fn kimi_code_repairs_remote_entries_without_losing_tool_policies() {
+        let dir = tempfile::tempdir().unwrap();
+        let locations = locations(dir.path());
+        let path = locations.path(McpAgentId::KimiCode).unwrap().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{\"mcpServers\":{\"mailx\":{\"command\":\"old\",\"args\":[],\"url\":\"https://old.example/mcp\",\"bearerTokenEnvVar\":\"KIMI_TOKEN\",\"environment_id\":\"remote-box\",\"enabled\":false,\"enabledTools\":[\"mailx_mail_search\"]}}}").unwrap();
+        assert_eq!(
+            describe(McpAgentId::KimiCode, &config(), Some(&locations)).configuration,
+            "conflict"
+        );
+        assert_eq!(
+            modify(McpAgentId::KimiCode, &config(), &locations, false, false),
+            Ok("conflict")
+        );
+        assert_eq!(
+            modify(McpAgentId::KimiCode, &config(), &locations, true, false),
+            Ok("configured")
+        );
+        let out = std::fs::read_to_string(&path).unwrap();
+        let saved = current_entry(McpAgentId::KimiCode, &out).unwrap().unwrap();
+        assert!(saved.get("url").is_none());
+        assert!(saved.get("bearerTokenEnvVar").is_none());
+        assert!(saved.get("environment_id").is_none());
+        assert_eq!(saved["enabled"], Value::Bool(true));
+        assert_eq!(saved["enabledTools"], json!(["mailx_mail_search"]));
+        assert_eq!(saved["command"], config().command);
+        assert_eq!(saved["args"], json!(config().args));
+        assert_eq!(
+            describe(McpAgentId::KimiCode, &config(), Some(&locations)).configuration,
+            "configured"
+        );
+    }
+    #[test]
+    fn kimi_code_path_respects_home_override_without_hiding_other_clients() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert_eq!(
+            resolve_kimi_code_path(home, |_| None),
+            Ok(home.join(".kimi-code/mcp.json"))
+        );
+        let custom = home.join("custom-kimi");
+        assert_eq!(
+            resolve_kimi_code_path(home, |key| {
+                (key == "KIMI_CODE_HOME").then(|| custom.as_os_str().to_owned())
+            }),
+            Ok(custom.join("mcp.json"))
+        );
+        assert!(
+            resolve_kimi_code_path(home, |key| {
+                (key == "KIMI_CODE_HOME").then(|| "relative/kimi".into())
+            })
+            .is_err()
+        );
+        assert!(
+            resolve_kimi_code_path(home, |key| {
+                (key == "KIMI_CODE_HOME").then(|| "$HOME/kimi".into())
+            })
+            .is_err()
+        );
+        assert!(
+            resolve_kimi_code_path(home, |key| {
+                (key == "KIMI_CODE_HOME").then(|| "~/kimi".into())
+            })
+            .is_err()
+        );
+        assert!(
+            resolve_kimi_code_path(home, |key| {
+                (key == "KIMI_CODE_HOME").then(|| "  ".into())
+            })
+            .is_err()
+        );
+        let mut locations = locations(home);
+        locations.kimi_code = Err(());
+        let agent = describe(McpAgentId::KimiCode, &config(), Some(&locations));
+        assert_eq!(agent.configuration, "unavailable");
+        assert!(!agent.available);
+        assert!(agent.config_path.is_none());
+        assert_eq!(
+            modify(McpAgentId::KimiCode, &config(), &locations, true, false),
+            Err(())
+        );
+        assert_eq!(
+            describe(McpAgentId::Codex, &config(), Some(&locations)).configuration,
+            "missing"
+        );
     }
 }

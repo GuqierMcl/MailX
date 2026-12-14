@@ -51,7 +51,7 @@ describe('settings dialog navigation', () => {
 describe('MCP settings page', () => {
   it('lists all requested agents and keeps manual setup explicit', async () => {
     const { client } = renderMcp()
-    for (const name of ['Claude Code', 'Codex', 'Cursor', 'OpenCode', 'Hermes', 'Trae', 'DeepSeek Harness']) {
+    for (const name of ['Claude Code', 'Codex', 'Cursor', 'OpenCode', 'Hermes', 'Trae', 'Kimi Code', 'DeepSeek Harness']) {
       expect(await screen.findByText(name)).toBeInTheDocument()
     }
     expect(screen.queryByRole('button', { name: '接入 DeepSeek Harness' })).not.toBeInTheDocument()
@@ -183,6 +183,8 @@ describe('MCP settings page', () => {
     expect(JSON.parse(writeText.mock.calls.at(-1)![0] as string)).toMatchObject({ mcp: { servers: { mailx: { type: 'local', command: ['/opt/MailX/mailx-mcp', '--discovery', '/data/mcp-discovery.json'] } } } })
     await userEvent.click(screen.getByRole('button', { name: '复制 Hermes 配置' }))
     expect(writeText).toHaveBeenLastCalledWith('mcp_servers:\n  mailx:\n    command: "/opt/MailX/mailx-mcp"\n    args:\n      - "--discovery"\n      - "/data/mcp-discovery.json"\n')
+    await userEvent.click(screen.getByRole('button', { name: '复制 Kimi Code 配置' }))
+    expect(JSON.parse(writeText.mock.calls.at(-1)![0] as string)).toEqual(JSON.parse(SNIPPET))
   })
 
   it('sets up and removes Hermes and disables automatic setup when unavailable', async () => {
@@ -199,6 +201,22 @@ describe('MCP settings page', () => {
     await userEvent.click(screen.getByRole('button', { name: '检查配置' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '接入 Hermes' })).toBeDisabled())
     expect(screen.getByRole('button', { name: '复制 Hermes 配置' })).toBeEnabled()
+  })
+
+  it('sets up and removes Kimi Code and disables automatic setup when unavailable', async () => {
+    const { client } = renderMcp()
+    await userEvent.click(await screen.findByRole('button', { name: '接入 Kimi Code' }))
+    expect(client.setupMcpAgent).toHaveBeenCalledWith('kimiCode', false)
+    expect(await screen.findByText('已添加配置，请重载客户端以连接。')).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: '移除 Kimi Code 配置' }))
+    expect(client.removeMcpAgent).toHaveBeenCalledWith('kimiCode')
+    expect(await screen.findByText('已移除 MailX 配置，请重载客户端以断开连接。')).toBeInTheDocument()
+
+    const agents = await client.getMcpAgents()
+    client.getMcpAgents.mockResolvedValueOnce(agents.map((agent) => agent.id === 'kimiCode' ? { ...agent, configuration: 'unavailable', available: false } : agent))
+    await userEvent.click(screen.getByRole('button', { name: '检查配置' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '接入 Kimi Code' })).toBeDisabled())
+    expect(screen.getByRole('button', { name: '复制 Kimi Code 配置' })).toBeEnabled()
   })
 
   it('asks for confirmation before turning the server on, and cancel keeps it off', async () => {
