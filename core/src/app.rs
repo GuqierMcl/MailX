@@ -118,8 +118,10 @@ pub const DELETE_UNDO_WINDOW: chrono::Duration = chrono::Duration::seconds(5);
 pub struct MailxCore {
     // Declared first so it runs before the other fields are dropped.
     _closing: Arc<Closing>,
-    service: Arc<Mutex<AccountService>>,
+    // Dropped before `service` so all pooled read-only SQLite handles close
+    // while the primary writer still holds `mailx.lock`.
     readers: Arc<crate::accounts::ReadServicePool>,
+    service: Arc<Mutex<AccountService>>,
     sync: Arc<SyncManager>,
     pop3: Arc<crate::sync::pop3::Pop3Manager>,
     outbox: Arc<OutboxManager>,
@@ -150,8 +152,8 @@ pub struct MailxCore {
 /// Every hand-off takes its store reference before spawning, so once the tasks
 /// have ended no new reference can appear. Both waits are bounded.
 struct Closing {
-    service: std::sync::Weak<Mutex<AccountService>>,
     readers: std::sync::Weak<crate::accounts::ReadServicePool>,
+    service: std::sync::Weak<Mutex<AccountService>>,
     search_backfill: tokio::task::AbortHandle,
     rethread_backfill: tokio::task::AbortHandle,
     sync: Arc<SyncManager>,
@@ -486,7 +488,7 @@ impl MailxCore {
     }
 
     pub(crate) fn read_accounts(&self) -> Result<crate::accounts::ReadServiceGuard<'_>, AppError> {
-        Ok(self.readers.checkout())
+        self.readers.checkout()
     }
 
     #[cfg(test)]
@@ -2751,6 +2753,10 @@ mod tests {
         let (core, _events) = open(&directory, &runtime);
         let reader = core.read_accounts().unwrap();
         assert!(reader.storage().is_read_only());
+        assert!(
+            !reader.storage().db.is_autocommit(),
+            "checked-out read service must hold an active BEGIN DEFERRED snapshot"
+        );
         let query_only: i64 = reader
             .storage()
             .db
@@ -2769,6 +2775,15 @@ mod tests {
             .pragma_query_value(None, "cache_size", |row| row.get(0))
             .unwrap();
         assert_eq!(cache_size, -16_000);
+        #[cfg(windows)]
+        {
+            let mmap_size: i64 = reader
+                .storage()
+                .db
+                .pragma_query_value(None, "mmap_size", |row| row.get(0))
+                .unwrap();
+            assert_eq!(mmap_size, 0, "Windows read pool must keep mmap disabled");
+        }
         assert!(
             reader
                 .storage()
@@ -2776,6 +2791,36 @@ mod tests {
                 .execute("DELETE FROM accounts", [])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn read_checkout_holds_consistent_multi_statement_snapshot_across_writer_commits() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (core, _events) = open(&directory, &runtime);
+        let reader = core.read_accounts().unwrap();
+        let count_tags = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM mail_tags", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(count_tags(&reader.storage().db), 0);
+
+        core.create_mail_tag(
+            &crate::mail::CreateMailTagRequest {
+                name: "SnapshotTag".into(),
+                color: "#3b82f6".into(),
+            },
+            crate::events::MailChangeSource::User,
+        )
+        .unwrap();
+
+        // Same checked-out guard must keep seeing its pinned WAL snapshot.
+        assert_eq!(count_tags(&reader.storage().db), 0);
+        drop(reader);
+
+        // Next checkout immediately observes the committed write.
+        let refreshed = core.read_accounts().unwrap();
+        assert_eq!(count_tags(&refreshed.storage().db), 1);
     }
 
     #[test]

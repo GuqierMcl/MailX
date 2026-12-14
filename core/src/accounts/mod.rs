@@ -65,19 +65,27 @@ pub(crate) fn lock_service(service: &Mutex<AccountService>) -> MutexGuard<'_, Ac
     })
 }
 
+type OAuthManagers =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<crate::auth::TokenManager>>>>;
+type OAuthRegistrations =
+    Arc<std::sync::RwLock<std::collections::HashMap<String, crate::auth::ProviderRegistration>>>;
+type RetiredOAuthManagers = Arc<std::sync::Mutex<Vec<(String, Arc<crate::auth::TokenManager>)>>>;
+#[cfg(test)]
+type TrustedOAuthTestProviders =
+    Arc<std::sync::RwLock<std::collections::HashMap<String, oauth::TestProviderPolicy>>>;
+
 /// Synchronous application service. Hosts must run it off their UI/event thread.
 /// Opening owns the data-directory lock until this service is dropped.
 pub struct AccountService {
     storage: Storage,
     pub(crate) diagnostics: crate::diagnostics::SharedDiagnosticSink,
     secrets: Arc<dyn SecretStore>,
-    oauth_managers:
-        std::sync::Mutex<std::collections::HashMap<String, Arc<crate::auth::TokenManager>>>,
-    oauth_registrations: std::collections::HashMap<String, crate::auth::ProviderRegistration>,
-    retired_oauth_managers: std::sync::Mutex<Vec<(String, Arc<crate::auth::TokenManager>)>>,
-    oauth_shutdown: bool,
+    oauth_managers: OAuthManagers,
+    oauth_registrations: OAuthRegistrations,
+    retired_oauth_managers: RetiredOAuthManagers,
+    oauth_shutdown: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
-    trusted_oauth_test_providers: std::collections::HashMap<String, oauth::TestProviderPolicy>,
+    trusted_oauth_test_providers: TrustedOAuthTestProviders,
 }
 
 impl AccountService {
@@ -96,12 +104,14 @@ impl AccountService {
             storage,
             diagnostics,
             secrets,
-            oauth_managers: std::sync::Mutex::new(std::collections::HashMap::new()),
-            oauth_registrations: std::collections::HashMap::new(),
-            retired_oauth_managers: std::sync::Mutex::new(Vec::new()),
-            oauth_shutdown: false,
+            oauth_managers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            oauth_registrations: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            retired_oauth_managers: Arc::new(std::sync::Mutex::new(Vec::new())),
+            oauth_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
-            trusted_oauth_test_providers: std::collections::HashMap::new(),
+            trusted_oauth_test_providers: Arc::new(std::sync::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
         };
         service.recover()?;
         // POP3 has no folder commands, so its container is repaired before any
@@ -115,12 +125,12 @@ impl AccountService {
             storage: primary.storage.open_read_only_sibling(path)?,
             diagnostics: primary.diagnostics.clone(),
             secrets: primary.secrets.clone(),
-            oauth_managers: std::sync::Mutex::new(std::collections::HashMap::new()),
-            oauth_registrations: std::collections::HashMap::new(),
-            retired_oauth_managers: std::sync::Mutex::new(Vec::new()),
-            oauth_shutdown: false,
+            oauth_managers: primary.oauth_managers.clone(),
+            oauth_registrations: primary.oauth_registrations.clone(),
+            retired_oauth_managers: primary.retired_oauth_managers.clone(),
+            oauth_shutdown: primary.oauth_shutdown.clone(),
             #[cfg(test)]
-            trusted_oauth_test_providers: std::collections::HashMap::new(),
+            trusted_oauth_test_providers: primary.trusted_oauth_test_providers.clone(),
         })
     }
 

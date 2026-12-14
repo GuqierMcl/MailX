@@ -96,12 +96,23 @@ fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T, AppError> {
 }
 
 impl Storage {
-    /// After a panic mid-operation: a transaction that was still open rolls back.
+    /// Ends any open read snapshot or interrupted write transaction.
     pub(crate) fn end_interrupted_transaction(&self) {
         if !self.db.is_autocommit() {
-            let _ = self.db.execute_batch("ROLLBACK");
+            let _ = match self.db.prepare_cached("ROLLBACK") {
+                Ok(mut stmt) => stmt.execute([]).map(|_| ()),
+                Err(_) => self.db.execute_batch("ROLLBACK"),
+            };
         }
-        let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
+        if !self.is_read_only() {
+            let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
+        }
+    }
+
+    pub(crate) fn begin_read_snapshot(&self) -> Result<(), AppError> {
+        debug_assert!(self.is_read_only());
+        self.db.prepare_cached("BEGIN DEFERRED")?.execute([])?;
+        Ok(())
     }
 
     pub(crate) fn is_read_only(&self) -> bool {
@@ -119,6 +130,7 @@ impl Storage {
         db.pragma_update(None, "query_only", true)?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
         db.pragma_update(None, "cache_size", -16_000i64)?;
+        #[cfg(not(windows))]
         let _ = db.pragma_update(None, "mmap_size", 268_435_456i64);
         Ok(Self {
             db,

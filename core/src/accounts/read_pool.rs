@@ -19,6 +19,12 @@ use crate::AppError;
 /// queries without multiplying file-descriptor pressure.
 pub(crate) const DEFAULT_READ_POOL_SIZE: usize = 4;
 
+#[cfg(debug_assertions)]
+std::thread_local! {
+    static ACTIVE_POOLS: std::cell::RefCell<Vec<usize>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub(crate) struct ReadServicePool {
     slots: Mutex<Vec<AccountService>>,
     available: Condvar,
@@ -41,7 +47,17 @@ impl ReadServicePool {
         })
     }
 
-    pub(crate) fn checkout(&self) -> ReadServiceGuard<'_> {
+    pub(crate) fn checkout(&self) -> Result<ReadServiceGuard<'_>, AppError> {
+        #[cfg(debug_assertions)]
+        {
+            let addr = std::ptr::from_ref(self) as usize;
+            ACTIVE_POOLS.with(|pools| {
+                assert!(
+                    !pools.borrow().contains(&addr),
+                    "nested ReadServicePool::checkout on the same thread risks pool-exhaustion deadlock"
+                );
+            });
+        }
         let mut guard = self.slots.lock().unwrap_or_else(|poisoned| {
             self.slots.clear_poison();
             poisoned.into_inner()
@@ -56,10 +72,26 @@ impl ReadServicePool {
             });
         };
         drop(guard);
-        ReadServiceGuard {
+        if let Err(error) = service.storage().begin_read_snapshot() {
+            service.storage().end_interrupted_transaction();
+            let mut guard = self.slots.lock().unwrap_or_else(|poisoned| {
+                self.slots.clear_poison();
+                poisoned.into_inner()
+            });
+            guard.push(service);
+            drop(guard);
+            self.available.notify_one();
+            return Err(error);
+        }
+        #[cfg(debug_assertions)]
+        {
+            let addr = std::ptr::from_ref(self) as usize;
+            ACTIVE_POOLS.with(|pools| pools.borrow_mut().push(addr));
+        }
+        Ok(ReadServiceGuard {
             pool: self,
             service: Some(service),
-        }
+        })
     }
 }
 
@@ -79,6 +111,16 @@ impl Deref for ReadServiceGuard<'_> {
 impl Drop for ReadServiceGuard<'_> {
     fn drop(&mut self) {
         if let Some(service) = self.service.take() {
+            #[cfg(debug_assertions)]
+            {
+                let addr = std::ptr::from_ref(self.pool) as usize;
+                ACTIVE_POOLS.with(|pools| {
+                    let mut pools = pools.borrow_mut();
+                    if let Some(pos) = pools.iter().rposition(|&p| p == addr) {
+                        pools.remove(pos);
+                    }
+                });
+            }
             service.storage().end_interrupted_transaction();
             let mut guard = self.pool.slots.lock().unwrap_or_else(|poisoned| {
                 self.pool.slots.clear_poison();
