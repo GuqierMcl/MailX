@@ -114,9 +114,24 @@ pub(crate) fn parse_header(
         subject,
         from_name,
         from_address,
-        to_addresses: addresses(parsed.as_ref().and_then(|message| message.to())),
-        cc_addresses: addresses(parsed.as_ref().and_then(|message| message.cc())),
-        reply_to_addresses: addresses(parsed.as_ref().and_then(|message| message.reply_to())),
+        to_addresses: parsed
+            .as_ref()
+            .map(|message| collect_addresses(message.all_to()))
+            .unwrap_or_default(),
+        cc_addresses: parsed
+            .as_ref()
+            .map(|message| collect_addresses(message.all_cc()))
+            .unwrap_or_default(),
+        reply_to_addresses: parsed
+            .as_ref()
+            .map(|message| {
+                collect_addresses(
+                    message
+                        .header_values(mail_parser::HeaderName::ReplyTo)
+                        .filter_map(|value| value.as_address()),
+                )
+            })
+            .unwrap_or_default(),
         received_at: utc_string(received_at),
         sent_at: sent_at.map(utc_string),
         size: remote.size,
@@ -205,6 +220,16 @@ fn looks_like_attachment(message: &mail_parser::Message<'_>) -> bool {
         || message
             .content_disposition()
             .is_some_and(|disposition| disposition.ctype().eq_ignore_ascii_case("attachment"))
+}
+
+pub(crate) fn collect_addresses<'a>(
+    groups: impl IntoIterator<Item = &'a Address<'a>>,
+) -> Vec<MailAddress> {
+    let mut out = Vec::new();
+    for group in groups {
+        out.extend(addresses(Some(group)));
+    }
+    out
 }
 
 fn addresses(addresses: Option<&Address<'_>>) -> Vec<MailAddress> {
@@ -458,6 +483,44 @@ mod tests {
                 && record.reply_to_addresses.is_empty()
         );
         assert!(record.size.is_none());
+    }
+
+    #[test]
+    fn collects_folded_and_repeated_to_cc_and_reply_to_headers() {
+        let raw = concat!(
+            "From: Alice <alice@example.com>\r\n",
+            "To: Bob <bob@example.com>,\r\n",
+            " Carol <carol@example.com>\r\n",
+            "To: Dave <dave@example.com>\r\n",
+            "Cc: One <one@example.com>,\r\n",
+            "\tTwo <two@example.com>\r\n",
+            "Cc: Three <three@example.com>\r\n",
+            "Cc: Four <four@example.com>\r\n",
+            "Reply-To: reply1@example.com\r\n",
+            "Reply-To: reply2@example.com\r\n",
+            "\r\n",
+        );
+        let record = parse_header(&remote(raw), sync_time());
+        fn addrs(list: &[MailAddress]) -> Vec<&str> {
+            list.iter().map(|entry| entry.address.as_str()).collect()
+        }
+        assert_eq!(
+            addrs(&record.to_addresses),
+            vec!["bob@example.com", "carol@example.com", "dave@example.com"]
+        );
+        assert_eq!(
+            addrs(&record.cc_addresses),
+            vec![
+                "one@example.com",
+                "two@example.com",
+                "three@example.com",
+                "four@example.com",
+            ]
+        );
+        assert_eq!(
+            addrs(&record.reply_to_addresses),
+            vec!["reply1@example.com", "reply2@example.com"]
+        );
     }
 }
 

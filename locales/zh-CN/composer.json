@@ -73,7 +73,9 @@
   "header": {
     "expand": "展开发件人和收件人：{{summary}}",
     "separator": "、",
-    "more": "{{names}} 等 {{total}} 人"
+    "more": "{{names}} 等 {{total}} 人",
+    "ccCount": "抄送 {{count}} 人",
+    "bccCount": "密送 {{count}} 人"
   },
   "editor": {
     "loadFailed": "编辑器加载失败",

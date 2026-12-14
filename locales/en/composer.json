@@ -77,7 +77,9 @@
   "header": {
     "expand": "Show sender and recipients: {{summary}}",
     "separator": ", ",
-    "more": "{{names}} and others ({{total}} people)"
+    "more": "{{names}} and others ({{total}} people)",
+    "ccCount": "Cc {{count}}",
+    "bccCount": "Bcc {{count}}"
   },
   "editor": {
     "loadFailed": "Unable to load editor",
