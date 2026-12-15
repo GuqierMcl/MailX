@@ -52,7 +52,7 @@ async function openMenu(subject: string) {
 async function enterContact(subject = '主题 a1') {
   const menu = await openMenu(subject)
   await userEvent.click(within(menu).getByRole('menuitem', { name: '查看此联系人的邮件' }))
-  await screen.findByRole('button', { name: '返回全部收件箱' })
+  await screen.findByRole('button', { name: '返回收件箱' })
   await waitFor(() => expect(rows()).toHaveLength(2))
 }
 
@@ -65,7 +65,7 @@ describe('the contact view', () => {
     expect(rows().map((row) => row.textContent)).toEqual([expect.stringContaining('主题 a1'), expect.stringContaining('主题 a2')])
     expect(screen.getByRole('heading', { level: 1, name: 'Alice' })).toBeInTheDocument()
     expect(screen.getByText('alice@example.com')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '返回全部收件箱' })).toHaveTextContent('')
+    expect(screen.getByRole('button', { name: '返回收件箱' })).toHaveTextContent('')
     expect(screen.getByRole('tab', { name: '未读' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '选择' })).toBeInTheDocument()
     const query = client.listEmails.mock.calls.at(-1)![0]
@@ -104,7 +104,7 @@ describe('the contact view', () => {
     })
     const menu = await openMenu('主题 a1')
     await userEvent.click(within(menu).getByRole('menuitem', { name: '查看此联系人的邮件' }))
-    await screen.findByRole('button', { name: '返回全部收件箱' })
+    await screen.findByRole('button', { name: '返回收件箱' })
     expect(screen.queryByText('主题 b1')).not.toBeInTheDocument()
     expect(screen.queryByText('主题 a1')).not.toBeInTheDocument()
     await act(async () => release())
@@ -114,14 +114,14 @@ describe('the contact view', () => {
   it('goes back with the button, Escape and the mouse back button', async () => {
     await setup()
     for (const back of [
-      () => userEvent.click(screen.getByRole('button', { name: '返回全部收件箱' })),
+      () => userEvent.click(screen.getByRole('button', { name: '返回收件箱' })),
       () => userEvent.keyboard('{Escape}'),
       () => { fireEvent.mouseUp(document.body, { button: 3 }) },
     ]) {
       await enterContact()
       await back()
       await waitFor(() => expect(rows()).toHaveLength(4))
-      expect(screen.getByRole('heading', { level: 1, name: '全部收件箱' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { level: 1, name: '收件箱' })).toBeInTheDocument()
     }
   })
 
@@ -131,15 +131,15 @@ describe('the contact view', () => {
     await userEvent.click(screen.getByRole('button', { name: '选择' }))
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('toolbar', { name: '所选邮件的操作' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '返回全部收件箱' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '返回收件箱' })).toBeInTheDocument()
 
     await userEvent.click(rowFor('主题 a1'))
     await screen.findByRole('heading', { level: 2, name: '主题 a1' })
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('heading', { level: 2, name: '主题 a1' })).not.toBeInTheDocument())
-    expect(screen.getByRole('button', { name: '返回全部收件箱' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '返回收件箱' })).toBeInTheDocument()
     await userEvent.keyboard('{Escape}')
-    await waitFor(() => expect(screen.queryByRole('button', { name: '返回全部收件箱' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: '返回收件箱' })).not.toBeInTheDocument())
   })
 
   it('does not close the open message by entering or leaving', async () => {
@@ -148,7 +148,7 @@ describe('the contact view', () => {
     await screen.findByRole('heading', { level: 2, name: '主题 b1' })
     await enterContact()
     expect(screen.getByRole('heading', { level: 2, name: '主题 b1' })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '返回全部收件箱' }))
+    await userEvent.click(screen.getByRole('button', { name: '返回收件箱' }))
     await waitFor(() => expect(rows()).toHaveLength(4))
     expect(screen.getByRole('heading', { level: 2, name: '主题 b1' })).toBeInTheDocument()
   })
@@ -157,7 +157,7 @@ describe('the contact view', () => {
     await setup()
     await enterContact()
     await userEvent.click(within(screen.getByRole('navigation', { name: '邮箱导航' })).getByRole('button', { name: '收件箱' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: '返回全部收件箱' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: '返回收件箱' })).not.toBeInTheDocument())
     await waitFor(() => expect(rows()).toHaveLength(4))
   })
 
@@ -170,7 +170,7 @@ describe('the contact view', () => {
     fireEvent.scroll(viewport)
     await enterContact()
     scrollTo.mockClear()
-    await userEvent.click(screen.getByRole('button', { name: '返回全部收件箱' }))
+    await userEvent.click(screen.getByRole('button', { name: '返回收件箱' }))
     await waitFor(() => expect(rows()).toHaveLength(4))
     await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 240 })))
     delete (Element.prototype as { scrollTo?: unknown }).scrollTo
@@ -185,7 +185,7 @@ describe('the slide between a list and a contact', () => {
     expect(pane().className).not.toContain('animate-in')
     await enterContact()
     expect(pane()).toHaveClass('animate-in', 'fade-in-0', 'duration-200', 'slide-in-from-right-6')
-    await userEvent.click(screen.getByRole('button', { name: '返回全部收件箱' }))
+    await userEvent.click(screen.getByRole('button', { name: '返回收件箱' }))
     await waitFor(() => expect(rows()).toHaveLength(4))
     expect(pane()).toHaveClass('animate-in', 'slide-in-from-left-6')
   })
@@ -300,7 +300,7 @@ describe('grouping a contact from the menu', () => {
     // 3. Viewing contact mail on an ungrouped shared-address email scopes to that senderName.
     const menu3 = await openMenu('PR review from Alice')
     await userEvent.click(within(menu3).getByRole('menuitem', { name: '查看此联系人的邮件' }))
-    await screen.findByRole('button', { name: '返回全部收件箱' })
+    await screen.findByRole('button', { name: '返回收件箱' })
     expect(client.listEmails.mock.calls.at(-1)![0]).toMatchObject({
       fromAddress: 'notifications@github.com',
       fromSenderName: 'Alice',

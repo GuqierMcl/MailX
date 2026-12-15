@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
+import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
+import type { DraftSummary, Folder, OutboxItem } from '@/generated/accounts'
 import { Workbench } from './workbench'
 import { expandAccount } from '@/test/sidebar'
 import { withTitleBar } from '@/test/title-bar'
@@ -56,13 +58,13 @@ describe('mail sidebar', () => {
     expect(JSON.parse(localStorage.getItem('mailx.sidebar.expanded') ?? '[]')).toContain('more')
 
     await userEvent.click(nav.getByRole('button', { name: '已删除' }))
-    expect(screen.getByRole('heading', { name: '全部已删除' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '已删除' })).toBeInTheDocument()
     await userEvent.click(nav.getByRole('button', { name: '更多' }))
     expect(nav.queryByRole('button', { name: '已删除' })).not.toBeInTheDocument()
     expect(JSON.parse(localStorage.getItem('mailx.sidebar.expanded') ?? '[]')).not.toContain('more')
     // A view under 更多 chosen elsewhere opens it again.
     await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
-    await userEvent.click(await screen.findByRole('option', { name: '全部垃圾邮件' }))
+    await userEvent.click(await screen.findByRole('option', { name: '垃圾邮件' }))
     expect(await nav.findByRole('button', { name: '垃圾邮件' })).toBeInTheDocument()
   })
 
@@ -76,7 +78,8 @@ describe('mail sidebar', () => {
     expect(within(inbox).getByRole('button', { name: '收起收件箱的各账号' })).toBeInTheDocument()
 
     await userEvent.click(within(inbox).getByRole('button', { name: '收件箱' }))
-    expect(screen.getByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '收件箱' })).toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { name: '收件箱' }).parentElement!).getByText('全部账号')).toBeInTheDocument()
   })
 
   it('shows starred mail across accounts, archived mail included and junk or trash left out', async () => {
@@ -171,7 +174,8 @@ describe('sidebar unread numbers follow read changes', () => {
     expect(within(screen.getByRole('toolbar', { name: '邮件操作' })).getByRole('button', { name: '移回收件箱' })).toBeInTheDocument()
 
     await userEvent.click(within(archive()).getByRole('button', { name: '归档' }))
-    expect(screen.getByRole('heading', { name: '全部已归档' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '已归档' })).toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { name: '已归档' }).parentElement!).getByText('全部账号')).toBeInTheDocument()
   })
 
   it('excludes trash, drafts, sent and junk from folder badges and account totals, even when their counts are unknown', async () => {
@@ -324,5 +328,109 @@ describe('sidebar unread numbers follow read changes', () => {
     expect(within(containerMenu).queryByRole('menuitem', { name: '打开' })).not.toBeInTheDocument()
     await user.click(within(containerMenu).getByRole('menuitem', { name: '全部标为已读' }))
     await waitFor(() => expect(markScopeRead).toHaveBeenCalledWith({ kind: 'folder', folderId: clientsContainer.id }))
+  })
+})
+
+describe('expandable top-level views and scope subtitles', () => {
+  it('expands Unread, Starred, Drafts, Outbox and Blocked by account and narrows each list to that account', async () => {
+    const user = userEvent.setup()
+    const work = exampleAccount({ id: 'work', displayName: '工作邮箱', emailAddress: 'work@example.com', color: '#2563eb' })
+    const personal = exampleAccount({ id: 'personal', displayName: '个人邮箱', emailAddress: 'me@example.com', color: '#16a34a' })
+    const makeInbox = (accountId: string, unreadCount: number): Folder => ({
+      id: `inbox-${accountId}`, accountId, parentId: null, name: 'INBOX', role: 'inbox', selectable: true,
+      countsKnown: true, unreadCount, totalCount: unreadCount + 2, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
+    })
+    const client = testClient([work, personal])
+    client.listFolders.mockImplementation(async (accountId) => [makeInbox(accountId, accountId === work.id ? 4 : 2)])
+    client.listSenderRules.mockResolvedValue({
+      rules: [{
+        address: 'spammer@example.com', name: 'Spammer', isPriority: false, isBlocked: true,
+        messageCount: 1, latestReceivedAt: '2026-10-18T08:00:00.000Z', updatedAt: '2026-10-18T08:00:00.000Z',
+      }],
+      ownAddresses: [],
+    })
+    const drafts: DraftSummary[] = [
+      { id: 'd-work', accountId: work.id, senderAddress: null, kind: 'new', sourceEmailId: null, to: [{ name: 'Alice', address: 'alice@example.com' }], subject: '工作草稿', preview: '', updatedAt: '2026-10-18T08:00:00.000Z', origin: 'user', revision: 1 },
+      { id: 'd-personal', accountId: personal.id, senderAddress: null, kind: 'new', sourceEmailId: null, to: [{ name: 'Bob', address: 'bob@example.com' }], subject: '个人草稿', preview: '', updatedAt: '2026-10-18T08:01:00.000Z', origin: 'user', revision: 1 },
+    ]
+    const makeOutbox = (id: string, accountId: string, senderEmailAddress: string, recipient: string, subject: string): OutboxItem => ({
+      id, draftId: `draft-${id}`, accountId, senderEmailAddress, messageId: `<${id}@example.com>`, subject,
+      recipients: [recipient], recipientCount: 1, state: 'queued', notBefore: '2026-10-18T08:05:00.000Z',
+      scheduledAt: null, dataStartedAt: null, attempts: 0, nextAttemptAt: '2026-10-18T08:05:00.000Z',
+      firstQueuedAt: '2026-10-18T08:00:00.000Z', error: null, acceptedAt: null, serverReply: null,
+      serverCopyMessageId: null, copyStatus: 'pending', copyError: null, resolution: null, supersededBy: null,
+      createdAt: '2026-10-18T08:00:00.000Z', updatedAt: '2026-10-18T08:00:00.000Z',
+    })
+    const outbox: OutboxItem[] = [
+      makeOutbox('o-work', work.id, work.emailAddress, 'Alice', '工作待发'),
+      makeOutbox('o-personal', personal.id, personal.emailAddress, 'Bob', '个人待发'),
+    ]
+    client.listDrafts.mockResolvedValue(drafts)
+    client.listOutbox.mockResolvedValue(outbox)
+
+    render(withTitleBar(<Workbench client={client} />))
+    const nav = within(await screen.findByRole('navigation', { name: '邮箱导航' }))
+    await screen.findByRole('heading', { name: '收件箱' })
+
+    // 1. Unread: expands per account with unread badges and narrows query.
+    const unreadRow = topRow(nav, '未读')
+    await user.click(within(unreadRow).getByRole('button', { name: '展开未读的各账号' }))
+    expect(within(unreadRow).getByText('4')).toBeInTheDocument()
+    expect(within(unreadRow).getByText('2')).toBeInTheDocument()
+    await user.click(within(unreadRow).getByRole('button', { name: '工作邮箱' }))
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ unread: true, accountIds: [work.id] })))
+    expect(within(screen.getByRole('heading', { name: '未读' }).parentElement!).getByText('工作邮箱')).toBeInTheDocument()
+    await user.click(within(unreadRow).getByRole('button', { name: '未读' }))
+    expect(within(screen.getByRole('heading', { name: '未读' }).parentElement!).getByText('全部账号')).toBeInTheDocument()
+
+    // 2. Starred: expands per account and narrows query.
+    const starredRow = topRow(nav, '星标')
+    await user.click(within(starredRow).getByRole('button', { name: '展开星标的各账号' }))
+    await user.click(within(starredRow).getByRole('button', { name: '个人邮箱' }))
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ starred: true, accountIds: [personal.id] })))
+    expect(within(screen.getByRole('heading', { name: '星标' }).parentElement!).getByText('个人邮箱')).toBeInTheDocument()
+
+    // 3. Drafts: expands per account and filters DraftList + header subtitle.
+    const draftsRow = topRow(nav, '草稿')
+    await user.click(within(draftsRow).getByRole('button', { name: '草稿' }))
+    expect(await screen.findByText('工作草稿')).toBeInTheDocument()
+    expect(screen.getByText('个人草稿')).toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { name: '草稿' }).parentElement!).getByText('全部账号')).toBeInTheDocument()
+    await user.click(within(draftsRow).getByRole('button', { name: '展开草稿的各账号' }))
+    await user.click(within(draftsRow).getByRole('button', { name: '工作邮箱' }))
+    expect(screen.getByText('工作草稿')).toBeInTheDocument()
+    expect(screen.queryByText('个人草稿')).not.toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { name: '草稿' }).parentElement!).getByText('工作邮箱')).toBeInTheDocument()
+
+    // 4. Outbox: expands accounts with pending items and filters OutboxList + header subtitle.
+    const outboxRow = topRow(nav, '发件箱')
+    await user.click(within(outboxRow).getByRole('button', { name: '展开发件箱的各账号' }))
+    await user.click(within(outboxRow).getByRole('button', { name: '个人邮箱' }))
+    expect(await screen.findByText('个人待发')).toBeInTheDocument()
+    expect(screen.queryByText('工作待发')).not.toBeInTheDocument()
+    expect(within(screen.getByRole('heading', { name: '发件箱' }).parentElement!).getByText('个人邮箱')).toBeInTheDocument()
+
+    // 5. More -> Blocked: expands per account and narrows blocked query.
+    await user.click(nav.getByRole('button', { name: '更多' }))
+    const blockedRow = topRow(nav, '已屏蔽')
+    await user.click(within(blockedRow).getByRole('button', { name: '展开已屏蔽的各账号' }))
+    await user.click(within(blockedRow).getByRole('button', { name: '工作邮箱' }))
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ blocked: 'only', accountIds: [work.id] })))
+    expect(within(screen.getByRole('heading', { name: '已屏蔽' }).parentElement!).getByText('工作邮箱')).toBeInTheDocument()
+  })
+
+  it('shows 全部账号 subtitle in unified views even when only a single account is configured', async () => {
+    const solo = exampleAccount({ id: 'solo', displayName: '主力邮箱', emailAddress: 'solo@example.com' })
+    const client = testClient([solo])
+    client.listFolders.mockResolvedValue([{
+      id: 'inbox-solo', accountId: solo.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true,
+      countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
+    }])
+    render(withTitleBar(<Workbench client={client} />))
+    const heading = await screen.findByRole('heading', { name: '收件箱' })
+    expect(within(heading.parentElement!).getByText('全部账号')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '草稿' }))
+    const draftHeading = await screen.findByRole('heading', { name: '草稿' })
+    expect(within(draftHeading.parentElement!).getByText('全部账号')).toBeInTheDocument()
   })
 })

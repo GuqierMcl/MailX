@@ -54,7 +54,7 @@ import { SyncTasksButton } from './sync-tasks-button'
 import { E2eeSyncTitleIcon } from '@/features/settings/e2ee-sync-title-icon'
 import { useBackfillTasks } from './use-backfill-tasks'
 import { countsUnread, UNCOUNTED_ROLES } from './folder-tree'
-import { folderLabel, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, type Mailbox } from './mailbox'
+import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
 import { useEmailBody, type OpenedEmail } from './use-email-body'
 import { useMarkOpenedAsRead, useMessageFlags } from './use-message-flags'
@@ -352,6 +352,16 @@ export function Workbench({ client }: { client: MailxClient }) {
   const visibleOutbox = profileAccountIds === null ? outbox.data : outbox.data?.filter((item) => profileAccountIds.includes(item.accountId))
   const draftCount = visibleDrafts?.length ?? 0
   const outboxCount = visibleOutbox?.length ?? 0
+  const draftCountsByAccount = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const draft of visibleDrafts ?? []) counts[draft.accountId] = (counts[draft.accountId] ?? 0) + 1
+    return counts
+  }, [visibleDrafts])
+  const outboxCountsByAccount = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const item of visibleOutbox ?? []) counts[item.accountId] = (counts[item.accountId] ?? 0) + 1
+    return counts
+  }, [visibleOutbox])
   // The outbox entry exists only while something is unfinished; if the view is open
   // when the last item completes, fall back to the inbox.
   // Picking a mailbox from anywhere (sidebar, rail, palette, notification) ends the contact view.
@@ -394,7 +404,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     switchMailbox(next)
   }, [inline, leaveInline, switchMailbox])
   const leaveInlineFor = useCallback(() => { if (inline.draftId() !== null) void leaveInline() }, [inline, leaveInline])
-  const outboxGone = mailbox.kind === 'outbox' && outbox.isSuccess && outboxCount === 0
+  const scopedOutboxCount = mailbox.kind === 'outbox' && mailbox.accountId ? (outboxCountsByAccount[mailbox.accountId] ?? 0) : outboxCount
+  const outboxGone = mailbox.kind === 'outbox' && outbox.isSuccess && scopedOutboxCount === 0
   const selectOutboxItem = useCallback((outboxId: string, accountId: string) => {
     openOutsideProfile(accountId, () => {
       setOutboxChoice(outboxId)
@@ -457,7 +468,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setOpened((opened) => opened?.accountId === report.accountId ? null : opened)
     setContact((current) => current?.accountId === report.accountId ? null : current)
     setMailbox((current) => {
-      if (current.kind === 'folder' && current.folder.accountId === report.accountId) {
+      if (mailboxAccountId(current) === report.accountId) {
         setCategoryView(null)
         return { kind: 'unified', role: 'inbox' }
       }
@@ -505,10 +516,14 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   const senderRules = useSenderRules(client)
   const mailTags = useMailTags(client, !settingsQuery.isPending && !treeLoading, profileAccountIds)
-  const excludedMailbox = profileAccountIds !== null && (
-    (mailbox.kind === 'folder' && mailbox.folder.origin !== 'local' && !profileAccountIds.includes(mailbox.folder.accountId)) ||
-    ((mailbox.kind === 'archived' || mailbox.kind === 'snoozed') && mailbox.accountId !== null && !profileAccountIds.includes(mailbox.accountId))
+  const rawSelectedAccountId = mailboxAccountId(mailbox)
+  const excludedMailbox = profileAccountIds !== null && rawSelectedAccountId !== null && (
+    mailbox.kind === 'folder'
+      ? mailbox.folder.origin !== 'local' && !profileAccountIds.includes(rawSelectedAccountId)
+      : !profileAccountIds.includes(rawSelectedAccountId)
   )
+  const accountMissing = !treeLoading && mailbox.kind !== 'folder' && rawSelectedAccountId !== null
+    && !accounts.some((account) => account.id === rawSelectedAccountId)
   const currentFolder = mailbox.kind === 'folder' ? folders.find((folder) => folder.id === mailbox.folder.id && folder.selectable) : null
   const snoozedGone = mailbox.kind === 'snoozed' && !treeLoading && (
     (mailbox.accountId !== null && !accounts.some((account) => account.id === mailbox.accountId))
@@ -518,16 +533,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   const tagGone = mailbox.kind === 'tag' && !mailTags.isPending && !mailTags.isError && !mailTags.tagsById.has(mailbox.tagId)
   // Persist the fallback during render so React re-renders before painting and
   // a vanished Snoozed/Outbox/Blocked/Tag view cannot stay latent in `mailbox` state.
-  if (excludedMailbox || outboxGone || snoozedGone || blockedGone || tagGone) {
+  if (excludedMailbox || accountMissing || outboxGone || snoozedGone || blockedGone || tagGone) {
     setMailbox({ kind: 'unified', role: 'inbox' })
   }
-  const activeMailbox: Mailbox = excludedMailbox || outboxGone || snoozedGone || blockedGone || tagGone
+  const activeMailbox: Mailbox = excludedMailbox || accountMissing || outboxGone || snoozedGone || blockedGone || tagGone
     ? { kind: 'unified', role: 'inbox' }
     : mailbox.kind === 'folder' && !treeLoading
       ? currentFolder ? { kind: 'folder', folder: currentFolder } : { kind: 'unified', role: 'inbox' }
-      : mailbox.kind === 'archived' && !treeLoading && mailbox.accountId && !accounts.some((account) => account.id === mailbox.accountId)
-        ? { kind: 'unified', role: 'inbox' }
-        : mailbox
+      : mailbox
   const mailView = isMailView(activeMailbox)
   const folderId = activeMailbox.kind === 'folder' ? activeMailbox.folder.id : null
   const archivedView = activeMailbox.kind === 'archived'
@@ -537,12 +550,12 @@ export function Workbench({ client }: { client: MailxClient }) {
   const blockedView = activeMailbox.kind === 'blocked'
   const tagView = activeMailbox.kind === 'tag'
   const activeTagId = activeMailbox.kind === 'tag' ? activeMailbox.tagId : null
-  const selectedAccountId = activeMailbox.kind === 'folder' ? activeMailbox.folder.accountId : (activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') ? activeMailbox.accountId : null
+  const selectedAccountId = mailboxAccountId(activeMailbox)
   // Derive visibility, refresh targets and query scope from the same eligible folders.
   const serverFolders = useMemo(() => {
     if (!archivedView) return []
-    const ewsIds = profileAccounts.filter((account) => 'ews' in account).map(({ id }) => id)
-    const allowed = new Set(narrowAccountIds(ewsIds, selectedAccountId))
+    const remoteIds = profileAccounts.filter((account) => account.authentication.kind !== 'local').map(({ id }) => id)
+    const allowed = new Set(narrowAccountIds(remoteIds, selectedAccountId))
     return profileFolders.filter((folder) => allowed.has(folder.accountId) && folder.origin === 'remote'
       && folder.selectable && folder.role === 'archive')
   }, [archivedView, profileAccounts, profileFolders, selectedAccountId])
@@ -606,10 +619,11 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [focusedInboxSetting])
   const scopedFolders = serverArchive && !contactView ? serverFolders : (explicitLocalFolder ? folders : profileFolders).filter((folder) => folder.selectable && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
-    : unreadView ? countsUnread(folder)
+    : unreadView ? countsUnread(folder) && (!selectedAccountId || folder.accountId === selectedAccountId)
     : folderId ? folder.id === folderId
-      : (starredView || blockedView || tagView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
-        : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId)))
+      : (starredView || blockedView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
+        : tagView ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
+          : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId)))
   const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
     folder.id,
     accounts.find((account) => account.id === folder.accountId)?.mailboxSourceId,
@@ -634,7 +648,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     receivedBefore,
     limit: PAGE_SIZE,
   }) : blockedView ? emailQuery({
-    accountIds: workspaceAccountIds,
+    accountIds: narrowAccountIds(workspaceAccountIds, selectedAccountId),
     archive: 'include',
     snooze: 'include',
     blocked: 'only',
@@ -660,7 +674,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }) : emailQuery({
     folderId,
     folderRole,
-    accountIds: serverArchive ? serverAccountIds : narrowAccountIds(workspaceAccountIds, (archivedView || snoozedView) ? selectedAccountId : null),
+    accountIds: serverArchive ? serverAccountIds : narrowAccountIds(workspaceAccountIds, folderId ? null : selectedAccountId),
     // All Unread keeps the same folder and visibility rules even during search.
     ...(unreadView ? {
       excludeFolderRoles: [...UNCOUNTED_ROLES], archive: 'exclude', snooze: 'exclude', blocked: 'exclude',
@@ -1289,7 +1303,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [])
 
   const contactRules = useContactAggregation(client)
-  const baseTitle = mailboxTitle(activeMailbox, mailTags.tags, activeProfile !== undefined)
+  const baseTitle = mailboxTitle(activeMailbox, mailTags.tags)
   const categoryLabel = useCallback(
     (category: 'notifications' | 'newsletters') =>
       t(category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters'),
@@ -1871,7 +1885,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   }
   const selectProfile = (id: string | null) => {
     if (id === activeProfileId || savingProfiles) return
-    const preserve = !hasActiveSearch && !contactView && (mailbox.kind === 'now' || mailbox.kind === 'unified' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'drafts')
+    const preserve = !hasActiveSearch && !contactView && !mailboxAccountId(mailbox)
+      && (mailbox.kind === 'now' || mailbox.kind === 'unified' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'drafts')
     resetProfileView(preserve ? mailbox : INITIAL_MAILBOX)
     void updateActiveProfile(id)
   }
@@ -2111,23 +2126,36 @@ export function Workbench({ client }: { client: MailxClient }) {
       </>
     )
   }
-  const showAccountBadges = (activeMailbox.kind === 'unified' || unreadView || activeMailbox.kind === 'starred' || activeMailbox.kind === 'blocked' || activeMailbox.kind === 'tag' || ((activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && !activeMailbox.accountId)) && profileAccounts.length > 1
+  const showAccountBadges = !selectedAccountId && mailView && profileAccounts.length > 1
   // Drafts and outbox are not searched; the title-bar search then speaks for the inbox.
-  const searchMailbox = !mailView ? (activeProfile ? t('mail:inbox') : mailboxTitle(INITIAL_MAILBOX)) : contactView
+  const searchMailbox = !mailView ? mailboxTitle(INITIAL_MAILBOX) : contactView
     ? contactView.name ?? contactView.address
     : activeMailbox.kind === 'folder'
-    ? `${accounts.find((account) => account.id === activeMailbox.folder.accountId)?.displayName ?? ''} · ${folderLabel(activeMailbox.folder)}`
-    : (activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && activeMailbox.accountId
-      ? `${accounts.find((account) => account.id === activeMailbox.accountId)?.displayName ?? ''} · ${mailboxTitle(activeMailbox, mailTags.tags)}`
-      : baseTitle
+      ? `${accounts.find((account) => account.id === activeMailbox.folder.accountId)?.displayName ?? ''} · ${folderLabel(activeMailbox.folder)}`
+      : selectedAccountId
+        ? `${accounts.find((account) => account.id === selectedAccountId)?.displayName ?? ''} · ${baseTitle}`
+        : baseTitle
   const searchScope = activeProfile && !explicitLocalFolder ? `${activeProfile.name} · ${searchMailbox}` : searchMailbox
   const firstPageError = list.isError && !list.isFetchNextPageError ? errorText(list.error) : null
 
   const selectMailbox = showMailbox
   // A search or a found message belongs to a mail list: leave the local views for it.
   const leaveLocalView = () => { if (!mailView) setMailbox({ kind: 'unified', role: 'inbox' }) }
-  const selectedDraft = visibleDrafts?.some((draft) => draft.id === draftChoice) ? draftChoice : null
-  const selectedOutbox = visibleOutbox?.find((item) => item.id === outboxChoice) ?? null
+  const listedDrafts = selectedAccountId ? visibleDrafts?.filter((draft) => draft.accountId === selectedAccountId) : visibleDrafts
+  const listedOutbox = selectedAccountId ? visibleOutbox?.filter((item) => item.accountId === selectedAccountId) : visibleOutbox
+  const selectedDraft = listedDrafts?.some((draft) => draft.id === draftChoice) ? draftChoice : null
+  const selectedOutbox = listedOutbox?.find((item) => item.id === outboxChoice) ?? null
+  const selectedAccount = selectedAccountId ? (accounts.find((account) => account.id === selectedAccountId) ?? null) : null
+  const headerScopeAccount = selectedAccount
+    ? (selectedAccount.authentication.kind === 'local' ? null : selectedAccount)
+    : activeProfile
+      ? { displayName: activeProfile.name, emailAddress: activeProfile.name, color: activeProfile.color }
+      : null
+  const headerScopeName = selectedAccount
+    ? (selectedAccount.authentication.kind === 'local' ? t('mail:localFolders') : undefined)
+    : activeProfile
+      ? undefined
+      : t('profiles:allAccounts')
 
   // What the next message to the assistant is about: the draft being written, the emails picked in
   // the list, the draft previewed, or the email open in the reader (ai-chat-ui.md 5.1).
@@ -2197,7 +2225,9 @@ export function Workbench({ client }: { client: MailxClient }) {
     onOpenSettings: () => setSettings({ section: 'general' }),
     onCompose: (intent?: OpenIntent) => void compose.compose(intent),
     draftCount,
+    draftCountsByAccount,
     outboxCount,
+    outboxCountsByAccount,
     showBlocked: senderRules.blockedCount > 0 || blockedView,
     onRefresh: (accountId: string) => client.refreshSync(accountId),
     onChangeAccountColor: changeAccountColor,
@@ -2383,10 +2413,12 @@ export function Workbench({ client }: { client: MailxClient }) {
           >
             {activeMailbox.kind === 'drafts' ? (
               <DraftList
-                drafts={visibleDrafts}
+                drafts={listedDrafts}
                 loading={drafts.isPending}
                 error={drafts.isError ? errorText(drafts.error) : null}
-                accounts={profileAccounts.length > 1 ? profileAccounts : null}
+                accounts={!selectedAccountId && profileAccounts.length > 1 ? profileAccounts : null}
+                scopeAccount={headerScopeAccount}
+                scopeName={headerScopeName}
                 selectedId={selectedDraft}
                 listDensity={listDensity}
                 listDividers={listDividers}
@@ -2395,10 +2427,12 @@ export function Workbench({ client }: { client: MailxClient }) {
               />
             ) : activeMailbox.kind === 'outbox' ? (
               <OutboxList
-                items={visibleOutbox}
+                items={listedOutbox}
                 loading={outbox.isPending}
                 error={outbox.isError ? errorText(outbox.error) : null}
-                accounts={profileAccounts.length > 1 ? profileAccounts : null}
+                accounts={!selectedAccountId && profileAccounts.length > 1 ? profileAccounts : null}
+                scopeAccount={headerScopeAccount}
+                scopeName={headerScopeName}
                 selectedId={selectedOutbox?.id ?? null}
                 listDensity={listDensity}
                 listDividers={listDividers}
@@ -2418,8 +2452,8 @@ export function Workbench({ client }: { client: MailxClient }) {
               verification={verification ?? undefined}
               onRequestPreviews={requestPreviews}
               title={contactView ? contactView.name ?? contactView.address : activeCategoryView ? categoryLabel(activeCategoryView) : baseTitle}
-              account={accounts.find((account) => account.id === selectedAccountId) ?? null}
-              accountName={accounts.find((account) => account.id === selectedAccountId)?.displayName}
+              account={headerScopeAccount}
+              accountName={headerScopeName}
               contact={contactView ? {
                 name: contactView.name,
                 address: contactView.address,

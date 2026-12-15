@@ -118,7 +118,7 @@ describe('Workbench Focused Inbox category navigation and batch actions', () => 
     // Click Notifications category row -> enters Notifications sub-view.
     await user.click(within(list).getByText('通知'))
     await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '通知' })).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: '返回全部收件箱' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '返回收件箱' })).toBeInTheDocument()
 
     // Drill into aggregated GitHub sender inside Notifications sub-view.
     const subList = await screen.findByRole('list', { name: '邮件列表' })
@@ -145,7 +145,7 @@ describe('Workbench Focused Inbox category navigation and batch actions', () => 
 
     // Second Escape returns from Notifications -> Inbox.
     await user.keyboard('{Escape}')
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '全部收件箱' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '收件箱' })).toBeInTheDocument())
   })
 
   it('auto-refreshes an open Notifications category sub-view when new mail arrives via sync or POP3 state change', async () => {

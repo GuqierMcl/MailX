@@ -126,8 +126,8 @@ type EmailListProps = Pick<
   swipe?: InboxSwipe
   moving?: MoveMenu
   title: string
-  /** The account owning this folder or local archive, shown beside the title. */
-  account?: Pick<Account, 'displayName' | 'emailAddress' | 'color'> | null
+  /** The account or active profile owning this view, shown below the title. */
+  account?: (Pick<Account, 'displayName' | 'color'> & { emailAddress?: string }) | null
   /** Fallback account name when only the display name is passed (e.g. legacy tests). */
   accountName?: string
   /** Set in the contact view: back button and the contact's name replace the plain title. */
@@ -329,7 +329,7 @@ export function EmailList(props: EmailListProps) {
                   <AccountTag
                     name={account.displayName}
                     color={account.color}
-                    title={account.emailAddress}
+                    title={account.emailAddress || account.displayName}
                     variant="inline"
                     showFallbackBar={false}
                     className="max-w-full self-start text-[11px] leading-tight"
@@ -460,7 +460,7 @@ function CategoryTitle({
   accountName,
 }: {
   heading: CategoryHeading
-  account?: Pick<Account, 'displayName' | 'emailAddress' | 'color'> | null
+  account?: (Pick<Account, 'displayName' | 'color'> & { emailAddress?: string }) | null
   accountName?: string
 }) {
   const icon = heading.category === 'notifications' ? Notification03Icon : News01Icon
@@ -491,7 +491,7 @@ function CategoryTitle({
           <AccountTag
             name={account.displayName}
             color={account.color}
-            title={account.emailAddress}
+            title={account.emailAddress || account.displayName}
             variant="inline"
             showFallbackBar={false}
             className="max-w-full self-start text-[11px] leading-tight"

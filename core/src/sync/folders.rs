@@ -68,7 +68,10 @@ const WELL_KNOWN_NAMES: [(FolderRole, &[&str]); 5] = [
             "垃圾箱",
         ],
     ),
-    (FolderRole::Archive, &["archive", "archives", "归档"]),
+    (
+        FolderRole::Archive,
+        &["archive", "archives", "归档", "存档"],
+    ),
 ];
 
 fn is_inbox(name: &str) -> bool {
@@ -321,6 +324,29 @@ mod tests {
             [false, true, false, true]
         );
         assert!(records.iter().all(|record| record.status.is_none()));
+    }
+
+    #[test]
+    fn recognizes_chinese_archive_folder_names_without_matching_nested_or_gmail_all_mail() {
+        let records = interpret(&[
+            folder("INBOX", "/", &[]),
+            folder("存档", "/", &[]),
+            folder("Projects", "/", &[]),
+            folder("Projects/存档", "/", &[]),
+            folder("[Gmail]", "/", &["\\Noselect"]),
+            folder("[Gmail]/All Mail", "/", &["\\HasNoChildren", "\\All"]),
+        ]);
+        assert_eq!(
+            roles(&records),
+            [
+                ("INBOX", FolderRole::Inbox),
+                ("存档", FolderRole::Archive),
+                ("Projects", FolderRole::Other),
+                ("存档", FolderRole::Other),
+                ("[Gmail]", FolderRole::Other),
+                ("All Mail", FolderRole::Other),
+            ]
+        );
     }
 
     #[test]

@@ -74,7 +74,7 @@ describe('workbench account removal', () => {
     await userEvent.click(within(list).getByRole('listitem'))
     await screen.findByRole('heading', { level: 2, name: 'Removed message' })
     remove()
-    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '收件箱' })).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('list', { name: '邮件列表' })).toHaveTextContent('Surviving message'))
     expect(screen.queryByText('Removed message')).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 2, name: 'Removed message' })).not.toBeInTheDocument()

@@ -30,7 +30,7 @@ describe('command palette', () => {
     const { palette } = await openPalette()
     expect(within(palette).getByText('跳转')).toBeInTheDocument()
     expect(within(palette).getByText('命令')).toBeInTheDocument()
-    expect(within(palette).getByRole('option', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(within(palette).getByRole('option', { name: '收件箱' })).toBeInTheDocument()
     expect(within(palette).getByRole('option', { name: '打开设置' })).toBeInTheDocument()
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -110,8 +110,8 @@ describe('command palette', () => {
     const { input, palette } = await openPalette(client)
     await userEvent.type(input, '路线图 最近7天')
     const [combined, literal] = within(palette).getAllByRole('option')
-    expect(combined).toHaveTextContent('在 全部收件箱 中搜索「最近 7 天 · 路线图」')
-    expect(literal).toHaveTextContent('在 全部收件箱 中搜索「路线图 最近7天」')
+    expect(combined).toHaveTextContent('在 收件箱 中搜索「最近 7 天 · 路线图」')
+    expect(literal).toHaveTextContent('在 收件箱 中搜索「路线图 最近7天」')
     const preview = await within(palette).findByRole('option', { name: /第三季度产品路线图评审/ })
     expect(list).toHaveBeenCalledWith(expect.objectContaining({
       text: '路线图', receivedAfter: expect.any(String), receivedBefore: expect.any(String), limit: 8, archive: 'include',
@@ -132,7 +132,7 @@ describe('command palette', () => {
     await userEvent.click(await screen.findByRole('button', { name: '搜索邮件' }))
     const next = await screen.findByRole('combobox')
     await userEvent.type(next, '附件')
-    expect(screen.getAllByRole('option', { name: /在 全部收件箱 中搜索/ })).toHaveLength(1)
+    expect(screen.getAllByRole('option', { name: /在 收件箱 中搜索/ })).toHaveLength(1)
     await userEvent.clear(next)
     await userEvent.type(next, '今天')
     const [structured, literal] = screen.getAllByRole('option')
@@ -205,8 +205,8 @@ describe('command palette', () => {
     const { input, palette } = await openPalette(client)
     await userEvent.type(input, '今天')
     const [date, literal] = within(palette).getAllByRole('option')
-    expect(date).toHaveTextContent('在 全部收件箱 中按日期查找 · 今天')
-    expect(literal).toHaveTextContent('在 全部收件箱 中搜索「今天」')
+    expect(date).toHaveTextContent('在 收件箱 中按日期查找 · 今天')
+    expect(literal).toHaveTextContent('在 收件箱 中搜索「今天」')
     await userEvent.click(literal)
     await waitFor(() => expect(list).toHaveBeenCalledWith(expect.objectContaining({
       text: '今天', receivedAfter: null, receivedBefore: null,
@@ -235,7 +235,7 @@ describe('command palette', () => {
     await userEvent.click(trigger)
     await screen.findByRole('combobox')
     await userEvent.keyboard('{Backspace}{Enter}')
-    await waitFor(() => expect(trigger).toHaveTextContent('在 全部收件箱 中搜索'))
+    await waitFor(() => expect(trigger).toHaveTextContent('在 收件箱 中搜索'))
   })
 
   it('edits an applied date in the calendar, backs out with Escape and applies a rolling preset', async () => {
@@ -261,9 +261,9 @@ describe('command palette', () => {
   it('offers the same views as the top of the sidebar, before the folders', async () => {
     const { palette } = await openPalette()
     const jumps = within(palette).getAllByRole('option').map((option) => option.textContent ?? '')
-    const views = ['此刻', '全部收件箱', '星标', '草稿', '全部已发送', '全部已归档', '全部垃圾邮件', '全部已删除']
+    const views = ['此刻', '收件箱', '未读', '星标', '草稿', '已发送', '已归档', '垃圾邮件', '已删除']
     expect(jumps.filter((label) => views.includes(label))).toEqual(views)
-    expect(jumps.indexOf('全部已删除')).toBeLessThan(jumps.findIndex((label) => label.includes(' · ')))
+    expect(jumps.indexOf('已删除')).toBeLessThan(jumps.findIndex((label) => label.includes(' · ')))
     // A server archive folder keeps its own name, apart from the local archive.
     expect(jumps).toContain('工作邮箱 · 归档')
   })
@@ -317,7 +317,7 @@ describe('command palette', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('路线图'))
     await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
     await userEvent.click(await screen.findByRole('option', { name: /清除搜索/ }))
-    await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('在 全部收件箱 中搜索'))
+    await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('在 收件箱 中搜索'))
   })
 
   it('offers 写邮件 as a command and opens a composer for a new draft', async () => {
