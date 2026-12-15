@@ -198,7 +198,9 @@ impl AppError {
             ErrorCode::BodyNotCached => "邮件正文尚未下载，请先打开这封邮件。",
             ErrorCode::AttachmentTooLarge => "附件总大小超过上限。",
             ErrorCode::TooManyAttachments => "附件数量已达上限。",
-            ErrorCode::UnsupportedImage => "不支持该图片，仅支持 PNG、JPEG、GIF 和 WebP 静态图片。",
+            ErrorCode::UnsupportedImage => {
+                "不支持该图片，仅支持 PNG（含 APNG）、JPEG、GIF、WebP、AVIF、BMP 和 ICO 图片。"
+            }
             ErrorCode::Unsupported => "当前版本尚不支持此认证方式。",
             ErrorCode::OAuthProxy => "无法通过你设置的代理连接邮箱服务商，请检查代理设置。",
             ErrorCode::OAuthTls => "无法与邮箱服务商建立安全连接，请检查网络后重试。",

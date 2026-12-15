@@ -399,7 +399,10 @@ pub(crate) async fn inline_images_add(
             .file()
             .set_parent(&window)
             .set_title("插入图片")
-            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp"])
+            .add_filter(
+                "图片",
+                &["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico"],
+            )
             .pick_files(move |paths| {
                 let _ = reply.send(paths);
             });
@@ -458,7 +461,7 @@ pub(crate) async fn inline_images_add_bytes(
     }))
 }
 
-/// The transcoded preview of an inline image, as raw bytes. A failure rejects
+/// The validated preview of an inline image, as raw bytes. A failure rejects
 /// the call with the serialized `AppError`.
 #[tauri::command]
 pub(crate) async fn inline_image_preview(

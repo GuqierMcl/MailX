@@ -592,13 +592,20 @@ fn images_are_sniffed_from_bytes_and_real_decoding_limits_still_apply() {
     assert!(images::validate(&bytes[..bytes.len() - 4], "image/png").is_err());
     let mut appended = bytes.clone();
     appended.extend_from_slice(b"<script>bad()</script>");
-    assert!(images::validate(&appended, "image/png").is_err());
+    let trimmed = images::validate(&appended, "image/png").unwrap();
+    assert_eq!(trimmed.mime_type, "image/png");
+    assert_eq!(trimmed.bytes, bytes);
     assert!(images::validate(&vec![0; MAX_INLINE_IMAGE_BYTES + 1], "image/png").is_err());
     let mut cursor = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(8_193, 1)
         .write_to(&mut cursor, image::ImageFormat::Png)
         .unwrap();
-    assert!(images::validate(cursor.get_ref(), "image/png").is_err());
+    assert!(images::validate(cursor.get_ref(), "image/png").is_ok());
+    let mut oversized = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(32_769, 1)
+        .write_to(&mut oversized, image::ImageFormat::Png)
+        .unwrap();
+    assert!(images::validate(oversized.get_ref(), "image/png").is_err());
     let mut cursor = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(1, 1)
         .write_to(&mut cursor, image::ImageFormat::Jpeg)
@@ -614,13 +621,14 @@ fn generic_and_aliased_image_declarations_are_sniffed_from_bytes() {
         "binary/octet-stream",
         "image/jpg",
         "image/x-png",
+        "text/html",
         "",
     ] {
         let image = images::validate(&bytes, declared)
             .unwrap_or_else(|_| panic!("declared {declared:?} must be accepted"));
         assert_eq!(image.mime_type, "image/png");
     }
-    // A label from another family still fails; the bytes are not trusted blindly.
+    // Non-image bytes never pass regardless of the sender's declared MIME type.
     assert!(
         images::validate(
             b"<svg><script>bad()</script></svg>",
@@ -628,7 +636,41 @@ fn generic_and_aliased_image_declarations_are_sniffed_from_bytes() {
         )
         .is_err()
     );
-    assert!(images::validate(&bytes, "text/html").is_err());
+    assert!(images::validate(b"<html><body>not an image</body></html>", "image/png").is_err());
+}
+
+#[test]
+fn inline_cid_jpeg_with_trailing_md5_trailer_resolves_cleanly() {
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(8, 6)
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let clean_jpeg = jpeg.into_inner();
+    let mut with_trailer = clean_jpeg.clone();
+    // Matches the 24-byte trailer WeChat appends after JPEG EOI (0xFF 0xD9).
+    with_trailer.extend_from_slice(&[
+        0x7e, 0xdd, 0x53, 0x09, 0x00, 0x00, 0x00, 0x00, 0x46, 0x34, 0xc2, 0x90, 0xa3, 0x6f, 0x4d,
+        0xf2, 0x13, 0x9b, 0x28, 0x74, 0xe6, 0xac, 0xfb, 0x04,
+    ]);
+    let b64 = STANDARD.encode(&with_trailer);
+    let raw = email(
+        "multipart/related; boundary=rel",
+        &format!(
+            "--rel\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:wechat.jpg@example\">\r\n\
+             --rel\r\nContent-Type: image/jpeg\r\nContent-ID: <wechat.jpg@example>\r\n\
+             Content-Disposition: inline; filename=\"photo.jpg\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{b64}\r\n--rel--\r\n"
+        ),
+    );
+    let rendered = render(&raw, "owner").unwrap();
+    let part = rendered
+        .parts
+        .iter()
+        .find(|part| part.content_id.as_deref() == Some("wechat.jpg@example"))
+        .expect("cid part");
+    let served = inline_image(&raw, part.part_index, "wechat.jpg@example").unwrap();
+    assert_eq!(served.mime_type, "image/jpeg");
+    assert_eq!(served.bytes, clean_jpeg);
 }
 
 #[test]
@@ -792,19 +834,17 @@ fn deeply_nested_attached_messages_are_rejected_without_recursive_drop() {
 }
 
 #[test]
-fn animated_png_becomes_a_static_png_and_declared_decoding_bombs_are_rejected() {
+fn animated_png_is_preserved_and_declared_decoding_bombs_are_rejected() {
     let png = STANDARD.decode(PNG).unwrap();
     let mut animated = png[..33].to_vec();
-    // Animation frames are never served: the default frame is decoded and
-    // re-encoded, so the output can only be a static PNG.
     animated.extend_from_slice(b"\0\0\0\x08acTL\0\0\0\x01\0\0\0\0\0\0\0\0");
     animated.extend_from_slice(&png[33..]);
     let image = images::validate(&animated, "image/png").unwrap();
     assert_eq!(image.mime_type, "image/png");
-    assert!(!image.bytes.windows(4).any(|part| part == b"acTL"));
+    assert!(image.bytes.windows(4).any(|part| part == b"acTL"));
 
     // A syntactically valid IHDR for an image within the dimension limit whose
-    // decoded RGB buffer would require 192 MiB, beyond the 64 MiB budget.
+    // pixel count (8192×8192 = 67.1 MP) exceeds the 36 MP budget.
     let mut bomb = png.clone();
     bomb[16..20].copy_from_slice(&8_192u32.to_be_bytes());
     bomb[20..24].copy_from_slice(&8_192u32.to_be_bytes());
@@ -976,7 +1016,7 @@ fn web_body_binding_rejects_invalid_origins_prefixes_and_routes() {
 }
 
 #[test]
-fn gif_and_webp_are_validated_and_rendered_as_a_bounded_first_frame() {
+fn gif_and_webp_preserve_their_native_formats() {
     use image::{DynamicImage, ImageFormat};
     for (format, mime) in [
         (ImageFormat::Gif, "image/gif"),
@@ -987,11 +1027,9 @@ fn gif_and_webp_are_validated_and_rendered_as_a_bounded_first_frame() {
             .write_to(&mut data, format)
             .unwrap();
         let rendered = validate_image(data.get_ref(), mime).unwrap();
-        assert_eq!(rendered.mime_type, "image/png");
-        assert_eq!(
-            image::guess_format(&rendered.bytes).unwrap(),
-            ImageFormat::Png
-        );
+        assert_eq!(rendered.mime_type, mime);
+        assert_eq!(image::guess_format(&rendered.bytes).unwrap(), format);
+        assert_eq!(rendered.bytes, data.into_inner());
         assert!(validate_image(b"not an image", mime).is_err());
     }
 }
@@ -1105,7 +1143,7 @@ fn body_marker_merges_with_existing_class_and_cannot_be_forged_into_other_attrib
 }
 
 #[test]
-fn favicons_are_decoded_under_limits_and_always_leave_as_png() {
+fn favicons_are_validated_under_limits_and_preserve_ico_format() {
     use image::{DynamicImage, ImageFormat};
     let mut ico = std::io::Cursor::new(Vec::new());
     DynamicImage::new_rgba8(32, 32)
@@ -1113,15 +1151,16 @@ fn favicons_are_decoded_under_limits_and_always_leave_as_png() {
         .unwrap();
     for mime in ["image/x-icon", "image/vnd.microsoft.icon", "IMAGE/ICO"] {
         let rendered = validate_image(ico.get_ref(), mime).unwrap();
-        assert_eq!(rendered.mime_type, "image/png", "{mime}");
+        assert_eq!(rendered.mime_type, "image/x-icon", "{mime}");
         assert_eq!(
             image::guess_format(&rendered.bytes).unwrap(),
-            ImageFormat::Png
+            ImageFormat::Ico
         );
+        assert_eq!(rendered.bytes, *ico.get_ref());
     }
-    // The bytes decide the served type, so another image-family label still works.
+    // The bytes decide the served type, so another label still resolves to ICO.
     let rendered = validate_image(ico.get_ref(), "image/png").unwrap();
-    assert_eq!(rendered.mime_type, "image/png");
+    assert_eq!(rendered.mime_type, "image/x-icon");
     assert!(validate_image(b"\0\0\x01\0\x01\0 not really an icon", "image/x-icon").is_err());
     assert!(validate_image(b"", "image/x-icon").is_err());
 }
@@ -1136,7 +1175,7 @@ fn blockquote_type_cite_survives_so_quotes_can_be_recognized() {
     assert!(html.contains(r#"<blockquote type="cite">"#), "{html}");
     assert!(!html.contains("onclick"));
     // Bumped together with the sanitizer change so cached bodies are rebuilt.
-    assert_eq!(SANITIZER_VERSION, 7);
+    assert_eq!(SANITIZER_VERSION, 8);
 }
 
 #[test]

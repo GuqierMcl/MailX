@@ -194,10 +194,16 @@ pub(crate) fn forwarded_inline_files(
         let Ok(image) = crate::mail::render::validate_image(&part.bytes, &part.mime_type) else {
             continue;
         };
+        if crate::mail::render::sniff_upload_image_mime(&image.bytes).is_none() {
+            continue;
+        }
         let extension = match image.mime_type.as_str() {
             "image/jpeg" => "jpg",
             "image/gif" => "gif",
             "image/webp" => "webp",
+            "image/avif" => "avif",
+            "image/bmp" => "bmp",
+            "image/x-icon" => "ico",
             _ => "png",
         };
         files.push(ForwardedFile {
@@ -288,6 +294,8 @@ fn by_content(bytes: &[u8]) -> Option<&'static str> {
         "image/gif"
     } else if starts(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         "image/webp"
+    } else if let Some(mime) = crate::mail::render::sniff_attachment_image_mime(bytes) {
+        mime
     } else if starts(b"PK\x03\x04") {
         // Office files and many others are zip containers; the extension knows more.
         return None;
@@ -308,6 +316,12 @@ fn by_extension(file_name: &str) -> Option<&'static str> {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "avif" => "image/avif",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "tif" | "tiff" => "image/tiff",
         "svg" => "image/svg+xml",
         "txt" | "log" => "text/plain",
         "md" => "text/markdown",

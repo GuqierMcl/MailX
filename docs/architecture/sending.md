@@ -736,7 +736,7 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 - **工具栏**：编辑器工具栏加一个图片 `IconButton`（带 Tooltip）。宿主打开只列图片类型的原生选择框，读字节交给核心，路径不出宿主；成功后返回新插入图片的附件 ID、Content-ID 和文件名，前端把图片节点插在光标处。
 - **粘贴**：剪贴板里的图片文件（截图、从网页复制的图片）走 `inline_images_add_bytes`，请求体是原始字节，草稿 ID、修订号和文件名放在请求头里。一次粘贴多张时逐张调用。粘贴的 HTML 里的 `<img>`（远程地址或 `data:`）照旧去掉。
-- **格式**：先按文件头嗅探，只接受 PNG、JPEG、GIF、WebP，`Content-Type` 以嗅探结果为准，不看扩展名；再用 `mail::render::images::validate_upload` 检查一遍，这一步同时拦下 APNG、超过 8192 像素边长和解码失败的图片。写信用图不套用阅读端的宽松声明规则：声明类型必须与字节一致，动画 PNG 直接拒绝。被拒的图片报 `unsupportedImage`，界面提示改用普通附件添加。SVG 可以带脚本，不放行。
+- **格式**：先按文件头嗅探，接受 PNG（含 APNG）、JPEG、GIF、WebP、AVIF、BMP、ICO，`Content-Type` 以嗅探结果为准，不看扩展名；再用 `mail::render::images::validate_upload` 校验容器结构与尺寸边界（单边不超过 32,768 像素、总像素不超过 3,600 万，并自动裁剪 JPEG/PNG/GIF/WebP 尾部多余字节）。声明类型必须与字节一致。被拒的图片（如 SVG、TIFF、损坏文件或超尺寸）报 `unsupportedImage`，界面提示改用普通附件添加。SVG 可以带脚本，不作为外发内嵌图片放行。
 - 插入走 `begin_change` 的修订号 CAS 与 `DraftLocked` 规则，与普通附件相同；前端沿用 `mutateAttachments` 的串行与修订号推进方式。
 - 内嵌图片计入 16.4 的合计字节数与数量上限（只算会发出去的，见 16.11.8）。
 - 内嵌图片不在附件栏里列出。`Draft.attachments` 照常返回它们并带 `inline: true`，附件栏过滤掉。
@@ -745,7 +745,7 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 - 编辑器 schema 增加图片节点，属性为 `cid`、`alt`、`width`、`height`；`parseHTML` 只匹配 `img[src^="cid:"]`，其他图片在进入编辑器前就被丢弃。
 - 编辑器不直接渲染 `cid:`。NodeView 调 `inline_image_preview` 取预览字节（`tauri::ipc::Response` 原始字节），生成 `blob:` URL 显示；按附件 ID 在窗口内缓存，节点卸载和窗口关闭时 `revokeObjectURL`。
-- 预览字节一律是 `validate` 的输出（GIF / WebP 转成静态 PNG），webview 不解码未经核心检查的字节。
+- 预览字节一律是 `validate_upload` 校验后的规范输出（保留原生图片格式与动画），webview 不解码未经核心检查的字节。
 - 写信窗口与主窗口共用的应用 CSP 在 `img-src` 加 `blob:`。`blob:` 地址只能由本页脚本生成；阅读区正文 iframe 有自己的 CSP，不受影响。
 - 找不到对应记录的图片显示"图片已丢失"占位，不报错（见 16.11.6）。
 - 编辑器内图片 `max-width: 100%`，不加边框和阴影，遵循 `ui-design.md`。

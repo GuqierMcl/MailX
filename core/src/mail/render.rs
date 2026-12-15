@@ -37,13 +37,16 @@ pub fn csp_sha256_hash(script: &str) -> String {
 }
 pub use image_layout::RemoteImageRole;
 pub(crate) use image_layout::{RemoteImageSlot, remote_image_slots};
-pub(crate) use images::remote_raster_format;
 pub use images::{
     InlineImage, MAX_REMOTE_IMAGE_OUTPUT_BYTES, decode_remote_raster, validate as validate_image,
     validate_upload,
 };
+pub(crate) use images::{
+    RemoteDecodeError, decode_remote_image, sniff_attachment_image_mime, sniff_upload_image_mime,
+    validate_cached_image,
+};
 
-pub const SANITIZER_VERSION: u32 = 7;
+pub const SANITIZER_VERSION: u32 = 8;
 pub const MAX_MESSAGE_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_MIME_DEPTH: usize = 30;

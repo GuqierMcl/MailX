@@ -5,7 +5,7 @@ mod transport;
 use super::NetRoute;
 use crate::{
     AppError, ErrorCode,
-    mail::render::{InlineImage, RenderError, decode_remote_raster, remote_raster_format},
+    mail::render::{InlineImage, RemoteDecodeError, decode_remote_image},
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
@@ -199,7 +199,7 @@ async fn exchange(stream: super::BoxedStream, url: &Url) -> Result<ImageReply, I
         .header(header::HOST, authority)
         .header(
             header::ACCEPT,
-            "image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp,image/tiff,image/x-icon,image/*;q=0.9,*/*;q=0.1",
+            "image/avif,image/webp,image/apng,image/png,image/jpeg,image/gif,image/svg+xml,image/bmp,image/tiff,image/x-icon,image/*;q=0.9,*/*;q=0.1",
         )
         .header(header::ACCEPT_ENCODING, "identity")
         .header(header::CONNECTION, "close")
@@ -229,11 +229,20 @@ async fn exchange(stream: super::BoxedStream, url: &Url) -> Result<ImageReply, I
     if response.status() != 200 {
         return Err(status_error(response.status().as_u16()));
     }
-    if response
-        .headers()
-        .get(header::CONTENT_ENCODING)
-        .is_some_and(|v| v != "identity")
-    {
+    let mut encoding_headers = response.headers().get_all(header::CONTENT_ENCODING).iter();
+    let content_encoding = match (encoding_headers.next(), encoding_headers.next()) {
+        (None, _) => String::new(),
+        (Some(_), Some(_)) => return Err(ImageFetchError::UnsupportedType),
+        (Some(value), None) => value
+            .to_str()
+            .map_err(|_| ImageFetchError::UnsupportedType)?
+            .trim()
+            .to_ascii_lowercase(),
+    };
+    if !matches!(
+        content_encoding.as_str(),
+        "" | "identity" | "gzip" | "x-gzip" | "deflate"
+    ) {
         return Err(ImageFetchError::UnsupportedType);
     }
     if response
@@ -268,8 +277,44 @@ async fn exchange(stream: super::BoxedStream, url: &Url) -> Result<ImageReply, I
         }
     }
 
-    let image = decode_on_worker(DECODERS.clone(), move || decode_image(&bytes, &mime)).await?;
+    let image = decode_on_worker(DECODERS.clone(), move || {
+        let payload = decompress_body(&bytes, &content_encoding)?;
+        decode_image(&payload, &mime)
+    })
+    .await?;
     Ok(ImageReply::Image(image))
+}
+
+fn read_bounded_decoded(
+    reader: impl std::io::Read,
+) -> Result<std::borrow::Cow<'static, [u8]>, ImageFetchError> {
+    use std::io::Read;
+
+    let mut out = Vec::new();
+    reader
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| ImageFetchError::InvalidImage)?;
+    if out.len() > MAX_BYTES {
+        return Err(ImageFetchError::TooLarge);
+    }
+    Ok(std::borrow::Cow::Owned(out))
+}
+
+fn decompress_body<'a>(
+    bytes: &'a [u8],
+    encoding: &str,
+) -> Result<std::borrow::Cow<'a, [u8]>, ImageFetchError> {
+    match encoding {
+        "" | "identity" => Ok(std::borrow::Cow::Borrowed(bytes)),
+        "gzip" | "x-gzip" => read_bounded_decoded(flate2::read::GzDecoder::new(bytes)),
+        "deflate" => match read_bounded_decoded(flate2::read::ZlibDecoder::new(bytes)) {
+            Ok(decoded) => Ok(decoded),
+            Err(ImageFetchError::TooLarge) => Err(ImageFetchError::TooLarge),
+            Err(_) => read_bounded_decoded(flate2::read::DeflateDecoder::new(bytes)),
+        },
+        _ => Err(ImageFetchError::UnsupportedType),
+    }
 }
 
 async fn decode_on_worker(
@@ -290,81 +335,12 @@ async fn decode_on_worker(
 
 fn decode_image(bytes: &[u8], _mime: &str) -> Result<InlineImage, ImageFetchError> {
     // Bytes, not a CDN's Content-Type, determine the decoder. Even a label such
-    // as text/html cannot turn validated raster data into active HTML: output
+    // as text/html cannot turn validated image data into active HTML: output
     // comes exclusively from our bounded image path with its own MIME.
-    if remote_raster_format(bytes).is_some() {
-        return decode_remote_raster(bytes).map_err(|error| match error {
-            RenderError::TooLarge => ImageFetchError::TooLarge,
-            _ => ImageFetchError::InvalidImage,
-        });
-    }
-    // Remote SVGs never reach the WebView. Rasterize static vector shapes only,
-    // with no scripts, external/local images, fonts, nested SVGs or SVGZ decoding.
-    use resvg::{tiny_skia, usvg};
-    let text = std::str::from_utf8(bytes).map_err(|_| ImageFetchError::UnsupportedType)?;
-    if !text
-        .trim_start_matches(['\u{feff}', ' ', '\r', '\n', '\t'])
-        .starts_with('<')
-    {
-        return Err(ImageFetchError::UnsupportedType);
-    }
-    if bytes.len() > 1024 * 1024 {
-        return Err(ImageFetchError::TooLarge);
-    }
-    let xml = usvg::roxmltree::Document::parse_with_options(
-        text,
-        usvg::roxmltree::ParsingOptions {
-            allow_dtd: false,
-            nodes_limit: 20_000,
-            ..Default::default()
-        },
-    )
-    .map_err(|_| ImageFetchError::InvalidImage)?;
-    let root = xml.root_element();
-    if root.tag_name().name() != "svg"
-        || root.tag_name().namespace() != Some("http://www.w3.org/2000/svg")
-    {
-        return Err(ImageFetchError::UnsupportedType);
-    }
-    if xml
-        .descendants()
-        .any(|node| node.ancestors().count() > 32 || node.has_tag_name("filter"))
-    {
-        return Err(ImageFetchError::InvalidImage);
-    }
-    let options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(|_, _, _| None),
-        },
-        ..Default::default()
-    };
-    let tree =
-        usvg::Tree::from_xmltree(&xml, &options).map_err(|_| ImageFetchError::InvalidImage)?;
-    let size = tree.size().to_int_size();
-    if size.width() > 4096
-        || size.height() > 4096
-        || u64::from(size.width()) * u64::from(size.height()) > 4 * 1024 * 1024
-        || !tree.root().has_children()
-    {
-        return Err(ImageFetchError::TooLarge);
-    }
-    let mut pixmap =
-        tiny_skia::Pixmap::new(size.width(), size.height()).ok_or(ImageFetchError::TooLarge)?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::identity(),
-        &mut pixmap.as_mut(),
-    );
-    let bytes = pixmap
-        .encode_png()
-        .map_err(|_| ImageFetchError::InvalidImage)?;
-    if bytes.len() > crate::mail::render::MAX_REMOTE_IMAGE_OUTPUT_BYTES {
-        return Err(ImageFetchError::TooLarge);
-    }
-    Ok(InlineImage {
-        bytes,
-        mime_type: "image/png".into(),
+    decode_remote_image(bytes).map_err(|error| match error {
+        RemoteDecodeError::UnsupportedType => ImageFetchError::UnsupportedType,
+        RemoteDecodeError::InvalidImage => ImageFetchError::InvalidImage,
+        RemoteDecodeError::TooLarge => ImageFetchError::TooLarge,
     })
 }
 
@@ -621,18 +597,23 @@ mod tests {
     }
 
     #[test]
-    fn svg_rejects_entities_oversized_output_deep_trees_and_filters() {
+    fn svg_rejects_entities_oversized_output_deep_trees_and_expensive_filters() {
         let rect = r#"<rect width="2" height="2"/>"#;
         for svg in [
             "<!DOCTYPE svg [<!ENTITY x 'private'>]><svg xmlns='http://www.w3.org/2000/svg'>&x;</svg>".to_owned(),
             format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="9000" height="9000">{rect}</svg>"#),
             format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{}{rect}{}</svg>"#, "<g>".repeat(40), "</g>".repeat(40)),
-            format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"/>{rect}</svg>"#),
             format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{}</svg>"#, rect.repeat(20_001)),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><defs><filter id="f"><feMorphology operator="dilate" radius="500"/></filter></defs><rect width="16" height="16" filter="url(#f)"/></svg>"#.to_owned(),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><defs><filter id="f"><feTurbulence numOctaves="8"/></filter></defs><rect width="16" height="16" filter="url(#f)"/></svg>"#.to_owned(),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="16" height="16" filter="blur(100px)"/></svg>"#.to_owned(),
         ] {
-            assert!(decode_image(svg.as_bytes(), "image/svg+xml").is_err());
+            assert!(decode_image(svg.as_bytes(), "image/svg+xml").is_err(), "{svg}");
         }
         assert!(decode_image(&vec![b' '; 1024 * 1024 + 1], "image/svg+xml").is_err());
+        let with_safe_filter = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><filter id="f"><feDropShadow dx="1" dy="1" stdDeviation="2"/></filter></defs><rect width="4" height="4" fill="red" filter="url(#f)"/></svg>"#;
+        let rendered = decode_image(with_safe_filter.as_bytes(), "image/svg+xml").unwrap();
+        assert_eq!(rendered.mime_type, "image/png");
     }
 
     #[test]
@@ -721,6 +702,65 @@ mod tests {
             .0
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn gzip_and_deflate_remote_images_are_decompressed_with_size_bounds() {
+        use flate2::{Compression, write::GzEncoder, write::ZlibEncoder};
+        use std::io::Write;
+
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&png).unwrap();
+        let gz = gz.finish().unwrap();
+        let (result, _) = synthetic_response(
+            &format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                gz.len()
+            ),
+            &gz,
+        )
+        .await;
+        let ImageReply::Image(image) = result.unwrap() else {
+            panic!("expected gzipped png")
+        };
+        assert_eq!(image.mime_type, "image/png");
+        assert_eq!(image.bytes, png);
+
+        let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
+        zlib.write_all(&png).unwrap();
+        let zlib = zlib.finish().unwrap();
+        let (result, _) = synthetic_response(
+            &format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Encoding: deflate\r\nContent-Length: {}\r\n\r\n",
+                zlib.len()
+            ),
+            &zlib,
+        )
+        .await;
+        let ImageReply::Image(image) = result.unwrap() else {
+            panic!("expected deflated png")
+        };
+        assert_eq!(image.bytes, png);
+
+        // A gzip bomb whose decompressed payload exceeds MAX_BYTES must fail with TooLarge.
+        let mut bomb = GzEncoder::new(Vec::new(), Compression::fast());
+        bomb.write_all(&vec![0u8; MAX_BYTES + 1024]).unwrap();
+        let bomb = bomb.finish().unwrap();
+        let (result, _) = synthetic_response(
+            &format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                bomb.len()
+            ),
+            &bomb,
+        )
+        .await;
+        assert!(matches!(result, Err(ImageFetchError::TooLarge)));
     }
 
     #[test]

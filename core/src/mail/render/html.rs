@@ -599,6 +599,7 @@ pub(crate) fn sanitize(value: &str) -> Sanitized {
     let mut document = Html::parse_fragment(&value);
     let mut links = Vec::new();
     let mut data_images = Vec::new();
+    let mut data_transcodes = images::MAX_DATA_TRANSCODES;
     let mut blocked = 0u32;
     // Remove entire active/foreign subtrees before creating any trusted slots.
     // Pre-existing slot attributes are removed from every retained element below.
@@ -738,7 +739,10 @@ pub(crate) fn sanitize(value: &str) -> Sanitized {
                         blocked = blocked.saturating_add(1);
                     } else if let Some(cid) = cid_reference(&value) {
                         set_attr(element, CID_SLOT, &cid);
-                    } else if let Some(data) = images::data_url(&value) {
+                    } else if data_images.len() < 128
+                        && let Some(data) =
+                            images::data_url_with_budget(&value, &mut data_transcodes)
+                    {
                         set_attr(element, DATA_SLOT, &data_images.len().to_string());
                         data_images.push(data);
                     } else if let Some(relative) = relative_reference(&value) {

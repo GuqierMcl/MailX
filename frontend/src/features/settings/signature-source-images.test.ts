@@ -136,6 +136,26 @@ describe('source signature embedded images', () => {
     expect(saved.bodyHtml).toContain(`src="cid:${stored.contentId}"`)
   })
 
+  it('stages a 64-bit ftyp AVIF data: image', async () => {
+    const client = testClient([])
+    // ISOBMFF 64-bit ftyp box: size=1, type="ftyp", largesize=28, major="mif1", minor=0, compat="avif".
+    const avif64 = new Uint8Array([
+      0x00, 0x00, 0x00, 0x01, 0x66, 0x74, 0x79, 0x70,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1c,
+      0x6d, 0x69, 0x66, 0x31, 0x00, 0x00, 0x00, 0x00,
+      0x61, 0x76, 0x69, 0x66,
+    ])
+    client.addSignatureImageBytes.mockResolvedValue({
+      ...stagedImage('avif@signature.mailx.local', avif64.byteLength),
+      fileName: 'signature-1.avif',
+      mediaType: 'image/avif',
+    })
+    const saved = await stageSourceSignatureImages(client, request(`<p><img src="${dataUri('image/avif', avif64)}"></p>`))
+    expect(client.addSignatureImageBytes).toHaveBeenCalledTimes(1)
+    expect(client.addSignatureImageBytes.mock.calls[0][0]).toBe('signature-1.avif')
+    expect(saved.bodyHtml).toContain('src="cid:avif@signature.mailx.local"')
+  })
+
   it('passes a signature with no embedded pictures straight through', async () => {
     const client = testClient([])
     const unused = stagedImage('unused@signature.mailx.local', 4)

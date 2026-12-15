@@ -84,9 +84,10 @@ impl MailxCore {
         .map_err(|_| AppError::new(ErrorCode::Internal))?
     }
 
-    /// A validated, re-encoded static raster preview (JPEG or PNG) of an image
-    /// attachment from the local raw copy. Rejects SVG, HTML, scripts, and any
-    /// bytes that fail bounded raster decoding.
+    /// A validated passive image preview of an image attachment from the local
+    /// raw copy. Browser-native formats keep their format; non-native rasters
+    /// and valid SVGs are converted to bounded PNG. Rejects HTML, scripts, and
+    /// broken payloads.
     pub async fn attachment_image_preview(
         &self,
         email_id: String,

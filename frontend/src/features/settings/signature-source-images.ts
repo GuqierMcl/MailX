@@ -4,7 +4,15 @@ import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 /** The core's limits for a signature's inline images (core/src/drafts/signatures.rs). */
 const MAX_IMAGES = 10
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
-const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
+const EXTENSIONS: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+  'image/bmp': 'bmp',
+  'image/x-icon': 'ico',
+}
 
 function unsupportedImage(): MailxClientError {
   return new MailxClientError({ code: 'unsupportedImage', message: '无法作为内嵌图片插入，请改为添加为普通附件。', field: null })
@@ -18,13 +26,53 @@ function tooMany(): MailxClientError {
   return new MailxClientError({ code: 'tooManyAttachments', message: '内嵌图片数量超过上限。', field: null })
 }
 
-/** The four image formats the core accepts, recognized from their bytes, never from the data URI's name. */
+/** The image formats the core accepts, recognized from their bytes, never from the data URI's name. */
 function sniffImage(bytes: Uint8Array): string | null {
   const starts = (...signature: number[]) => signature.every((byte, index) => bytes[index] === byte)
   if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png'
   if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg'
   if (starts(0x47, 0x49, 0x46, 0x38)) return 'image/gif'
   if (bytes.length >= 12 && starts(0x52, 0x49, 0x46, 0x46) && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp'
+  if (starts(0x42, 0x4d)) return 'image/bmp'
+  if (bytes.length >= 22 && bytes[0] === 0 && bytes[1] === 0 && (bytes[2] === 1 || bytes[2] === 2) && bytes[3] === 0) {
+    const count = bytes[4] | (bytes[5] << 8)
+    if (count >= 1 && count <= 256) return 'image/x-icon'
+  }
+  if (bytes.length >= 16 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const boxSize = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0
+    let payloadStart = 0
+    let end = 0
+    if (boxSize === 0) {
+      payloadStart = 8
+      end = bytes.length
+    } else if (boxSize === 1) {
+      if (bytes.length >= 24) {
+        const hi = ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0
+        const lo = ((bytes[12] << 24) | (bytes[13] << 16) | (bytes[14] << 8) | bytes[15]) >>> 0
+        const largeSize = hi * 0x1_0000_0000 + lo
+        if (largeSize >= 24) {
+          payloadStart = 16
+          end = Math.min(bytes.length, largeSize)
+        }
+      }
+    } else if (boxSize >= 16) {
+      payloadStart = 8
+      end = Math.min(bytes.length, boxSize)
+    }
+    if (payloadStart > 0 && end >= payloadStart + 8) {
+      const brandAt = (offset: number) => offset + 4 <= end
+        ? String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3])
+        : ''
+      const major = brandAt(payloadStart)
+      if (major === 'avif' || major === 'avis') return 'image/avif'
+      if (major === 'mif1' || major === 'msf1') {
+        for (let offset = payloadStart + 8; offset + 4 <= end; offset += 4) {
+          const brand = brandAt(offset)
+          if (brand === 'avif' || brand === 'avis') return 'image/avif'
+        }
+      }
+    }
+  }
   return null
 }
 
@@ -36,7 +84,7 @@ function decodeDataImage(uri: string): Uint8Array {
   const match = /^data:([^;,]+)((?:;[^,]*)?),(.*)$/is.exec(uri)
   if (!match) throw unsupportedImage()
   const [, declared, parameters, payload] = match
-  if (!/^image\/(?:png|jpeg|gif|webp)$/i.test(declared.trim()) || !/;\s*base64/i.test(parameters)) throw unsupportedImage()
+  if (!/^image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)$/i.test(declared.trim()) || !/;\s*base64/i.test(parameters)) throw unsupportedImage()
   const data = payload.replace(/\s+/g, '')
   if (!data || !/^[a-z0-9+/]*={0,2}$/i.test(data)) throw unsupportedImage()
   // Reject an absurd payload before allocating it. Base64 is 4 characters per 3 bytes, but the

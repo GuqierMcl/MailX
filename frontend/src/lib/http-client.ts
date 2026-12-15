@@ -723,7 +723,7 @@ export function createHttpClient(): MailxClient {
     },
     addDroppedAttachments: async (): Promise<DroppedFilesAdded | null> => null,
     async addInlineImages(draftId, expectedRevision): Promise<{ draft: Draft; inserted: InlineImage[] } | null> {
-      const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp', multiple: true })
+      const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,image/x-icon,image/vnd.microsoft.icon', multiple: true })
       if (!files) return null
       const form = new FormData()
       for (const file of files) {
@@ -772,7 +772,7 @@ export function createHttpClient(): MailxClient {
       return { status: 'downloaded' }
     },
     async addSignatureImages(): Promise<StagedSignatureImage[] | null> {
-      const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp', multiple: true })
+      const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,image/x-icon,image/vnd.microsoft.icon', multiple: true })
       if (!files) return null
       const form = new FormData()
       for (const file of files) {

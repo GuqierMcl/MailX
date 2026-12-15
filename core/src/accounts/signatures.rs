@@ -18,7 +18,7 @@ use crate::{
         },
         validate::{self, DraftContent},
     },
-    mail::render::validate_upload,
+    mail::render::{sniff_upload_image_mime, validate_upload},
     smtp::message::new_content_id,
     storage::{
         attachments::NewAttachment,
@@ -39,18 +39,7 @@ pub(crate) struct PreparedSignatureImage {
 }
 
 pub(super) fn sniff_image_type(bytes: &[u8]) -> Result<&'static str, AppError> {
-    let media_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        "image/jpeg"
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        "image/gif"
-    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        "image/webp"
-    } else {
-        return Err(AppError::new(ErrorCode::UnsupportedImage));
-    };
-    Ok(media_type)
+    sniff_upload_image_mime(bytes).ok_or_else(|| AppError::new(ErrorCode::UnsupportedImage))
 }
 
 fn clean_signature_name(raw: &str) -> Result<String, AppError> {
@@ -69,8 +58,8 @@ impl AccountService {
         self.storage.signatures_state()
     }
 
-    /// Validates an image for a signature editor, stores its raw bytes in the
-    /// blob store, and returns staged metadata alongside safe re-encoded preview bytes.
+    /// Validates an image for a signature editor, stores its cleaned bytes in
+    /// the blob store, and returns staged metadata alongside validated preview bytes.
     pub fn prepare_signature_image(
         &self,
         file_name: &str,
@@ -84,7 +73,7 @@ impl AccountService {
         let media_type = sniff_image_type(bytes)?;
         let validated = validate_upload(bytes, media_type)
             .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
-        let blob = self.storage.blobs.put(bytes)?;
+        let blob = self.storage.blobs.put(&validated.bytes)?;
         let staged = StagedSignatureImage {
             id: new_id(),
             file_name,
@@ -96,7 +85,7 @@ impl AccountService {
         Ok((staged, validated.mime_type, validated.bytes))
     }
 
-    /// Returns safe re-encoded preview bytes for an inline image on a saved signature.
+    /// Returns validated preview bytes for an inline image on a saved signature.
     pub fn signature_image_preview(
         &self,
         signature_id: &str,

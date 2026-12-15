@@ -1,11 +1,11 @@
-import { act, render, screen, within, waitFor } from '@/test/render'
+import { act, fireEvent, render, screen, within, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { AttachmentSummary } from '@/generated/accounts'
 import { MailxClientError, type AttachmentSaveOutcome } from '@/lib/mailx-client'
 import { AttachmentList } from './attachment-list'
-import { middleTruncateFilename } from './attachment-format'
+import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
 import { i18n } from '@/i18n'
 
 const lightboxFault = vi.hoisted(() => ({ active: false }))
@@ -241,10 +241,26 @@ describe('attachment list', () => {
       // Saving inside the lightbox delegates to saveAttachment, never opening external OS apps.
       await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
       expect(client.saveAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:img')
+
+      // If the WebView fails to decode the blob, the lightbox shows an explicit error notice.
+      fireEvent.error(img)
+      expect(await within(dialog).findByRole('alert')).toBeInTheDocument()
     } finally {
       createUrl.mockRestore()
       revokeUrl.mockRestore()
     }
+  })
+
+  it('keeps HEIC/HEIF attachments non-previewable while preserving their image icon', () => {
+    const heic: AttachmentSummary = {
+      id: 'mail-1:heic',
+      filename: 'IMG_0001.HEIC',
+      mimeType: 'image/heic',
+      size: 4096,
+      isInline: false,
+    }
+    expect(isPreviewableImageAttachment(heic)).toBe(false)
+    expect(classifyAttachmentVisual(heic).kind).toBe('image')
   })
 
   it('keeps attachments readable and savable when ImageLightbox throws, and reports readingPane failure', async () => {

@@ -4,25 +4,14 @@ use crate::{
     AddAttachmentRequest, AppError, AttachmentOrigin, AttachmentPolicy, Draft, ErrorCode,
     InlineImage, RemoveAttachmentRequest,
     drafts::attachments::{sanitize_file_name, sniff_media_type},
-    mail::render::validate_upload,
+    mail::render::{sniff_upload_image_mime, validate_upload},
     smtp::message::new_content_id,
     storage::attachments::NewAttachment,
 };
 
 /// The image type named by the leading bytes, if it is one we send inline.
 fn sniff_image_type(bytes: &[u8]) -> Result<&'static str, AppError> {
-    let media_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        "image/jpeg"
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        "image/gif"
-    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        "image/webp"
-    } else {
-        return Err(AppError::new(ErrorCode::UnsupportedImage));
-    };
-    Ok(media_type)
+    sniff_upload_image_mime(bytes).ok_or_else(|| AppError::new(ErrorCode::UnsupportedImage))
 }
 
 /// Whether `add_inline_images` would take these bytes: a supported type whose
@@ -82,16 +71,20 @@ impl AccountService {
         if draft.revision != request.expected_revision {
             return Err(AppError::new(ErrorCode::Conflict));
         }
-        let (media_type, content_id) = if inline {
+        let (media_type, content_id, blob) = if inline {
             let media_type = sniff_image_type(bytes)?;
-            validate_upload(bytes, media_type)
+            let validated = validate_upload(bytes, media_type)
                 .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
             let (sender, _) = self.storage.account_sender(&draft.account_id)?;
-            (media_type.to_owned(), Some(new_content_id(&sender)?))
+            let blob = self.storage.blobs.put(&validated.bytes)?;
+            (media_type.to_owned(), Some(new_content_id(&sender)?), blob)
         } else {
-            (sniff_media_type(bytes, &file_name), None)
+            (
+                sniff_media_type(bytes, &file_name),
+                None,
+                self.storage.blobs.put(bytes)?,
+            )
         };
-        let blob = self.storage.blobs.put(bytes)?;
         let id = new_id();
         self.storage.add_attachment(
             &request.draft_id,
@@ -111,13 +104,13 @@ impl AccountService {
     }
 
     /// Stores pictures for the body to show through `cid:`, all or nothing in
-    /// one revision step. Only PNG, JPEG, GIF and WebP pass; the type comes
-    /// from the bytes, never the name, and the checks for received images
-    /// apply (no animated PNG, no edge above 8192 px); any other file fails
-    /// the batch with `unsupportedImage`. Inline images the saved body no
-    /// longer shows are dropped first, once, so a batch never removes its own
-    /// members. The body is not touched: the caller inserts
-    /// `<img src="cid:…">` for the returned images, in input order, and saves.
+    /// one revision step. PNG (including APNG), JPEG, GIF, WebP, AVIF, BMP and
+    /// ICO pass; the type comes from the bytes, never the name, and dimension
+    /// bounds apply; any other file fails the batch with `unsupportedImage`.
+    /// Inline images the saved body no longer shows are dropped first, once, so
+    /// a batch never removes its own members. The body is not touched: the
+    /// caller inserts `<img src="cid:…">` for the returned images, in input
+    /// order, and saves.
     pub fn add_inline_images(
         &mut self,
         draft_id: &str,
@@ -140,9 +133,9 @@ impl AccountService {
             let file_name =
                 sanitize_file_name(name).ok_or_else(|| AppError::validation("fileName"))?;
             let media_type = sniff_image_type(bytes)?;
-            validate_upload(bytes, media_type)
+            let validated = validate_upload(bytes, media_type)
                 .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
-            let blob = self.storage.blobs.put(bytes)?;
+            let blob = self.storage.blobs.put(&validated.bytes)?;
             prepared.push((
                 new_id(),
                 new_content_id(&sender)?,
@@ -179,8 +172,7 @@ impl AccountService {
         Ok((draft, images))
     }
 
-    /// The bytes the editor may display for an inline image: the validated
-    /// re-encode (GIF and WebP become a still PNG), never the stored original.
+    /// The validated bytes the editor may display for an inline image.
     pub fn inline_image_preview(
         &self,
         draft_id: &str,

@@ -33,7 +33,15 @@ export type AttachmentVisual = {
   iconClass: string
 }
 
-const PREVIEWABLE_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'tif', 'tiff'])
+const PREVIEWABLE_IMAGE_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico', 'tif', 'tiff',
+  'svg', 'tga', 'qoi', 'pnm', 'ppm', 'pgm', 'pbm', 'hdr', 'dds', 'ff',
+])
+// HEIC/HEIF cannot render natively in Windows WebView2 or Linux WebKitGTK;
+// keep their image icon while leaving lightbox preview off so users save them
+// cleanly instead of hitting a broken preview.
+const NON_PREVIEWABLE_IMAGE_EXTENSIONS = new Set(['heic', 'heif'])
+const NON_PREVIEWABLE_IMAGE_MIMES = new Set(['image/heic', 'image/heif'])
 const ARCHIVE_EXTENSIONS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz'])
 const DOC_EXTENSIONS = new Set(['doc', 'docx', 'rtf', 'odt', 'pages'])
 const SHEET_EXTENSIONS = new Set(['xls', 'xlsx', 'csv', 'ods', 'numbers', 'tsv'])
@@ -55,9 +63,11 @@ function fileExtension(filename: string | null | undefined): string {
 
 export function isPreviewableImageAttachment(attachment: Pick<AttachmentSummary, 'filename' | 'mimeType'>): boolean {
   const mime = (attachment.mimeType || '').trim().toLowerCase()
-  if (mime === 'image/svg+xml') return false
-  if (mime.startsWith('image/')) return true
   const ext = fileExtension(attachment.filename)
+  if (NON_PREVIEWABLE_IMAGE_MIMES.has(mime) || NON_PREVIEWABLE_IMAGE_EXTENSIONS.has(ext)) {
+    return false
+  }
+  if (mime.startsWith('image/')) return true
   return PREVIEWABLE_IMAGE_EXTENSIONS.has(ext)
 }
 
@@ -68,7 +78,11 @@ export function classifyAttachmentVisual(attachment: Pick<AttachmentSummary, 'fi
   if (ext === 'pdf' || mime === 'application/pdf') {
     return { kind: 'pdf', icon: Pdf01Icon, iconClass: 'text-red-600 dark:text-red-400' }
   }
-  if (mime.startsWith('image/') || PREVIEWABLE_IMAGE_EXTENSIONS.has(ext) || ext === 'svg' || ext === 'heic') {
+  if (
+    mime.startsWith('image/')
+    || PREVIEWABLE_IMAGE_EXTENSIONS.has(ext)
+    || NON_PREVIEWABLE_IMAGE_EXTENSIONS.has(ext)
+  ) {
     return { kind: 'image', icon: Image01Icon, iconClass: 'text-emerald-600 dark:text-emerald-400' }
   }
   if (SHEET_EXTENSIONS.has(ext) || mime.includes('spreadsheet') || mime.includes('excel') || mime === 'text/csv') {

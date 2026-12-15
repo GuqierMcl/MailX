@@ -47,9 +47,9 @@ fn is_reserved_device(stem: &str) -> bool {
 const SAFE_PASSIVE_EXTENSIONS: &[&str] = &[
     "pdf", "ofd", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "wps", "et", "dps", "odt", "ods",
     "odp", "pages", "numbers", "key", "rtf", "txt", "csv", "tsv", "md", "json", "xml", "yaml",
-    "yml", "ics", "vcf", "eml", "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "ico",
-    "mp3", "wav", "m4a", "flac", "ogg", "mp4", "mov", "avi", "mkv", "webm", "zip", "rar", "7z",
-    "gz", "tgz", "bz2", "xz", "tar", "epub",
+    "yml", "ics", "vcf", "eml", "jpg", "jpeg", "png", "gif", "webp", "avif", "heic", "heif", "bmp",
+    "tif", "tiff", "ico", "mp3", "wav", "m4a", "flac", "ogg", "mp4", "mov", "avi", "mkv", "webm",
+    "zip", "rar", "7z", "gz", "tgz", "bz2", "xz", "tar", "epub",
 ];
 
 fn mime_essence(mime_type: &str) -> String {
@@ -84,6 +84,12 @@ fn extension_matches_mime(ext_lower: &str, mime_type: &str) -> bool {
         "image/png" => ext_lower == "png",
         "image/gif" => ext_lower == "gif",
         "image/webp" => ext_lower == "webp",
+        "image/avif" => ext_lower == "avif",
+        "image/heic" => ext_lower == "heic",
+        "image/heif" => ext_lower == "heif",
+        "image/bmp" => ext_lower == "bmp",
+        "image/x-icon" | "image/vnd.microsoft.icon" => ext_lower == "ico",
+        "image/tiff" => matches!(ext_lower, "tif" | "tiff"),
         "text/plain" => matches!(ext_lower, "txt" | "csv" | "md"),
         "text/csv" => ext_lower == "csv",
         "text/calendar" => ext_lower == "ics",
@@ -142,6 +148,12 @@ fn guessed_extension(mime_type: &str) -> Option<&'static str> {
         "image/jpeg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
+        "image/avif" => "avif",
+        "image/heic" => "heic",
+        "image/heif" => "heif",
+        "image/bmp" => "bmp",
+        "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
+        "image/tiff" => "tiff",
         "text/plain" => "txt",
         "text/html" => "html",
         "text/csv" => "csv",

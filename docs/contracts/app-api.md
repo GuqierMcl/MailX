@@ -255,11 +255,11 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 | 命令 | 说明 |
 | --- | --- |
-| `inline_images_add { request: { draftId, expectedRevision } }` | 宿主打开只列 PNG / JPEG / GIF / WebP 的系统对话框（可多选），取消返回 `null`；成功返回 `{ draft, inserted: InlineImage[] }`，`InlineImage { attachmentId, contentId, fileName }` 按选择顺序排列，前端据此在光标处插入 `cid:` 图片。整批在一个事务内写入，任一文件不合格则整批不存 |
+| `inline_images_add { request: { draftId, expectedRevision } }` | 宿主打开只列 PNG / JPEG / GIF / WebP / AVIF / BMP / ICO 的系统对话框（可多选），取消返回 `null`；成功返回 `{ draft, inserted: InlineImage[] }`，`InlineImage { attachmentId, contentId, fileName }` 按选择顺序排列，前端据此在光标处插入 `cid:` 图片。整批在一个事务内写入，任一文件不合格则整批不存 |
 | `inline_images_add_bytes` | 粘贴用。请求体为一张图片的原始字节；请求头 `x-mailx-draft-id`、`x-mailx-expected-revision`（十进制）、`x-mailx-file-name`（百分号编码的 UTF-8）。返回同上（`inserted` 只有一项）；缺少或无效请求头、JSON 请求体返回 `validation`（字段 `request`） |
-| `inline_image_preview { draftId, attachmentId }` | 只读，直接返回原始字节响应（不走 `ApiResult` 包装）：核心校验并转码后的预览图（GIF / WebP 为静态 PNG），不返回发出用的原始字节；失败时以序列化的 `AppError` 拒绝，找不到或不是内嵌图片为 `notFound` |
+| `inline_image_preview { draftId, attachmentId }` | 只读，直接返回原始字节响应（不走 `ApiResult` 包装）：核心校验后的原生格式预览图，失败时以序列化的 `AppError` 拒绝，找不到或不是内嵌图片为 `notFound` |
 
-- 只接受 PNG、JPEG、GIF、WebP（按文件头判断），其余格式、APNG、边长超过 8192 像素与解码失败返回 `unsupportedImage`；修订号、锁定与超限沿用 `conflict`、`draftLocked`、`attachmentTooLarge` / `tooManyAttachments`。
+- 接受 PNG（含 APNG）、JPEG、GIF、WebP、AVIF、BMP、ICO（按文件头判断），其余格式（如 SVG、TIFF）、单边超过 32,768 像素或总像素超过 3,600 万以及结构损坏返回 `unsupportedImage`；修订号、锁定与超限沿用 `conflict`、`draftLocked`、`attachmentTooLarge` / `tooManyAttachments`。
 - `DraftAttachmentSummary` 增加 `inline: boolean` 与 `contentId: string | null`（内嵌图片的 Content-ID，不带尖括号；普通附件为 `false` / `null`）；附件栏只列 `inline: false` 的项，合计大小仍包含内嵌图片。
 - 新增附件或内嵌图片时，核心在同一事务里删除已保存正文未引用的内嵌图片；前端在每次新增前先保存正文。
 - 草稿 `bodyHtml` 白名单放行 `<img src="cid:…" alt width height>`，`src` 只认 `<32 位小写十六进制>@<域名>` 的 Content-ID 格式，其他图片仍被去掉。
@@ -275,7 +275,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 - `signatures_list` 返回 `SignaturesState`；`Signature` 包含 `id`、`name`、`bodyHtml`（已清洗的 HTML fragment）、`bodyText`（只读派生的纯文本）、`editorMode`（始终返回，`"visual"` 或 `"source"`）、`images`（`SignatureImage[]`）、`isDefault`、`createdAt`、`updatedAt`。
 - `signatures_save { request: SaveSignatureRequest }` 创建（`id` 为 `null`）或更新签名。`SaveSignatureRequest` 包含 `id`（可选）、`name`、`bodyHtml`、`editorMode`（可选，省略时更新保留原值、新建 `visual`，避免旧客户端降级源码签名）、`stagedImages`（`StagedSignatureImage[]`）。核心按 `editorMode` 应用对应 profile（`visual` 用写信白名单，`source` 用签名 profile），只保留 `bodyHtml` 引用的图片。签名内容不超过 256 KiB，最多 10 张内嵌图片、总计 5 MiB，全局最多 50 个签名。错误字段：`signature.id`、`signature.name`、`signature.bodyHtml`、`signatures.limit`；超过图片数量返回 `tooManyAttachments`，超过单张或总大小返回 `attachmentTooLarge`。
-- `signatures_add_image` 打开系统文件选择（可多选，取消返回 `null`），返回 `StagedSignatureImage[]`；`signatures_add_image_bytes` 接收粘贴字节（请求头 `x-mailx-file-name`，百分号编码的 UTF-8），返回单个 `StagedSignatureImage { id, fileName, mediaType, size, contentId, blobHash }`。只接受 PNG / JPEG / GIF / WebP，单张不超过 5 MiB，边长不超过 8192 像素；校验失败返回 `unsupportedImage`、`attachmentTooLarge`。
+- `signatures_add_image` 打开系统文件选择（可多选，取消返回 `null`），返回 `StagedSignatureImage[]`；`signatures_add_image_bytes` 接收粘贴字节（请求头 `x-mailx-file-name`，百分号编码的 UTF-8），返回单个 `StagedSignatureImage { id, fileName, mediaType, size, contentId, blobHash }`。接受 PNG（含 APNG）/ JPEG / GIF / WebP / AVIF / BMP / ICO，单张不超过 5 MiB，单边不超过 32,768 像素且总像素不超过 3,600 万；文件超过 5 MiB 返回 `attachmentTooLarge`，格式不受支持、尺寸超限或结构损坏返回 `unsupportedImage`。
 - `drafts_apply_signature` 把草稿签名块替换为指定签名（`null` 移除签名），同一事务更新正文与 revision；`conflict` / `draftLocked` 与模板切换相同。
 - 草稿 `bodyHtml` 中签名块格式为 `<div data-mailx-signature="UUID" data-mailx-signature-mode="source|visual">...</div>`；`mode` 属性告知前端与核心该块用哪套 profile。可视化签名块可编辑，源码签名块在写信区只读、整块可删除。保存草稿时，核心对源码块 inner HTML 应用签名 profile（表格、受控内联样式），对块外严格；发出时剥离 `data-mailx-*` 并给源码块包装 `white-space:normal`。签名块删除后，存储的 `editorMode` 兜底使旧草稿保留表格。
 
