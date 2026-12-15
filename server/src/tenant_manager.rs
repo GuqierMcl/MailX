@@ -93,6 +93,13 @@ impl ToolAudit for ServerToolAudit {
     }
 }
 
+fn inline_draft_matches(slot: &Arc<Mutex<Option<Uuid>>>, draft_id: &str) -> bool {
+    slot.lock()
+        .ok()
+        .and_then(|g| *g)
+        .is_some_and(|u| u.hyphenated().to_string() == draft_id)
+}
+
 fn build_user_tools(
     core: MailxCore,
     settings: Arc<SettingsStore>,
@@ -126,14 +133,7 @@ fn build_user_tools(
             .get()
             .is_ok_and(|s| s.settings.assistant.read_html)
     })
-    .with_draft_open_check(move |draft_id| {
-        let current = inline_draft
-            .lock()
-            .ok()
-            .and_then(|g| *g)
-            .map(|u| u.hyphenated().to_string());
-        current.as_deref() == Some(draft_id)
-    })
+    .with_draft_open_check(move |draft_id| inline_draft_matches(&inline_draft, draft_id))
     .without_local_filesystem()
     .with_audit(Arc::new(ServerToolAudit {
         user_id: user_id.to_owned(),
@@ -153,7 +153,7 @@ pub struct UserRuntime {
     pub body_store: Arc<BodyTokenStore>,
     pub staged_images: StagedImageCache,
     inline_draft: Arc<Mutex<Option<Uuid>>>,
-    sse_tx: broadcast::Sender<SsePayload>,
+    sse_tx: Arc<Mutex<Option<broadcast::Sender<SsePayload>>>>,
     sse_seq: Arc<AtomicU64>,
     active_sse_clients: Arc<AtomicUsize>,
     last_active: AtomicI64,
@@ -172,8 +172,15 @@ impl UserRuntime {
     pub fn subscribe_sse(&self) -> (broadcast::Receiver<SsePayload>, OwnedSseGuard) {
         self.touch();
         self.active_sse_clients.fetch_add(1, Ordering::AcqRel);
+        let receiver = self
+            .sse_tx
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(broadcast::Sender::subscribe))
+            // A request can race eviction after it has obtained the runtime.
+            .unwrap_or_else(|| broadcast::channel(1).1);
         (
-            self.sse_tx.subscribe(),
+            receiver,
             OwnedSseGuard {
                 counter: Arc::clone(&self.active_sse_clients),
             },
@@ -184,13 +191,23 @@ impl UserRuntime {
         self.active_sse_clients.load(Ordering::Acquire)
     }
 
+    fn idle_evictable(&self, cutoff: i64, stale_sse_cutoff: i64) -> bool {
+        let last_active = self.last_active_unix();
+        (last_active <= stale_sse_cutoff || (last_active <= cutoff && self.active_sse_count() == 0))
+            && self.core.shutdown_idle()
+    }
+
     pub fn emit_sse(&self, event_name: &str, data: Value) {
-        let seq = self.sse_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let _ = self.sse_tx.send(SsePayload {
-            id: seq,
-            event: event_name.to_owned(),
-            data,
-        });
+        if let Ok(slot) = self.sse_tx.lock()
+            && let Some(sender) = slot.as_ref()
+        {
+            let seq = self.sse_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let _ = sender.send(SsePayload {
+                id: seq,
+                event: event_name.to_owned(),
+                data,
+            });
+        }
     }
 
     pub fn settings_snapshot(&self) -> Option<SettingsSnapshot> {
@@ -265,6 +282,9 @@ impl UserRuntime {
     }
 
     async fn graceful_stop(&self) {
+        if let Ok(mut slot) = self.sse_tx.lock() {
+            slot.take();
+        }
         self.body_store.revoke_all();
         self.core.begin_shutdown();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -392,14 +412,11 @@ impl TenantManager {
         }
         let canonical_uid = validate_uuid_v4_user_id(user_id)?;
 
-        if let Some(existing) = self
-            .runtimes
-            .read()
-            .ok()
-            .and_then(|map| map.get(&canonical_uid).cloned())
+        if let Ok(map) = self.runtimes.read()
+            && let Some(existing) = map.get(&canonical_uid)
         {
             existing.touch();
-            return Ok(existing);
+            return Ok(Arc::clone(existing));
         }
 
         let user_lock = self.user_init_lock(&canonical_uid)?;
@@ -408,14 +425,11 @@ impl TenantManager {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(TenantError::ShuttingDown);
         }
-        if let Some(existing) = self
-            .runtimes
-            .read()
-            .ok()
-            .and_then(|map| map.get(&canonical_uid).cloned())
+        if let Ok(map) = self.runtimes.read()
+            && let Some(existing) = map.get(&canonical_uid)
         {
             existing.touch();
-            return Ok(existing);
+            return Ok(Arc::clone(existing));
         }
 
         // Serialize capacity check + tenant admission so concurrent logins cannot exceed
@@ -445,6 +459,7 @@ impl TenantManager {
             let ai = Arc::new(AiService::new(settings.clone(), secrets.clone(), &user_dir));
             let body_store = Arc::new(BodyTokenStore::new(uid_for_open.clone()));
             let (sse_tx, _) = broadcast::channel::<SsePayload>(SSE_CHANNEL_CAPACITY);
+            let sse_tx = Arc::new(Mutex::new(Some(sse_tx)));
             let sse_seq = Arc::new(AtomicU64::new(0));
 
             let tx_for_events = sse_tx.clone();
@@ -454,9 +469,12 @@ impl TenantManager {
                 if let CoreEvent::AccountRemoved(removed) = event {
                     body_for_events.revoke_account(&removed.account_id);
                 }
-                if let Some((name, payload)) = serialize_core_event(event) {
+                if let Some((name, payload)) = serialize_core_event(event)
+                    && let Ok(slot) = tx_for_events.lock()
+                    && let Some(sender) = slot.as_ref()
+                {
                     let id = seq_for_events.fetch_add(1, Ordering::Relaxed) + 1;
-                    let _ = tx_for_events.send(SsePayload {
+                    let _ = sender.send(SsePayload {
                         id,
                         event: name.to_owned(),
                         data: payload,
@@ -515,27 +533,34 @@ impl TenantManager {
     }
 
     async fn evict_one_if_at_capacity(&self, opening_uid: &str) -> Result<(), TenantError> {
-        let candidates: Vec<(String, i64)> = {
+        let idle_secs = self.config.idle_evict_secs;
+        let stale_sse_cutoff =
+            (idle_secs > 0).then(|| eviction_cutoff(Utc::now().timestamp(), idle_secs));
+        let candidates = {
             let Ok(map) = self.runtimes.read() else {
                 return Err(TenantError::Core(AppError::new(ErrorCode::Internal)));
             };
             if map.len() < self.config.max_active_users {
                 return Ok(());
             }
-            let mut list: Vec<(String, i64)> = map
+            let mut list: Vec<_> = map
                 .iter()
-                .filter(|(uid, rt)| {
-                    uid.as_str() != opening_uid
-                        && rt.active_sse_count() == 0
-                        && rt.core.shutdown_idle()
+                .filter_map(|(uid, rt)| {
+                    let has_sse = rt.active_sse_count() > 0;
+                    let last_active = rt.last_active_unix();
+                    (uid != opening_uid
+                        && (!has_sse
+                            || stale_sse_cutoff.is_some_and(|cutoff| last_active <= cutoff))
+                        && rt.core.shutdown_idle())
+                    .then(|| (uid.clone(), has_sse, last_active))
                 })
-                .map(|(uid, rt)| (uid.clone(), rt.last_active_unix()))
                 .collect();
-            list.sort_by_key(|(_, ts)| *ts);
+            // Try idle tenants without streams first, then the oldest stale SSE tenant.
+            list.sort_by_key(|(_, has_sse, ts)| (*has_sse, *ts));
             list
         };
 
-        for (victim_uid, _) in candidates {
+        for (victim_uid, had_sse, _) in candidates {
             let Ok(victim_lock) = self.user_init_lock(&victim_uid) else {
                 continue;
             };
@@ -549,9 +574,13 @@ impl TenantManager {
                 if map.len() < self.config.max_active_users {
                     return Ok(());
                 }
-                let still_idle = map
-                    .get(&victim_uid)
-                    .is_some_and(|rt| rt.active_sse_count() == 0 && rt.core.shutdown_idle());
+                let still_idle = map.get(&victim_uid).is_some_and(|rt| {
+                    (rt.active_sse_count() == 0
+                        || (had_sse
+                            && stale_sse_cutoff
+                                .is_some_and(|cutoff| rt.last_active_unix() <= cutoff)))
+                        && rt.core.shutdown_idle()
+                });
                 if still_idle {
                     map.remove(&victim_uid)
                 } else {
@@ -572,55 +601,62 @@ impl TenantManager {
         if idle_secs == 0 {
             return;
         }
+        let stale_sse_secs = idle_secs.saturating_mul(2).max(3600);
+        let manager = Arc::downgrade(&manager);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
+                let Some(manager) = manager.upgrade() else {
+                    break;
+                };
                 if manager.shutting_down.load(Ordering::Acquire) {
                     break;
                 }
-                let cutoff = Utc::now().timestamp() - (idle_secs as i64);
-                let idle_uids: Vec<String> = manager
-                    .runtimes
-                    .read()
-                    .ok()
-                    .map(|map| {
-                        map.iter()
-                            .filter(|(_, rt)| {
-                                rt.last_active_unix() <= cutoff
-                                    && rt.active_sse_count() == 0
-                                    && rt.core.shutdown_idle()
-                            })
-                            .map(|(uid, _)| uid.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                for uid in idle_uids {
-                    let Ok(user_lock) = manager.user_init_lock(&uid) else {
-                        continue;
-                    };
-                    let _user_init_guard = user_lock.lock().await;
-                    let removed = manager.runtimes.write().ok().and_then(|mut map| {
-                        let still_evictable = map.get(&uid).is_some_and(|rt| {
-                            rt.last_active_unix() <= cutoff
-                                && rt.active_sse_count() == 0
-                                && rt.core.shutdown_idle()
-                        });
-                        if still_evictable {
-                            map.remove(&uid)
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some(rt) = removed {
-                        rt.graceful_stop().await;
-                        drop(rt);
-                    }
-                }
+                let now = Utc::now().timestamp();
+                manager
+                    .evict_idle(
+                        eviction_cutoff(now, idle_secs),
+                        eviction_cutoff(now, stale_sse_secs),
+                    )
+                    .await;
             }
         });
+    }
+
+    async fn evict_idle(&self, cutoff: i64, stale_sse_cutoff: i64) {
+        let idle_uids: Vec<String> = self
+            .runtimes
+            .read()
+            .ok()
+            .map(|map| {
+                map.iter()
+                    .filter(|(_, rt)| rt.idle_evictable(cutoff, stale_sse_cutoff))
+                    .map(|(uid, _)| uid.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for uid in idle_uids {
+            let Ok(user_lock) = self.user_init_lock(&uid) else {
+                continue;
+            };
+            let _user_init_guard = user_lock.lock().await;
+            let removed = self.runtimes.write().ok().and_then(|mut map| {
+                if map
+                    .get(&uid)
+                    .is_some_and(|rt| rt.idle_evictable(cutoff, stale_sse_cutoff))
+                {
+                    map.remove(&uid)
+                } else {
+                    None
+                }
+            });
+            if let Some(rt) = removed {
+                rt.graceful_stop().await;
+            }
+        }
     }
 
     pub async fn shutdown_all(&self) {
@@ -658,6 +694,10 @@ impl TenantManager {
     }
 }
 
+fn eviction_cutoff(now: i64, age_secs: u64) -> i64 {
+    now.saturating_sub(i64::try_from(age_secs).unwrap_or(i64::MAX))
+}
+
 pub fn validate_uuid_v4_user_id(raw: &str) -> Result<String, TenantError> {
     let parsed = Uuid::parse_str(raw.trim()).map_err(|_| TenantError::InvalidUserId)?;
     let formatted = parsed.hyphenated().to_string();
@@ -693,6 +733,108 @@ fn serialize_core_event(event: &CoreEvent) -> Option<(&'static str, Value)> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    fn test_manager(dir: &Path, max_users: &str) -> Arc<TenantManager> {
+        let cfg = ServerConfig::from_lookup(|k| match k {
+            "MAILX_DATA_DIR" => Some(dir.to_string_lossy().into_owned()),
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            "MAILX_MAX_ACTIVE_USERS" => Some(max_users.to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        TenantManager::new(Arc::new(cfg)).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_eviction_waits_longer_for_sse_and_closes_stale_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = test_manager(dir.path(), "3");
+        let regular = manager
+            .get_or_open(&Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        let connected = manager
+            .get_or_open(&Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        let stale = manager
+            .get_or_open(&Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        let (mut connected_rx, _connected_guard) = connected.subscribe_sse();
+        let (mut stale_rx, _stale_guard) = stale.subscribe_sse();
+        let now = Utc::now().timestamp();
+        regular.last_active.store(now - 1800, Ordering::Relaxed);
+        connected.last_active.store(now - 3599, Ordering::Relaxed);
+        stale.last_active.store(now - 3600, Ordering::Relaxed);
+        let stale_id = stale.user_id.clone();
+        let stale_weak = Arc::downgrade(&stale);
+        drop(stale);
+
+        manager.evict_idle(now - 1800, now - 3600).await;
+
+        assert!(manager.get_if_open(&regular.user_id).is_none());
+        assert!(manager.get_if_open(&connected.user_id).is_some());
+        assert!(matches!(
+            connected_rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(manager.get_if_open(&stale_id).is_none());
+        assert!(matches!(
+            stale_rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Closed)
+        ));
+        assert!(stale_weak.upgrade().is_none());
+        assert!(manager.get_or_open(&stale_id).await.is_ok());
+        manager.shutdown_all().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn capacity_eviction_prefers_no_sse_then_uses_oldest_idle_sse() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = test_manager(dir.path(), "3");
+        let oldest = manager
+            .get_or_open(&Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        let newer = manager
+            .get_or_open(&Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        let regular = manager
+            .get_or_open(&Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        let (mut oldest_rx, _oldest_guard) = oldest.subscribe_sse();
+        let (mut newer_rx, _newer_guard) = newer.subscribe_sse();
+        let now = Utc::now().timestamp();
+        oldest.last_active.store(now - 2000, Ordering::Relaxed);
+        newer.last_active.store(now - 1800, Ordering::Relaxed);
+        let recent = manager
+            .get_or_open(&Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        assert!(manager.get_if_open(&regular.user_id).is_none());
+        assert!(manager.get_if_open(&oldest.user_id).is_some());
+        let (_recent_rx, _recent_guard) = recent.subscribe_sse();
+
+        manager
+            .get_or_open(&Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+
+        assert!(manager.get_if_open(&oldest.user_id).is_none());
+        assert!(matches!(
+            oldest_rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Closed)
+        ));
+        assert!(manager.get_if_open(&newer.user_id).is_some());
+        assert!(matches!(
+            newer_rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        manager.shutdown_all().await;
+    }
 
     #[test]
     fn path_traversal_and_non_uuid_user_ids_are_rejected() {
