@@ -323,10 +323,10 @@ describe('network route input boundary', () => {
 })
 
 describe('sign-in route', () => {
-  it('has a route but needs no address, servers or passwords', () => {
+  it('defaults a new account to the application route and needs no address, servers or passwords', () => {
     const draft = initialDraft(null)
-    expect(draftToRoute(draft)).toEqual({ kind: 'direct' })
-    expect(draftToRoute({ ...draft, routeKind: 'inherit' })).toEqual({ kind: 'inherit' })
+    expect(draftToRoute(draft)).toEqual({ kind: 'inherit' })
+    expect(draftToRoute({ ...draft, routeKind: 'direct' })).toEqual({ kind: 'direct' })
   })
 
   it('carries a custom proxy, with its login, into sign-in', () => {

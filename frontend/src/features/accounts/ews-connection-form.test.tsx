@@ -55,7 +55,7 @@ describe('independent self-hosted Exchange setup', () => {
     render(<EwsConnectionForm {...props()} account={null} client={client} />)
     address()
     await userEvent.click(screen.getByRole('button', { name: '查找服务器' }))
-    expect(client.discoverEwsSettings).toHaveBeenCalledWith({ emailAddress: 'alice@example.com', route: { kind: 'direct' }, username: null, password: null, targetGrant: null })
+    expect(client.discoverEwsSettings).toHaveBeenCalledWith({ emailAddress: 'alice@example.com', route: { kind: 'inherit' }, username: null, password: null, targetGrant: null })
     expect(await screen.findByText(`仅向 ${source} 发送此处凭据，以查找邮箱设置。`)).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Exchange 密码'), { target: { value: 'synthetic-secret' } })
     expect(screen.getByLabelText('登录名')).toBeInTheDocument()

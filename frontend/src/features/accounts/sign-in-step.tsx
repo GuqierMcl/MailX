@@ -34,8 +34,8 @@ type Phase =
   | { kind: 'idle' }
   | { kind: 'waiting'; deviceCode?: OAuthDeviceCodePrompt }
   /** Signed in, but no mailbox yet: ask for the address. */
-  | { kind: 'needsMailbox'; sessionId: string }
-  | { kind: 'checking'; sessionId: string }
+  | { kind: 'needsMailbox'; sessionId: string; refusedSuggestion: boolean }
+  | { kind: 'checking'; sessionId: string; refusedSuggestion: boolean }
 
 function openVerificationUrl(rawUrl: string): void {
   try {
@@ -141,7 +141,7 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
       if (result.kind === 'verified') finished(handle.sessionId, result.emailAddress)
       else {
         setAddress(result.suggestion ?? '')
-        setPhase({ kind: 'needsMailbox', sessionId: handle.sessionId })
+        setPhase({ kind: 'needsMailbox', sessionId: handle.sessionId, refusedSuggestion: result.suggestion !== null })
       }
     } catch (cause) {
       // The user canceled: stay here without an error.
@@ -151,9 +151,9 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
 
   async function confirm() {
     if (phase.kind !== 'needsMailbox') return
-    const { sessionId } = phase
+    const { sessionId, refusedSuggestion } = phase
     setError(null)
-    setPhase({ kind: 'checking', sessionId })
+    setPhase({ kind: 'checking', sessionId, refusedSuggestion })
     onBusyChange(true)
     try {
       const result = await client.confirmOAuthMailbox({ sessionId, emailAddress: address.trim() })
@@ -162,7 +162,7 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
       else {
         setAddress(result.suggestion ?? address)
         onBusyChange(false)
-        setPhase({ kind: 'needsMailbox', sessionId })
+        setPhase({ kind: 'needsMailbox', sessionId, refusedSuggestion: result.suggestion !== null || refusedSuggestion })
       }
     } catch (cause) {
       if (!alive.current) return
@@ -171,7 +171,7 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
       // A refused address can be fixed and tried again; anything else ended the session.
       if (failure.code === 'oauthMailboxRefused') {
         setError(failure)
-        setPhase({ kind: 'needsMailbox', sessionId })
+        setPhase({ kind: 'needsMailbox', sessionId, refusedSuggestion })
         requestAnimationFrame(() => document.getElementById('emailAddress')?.focus())
       } else fail(cause)
     }
@@ -253,7 +253,7 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
       {askingAddress && (
         <FieldSet disabled={checking} aria-busy={checking} className="gap-5">
           <div role="status" className="rounded-xl bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-foreground">
-            {t('accounts:signInNeedsAddress')}
+            {t(phase.refusedSuggestion ? 'accounts:signInNeedsAddress' : 'accounts:signInEnterAddress')}
           </div>
           <div className={cn(SETTINGS_CARD_CLASS, 'p-4')}>
             <TextField id="emailAddress" label={t('accounts:emailAddress')} description={setup?.emailHint} value={address}

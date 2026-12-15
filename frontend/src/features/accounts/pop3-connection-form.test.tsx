@@ -42,7 +42,7 @@ describe('POP3 connection form', () => {
         markHistoryReadOnFirstSync: false,
       },
       authentication: { kind: 'password', mode: 'pop3', password: { action: 'replace', value: 'synthetic-secret' }, smtpPassword: null },
-      route: { kind: 'direct' },
+      route: { kind: 'inherit' },
     })
     expect(connection).not.toHaveProperty('smtp')
     expect(connection).not.toHaveProperty('imap')

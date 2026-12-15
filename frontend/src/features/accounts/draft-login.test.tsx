@@ -89,7 +89,7 @@ describe('testing a connection before saving an account', () => {
       imap: { host: `imap.${serverDomain}`, port: 993, tls: 'implicit', username: emailAddress },
       smtp: { host: `smtp.${serverDomain}`, port: 465, tls: 'implicit', username: emailAddress },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: credential } },
-      route: { kind: 'direct' },
+      route: { kind: 'inherit' },
     })
     expect(signal).toBeInstanceOf(AbortSignal)
     expect(screen.getByLabelText(credentialLabel(provider))).toHaveValue(credential)

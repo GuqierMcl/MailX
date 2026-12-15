@@ -120,90 +120,137 @@ impl From<SignInState> for OAuthSignInResult {
 }
 
 impl MailxCore {
+    fn record_oauth_failure(
+        &self,
+        stage: crate::diagnostics::OAuthDiagnosticStage,
+        code: ErrorCode,
+    ) {
+        if let Some(sink) = self.events.diagnostics() {
+            sink(crate::diagnostics::DiagnosticEvent::OAuthSignInFailure { stage, code });
+        }
+    }
+    fn record_oauth_result<T>(
+        &self,
+        stage: crate::diagnostics::OAuthDiagnosticStage,
+        result: Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        if let Err(ref failure) = result {
+            self.record_oauth_failure(stage, failure.code);
+        }
+        result
+    }
+    fn record_sign_in_state(&self, result: &OAuthSignInResult) {
+        if matches!(
+            result,
+            OAuthSignInResult::NeedsMailbox {
+                suggestion: Some(_)
+            }
+        ) {
+            self.record_oauth_failure(
+                crate::diagnostics::OAuthDiagnosticStage::InitialMailboxProof,
+                ErrorCode::OAuthMailboxRefused,
+            );
+        }
+    }
     pub async fn begin_oauth_account(
         &self,
         input: BeginOAuthAccount,
     ) -> Result<OAuthBrowserAuthorization, AppError> {
-        // Lookup precedes validation, proxy credential access and loopback bind.
-        // Empty production registries therefore cause no observable side effect.
-        let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
-        let registration = provider.registration().clone();
-        let verifier = provider.identity_verifier();
-        // The route is checked and resolved before the listener binds; a proxy
-        // that fails never falls back to a direct connection.
-        let default_route = if matches!(input.route, crate::RouteInput::Inherit) {
-            self.resolve_default_net_route(false)?
-        } else {
-            crate::net::NetRoute::default()
-        };
-        let route = crate::accounts::oauth::authorization_route(&input.route, default_route)?;
-        let start = self
-            .oauth_sessions
-            .begin(registration, verifier, route, input.route)
-            .await
-            .map_err(error)?;
-        Ok(OAuthBrowserAuthorization {
-            session_id: start.session_id,
-            authorization_url: start.authorization_url,
-        })
+        let result = async {
+            // Lookup precedes validation, proxy credential access and loopback bind.
+            // Empty production registries therefore cause no observable side effect.
+            let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+            let registration = provider.registration().clone();
+            let verifier = provider.identity_verifier();
+            // The route is checked and resolved before the listener binds; a proxy
+            // that fails never falls back to a direct connection.
+            let default_route = if matches!(input.route, crate::RouteInput::Inherit) {
+                self.resolve_default_net_route(false)?
+            } else {
+                crate::net::NetRoute::default()
+            };
+            let route = crate::accounts::oauth::authorization_route(&input.route, default_route)?;
+            let start = self
+                .oauth_sessions
+                .begin(registration, verifier, route, input.route)
+                .await
+                .map_err(error)?;
+            Ok(OAuthBrowserAuthorization {
+                session_id: start.session_id,
+                authorization_url: start.authorization_url,
+            })
+        }
+        .await;
+        self.record_oauth_result(crate::diagnostics::OAuthDiagnosticStage::Begin, result)
     }
     pub async fn begin_oauth_account_device(
         &self,
         input: BeginOAuthAccount,
     ) -> Result<OAuthDeviceAuthorization, AppError> {
-        let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
-        let registration = provider.registration().clone();
-        let verifier = provider.identity_verifier();
-        let default_route = if matches!(input.route, crate::RouteInput::Inherit) {
-            self.resolve_default_net_route(false)?
-        } else {
-            crate::net::NetRoute::default()
-        };
-        let route = crate::accounts::oauth::authorization_route(&input.route, default_route)?;
-        let start = self
-            .oauth_sessions
-            .begin_device(registration, verifier, route, input.route)
-            .await
-            .map_err(error)?;
-        Ok(OAuthDeviceAuthorization {
-            session_id: start.session_id,
-            verification_uri: start.verification_uri,
-            verification_uri_complete: start.verification_uri_complete,
-            user_code: start.user_code,
-            expires_in_secs: start.expires_in_secs,
-            interval_secs: start.interval_secs,
-        })
+        let result = async {
+            let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+            let registration = provider.registration().clone();
+            let verifier = provider.identity_verifier();
+            let default_route = if matches!(input.route, crate::RouteInput::Inherit) {
+                self.resolve_default_net_route(false)?
+            } else {
+                crate::net::NetRoute::default()
+            };
+            let route = crate::accounts::oauth::authorization_route(&input.route, default_route)?;
+            let start = self
+                .oauth_sessions
+                .begin_device(registration, verifier, route, input.route)
+                .await
+                .map_err(error)?;
+            Ok(OAuthDeviceAuthorization {
+                session_id: start.session_id,
+                verification_uri: start.verification_uri,
+                verification_uri_complete: start.verification_uri_complete,
+                user_code: start.user_code,
+                expires_in_secs: start.expires_in_secs,
+                interval_secs: start.interval_secs,
+            })
+        }
+        .await;
+        self.record_oauth_result(crate::diagnostics::OAuthDiagnosticStage::Begin, result)
     }
     pub async fn begin_oauth_reauthorization_device(
         &self,
         input: BeginOAuthReauthorization,
     ) -> Result<OAuthDeviceAuthorization, AppError> {
-        let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
-        let registration = provider.registration().clone();
-        let verifier = provider.identity_verifier();
-        let (request, route) = self
-            .prepare_reauth(&input.account_id, input.expected_revision, &registration.id)
-            .await?;
-        let start = self
-            .oauth_sessions
-            .begin_reauthorization_device(
-                registration,
-                verifier,
-                route,
-                request,
-                input.account_id,
-                input.expected_revision,
-            )
-            .await
-            .map_err(error)?;
-        Ok(OAuthDeviceAuthorization {
-            session_id: start.session_id,
-            verification_uri: start.verification_uri,
-            verification_uri_complete: start.verification_uri_complete,
-            user_code: start.user_code,
-            expires_in_secs: start.expires_in_secs,
-            interval_secs: start.interval_secs,
-        })
+        let result = async {
+            let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+            let registration = provider.registration().clone();
+            let verifier = provider.identity_verifier();
+            let (request, route) = self
+                .prepare_reauth(&input.account_id, input.expected_revision, &registration.id)
+                .await?;
+            let start = self
+                .oauth_sessions
+                .begin_reauthorization_device(
+                    registration,
+                    verifier,
+                    route,
+                    request,
+                    input.account_id,
+                    input.expected_revision,
+                )
+                .await
+                .map_err(error)?;
+            Ok(OAuthDeviceAuthorization {
+                session_id: start.session_id,
+                verification_uri: start.verification_uri,
+                verification_uri_complete: start.verification_uri_complete,
+                user_code: start.user_code,
+                expires_in_secs: start.expires_in_secs,
+                interval_secs: start.interval_secs,
+            })
+        }
+        .await;
+        self.record_oauth_result(
+            crate::diagnostics::OAuthDiagnosticStage::ReauthorizeBegin,
+            result,
+        )
     }
     async fn prepare_reauth(
         &self,
@@ -228,28 +275,35 @@ impl MailxCore {
         &self,
         input: BeginOAuthReauthorization,
     ) -> Result<OAuthBrowserAuthorization, AppError> {
-        let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
-        let registration = provider.registration().clone();
-        let verifier = provider.identity_verifier();
-        let (request, route) = self
-            .prepare_reauth(&input.account_id, input.expected_revision, &registration.id)
-            .await?;
-        let start = self
-            .oauth_sessions
-            .begin_reauthorization(
-                registration,
-                verifier,
-                route,
-                request,
-                input.account_id,
-                input.expected_revision,
-            )
-            .await
-            .map_err(error)?;
-        Ok(OAuthBrowserAuthorization {
-            session_id: start.session_id,
-            authorization_url: start.authorization_url,
-        })
+        let result = async {
+            let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+            let registration = provider.registration().clone();
+            let verifier = provider.identity_verifier();
+            let (request, route) = self
+                .prepare_reauth(&input.account_id, input.expected_revision, &registration.id)
+                .await?;
+            let start = self
+                .oauth_sessions
+                .begin_reauthorization(
+                    registration,
+                    verifier,
+                    route,
+                    request,
+                    input.account_id,
+                    input.expected_revision,
+                )
+                .await
+                .map_err(error)?;
+            Ok(OAuthBrowserAuthorization {
+                session_id: start.session_id,
+                authorization_url: start.authorization_url,
+            })
+        }
+        .await;
+        self.record_oauth_result(
+            crate::diagnostics::OAuthDiagnosticStage::ReauthorizeBegin,
+            result,
+        )
     }
     /// Called after an irreversible host quit decision, while its async runtime
     /// is still alive. Stop new refresh users, then let owned refresh persistence
@@ -296,43 +350,69 @@ impl MailxCore {
         &self,
         input: OAuthSessionRequest,
     ) -> Result<OAuthSignInResult, AppError> {
-        self.oauth_sessions
+        let result = self
+            .oauth_sessions
             .finish(&input.session_id)
             .await
             .map(Into::into)
-            .map_err(error)
+            .map_err(error);
+        let result =
+            self.record_oauth_result(crate::diagnostics::OAuthDiagnosticStage::Finish, result);
+        if let Ok(ref state) = result {
+            self.record_sign_in_state(state);
+        }
+        result
     }
     pub async fn poll_finish_oauth_account(
         &self,
         input: OAuthSessionRequest,
         max_wait: std::time::Duration,
     ) -> Result<Option<OAuthSignInResult>, AppError> {
-        self.oauth_sessions
+        let result = self
+            .oauth_sessions
             .poll_finish(&input.session_id, max_wait)
             .await
             .map(|opt| opt.map(Into::into))
-            .map_err(error)
+            .map_err(error);
+        let result =
+            self.record_oauth_result(crate::diagnostics::OAuthDiagnosticStage::Finish, result);
+        if let Ok(Some(ref state)) = result {
+            self.record_sign_in_state(state);
+        }
+        result
     }
     /// Tries a typed address with the session's own token; no second browser trip.
     pub async fn confirm_oauth_mailbox(
         &self,
         input: ConfirmOAuthMailbox,
     ) -> Result<OAuthSignInResult, AppError> {
-        self.oauth_sessions
+        let result = self
+            .oauth_sessions
             .confirm_mailbox(&input.session_id, &input.email_address)
             .await
             .map(Into::into)
-            .map_err(error)
+            .map_err(error);
+        self.record_oauth_result(
+            crate::diagnostics::OAuthDiagnosticStage::ConfirmMailbox,
+            result,
+        )
     }
     /// Creates the account from a session whose mailbox the mail server accepted.
     pub async fn create_oauth_account(
         &self,
         input: CreateOAuthAccount,
     ) -> Result<Account, AppError> {
-        let target = self
-            .oauth_sessions
-            .begin_create(&input.session_id)
-            .map_err(error)?;
+        let target = match self.oauth_sessions.begin_create(&input.session_id) {
+            Ok(target) => target,
+            Err(err) => {
+                let app_err = error(err);
+                self.record_oauth_failure(
+                    crate::diagnostics::OAuthDiagnosticStage::Create,
+                    app_err.code,
+                );
+                return Err(app_err);
+            }
+        };
         let mailbox = target.authorization.binding.mailbox.clone();
         let request = crate::accounts::oauth::create_request(
             &target.registration,
@@ -366,6 +446,10 @@ impl MailxCore {
             Ok(Err(failure)) | Err(failure) => {
                 // Nothing was saved, so the user can fix the profile and retry.
                 self.oauth_sessions.create_failed(&input.session_id);
+                self.record_oauth_failure(
+                    crate::diagnostics::OAuthDiagnosticStage::Create,
+                    failure.code,
+                );
                 Err(failure)
             }
         }
@@ -399,29 +483,43 @@ impl MailxCore {
         &self,
         input: OAuthSessionRequest,
     ) -> Result<Account, AppError> {
-        let completed = self
-            .oauth_sessions
-            .finish_reauthorization(&input.session_id)
-            .await
-            .map_err(error)?;
-        self.apply_completed_reauthorization(completed).await
+        let result = async {
+            let completed = self
+                .oauth_sessions
+                .finish_reauthorization(&input.session_id)
+                .await
+                .map_err(error)?;
+            self.apply_completed_reauthorization(completed).await
+        }
+        .await;
+        self.record_oauth_result(
+            crate::diagnostics::OAuthDiagnosticStage::ReauthorizeFinish,
+            result,
+        )
     }
     pub async fn poll_finish_oauth_reauthorization(
         &self,
         input: OAuthSessionRequest,
         max_wait: std::time::Duration,
     ) -> Result<Option<Account>, AppError> {
-        let Some(completed) = self
-            .oauth_sessions
-            .poll_finish_reauthorization(&input.session_id, max_wait)
-            .await
-            .map_err(error)?
-        else {
-            return Ok(None);
-        };
-        self.apply_completed_reauthorization(completed)
-            .await
-            .map(Some)
+        let result = async {
+            let Some(completed) = self
+                .oauth_sessions
+                .poll_finish_reauthorization(&input.session_id, max_wait)
+                .await
+                .map_err(error)?
+            else {
+                return Ok(None);
+            };
+            self.apply_completed_reauthorization(completed)
+                .await
+                .map(Some)
+        }
+        .await;
+        self.record_oauth_result(
+            crate::diagnostics::OAuthDiagnosticStage::ReauthorizeFinish,
+            result,
+        )
     }
 }
 
@@ -497,6 +595,87 @@ mod tests {
         };
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert!(core.accounts().unwrap().list().unwrap().is_empty());
+        core.settle_oauth_authorizations().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn oauth_failures_emit_sanitized_diagnostic_events() {
+        use crate::diagnostics::{DiagnosticEvent, DiagnosticSink, OAuthDiagnosticStage};
+        use crate::events::EventSink;
+
+        struct RecordingEvents(Arc<Mutex<Vec<DiagnosticEvent>>>);
+        impl EventSink for RecordingEvents {
+            fn emit(&self, _: &CoreEvent) {}
+            fn diagnostics(&self) -> Option<DiagnosticSink> {
+                let recorded = Arc::clone(&self.0);
+                Some(Arc::new(move |event| {
+                    recorded.lock().unwrap().push(event);
+                }))
+            }
+        }
+
+        let directory = tempfile::TempDir::new().unwrap();
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let core = MailxCore::open(
+            directory.path(),
+            Arc::new(crate::secrets::test_support::MemorySecrets::default()),
+            Handle::current(),
+            Arc::new(RecordingEvents(Arc::clone(&recorded))),
+        )
+        .unwrap();
+
+        let _ = core
+            .begin_oauth_account(BeginOAuthAccount {
+                provider_id: "https://secret-provider.example/authorize".into(),
+                route: RouteInput::Inherit,
+            })
+            .await;
+        let _ = core
+            .finish_oauth_account(OAuthSessionRequest {
+                session_id: "missing-session-secret".into(),
+            })
+            .await;
+        let _ = core
+            .confirm_oauth_mailbox(ConfirmOAuthMailbox {
+                session_id: "missing-session-secret".into(),
+                email_address: "private-user@outlook.com".into(),
+            })
+            .await;
+        core.record_sign_in_state(&OAuthSignInResult::NeedsMailbox {
+            suggestion: Some("private-user@outlook.com".into()),
+        });
+        core.record_sign_in_state(&OAuthSignInResult::NeedsMailbox { suggestion: None });
+
+        let events = recorded.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                DiagnosticEvent::OAuthSignInFailure {
+                    stage: OAuthDiagnosticStage::Begin,
+                    code: ErrorCode::Unsupported,
+                },
+                DiagnosticEvent::OAuthSignInFailure {
+                    stage: OAuthDiagnosticStage::Finish,
+                    code: ErrorCode::OAuthSessionExpired,
+                },
+                DiagnosticEvent::OAuthSignInFailure {
+                    stage: OAuthDiagnosticStage::ConfirmMailbox,
+                    code: ErrorCode::OAuthSessionExpired,
+                },
+                DiagnosticEvent::OAuthSignInFailure {
+                    stage: OAuthDiagnosticStage::InitialMailboxProof,
+                    code: ErrorCode::OAuthMailboxRefused,
+                },
+            ]
+        );
+        let serialized = serde_json::to_string(&events).unwrap();
+        for forbidden in [
+            "secret-provider.example",
+            "missing-session-secret",
+            "private-user@outlook.com",
+        ] {
+            assert!(!serialized.contains(forbidden), "{serialized}");
+        }
         core.settle_oauth_authorizations().await.unwrap();
     }
 }

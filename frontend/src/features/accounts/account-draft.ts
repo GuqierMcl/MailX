@@ -90,7 +90,7 @@ export function initialDraft(account: Account | null, provider?: MailProvider): 
     imapPassword: secret(password?.imap.passwordConfigured),
     smtpPassword: secret(pop3Auth ? pop3Auth.smtp?.credentialConfigured : password?.smtp.passwordConfigured),
     pop3Password: secret(pop3Auth?.pop3.credentialConfigured),
-    routeKind: account?.route.kind ?? 'direct',
+    routeKind: account?.route.kind ?? 'inherit',
     proxyKind: proxy?.proxyKind ?? 'socks5',
     proxyHost: proxy?.host ?? '',
     proxyPort: String(proxy?.port ?? 1080),

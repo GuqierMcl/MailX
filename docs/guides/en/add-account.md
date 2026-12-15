@@ -28,7 +28,11 @@ Both sign in through your browser, so MailX never sees your password:
 - Choose **Outlook** for a personal `@outlook.com`, `@hotmail.com` or `@live.com` address.
 - Choose **Microsoft 365** for a work or school address.
 
-Click **Sign in in browser**, finish signing in on Microsoft's page, then return to MailX, give the mailbox a name and click **Done**. If MailX cannot open the mailbox, check that personal Outlook has client access turned on, or ask your organization's administrator whether third-party mail apps are allowed.
+Click **Sign in in browser**, finish signing in on Microsoft's page, then return to MailX, give the mailbox a name and click **Done**. New accounts follow MailX's application default network setting (including your system proxy) automatically. If MailX cannot open the mailbox:
+
+- For a personal Outlook account, make sure client access is turned on in Outlook web settings and check `account.live.com/activity` in case a recent sign-in needs confirmation. If your Microsoft account signs in with another email address or phone number, enter its `@outlook.com`, `@hotmail.com` or `@live.com` address when prompted.
+- If you use a proxy or VPN, make sure the active node does not block standard mail ports.
+- For a work or school account, ask your organization's administrator whether MailX and third-party mail apps are allowed.
 
 </details>
 

@@ -439,10 +439,38 @@ pub(crate) async fn prove_mailbox_access(
         credential: ProtocolCredential::OAuth2(bearer.clone()),
         trusted_certificate: None,
     };
-    let session = open_session(route, &login).await.map_err(proof_error)?;
+    let session = run_mailbox_proof(|| open_session(route, &login)).await?;
     // The login already succeeded; a failed goodbye proves nothing more.
     let _ = session.logout().await;
     Ok(())
+}
+
+/// Exchange Online occasionally rejects or drops the very first XOAUTH2 proof
+/// on a fresh token or cold backend route (`NO [UNAVAILABLE]`, greeting reset,
+/// or `BAD User is authenticated but not connected`). Retry once after a short
+/// pause; transport, proxy, TLS, timeout and policy failures fail immediately.
+fn should_retry_mailbox_proof(error: &ImapError) -> bool {
+    matches!(error, ImapError::Protocol(_) | ImapError::OAuthRejected)
+}
+
+async fn run_mailbox_proof<T, F, Fut>(mut attempt: F) -> Result<T, crate::auth::OAuthError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, ImapError>>,
+{
+    const RETRY_DELAY: Duration = if cfg!(test) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_millis(400)
+    };
+    match attempt().await {
+        Ok(value) => Ok(value),
+        Err(first) if should_retry_mailbox_proof(&first) => {
+            tokio::time::sleep(RETRY_DELAY).await;
+            attempt().await.map_err(proof_error)
+        }
+        Err(first) => Err(proof_error(first)),
+    }
 }
 
 /// A refused login means the mailbox rejected this bearer; everything else
@@ -1919,6 +1947,55 @@ mod tests {
             ),
         ] {
             assert_eq!(proof_error(error), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn mailbox_proof_retries_once_on_transient_protocol_or_oauth_refusal() {
+        use crate::auth::OAuthError;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        for first in [
+            ImapError::Protocol("OAuth authentication temporarily unavailable".into()),
+            ImapError::OAuthRejected,
+        ] {
+            let attempts = AtomicUsize::new(0);
+            let result = run_mailbox_proof(|| {
+                let n = attempts.fetch_add(1, Ordering::SeqCst);
+                let first = first.clone();
+                async move { if n == 0 { Err(first) } else { Ok(()) } }
+            })
+            .await;
+            assert_eq!(result, Ok(()));
+            assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        }
+
+        let attempts = AtomicUsize::new(0);
+        let repeated = run_mailbox_proof(|| {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            async { Err::<(), _>(ImapError::OAuthRejected) }
+        })
+        .await;
+        assert_eq!(repeated, Err(OAuthError::MailboxRefused));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+
+        for (error, expected) in [
+            (
+                ImapError::Net(NetError::Proxy("proxy refused".into())),
+                OAuthError::Proxy,
+            ),
+            (ImapError::Timeout, OAuthError::Timeout),
+            (ImapError::ProviderPolicy, OAuthError::MailboxRefused),
+        ] {
+            let attempts = AtomicUsize::new(0);
+            let result = run_mailbox_proof(|| {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                let error = error.clone();
+                async move { Err::<(), _>(error) }
+            })
+            .await;
+            assert_eq!(result, Err(expected));
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
         }
     }
 
