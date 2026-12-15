@@ -54,7 +54,7 @@ SMTP 接受发送后保留本机快照，IMAP 同步到服务器副本后再对�
 
 iCloud 预设的 `imap.mail.me.com` 端点当前沿用标准默认策略，以原生 `Message-ID` 对账；没有已验证的 iCloud 专属身份规则，也未建立空的 iCloud 兼容模块。iCloud 无匹配时省略 SEARCH 响应，由上文的通用规则处理。若真实账号显示出协议或副本差异，再按本页边界补充证据与适配，不能将品牌分支散入同步、发送或存储主流程。
 
-Gmail 预设的 `imap.gmail.com` 端点同样沿用标准默认策略。Gmail 以标签模拟文件夹，同一封邮件可出现在多个 IMAP 文件夹，删除、归档和已发送副本的实际语义尚待真实账号验证；有证据后再按本页边界决定是否增加兼容规则，见 [Gmail 接入评估](../reference/gmail-integration.md#待验证的-gmail-语义)。
+Gmail 的 `imap.gmail.com` 端点（不区分大小写、完整匹配）沿用标准信头策略。仅跨文件夹星标查询按同一账号、来源和非空 Message-ID 选择一个匹配标签展示，不传播标记，不更改远端数据。Gmail 以标签模拟文件夹，同一封邮件可出现在多个 IMAP 文件夹，删除、归档和已发送副本的实际语义尚待真实账号验证；有证据后再按本页边界决定是否增加兼容规则，见 [Gmail 接入评估](../reference/gmail-integration.md#待验证的-gmail-语义)。
 
 ### 3.2 QQ 邮箱
 

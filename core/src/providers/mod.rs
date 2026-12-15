@@ -10,6 +10,10 @@ use crate::mail::compatibility::{ProviderCompatibility, StandardCompatibility};
 static STANDARD: StandardCompatibility = StandardCompatibility;
 static QQ: qq::QqCompatibility = qq::QqCompatibility;
 
+/// The IMAP endpoint whose folders represent overlapping labels. Match the
+/// complete host case-insensitively, never the account address or preset.
+pub(crate) const LABEL_IMAP_HOST: &str = "imap.gmail.com";
+
 /// Where a provider documents third-party / app-password sign-in, when the
 /// project keeps a known page. Shared by every host so the same button opens
 /// the same page in the desktop and the web workbench.

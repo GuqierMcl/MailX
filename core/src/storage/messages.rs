@@ -2173,15 +2173,21 @@ pub(super) const LOCAL_COPIES: &str = "FROM outbox o JOIN accounts a ON a.id = o
    AND f.id = (SELECT MIN(s.id) FROM folders s WHERE s.account_id = o.account_id AND s.mailbox_source_id = a.mailbox_source_id AND s.role = 'sent' AND s.selectable = 1)
  WHERE o.state = 'accepted' AND o.server_copy_message_id IS NULL AND o.deleted_locally_at IS NULL
    AND o.snapshot_released_at IS NULL AND o.snapshot_hash IS NOT NULL";
+macro_rules! visible_messages {
+    ($folder:expr) => {
+        concat!("FROM messages m JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = ", $folder, " AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE m.remote_state = 'present' AND f.selectable = 1
+ AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)")
+    };
+}
+
 /// Visibility is the local row's own state: present, under the account's
 /// current source, in a selectable folder and not hidden by a queued
 /// deletion. `ensure_generation` atomically marks the replaced generation
 /// stale, so read paths must not join `folder_sync_cursors`; cursorless local
 /// folders are visible by the same rule.
-pub(super) const VISIBLE_MESSAGES: &str = "FROM messages m JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
- JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
- WHERE m.remote_state = 'present' AND f.selectable = 1
- AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+pub(super) const VISIBLE_MESSAGES: &str = visible_messages!("m.folder_id");
 
 /// Collapses rows sharing a Message-ID (the same message filed in several
 /// folders) to one: the opened email if present, else a non-Sent copy, else the
@@ -2624,7 +2630,47 @@ fn content_filters(
         filter.add("m.received_at < ?", before.clone());
         local.add("o.accepted_at < ?", before.clone());
     }
+    if query.starred == Some(true)
+        && query.folder_id.is_none()
+        && query.folder_role.is_none()
+        && scoped_folders.len() > 1
+        && snooze_scope != SnoozeScope::Only
+    {
+        collapse_starred_label_copies(query, &mut filter)?;
+    }
     Ok((filter, local, terms, snooze_scope, blocked_scope))
+}
+
+/// Pick one matching label before the cursor or per-folder limits, for both
+/// list and select-all. Keep every UID in the winning folder; Message-ID is
+/// only evidence for copies across labels, never for merging a thread.
+fn collapse_starred_label_copies(
+    query: &EmailListQuery,
+    filter: &mut ScopeFilter,
+) -> Result<(), AppError> {
+    let mut candidates = ScopeFilter::new(query)?;
+    candidates.clauses.extend(filter.clauses.iter().cloned());
+    candidates.values.extend(filter.values.iter().cloned());
+    let filters = candidates.sql();
+    let visible = visible_messages!(shown_folder!());
+    filter.clauses.push(format!(
+        "(NULLIF(m.message_id_header, '') IS NULL OR m.account_id NOT IN (
+             SELECT account_id FROM mail_connections WHERE protocol = 'imap' AND host = ? COLLATE NOCASE
+         ) OR f.id = (
+             SELECT folder FROM (
+                 SELECT m.account_id AS account, m.message_id_header AS header, f.id AS folder, f.role AS role
+                 {visible} AND {filters}
+             ) AS copies
+             WHERE copies.account = m.account_id AND copies.header = m.message_id_header
+             ORDER BY CASE role WHEN 'inbox' THEN 0 WHEN 'sent' THEN 2 ELSE 1 END, folder
+             LIMIT 1
+         ))"
+    ));
+    filter
+        .values
+        .push(crate::providers::LABEL_IMAP_HOST.to_owned().into());
+    filter.values.extend(candidates.values);
+    Ok(())
 }
 
 fn is_focused_main(

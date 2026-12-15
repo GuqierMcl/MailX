@@ -331,3 +331,110 @@ fn starred_filter_excludes_local_sent_copies_but_false_includes_them() {
     };
     assert_eq!(listed(&f, &unstarred), vec![copy]);
 }
+
+#[test]
+fn starred_label_copies_are_filtered_before_the_cursor_and_selection() {
+    let mut f = setup();
+    let starred = |uid| MessageRecord {
+        is_flagged: true,
+        ..record(uid)
+    };
+    let mut sent = starred(1);
+    sent.received_at = "2026-10-19T09:00:00.000Z".into();
+    let mut inbox = starred(1);
+    inbox.is_read = true;
+    let no_id = MessageRecord {
+        message_id_header: None,
+        ..starred(3)
+    };
+    put(&mut f, &[inbox, starred(2), no_id.clone()]);
+    let inbox_id = message_id(&f, 1);
+    put_sent(&mut f, &[sent, no_id]);
+    let mut query = EmailListQuery {
+        starred: Some(true),
+        exclude_folder_roles: vec![FolderRole::Junk, FolderRole::Trash],
+        archive: Some(ArchiveScope::Include),
+        snooze: Some(SnoozeScope::Include),
+        ..Default::default()
+    };
+    // Standard IMAP folders are independent, even with a shared Message-ID.
+    assert_eq!(listed(&f, &query).len(), 5);
+    f.db.execute(
+        "UPDATE mail_connections SET host = 'IMAP.GMAIL.COM' WHERE protocol = 'imap'",
+        [],
+    )
+    .unwrap();
+    let ids = listed(&f, &query);
+    assert_eq!(ids.len(), 4);
+    assert!(ids.contains(&inbox_id));
+    assert_selection_matches_list(&f, query.clone());
+    let unread = EmailListQuery {
+        unread: Some(true),
+        ..query.clone()
+    };
+    let unread_ids = listed(&f, &unread);
+    assert_eq!(unread_ids.len(), 4);
+    assert!(!unread_ids.contains(&inbox_id));
+    assert_eq!(listed(&f, &sent_query(&f)).len(), 2);
+    query.limit = Some(2);
+    let first = f.service.list_emails(&query).unwrap();
+    query.cursor = Some(first.next_cursor.unwrap());
+    let second = f.service.list_emails(&query).unwrap();
+    assert!(second.next_cursor.is_none());
+    let pages: Vec<_> = first
+        .items
+        .into_iter()
+        .chain(second.items)
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(pages, ids);
+}
+
+#[test]
+fn starred_label_copies_never_merge_accounts_or_uids_in_one_folder() {
+    let mut f = setup();
+    let mail = MessageRecord {
+        is_flagged: true,
+        ..record(1)
+    };
+    put(
+        &mut f,
+        &[
+            mail.clone(),
+            MessageRecord {
+                uid: 2,
+                ..mail.clone()
+            },
+        ],
+    );
+    put_sent(&mut f, std::slice::from_ref(&mail));
+    let (_, other) = add_account(&mut f.service);
+    f.service
+        .ensure_generation(&other, "2026-09-18")
+        .unwrap()
+        .unwrap();
+    f.service
+        .store_message_batch(&other, &[mail], 1)
+        .unwrap()
+        .unwrap();
+    f.db.execute(
+        "UPDATE mail_connections SET host = 'imap.gmail.com' WHERE protocol = 'imap'",
+        [],
+    )
+    .unwrap();
+    let query = EmailListQuery {
+        starred: Some(true),
+        text: Some("Subject".into()),
+        ..Default::default()
+    };
+    let page = f.service.list_emails(&query).unwrap();
+    assert_eq!(page.items.len(), 3);
+    assert_eq!(
+        page.items
+            .iter()
+            .filter(|m| m.account_id == other.account_id)
+            .count(),
+        1
+    );
+    assert_selection_matches_list(&f, query);
+}
