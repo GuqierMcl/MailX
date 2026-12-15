@@ -13,6 +13,7 @@ use std::{
 use mailx_core::mail::DARK_BODY_CSS as DARK_CSS;
 use mailx_core::{
     AppError, AppearanceSettings, DetectedActionItem, ErrorCode, LOCAL_SENT_PREFIX, MailxCore,
+    TranslationComparisonStyle,
     mail::{
         BODY_TOKEN_LIFETIME, BodySource, action_detect, prune_body_tokens,
         render::{self, ResourceBinding},
@@ -343,6 +344,7 @@ enum Route {
         token: String,
         dark: bool,
         autosize: bool,
+        bilingual: Option<TranslationComparisonStyle>,
     },
     Remote {
         id: String,
@@ -424,16 +426,37 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
     }
     // Only a document may carry presentation hints; they grant no capabilities.
     let is_document = segments.first().map(String::as_str) == Some("document");
-    let (dark, autosize) = match pairs.get(1..) {
-        Some([]) => (false, false),
-        Some([(k, v)]) if is_document && k == "scheme" && v == "dark" => (true, false),
-        Some([(k, v)]) if is_document && k == "autosize" && v == "1" => (false, true),
-        Some([(k1, v1), (k2, v2)])
-            if is_document && k1 == "scheme" && v1 == "dark" && k2 == "autosize" && v2 == "1" =>
-        {
-            (true, true)
+    let (dark, autosize, bilingual) = {
+        let mut rest = pairs.get(1..).unwrap_or(&[]);
+        if !rest.is_empty() && !is_document {
+            return None;
         }
-        _ => return None,
+        let dark = match rest.first() {
+            Some((k, v)) if k == "scheme" && v == "dark" => {
+                rest = &rest[1..];
+                true
+            }
+            _ => false,
+        };
+        let autosize = match rest.first() {
+            Some((k, v)) if k == "autosize" && v == "1" => {
+                rest = &rest[1..];
+                true
+            }
+            _ => false,
+        };
+        let bilingual = match rest.first() {
+            Some((k, v)) if k == "bilingual" => {
+                let style = TranslationComparisonStyle::from_query(v)?;
+                rest = &rest[1..];
+                Some(style)
+            }
+            _ => None,
+        };
+        if !rest.is_empty() {
+            return None;
+        }
+        (dark, autosize, bilingual)
     };
     let route = match segments.first()?.as_str() {
         "remote" if segments.len() == 3 => {
@@ -452,6 +475,7 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
             token,
             dark,
             autosize,
+            bilingual,
         },
         kind @ ("part" | "partindex" | "link" | "action") if segments.len() == 3 => {
             if kind == "part" {
@@ -912,6 +936,7 @@ impl BodyProtocol {
                 token,
                 dark,
                 autosize,
+                bilingual,
             } => {
                 let document = self.resolve(&id, &token)?;
                 let allow_remote = document.remote_images;
@@ -935,8 +960,18 @@ impl BodyProtocol {
                             .await?
                             .ok_or_else(missing)?;
                         self.resolve(&id, &token)?;
-                        translate::apply(&html, *include_quotes, &translations)
-                            .ok_or_else(missing)?
+                        match bilingual {
+                            Some(style) => translate::apply_bilingual(
+                                &html,
+                                *include_quotes,
+                                &translations,
+                                style,
+                                Some(target.as_str()),
+                            )
+                            .ok_or_else(missing)?,
+                            None => translate::apply(&html, *include_quotes, &translations)
+                                .ok_or_else(missing)?,
+                        }
                     }
                     // Drafts and decrypted mail are never translated.
                     (Some(_), BodySource::Draft(_) | BodySource::OpenPgp(_)) => {
@@ -1016,10 +1051,12 @@ impl BodyProtocol {
                     render::bind_resources(&html, resolve)
                 };
                 // The target was checked against core's fixed table at prepare time.
-                let lang = document
-                    .translation
-                    .as_ref()
-                    .map_or_else(String::new, |(target, _)| format!(" lang=\"{target}\""));
+                // In bilingual mode, original text stays in the source language while each
+                // translated block carries its own `lang="{target}"`.
+                let lang = match (&document.translation, bilingual) {
+                    (Some((target, _)), None) => format!(" lang=\"{target}\""),
+                    _ => String::new(),
+                };
                 let autosize_css = if autosize { AUTOSIZE_CSS } else { "" };
                 let link_menu_script = if self.numbered_links {
                     String::new()

@@ -161,7 +161,7 @@ describe('translating', () => {
     expect(client.translateEmail).toHaveBeenCalledTimes(1)
   })
 
-  it('shows the original below the translation without replacing either document or translating again', async () => {
+  it('compares inline by default without re-translating, and supports switching layout and style from the toolbar menu', async () => {
     const client = await setup()
     produces(client, statusOf({ translation: translatedInfo() }))
     const { show } = await mount(client)
@@ -171,28 +171,56 @@ describe('translating', () => {
     await waitFor(() => expect(translatedFrame()).toBeInTheDocument())
     const translated = translatedFrame()!
     expect(original()).toBe(source)
+    // Single-view translation carries no bilingual decoration.
+    expect(translated.getAttribute('src')).not.toContain('bilingual=')
+    expect(screen.queryByTestId('translation-compare-rail')).not.toBeInTheDocument()
+
+    // Default comparison mode is bilingual inline with the quote style.
     const compare = screen.getByRole('button', { name: '对照原文' })
     expect(compare).toHaveAttribute('aria-pressed', 'false')
     await userEvent.click(compare)
     expect(compare).toHaveAttribute('aria-pressed', 'true')
-    expect(source.closest('[inert]')).toBeNull()
-    expect(translated.closest('[inert]')).toBeNull()
-    expect(translated.compareDocumentPosition(source) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByTestId('translation-compare-rail')).toBeInTheDocument()
-    await userEvent.click(compare)
+    expect(translated.getAttribute('src')).toContain('bilingual=quote')
     expect(source.closest('[inert]')).not.toBeNull()
+    expect(translated.closest('[inert]')).toBeNull()
     expect(screen.queryByTestId('translation-compare-rail')).not.toBeInTheDocument()
+
+    // Turning comparison off removes bilingual decoration without preparing or translating again.
+    await userEvent.click(compare)
+    expect(translated.getAttribute('src')).not.toContain('bilingual=')
+    expect(source.closest('[inert]')).not.toBeNull()
     expect(original()).toBe(source)
     expect(translatedFrame()).toBe(translated)
     expect(client.prepareBody).toHaveBeenCalledTimes(2)
     expect(client.translateEmail).toHaveBeenCalledTimes(1)
 
+    // Session remembers comparison state across switching messages.
     await userEvent.click(compare)
     show(mail('mail-2'))
     expect(screen.queryByRole('button', { name: '对照原文' })).not.toBeInTheDocument()
     show(mail('mail-1'))
     await waitFor(() => expect(screen.getByRole('button', { name: '对照原文' })).toHaveAttribute('aria-pressed', 'true'))
+    await waitFor(() => expect(translatedFrame()?.getAttribute('src')).toContain('bilingual=quote'))
+    expect(client.translateEmail).toHaveBeenCalledTimes(1)
+
+    // Switch style and layout from the toolbar dropdown without re-translating.
+    await userEvent.click(screen.getByRole('button', { name: '翻译选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /译文样式/ }))
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: '柔和虚线下划线' }))
+    await waitFor(() => expect(translatedFrame()?.getAttribute('src')).toContain('bilingual=dashed'))
+
+    // Radio items keep the parent menu open; switch comparison layout straight away.
+    const layoutMenu = screen.queryByRole('menuitem', { name: /对照方式/ })
+    if (!layoutMenu) {
+      await userEvent.click(screen.getByRole('button', { name: '翻译选项' }))
+    }
+    await userEvent.click(await screen.findByRole('menuitem', { name: /对照方式/ }))
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: '上下分栏对照' }))
+    await waitFor(() => expect(screen.getByTestId('translation-compare-rail')).toBeInTheDocument())
     expect(original().closest('[inert]')).toBeNull()
+    expect(translatedFrame()?.closest('[inert]')).toBeNull()
+    expect(translatedFrame()!.compareDocumentPosition(original()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(translatedFrame()?.getAttribute('src')).not.toContain('bilingual=')
     expect(client.translateEmail).toHaveBeenCalledTimes(1)
   })
 

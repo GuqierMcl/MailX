@@ -13,9 +13,10 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
-import type { AiModelRef, AiState, DefaultNetworkRoute, TranslationKeyState, TranslationProviderId, TranslationSettings } from '@/generated/accounts'
+import type { AiModelRef, AiState, DefaultNetworkRoute, TranslationComparisonLayout, TranslationComparisonStyle, TranslationKeyState, TranslationProviderId, TranslationSettings } from '@/generated/accounts'
 import { AI_PROVIDER, COMMON_LANGUAGES, KEYED_PROVIDERS, KEYLESS_PROVIDERS, languageName, nativeLanguageName, needsKey, TRANSLATION_PROVIDER_NAMES, TRANSLATION_TARGETS } from '@/features/mail/translation/languages'
 import type { MailxClient } from '@/lib/mailx-client'
+import { cn } from '@/lib/utils'
 import { aiKeys, translationKeys } from '@/lib/query-client'
 import { ModelList } from './ai-model-picker'
 import { translationTarget, useAiState } from './ai-queries'
@@ -208,6 +209,22 @@ function TranslateGroup({ translation, update }: { translation: TranslationSetti
   useTranslation()
   const targets: Record<string, string> = { [AUTO]: t('settings:translationTargetFollow'), ...Object.fromEntries(TRANSLATION_TARGETS.map((code) => [code, nativeLanguageName(code)])) }
   const value = translation.targetLanguage in targets ? translation.targetLanguage : AUTO
+  const layouts: Record<TranslationComparisonLayout, string> = {
+    inline: t('settings:translationComparisonLayoutInline'),
+    stacked: t('settings:translationComparisonLayoutStacked'),
+  }
+  const styles: Record<TranslationComparisonStyle, string> = {
+    quote: t('settings:translationComparisonStyleQuote'),
+    dashed: t('settings:translationComparisonStyleDashed'),
+    tint: t('settings:translationComparisonStyleTint'),
+    plain: t('settings:translationComparisonStylePlain'),
+  }
+  const previewStyleClass: Record<TranslationComparisonStyle, string> = {
+    quote: 'border-l-2 border-primary/55 pl-2',
+    dashed: 'underline decoration-primary/45 decoration-dashed decoration-1 underline-offset-4',
+    tint: 'rounded bg-primary/[0.07] px-2 py-0.5',
+    plain: 'opacity-85',
+  }
   return <SettingsGroup title={t('settings:translationGroupTranslate')}>
     <SettingsRow label={t('settings:translationTarget')} htmlFor="translation.target">
       <Select value={value} items={targets} onValueChange={(next: string | null) => next && update.mutate({ targetLanguage: next })}>
@@ -218,7 +235,47 @@ function TranslateGroup({ translation, update }: { translation: TranslationSetti
     <SettingsRow label={t('settings:translationQuotes')} htmlFor="translation.quotes">
       <Switch id="translation.quotes" checked={translation.includeQuotes} onCheckedChange={(includeQuotes) => update.mutate({ includeQuotes })} />
     </SettingsRow>
-    <SettingsSaveError update={update} fields={['targetLanguage', 'includeQuotes']} />
+    <SettingsRow label={t('settings:translationComparisonLayout')} description={t('settings:translationComparisonLayoutDescription')} htmlFor="translation.comparisonLayout">
+      <Select
+        value={translation.comparisonLayout}
+        items={layouts}
+        onValueChange={(next: string | null) => next && update.mutate({ comparisonLayout: next as TranslationComparisonLayout })}
+      >
+        <SelectTrigger id="translation.comparisonLayout" className="w-56"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {(Object.entries(layouts) as [TranslationComparisonLayout, string][]).map(([code, label]) => (
+            <SelectItem key={code} value={code}>{label}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </SettingsRow>
+    <SettingsRow label={t('settings:translationComparisonStyle')} description={t('settings:translationComparisonStyleDescription')} htmlFor="translation.comparisonStyle">
+      <Select
+        value={translation.comparisonStyle}
+        items={styles}
+        onValueChange={(next: string | null) => next && update.mutate({ comparisonStyle: next as TranslationComparisonStyle })}
+      >
+        <SelectTrigger id="translation.comparisonStyle" className="w-56"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {(Object.entries(styles) as [TranslationComparisonStyle, string][]).map(([code, label]) => (
+            <SelectItem key={code} value={code}>{label}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </SettingsRow>
+    <div
+      data-testid="translation-style-preview"
+      data-style={translation.comparisonStyle}
+      className="rounded-lg bg-muted/40 px-3.5 py-2.5 text-xs leading-relaxed text-foreground/90"
+    >
+      <p>{t('settings:translationStylePreviewOriginal')}</p>
+      <p className="mt-1">
+        <span className={cn(translation.comparisonStyle !== 'dashed' && 'block', previewStyleClass[translation.comparisonStyle])}>
+          {t('settings:translationStylePreviewTranslated')}
+        </span>
+      </p>
+    </div>
+    <SettingsSaveError update={update} fields={['targetLanguage', 'includeQuotes', 'comparisonLayout', 'comparisonStyle']} />
   </SettingsGroup>
 }
 

@@ -22,6 +22,7 @@ import {
 import { Popover, PopoverContent } from '@/components/ui/popover'
 import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import type { TranslationComparisonLayout, TranslationComparisonStyle } from '@/generated/accounts'
 import { languageName, nativeLanguageName, TRANSLATION_TARGETS } from './languages'
 import type { EmailTranslation } from './use-email-translation'
 
@@ -57,6 +58,17 @@ export function TranslationToolbarGroup({ translation }: { translation: EmailTra
   const guarded = (run: () => void) => () => { if (configured) run(); else setNeedsSetup(true) }
   const tip = translationVisible ? t('mail:translationShowOriginal') : hasTranslation ? t('mail:translationShowTranslation') : undefined
 
+  const layoutLabels: Record<TranslationComparisonLayout, string> = {
+    inline: t('mail:translationComparisonLayoutInline'),
+    stacked: t('mail:translationComparisonLayoutStacked'),
+  }
+  const styleLabels: Record<TranslationComparisonStyle, string> = {
+    quote: t('mail:translationComparisonStyleQuote'),
+    dashed: t('mail:translationComparisonStyleDashed'),
+    tint: t('mail:translationComparisonStyleTint'),
+    plain: t('mail:translationComparisonStylePlain'),
+  }
+
   return (
     <div ref={pair} className="flex items-center not-first:ml-3">
       <IconButton
@@ -89,6 +101,38 @@ export function TranslationToolbarGroup({ translation }: { translation: EmailTra
                 <DropdownMenuRadioGroup value={translation.target ?? ''} onValueChange={(value) => guarded(() => translation.translate(value))()}>
                   {TRANSLATION_TARGETS.map((code) => (
                     <DropdownMenuRadioItem key={code} value={code}>{nativeLanguageName(code)}</DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <span className="min-w-0 flex-1 truncate">{t('mail:translationComparisonLayout')}</span>
+                <span className="max-w-24 truncate text-muted-foreground">{layoutLabels[translation.comparisonLayout]}</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-44">
+                <DropdownMenuRadioGroup
+                  value={translation.comparisonLayout}
+                  onValueChange={(value) => translation.setComparisonLayout(value as TranslationComparisonLayout)}
+                >
+                  {(Object.keys(layoutLabels) as TranslationComparisonLayout[]).map((layout) => (
+                    <DropdownMenuRadioItem key={layout} value={layout}>{layoutLabels[layout]}</DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <span className="min-w-0 flex-1 truncate">{t('mail:translationComparisonStyle')}</span>
+                <span className="max-w-24 truncate text-muted-foreground">{styleLabels[translation.comparisonStyle]}</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-44">
+                <DropdownMenuRadioGroup
+                  value={translation.comparisonStyle}
+                  onValueChange={(value) => translation.setComparisonStyle(value as TranslationComparisonStyle)}
+                >
+                  {(Object.keys(styleLabels) as TranslationComparisonStyle[]).map((style) => (
+                    <DropdownMenuRadioItem key={style} value={style}>{styleLabels[style]}</DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>
               </DropdownMenuSubContent>

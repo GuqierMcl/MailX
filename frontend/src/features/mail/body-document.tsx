@@ -19,7 +19,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/toast'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
-import type { DetectedActionItem, RemoteImagePolicy, RemoteImageStatus, SecuritySettings } from '@/generated/accounts'
+import type { DetectedActionItem, RemoteImagePolicy, RemoteImageStatus, SecuritySettings, TranslationComparisonLayout, TranslationComparisonStyle } from '@/generated/accounts'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { mockBackend } from '@/lib/dev-mock'
 import { useUpdateSecurityImmediate } from '@/features/settings/settings-queries'
@@ -57,8 +57,12 @@ export type BodyTranslation = {
   version: number
   /** Whether the translated document is visible. */
   showing: boolean
-  /** Keep the original below the translated document in the auto-height reader. */
+  /** Compare original and translation (bilingual inline or stacked below). */
   comparing?: boolean
+  /** How original and translation are arranged while comparing. */
+  comparisonLayout?: TranslationComparisonLayout
+  /** Visual distinction applied to translated text only while comparing. */
+  comparisonStyle?: TranslationComparisonStyle
   /** The translated document could not be prepared. */
   onFailed: (failure: unknown) => void
 }
@@ -131,10 +135,16 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
   if (translated?.showing && mountedKey !== translationKey) setMountedKey(translationKey)
   const translationMounted = translated !== null && mountedKey === translationKey && failedKey !== translationKey
   const showTranslated = translationMounted && translated.showing
-  const compare = autoHeight && showTranslated && Boolean(translated.comparing)
-  const showOriginal = !showTranslated || compare
+  const comparing = showTranslated && Boolean(translated.comparing)
+  const comparisonLayout: TranslationComparisonLayout = translated?.comparisonLayout ?? 'inline'
+  const comparisonStyle: TranslationComparisonStyle = translated?.comparisonStyle ?? 'quote'
+  const stackCompare = autoHeight && comparing && comparisonLayout === 'stacked'
+  const inlineBilingualStyle: TranslationComparisonStyle | undefined = comparing && comparisonLayout === 'inline'
+    ? comparisonStyle
+    : undefined
+  const showOriginal = !showTranslated || stackCompare
   const documentStack = useRef<HTMLDivElement>(null)
-  const measureStack = compare && Boolean(onHeightChange)
+  const measureStack = stackCompare && Boolean(onHeightChange)
   const wasComparing = useRef(false)
   const reportStackHeight = useEffectEvent((height: number) => {
     if (height > 0) onHeightChange?.(height)
@@ -152,7 +162,7 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
     observer.observe(stack)
     return () => observer.disconnect()
   }, [measureStack])
-  const reportIndividualHeight = !compare || typeof ResizeObserver !== 'function'
+  const reportIndividualHeight = !stackCompare || typeof ResizeObserver !== 'function'
   const allowImages = policy === 'automatic' || (policy === 'ask' && (senderTrusted || granted))
   // Only expose persistent trust actions when authoritative settings were loaded;
   // a settings read error must never overwrite previously saved preferences.
@@ -251,7 +261,7 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
     ? cn('flex flex-col', !showOriginal ? 'pointer-events-none invisible absolute inset-x-0 top-0' : 'relative w-full')
     : cn('col-start-1 row-start-1 flex min-h-0 flex-col', showTranslated && 'invisible')
   const translatedClass = autoHeight
-    ? cn('flex flex-col', !showTranslated ? 'pointer-events-none invisible absolute inset-x-0 top-0' : 'relative w-full')
+    ? cn('flex flex-col', !showTranslated ? 'pointer-events-none invisible absolute inset-x-0 top-0' : 'relative w-full', stackCompare && comparisonStyle === 'tint' && 'rounded-md bg-primary/[0.05]')
     : cn('col-start-1 row-start-1 flex min-h-0 flex-col', !showTranslated && 'invisible')
   const chromePad = autoHeight ? 'px-4' : undefined
   return <div className={cn('flex flex-col gap-2', !autoHeight && 'min-h-0 flex-1')}>
@@ -268,22 +278,25 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
       </div>
     )}
     {/* Both documents stay mounted so switching is instant; in auto-height mode the hidden variant sits out-of-flow so it never stretches the card. */}
-    <div ref={documentStack} className={cn(compare && 'flex flex-col gap-4', autoHeight ? 'relative' : 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', lightOverrideFrame && (autoHeight ? 'mx-3 overflow-hidden rounded-lg bg-white' : 'overflow-hidden rounded-lg bg-white'))}>
-      {translationMounted && <div className={translatedClass} inert={!showTranslated}>
-        {compare && (
+    <div ref={documentStack} className={cn(stackCompare && 'flex flex-col gap-4', autoHeight ? 'relative' : 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', lightOverrideFrame && (autoHeight ? 'mx-3 overflow-hidden rounded-lg bg-white' : 'overflow-hidden rounded-lg bg-white'))}>
+      {translationMounted && <div className={translatedClass} data-compare-style={stackCompare ? comparisonStyle : undefined} inert={!showTranslated}>
+        {stackCompare && (comparisonStyle === 'quote' || comparisonStyle === 'dashed') && (
           <span
             aria-hidden="true"
             data-testid="translation-compare-rail"
-            className="pointer-events-none absolute inset-y-2 left-1.5 z-10 w-0.5 rounded-full bg-primary/45"
+            className={cn(
+              'pointer-events-none absolute inset-y-2 left-1.5 z-10',
+              comparisonStyle === 'quote' ? 'w-0.5 rounded-full bg-primary/45' : 'border-l-2 border-dashed border-primary/45',
+            )}
           />
         )}
-        {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated autoHeight={autoHeight} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
+        {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated bilingualStyle={inlineBilingualStyle} autoHeight={autoHeight} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
           <BodySession key={`${allowImages}:${translationKey}`} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
-            dark={effectiveDark} autoHeight={autoHeight} showing={showTranslated} translation={translated.target} title={t('mail:htmlBodyTranslated')} onActionItemClick={onActionItemClick} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload}
+            dark={effectiveDark} autoHeight={autoHeight} showing={showTranslated} translation={translated.target} bilingualStyle={inlineBilingualStyle} title={t('mail:htmlBodyTranslated')} onActionItemClick={onActionItemClick} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload}
             onPrepareFailed={(failure) => { setFailedKey(translationKey); translated.onFailed(failure) }} />}
       </div>}
       <div className={originalClass} inert={!showOriginal}>
-        <ImageDetailsSlot.Provider value={compare ? null : headerSlot}>
+        <ImageDetailsSlot.Provider value={stackCompare ? null : headerSlot}>
           {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
             <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText} showing={showOriginal} dark={effectiveDark} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton && !granted} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
         </ImageDetailsSlot.Provider>
@@ -293,12 +306,14 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
 }
 
 /** The host binds this read-only session to either a saved draft revision or an email. */
-export function BodySession({ client, emailId, allowImages = false, hasRemoteImages = false, sparseText = false, showing = true, dark, autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+export function BodySession({ client, emailId, allowImages = false, hasRemoteImages = false, sparseText = false, showing = true, dark, autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, bilingualStyle, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
   client: MailxClient; emailId: string; allowImages?: boolean; hasRemoteImages?: boolean; sparseText?: boolean; dark: boolean; autoHeight?: boolean; immediateSkeleton?: boolean; draftRevision?: number
   /** The decrypted HTML of an OpenPGP message, held in memory by the host; never remote images, translation or action items. */
   openpgp?: boolean
   /** Target language of the translated variant of the email body; the original when absent. */
   translation?: string
+  /** Inline bilingual comparison style; only present when comparing in inline mode. */
+  bilingualStyle?: TranslationComparisonStyle
   showing?: boolean
   title?: string
   /** Called when the document could not be prepared (the failure also shows in place). */
@@ -333,7 +348,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   const containerRef = useRef<HTMLDivElement | null>(null)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const guardRef = useRef(createHeightGuard())
-  const heightKey = bodyHeightCacheKey(emailId, translation)
+  const heightKey = bodyHeightCacheKey(emailId, translation, bilingualStyle)
   const [cachedInitialHeight] = useState<number | null>(() => (effectiveAutoHeight ? getCachedBodyHeight(client, heightKey) : null))
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(cachedInitialHeight)
   const [heightClamped, setHeightClamped] = useState(false)
@@ -347,11 +362,21 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     if (!showing && linkMenu !== null) setLinkMenu(null)
     if (!showing && imageGallery !== null) setImageGallery(null)
   }
+  const [prevBilingualStyle, setPrevBilingualStyle] = useState(bilingualStyle)
+  if (prevBilingualStyle !== bilingualStyle) {
+    setPrevBilingualStyle(bilingualStyle)
+    setFrameReady(false)
+    setMeasuredHeight(effectiveAutoHeight ? getCachedBodyHeight(client, heightKey) : null)
+    setHeightClamped(false)
+    setHeightTimedOut(false)
+  }
   useLayoutEffect(() => {
-    // Switching light/dark scheme on the same document reloads the iframe URL
-    // without re-calling prepareBody; allow that reload without triggering onReload().
+    // Switching light/dark scheme or bilingual comparison style on the same document
+    // reloads the iframe URL without re-calling prepareBody; allow that reload without
+    // triggering onReload(), and reset the height guard for fresh measurement.
     loaded.current = false
-  }, [dark])
+    guardRef.current.reset()
+  }, [dark, bilingualStyle])
   const handleHeightChange = useEffectEvent((height: number) => {
     onHeightChange?.(height)
   })
@@ -810,7 +835,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
           scrolling={!heightClamped && !heightTimedOut ? 'no' : undefined}
-          src={bodyDocumentUrl(emailId, documentToken, { dark, autoSize: true })}
+          src={bodyDocumentUrl(emailId, documentToken, { dark, autoSize: true, bilingualStyle })}
           style={{ height: `${autoHeightPx}px` }}
           className={cn('block w-full border-0', surface)}
           onLoad={handleFrameLoad}
@@ -823,7 +848,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
         title={title ?? t('mail:htmlBody')}
         sandbox={bodySandbox()}
         referrerPolicy="no-referrer"
-        src={bodyDocumentUrl(emailId, documentToken, { dark, autoSize: false })}
+        src={bodyDocumentUrl(emailId, documentToken, { dark, autoSize: false, bilingualStyle })}
         className={cn(
           fallbackCapped ? 'block h-[min(65vh,520px)] w-full border-0' : 'min-h-0 w-full flex-1 border-0',
           surface,

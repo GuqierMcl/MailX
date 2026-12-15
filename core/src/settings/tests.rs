@@ -892,6 +892,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "neverSuggest": [],
                     "alwaysTranslate": [],
                     "includeQuotes": false,
+                    "comparisonLayout": "inline",
+                    "comparisonStyle": "quote",
                     "consentedProvider": null,
                     "consentedAi": null
                 }

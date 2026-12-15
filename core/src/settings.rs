@@ -1099,6 +1099,54 @@ const MAX_LANGUAGE_RULES: usize = 64;
 const MAX_PROXY_HOST_CHARS: usize = 255;
 const MAX_MICROSOFT_REGION_CHARS: usize = 40;
 
+/// How the original and translated text are arranged when comparison mode is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TranslationComparisonLayout {
+    /// Show each translated segment directly below its original segment.
+    #[default]
+    Inline,
+    /// Show the full translated document above the full original document.
+    Stacked,
+}
+
+/// Visual treatment applied to translated text while comparison mode is active.
+/// Single-view (in-place) translations never apply these styles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TranslationComparisonStyle {
+    /// Quiet accent vertical rail along the left edge of translated blocks.
+    #[default]
+    Quote,
+    /// Soft static 1px dashed underline (non-interactive, distinct from action-item chips).
+    Dashed,
+    /// Subtle translucent accent background tint.
+    Tint,
+    /// Clean spacing and subtle contrast difference with no lines or tint.
+    Plain,
+}
+
+impl TranslationComparisonStyle {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quote => "quote",
+            Self::Dashed => "dashed",
+            Self::Tint => "tint",
+            Self::Plain => "plain",
+        }
+    }
+
+    pub fn from_query(value: &str) -> Option<Self> {
+        match value {
+            "quote" => Some(Self::Quote),
+            "dashed" => Some(Self::Dashed),
+            "tint" => Some(Self::Tint),
+            "plain" => Some(Self::Plain),
+            _ => None,
+        }
+    }
+}
+
 /// Mail translation through a third-party service. `consented_provider` is the
 /// service the user agreed to send mail text to; changing the provider
 /// invalidates the consent until the user agrees again.
@@ -1123,6 +1171,10 @@ pub struct TranslationSettings {
     pub always_translate: Vec<String>,
     /// Translate folded quoted text too.
     pub include_quotes: bool,
+    /// Arrangement used when the reader opens original-vs-translation comparison.
+    pub comparison_layout: TranslationComparisonLayout,
+    /// Visual style applied to translated text while comparison mode is active.
+    pub comparison_style: TranslationComparisonStyle,
     pub consented_provider: Option<TranslationProviderId>,
     /// With `consented_provider = ai`: which connection the agreement covers.
     pub consented_ai: Option<AiConsent>,
@@ -1140,6 +1192,8 @@ impl Default for TranslationSettings {
             never_suggest: Vec::new(),
             always_translate: Vec::new(),
             include_quotes: false,
+            comparison_layout: TranslationComparisonLayout::Inline,
+            comparison_style: TranslationComparisonStyle::Quote,
             consented_provider: None,
             consented_ai: None,
         }
@@ -1244,6 +1298,8 @@ impl TranslationSettings {
             never_suggest,
             always_translate,
             include_quotes: self.include_quotes,
+            comparison_layout: self.comparison_layout,
+            comparison_style: self.comparison_style,
             consented_provider: self.consented_provider,
             consented_ai: self.consented_ai.and_then(AiConsent::normalized),
         }
@@ -1280,6 +1336,12 @@ fn repair_translation(value: &mut serde_json::Value) {
         "microsoftRegion" | "targetLanguage" => v.is_string(),
         "suggest" | "includeQuotes" => v.is_boolean(),
         "neverSuggest" | "alwaysTranslate" => is_codes(v),
+        "comparisonLayout" => {
+            serde_json::from_value::<TranslationComparisonLayout>(v.clone()).is_ok()
+        }
+        "comparisonStyle" => {
+            serde_json::from_value::<TranslationComparisonStyle>(v.clone()).is_ok()
+        }
         _ => true,
     });
 }
@@ -2019,7 +2081,7 @@ pub fn mail_body_css(appearance: &AppearanceSettings) -> String {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "#2563eb".to_owned());
     format!(
-        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}img.mailx-zoomable{{cursor:zoom-in}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}{QUOTE_FOLD_CSS}{BLOCKED_IMAGE_CSS}"
+        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}img.mailx-zoomable{{cursor:zoom-in}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}.mailx-tr{{display:block;margin:0.35em 0 0.2em}}.mailx-tr--quote{{border-left:2px solid color-mix(in srgb,{accent} 55%,transparent);padding-left:8px}}.mailx-tr--dashed{{text-decoration:underline dashed 1px;text-decoration-color:color-mix(in srgb,{accent} 45%,currentColor 15%);text-underline-offset:3px}}.mailx-tr--dashed a{{text-decoration:underline solid}}.mailx-tr--tint{{background-color:color-mix(in srgb,{accent} 7%,transparent);border-radius:4px;padding:3px 8px}}.mailx-tr--plain{{opacity:0.86}}{QUOTE_FOLD_CSS}{BLOCKED_IMAGE_CSS}"
     )
 }
 

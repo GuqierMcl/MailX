@@ -1275,3 +1275,75 @@ fn the_walk_reports_truncation_only_past_the_segment_cap() {
         over.segments
     );
 }
+
+#[test]
+fn apply_bilingual_keeps_original_inserts_styled_blocks_and_skips_duplicate_images_or_identical_text()
+ {
+    use crate::settings::TranslationComparisonStyle;
+
+    let html = r#"<p>Run <code>cargo test</code> and <a data-mailx-link="0">read docs</a> <img data-mailx-part="p1" alt="shot"></p><p>MailX</p>"#;
+    let segments = extract(html, false).unwrap();
+    assert_eq!(segments.len(), 2);
+    assert_eq!(
+        wire::encode(&segments[0]),
+        r#"Run <img id="1"> and <span id="2">read docs</span> <img id="3">"#
+    );
+
+    // Single-view `apply` stays undecorated.
+    let single = apply(
+        html,
+        false,
+        &[
+            Some(r#"运行 <img id="1"> 并 <span id="2">阅读文档</span> <img id="3">"#.to_owned()),
+            Some("MailX".to_owned()),
+        ],
+    )
+    .unwrap();
+    assert!(!single.contains("mailx-tr"), "{single}");
+
+    for (style, expected_class) in [
+        (
+            TranslationComparisonStyle::Quote,
+            "mailx-tr mailx-tr--quote",
+        ),
+        (
+            TranslationComparisonStyle::Dashed,
+            "mailx-tr mailx-tr--dashed",
+        ),
+        (TranslationComparisonStyle::Tint, "mailx-tr mailx-tr--tint"),
+        (
+            TranslationComparisonStyle::Plain,
+            "mailx-tr mailx-tr--plain",
+        ),
+    ] {
+        let out = apply_bilingual(
+            html,
+            false,
+            &[
+                Some(
+                    r#"运行 <img id="1"> 并 <span id="2">阅读文档</span> <img id="3">"#.to_owned(),
+                ),
+                Some("MailX".to_owned()),
+            ],
+            style,
+            Some("zh-Hans"),
+        )
+        .unwrap();
+        assert!(out.contains("Run <code>cargo test</code>"), "{out}");
+        assert!(out.contains(expected_class), "{out}");
+        assert!(out.contains(r#"lang="zh-Hans""#), "{out}");
+        assert!(out.contains("运行 <code>cargo test</code> 并 "), "{out}");
+        assert!(
+            out.matches(r#"data-mailx-link="0""#).count() == 2,
+            "both original and translated links should preserve the slot: {out}"
+        );
+        assert!(
+            out.matches(r#"data-mailx-part="p1""#).count() == 1,
+            "inline image must stay once in the original and never duplicate: {out}"
+        );
+        assert!(
+            out.matches("MailX").count() == 1,
+            "identical source and translation text must not duplicate: {out}"
+        );
+    }
+}

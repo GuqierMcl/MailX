@@ -38,8 +38,8 @@ function cacheForClient(client: object): Map<string, number> {
   return cache
 }
 
-export function bodyHeightCacheKey(emailId: string, translation?: string): string {
-  return `${emailId}:${translation ?? 'orig'}`
+export function bodyHeightCacheKey(emailId: string, translation?: string, bilingualStyle?: string): string {
+  return bilingualStyle ? `${emailId}:${translation ?? 'orig'}:bilingual:${bilingualStyle}` : `${emailId}:${translation ?? 'orig'}`
 }
 
 export function getCachedBodyHeight(client: object, key: string): number | null {

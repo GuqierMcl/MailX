@@ -670,6 +670,8 @@ function Body({
             version: translation.generation,
             showing: translation.translationVisible,
             comparing: translation.comparing,
+            comparisonLayout: translation.comparisonLayout,
+            comparisonStyle: translation.comparisonStyle,
             onFailed: translation.failBody,
           } : null}
         />
