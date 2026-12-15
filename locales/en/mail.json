@@ -712,7 +712,11 @@
     "colorUpdateFailed": "Could not update identification color",
     "settings": "Account settings…"
   },
+  "pinnedFolders": "Pinned folders",
+  "pinSaveFailed": "Pins changed for this session only. Could not save them on this device.",
   "folderMenu": {
+    "pin": "Pin folder",
+    "unpin": "Unpin folder",
     "label": "{{label}} folder menu",
     "open": "Open",
     "markAllRead": "Mark all as read"

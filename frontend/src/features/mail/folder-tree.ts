@@ -132,3 +132,22 @@ export function loadExpanded(): Set<string> {
 export function saveExpanded(expanded: Set<string>) {
   localStorage.setItem(EXPANDED_KEY, JSON.stringify([...expanded]))
 }
+
+// Keep only identities, not names or counts. A missing folder can belong to a
+// different profile or an account whose folder list is still loading.
+const PINNED_KEY = 'mailx.sidebar.pinnedFolders'
+export type FolderPin = Pick<Folder, 'accountId' | 'id'>
+
+export function loadPinnedFolders(): FolderPin[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(PINNED_KEY) ?? '[]')
+    if (!Array.isArray(value)) return []
+    return value.filter((pin) => typeof pin?.accountId === 'string' && typeof pin.id === 'string')
+  } catch {
+    return []
+  }
+}
+
+export function savePinnedFolders(pins: FolderPin[]) {
+  localStorage.setItem(PINNED_KEY, JSON.stringify(pins))
+}

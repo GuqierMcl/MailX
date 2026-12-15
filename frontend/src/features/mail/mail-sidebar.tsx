@@ -14,6 +14,7 @@ import {
   File01Icon,
   Folder01Icon,
   FolderExportIcon,
+  FolderPinIcon,
   InboxIcon,
   Mail01Icon,
   MailUpload01Icon,
@@ -64,7 +65,7 @@ import {
 import { toast } from '@/components/ui/toast'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
-import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
+import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, loadCollapsed, loadExpanded, loadPinnedFolders, saveCollapsed, saveExpanded, savePinnedFolders, type FolderNode, type FolderPin } from './folder-tree'
 import { folderLabel, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
@@ -189,6 +190,29 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
   const accountTrees = new Map(remoteAccounts.map((account) => [account.id, buildFolderTree(folders.filter((folder) => folder.accountId === account.id))]))
 
+  const [pins, setPins] = useState(loadPinnedFolders)
+  const pinAction = (folder: Folder) => {
+    const matches = (pin: FolderPin) => pin.accountId === folder.accountId && pin.id === folder.id
+    const pinned = pins.some(matches)
+    return {
+      pinned,
+      toggle: () => {
+        const next = pinned ? pins.filter((pin) => !matches(pin)) : [...pins, { accountId: folder.accountId, id: folder.id }]
+        setPins(next)
+        try {
+          savePinnedFolders(next)
+        } catch {
+          toast.error(t('mail:pinSaveFailed'))
+        }
+      },
+    }
+  }
+  const visiblePins = pins.flatMap(({ accountId, id }) => {
+    const account = remoteAccounts.find((item) => item.id === accountId)
+    const node = findFolderNode(accountTrees.get(accountId) ?? [], id)
+    return account && node?.folder.selectable && node.folder.origin === 'remote' ? [{ account, node }] : []
+  })
+
   /** Each account's folder of this role, in the user's account order. */
   const byAccount = (role: FolderRole): AccountChild[] => remoteAccounts.flatMap((account) => {
     const folder = folders.find((item) => item.accountId === account.id && item.selectable && item.role === role)
@@ -309,7 +333,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
     : (mailbox.kind === 'archived' && !mailbox.accountId) || mailbox.kind === 'blocked' ? ['more']
       : mailbox.kind === 'snoozed' && mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))
         ? snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
-        : mailbox.kind === 'folder' && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
+        : mailbox.kind === 'folder' && !visiblePins.some(({ node }) => node.folder.id === mailbox.folder.id) && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
           : mailbox.kind === 'archived' && mailbox.accountId && !(archivedByAccount.length > 1 && isOpen('role:archived') && moreOpen) ? [`account:${mailbox.accountId}`]
             : []
   const selectionKey = JSON.stringify([mailbox.kind, mailbox.kind === 'folder' ? mailbox.folder.id : (mailbox.kind === 'archived' || mailbox.kind === 'snoozed') ? mailbox.accountId : mailbox.kind === 'unified' ? mailbox.role : null])
@@ -407,6 +431,28 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
+        {visiblePins.length > 0 && (
+          <SidebarGroup>
+            <SidebarGroupLabel>{t('mail:pinnedFolders')}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {visiblePins.map(({ account, node }) => (
+                  <FolderItem
+                    key={node.folder.id}
+                    node={node}
+                    shortcutAccount={account}
+                    pinAction={pinAction}
+                    selectedId={selectedId}
+                    collapsed={collapsed}
+                    onToggle={toggle}
+                    onSelect={(folder) => onSelect({ kind: 'folder', folder })}
+                    onMarkScopeRead={onMarkScopeRead}
+                  />
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
         {tags.length > 0 && (
           <SidebarGroup data-slot="sidebar-tags-group">
             <SidebarGroupLabel className="flex items-center justify-between pr-1">
@@ -655,6 +701,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                           <Fragment key={node.folder.id}>
                             <FolderItem
                               node={node}
+                              pinAction={pinAction}
                               selectedId={selectedId}
                               collapsed={collapsed}
                               onToggle={toggle}
@@ -1085,6 +1132,8 @@ function AccountSyncSlot({ unread, countsKnown, sync, label, onRefresh, classNam
 
 type FolderItemProps = {
   node: FolderNode
+  shortcutAccount?: Account
+  pinAction?: (folder: Folder) => { pinned: boolean; toggle: () => void }
   selectedId: string | null
   collapsed: Set<string>
   onToggle: (id: string, open: boolean) => void
@@ -1094,10 +1143,12 @@ type FolderItemProps = {
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
 }
 
-function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAction, onMarkScopeRead }: FolderItemProps) {
+function FolderItem({ node, shortcutAccount, pinAction, selectedId, collapsed, onToggle, onSelect, onLocalAction, onMarkScopeRead }: FolderItemProps) {
   useTranslation()
   const { folder, children } = node
-  const hasChildren = children.length > 0
+  // Shortcuts are leaves, but keep the original subtree for mark-all-read.
+  const hasChildren = !shortcutAccount && children.length > 0
+  const pin = folder.selectable && folder.origin === 'remote' ? pinAction?.(folder) : undefined
   const open = hasChildren && !collapsed.has(folder.id)
   // A collapsed parent carries its children's unread mail so nothing is hidden,
   // except junk, trash, drafts, and sent, which never add to a number.
@@ -1112,13 +1163,16 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAc
     <>
       <HugeiconsIcon icon={ROLE_ICONS[folder.role]} />
       <span>{folderLabel(folder)}</span>
+      {shortcutAccount && <span className="ml-auto max-w-1/2 truncate text-xs text-muted-foreground">{shortcutAccount.displayName}</span>}
     </>
   )
   const button = (
     <SidebarMenuButton
       isActive={folder.id === selectedId}
+      aria-label={shortcutAccount && `${folderLabel(folder)} · ${shortcutAccount.displayName}`}
+      title={shortcutAccount && `${folderLabel(folder)} · ${shortcutAccount.emailAddress}`}
       onClick={() => onSelect(folder)}
-      className={cn(hasChildren && unread > 0 && 'group-has-data-[sidebar=menu-action]/menu-item:pr-14')}
+      className={cn(shortcutAccount && 'pr-8 [&>span]:truncate', hasChildren && unread > 0 && 'group-has-data-[sidebar=menu-action]/menu-item:pr-14')}
     >
       {label}
     </SidebarMenuButton>
@@ -1169,7 +1223,12 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAc
           label={folderLabel(folder)}
           onOpen={() => onSelect(folder)}
           markAllRead={markAllRead}
-          localActions={localActions}
+          extraActions={pin ? (
+            <ContextMenuItem onClick={pin.toggle}>
+              <HugeiconsIcon icon={FolderPinIcon} />
+              {pin.pinned ? t('mail:folderMenu.unpin') : t('mail:folderMenu.pin')}
+            </ContextMenuItem>
+          ) : localActions}
         >
           {button}
         </FolderContextMenu>
@@ -1197,6 +1256,7 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAc
                 <FolderItem
                   key={child.folder.id}
                   node={child}
+                  pinAction={pinAction}
                   selectedId={selectedId}
                   collapsed={collapsed}
                   onToggle={onToggle}

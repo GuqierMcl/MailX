@@ -23,8 +23,8 @@ type FolderContextMenuProps = {
   onOpen?: () => void
   /** Marks all unread mail in this scope (including subfolders) as read. */
   markAllRead?: MarkAllReadMenuAction
-  /** Extra items shown only for folders inside the local container. */
-  localActions?: ReactNode
+  /** Actions specific to the folder origin. */
+  extraActions?: ReactNode
   children: ReactElement
 }
 
@@ -33,12 +33,12 @@ export function FolderContextMenu({
   label,
   onOpen,
   markAllRead,
-  localActions,
+  extraActions,
   children,
 }: FolderContextMenuProps) {
   useTranslation()
   const hasPrimary = Boolean(onOpen || markAllRead)
-  if (!hasPrimary && !localActions) return children
+  if (!hasPrimary && !extraActions) return children
 
   return (
     <ContextMenuPrimitive.Root>
@@ -59,8 +59,8 @@ export function FolderContextMenu({
             {t('mail:folderMenu.markAllRead')}
           </ContextMenuItem>
         )}
-        {hasPrimary && localActions && <ContextMenuSeparator />}
-        {localActions}
+        {hasPrimary && extraActions && <ContextMenuSeparator />}
+        {extraActions}
       </ContextMenuContent>
     </ContextMenuPrimitive.Root>
   )

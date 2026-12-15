@@ -665,7 +665,11 @@
     "colorUpdateFailed": "无法更新标识颜色",
     "settings": "邮箱设置…"
   },
+  "pinnedFolders": "置顶文件夹",
+  "pinSaveFailed": "置顶设置未能保存到本机，仅在本次使用时生效。",
   "folderMenu": {
+    "pin": "置顶文件夹",
+    "unpin": "取消置顶",
     "label": "{{label}} 的文件夹菜单",
     "open": "打开",
     "markAllRead": "全部标为已读"

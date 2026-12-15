@@ -35,6 +35,57 @@ describe('mail sidebar', () => {
     expect(JSON.parse(localStorage.getItem('mailx.sidebar.expanded') ?? '[]')).toEqual([expect.stringMatching(/^account:/)])
   })
 
+  it('pins nested folders across accounts, restores them and unpins without removing the folder', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient()
+    const listFolders = client.listFolders.bind(client)
+    client.listFolders = async (...args) => (await listFolders(...args)).map((folder) => (
+      folder.name === 'MailX' ? { ...folder, unreadCount: 7, countsKnown: true } : folder
+    ))
+    const view = render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    const nav = within(screen.getByRole('navigation', { name: '邮箱导航' }))
+    for (const [account, name] of [['工作邮箱', 'MailX'], ['个人邮箱', '旅行']]) {
+      await expandAccount(account)
+      fireEvent.contextMenu(within(accountRow(nav, account)).getByRole('button', { name }))
+      await user.click(await screen.findByRole('menuitem', { name: '置顶文件夹' }))
+      await user.click(nav.getByRole('button', { name: account }))
+    }
+    view.unmount()
+
+    const restored = await renderSidebar(client)
+    const work = await restored.findByRole('button', { name: 'MailX · 工作邮箱' })
+    expect(within(work.closest('li')!).getByText('7')).toBeInTheDocument()
+    const travel = restored.getByRole('button', { name: '旅行 · 个人邮箱' })
+    await user.click(travel)
+    expect(await screen.findByRole('heading', { name: '旅行' })).toBeInTheDocument()
+    expect(restored.getByRole('button', { name: '个人邮箱' })).toHaveAttribute('aria-expanded', 'false')
+    for (const button of [work, travel]) {
+      fireEvent.contextMenu(button)
+      await user.click(await screen.findByRole('menuitem', { name: '取消置顶' }))
+    }
+    expect(restored.queryByText('置顶文件夹')).not.toBeInTheDocument()
+    expect(localStorage.getItem('mailx.sidebar.pinnedFolders')).toBe('[]')
+    await expandAccount('工作邮箱')
+    expect(restored.getByRole('button', { name: 'MailX' })).toBeInTheDocument()
+  })
+
+  it('hides pins outside the active profile without forgetting them', async () => {
+    const client = createMockClient()
+    const [work, personal] = await client.listAccounts()
+    const profiles = [work, personal].map((account) => ({
+      id: account.id, name: account.displayName, color: '#1d4ed8', accountIds: [account.id], defaultSenderAccountId: null,
+    }))
+    await client.updateSettings({ profiles: { profiles, activeProfileId: work.id } })
+    const travel = (await client.listFolders(personal.id)).find((folder) => folder.name === '旅行')!
+    localStorage.setItem('mailx.sidebar.pinnedFolders', JSON.stringify([{ accountId: personal.id, id: travel.id }]))
+    const nav = await renderSidebar(client)
+    expect(nav.queryByText('置顶文件夹')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '切换邮箱分组，当前为工作邮箱' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: '个人邮箱' }))
+    expect(await nav.findByRole('button', { name: '旅行 · 个人邮箱' })).toBeInTheDocument()
+  })
+
   it('opens the account of a folder chosen elsewhere, without remembering it', async () => {
     const nav = await renderSidebar()
     await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
