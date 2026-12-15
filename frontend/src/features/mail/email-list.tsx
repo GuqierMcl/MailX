@@ -144,6 +144,9 @@ type EmailListProps = Pick<
   sentView?: boolean
   /** All Unread already filters every tab to unread messages. */
   unreadView?: boolean
+  /** Remount only the rows (including their context menu) when the archive scope changes. */
+  archiveScope?: string
+  archiveSource?: { value: 'local' | 'server'; onChange: (value: 'local' | 'server') => void }
   /** The local Blocked Senders view: offers Unblock and hides the priority filter. */
   blockedView?: boolean
   /** The snoozed view: sorted ascending by due time, showing reminder times instead of date buckets. */
@@ -430,10 +433,22 @@ export function EmailList(props: EmailListProps) {
           </>
         )}
       </div>
+      {!selecting && props.archiveSource && (
+        <Tabs
+          className="shrink-0 px-3 pb-2"
+          value={props.archiveSource.value}
+          onValueChange={(value) => props.archiveSource?.onChange(value === 'server' ? 'server' : 'local')}
+        >
+          <TabsList aria-label={t('mail:archiveSource')}>
+            <TabsTrigger value="local">{t('mail:archiveLocal')}</TabsTrigger>
+            <TabsTrigger value="server">{t('mail:archiveServer')}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      )}
       {selecting && selection?.truncated && (
         <p className="-mt-1 shrink-0 px-4 pb-1 text-xs text-muted-foreground">{t('mail:selectionLimit')}</p>
       )}
-      <EmailRows {...props} filter={props.unreadView && filter === 'all' ? 'unread' : filter} selection={selectionActions ? selection : undefined} />
+      <EmailRows key={props.archiveScope} {...props} filter={props.unreadView && filter === 'all' ? 'unread' : filter} selection={selectionActions ? selection : undefined} />
     </Tabs>
   )
 }
@@ -570,7 +585,7 @@ function useSelectionKeys(
   }, [enabled])
 }
 
-function EmailRows({ swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
@@ -602,11 +617,13 @@ function EmailRows({ swipe, moving, contact, activeTag, tags, tagsById, onToggle
     failed: t('mail:mailSyncFailed'),
     idle: t('mail:noMailYet'),
   }[syncStatus.phase]
-  const syncDescription = syncStatus.phase === 'failed'
-    ? syncStatus.failure ?? t('mail:syncWillRetry')
-    : syncStatus.phase === 'waiting'
-      ? t('mail:folderSyncQueued')
-      : t('mail:headersWillAppear')
+  const syncDescription = archiveSource?.value === 'server' && syncStatus.phase === 'idle'
+    ? t('mail:serverArchiveEmpty')
+    : syncStatus.phase === 'failed'
+      ? syncStatus.failure ?? t('mail:syncWillRetry')
+      : syncStatus.phase === 'waiting'
+        ? t('mail:folderSyncQueued')
+        : t('mail:headersWillAppear')
   const searching = Boolean(search || hasDateFilter)
   const filtered = searching || filter === 'unread' || filter === 'priority'
   // A local folder has no server to wait for; say what can actually be done there.

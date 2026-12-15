@@ -701,6 +701,300 @@ async fn item_pagination_loads_recipient_metadata_without_fetching_bodies() {
     server.await.unwrap();
 }
 
+fn archive_property(tag: &str, data: &str) -> String {
+    format!(
+        r#"<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="{tag}" PropertyType="Binary"/><t:Value>{data}</t:Value></t:ExtendedProperty>"#
+    )
+}
+
+fn folder_result(id: &str, properties: &str) -> String {
+    format!(
+        r#"<m:GetFolderResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Folders><t:Folder><t:FolderId Id="{id}" ChangeKey="new"/>{properties}</t:Folder></m:Folders></m:GetFolderResponseMessage>"#
+    )
+}
+
+#[tokio::test]
+async fn primary_archive_is_optional_and_based_on_identity() {
+    let entry = archive_property("4095", "AQI=");
+    let other = archive_property("0x0fff", "AwQ=");
+    let pointer = archive_property("0X35ff", "AQI=");
+    let properties = |root: &str, inbox: &str, first: &str, second: &str, sent: &str| {
+        batch(
+            "GetFolder",
+            &[
+                folder_result("in", inbox),
+                folder_result(root, ""),
+                folder_result("a", first),
+                folder_result("b", second),
+                folder_result("sent", sent),
+            ]
+            .concat(),
+        )
+    };
+    let error = |code: &str| {
+        batch(
+            "GetFolder",
+            &format!(
+                r#"<m:GetFolderResponseMessage ResponseClass="Error"><m:ResponseCode>{code}</m:ResponseCode></m:GetFolderResponseMessage>"#
+            ),
+        )
+    };
+    for (response, expected) in [
+        (
+            properties("Root", &pointer, &entry, &other, &other),
+            Some("a"),
+        ),
+        (
+            properties("Root", &pointer, &other, &entry, &other),
+            Some("b"),
+        ),
+        (properties("root", &pointer, &entry, &other, &other), None),
+        (properties("Root", "", &entry, &other, &other), None),
+        (properties("Root", &pointer, &entry, &entry, &other), None),
+        (properties("Root", &pointer, &other, &other, &entry), None),
+        (properties("Root", &pointer, &entry, &other, &entry), None),
+        (
+            properties("Root", &pointer, &entry.repeat(2), &other, &other),
+            None,
+        ),
+        (
+            properties(
+                "Root",
+                &pointer,
+                &entry.replace("Binary", "String"),
+                &other,
+                &other,
+            ),
+            None,
+        ),
+        (
+            properties(
+                "Root",
+                &pointer,
+                &entry.replace("AQI=", "!!!!"),
+                &other,
+                &other,
+            ),
+            None,
+        ),
+        (properties("Root", &pointer, "", &other, &other), None),
+        (
+            properties(
+                "Root",
+                &pointer,
+                &archive_property("4095", &"A".repeat(8196)),
+                &other,
+                &other,
+            ),
+            None,
+        ),
+        (
+            properties("Root", &pointer, &entry, &other, &other).replace(r#"Id="a""#, r#"Id="A""#),
+            None,
+        ),
+        (
+            properties("Root", &pointer, &entry, &other, &other).replace(r#"Id="Root""#, ""),
+            None,
+        ),
+        (error("ErrorInvalidPropertyForOperation"), None),
+        (error("ErrorInvalidPropertyRequest"), None),
+        (error("ErrorInvalidExtendedProperty"), None),
+        (error("ErrorFolderNotFound"), None),
+        (error("ErrorAccessDenied"), None),
+        ("<broken".into(), None),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let denied = response.contains("ErrorAccessDenied");
+        let broken = response == "<broken";
+        let server = tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let ids = ["in", "sent", "drafts", "deleted", "junk"];
+            let directory = [
+                ("in", "Root"),
+                ("a", "Root"),
+                ("b", "Root"),
+                ("sent", "Root"),
+                ("nested", "a"),
+                ("orphan", "unknown"),
+                ("drafts", "other"),
+                ("deleted", "other"),
+                ("junk", "other"),
+            ];
+            let rows = directory.map(|(id, parent)| {
+                format!(r#"<t:Folder><t:FolderId Id="{id}"/><t:ParentFolderId Id="{parent}" ChangeKey="old"/><t:DisplayName>存档</t:DisplayName></t:Folder>"#)
+            }).concat();
+            let (_, find) = read_request(&mut peer).await;
+            assert!(
+                !String::from_utf8(find)
+                    .unwrap()
+                    .contains("ExtendedFieldURI")
+            );
+            let page = format!(
+                r#"<m:RootFolder IncludesLastItemInRange="true"><t:Folders>{rows}</t:Folders></m:RootFolder>"#
+            );
+            reply(&mut peer, "200 OK", "", &success("FindFolder", &page)).await;
+            let (_, roles) = read_request(&mut peer).await;
+            assert_eq!(
+                String::from_utf8(roles)
+                    .unwrap()
+                    .matches("<t:DistinguishedFolderId")
+                    .count(),
+                5
+            );
+            reply(
+                &mut peer,
+                "200 OK",
+                "",
+                &batch("GetFolder", &ids.map(|id| folder_result(id, "")).concat()),
+            )
+            .await;
+            let (_, request) = read_request(&mut peer).await;
+            let request = String::from_utf8(request).unwrap();
+            for part in ["msgfolderroot", "inbox", "0x35FF", "0x0FFF"] {
+                assert!(request.contains(part));
+            }
+            assert_eq!(request.matches("<t:FolderId ").count(), 3);
+            for excluded in ["archivemsgfolderroot", "nested", "orphan", r#"Id="Root""#] {
+                assert!(!request.contains(excluded));
+            }
+            reply(&mut peer, "200 OK", "", &response).await;
+        });
+        let mut client =
+            EwsClient::test_stream(Box::new(TcpStream::connect(address).await.unwrap())).await;
+        let result = client.folders().await;
+        drop(client);
+        server.await.unwrap();
+        if denied || broken {
+            assert_eq!(
+                result.unwrap_err(),
+                if denied {
+                    EwsError::Authentication
+                } else {
+                    EwsError::Protocol
+                }
+            );
+            continue;
+        }
+        let folders = result.unwrap();
+        assert_eq!(folders[0].role, Some(EwsFolderRole::Inbox));
+        assert_eq!(folders[3].role, Some(EwsFolderRole::Sent));
+        assert_eq!(folders[6].role, Some(EwsFolderRole::Drafts));
+        assert_eq!(folders[7].role, Some(EwsFolderRole::Deleted));
+        assert_eq!(folders[8].role, Some(EwsFolderRole::Junk));
+        let archives: Vec<_> = folders
+            .iter()
+            .filter(|f| f.role == Some(EwsFolderRole::Archive))
+            .map(|f| f.id.as_str())
+            .collect();
+        assert_eq!(archives, expected.into_iter().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn invalid_extended_property_is_only_optional_for_archive_discovery() {
+    let error = batch(
+        "GetFolder",
+        r#"<m:GetFolderResponseMessage ResponseClass="Error"><m:ResponseCode>ErrorInvalidExtendedProperty</m:ResponseCode></m:GetFolderResponseMessage>"#,
+    );
+    assert_eq!(
+        soap::check(error.as_bytes(), "GetFolderResponseMessage"),
+        Err(EwsError::Server {
+            code: "ErrorInvalidExtendedProperty".into()
+        })
+    );
+    assert_eq!(
+        soap::archive_entries(error.as_bytes(), "in", "Root", &["a"]),
+        Ok(None)
+    );
+}
+
+fn archive_folder(id: &str, parent: &str) -> EwsFolder {
+    EwsFolder {
+        id: id.into(),
+        parent_id: Some(parent.into()),
+        name: id.into(),
+        role: (id == "in").then_some(EwsFolderRole::Inbox),
+        total: 0,
+        unread: 0,
+    }
+}
+
+#[tokio::test]
+async fn primary_archive_rejects_a_root_returned_as_its_own_descendant() {
+    for parent in ["Root", "a"] {
+        let folders = [
+            archive_folder("in", "Root"),
+            archive_folder("a", "Root"),
+            archive_folder("Root", parent),
+        ];
+        // A corrupt root must be rejected before even sending an optional request.
+        let (stream, peer) = tokio::io::duplex(8192);
+        drop(peer);
+        let mut client = EwsClient::test_stream(Box::new(stream)).await;
+        assert_eq!(
+            client.primary_archive(&folders).await,
+            Ok(None),
+            "Root -> {parent}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn primary_archive_requires_consistent_complete_batches() {
+    let mut folders = vec![archive_folder("in", "Root")];
+    folders.extend((0..101).map(|i| archive_folder(&format!("a{i}"), "Root")));
+    let page = |range: std::ops::Range<usize>, hit: usize| {
+        let mut messages = folder_result("in", &archive_property("0x35FF", "AQI="));
+        messages.push_str(&folder_result("Root", ""));
+        for i in range {
+            messages.push_str(&folder_result(
+                &format!("a{i}"),
+                &archive_property("0x0FFF", if i == hit { "AQI=" } else { "AwQ=" }),
+            ));
+        }
+        batch("GetFolder", &messages)
+    };
+    for (second, expected) in [
+        (page(100..101, 0), Ok(Some("a0".to_owned()))),
+        (page(100..101, 100), Ok(None)),
+        (page(100..101, 0).replace("AQI=", "BQY="), Ok(None)),
+        (
+            batch(
+                "GetFolder",
+                r#"<m:GetFolderResponseMessage ResponseClass="Error"><m:ResponseCode>ErrorInvalidExtendedProperty</m:ResponseCode></m:GetFolderResponseMessage>"#,
+            ),
+            Ok(None),
+        ),
+        (
+            batch(
+                "GetFolder",
+                r#"<m:GetFolderResponseMessage ResponseClass="Error"><m:ResponseCode>ErrorAccessDenied</m:ResponseCode></m:GetFolderResponseMessage>"#,
+            ),
+            Err(EwsError::Authentication),
+        ),
+        ("<broken".into(), Err(EwsError::Protocol)),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let first = page(0..100, 0);
+        let server = tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            for (response, count) in [(first, 100), (second, 1)] {
+                let (_, request) = read_request(&mut peer).await;
+                let request = String::from_utf8(request).unwrap();
+                assert_eq!(request.matches("<t:FolderId ").count(), count);
+                assert_eq!(request.contains(r#"Id="a100""#), count == 1);
+                reply(&mut peer, "200 OK", "", &response).await;
+            }
+        });
+        let mut client =
+            EwsClient::test_stream(Box::new(TcpStream::connect(address).await.unwrap())).await;
+        assert_eq!(client.primary_archive(&folders).await, expected);
+        server.await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn folders_walk_all_pages_and_get_roles_by_identity() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

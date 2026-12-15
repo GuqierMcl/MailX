@@ -510,6 +510,7 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
 }
 
 fn folder_records(folders: &[EwsFolder]) -> Vec<FolderRecord> {
+    let archive_root = crate::ews::primary_inbox(folders).map(|(_, root)| root);
     let ids: HashSet<_> = folders.iter().map(|folder| folder.id.as_str()).collect();
     let parents: HashMap<_, _> = folders
         .iter()
@@ -553,7 +554,12 @@ fn folder_records(folders: &[EwsFolder]) -> Vec<FolderRecord> {
                 Some(EwsFolderRole::Drafts) => FolderRole::Drafts,
                 Some(EwsFolderRole::Deleted) => FolderRole::Trash,
                 Some(EwsFolderRole::Junk) => FolderRole::Junk,
-                None => FolderRole::Other,
+                Some(EwsFolderRole::Archive)
+                    if archive_root.is_some() && folder.parent_id.as_deref() == archive_root =>
+                {
+                    FolderRole::Archive
+                }
+                Some(EwsFolderRole::Archive) | None => FolderRole::Other,
             },
             selectable: true,
             attributes: Vec::new(),

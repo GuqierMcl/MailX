@@ -24,6 +24,16 @@ export function exampleAccount(overrides: Partial<Account> = {}): Account {
   }
 }
 
+/** Use the same account identity with an Exchange-only connection. */
+export function exampleEwsAccount(base: ReturnType<typeof exampleAccount>): Account {
+  const { imap, smtp, ...common } = base
+  void smtp
+  return {
+    ...common, backend: 'ews', ews: { url: 'https://example.invalid/EWS/Exchange.asmx', username: imap.username },
+    authentication: { kind: 'ewsNtlm', credential: exampleAccount().authentication.imap },
+  }
+}
+
 export function exampleFolderSyncState(folderId: string, overrides: Partial<FolderSyncState> = {}): FolderSyncState {
   return { folderId, phase: 'idle', lastSyncedAt: '2026-10-18T08:00:00.000Z', failure: null, failureSince: null, dataRevision: 0, ...overrides }
 }

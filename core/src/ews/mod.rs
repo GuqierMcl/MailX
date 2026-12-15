@@ -113,6 +113,7 @@ pub(crate) enum EwsFolderRole {
     Drafts,
     Deleted,
     Junk,
+    Archive,
 }
 
 #[derive(Clone, Debug)]
@@ -123,6 +124,19 @@ pub(crate) struct EwsFolder {
     pub role: Option<EwsFolderRole>,
     pub total: u32,
     pub unread: u32,
+}
+
+/// FindFolder lists descendants, never the traversal root. If the Inbox parent
+/// appears in that list, it is nested or cyclic. Check before flattening parents.
+pub(crate) fn primary_inbox(folders: &[EwsFolder]) -> Option<(&str, &str)> {
+    let inbox = folders
+        .iter()
+        .find(|f| f.role == Some(EwsFolderRole::Inbox))?;
+    let root = inbox.parent_id.as_deref()?;
+    if root.is_empty() || folders.iter().any(|folder| folder.id == root) {
+        return None;
+    }
+    Some((&inbox.id, root))
 }
 
 #[derive(Clone, Debug)]
@@ -239,7 +253,49 @@ impl EwsClient {
                 Err(error) => return Err(error),
             }
         }
+        if let Some(id) = self.primary_archive(&folders).await?
+            && let Some(folder) = folders
+                .iter_mut()
+                .find(|folder| folder.id == id && folder.role.is_none())
+        {
+            folder.role = Some(EwsFolderRole::Archive);
+        }
         Ok(folders)
+    }
+
+    /// Only an owner's Inbox points to the primary archive. Use its raw parent
+    /// to bound the lookup, then verify that parent against msgfolderroot.
+    async fn primary_archive(&mut self, folders: &[EwsFolder]) -> Result<Option<String>, EwsError> {
+        let Some((inbox, root)) = primary_inbox(folders) else {
+            return Ok(None);
+        };
+        // Include occupied roles when checking uniqueness, but never overwrite one.
+        let candidates: Vec<_> = folders
+            .iter()
+            .filter(|f| f.id != inbox && f.parent_id.as_deref() == Some(root))
+            .map(|f| f.id.as_str())
+            .collect();
+        let mut matched = None;
+        let mut pointer = None;
+        for chunk in candidates.chunks(100) {
+            let response = self
+                .http
+                .post("GetFolder", soap::archive_properties(chunk))
+                .await?;
+            let Some(entries) = soap::archive_entries(&response, inbox, root, chunk)? else {
+                return Ok(None);
+            };
+            let (target, ids) = entries.split_first().ok_or(EwsError::Protocol)?;
+            if pointer.get_or_insert_with(|| target.clone()) != target {
+                return Ok(None);
+            }
+            for (id, entry) in chunk.iter().zip(ids) {
+                if entry == target && matched.replace(*id).is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(matched.map(str::to_owned))
     }
 
     /// Summary metadata only, newest received first, within the caller's sync

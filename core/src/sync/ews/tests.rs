@@ -133,6 +133,52 @@ pub(crate) fn emails(f: &Fixture) -> Vec<crate::mail::EmailSummary> {
 }
 
 #[test]
+fn primary_archive_role_changes_preserve_cached_mail() {
+    let mut f = fixture_with_ews(Some("https://synthetic.invalid/EWS/Exchange.asmx"));
+    let mut folder = EwsFolder {
+        id: "remote-inbox".into(),
+        parent_id: Some("root".into()),
+        name: "存档".into(),
+        role: None,
+        total: 1,
+        unread: 1,
+    };
+    let inbox = EwsFolder {
+        id: "in".into(),
+        role: Some(EwsFolderRole::Inbox),
+        ..folder.clone()
+    };
+    let remote = item("cached", f.now);
+    store(&mut f, &[remote], false);
+    let cached = emails(&f).remove(0);
+    for (name, role, expected) in [
+        ("存档", None, FolderRole::Other),
+        ("存档", Some(EwsFolderRole::Archive), FolderRole::Archive),
+        ("Renamed", Some(EwsFolderRole::Archive), FolderRole::Archive),
+        ("Renamed", None, FolderRole::Other),
+    ] {
+        folder.name = name.into();
+        folder.role = role;
+        let records = folder_records(&[inbox.clone(), folder.clone()]);
+        assert!(
+            f.service
+                .store_folders(&f.target.account_id, &f.target.mailbox_source_id, &records)
+                .unwrap()
+        );
+        let stored = f
+            .service
+            .mail_folders(&f.target.account_id)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == f.target.folder_id)
+            .unwrap();
+        assert_eq!(stored.name, name);
+        assert_eq!(stored.role, expected);
+        assert_eq!(emails(&f)[0].id, cached.id);
+    }
+}
+
+#[test]
 fn ews_polling_preserves_local_pending_flags_and_never_downloads_a_body() {
     let mut f = fixture();
     let remote = item("one", f.now);
@@ -340,6 +386,45 @@ async fn an_ews_body_uses_its_https_endpoint_and_never_the_imap_connector() {
         imap.try_recv().is_err(),
         "EWS must never open the IMAP fallback"
     );
+}
+
+#[test]
+fn invalid_archive_parents_cannot_survive_folder_conversion() {
+    let inbox = EwsFolder {
+        id: "in".into(),
+        parent_id: Some("Root".into()),
+        name: "Inbox".into(),
+        role: Some(EwsFolderRole::Inbox),
+        total: 0,
+        unread: 0,
+    };
+    let archive = EwsFolder {
+        id: "a".into(),
+        role: Some(EwsFolderRole::Archive),
+        ..inbox.clone()
+    };
+    for parent in ["Root", "a"] {
+        let root = EwsFolder {
+            id: "Root".into(),
+            parent_id: Some(parent.into()),
+            role: None,
+            ..inbox.clone()
+        };
+        assert_eq!(
+            folder_records(&[inbox.clone(), archive.clone(), root])[1].role,
+            FolderRole::Other
+        );
+    }
+    for parent_id in [None, Some("unknown".into()), Some("in".into())] {
+        let candidate = EwsFolder {
+            parent_id,
+            ..archive.clone()
+        };
+        assert_eq!(
+            folder_records(&[inbox.clone(), candidate])[1].role,
+            FolderRole::Other
+        );
+    }
 }
 
 #[test]

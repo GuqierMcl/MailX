@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import type { AccountSyncState, EmailDetail, EmailPage, EmailSummary, FlagWriteBack, Folder } from '@/generated/accounts'
-import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
+import { exampleAccount, exampleEwsAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
@@ -72,6 +72,99 @@ const rows = () => within(screen.getByRole('list', { name: '邮件列表' })).ge
 const listedRows = () => screen.queryAllByRole('listitem').filter((row) => row.closest('[aria-label="邮件列表"]'))
 
 describe('synced inbox headers', () => {
+  it('discards the server menu and scroll on fallback to a cached local archive', async () => {
+    const { client, emit } = setup()
+    client.listAccounts.mockResolvedValue([exampleEwsAccount(account)])
+    const archive = { ...inbox, id: 'server', role: 'archive' as const, name: 'Stored' }
+    client.listFolders.mockResolvedValue([inbox, archive])
+    const local = email('local', { archived: true })
+    const remote = email('remote', { folderId: archive.id })
+    client.listEmails.mockImplementation(async (query) => query.folderRole === 'archive'
+      ? page([remote]) : query.archive === 'only' ? page([local]) : page())
+    render(withTitleBar(<Workbench client={client} />))
+    await userEvent.click(await screen.findByRole('button', { name: '更多' }))
+    await userEvent.click(screen.getByRole('button', { name: '归档' }))
+    await screen.findByText(local.subject)
+    await userEvent.click(screen.getByRole('tab', { name: '服务器' }))
+    await screen.findByText(remote.subject)
+
+    // Let a sender lookup outlive the archive where it started.
+    const lookup = deferred<Awaited<ReturnType<typeof client.inspectContactAggregation>>>()
+    const preview = await client.inspectContactAggregation.getMockImplementation()!(remote.from.address, remote.from.name)
+    client.inspectContactAggregation.mockReturnValueOnce(lookup.promise)
+    fireEvent.contextMenu(rows()[0])
+    await userEvent.click(await screen.findByRole('menuitem', { name: '查看此联系人的邮件' }))
+    expect(client.inspectContactAggregation).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '邮件菜单' })).not.toBeInTheDocument())
+    const viewport = () => screen.getByRole('list', { name: '邮件列表' }).closest('[data-slot="scroll-area-viewport"]')!
+    viewport().scrollTop = 80
+    fireEvent.contextMenu(rows()[0])
+    const menu = await screen.findByRole('menu', { name: '邮件菜单' })
+    expect(within(menu).getByRole('menuitem', { name: '删除' })).toBeInTheDocument()
+    client.listFolders.mockResolvedValue([inbox, { ...archive, role: 'other' }])
+    emit(exampleSyncState({ sequence: 2, folderRevision: 1 }))
+    await screen.findByText(local.subject)
+    expect(menu).not.toBeInTheDocument()
+    expect(viewport().scrollTop).toBe(0)
+    await act(async () => lookup.resolve(preview))
+    expect(screen.queryByText(remote.subject)).not.toBeInTheDocument()
+    expect(client.listEmails.mock.calls.some(([query]) => query.fromAddress)).toBe(false)
+    expect(client.setFlag).not.toHaveBeenCalled()
+    expect(client.deleteEmails).not.toHaveBeenCalled()
+  })
+
+  it('drops late server pages and selection on archive fallback, even when the folder returns', async () => {
+    const { client, emit } = setup()
+    client.listAccounts.mockResolvedValue([exampleEwsAccount(account)])
+    const archive = { ...inbox, id: 'server', role: 'archive' as const, name: 'Stored' }
+    client.listFolders.mockResolvedValue([inbox, archive])
+    const later = deferred<EmailPage>()
+    const remote = email('remote', { folderId: archive.id })
+    const local = email('local', { archived: true })
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.folderRole === 'archive') return query.cursor ? later.promise : page([remote], 'next')
+      return query.archive === 'only' ? page([local]) : page()
+    })
+    const cache = createQueryClient()
+    render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
+    await userEvent.click(await screen.findByRole('button', { name: '更多' }))
+    await userEvent.click(screen.getByRole('button', { name: '归档' }))
+    await screen.findByText(local.subject)
+    await userEvent.click(screen.getByRole('tab', { name: '服务器' }))
+    await screen.findByText(remote.subject)
+    expect(screen.queryByText(local.subject)).not.toBeInTheDocument()
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: [account.id], cursor: 'next', folderRole: 'archive' })))
+    await userEvent.click(screen.getByRole('tab', { name: '本机' }))
+    await act(async () => later.resolve(page([email('late', { folderId: archive.id })])))
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toHaveTextContent(local.subject)
+
+    await userEvent.click(screen.getByRole('tab', { name: '服务器' }))
+    await screen.findByText(remote.subject)
+    client.listFolders.mockRejectedValueOnce(new Error('offline'))
+    await act(async () => { await cache.invalidateQueries({ queryKey: mailKeys.tree() }) })
+    expect(screen.getByRole('tab', { name: '服务器' })).toHaveAttribute('aria-selected', 'true')
+    await act(async () => { await cache.invalidateQueries({ queryKey: mailKeys.tree() }) })
+    await screen.findByText(remote.subject)
+    await userEvent.click(screen.getByRole('button', { name: '选择' }))
+    await userEvent.click(rows()[0])
+    const toolbar = within(screen.getByRole('toolbar', { name: '所选邮件的操作' }))
+    expect(toolbar.getByRole('button', { name: '归档' })).toBeDisabled()
+    await userEvent.click(toolbar.getByRole('button', { name: '全选' }))
+    expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({ accountIds: [account.id], folderRole: 'archive', archive: null }))
+    client.listFolders.mockResolvedValue([inbox, { ...archive, role: 'other' }])
+    emit(exampleSyncState({ sequence: 2, folderRevision: 1 }))
+    await screen.findByText(local.subject)
+    expect(screen.queryByRole('toolbar', { name: '所选邮件的操作' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: '服务器' })).not.toBeInTheDocument()
+    client.listFolders.mockResolvedValue([inbox, archive])
+    emit(exampleSyncState({ sequence: 3, folderRevision: 2 }))
+    expect(await screen.findByRole('tab', { name: '本机' })).toHaveAttribute('aria-selected', 'true')
+    expect(client.archiveEmails).not.toHaveBeenCalled()
+    expect(client.unarchiveEmails).not.toHaveBeenCalled()
+    expect(client.moveEmails).not.toHaveBeenCalled()
+  })
+
   it('invalidates cached identity suggestions after Sent data and role changes with settings closed', async () => {
     const cache = createQueryClient()
     const { client, emit } = setup([email('first')])

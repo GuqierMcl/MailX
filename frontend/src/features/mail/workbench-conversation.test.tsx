@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ConversationPage, EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
-import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
+import { exampleAccount, exampleEwsAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { MailxClientError } from '@/lib/mailx-client'
 import { Toaster } from '@/components/ui/toast'
 import { withTitleBar } from '@/test/title-bar'
@@ -105,6 +105,26 @@ const threeMessages = () => [
 ]
 
 describe('conversation reader', () => {
+  it('does not archive an inbox sibling opened inside a server archive thread', async () => {
+    const thread = [email('m1', 9), email('m2', 10, { folderId: 'archive' })]
+    const client = setup(thread, thread[1])
+    client.listAccounts.mockResolvedValue([exampleEwsAccount(account)])
+    client.listFolders.mockResolvedValue([inbox, { ...inbox, id: 'archive', name: 'Stored', role: 'archive' }])
+    client.listEmails.mockImplementation(async (query) => page(query.folderRole === 'archive' ? [thread[1]] : []))
+    render(withTitleBar(<Workbench client={client} />))
+    await userEvent.click(await screen.findByRole('button', { name: '更多' }))
+    await userEvent.click(screen.getByRole('button', { name: '归档' }))
+    await userEvent.click(await screen.findByRole('tab', { name: '服务器' }))
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getByRole('listitem'))
+    await screen.findByText('正文 m2')
+    const sibling = await screen.findByText('正文 m1')
+    await userEvent.click(sibling)
+    expect(sibling.closest('article')).toHaveAttribute('data-active', 'true')
+    await userEvent.keyboard('e')
+    expect(client.archiveEmails).not.toHaveBeenCalled()
+    expect(client.unarchiveEmails).not.toHaveBeenCalled()
+  })
+
   it('shows the thread header once, count, and expands all messages by default for short threads', async () => {
     const thread = threeMessages()
     await open(setup(thread, thread[2]))
