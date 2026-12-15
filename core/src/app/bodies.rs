@@ -214,9 +214,19 @@ fn read_links(
         }
         check(service, binding)?;
     }
-    let (raw, sanitizer_version) = service.body_stamp(&identity)?.ok_or_else(missing)?;
+    let Some((raw, sanitizer_version)) = service.body_stamp(&identity)? else {
+        return if binding.is_some() {
+            Err(missing())
+        } else {
+            Ok(None)
+        };
+    };
     if sanitizer_version != SANITIZER_VERSION {
-        return Ok(None);
+        return if binding.is_some() {
+            Err(missing())
+        } else {
+            Ok(None)
+        };
     }
     let links = service.body_links(&identity)?.ok_or_else(missing)?;
     // Dropping an invalid item would renumber every subsequent link. Reject the

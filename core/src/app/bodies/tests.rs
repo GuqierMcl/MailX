@@ -200,6 +200,83 @@ async fn old_sanitizer_rebuilds_from_local_mime_without_credentials_or_workers()
 }
 
 #[tokio::test]
+async fn concurrent_unbound_body_links_join_in_flight_sanitizer_rebuild_without_not_found() {
+    let (raw, _image) = synthetic_mail([8, 16, 24], "concurrent-rebuild", "logo");
+    let (_directory, core, ids, db) = fixture(&[&raw]);
+    db.execute(
+        "UPDATE message_bodies SET sanitizer_version = 0, sanitized_html = '<p>OLD</p>', links = '[]'",
+        [],
+    )
+    .unwrap();
+
+    // Deterministically pause the first rebuild right after `body_rebuild` flips
+    // `messages.body_state` to `'fetching'` so subsequent callers must hit the
+    // exact race window where `body_stamp` returns `None`.
+    let gate = core.body_manager().rebuild_gate();
+    let permits = gate.available_permits() as u32;
+    let held_permits = gate.acquire_many_owned(permits).await.unwrap();
+
+    let first_core = core.clone();
+    let first_id = ids[0].clone();
+    let first = tokio::spawn(async move { first_core.body_links(first_id, None).await });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let state: String = db
+            .query_row(
+                "SELECT body_state FROM messages WHERE id = ?1",
+                [&ids[0]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if state == "fetching" {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for body_rebuild to enter fetching state"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let mut followers = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        let core = core.clone();
+        let id = ids[0].clone();
+        followers.spawn(async move { core.body_links(id, None).await });
+    }
+    // Give follower tasks a chance to run their initial `read_links` while
+    // `body_state` is still `'fetching'` and subscribe to the in-flight rebuild.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    drop(held_permits);
+
+    let first_links = tokio::time::timeout(Duration::from_secs(5), first)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first_links.links,
+        ["https://example.invalid/concurrent-rebuild"]
+    );
+    while let Some(joined) = tokio::time::timeout(Duration::from_secs(5), followers.join_next())
+        .await
+        .unwrap()
+    {
+        let links = joined.unwrap().unwrap();
+        assert_eq!(links.links, ["https://example.invalid/concurrent-rebuild"]);
+    }
+    assert_eq!(
+        db.query_row("SELECT sanitizer_version FROM message_bodies", [], |row| {
+            row.get::<_, u32>(0)
+        })
+        .unwrap(),
+        SANITIZER_VERSION
+    );
+    assert!(core.sync_states().is_empty());
+}
+
+#[tokio::test]
 async fn non_ready_document_reads_cannot_start_a_network_fetch() {
     let (raw, _image) = synthetic_mail([1, 1, 1], "cache", "logo");
     let (_directory, core, ids, db) = fixture(&[&raw]);

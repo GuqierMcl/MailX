@@ -38,6 +38,7 @@ const PREFETCH_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const PREFETCH_NOTIFY_BATCH: usize = 4;
 const PREFETCH_SKIPPED_CAP: usize = 256;
 const MAX_BODY_FETCH_ATTEMPTS: u32 = 3;
+const LOCAL_REBUILD_CONCURRENCY: usize = 4;
 #[cfg(not(test))]
 const PREFETCH_PACE: Duration = Duration::from_millis(250);
 #[cfg(test)]
@@ -94,6 +95,7 @@ struct Flights {
 struct Shared {
     service: Weak<Mutex<AccountService>>,
     flights: Mutex<Flights>,
+    rebuild_gate: Arc<Semaphore>,
     diagnostics: Option<DiagnosticSink>,
     #[cfg(test)]
     connector: Mutex<Option<TestConnector>>,
@@ -217,6 +219,11 @@ impl BodyManager {
         *self.shared.ews_fetcher.lock().unwrap() = Some(fetcher);
     }
 
+    #[cfg(test)]
+    pub(crate) fn rebuild_gate(&self) -> Arc<Semaphore> {
+        self.shared.rebuild_gate.clone()
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn clear_sessions_for_bench(&self) {}
 
@@ -229,6 +236,7 @@ impl BodyManager {
             shared: Arc::new(Shared {
                 service: Arc::downgrade(service),
                 flights: Mutex::new(Flights::default()),
+                rebuild_gate: Arc::new(Semaphore::new(LOCAL_REBUILD_CONCURRENCY)),
                 diagnostics,
                 #[cfg(test)]
                 connector: Mutex::new(None),
@@ -657,10 +665,9 @@ fn register(
     let force_reload = mode == ReadMode::ForceReload;
     if prefetch {
         if !flights.prefetch_enabled
-            || flights
-                .messages
-                .values()
-                .any(|flight| flight.token.identity.account_id == identity.account_id)
+            || flights.messages.values().any(|flight| {
+                !flight.cached && flight.token.identity.account_id == identity.account_id
+            })
         {
             return Err(AppError::new(ErrorCode::Conflict));
         }
@@ -802,6 +809,7 @@ fn register(
             };
         }
         if !prefetch
+            && cached.is_none()
             && let Some(other_id) = flights
                 .messages
                 .iter()
@@ -826,11 +834,15 @@ fn register(
         (cached, false)
     };
     let blobs = service.body_blobs();
-    let gate = flights
-        .accounts
-        .entry(identity.account_id.clone())
-        .or_insert_with(|| Arc::new(Semaphore::new(1)))
-        .clone();
+    let gate = if run_cached.is_some() {
+        shared.rebuild_gate.clone()
+    } else {
+        flights
+            .accounts
+            .entry(identity.account_id.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(1)))
+            .clone()
+    };
     let token = Token {
         id: Uuid::new_v4(),
         identity,

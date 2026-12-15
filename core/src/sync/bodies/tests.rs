@@ -1251,6 +1251,53 @@ async fn cached_body_can_rebuild_its_sanitizer_offline_without_any_connection() 
 }
 
 #[tokio::test]
+async fn local_sanitizer_rebuild_does_not_wait_for_account_network_download() {
+    let mut fixture = fixture(&[None, None]);
+    let initial = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (ready, release, server) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(ready)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(initial).await.unwrap());
+    server.await.unwrap();
+
+    let db = rusqlite::Connection::open(fixture._directory.path().join("mailx.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE message_bodies SET sanitizer_version = 0, plain_text = 'old output'",
+        [],
+    )
+    .unwrap();
+
+    // Hold the account's single network download permit open on message 1.
+    let slow_network = fetch(&fixture, 1);
+    let pending_conn = connection(&mut fixture).await;
+
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        fixture.manager.refresh(fixture.messages[0].clone()),
+    )
+    .await
+    .expect("local sanitizer rebuild should not wait behind a network download")
+    .unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT sanitizer_version FROM message_bodies WHERE message_id = ?1",
+            [&fixture.messages[0]],
+            |row| row.get::<_, u32>(0),
+        )
+        .unwrap(),
+        SANITIZER_VERSION
+    );
+    assert!(fixture.connections.try_recv().is_err());
+
+    let (second_session, release_second, second_server) = session(2, 7, RAW).await;
+    assert!(pending_conn.send(Ok(second_session)).is_ok());
+    release_second.send(()).unwrap();
+    assert_ready(&finished(slow_network).await.unwrap());
+    second_server.await.unwrap();
+}
+
+#[tokio::test]
 async fn provider_policy_preserves_cached_mail_and_only_an_explicit_body_retry_reconnects() {
     let mut fixture = fixture(&[None, None]);
     let cached = fetch(&fixture, 0);
