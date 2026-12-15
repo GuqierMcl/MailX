@@ -268,17 +268,25 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
       </div>
     )}
     {/* Both documents stay mounted so switching is instant; in auto-height mode the hidden variant sits out-of-flow so it never stretches the card. */}
-    <div ref={documentStack} className={cn(compare && 'flex flex-col gap-2', autoHeight ? 'relative' : 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', lightOverrideFrame && (autoHeight ? 'mx-3 overflow-hidden rounded-lg bg-white' : 'overflow-hidden rounded-lg bg-white'))}>
+    <div ref={documentStack} className={cn(compare && 'flex flex-col gap-4', autoHeight ? 'relative' : 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', lightOverrideFrame && (autoHeight ? 'mx-3 overflow-hidden rounded-lg bg-white' : 'overflow-hidden rounded-lg bg-white'))}>
       {translationMounted && <div className={translatedClass} inert={!showTranslated}>
+        {compare && (
+          <span
+            aria-hidden="true"
+            data-testid="translation-compare-rail"
+            className="pointer-events-none absolute inset-y-2 left-1.5 z-10 w-0.5 rounded-full bg-primary/45"
+          />
+        )}
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated autoHeight={autoHeight} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
           <BodySession key={`${allowImages}:${translationKey}`} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
             dark={effectiveDark} autoHeight={autoHeight} showing={showTranslated} translation={translated.target} title={t('mail:htmlBodyTranslated')} onActionItemClick={onActionItemClick} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload}
             onPrepareFailed={(failure) => { setFailedKey(translationKey); translated.onFailed(failure) }} />}
       </div>}
       <div className={originalClass} inert={!showOriginal}>
-        {compare && <div className="px-4 pt-2 text-xs font-medium text-muted-foreground">{t('mail:translationOriginalCaption')}</div>}
-        {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-          <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText} showing={showOriginal} dark={effectiveDark} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton && !granted} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
+        <ImageDetailsSlot.Provider value={compare ? null : headerSlot}>
+          {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
+            <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText} showing={showOriginal} dark={effectiveDark} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton && !granted} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
+        </ImageDetailsSlot.Provider>
       </div>
     </div>
   </div>

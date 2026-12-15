@@ -1,6 +1,6 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { toast } from '@/components/ui/toast'
-import { act, fireEvent, render, screen, waitFor } from '@/test/render'
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
@@ -1067,6 +1067,42 @@ describe('auto-height body document and feedback guard', () => {
     )
     expect(original.closest('div.absolute')).toBeNull()
     expect(translated.closest('div.absolute')).not.toBeNull()
+  })
+
+  it('portals only one image-status button into ImageDetailsSlot while comparing translation and original', async () => {
+    const { client } = setup()
+    const initial = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...initial,
+      settings: { ...initial.settings, security: { remoteImages: 'automatic', senderAvatars: false } },
+    })
+    client.prepareBody.mockImplementation(async (_id, _allowImages, language) => ({
+      documentToken: language ? 'translated' : 'original',
+    }))
+    const failed: RemoteImageStatus = { index: 0, group: 0, role: 'decorative', error: 'tls', loading: false }
+    client.imageStatus.mockResolvedValue([failed])
+    const slot = document.createElement('span')
+    document.body.appendChild(slot)
+    try {
+      render(
+        <ImageDetailsSlot.Provider value={slot}>
+          <BodyDocument
+            client={client}
+            emailId="one"
+            autoHeight
+            hasRemoteImages
+            translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, onFailed: vi.fn() }}
+          />
+        </ImageDetailsSlot.Provider>,
+      )
+      await screen.findByTitle('邮件 HTML 正文')
+      await screen.findByTitle('邮件 HTML 正文（译文）')
+      await waitFor(() => expect(within(slot).getAllByRole('button', { name: '图片加载状态' })).toHaveLength(1))
+      await waitFor(() => expect(client.imageStatus).toHaveBeenCalledWith('one', 'original'))
+      expect(within(slot).getAllByRole('button', { name: '图片加载状态' })).toHaveLength(1)
+    } finally {
+      slot.remove()
+    }
   })
 
   it('portals remote-image pill into ImageDetailsSlot when provided', async () => {
