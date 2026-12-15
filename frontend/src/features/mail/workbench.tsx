@@ -17,7 +17,7 @@ import { composeKeys, identityKeys, mailKeys, tagKeys } from '@/lib/query-client
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
-import { escapeBelongsToSomethingElse } from './use-close-on-escape'
+import { escapeBelongsToSomethingElse, readerBackBlocked } from './use-close-on-escape'
 import { CommandPalette } from './command-palette'
 import { MailSearch } from './mail-search'
 import { localDateFromKey, resolveDateSearch, type MailSearchQuery } from './date-search'
@@ -42,7 +42,7 @@ import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
 import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateMailSettings, useUpdateProfiles } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
-import { isMac, onDesktopShell } from '@/lib/host'
+import { isMac, onDesktopShell, os } from '@/lib/host'
 import { useControlProfileShortcuts, useProfileMenuCommands } from '@/features/app-menu/profile-commands'
 import { ProfileSwitcher } from './profile-switcher'
 import { profileSender, narrowAccountIds } from './profile-scope'
@@ -1184,8 +1184,8 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   // Dismiss the awakened pending-reminder cue once the user actively views the
   // email in the visible reader pane, while keeping its Today sort position.
-  const readerVisibleForAck = mailView && Boolean(opened) && !readerHidden && !selecting && !inlineShown
-  const pendingAckId = readerVisibleForAck && body.email?.summary.snoozePending ? body.email.summary.id : null
+  const readerActive = mailView && Boolean(opened) && !readerHidden && !selecting && !inlineShown
+  const pendingAckId = readerActive && body.email?.summary.snoozePending ? body.email.summary.id : null
   useEffect(() => {
     if (!pendingAckId) return
     void client.acknowledgeSnooze([pendingAckId]).catch(() => undefined)
@@ -1351,6 +1351,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (contactView !== null) leaveContact()
     else if (activeCategoryView !== null) leaveCategoryView()
   }, [activeCategoryView, contactView, leaveCategoryView, leaveContact])
+  const closeReader = useCallback(() => {
+    setOpened(null)
+    setThreadSession(null)
+  }, [])
   // Esc and the mouse's back button return step-by-step from contact -> category -> inbox.
   // Esc yields to selection mode, to an open message (the reader closes first) and to anything else that uses it.
   const inSubView = contactView !== null || activeCategoryView !== null
@@ -1366,17 +1370,22 @@ export function Workbench({ client }: { client: MailxClient }) {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [escapeGoesBack])
-  const onSubViewMouseUp = useEffectEvent((event: MouseEvent) => {
+  // Keep one Back handler so a single release cannot also leave the contact/category.
+  const windowsDesktop = os === 'windows' && onDesktopShell()
+  const mouseBackEnabled = windowsDesktop ? readerActive || escapeGoesBack : inSubView
+  const onMouseBack = useEffectEvent((event: MouseEvent) => {
     if (event.button !== 3) return
+    if (windowsDesktop && (inlineShown || readerBackBlocked(event))) return
     event.preventDefault()
-    stepBack()
+    if (windowsDesktop && readerActive) closeReader()
+    else stepBack()
   })
   useLayoutEffect(() => {
-    if (!inSubView) return
-    const onMouseUp = (event: MouseEvent) => onSubViewMouseUp(event)
+    if (!mouseBackEnabled) return
+    const onMouseUp = (event: MouseEvent) => onMouseBack(event)
     window.addEventListener('mouseup', onMouseUp)
     return () => window.removeEventListener('mouseup', onMouseUp)
-  }, [inSubView])
+  }, [mouseBackEnabled])
 
   const loadMore = () => {
     if (list.hasNextPage && !list.isFetching) void list.fetchNextPage()
@@ -1457,10 +1466,6 @@ export function Workbench({ client }: { client: MailxClient }) {
   const saveThreadUiState = useCallback((state: SavedThreadUiState) => {
     const session = threadStateRef.current.threadSession
     if (session) savedThreadStates.current.set(session.sessionId, state)
-  }, [])
-  const closeReader = useCallback(() => {
-    setOpened(null)
-    setThreadSession(null)
   }, [])
   const handleMailto = useCallback((mailtoUrl: string, accountId?: string | null) => {
     const prefill = parseMailtoUrl(mailtoUrl)

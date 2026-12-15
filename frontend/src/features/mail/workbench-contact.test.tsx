@@ -7,6 +7,13 @@ import { Toaster } from '@/components/ui/toast'
 import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
 
+const shell = vi.hoisted(() => ({ desktop: false, os: 'linux' }))
+vi.mock('@/lib/host', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/host')>(),
+  get os() { return shell.os },
+  onDesktopShell: () => shell.desktop,
+}))
+
 const account = exampleAccount({ displayName: '工作邮箱' })
 const inbox: Folder = { id: 'inbox', accountId: account.id, parentId: null, name: 'inbox', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 }
 
@@ -27,8 +34,9 @@ function page(rows: EmailSummary[]): EmailPage {
   return { items: rows, nextCursor: null, coverage: { headersComplete: true, bodiesComplete: false, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false } }
 }
 
-async function setup() {
+async function setup(singlePane = false) {
   const client = testClient([account])
+  if (singlePane) await client.updateSettings({ layout: { readingMode: 'single' } })
   client.listFolders.mockResolvedValue([inbox])
   client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
   client.listEmails.mockImplementation(async (query) => page(items.filter((row) =>
@@ -56,7 +64,11 @@ async function enterContact(subject = '主题 a1') {
   await waitFor(() => expect(rows()).toHaveLength(2))
 }
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  shell.desktop = false
+  shell.os = 'linux'
+  vi.restoreAllMocks()
+})
 
 describe('the contact view', () => {
   it('lists only that sender, case-insensitively, under a header with a back button', async () => {
@@ -123,6 +135,56 @@ describe('the contact view', () => {
       await waitFor(() => expect(rows()).toHaveLength(4))
       expect(screen.getByRole('heading', { level: 1, name: '全部收件箱' })).toBeInTheDocument()
     }
+  })
+
+  it('on Windows desktop, mouse Back restores the contact list before leaving it', async () => {
+    shell.desktop = true
+    shell.os = 'windows'
+    await setup(true)
+    await enterContact()
+    const list = screen.getByRole('list', { name: '邮件列表' })
+    const viewport = list.closest('[data-slot="scroll-area-viewport"]')!
+    viewport.scrollTop = 80
+    const row = within(list).getByRole('button', { name: /主题 a1/ })
+    await userEvent.click(row)
+    const heading = await screen.findByRole('heading', { level: 2, name: '主题 a1' })
+    expect(list.closest('[inert]')).toBeInTheDocument()
+    expect(fireEvent.mouseUp(heading, { button: 4 })).toBe(true)
+    expect(heading).toBeInTheDocument()
+
+    expect(fireEvent.mouseUp(heading, { button: 3 })).toBe(false)
+    await waitFor(() => expect(row).toHaveFocus())
+    expect(screen.getByRole('list', { name: '邮件列表' })).toBe(list)
+    expect(viewport.scrollTop).toBe(80)
+    expect(rows()).toHaveLength(2)
+    fireEvent.mouseUp(document.body, { button: 3 })
+    await waitFor(() => expect(rows()).toHaveLength(4))
+  })
+
+  it('on Windows desktop, Back leaves the reader alone while a menu is open', async () => {
+    shell.desktop = true
+    shell.os = 'windows'
+    await setup()
+    await userEvent.click(rowFor('主题 a1'))
+    const heading = await screen.findByRole('heading', { level: 2, name: '主题 a1' })
+    const menu = await openMenu('主题 a1')
+    expect(fireEvent.mouseUp(menu, { button: 3 })).toBe(true)
+    expect(heading).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(menu).not.toBeInTheDocument())
+    expect(fireEvent.mouseUp(heading, { button: 3 })).toBe(false)
+    await waitFor(() => expect(heading).not.toBeInTheDocument())
+    expect(fireEvent.mouseUp(document.body, { button: 3 })).toBe(true)
+  })
+
+  it.each([[false, 'windows'], [true, 'linux']] as const)('does not claim reader Back on desktop=%s, os=%s', async (desktop, os) => {
+    shell.desktop = desktop
+    shell.os = os
+    await setup()
+    await userEvent.click(rowFor('主题 a1'))
+    const heading = await screen.findByRole('heading', { level: 2, name: '主题 a1' })
+    expect(fireEvent.mouseUp(heading, { button: 3 })).toBe(true)
+    expect(heading).toBeInTheDocument()
   })
 
   it('leaves Escape to selection mode first, then to the open message, then goes back', async () => {
