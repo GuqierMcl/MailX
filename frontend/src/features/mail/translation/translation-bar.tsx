@@ -68,6 +68,7 @@ export function TranslationBar({ translation, embedded = false }: { translation:
         {from}
         <span className="text-muted-foreground"> · {service}{partial && ` · ${partial}`}</span>
       </span>
+      <Button size="sm" variant={translation.comparing ? 'default' : 'outline'} className={action} aria-pressed={translation.comparing} onClick={translation.toggleComparison}>{t('mail:translationCompareOriginal')}</Button>
       <Button size="sm" variant="outline" className={action} onClick={translation.showOriginal}>{t('mail:translationShowOriginal')}</Button>
     </>)
   }

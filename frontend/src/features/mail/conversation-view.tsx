@@ -1358,6 +1358,7 @@ function CardBodyContent({
             target: translation.status.targetLanguage,
             version: translation.generation,
             showing: translation.translationVisible,
+            comparing: translation.comparing,
             onFailed: translation.failBody,
           } : null}
         />

@@ -494,6 +494,7 @@
   "threadExpandCapNotice_other": "Expanded the latest {{count}} messages",
   "translationBarLabel": "Translation",
   "translateButton": "Translate",
+  "translationCompareOriginal": "Compare with original",
   "translationShowOriginal": "Show original",
   "translationShowTranslation": "Show translation",
   "translationOptions": "Translation options",

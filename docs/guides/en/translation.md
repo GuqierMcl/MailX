@@ -11,6 +11,7 @@ When you open an email in another language, click the **Translate** button in th
 2. The original stays readable while the translation runs, and you can cancel anytime.
 3. Click **Translate** again to switch back to the original immediately; both versions remember where you scrolled.
 4. Click the small arrow beside the button to pick another target language, translate again or open translation settings.
+5. With the translation visible, choose **Compare with original** to show the original body below it. Choose it again to hide the original without translating again.
 
 ## Language hints and automatic translation
 
