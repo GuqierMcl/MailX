@@ -1893,6 +1893,10 @@ export function Workbench({ client }: { client: MailxClient }) {
         client={client}
         target={settings}
         onClose={() => setSettings(null)}
+        onOpenAccounts={() => {
+          setSettings(null)
+          setAccountsTarget({})
+        }}
         onReplayOnboarding={() => {
           setSettings(null)
           setOnboarding({ mode: 'replay', initialAct: 'welcome' })

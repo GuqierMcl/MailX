@@ -175,7 +175,7 @@ pub(crate) struct TestCall {
 pub(crate) type TestBackend = Arc<dyn Fn(TestCall) -> TestFuture + Send + Sync>;
 
 pub(super) struct Translations {
-    secrets: Arc<dyn SecretStore>,
+    pub(super) secrets: Arc<dyn SecretStore>,
     flights: Mutex<HashMap<String, Flight>>,
     next_flight: AtomicU64,
     permits: Arc<Semaphore>,
@@ -537,14 +537,36 @@ impl MailxCore {
     /// Builds the route for one request. A secret store that cannot be read
     /// while a username is set fails the request; it never goes out unsigned.
     async fn translation_route(&self, route: &ServiceRoute) -> Result<NetRoute, AppError> {
-        let password = if route.needs_password() {
-            let secrets = self.translation.secrets.clone();
-            self.blocking(move |_| Ok(secrets.get(PROXY_PASSWORD_SECRET)?))
-                .await?
-        } else {
-            None
-        };
-        Ok(route.net_route(password))
+        match route {
+            ServiceRoute::Direct => Ok(NetRoute::default()),
+            ServiceRoute::Proxy { .. } => {
+                let password = if route.needs_password() {
+                    let secrets = self.translation.secrets.clone();
+                    self.blocking(move |_| Ok(secrets.get(PROXY_PASSWORD_SECRET)?))
+                        .await?
+                } else {
+                    None
+                };
+                Ok(route.net_route_with_default(
+                    password,
+                    &crate::settings::DefaultNetworkRoute::Direct,
+                    None,
+                ))
+            }
+            ServiceRoute::Inherit => {
+                let default_route = self.accounts()?.default_route();
+                let password = if default_route.needs_password() {
+                    let secrets = self.translation.secrets.clone();
+                    self.blocking(move |_| {
+                        Ok(secrets.get(crate::settings::NETWORK_PROXY_PASSWORD_SECRET)?)
+                    })
+                    .await?
+                } else {
+                    None
+                };
+                Ok(default_route.net_route(password, false))
+            }
+        }
     }
 
     async fn proxy_password_state(&self) -> Result<TranslationProxyPasswordState, AppError> {
@@ -568,6 +590,11 @@ impl MailxCore {
         let secrets = self.translation.secrets.clone();
         self.blocking(move |_| Ok(secrets.set(PROXY_PASSWORD_SECRET, &password)?))
             .await?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_NETWORK,
+            "translation",
+            false,
+        );
         self.proxy_password_state().await
     }
 
@@ -577,6 +604,11 @@ impl MailxCore {
         let secrets = self.translation.secrets.clone();
         self.blocking(move |_| Ok(secrets.delete(PROXY_PASSWORD_SECRET)?))
             .await?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_NETWORK,
+            "translation",
+            true,
+        );
         self.proxy_password_state().await
     }
 

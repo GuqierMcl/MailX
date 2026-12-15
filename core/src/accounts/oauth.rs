@@ -603,7 +603,8 @@ impl AccountService {
                 imap: auth.summary(&auth.trusted_endpoints[0]),
                 smtp: auth.summary(&auth.trusted_endpoints[1]),
             }),
-            default_route_revision: matches!(route, RouteConfig::Inherit).then_some(1),
+            default_route_revision: matches!(route, RouteConfig::Inherit)
+                .then_some(self.default_route_revision()),
             route,
             route_revision: 1,
             connection_status: ConnectionStatus::Unverified,
@@ -696,16 +697,17 @@ pub(crate) fn create_request(
 }
 
 /// Resolve a temporary authorization route without saving proxy/mail secrets.
-/// `Inherit` is the application default route, which is direct until an
-/// app-wide proxy setting exists. Sync and sending resolve it in
-/// `AccountService::image_route` and draft checks in `draft_connection`; when
-/// the default route can become a proxy, all three must change together, and
-/// sign-in must never fall back to direct (see `docs/architecture/network-security.md`).
-pub(crate) fn authorization_route(route: &RouteInput) -> Result<crate::net::NetRoute, AppError> {
+/// `Inherit` resolves through the active application default route so OAuth
+/// sign-in follows the exact same route policy as sync, sending and draft checks.
+pub(crate) fn authorization_route(
+    route: &RouteInput,
+    default_route: crate::net::NetRoute,
+) -> Result<crate::net::NetRoute, AppError> {
     let mut route = route.clone();
     validate_route(&mut route)?;
     match route {
-        RouteInput::Direct | RouteInput::Inherit => Ok(crate::net::NetRoute::default()),
+        RouteInput::Direct => Ok(crate::net::NetRoute::default()),
+        RouteInput::Inherit => Ok(default_route),
         RouteInput::Custom {
             proxy_kind,
             host,
@@ -727,6 +729,7 @@ pub(crate) fn authorization_route(route: &RouteInput) -> Result<crate::net::NetR
                     port,
                     auth,
                 }),
+                ..crate::net::NetRoute::default()
             })
         }
     }
@@ -922,16 +925,27 @@ pub(crate) mod tests {
         let (_dir, service, account, _) = fixture();
         let saved = service.image_route(&account.id).unwrap();
         assert!(saved.proxy.is_none());
+        let default_route = service.resolve_default_net_route_app(false).unwrap();
         for kind in ["direct", "inherit"] {
-            let route = authorization_route(&route_input(json!({"kind": kind}))).unwrap();
+            let route =
+                authorization_route(&route_input(json!({"kind": kind})), default_route.clone())
+                    .unwrap();
             assert!(route.proxy.is_none(), "{kind}");
             assert!(!route.image_proxy_dns, "{kind}");
+            if kind == "inherit" {
+                assert!(route.system_proxy, "{kind}");
+            } else {
+                assert!(!route.system_proxy, "{kind}");
+            }
         }
         // A custom proxy is carried into sign-in; there is no fallback to direct.
-        let route = authorization_route(&route_input(json!({
-            "kind":"custom","proxyKind":"socks5","host":"127.0.0.1","port":1080,
-            "dns":"proxy","authentication":null,"imageProxyDns":false
-        })));
+        let route = authorization_route(
+            &route_input(json!({
+                "kind":"custom","proxyKind":"socks5","host":"127.0.0.1","port":1080,
+                "dns":"proxy","authentication":null,"imageProxyDns":false
+            })),
+            default_route.clone(),
+        );
         match route {
             Ok(route) => assert_eq!(route.proxy.as_ref().map(|p| p.port), Some(1080)),
             Err(error) => panic!("custom route rejected: {error:?}"),
@@ -944,7 +958,7 @@ pub(crate) mod tests {
             json!({"kind":"custom","proxyKind":"socks5","host":"127.0.0.1","port":1080,"dns":"proxy",
                 "authentication":{"username":"u","password":{"action":"keep"}}}),
         ] {
-            assert!(authorization_route(&route_input(bad)).is_err());
+            assert!(authorization_route(&route_input(bad), default_route.clone()).is_err());
         }
     }
     #[test]
@@ -1714,5 +1728,75 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn update_route_works_for_oauth_and_default_route_updates_inherit_plans() {
+        let (_dir, mut service, account, _secrets) = fixture();
+        service.trust_test_oauth_policy(&registration());
+
+        // Switch OAuth2 account to a custom proxy via update_route without breaking OAuth2 tokens.
+        let custom = service
+            .update_route(UpdateAccountRouteRequest {
+                account_id: account.id.clone(),
+                expected_revision: account.revision,
+                route: route_input(json!({
+                    "kind": "custom",
+                    "proxyKind": "httpConnect",
+                    "host": "127.0.0.1",
+                    "port": 8080,
+                    "dns": "proxy",
+                    "imageProxyDns": true,
+                    "confirmImageProxyDns": true,
+                    "authentication": null
+                })),
+            })
+            .unwrap();
+        assert_eq!(custom.revision, account.revision + 1);
+        assert_eq!(custom.route_revision, account.route_revision + 1);
+        assert!(matches!(
+            service.sync_plan(&account.id).unwrap().route.proxy,
+            Some(crate::net::ProxyRoute {
+                kind: ProxyKind::HttpConnect,
+                port: 8080,
+                ..
+            })
+        ));
+        let custom_img = service.image_route(&account.id).unwrap();
+        assert!(custom_img.proxy.is_some());
+        assert!(custom_img.image_proxy_dns);
+
+        // Switch back to Inherit, then update the global default route and verify revision + resolved plans.
+        let inherited = service
+            .update_route(UpdateAccountRouteRequest {
+                account_id: custom.id.clone(),
+                expected_revision: custom.revision,
+                route: route_input(json!({ "kind": "inherit" })),
+            })
+            .unwrap();
+        let rev_before = service.default_route_revision();
+        assert_eq!(inherited.default_route_revision, Some(rev_before));
+        assert!(service.sync_plan(&account.id).unwrap().route.system_proxy);
+
+        let changed = service.set_default_route(crate::settings::DefaultNetworkRoute::Custom {
+            proxy_kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 1080,
+            username: String::new(),
+            image_proxy_dns: true,
+        });
+        assert!(changed);
+        let rev_after = service.default_route_revision();
+        assert!(rev_after > rev_before);
+        assert_eq!(
+            service.get(&account.id).unwrap().default_route_revision,
+            Some(rev_after)
+        );
+        let plan_route = service.sync_plan(&account.id).unwrap().route;
+        assert!(!plan_route.system_proxy);
+        assert_eq!(plan_route.proxy.as_ref().map(|p| p.port), Some(1080));
+        let img_route = service.image_route(&account.id).unwrap();
+        assert!(img_route.proxy.is_some());
+        assert!(img_route.image_proxy_dns);
     }
 }

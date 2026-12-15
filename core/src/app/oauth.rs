@@ -131,7 +131,12 @@ impl MailxCore {
         let verifier = provider.identity_verifier();
         // The route is checked and resolved before the listener binds; a proxy
         // that fails never falls back to a direct connection.
-        let route = crate::accounts::oauth::authorization_route(&input.route)?;
+        let default_route = if matches!(input.route, crate::RouteInput::Inherit) {
+            self.resolve_default_net_route(false)?
+        } else {
+            crate::net::NetRoute::default()
+        };
+        let route = crate::accounts::oauth::authorization_route(&input.route, default_route)?;
         let start = self
             .oauth_sessions
             .begin(registration, verifier, route, input.route)
@@ -149,7 +154,12 @@ impl MailxCore {
         let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
         let registration = provider.registration().clone();
         let verifier = provider.identity_verifier();
-        let route = crate::accounts::oauth::authorization_route(&input.route)?;
+        let default_route = if matches!(input.route, crate::RouteInput::Inherit) {
+            self.resolve_default_net_route(false)?
+        } else {
+            crate::net::NetRoute::default()
+        };
+        let route = crate::accounts::oauth::authorization_route(&input.route, default_route)?;
         let start = self
             .oauth_sessions
             .begin_device(registration, verifier, route, input.route)

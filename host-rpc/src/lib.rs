@@ -216,13 +216,14 @@ pub trait HostRpcContext: Send + Sync {
 
 /// Complete list of host-agnostic domain RPC commands handled by [`dispatch`].
 pub const SHARED_RPC_COMMANDS: &[&str] = &[
-    // accounts (11)
+    // accounts (12)
     "accounts_list",
     "accounts_get",
     "accounts_create",
     "accounts_remove",
     "accounts_update_connection",
     "accounts_update_profile",
+    "accounts_update_route",
     "accounts_verify_connection",
     "accounts_cancel_verification",
     "accounts_verify_draft_connection",
@@ -334,9 +335,12 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "compose_assist_start",
     "compose_assist_cancel",
     "compose_assist_snapshot",
-    // settings (2)
+    // settings & network (5)
     "settings_get",
     "settings_update",
+    "network_proxy_password",
+    "network_set_proxy_password",
+    "network_remove_proxy_password",
     // drafts & attachment metadata (8)
     "drafts_create",
     "drafts_create_from",
@@ -444,6 +448,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "accounts_remove"
         | "accounts_update_connection"
         | "accounts_update_profile"
+        | "accounts_update_route"
         | "accounts_verify_connection"
         | "accounts_cancel_verification"
         | "accounts_verify_draft_connection"
@@ -554,7 +559,11 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "compose_assist_cancel"
         | "compose_assist_snapshot" => Some(RpcDomain::ComposeAssist),
 
-        "settings_get" | "settings_update" => Some(RpcDomain::Settings),
+        "settings_get"
+        | "settings_update"
+        | "network_proxy_password"
+        | "network_set_proxy_password"
+        | "network_remove_proxy_password" => Some(RpcDomain::Settings),
 
         "drafts_create" | "drafts_create_from" | "drafts_list" | "drafts_get" | "drafts_update"
         | "drafts_delete" | "attachments_remove" | "attachments_policy" => Some(RpcDomain::Drafts),

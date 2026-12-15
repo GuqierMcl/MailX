@@ -2,8 +2,8 @@
 
 use mailx_core::{
     AppError, CancelConnectionVerification, CancelDraftVerification, CreateAccountRequest,
-    DiscoverEwsSettings, RemoveAccountRequest, UpdateConnectionRequest, UpdateProfileRequest,
-    VerifyAccountConnection, VerifyDraftConnection,
+    DiscoverEwsSettings, RemoveAccountRequest, UpdateAccountRouteRequest, UpdateConnectionRequest,
+    UpdateProfileRequest, VerifyAccountConnection, VerifyDraftConnection,
 };
 use serde_json::Value;
 
@@ -83,6 +83,17 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                     ctx.run_core(move |core| core.update_account_profile(args.request))
                         .await?,
                 )
+            }
+            .await,
+        ),
+        "accounts_update_route" => Some(
+            async {
+                let args: WriteArgs<UpdateAccountRouteRequest> = parse_args(payload)?;
+                let account = ctx
+                    .run_core(move |core| core.update_account_route(args.request))
+                    .await?;
+                ctx.on_account_revoked(&account.id);
+                to_json(account)
             }
             .await,
         ),

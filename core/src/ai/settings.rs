@@ -357,7 +357,7 @@ mod tests {
             "https://api.openai.com/v1"
         );
         assert_eq!(sanitized.default_model, None);
-        assert_eq!(sanitized.route, ServiceRoute::Direct);
+        assert_eq!(sanitized.route, ServiceRoute::Inherit);
     }
 
     #[test]
@@ -429,7 +429,7 @@ mod tests {
         let settings: AiSettings = serde_json::from_value(value).unwrap();
         assert_eq!(settings.connections.len(), 1);
         assert_eq!(settings.default_model, None);
-        assert_eq!(settings.route, ServiceRoute::Direct);
+        assert_eq!(settings.route, ServiceRoute::Inherit);
 
         let mut value = serde_json::json!({"connections": "nope"});
         repair_ai(&mut value);

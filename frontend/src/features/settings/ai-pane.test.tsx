@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { render, screen, waitFor, within } from '@/test/render'
 import { testClient } from '@/features/accounts/test-fixtures'
@@ -422,11 +422,23 @@ describe('AI settings: default model', () => {
     expect(screen.queryByText('可用 · 1.2 秒')).not.toBeInTheDocument()
   })
 
-  it('keeps the proxy settings folded under Advanced', async () => {
-    setup({ connections: [connection()] })
-    expect(screen.queryByLabelText('连接方式')).not.toBeInTheDocument()
-    await userEvent.click(await screen.findByRole('button', { name: /^高级/ }))
-    expect(await screen.findByRole('combobox', { name: '连接方式' })).toHaveTextContent('直接连接')
+  it('shows the network route summary under Advanced and links to Network settings', async () => {
+    const onNavigate = vi.fn()
+    const client = testClient()
+    client.aiState.mockResolvedValue({
+      connections: [connection()],
+      defaultModel: null,
+      translationModel: null,
+      route: { kind: 'inherit' },
+      proxyPasswordSet: false,
+    })
+    render(<AiPane client={client} onNavigate={onNavigate} />)
+    const toggle = await screen.findByRole('button', { name: /^高级/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveTextContent('跟随应用默认（默认）')
+    await userEvent.click(toggle)
+    await userEvent.click(await screen.findByRole('button', { name: '在网络设置中修改…' }))
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith('network')
   })
 })
 

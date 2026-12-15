@@ -4,6 +4,7 @@ use tempfile::TempDir;
 fn appearance(accent_color: &str, interface_font: &str) -> AppSettings {
     AppSettings {
         general: GeneralSettings::default(),
+        network: NetworkSettings::default(),
         mail: MailSettings::default(),
         security: SecuritySettings::default(),
         layout: LayoutSettings::default(),
@@ -819,8 +820,9 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
         value,
         serde_json::json!({
             "settings": {
-                "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
+                "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
+                "network": { "route": { "kind": "system" } },
                 "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
@@ -884,7 +886,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "translation": {
                     "provider": "microsoftFree",
                     "microsoftRegion": "",
-                    "route": { "kind": "direct" },
+                    "route": { "kind": "inherit" },
                     "targetLanguage": "auto",
                     "suggest": true,
                     "neverSuggest": [],
@@ -2980,7 +2982,7 @@ fn proxy_as(username: &str) -> ServiceRoute {
             port,
             username: username.into(),
         },
-        ServiceRoute::Direct => unreachable!(),
+        ServiceRoute::Inherit | ServiceRoute::Direct => unreachable!(),
     }
 }
 
@@ -2996,7 +2998,7 @@ fn translation_defaults_use_the_keyless_service_and_stay_private() {
         Some(TranslationProviderId::MicrosoftFree)
     );
     assert_eq!(defaults.consented_provider, None);
-    assert_eq!(defaults.route, ServiceRoute::Direct);
+    assert_eq!(defaults.route, ServiceRoute::Inherit);
     assert_eq!(defaults.target_language, "auto");
     assert!(defaults.suggest && !defaults.include_quotes);
     assert!(defaults.never_suggest.is_empty() && defaults.always_translate.is_empty());
@@ -3250,7 +3252,7 @@ fn a_hand_edited_translation_section_falls_back_per_field() {
     assert_eq!(t.provider, Some(TranslationProviderId::MicrosoftFree));
     assert_eq!(t.consented_provider, Some(TranslationProviderId::Deepl));
     assert_eq!(t.microsoft_region, "");
-    assert_eq!(t.route, ServiceRoute::Direct);
+    assert_eq!(t.route, ServiceRoute::Inherit);
     assert_eq!(t.target_language, "auto");
     assert!(!t.suggest, "a valid field keeps its value");
     assert!(!t.include_quotes);
@@ -3987,4 +3989,175 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         vec!["ok@example.com"]
     );
     assert!(repaired.settings.security.trusted_image_domains.is_empty());
+}
+
+#[test]
+fn network_settings_validate_repair_and_migrate_legacy_service_routes() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.network.route,
+        DefaultNetworkRoute::System
+    );
+
+    // Invalid custom proxy host/port/username are rejected with field names.
+    for (route, expected_field) in [
+        (
+            DefaultNetworkRoute::Custom {
+                proxy_kind: ProxyKind::Socks5,
+                host: "bad host".into(),
+                port: 1080,
+                username: String::new(),
+                image_proxy_dns: false,
+            },
+            "network.route.host",
+        ),
+        (
+            DefaultNetworkRoute::Custom {
+                proxy_kind: ProxyKind::HttpConnect,
+                host: "proxy.internal".into(),
+                port: 0,
+                username: String::new(),
+                image_proxy_dns: false,
+            },
+            "network.route.port",
+        ),
+        (
+            DefaultNetworkRoute::Custom {
+                proxy_kind: ProxyKind::Socks5,
+                host: "proxy.internal".into(),
+                port: 1080,
+                username: "bad\nuser".into(),
+                image_proxy_dns: false,
+            },
+            "network.route.username",
+        ),
+    ] {
+        let err = store
+            .patch(SettingsPatch {
+                network: Some(NetworkSettings { route }),
+                ..SettingsPatch::default()
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Validation);
+        assert_eq!(err.field.as_deref(), Some(expected_field));
+    }
+
+    // Valid custom proxy saves and reloads cleanly.
+    let saved = store
+        .patch(SettingsPatch {
+            network: Some(NetworkSettings {
+                route: DefaultNetworkRoute::Custom {
+                    proxy_kind: ProxyKind::Socks5,
+                    host: "127.0.0.1".into(),
+                    port: 7890,
+                    username: "alice".into(),
+                    image_proxy_dns: true,
+                },
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(
+        saved.settings.network.route,
+        DefaultNetworkRoute::Custom {
+            proxy_kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 7890,
+            username: "alice".into(),
+            image_proxy_dns: true,
+        }
+    );
+
+    // Pre-network settings.json migrates legacy direct translation & AI routes to inherit,
+    // while keeping explicit custom proxies untouched.
+    let legacy_direct = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "translation": { "route": { "kind": "direct" } },
+            "ai": { "route": { "kind": "direct" } }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        legacy_direct.to_string(),
+    )
+    .unwrap();
+    let migrated = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!migrated.recovered);
+    assert_eq!(migrated.settings.network.route, DefaultNetworkRoute::System);
+    assert_eq!(migrated.settings.translation.route, ServiceRoute::Inherit);
+    assert_eq!(migrated.settings.ai.route, ServiceRoute::Inherit);
+
+    let legacy_proxy = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "translation": {
+                "route": { "kind": "proxy", "proxyKind": "httpConnect", "host": "127.0.0.1", "port": 8080, "username": "" }
+            },
+            "ai": {
+                "route": { "kind": "proxy", "proxyKind": "socks5", "host": "127.0.0.1", "port": 1080, "username": "bob" }
+            }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        legacy_proxy.to_string(),
+    )
+    .unwrap();
+    let kept_proxy = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(matches!(
+        kept_proxy.settings.translation.route,
+        ServiceRoute::Proxy { port: 8080, .. }
+    ));
+    assert!(matches!(
+        kept_proxy.settings.ai.route,
+        ServiceRoute::Proxy { port: 1080, .. }
+    ));
+
+    // Once the `network` key exists, an explicit `direct` choice on translation / AI is preserved.
+    let explicit_direct = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "network": { "route": { "kind": "system" } },
+            "translation": { "route": { "kind": "direct" } },
+            "ai": { "route": { "kind": "direct" } }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        explicit_direct.to_string(),
+    )
+    .unwrap();
+    let preserved = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(preserved.settings.translation.route, ServiceRoute::Direct);
+    assert_eq!(preserved.settings.ai.route, ServiceRoute::Direct);
+
+    // Hand-edited broken network section falls back cleanly to System without recovering the whole file.
+    let damaged = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "network": { "route": { "kind": "custom", "proxyKind": "socks5", "host": "bad host", "port": 0 } }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        damaged.to_string(),
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired.recovered);
+    assert_eq!(repaired.settings.network.route, DefaultNetworkRoute::System);
 }

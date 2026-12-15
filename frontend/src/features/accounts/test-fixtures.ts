@@ -55,7 +55,8 @@ export function exampleSyncState(overrides: Partial<AccountSyncState> = {}): Acc
 }
 
 export function testClient(rows: Account[] = [], startup: StartupStatus = { state: 'ready', revision: 1 }) {
-  let preferences: import('@/generated/accounts').AppSettings = { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
+  let preferences: import('@/generated/accounts').AppSettings = { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
+  let networkProxyPasswordConfigured = false
   let settingsRevision = 0
   let autostart = { enabled: false, available: true }
   let defaultMailClient = { isDefault: false, available: true, opensSystemSettings: false }
@@ -82,6 +83,21 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     reauthorizeOAuthAccount: vi.fn<MailxClient['reauthorizeOAuthAccount']>().mockResolvedValue({ sessionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' }),
     updateConnection: vi.fn<MailxClient['updateConnection']>().mockImplementation(async ({ accountId, expectedRevision }) => ({ ...(rows.find((row) => row.id === accountId) ?? exampleAccount()), revision: expectedRevision + 1 })),
     updateProfile: vi.fn<MailxClient['updateProfile']>().mockImplementation(async ({ accountId, profile }) => ({ ...(rows.find((row) => row.id === accountId) ?? exampleAccount()), ...profile, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null })),
+    updateAccountRoute: vi.fn<MailxClient['updateAccountRoute']>().mockImplementation(async ({ accountId, expectedRevision, route }) => {
+      const base = rows.find((row) => row.id === accountId) ?? exampleAccount()
+      const nextRoute: Account['route'] = route.kind === 'custom'
+        ? {
+            kind: 'custom',
+            proxyKind: route.proxyKind,
+            host: route.host,
+            port: route.port,
+            dns: route.dns,
+            imageProxyDns: Boolean(route.imageProxyDns && route.confirmImageProxyDns),
+            authentication: route.authentication ? { username: route.authentication.username, passwordConfigured: true, trust: 'trusted' } : null,
+          }
+        : { kind: route.kind }
+      return { ...base, revision: expectedRevision + 1, route: nextRoute, routeRevision: base.routeRevision + 1 }
+    }),
     removeAccount: vi.fn<MailxClient['removeAccount']>().mockImplementation(async ({ accountId }) => ({ accountId, draftIds: [], credentialsPending: false })),
     onAccountRemoved: vi.fn<MailxClient['onAccountRemoved']>().mockReturnValue(() => undefined),
     verifyAccountConnection: vi.fn<MailxClient['verifyAccountConnection']>().mockImplementation(async (accountId, revision) => ({
@@ -285,6 +301,15 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
       settingsRevision += 1
       return settingsSnapshot()
     }),
+    networkProxyPassword: vi.fn<MailxClient['networkProxyPassword']>().mockImplementation(async () => ({ configured: networkProxyPasswordConfigured })),
+    setNetworkProxyPassword: vi.fn<MailxClient['setNetworkProxyPassword']>().mockImplementation(async () => {
+      networkProxyPasswordConfigured = true
+      return { configured: true }
+    }),
+    removeNetworkProxyPassword: vi.fn<MailxClient['removeNetworkProxyPassword']>().mockImplementation(async () => {
+      networkProxyPasswordConfigured = false
+      return { configured: false }
+    }),
     pickDownloadDirectory: vi.fn<MailxClient['pickDownloadDirectory']>().mockImplementation(async () => {
       const hadDirectory = Boolean(preferences.general.downloadDirectory)
       preferences = {
@@ -469,9 +494,9 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     e2eeSyncStatus: vi.fn<MailxClient['e2eeSyncStatus']>().mockResolvedValue({
       phase: 'unconfigured',
       autoSync: true,
-      categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true },
+      categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true, networkRoutes: false },
       backend: null,
-      route: { kind: 'direct' },
+      route: { kind: 'inherit' },
       routePasswordConfigured: false,
       deviceId: null,
       vaultId: null,

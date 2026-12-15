@@ -11,8 +11,8 @@ use tokio::runtime::Handle;
 use crate::accounts::AccountService;
 use crate::accounts::outbox::SendPlan;
 use crate::accounts::types::{
-    Account, AccountRemoval, CreateAccountRequest, RemoveAccountRequest, UpdateConnectionRequest,
-    UpdateProfileRequest,
+    Account, AccountRemoval, CreateAccountRequest, RemoveAccountRequest, UpdateAccountRouteRequest,
+    UpdateConnectionRequest, UpdateProfileRequest,
 };
 use crate::drafts::attachments::{
     AddAttachmentRequest, AttachmentOrigin, AttachmentPolicy, InlineImage, RemoveAttachmentRequest,
@@ -34,7 +34,7 @@ use crate::send::types::{
     ResolveUnknownRequest, UnknownResolution,
 };
 use crate::send::{OutboxManager, SendConfig};
-use crate::settings::{SettingsStore, SyncWindow};
+use crate::settings::{NetworkSettings, SettingsStore, SyncWindow};
 use crate::storage::outbox::Changed;
 use crate::sync::backfill::{AccountBackfillTask, BackfillControlAction};
 use crate::sync::bodies::BodyManager;
@@ -102,6 +102,13 @@ pub use verification_codes::{
     VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
     VerificationCodeStatus,
 };
+
+/// Whether a password is stored for the global custom proxy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkProxyPasswordState {
+    pub configured: bool,
+}
 
 /// How long after an accepted send the account's sync is woken once to pick
 /// up the server's Sent copy (sending.md section 9.6).
@@ -240,6 +247,13 @@ impl MailxCore {
             Arc::new(std::sync::RwLock::new(Arc::new(SettingsStore::open(path)?)));
         let mut service = AccountService::open(path, secrets.clone())?;
         service.set_diagnostics(events.diagnostics());
+        let initial_settings = shared_settings
+            .read()
+            .ok()
+            .and_then(|s| s.get().ok())
+            .map(|snap| snap.settings)
+            .unwrap_or_default();
+        service.set_default_route(initial_settings.network.route.clone());
         let readers = Arc::new(crate::accounts::ReadServicePool::open(
             path,
             &service,
@@ -276,12 +290,7 @@ impl MailxCore {
             runtime.clone(),
             events.clone(),
         ));
-        let initial_mail = shared_settings
-            .read()
-            .ok()
-            .and_then(|s| s.get().ok())
-            .map(|snap| snap.settings.mail)
-            .unwrap_or_default();
+        let initial_mail = initial_settings.mail;
         sync.set_global_sync_window(initial_mail.sync_window);
         let mark_read_on_archive_or_delete = Arc::new(std::sync::atomic::AtomicBool::new(
             initial_mail.mark_read_on_archive_or_delete,
@@ -398,9 +407,110 @@ impl MailxCore {
     /// Binds the host's canonical `SettingsStore` so E2EE sync shares its
     /// in-memory snapshot and monotonic revision counter.
     pub fn attach_settings_store(&self, store: Arc<SettingsStore>) {
+        let initial_network = store.get().ok().map(|snap| snap.settings.network);
         if let Ok(mut guard) = self.settings.write() {
             *guard = store;
         }
+        if let Some(network) = initial_network {
+            let _ = self.apply_network_settings(network);
+        }
+    }
+
+    pub(crate) fn resolve_default_net_route(
+        &self,
+        for_images: bool,
+    ) -> Result<crate::net::NetRoute, AppError> {
+        self.read_accounts()?
+            .resolve_default_net_route_app(for_images)
+    }
+
+    /// Updates the global default route and immediately restarts workers for
+    /// all accounts inheriting the application default route.
+    pub fn apply_network_settings(&self, network: NetworkSettings) -> Result<bool, AppError> {
+        crate::net::system_proxy::invalidate_cache();
+        let changed = {
+            let service = self.accounts()?;
+            service.set_default_route(network.route)
+        };
+        if !changed {
+            return Ok(false);
+        }
+        self.restart_inheriting_accounts()?;
+        Ok(true)
+    }
+
+    fn restart_inheriting_accounts(&self) -> Result<(), AppError> {
+        let inheriting: Vec<Account> = {
+            let mut service = self.accounts()?;
+            let accounts: Vec<Account> = service
+                .list()?
+                .into_iter()
+                .filter(|account| {
+                    account.connection.backend() != crate::accounts::backend::MailBackend::Local
+                        && matches!(account.route, crate::accounts::types::RouteConfig::Inherit)
+                })
+                .collect();
+            for account in &accounts {
+                let _ = self.bodies.restart(&account.id, &mut service);
+                self.previews.restart(&account.id);
+            }
+            accounts
+        };
+        for account in &inheriting {
+            Self::start_workers(&self.sync, &self.pop3, &self.outbox, account);
+            self.outbox.wake(&account.id);
+            self.verification.invalidate(&account.id);
+        }
+        Ok(())
+    }
+
+    pub fn network_proxy_password(&self) -> Result<NetworkProxyPasswordState, AppError> {
+        let configured = self
+            .translation
+            .secrets
+            .get(crate::settings::NETWORK_PROXY_PASSWORD_SECRET)?
+            .is_some();
+        Ok(NetworkProxyPasswordState { configured })
+    }
+
+    pub fn set_network_proxy_password(
+        &self,
+        password: crate::secrets::SecretValue,
+    ) -> Result<NetworkProxyPasswordState, AppError> {
+        let text = password.expose_secret();
+        if text.is_empty()
+            || text.len() > crate::accounts::MAX_SECRET_BYTES
+            || text.chars().any(char::is_control)
+        {
+            return Err(AppError::validation("network.route.password"));
+        }
+        self.translation
+            .secrets
+            .set(crate::settings::NETWORK_PROXY_PASSWORD_SECRET, &password)?;
+        crate::net::system_proxy::invalidate_cache();
+        self.accounts()?.bump_default_route_revision();
+        self.restart_inheriting_accounts()?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_NETWORK,
+            "default",
+            false,
+        );
+        self.network_proxy_password()
+    }
+
+    pub fn remove_network_proxy_password(&self) -> Result<NetworkProxyPasswordState, AppError> {
+        self.translation
+            .secrets
+            .delete(crate::settings::NETWORK_PROXY_PASSWORD_SECRET)?;
+        crate::net::system_proxy::invalidate_cache();
+        self.accounts()?.bump_default_route_revision();
+        self.restart_inheriting_accounts()?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_NETWORK,
+            "default",
+            true,
+        );
+        self.network_proxy_password()
     }
 
     /// Accessor for the E2EE sync & backup manager.
@@ -446,6 +556,9 @@ impl MailxCore {
         }
         if patch.now.is_some() {
             self.notify_e2ee_dirty(record_kinds::PREF_NOW, "singleton", false);
+        }
+        if patch.network.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_NETWORK, "singleton", false);
         }
     }
 
@@ -897,6 +1010,38 @@ impl MailxCore {
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
         // Queued mail follows the new route and credentials on its next
         // attempt; a changed address fails the unsent items.
+        self.outbox.wake(&account.id);
+        self.verification.invalidate(&account.id);
+        if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SECRET_ACCOUNT,
+                &account.id,
+                false,
+            );
+        }
+        body_restart?;
+        Ok(account)
+    }
+
+    /// Replaces only an account's network route and immediately restarts its
+    /// background workers. Works for all non-local backends including OAuth2.
+    pub fn update_account_route(
+        &self,
+        request: UpdateAccountRouteRequest,
+    ) -> Result<Account, AppError> {
+        let (account, body_restart) = {
+            let mut service = self.accounts()?;
+            let account = service.update_route(request)?;
+            let body_restart = self.bodies.restart(&account.id, &mut service);
+            self.previews.restart(&account.id);
+            (account, body_restart)
+        };
+        Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
         self.outbox.wake(&account.id);
         self.verification.invalidate(&account.id);
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {

@@ -13,14 +13,16 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
-import type { AiModelRef, AiState, TranslationKeyState, TranslationProviderId, TranslationProxyPasswordState, TranslationSettings } from '@/generated/accounts'
+import type { AiModelRef, AiState, DefaultNetworkRoute, TranslationKeyState, TranslationProviderId, TranslationSettings } from '@/generated/accounts'
 import { AI_PROVIDER, COMMON_LANGUAGES, KEYED_PROVIDERS, KEYLESS_PROVIDERS, languageName, nativeLanguageName, needsKey, TRANSLATION_PROVIDER_NAMES, TRANSLATION_TARGETS } from '@/features/mail/translation/languages'
 import type { MailxClient } from '@/lib/mailx-client'
 import { aiKeys, translationKeys } from '@/lib/query-client'
 import { ModelList } from './ai-model-picker'
 import { translationTarget, useAiState } from './ai-queries'
 import { TranslationThinkingRow } from './thinking-settings'
-import { ProxyPasswordFields, ProxyRows, StoredSecretRow } from './proxy-rows'
+import { StoredSecretRow } from './proxy-rows'
+import { formatServiceRouteSummary } from './route-summary'
+import type { SettingsSection } from './settings-dialog'
 import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateTranslation } from './settings-queries'
 
@@ -31,24 +33,25 @@ const AUTO = 'auto'
 
 type Update = ReturnType<typeof useUpdateTranslation>
 
-export function TranslationPane({ client, onNavigate }: { client: MailxClient; onNavigate?: (section: 'ai') => void }) {
+export function TranslationPane({ client, onNavigate }: { client: MailxClient; onNavigate?: (section: SettingsSection) => void }) {
   useTranslation()
   const settings = useSettings(client)
   const update = useUpdateTranslation(client)
   if (settings.isPending) return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
   if (settings.isError) return <SettingsLoadError error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
   const translation = settings.data.settings.translation
+  const defaultNetworkRoute = settings.data.settings.network.route
   return <SettingsPage>
     <ServiceGroup client={client} translation={translation} update={update} onNavigate={onNavigate} />
     <TranslateGroup translation={translation} update={update} />
     <ForeignGroup translation={translation} update={update} />
     <SavedGroup client={client} />
-    {/* A model is reached through its AI connection, with that connection's key and proxy. */}
-    {translation.provider !== AI_PROVIDER && <AdvancedGroup client={client} translation={translation} update={update} />}
+    {/* A model is reached through its AI connection, with that connection's key and route. */}
+    {translation.provider !== AI_PROVIDER && <AdvancedGroup translation={translation} defaultRoute={defaultNetworkRoute} onNavigate={onNavigate} />}
   </SettingsPage>
 }
 
-function ServiceGroup({ client, translation, update, onNavigate }: { client: MailxClient; translation: TranslationSettings; update: Update; onNavigate?: (section: 'ai') => void }) {
+function ServiceGroup({ client, translation, update, onNavigate }: { client: MailxClient; translation: TranslationSettings; update: Update; onNavigate?: (section: SettingsSection) => void }) {
   useTranslation()
   const ai = useAiState(client, translation.provider === AI_PROVIDER)
   const keys = useQuery({ queryKey: translationKeys.keys(), queryFn: () => client.translationKeys() })
@@ -96,7 +99,7 @@ function ServiceGroup({ client, translation, update, onNavigate }: { client: Mai
 }
 
 /** Which model translates: the AI settings' own choice for translation, or whatever the default model is. */
-function ModelRow({ client, ai, onNavigate }: { client: MailxClient; ai: AiState; onNavigate?: (section: 'ai') => void }) {
+function ModelRow({ client, ai, onNavigate }: { client: MailxClient; ai: AiState; onNavigate?: (section: SettingsSection) => void }) {
   useTranslation()
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
@@ -182,26 +185,23 @@ function TestRow({ client, configured, keyless }: { client: MailxClient; configu
   </SettingsRow>
 }
 
-/** The connection is the only advanced setting for now; most people never open this, so it says where it points while folded. */
-function AdvancedGroup({ client, translation, update }: { client: MailxClient; translation: TranslationSettings; update: Update }) {
+/** Shows the active translation route while keeping detailed editing unified in Settings -> Network. */
+function AdvancedGroup({ translation, defaultRoute, onNavigate }: {
+  translation: TranslationSettings
+  defaultRoute: DefaultNetworkRoute
+  onNavigate?: (section: SettingsSection) => void
+}) {
   useTranslation()
-  const { route } = translation
-  const summary = route.kind === 'proxy' ? t('settings:translationAdvancedProxy', { host: route.host, port: route.port }) : t('settings:translationNetworkDirect')
+  const summary = formatServiceRouteSummary(translation.route, defaultRoute)
   return <SettingsDisclosure title={t('settings:translationAdvanced')} summary={summary}>
-    <ProxyRows idPrefix="translation" route={route} networkDescription={t('settings:translationNetworkDescription')}
-      onRouteChange={(next) => update.mutate({ route: next })} password={(hasUsername) => <ProxyPasswordRow client={client} hasUsername={hasUsername} />} />
-    <SettingsSaveError update={update} fields={['route']} />
+    <SettingsRow label={t('settings:translationNetwork')} description={summary}>
+      {onNavigate && (
+        <Button variant="outline" size="sm" onClick={() => onNavigate('network')}>
+          {t('settings:networkOpenInNetwork')}
+        </Button>
+      )}
+    </SettingsRow>
   </SettingsDisclosure>
-}
-
-/** Stored apart from the settings and never read back; without a username it would not be used, so it cannot be set. */
-function ProxyPasswordRow({ client, hasUsername }: { client: MailxClient; hasUsername: boolean }) {
-  useTranslation()
-  const queryClient = useQueryClient()
-  const state = useQuery({ queryKey: translationKeys.proxyPassword(), queryFn: () => client.translationProxyPassword() })
-  const publish = (next: TranslationProxyPasswordState) => queryClient.setQueryData(translationKeys.proxyPassword(), next)
-  return <ProxyPasswordFields id="translation.proxyPassword" hasUsername={hasUsername} configured={state.data?.configured ?? false}
-    onSave={(value) => client.setTranslationProxyPassword(value).then(publish)} onRemove={() => client.removeTranslationProxyPassword().then(publish)} />
 }
 
 function TranslateGroup({ translation, update }: { translation: TranslationSettings; update: Update }) {

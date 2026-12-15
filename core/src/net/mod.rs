@@ -22,6 +22,7 @@ pub(crate) mod images;
 #[cfg(test)]
 mod live_tls;
 mod proxy;
+pub(crate) mod system_proxy;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -58,7 +59,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> MailStream for T {}
 
 pub(crate) type BoxedStream = Box<dyn MailStream>;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ProxyRoute {
     pub kind: ProxyKind,
     pub host: String,
@@ -66,13 +67,53 @@ pub(crate) struct ProxyRoute {
     pub auth: Option<(String, SecretValue)>,
 }
 
-/// How to reach a server. `None` connects directly.
-#[derive(Debug, Default)]
+/// How to reach a server. `Default` connects directly.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct NetRoute {
     pub proxy: Option<ProxyRoute>,
-    /// Explicit account consent for HTTPS image target DNS at this proxy.
+    /// Resolve static OS proxy + bypass rules dynamically per target `(host, port)`.
+    pub system_proxy: bool,
+    /// Consent for remote image target DNS at the active proxy.
     /// Mail protocol connections do not consume this image-only permission.
     pub image_proxy_dns: bool,
+    /// Test-only deterministic OS proxy snapshot override (race-free across parallel tests).
+    #[cfg(test)]
+    pub system_proxy_override: Option<Arc<system_proxy::SystemProxyConfig>>,
+}
+
+impl NetRoute {
+    /// Route that follows OS static proxy settings (with automatic loopback bypass
+    /// and Hosted-mode direct bypass).
+    pub(crate) fn system(for_images: bool) -> Self {
+        Self {
+            proxy: None,
+            system_proxy: true,
+            image_proxy_dns: for_images,
+            #[cfg(test)]
+            system_proxy_override: None,
+        }
+    }
+
+    /// Resolves the effective proxy for `(host, port)` under `policy`.
+    /// Returns `None` when the connection should go direct.
+    pub(crate) fn resolve_proxy_for(
+        &self,
+        host: &str,
+        port: u16,
+        policy: &OutboundPolicy,
+    ) -> Option<ProxyRoute> {
+        if let Some(proxy) = &self.proxy {
+            return Some(proxy.clone());
+        }
+        if !self.system_proxy || matches!(policy, OutboundPolicy::Hosted { .. }) {
+            return None;
+        }
+        #[cfg(test)]
+        if let Some(override_cfg) = &self.system_proxy_override {
+            return override_cfg.resolve_for_target(host, port);
+        }
+        system_proxy::resolve_for_target(host, port)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,7 +277,8 @@ async fn connect_with_policy(
     policy: &OutboundPolicy,
 ) -> Result<BoxedStream, NetError> {
     let attempt = async {
-        let Some(proxy) = &route.proxy else {
+        let resolved_proxy = route.resolve_proxy_for(host, port, policy);
+        let Some(proxy) = resolved_proxy.as_ref() else {
             return policy
                 .connect_tcp(host, port)
                 .await
@@ -805,11 +847,96 @@ mod tests {
                 port: 1080,
                 auth: None,
             }),
-            image_proxy_dns: false,
+            ..NetRoute::default()
         };
         let err = connect_with_policy(&proxied, "imap.example.com", 993, &policy)
             .await
             .unwrap_err();
+        assert!(matches!(err, NetError::Proxy(_)), "{err:?}");
+
+        // Hosted policy always ignores OS system proxy settings.
+        let mut system_route = NetRoute::system(false);
+        system_route.system_proxy_override = Some(Arc::new(system_proxy::SystemProxyConfig {
+            socks: Some(system_proxy::SystemProxyEntry {
+                kind: ProxyKind::Socks5,
+                host: "127.0.0.1".into(),
+                port: 1080,
+                auth: None,
+            }),
+            ..system_proxy::SystemProxyConfig::default()
+        }));
+        assert!(
+            system_route
+                .resolve_proxy_for("imap.example.com", 993, &policy)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn system_proxy_tunnels_external_hosts_and_never_falls_back_on_proxy_failure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = upstream.accept().await.unwrap();
+            stream.write_all(b"ok").await.unwrap();
+        });
+
+        let (socks_port, record) = test_support::fake_socks5(upstream_port).await;
+        let mut route = NetRoute::system(false);
+        route.system_proxy_override = Some(Arc::new(system_proxy::SystemProxyConfig {
+            socks: Some(system_proxy::SystemProxyEntry {
+                kind: ProxyKind::Socks5,
+                host: "127.0.0.1".into(),
+                port: socks_port,
+                auth: None,
+            }),
+            bypass: vec!["*.corp.local".into()],
+            ..system_proxy::SystemProxyConfig::default()
+        }));
+
+        let mut stream = connect_with_policy(
+            &route,
+            "imap.example.invalid",
+            993,
+            &OutboundPolicy::AllowAll,
+        )
+        .await
+        .unwrap();
+        let mut buf = [0u8; 2];
+        stream.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ok");
+        assert!(record.lock().unwrap()[0].contains("imap.example.invalid:993"));
+        server.await.unwrap();
+
+        // Bypassed host resolves directly (None).
+        assert!(
+            route
+                .resolve_proxy_for("mail.corp.local", 993, &OutboundPolicy::AllowAll)
+                .is_none()
+        );
+
+        // Dead OS proxy returns NetError::Proxy and NEVER falls back to direct TCP.
+        let dead = test_support::dead_port().await;
+        route.system_proxy_override = Some(Arc::new(system_proxy::SystemProxyConfig {
+            https: Some(system_proxy::SystemProxyEntry {
+                kind: ProxyKind::HttpConnect,
+                host: "127.0.0.1".into(),
+                port: dead,
+                auth: None,
+            }),
+            ..system_proxy::SystemProxyConfig::default()
+        }));
+        let err = connect_with_policy(
+            &route,
+            "imap.example.invalid",
+            993,
+            &OutboundPolicy::AllowAll,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, NetError::Proxy(_)), "{err:?}");
     }
 

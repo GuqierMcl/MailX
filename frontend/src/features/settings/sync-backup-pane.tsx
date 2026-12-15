@@ -31,6 +31,8 @@ import { e2eeSyncKeys, invalidateSyncedCaches } from '@/lib/query-client'
 import { recoveryKeyText } from '@/lib/recovery-key'
 import { cn } from '@/lib/utils'
 import { ProxyPasswordFields, ProxyRows } from './proxy-rows'
+import { formatServiceRouteSummary } from './route-summary'
+import { useSettings } from './settings-queries'
 import {
   SettingsDisclosure,
   SettingsGroup,
@@ -385,6 +387,7 @@ const PROVIDER_BUTTONS: {
 
 export function SyncBackupPane({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
+  const settings = useSettings(client)
   const queryClient = useQueryClient()
   const statusQuery = useQuery({
     queryKey: e2eeSyncKeys.status(),
@@ -405,7 +408,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   // One-step provider setup modal state
   const [providerModalKind, setProviderModalKind] = useState<E2eeBackendKind | null>(null)
   const [modalForm, setModalForm] = useState<BackendFormState>(() => emptyBackendForm(null))
-  const [modalRoute, setModalRoute] = useState<ServiceRoute>({ kind: 'direct' })
+  const [modalRoute, setModalRoute] = useState<ServiceRoute>({ kind: 'inherit' })
   const [modalRoutePassword, setModalRoutePassword] = useState<SecretUpdate>({ action: 'keep' })
   const [modalPassphrase, setModalPassphrase] = useState('')
   const [modalPassphraseConfirm, setModalPassphraseConfirm] = useState('')
@@ -1441,6 +1444,19 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             onCheckedChange={(checked) => toggleCategory('preferences', checked)}
           />
         </SettingsRow>
+
+        <SettingsRow
+          label={t('syncBackup.catNetworkRoutes')}
+          description={t('syncBackup.catNetworkRoutesDesc')}
+          htmlFor="e2ee-cat-network-routes"
+        >
+          <Switch
+            id="e2ee-cat-network-routes"
+            checked={status.categories.networkRoutes}
+            disabled={busy}
+            onCheckedChange={(checked) => toggleCategory('networkRoutes', checked)}
+          />
+        </SettingsRow>
       </SettingsGroup>
 
       {/* One-Step Cloud Provider Setup Modal */}
@@ -1980,11 +1996,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             {/* Collapsed Sync-Dedicated Proxy Configuration */}
             <SettingsDisclosure
               title={t('syncBackup.networkDisclosureTitle')}
-              summary={
-                modalRoute.kind === 'direct'
-                  ? t('translationNetworkDirect')
-                  : `${modalRoute.proxyKind.toUpperCase()} ${modalRoute.host}:${modalRoute.port}`
-              }
+              summary={formatServiceRouteSummary(modalRoute, settings.data?.settings.network.route)}
             >
               <ProxyRows
                 idPrefix="e2eeSync"

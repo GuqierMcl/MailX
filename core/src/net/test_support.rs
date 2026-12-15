@@ -68,22 +68,35 @@ pub(crate) async fn fake_http_connect(upstream: u16) -> (u16, Arc<Mutex<Vec<Stri
     let requests = Arc::new(Mutex::new(Vec::new()));
     let record = requests.clone();
     tokio::spawn(async move {
-        let (client, _) = listener.accept().await.unwrap();
-        let mut client = BufReader::new(client);
-        let mut line = String::new();
-        client.read_line(&mut line).await.unwrap();
-        record.lock().unwrap().push(line.trim_end().to_owned());
-        while line != "\r\n" {
-            line.clear();
-            client.read_line(&mut line).await.unwrap();
+        while let Ok((client, _)) = listener.accept().await {
+            let record = record.clone();
+            tokio::spawn(async move {
+                let mut client = BufReader::new(client);
+                let mut line = String::new();
+                if client.read_line(&mut line).await.is_err() || line.is_empty() {
+                    return;
+                }
+                record.lock().unwrap().push(line.trim_end().to_owned());
+                while line != "\r\n" {
+                    line.clear();
+                    if client.read_line(&mut line).await.is_err() || line.is_empty() {
+                        return;
+                    }
+                }
+                let Ok(mut server) = TcpStream::connect(("127.0.0.1", upstream)).await else {
+                    return;
+                };
+                if client
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let _ = tokio::io::copy_bidirectional(client.get_mut(), &mut server).await;
+            });
         }
-        let mut server = TcpStream::connect(("127.0.0.1", upstream)).await.unwrap();
-        client
-            .get_mut()
-            .write_all(b"HTTP/1.1 200 OK\r\n\r\n")
-            .await
-            .unwrap();
-        let _ = tokio::io::copy_bidirectional(client.get_mut(), &mut server).await;
     });
     (port, requests)
 }
@@ -98,6 +111,7 @@ pub(crate) fn proxy_route(kind: ProxyKind, port: u16) -> NetRoute {
             port,
             auth: None,
         }),
+        ..NetRoute::default()
     }
 }
 

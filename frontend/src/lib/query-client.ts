@@ -60,6 +60,13 @@ export const settingsKeys = {
   all: ['settings'] as const,
 }
 
+/** Global network proxy password presence and accounts summary. */
+export const networkKeys = {
+  all: ['network'] as const,
+  proxyPassword: () => [...networkKeys.all, 'proxy-password'] as const,
+  accountsSummary: () => [...networkKeys.all, 'accounts-summary'] as const,
+}
+
 /** Global email signatures and per-account defaults; refreshed on edit or host broadcast. */
 export const signatureKeys = {
   all: ['signatures'] as const,
@@ -148,4 +155,5 @@ export function invalidateSyncedCaches(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: contactKeys.all })
   void queryClient.invalidateQueries({ queryKey: aiKeys.all })
   void queryClient.invalidateQueries({ queryKey: translationKeys.all })
+  void queryClient.invalidateQueries({ queryKey: networkKeys.all })
 }

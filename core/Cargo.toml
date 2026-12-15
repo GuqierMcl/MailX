@@ -78,6 +78,9 @@ bip39 = { version = "3.0.0", features = ["zeroize"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.56"
+
 [target.'cfg(target_os = "android")'.dependencies]
 # Static OpenSSL build for the legacy-server TLS fallback on Android; iOS,
 # macOS and Windows use their built-in OS TLS stacks without OpenSSL.

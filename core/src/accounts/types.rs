@@ -536,6 +536,18 @@ pub struct UpdateProfileRequest {
     pub profile: AccountProfileInput,
 }
 
+/// Replaces only the network route of an existing non-local account without
+/// modifying mail credentials or server endpoints. Advances `revision` and
+/// `route_revision`, and works uniformly for OAuth2, IMAP/SMTP, POP3 and EWS.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateAccountRouteRequest {
+    pub account_id: String,
+    #[ts(type = "number")]
+    pub expected_revision: u32,
+    pub route: RouteInput,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CredentialTrust {

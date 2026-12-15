@@ -31,10 +31,14 @@ pub(crate) enum DraftConnectionPlan {
     },
 }
 
-pub(crate) fn route_from_input(mut input: RouteInput) -> Result<NetRoute, AppError> {
+pub(crate) fn route_from_input(
+    mut input: RouteInput,
+    default_route: NetRoute,
+) -> Result<NetRoute, AppError> {
     super::validate_route(&mut input)?;
     Ok(match input {
-        RouteInput::Direct | RouteInput::Inherit => NetRoute::default(),
+        RouteInput::Direct => NetRoute::default(),
+        RouteInput::Inherit => default_route,
         RouteInput::Custom {
             proxy_kind,
             host,
@@ -51,11 +55,15 @@ pub(crate) fn route_from_input(mut input: RouteInput) -> Result<NetRoute, AppErr
                     .map(|auth| Ok::<_, AppError>((auth.username, replacement(auth.password)?)))
                     .transpose()?,
             }),
+            ..NetRoute::default()
         },
     })
 }
 
-pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan, AppError> {
+pub(crate) fn prepare(
+    mut input: ConnectionInput,
+    default_route: NetRoute,
+) -> Result<DraftConnectionPlan, AppError> {
     validate_connection(&mut input)?;
     validate_create_secrets(&input)?;
     let AuthenticationInput::Password { credentials } = input.authentication else {
@@ -81,7 +89,7 @@ pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan,
             smtp_password.map(replacement).transpose()?,
         ),
     };
-    let route = route_from_input(input.route)?;
+    let route = route_from_input(input.route, default_route)?;
     Ok(match input.connection {
         super::MailConnection::ImapSmtp { imap, smtp } => DraftConnectionPlan::ImapSmtp {
             route,
@@ -178,7 +186,7 @@ mod tests {
             "smtpPassword":{"action":"replace","value":" smtp-secret "}
         });
         let DraftConnectionPlan::ImapSmtp { route, imap, smtp } =
-            prepare(connection(input)).unwrap()
+            prepare(connection(input), NetRoute::default()).unwrap()
         else {
             panic!("IMAP fixture")
         };
@@ -207,7 +215,9 @@ mod tests {
             let mut input = config(json!({"kind":"direct"}));
             input["authentication"] = authentication;
             assert_eq!(
-                prepare(connection(input)).err().unwrap(),
+                prepare(connection(input), NetRoute::default())
+                    .err()
+                    .unwrap(),
                 AppError::validation("authentication")
             );
         }
@@ -216,7 +226,9 @@ mod tests {
             "authentication":{"username":"proxy-user","password":{"action":"keep"}}
         }));
         assert_eq!(
-            prepare(connection(input)).err().unwrap(),
+            prepare(connection(input), NetRoute::default())
+                .err()
+                .unwrap(),
             AppError::validation("route.authentication")
         );
     }
@@ -228,7 +240,8 @@ mod tests {
             "imageProxyDns":true, "confirmImageProxyDns":true,
             "authentication":{"username":" proxy-user ","password":{"action":"replace","value":" proxy-secret "}}
         }));
-        let DraftConnectionPlan::ImapSmtp { route, .. } = prepare(connection(input)).unwrap()
+        let DraftConnectionPlan::ImapSmtp { route, .. } =
+            prepare(connection(input), NetRoute::default()).unwrap()
         else {
             panic!("IMAP fixture")
         };

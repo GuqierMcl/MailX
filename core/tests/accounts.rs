@@ -1588,3 +1588,77 @@ fn sender_name_rejects_header_injection_control_characters_and_long_values() {
         .unwrap();
     assert_eq!(created.sender_name.as_deref(), Some("Carol"));
 }
+
+#[test]
+fn update_route_updates_password_account_and_checks_revision() {
+    let (_directory, secrets, mut service) = setup();
+    let original = create(&mut service);
+    let initial_secrets = secrets.len();
+
+    // Update to a custom proxy with password without touching mail credentials.
+    let updated = service
+        .update_route(
+            serde_json::from_value(json!({
+                "accountId": original.id,
+                "expectedRevision": original.revision,
+                "route": {
+                    "kind": "custom",
+                    "proxyKind": "socks5",
+                    "host": "127.0.0.1",
+                    "port": 7890,
+                    "dns": "proxy",
+                    "imageProxyDns": true,
+                    "confirmImageProxyDns": true,
+                    "authentication": {
+                        "username": "proxy-user",
+                        "password": { "action": "replace", "value": "proxy-pass" }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(updated.revision, original.revision + 1);
+    assert_eq!(updated.route_revision, original.route_revision + 1);
+    assert_eq!(updated.default_route_revision, None);
+    assert!(matches!(
+        updated.route,
+        RouteConfig::Custom {
+            proxy_kind: ProxyKind::Socks5,
+            port: 7890,
+            image_proxy_dns: true,
+            ..
+        }
+    ));
+    assert_eq!(secrets.len(), initial_secrets + 1);
+
+    // Stale revision is rejected.
+    let conflict = service
+        .update_route(
+            serde_json::from_value(json!({
+                "accountId": original.id,
+                "expectedRevision": original.revision,
+                "route": { "kind": "inherit" }
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(conflict.code, ErrorCode::Conflict);
+
+    // Switching back to inherit retires the proxy password and preserves the mail secret.
+    let inherited = service
+        .update_route(
+            serde_json::from_value(json!({
+                "accountId": updated.id,
+                "expectedRevision": updated.revision,
+                "route": { "kind": "inherit" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(inherited.route, RouteConfig::Inherit);
+    assert_eq!(inherited.revision, updated.revision + 1);
+    assert_eq!(inherited.route_revision, updated.route_revision + 1);
+    assert!(inherited.default_route_revision.is_some());
+    assert_eq!(secrets.len(), initial_secrets);
+}

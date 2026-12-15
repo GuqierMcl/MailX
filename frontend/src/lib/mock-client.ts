@@ -187,9 +187,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       composeAssets: true,
       organize: true,
       preferences: true,
+      networkRoutes: false,
     },
     backend: null,
-    route: { kind: 'direct' },
+    route: { kind: 'inherit' },
     routePasswordConfigured: false,
     deviceId: 'dev_mocklocal',
     vaultId: null,
@@ -239,8 +240,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const localFolderWithName = (accountId: string, parentId: string | null, name: string, except?: string) =>
     folders.find((folder) => folder.accountId === accountId && folder.origin === 'local'
       && (folder.parentId ?? null) === parentId && folder.name.toLowerCase() === name.toLowerCase() && folder.id !== except)
+  let networkProxyPasswordValue: string | null = null
+  let defaultRouteRevision = 1
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -251,7 +254,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, profiles: mergeMockProfiles(value.settings.profiles), mail: { prefetchInboxBodies: value.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: value.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { prefetchInboxBodies: value.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: value.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           appearance: {
             ...DEFAULT_APPEARANCE,
@@ -1436,6 +1439,39 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       accounts[index] = { ...accounts[index], displayName, color: profile.color?.toLowerCase() || null, senderName: profile.senderName?.trim() || null, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null, updatedAt: new Date().toISOString() }
       return structuredClone(accounts[index])
     },
+    async updateAccountRoute({ accountId, expectedRevision, route }) {
+      const index = accounts.findIndex((row) => row.id === accountId)
+      if (index < 0) throw notFound()
+      const current = accounts[index]
+      if (current.authentication.kind === 'local') {
+        throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+      }
+      if (current.revision !== expectedRevision) {
+        throw new MailxClientError({ code: 'conflict', message: '配置已被修改，请重新加载后重试。', field: null })
+      }
+      const nextRoute: Account['route'] = route.kind === 'custom'
+        ? {
+          kind: 'custom',
+          proxyKind: route.proxyKind,
+          host: route.host.trim().toLowerCase(),
+          port: route.port,
+          dns: route.dns,
+          imageProxyDns: Boolean(route.imageProxyDns && route.confirmImageProxyDns),
+          authentication: route.authentication
+            ? { username: route.authentication.username, passwordConfigured: true, trust: 'trusted' }
+            : null,
+        }
+        : { kind: route.kind }
+      accounts[index] = {
+        ...current,
+        revision: current.revision + 1,
+        route: nextRoute,
+        routeRevision: current.routeRevision + 1,
+        defaultRouteRevision: nextRoute.kind === 'inherit' ? defaultRouteRevision : null,
+        updatedAt: new Date().toISOString(),
+      }
+      return structuredClone(accounts[index])
+    },
     async removeAccount({ accountId, expectedRevision }) {
       const receipt = removals.get(accountId)
       if (receipt) {
@@ -2453,7 +2489,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // Preview only: a model id containing "missing" is gone at the provider.
       if (config.provider === 'ai' && (aiTranslation ?? aiDefault)?.modelId.includes('missing')) throw aiFailure('aiModelNotFound')
       // Preview only: the keyless Google channel is out of reach without a proxy, as in mainland China.
-      if (config.provider === 'googleFree' && config.route.kind === 'direct') throw translationFailure('translationNetwork')
+      const translationHasProxy = config.route.kind === 'proxy'
+        || (config.route.kind === 'inherit' && settings.settings.network.route.kind === 'custom')
+      if (config.provider === 'googleFree' && !translationHasProxy) throw translationFailure('translationNetwork')
       const target = targetLanguage ?? resolvedTarget()
       // A newer request for the same message supersedes the running one.
       translationRuns.get(emailId)?.cancel()
@@ -2507,7 +2545,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       await new Promise((resolve) => setTimeout(resolve, IS_TEST_ENV ? 5 : 500))
       const { provider, route } = settings.settings.translation
       if (!provider || !providerReady(provider)) throw translationFailure('translationNotConfigured')
-      if (provider === 'googleFree' && route.kind === 'direct') throw translationFailure('translationNetwork')
+      const translationHasProxy = route.kind === 'proxy'
+        || (route.kind === 'inherit' && settings.settings.network.route.kind === 'custom')
+      if (provider === 'googleFree' && !translationHasProxy) throw translationFailure('translationNetwork')
       const key = translationSecrets.get(provider) ?? ''
       if (key.includes('bad')) throw translationFailure('translationKeyRejected')
       if (route.kind === 'proxy' && (route.host.includes('bad') || (route.username !== '' && proxyPassword?.includes('bad')))) throw translationFailure('translationProxy')
@@ -3619,7 +3659,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, profiles: mergeMockProfiles(next.settings.profiles), mail: { prefetchInboxBodies: next.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: next.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { prefetchInboxBodies: next.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: next.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }
@@ -3684,7 +3724,24 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return structuredClone({ ...settings, settings: { ...settings.settings, assistant: { ...settings.settings.assistant, consented: assistant.consent() } } })
       }
       // Browser tabs share a preview store, just as WebViews share the host store.
+      if (next.network) defaultRouteRevision += 1
       return navigator.locks ? navigator.locks.request('mailx.mock.settings', save) : save()
+    },
+    async networkProxyPassword() {
+      return { configured: networkProxyPasswordValue !== null }
+    },
+    async setNetworkProxyPassword(password) {
+      if (!password || /\p{Cc}/u.test(password)) {
+        throw new MailxClientError({ code: 'validation', field: 'network.route.password', message: '配置参数无效。' })
+      }
+      networkProxyPasswordValue = password
+      defaultRouteRevision += 1
+      return { configured: true }
+    },
+    async removeNetworkProxyPassword() {
+      networkProxyPasswordValue = null
+      defaultRouteRevision += 1
+      return { configured: false }
     },
     async pickDownloadDirectory() {
       readStoredSettings()

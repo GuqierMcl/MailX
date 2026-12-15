@@ -217,15 +217,17 @@ export function PasswordField({ id, label, value, onChange, canKeep, error, plac
  * the connection form and the browser sign-in step, which has no servers or
  * passwords to ask for.
  */
-export function RouteFields({ draft, change, error, oldProxyAuth }: {
+export function RouteFields({ draft, change, error, oldProxyAuth, embedded = false }: {
   draft: AccountDraft
   change<K extends keyof AccountDraft>(key: K, value: AccountDraft[K]): void
   error: ClientFailure | null
   /** The saved proxy login when editing; `null` for a new account. */
   oldProxyAuth: { passwordConfigured: boolean } | null
+  /** When inside a `SettingsDisclosure` card, omit the outer `SettingsGroup` card wrapper. */
+  embedded?: boolean
 }) {
   useTranslation()
-  return (<SettingsGroup title={t('accounts:networkRoute')} description={t('accounts:routeDescription')}>
+  const fields = (<>
               <Field>
                 <FieldLabel htmlFor="routeKind" className="text-sm leading-snug font-medium">{t('accounts:connectionMode')}</FieldLabel>
                 <Select value={draft.routeKind} onValueChange={(value) => {
@@ -267,7 +269,9 @@ export function RouteFields({ draft, change, error, oldProxyAuth }: {
                   <Switch id="imageProxyDns" checked={draft.imageProxyDns} onCheckedChange={(value) => change('imageProxyDns', value)} />
                 </Field>
               </>}
-          </SettingsGroup>)
+  </>)
+  if (embedded) return <FieldGroup>{fields}</FieldGroup>
+  return <SettingsGroup title={t('accounts:networkRoute')} description={t('accounts:routeDescription')}>{fields}</SettingsGroup>
 }
 
 /**
@@ -286,7 +290,7 @@ export function ConnectionForm({
   const credentialText = providerCredentialText(setup)
   const errorContext = !account && provider.preset ? { emailAddress: providerEmailRequired(provider) } : undefined
   const [draft, setDraft] = useState(() => resume ?? initialDraft(account, provider))
-  const [advanced, setAdvanced] = useState(!!account || !!resume)
+  const [advanced, setAdvanced] = useState(() => Boolean(resume) || (!setup && Boolean(account)))
   const [helpFailed, setHelpFailed] = useState(false)
   const [error, setError] = useState<ClientFailure | null>(initialError)
   const [testError, setTestError] = useState(false)

@@ -2705,6 +2705,7 @@ mod tests {
                     port: proxy_port,
                     auth: None,
                 }),
+                ..NetRoute::default()
             };
             let error = net::connect(&route, "127.0.0.1", target_port)
                 .await

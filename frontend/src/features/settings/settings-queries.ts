@@ -2,7 +2,7 @@ import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { useCallback, useEffect, useRef } from 'react'
 import { useDebouncedCallback } from '@tanstack/react-pacer'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AppSettings, AssistantSettings, EmailSummarySettings, LayoutSettings, SecuritySettings, SettingsPatch, SettingsSnapshot, TranslationSettings } from '@/generated/accounts'
+import type { AppSettings, AssistantSettings, EmailSummarySettings, LayoutSettings, NetworkSettings, SecuritySettings, SettingsPatch, SettingsSnapshot, TranslationSettings } from '@/generated/accounts'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
@@ -71,10 +71,12 @@ export const useUpdateBadge = (client: MailxClient) => useSettingsSection(client
 export const useUpdateNow = (client: MailxClient) => useSettingsSection(client, 'now', DEFAULT_NOW)
 export const useUpdateCompose = (client: MailxClient) => useSettingsSection(client, 'compose', { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' })
 export const DEFAULT_TRANSLATION: TranslationSettings = {
-  provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true,
+  provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true,
   neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null,
 }
 export const useUpdateTranslation = (client: MailxClient) => useSettingsSection(client, 'translation', DEFAULT_TRANSLATION)
+export const DEFAULT_NETWORK: NetworkSettings = { route: { kind: 'system' } }
+export const useUpdateNetwork = (client: MailxClient) => useSettingsSection(client, 'network', DEFAULT_NETWORK, false)
 export const DEFAULT_EMAIL_SUMMARY: EmailSummarySettings = { auto: false, senders: [], style: 'brief', language: { mode: 'interface' }, collapsed: false }
 export const DEFAULT_ACTION_ITEMS = { autoExtract: false, promptDismissed: false }
 export const DEFAULT_ASSISTANT: AssistantSettings = {

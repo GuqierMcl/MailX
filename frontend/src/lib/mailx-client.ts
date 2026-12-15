@@ -130,7 +130,9 @@ import type {
   LocalImportReport,
   SettingsSnapshot,
   SettingsPatch,
+  NetworkProxyPasswordState,
   SystemFont,
+  UpdateAccountRouteRequest,
   UpdateConnectionRequest,
   UpdateProfileRequest,
   RemoveAccountRequest,
@@ -305,6 +307,8 @@ export interface MailxClient {
   updateConnection(request: UpdateConnectionRequest): Promise<Account>
   /** Renames or recolors the account; sync keeps running. */
   updateProfile(request: UpdateProfileRequest): Promise<Account>
+  /** Replaces only the account's network route (works for OAuth2, IMAP/SMTP, POP3 and EWS). */
+  updateAccountRoute(request: UpdateAccountRouteRequest): Promise<Account>
   /** Removes local data only. A sending item blocks removal; retries return the same receipt. */
   removeAccount(request: RemoveAccountRequest): Promise<AccountRemoval>
   /** Main and composer windows refresh accounts and retire the exact removed drafts. */
@@ -582,6 +586,12 @@ export interface MailxClient {
   listSystemFonts(): Promise<SystemFont[]>
   /** Updates preference sections (layout fields merge individually) and returns the canonical form. */
   updateSettings(settings: SettingsPatch): Promise<SettingsSnapshot>
+  /** Whether a password is stored for the global custom proxy. */
+  networkProxyPassword(): Promise<NetworkProxyPasswordState>
+  /** Stores a password for the global custom proxy; never returned back. */
+  setNetworkProxyPassword(password: string): Promise<NetworkProxyPasswordState>
+  /** Removes the stored password for the global custom proxy. */
+  removeNetworkProxyPassword(): Promise<NetworkProxyPasswordState>
   /** Opens the native folder picker to set the default attachment download folder. */
   pickDownloadDirectory(): Promise<SettingsSnapshot | null>
   /** Clears the default attachment download folder and restores per-file prompts. */

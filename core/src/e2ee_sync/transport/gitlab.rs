@@ -61,15 +61,7 @@ pub struct GitLabTransport {
 }
 
 fn clone_route(route: &NetRoute) -> NetRoute {
-    NetRoute {
-        proxy: route.proxy.as_ref().map(|p| crate::net::ProxyRoute {
-            kind: p.kind,
-            host: p.host.clone(),
-            port: p.port,
-            auth: p.auth.clone(),
-        }),
-        image_proxy_dns: route.image_proxy_dns,
-    }
+    route.clone()
 }
 
 fn is_gitlab_conflict_400(body: &[u8]) -> bool {

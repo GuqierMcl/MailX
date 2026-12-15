@@ -535,6 +535,7 @@ async fn body_connection_honors_proxy_route_without_direct_fallback() {
             port: proxy.local_addr().unwrap().port(),
             auth: None,
         }),
+        ..NetRoute::default()
     };
     let mut login = login();
     login.host = "127.0.0.1".into();

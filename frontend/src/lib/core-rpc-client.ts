@@ -79,6 +79,7 @@ import type {
   MarkScopeReadOutcome,
   MessagesDeleted,
   MessagesMoved,
+  NetworkProxyPasswordState,
   OutboxChanged,
   OutboxItem,
   ProtocolVerification,
@@ -122,6 +123,7 @@ import type {
   TranslationProxyPasswordState,
   TranslationStatus,
   TranslationTest,
+  UpdateAccountRouteRequest,
   UpdateConnectionRequest,
   UpdateDraftRequest,
   UpdateMailTagRequest,
@@ -306,6 +308,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     createAccount: (request: CreateAccountRequest) => call<Account>('accounts_create', { request }),
     updateConnection: (request: UpdateConnectionRequest) => call<Account>('accounts_update_connection', { request }),
     updateProfile: (request: UpdateProfileRequest) => call<Account>('accounts_update_profile', { request }),
+    updateAccountRoute: (request: UpdateAccountRouteRequest) => call<Account>('accounts_update_route', { request }),
     removeAccount: (request: RemoveAccountRequest) => call<AccountRemoval>('accounts_remove', { request }),
     onAccountRemoved: (listener: (removal: AccountRemoval) => void) =>
       subscribe<AccountRemoval>(HOST_EVENTS.accountRemoved, listener),
@@ -485,9 +488,13 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     setActionItemStatus: (emailId: string, itemId: string, status: ActionItemStatus) =>
       call<void>('mail_set_action_item_status', { emailId, itemId, status }),
 
-    // --- Settings ---
+    // --- Settings & Network ---
     getSettings: () => call<SettingsSnapshot>('settings_get'),
     updateSettings: (request: SettingsPatch) => call<SettingsSnapshot>('settings_update', { request }),
+    networkProxyPassword: () => call<NetworkProxyPasswordState>('network_proxy_password'),
+    setNetworkProxyPassword: (password: string) =>
+      call<NetworkProxyPasswordState>('network_set_proxy_password', { password }),
+    removeNetworkProxyPassword: () => call<NetworkProxyPasswordState>('network_remove_proxy_password'),
 
     // --- Drafts & Attachment Metadata ---
     createDraft: (request: CreateDraftRequest) => call<Draft>('drafts_create', { request }),

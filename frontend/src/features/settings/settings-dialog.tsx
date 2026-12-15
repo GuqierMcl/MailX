@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, GlobalIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -26,6 +26,7 @@ import { NowPane } from './now-pane'
 import { ComposePane } from './compose-pane'
 import { ContactsPane, type ContactsTab } from './contacts-pane'
 import { GeneralPane } from './general-pane'
+import { NetworkPane } from './network-pane'
 import { MailEnhancementsPane } from './mail-enhancements-pane'
 import { LocalFoldersPane } from './local-folders-pane'
 import { ReceivingPane } from './receiving-pane'
@@ -37,7 +38,7 @@ import { ShortcutsPane } from './shortcuts-pane'
 import { cn } from '@/lib/utils'
 
 /** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
-export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
+export type SettingsSection = 'general' | 'network' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
 /** Where the dialog opens. */
 export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab }
 
@@ -47,12 +48,13 @@ type SettingsDialogProps = {
   client: MailxClient
   target: SettingsTarget | null
   onClose: () => void
+  onOpenAccounts?: () => void
   onReplayOnboarding?: () => void
   onViewContact?: (person: { address: string; senderName?: string | null; name: string | null }) => void
 }
 
 /** Application preferences. Email accounts have their own dialog. */
-export function SettingsDialog({ client, target, onClose, onReplayOnboarding, onViewContact }: SettingsDialogProps) {
+export function SettingsDialog({ client, target, onClose, onOpenAccounts, onReplayOnboarding, onViewContact }: SettingsDialogProps) {
   useTranslation()
   type NavItem = { id: SettingsSection; name: string; icon: IconSvgElement }
   const GROUPS: { id: string; heading: string; items: NavItem[] }[] = [
@@ -61,6 +63,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
       heading: t('settings:groupApp'),
       items: [
         { id: 'general', name: t('settings:general'), icon: ComputerIcon },
+        { id: 'network', name: t('settings:networkNav'), icon: GlobalIcon },
         { id: 'appearance', name: t('settings:appearance'), icon: PaintBoardIcon },
         { id: 'now', name: t('settings:now'), icon: SunriseIcon },
         { id: 'shortcuts', name: t('settings:shortcuts'), icon: KeyboardIcon },
@@ -167,6 +170,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
             </header>
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {section === 'general' && <GeneralPane client={client} />}
+              {section === 'network' && <NetworkPane client={client} onNavigate={selectSection} onOpenAccounts={onOpenAccounts} />}
               {section === 'appearance' && <AppearancePane client={client} />}
               {section === 'now' && <NowPane client={client} />}
               {section === 'shortcuts' && <ShortcutsPane client={client} />}
@@ -188,7 +192,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
               {section === 'security' && <SecurityPane client={client} />}
               {section === 'encryption' && <EncryptionPane client={client} />}
               {section === 'translation' && <TranslationPane client={client} onNavigate={selectSection} />}
-              {section === 'ai' && <AiPane client={client} assistantChat />}
+              {section === 'ai' && <AiPane client={client} assistantChat onNavigate={selectSection} />}
               {section === 'mcp' && <McpPane client={client} />}
               {section === 'syncBackup' && <SyncBackupPane client={client} />}
               {section === 'about' && <AboutPane client={client} onReplayOnboarding={onReplayOnboarding} />}

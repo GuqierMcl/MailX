@@ -108,7 +108,12 @@ impl MailxCore {
         request: DiscoverEwsSettings,
     ) -> Result<EwsSettingsDiscovery, AppError> {
         let email = normalize_email_address(&request.email_address)?;
-        let route = route_from_input(request.route)?;
+        let default_route = if matches!(request.route, crate::RouteInput::Inherit) {
+            self.resolve_default_net_route(false)?
+        } else {
+            crate::net::NetRoute::default()
+        };
+        let route = route_from_input(request.route, default_route)?;
         // Callers cannot turn a broad discovery lookup into a password spray.
         if request.password.is_some() && request.target_grant.is_none() {
             return Err(AppError::validation("targetGrant"));
