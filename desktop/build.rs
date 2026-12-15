@@ -192,6 +192,7 @@ fn main() {
             "network_proxy_password",
             "network_set_proxy_password",
             "network_remove_proxy_password",
+            "network_test_route",
             "settings_list_system_fonts",
             "settings_pick_download_directory",
             "settings_clear_download_directory",

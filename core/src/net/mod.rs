@@ -21,6 +21,7 @@ pub(crate) mod http;
 pub(crate) mod images;
 #[cfg(test)]
 mod live_tls;
+pub mod probe;
 mod proxy;
 pub(crate) mod system_proxy;
 #[cfg(test)]

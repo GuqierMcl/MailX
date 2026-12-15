@@ -34,7 +34,7 @@ use crate::{
     settings::{AiConsent, ServiceRoute, SettingsStore},
 };
 
-const PROXY_PASSWORD_SECRET: &str = "mailx/ai/proxy-password";
+pub(crate) const PROXY_PASSWORD_SECRET: &str = "mailx/ai/proxy-password";
 /// Next to the app's other caches (`image-cache`) in the data directory.
 const CACHE_DIRECTORY: &str = "ai-cache";
 const ICON_DIRECTORY: &str = "icons";

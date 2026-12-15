@@ -320,6 +320,19 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
       networkProxyPasswordConfigured = false
       return { configured: false }
     }),
+    testNetworkRoute: vi.fn<MailxClient['testNetworkRoute']>().mockImplementation(async (request) => ({
+      ok: true,
+      targetHost: 'github.com',
+      targetPort: 443,
+      checkedSystemProxy: request.kind === 'system',
+      detectedSystemProxy: null,
+      steps: request.kind === 'system'
+        ? [{ step: 'targetConnect', status: 'passed', durationMs: 36, failure: null, httpStatus: null }]
+        : [
+            { step: 'proxyConnect', status: 'passed', durationMs: 3, failure: null, httpStatus: null },
+            { step: 'targetConnect', status: 'passed', durationMs: 95, failure: null, httpStatus: null },
+          ],
+    })),
     pickDownloadDirectory: vi.fn<MailxClient['pickDownloadDirectory']>().mockImplementation(async () => {
       const hadDirectory = Boolean(preferences.general.downloadDirectory)
       preferences = {

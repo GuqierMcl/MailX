@@ -50,7 +50,7 @@ const TEST_SENTENCE: &str = "Hello, this is a test.";
 const TEST_RESULT_CHARS: usize = 200;
 const MAX_KEY_CHARS: usize = 512;
 /// Cannot collide with the per-service names above.
-const PROXY_PASSWORD_SECRET: &str = "mailx/translation/proxy-password";
+pub(crate) const PROXY_PASSWORD_SECRET: &str = "mailx/translation/proxy-password";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

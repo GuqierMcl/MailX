@@ -6,19 +6,20 @@ use base64::engine::general_purpose::STANDARD;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_socks::tcp::Socks5Stream;
+use zeroize::Zeroizing;
 
 use super::{BoxedStream, NetError, ProxyRoute};
 use crate::accounts::types::ProxyKind;
 
 /// Upper bound for the proxy's CONNECT response headers.
-const MAX_HTTP_RESPONSE: usize = 8 * 1024;
+pub(super) const MAX_HTTP_RESPONSE: usize = 8 * 1024;
 
 pub(super) async fn connect(
     proxy: &ProxyRoute,
     host: &str,
     port: u16,
 ) -> Result<BoxedStream, NetError> {
-    let stream = TcpStream::connect((proxy.host.as_str(), proxy.port))
+    let stream = TcpStream::connect((proxy.host.trim_matches(['[', ']']), proxy.port))
         .await
         .map_err(|error| NetError::Proxy(error.to_string()))?;
     tunnel(stream, proxy, host, port).await
@@ -90,29 +91,34 @@ async fn http_connect(
     Ok(Box::new(stream))
 }
 
-fn connect_request(proxy: &ProxyRoute, host: &str, port: u16) -> String {
+pub(super) fn connect_request(proxy: &ProxyRoute, host: &str, port: u16) -> Zeroizing<String> {
     let authority = if host.contains(':') {
         format!("[{host}]:{port}")
     } else {
         format!("{host}:{port}")
     };
-    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
+    let mut request = Zeroizing::new(format!(
+        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
+    ));
     if let Some((username, password)) = &proxy.auth {
-        let credentials = STANDARD.encode(format!("{username}:{}", password.expose_secret()));
-        request.push_str(&format!("Proxy-Authorization: Basic {credentials}\r\n"));
+        let pair = Zeroizing::new(format!("{username}:{}", password.expose_secret()));
+        let credentials = Zeroizing::new(STANDARD.encode(pair.as_bytes()));
+        request.push_str("Proxy-Authorization: Basic ");
+        request.push_str(&credentials);
+        request.push_str("\r\n");
     }
     request.push_str("\r\n");
     request
 }
 
-fn check_connect_response(response: &[u8]) -> Result<(), NetError> {
+pub(super) fn parse_connect_status(response: &[u8]) -> Option<u16> {
     // The proxy controls the entire response and may echo credentials in it.
     // Only retain a validated numeric status; never display its text or headers.
     let status_line = response
         .split(|byte| *byte == b'\n')
         .next()
         .and_then(|line| line.strip_suffix(b"\r"));
-    let status = status_line.and_then(|line| {
+    status_line.and_then(|line| {
         let rest = line
             .strip_prefix(b"HTTP/1.0 ")
             .or_else(|| line.strip_prefix(b"HTTP/1.1 "))?;
@@ -131,8 +137,11 @@ fn check_connect_response(response: &[u8]) -> Result<(), NetError> {
                 + u16::from(rest[1] - b'0') * 10
                 + u16::from(rest[2] - b'0'),
         )
-    });
-    match status {
+    })
+}
+
+fn check_connect_response(response: &[u8]) -> Result<(), NetError> {
+    match parse_connect_status(response) {
         Some(200) => Ok(()),
         Some(407) => Err(NetError::Proxy(
             "proxy authentication required or rejected".into(),

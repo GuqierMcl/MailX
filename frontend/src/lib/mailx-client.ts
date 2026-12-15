@@ -131,6 +131,8 @@ import type {
   SettingsSnapshot,
   SettingsPatch,
   NetworkProxyPasswordState,
+  NetworkRouteTestInput,
+  NetworkRouteTestResult,
   SystemFont,
   UpdateAccountRouteRequest,
   UpdateConnectionRequest,
@@ -592,6 +594,8 @@ export interface MailxClient {
   setNetworkProxyPassword(password: string): Promise<NetworkProxyPasswordState>
   /** Removes the stored password for the global custom proxy. */
   removeNetworkProxyPassword(): Promise<NetworkProxyPasswordState>
+  /** Tests connectivity along either the OS static proxy / direct route or an explicit proxy. */
+  testNetworkRoute(request: NetworkRouteTestInput): Promise<NetworkRouteTestResult>
   /** Opens the native folder picker to set the default attachment download folder. */
   pickDownloadDirectory(): Promise<SettingsSnapshot | null>
   /** Clears the default attachment download folder and restores per-file prompts. */

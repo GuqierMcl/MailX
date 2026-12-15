@@ -169,6 +169,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `networkProxyPassword()` | `network_proxy_password`，`{}` | `MailxCore::network_proxy_password` | `NetworkProxyPasswordState { configured }` |
 | `setNetworkProxyPassword(password)` | `network_set_proxy_password`，`{ password }` | `MailxCore::set_network_proxy_password` | `NetworkProxyPasswordState { configured }`（存入 `mailx/network/proxy-password`，递增 `defaultRouteRevision` 并重启继承默认路由的账号） |
 | `removeNetworkProxyPassword()` | `network_remove_proxy_password`，`{}` | `MailxCore::remove_network_proxy_password` | `NetworkProxyPasswordState { configured }` |
+| `testNetworkRoute(request)` | `network_test_route`，`{ request: NetworkRouteTestInput }` | `MailxCore::test_network_route` | `NetworkRouteTestResult`（向 `github.com:443` 分步探测系统静态代理或自定义 SOCKS5 / HTTP CONNECT 代理连通性，返回检测到的非敏感系统代理摘要、各阶段状态 / 耗时与分类错误，不回显凭据或代理原始响应头） |
 
 账号分两部分，各自一个修改请求，生命周期不同：
 

@@ -64,7 +64,7 @@ use self::transport::webdav::WebDavTransport;
 use self::transport::{PutCondition, SyncTransport, SyncTransportError};
 
 const BACKEND_CREDENTIAL_SECRET: &str = "mailx/e2ee-sync/backend-credential";
-const SYNC_ROUTE_PROXY_PASSWORD_SECRET: &str = "mailx/e2ee-sync/proxy-password";
+pub(crate) const SYNC_ROUTE_PROXY_PASSWORD_SECRET: &str = "mailx/e2ee-sync/proxy-password";
 const MAX_CONFLICT_RETRIES: usize = 3;
 
 fn dek_secret_key(vault_id: &str) -> String {

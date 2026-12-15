@@ -1217,6 +1217,29 @@ export type NetworkSettings = { route: DefaultNetworkRoute, };
 
 export type NetworkProxyPasswordState = { configured: boolean, };
 
+export type NetworkProxySecretScope = "network" | "translation" | "ai" | "e2eeSync";
+
+export type NetworkProxyTestPassword = { "kind": "none" } | { "kind": "stored", scope: NetworkProxySecretScope, } | { "kind": "inline", value: string, };
+
+export type NetworkRouteTestInput = { "kind": "system" } | { "kind": "proxy", proxyKind: ProxyKind, host: string, port: number, username: string, password: NetworkProxyTestPassword, };
+
+export type DetectedSystemProxy = { proxyKind: ProxyKind, host: string, port: number, };
+
+export type NetworkTestStepId = "proxyConnect" | "targetConnect";
+
+export type NetworkTestStepStatus = "passed" | "failed" | "skipped";
+
+export type NetworkTestFailureKind = "dnsFailed" | "connectionRefused" | "timeout" | "authFailed" | "protocolError" | "proxyRejected" | "targetUnreachable" | "tlsFailed" | "connectFailed" | "blockedByPolicy";
+
+export type NetworkTestStepResult = { step: NetworkTestStepId, status: NetworkTestStepStatus, durationMs: number | null, failure: NetworkTestFailureKind | null,
+/**
+ * Numeric HTTP status when an HTTP CONNECT proxy rejected the tunnel (e.g. 407, 502).
+ * Never contains untrusted text or headers from the proxy.
+ */
+httpStatus: number | null, };
+
+export type NetworkRouteTestResult = { ok: boolean, targetHost: string, targetPort: number, checkedSystemProxy: boolean, detectedSystemProxy: DetectedSystemProxy | null, steps: Array<NetworkTestStepResult>, };
+
 export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 
 export type MailSettings = {
