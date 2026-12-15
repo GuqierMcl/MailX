@@ -1015,13 +1015,13 @@ impl MailxCore {
         let binding = binding.clone();
         self.blocking(move |core| {
             let service = core.accounts()?;
-            super::bodies::check(&service, &binding)?;
+            let current_raw = super::bodies::check_stamp(&service, &binding)?;
             Ok(service
                 .translation_get(&TranslationKey {
                     message_id: &binding.identity.message_id,
                     target_language: &target,
                     include_quotes,
-                    raw_sha256: &binding.raw.sha256,
+                    raw_sha256: &current_raw.sha256,
                     sanitizer_version: binding.sanitizer_version,
                     segmenter_version: SEGMENTER_VERSION,
                 })?

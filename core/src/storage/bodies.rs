@@ -37,6 +37,7 @@ pub(crate) struct BodyIdentity {
     pub uid_validity: u32,
     pub uid: u32,
     pub size: Option<u64>,
+    pub has_attachment: bool,
 }
 
 impl BodyIdentity {
@@ -67,6 +68,7 @@ pub(crate) struct CachedBody {
     pub rendered: Rendered,
     pub sanitizer_version: u32,
     pub authoritative: bool,
+    pub is_partial: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -524,7 +526,7 @@ pub(super) fn retire_blob_hashes<'a>(
 }
 
 const BODY_IDENTITY: &str = "SELECT m.id, m.account_id, m.mailbox_source_id, a.revision,
-    m.folder_id, f.remote_name, m.uid_validity, m.uid, m.size
+    m.folder_id, f.remote_name, m.uid_validity, m.uid, m.size, m.has_attachment
     FROM messages m
     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
@@ -551,6 +553,7 @@ fn read_local_identity(db: &Connection, outbox_id: &str) -> Result<Option<BodyId
                     remote_name: row.get(4)?,
                     uid_validity: 0,
                     uid: 0,
+                    has_attachment: false,
                     size: row
                         .get::<_, Option<i64>>(5)?
                         .and_then(|value| u64::try_from(value).ok()),
@@ -578,6 +581,7 @@ pub(super) fn read_identity(
                 remote_name: row.get(5)?,
                 uid_validity: row.get(6)?,
                 uid: row.get(7)?,
+                has_attachment: row.get(9)?,
                 size: row
                     .get::<_, Option<i64>>(8)?
                     .map(|value| {
@@ -641,6 +645,7 @@ fn can_fetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<boo
                 Ok(code.is_retryable())
             }
         },
+        "ready" => body_is_partial_in(conn, identity),
         _ => Ok(false),
     }
 }
@@ -672,6 +677,15 @@ fn can_refetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<b
     let retention = BodyRetention::from_db_str(&retention_raw)
         .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
     Ok(link == SyncLinkState::Linked && retention != BodyRetention::Authoritative)
+}
+
+fn body_is_partial_in(conn: &Connection, identity: &BodyIdentity) -> Result<bool, AppError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM message_bodies b JOIN messages m ON m.id = b.message_id
+         WHERE b.message_id = ?1 AND m.body_state = 'ready' AND b.is_partial = 1)",
+        [&identity.message_id],
+        |row| row.get(0),
+    )?)
 }
 
 impl Storage {
@@ -913,6 +927,13 @@ impl Storage {
         Ok(changed)
     }
 
+    pub(crate) fn body_is_partial(&self, identity: &BodyIdentity) -> Result<bool, AppError> {
+        if !current(&self.db, identity)? {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        body_is_partial_in(&self.db, identity)
+    }
+
     pub(crate) fn body_cache(
         &self,
         identity: &BodyIdentity,
@@ -927,6 +948,7 @@ impl Storage {
                 rendered,
                 sanitizer_version: SANITIZER_VERSION,
                 authoritative: true,
+                is_partial: false,
             }));
         }
         let result = self
@@ -934,7 +956,7 @@ impl Storage {
             .query_row(
                 "SELECT b.raw_sha256, b.raw_size, b.plain_text, b.sanitized_html,
                 b.sanitizer_version, b.links, b.remote_images_blocked, b.truncated,
-                m.body_retention
+                m.body_retention, b.is_partial
              FROM message_bodies b JOIN messages m ON m.id = b.message_id
              WHERE b.message_id = ?1 AND m.body_state = 'ready'",
                 [&identity.message_id],
@@ -951,6 +973,7 @@ impl Storage {
                         row.get::<_, u32>(6)?,
                         row.get::<_, bool>(7)?,
                         row.get::<_, String>(8)?,
+                        row.get::<_, bool>(9)?,
                     ))
                 },
             )
@@ -964,6 +987,7 @@ impl Storage {
             remote_images_blocked,
             truncated,
             retention_raw,
+            is_partial,
         )) = result
         else {
             return Ok(None);
@@ -1002,6 +1026,7 @@ impl Storage {
             },
             sanitizer_version,
             authoritative: retention == BodyRetention::Authoritative,
+            is_partial,
         }))
     }
 
@@ -1014,32 +1039,67 @@ impl Storage {
         &self,
         identity: &BodyIdentity,
     ) -> Result<Option<(StoredBlob, u32)>, AppError> {
+        Ok(self
+            .body_stamp_with_upgrade(identity)?
+            .map(|(raw, version, _)| (raw, version)))
+    }
+
+    /// Returns `(current_raw, sanitizer_version, upgraded_from_partial_raw)`
+    /// for a ready body. `upgraded_from_partial_raw` is populated only when a
+    /// partial cache (`is_partial = 1`) was transparently upgraded to a full
+    /// MIME cache (`is_partial = 0`) with identical sanitized HTML and links, so
+    /// already-open reader bindings survive attachment downloads.
+    pub(crate) fn body_stamp_with_upgrade(
+        &self,
+        identity: &BodyIdentity,
+    ) -> Result<Option<(StoredBlob, u32, Option<StoredBlob>)>, AppError> {
         if !current(&self.db, identity)? {
             return Err(AppError::new(ErrorCode::NotFound));
         }
         if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
-            return Ok(Some((self.local_snapshot(identity)?, SANITIZER_VERSION)));
+            return Ok(Some((
+                self.local_snapshot(identity)?,
+                SANITIZER_VERSION,
+                None,
+            )));
         }
         let raw = self
             .db
             .query_row(
-                "SELECT b.raw_sha256, b.raw_size, b.sanitizer_version FROM message_bodies b
-             JOIN messages m ON m.id = b.message_id
-             WHERE b.message_id = ?1 AND m.body_state = 'ready'",
+                "SELECT b.raw_sha256, b.raw_size, b.sanitizer_version,
+                        b.upgraded_from_sha256, b.upgraded_from_size
+                 FROM message_bodies b
+                 JOIN messages m ON m.id = b.message_id
+                 WHERE b.message_id = ?1 AND m.body_state = 'ready'",
                 [&identity.message_id],
                 |row| {
+                    let upgraded_sha: Option<String> = row.get(3)?;
+                    let upgraded_size: Option<i64> = row.get(4)?;
+                    let upgraded = match (upgraded_sha, upgraded_size) {
+                        (Some(sha256), Some(size)) => Some(StoredBlob {
+                            sha256,
+                            size: u64::try_from(size)
+                                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(4, size))?,
+                        }),
+                        _ => None,
+                    };
                     Ok((
                         StoredBlob {
                             sha256: row.get(0)?,
                             size: unsigned(row, 1)?,
                         },
                         row.get(2)?,
+                        upgraded,
                     ))
                 },
             )
             .optional()?;
-        if raw.as_ref().is_some_and(|(raw, _version)| {
-            !valid_hash(&raw.sha256) || raw.size > MAX_MESSAGE_BYTES as u64
+        if raw.as_ref().is_some_and(|(raw, _version, upgraded)| {
+            !valid_hash(&raw.sha256)
+                || raw.size > MAX_MESSAGE_BYTES as u64
+                || upgraded
+                    .as_ref()
+                    .is_some_and(|u| !valid_hash(&u.sha256) || u.size > MAX_MESSAGE_BYTES as u64)
         }) {
             return Err(AppError::new(ErrorCode::StorageIncompatible));
         }
@@ -1166,11 +1226,22 @@ impl Storage {
 
     /// `blob` has already been durably written outside the service lock. A failed
     /// identity check or transaction leaves only an unreferenced startup-GC blob.
+    #[allow(dead_code)]
     pub(crate) fn body_commit(
         &mut self,
         identity: &BodyIdentity,
         blob: &StoredBlob,
         rendered: &Rendered,
+    ) -> Result<bool, AppError> {
+        self.body_commit_download(identity, blob, rendered, false)
+    }
+
+    pub(crate) fn body_commit_download(
+        &mut self,
+        identity: &BodyIdentity,
+        blob: &StoredBlob,
+        rendered: &Rendered,
+        is_partial: bool,
     ) -> Result<bool, AppError> {
         if !valid_hash(&blob.sha256) || blob.size > MAX_MESSAGE_BYTES as u64 {
             return Err(storage_error());
@@ -1190,29 +1261,62 @@ impl Storage {
             return Ok(false);
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let previous_sha: Option<String> = tx
+        let previous: Option<(String, i64, bool, Option<String>, String, u32)> = tx
             .query_row(
-                "SELECT raw_sha256 FROM message_bodies WHERE message_id = ?1",
+                "SELECT raw_sha256, raw_size, is_partial, sanitized_html, links, sanitizer_version
+                 FROM message_bodies WHERE message_id = ?1",
                 [&identity.message_id],
-                |row| row.get(0),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
             )
             .optional()?;
-        if let Some(prev) = previous_sha.as_deref()
-            && prev != blob.sha256
+        let mut preserved_partial: Option<(String, i64)> = None;
+        if let Some((
+            prev_sha,
+            prev_size,
+            prev_is_partial,
+            prev_sanitized_html,
+            prev_links,
+            prev_sanitizer_version,
+        )) = previous
+            && prev_sha != blob.sha256
         {
-            retire_blob_hashes(&tx, [prev], "body_replace", &now)?;
+            retire_blob_hashes(&tx, [prev_sha.as_str()], "body_replace", &now)?;
+            if prev_is_partial
+                && !is_partial
+                && prev_sanitizer_version == SANITIZER_VERSION
+                && prev_sanitized_html == rendered.sanitized_html
+                && prev_links == links
+            {
+                preserved_partial = Some((prev_sha, prev_size));
+            }
         }
+        let (upgraded_from_sha256, upgraded_from_size) = match &preserved_partial {
+            Some((sha, size)) => (Some(sha.as_str()), Some(*size)),
+            None => (None, None),
+        };
         tx.execute(
             "INSERT INTO message_bodies
                 (message_id, raw_sha256, raw_size, plain_text, sanitized_html,
-                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at,
+                 is_partial, upgraded_from_sha256, upgraded_from_size)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(message_id) DO UPDATE SET
                 raw_sha256=excluded.raw_sha256, raw_size=excluded.raw_size,
                 plain_text=excluded.plain_text, sanitized_html=excluded.sanitized_html,
                 sanitizer_version=excluded.sanitizer_version, links=excluded.links,
                 remote_images_blocked=excluded.remote_images_blocked,
-                truncated=excluded.truncated",
+                truncated=excluded.truncated, is_partial=excluded.is_partial,
+                upgraded_from_sha256=excluded.upgraded_from_sha256,
+                upgraded_from_size=excluded.upgraded_from_size",
             params![
                 identity.message_id,
                 blob.sha256,
@@ -1223,9 +1327,25 @@ impl Storage {
                 links,
                 rendered.remote_images_blocked,
                 rendered.truncated,
-                now
+                now,
+                is_partial,
+                upgraded_from_sha256,
+                upgraded_from_size,
             ],
         )?;
+        if let Some((prev_sha, _)) = &preserved_partial {
+            tx.execute(
+                "UPDATE message_translations
+                 SET raw_sha256 = ?2
+                 WHERE message_id = ?1 AND raw_sha256 = ?3 AND sanitizer_version = ?4",
+                params![
+                    identity.message_id,
+                    blob.sha256,
+                    prev_sha,
+                    SANITIZER_VERSION
+                ],
+            )?;
+        }
         tx.execute(
             "DELETE FROM message_parts WHERE message_id = ?1",
             [&identity.message_id],

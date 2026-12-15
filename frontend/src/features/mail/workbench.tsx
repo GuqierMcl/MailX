@@ -1013,7 +1013,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     onSaveToLocal: (email) => saveLocal.choose([email.id]),
     canSaveToLocal,
     onExportLocal: (email) => void exportLocal(email.id),
-    canExportLocal: (email) => email.offlineState === 'offlineReady',
+    canExportLocal: (email) => email.offlineState === 'offlineReady'
+      || (email.bodyState === 'ready' && email.offlineState !== 'bodyUnavailable'),
   }), [canMoveItems, folders, moveAbilityOf, moveEmail, saveLocal, canSaveToLocal, exportLocal])
   const changeArchive = useArchiveEmail(client, letGo)
   // A server archive thread can also contain Inbox messages. Keep local archive

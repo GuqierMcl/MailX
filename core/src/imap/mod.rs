@@ -4,6 +4,7 @@ mod append;
 mod esearch;
 pub(crate) use append::SentCopySearch;
 mod body;
+pub(crate) use body::{BodyProgress, BodyProgressSink, ContentFetchError, FetchedBody};
 mod idle;
 #[cfg(test)]
 mod peer;
@@ -217,6 +218,8 @@ async fn step<T, E: Into<ImapError>>(
 pub(crate) struct Session {
     inner: async_imap::Session<BoxedStream>,
     body_guard: Option<body::ReceiveGuard>,
+    body_tag: u32,
+    body_poisoned: bool,
     /// The response code that ended the last checked command.
     completion: Option<ResponseCodeKind>,
     /// The `COPYUID` code of the last checked command, tagged or untagged.
@@ -779,6 +782,8 @@ async fn authenticate(
     let mut session = Session {
         inner,
         body_guard: None,
+        body_tag: 0,
+        body_poisoned: false,
         completion: None,
         copy_uid: None,
         capabilities: Vec::new(),
@@ -1062,6 +1067,10 @@ impl Session {
     }
 
     pub(crate) async fn examine(&mut self, name: &str) -> Result<MailboxInfo, ImapError> {
+        if let Some(guard) = &self.body_guard {
+            guard.reset_budget();
+            self.body_poisoned = true;
+        }
         let command = format!("EXAMINE {}", quoted_mailbox(name)?);
         let mut result = MailboxInfo {
             uid_validity: 0,
@@ -1084,6 +1093,13 @@ impl Session {
             Ok(None)
         })
         .await?;
+        if self
+            .body_guard
+            .as_ref()
+            .is_none_or(body::ReceiveGuard::is_clean)
+        {
+            self.body_poisoned = false;
+        }
         // RFC 3501 requires a non-zero UIDVALIDITY, but some servers send 0
         // or none at all (Sina's category folders report 0 in STATUS and
         // omit it from EXAMINE). Like Thunderbird, both mean generation 0:

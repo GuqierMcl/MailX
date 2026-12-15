@@ -859,7 +859,7 @@ async fn forward_has_a_header_block_and_the_original_text_and_no_threading() {
 
 #[tokio::test]
 async fn from_requests_are_idempotent_and_reject_new() {
-    let f = fixture(&[plain("hi")]);
+    let f = fixture(&[plain("hi"), plain("forward me")]);
     let request = CreateDraftFromRequest {
         sender_address: None,
         email_id: f.emails[0].clone(),
@@ -873,6 +873,19 @@ async fn from_requests_are_idempotent_and_reject_new() {
         f.core.create_draft_from(request.clone()).unwrap().id,
         first.id
     );
+    let forward_request = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[1].clone(),
+        kind: DraftKind::Forward,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+    };
+    let forward = f.core.create_draft_from(forward_request.clone()).unwrap();
+    assert_eq!(
+        f.core.create_draft_from(forward_request.clone()).unwrap(),
+        forward
+    );
     // A replay does not need the message to be readable any more.
     f.db.execute("UPDATE messages SET remote_state = 'deleted'", [])
         .unwrap();
@@ -880,6 +893,7 @@ async fn from_requests_are_idempotent_and_reject_new() {
         f.core.create_draft_from(request.clone()).unwrap().id,
         first.id
     );
+    assert_eq!(f.core.create_draft_from(forward_request).unwrap(), forward);
     let other_kind = CreateDraftFromRequest {
         kind: DraftKind::Forward,
         ..request.clone()
@@ -888,7 +902,7 @@ async fn from_requests_are_idempotent_and_reject_new() {
         code(f.core.create_draft_from(other_kind)).0,
         ErrorCode::IdempotencyConflict
     );
-    assert_eq!(f.core.draft_list(None).unwrap().len(), 1);
+    assert_eq!(f.core.draft_list(None).unwrap().len(), 2);
     let new_kind = CreateDraftFromRequest {
         kind: DraftKind::New,
         client_mutation_id: id(),
@@ -3809,6 +3823,38 @@ async fn aliases_keep_the_order_they_were_added_in_even_within_one_millisecond()
         .map(|n| format!("a{n:02}@example.invalid"))
         .collect();
     assert_eq!(addresses, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detached_partial_message_cannot_be_forwarded_or_exported_with_zero_byte_stubs() {
+    let raw = b"From: alice@example.test\r\nSubject: Big file\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n\
+--b\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\n\
+Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+X-MailX-Deferred-Attachment: 25000\r\n\r\n\
+--b--\r\n"
+        .to_vec();
+    let f = fixture(&[raw]);
+    f.db.execute(
+        "UPDATE messages SET sync_link_state = 'detached' WHERE id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE message_bodies SET is_partial = 1 WHERE message_id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+
+    // Forwarding a detached partial message must fail with BodyNotCached instead of
+    // attaching a 0-byte deferred placeholder to the outgoing draft.
+    let forward_err = f.derive(0, DraftKind::Forward).unwrap_err();
+    assert_eq!(forward_err.code, ErrorCode::BodyNotCached);
+
+    // Exporting as .eml via MailxCore::export_local_message must likewise fail cleanly.
+    let export_err = f.core.export_local_message(&f.emails[0]).unwrap_err();
+    assert_eq!(export_err.code, ErrorCode::BodyNotCached);
 }
 
 #[path = "variable_tests.rs"]

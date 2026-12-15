@@ -44,6 +44,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
   initialIndex = 0,
   loadBytes,
   onSaveItem,
+  loadingPercent = null,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -51,6 +52,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
   initialIndex?: number
   loadBytes: (item: T) => Promise<ArrayBuffer>
   onSaveItem?: (item: T) => void | Promise<void>
+  loadingPercent?: number | null
 }) {
   useTranslation()
   const safeInitial = items.length > 0 ? Math.min(Math.max(initialIndex, 0), items.length - 1) : 0
@@ -282,8 +284,11 @@ export function ImageLightbox<T extends LightboxImageItem>({
           )}
 
           {state.kind === 'loading' ? (
-            <div role="status" aria-label={t('mail:loadingImage')} className="flex items-center justify-center">
+            <div role="status" aria-label={t('mail:loadingImage')} className="flex flex-col items-center justify-center gap-2">
               <Spinner className="size-6 text-muted-foreground" />
+              {loadingPercent != null && (
+                <span className="text-xs text-muted-foreground tabular-nums select-none">{loadingPercent}%</span>
+              )}
             </div>
           ) : state.kind === 'error' ? (
             <ErrorNotice layout="centered" message={t('mail:imageLoadFailed')} detail={state.message} />

@@ -300,7 +300,7 @@ impl Storage {
             .query_row(
                 "SELECT b.raw_sha256, b.raw_size FROM message_bodies b
                  JOIN messages m ON m.id = b.message_id
-                 WHERE m.id = ?1 AND m.body_state = 'ready'",
+                 WHERE m.id = ?1 AND m.body_state = 'ready' AND b.is_partial = 0",
                 [email_id],
                 |row| {
                     let size: i64 = row.get(1)?;
@@ -331,7 +331,7 @@ impl Storage {
         let mut statement = self.db.prepare(
             "SELECT b.raw_sha256, b.raw_size, m.from_address, m.received_at
              FROM messages m JOIN message_bodies b ON b.message_id = m.id
-             WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.body_state = 'ready'
+             WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.body_state = 'ready' AND b.is_partial = 0
              ORDER BY m.received_at, m.uid",
         )?;
         let rows = statement

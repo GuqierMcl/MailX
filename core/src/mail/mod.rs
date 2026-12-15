@@ -374,13 +374,24 @@ impl BodyRetention {
 
 impl OfflineState {
     /// Computes `(offline_state, local_only_unready_anomaly)` according to §4.3.
+    /// A partial body cache (`is_partial = true`) has readable body text/HTML
+    /// but defers large attachments, so it is not `OfflineReady` until the
+    /// complete RFC 5322 MIME payload is stored locally.
     pub(crate) const fn derive(
         body_state: BodyState,
+        is_partial: bool,
         body_failure: Option<BodyFailureCode>,
         sync_link_state: SyncLinkState,
     ) -> (Self, bool) {
         if matches!(body_state, BodyState::Ready) {
-            return (Self::OfflineReady, false);
+            if !is_partial {
+                return (Self::OfflineReady, false);
+            }
+            return match sync_link_state {
+                SyncLinkState::Linked => (Self::HeadersOnly, false),
+                SyncLinkState::Detached => (Self::BodyUnavailable, false),
+                SyncLinkState::LocalOnly => (Self::BodyUnavailable, true),
+            };
         }
         if matches!(sync_link_state, SyncLinkState::LocalOnly) {
             return (Self::BodyUnavailable, true);

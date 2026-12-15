@@ -58,6 +58,7 @@ import type {
   AccountSyncState,
   AccountBackfillTask,
   BackfillControlAction,
+  BodyDownloadProgress,
   AppError,
   ApiResult,
   AttachmentPolicy,
@@ -542,6 +543,8 @@ export interface MailxClient {
    */
   requestPreviews(emailIds: string[]): Promise<void>
   onEmailPreviews(listener: (previews: EmailPreviews) => void): () => void
+  /** Throttled byte progress of an active foreground or full body download. */
+  onBodyDownloadProgress?(listener: (progress: BodyDownloadProgress) => void): () => void
   /** Desktop only. A background pass stored the full MIME of these messages. */
   onInboxBodiesCached?(listener: (ids: string[]) => void): () => void
   /**

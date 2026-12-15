@@ -41,6 +41,8 @@ pub enum CoreEvent {
     Moves(MessagesMoved),
     /// List previews arrived (or were given up on) for rows on screen.
     Previews(EmailPreviews),
+    /// Throttled byte progress of an active foreground or full body download.
+    BodyDownloadProgress(BodyDownloadProgress),
     /// Unread mail arrived in an inbox since the last completed sync round.
     NewMail(NewMail),
     /// One or more snoozed inbox messages reached their reminder time and woke back into Inbox.
@@ -81,6 +83,7 @@ impl CoreEvent {
             Self::Deletions(_) => "mailx://deletions",
             Self::Moves(_) => "mailx://moves",
             Self::Previews(_) => "mailx://email-previews",
+            Self::BodyDownloadProgress(_) => "mailx://body-download-progress",
             Self::NewMail(_) => "mailx://new-mail",
             Self::SnoozeDue(_) => "mailx://snooze-due",
             Self::Outbox(_) => "mailx://outbox",
@@ -129,6 +132,21 @@ pub struct MailStateChanged {
     pub changed_count: u32,
     /// A short-lived, one-use capability delivered only to the trusted UI.
     pub undo_token: Option<String>,
+}
+
+/// Throttled byte-level progress of an active foreground or full body download.
+/// Background inbox prefetch never emits this event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyDownloadProgress {
+    pub email_id: String,
+    #[ts(type = "number")]
+    pub downloaded_bytes: u64,
+    /// Total wire bytes expected (`Some` from the IMAP literal declaration or
+    /// known `RFC822.SIZE`; `None` only when neither is known).
+    #[ts(type = "number | null")]
+    pub total_bytes: Option<u64>,
+    pub done: bool,
 }
 
 /// Which account's local sent copies changed.
