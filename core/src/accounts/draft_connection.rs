@@ -148,7 +148,7 @@ pub(crate) fn prepare(
                 })
                 .transpose()?,
         },
-        super::MailConnection::Local { .. } => {
+        super::MailConnection::Graph { .. } | super::MailConnection::Local { .. } => {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
     })

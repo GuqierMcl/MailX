@@ -57,14 +57,59 @@ impl TokenTarget {
         Self { resource, scopes }
     }
 }
-/// Reviewed mail destinations and SASL login rules for one provider adapter.
+/// Reviewed mail destinations and SASL/REST rules for one provider adapter.
 /// OAuth authorization alone never permits forwarding its bearer to arbitrary
 /// account-supplied mail servers or login identities.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct MailEndpointPolicy {
-    pub imap: MailProtocolPolicy,
-    pub smtp: MailProtocolPolicy,
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum MailEndpointPolicy {
+    ImapSmtp {
+        imap: MailProtocolPolicy,
+        smtp: MailProtocolPolicy,
+    },
+    Graph {
+        graph_base_url: Url,
+    },
+}
+
+impl MailEndpointPolicy {
+    pub(crate) fn imap(&self) -> Option<&MailProtocolPolicy> {
+        match self {
+            Self::ImapSmtp { imap, .. } => Some(imap),
+            Self::Graph { .. } => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn smtp(&self) -> Option<&MailProtocolPolicy> {
+        match self {
+            Self::ImapSmtp { smtp, .. } => Some(smtp),
+            Self::Graph { .. } => None,
+        }
+    }
+
+    pub(crate) fn graph_base_url(&self) -> Option<&Url> {
+        match self {
+            Self::Graph { graph_base_url } => Some(graph_base_url),
+            Self::ImapSmtp { .. } => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn imap_mut(&mut self) -> &mut MailProtocolPolicy {
+        match self {
+            Self::ImapSmtp { imap, .. } => imap,
+            Self::Graph { .. } => panic!("imap_mut called on Graph mail policy"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn smtp_mut(&mut self) -> &mut MailProtocolPolicy {
+        match self {
+            Self::ImapSmtp { smtp, .. } => smtp,
+            Self::Graph { .. } => panic!("smtp_mut called on Graph mail policy"),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,8 +217,37 @@ impl ProviderRegistration {
     pub(crate) fn redirect_uri(&self, port: u16) -> String {
         format!("http://127.0.0.1:{port}{}", self.redirect_path)
     }
-    /// The IMAP and SMTP settings this entry allows for `mailbox`, so callers
-    /// take servers from the reviewed registration instead of supplying them.
+    /// The mail connection settings this entry allows for `mailbox`, so callers
+    /// take servers/endpoints from the reviewed registration instead of supplying them.
+    pub(crate) fn mail_connection(&self, mailbox: &str) -> crate::accounts::types::MailConnection {
+        match &self.mail_policy {
+            MailEndpointPolicy::ImapSmtp { imap, smtp } => {
+                let mailbox = mailbox.trim();
+                let connection =
+                    |policy: &MailProtocolPolicy| crate::accounts::types::ConnectionConfig {
+                        host: policy.host.clone(),
+                        port: policy.port,
+                        tls: policy.tls,
+                        username: match &policy.login {
+                            MailLoginPolicy::Mailbox => mailbox.to_owned(),
+                            MailLoginPolicy::Fixed(username) => username.clone(),
+                        },
+                        trusted_certificate: None,
+                    };
+                crate::accounts::types::MailConnection::ImapSmtp {
+                    imap: connection(imap),
+                    smtp: connection(smtp),
+                }
+            }
+            MailEndpointPolicy::Graph { .. } => crate::accounts::types::MailConnection::Graph {
+                backend: crate::accounts::types::GraphBackend::Graph,
+            },
+        }
+    }
+    pub(crate) fn graph_base_url(&self) -> Option<&Url> {
+        self.mail_policy.graph_base_url()
+    }
+    #[cfg(test)]
     pub(crate) fn mail_connections(
         &self,
         mailbox: &str,
@@ -181,21 +255,52 @@ impl ProviderRegistration {
         crate::accounts::types::ConnectionConfig,
         crate::accounts::types::ConnectionConfig,
     ) {
-        let mailbox = mailbox.trim();
-        let connection = |policy: &MailProtocolPolicy| crate::accounts::types::ConnectionConfig {
-            host: policy.host.clone(),
-            port: policy.port,
-            tls: policy.tls,
-            username: match &policy.login {
-                MailLoginPolicy::Mailbox => mailbox.to_owned(),
-                MailLoginPolicy::Fixed(username) => username.clone(),
-            },
-            trusted_certificate: None,
+        match self.mail_connection(mailbox) {
+            crate::accounts::types::MailConnection::ImapSmtp { imap, smtp } => (imap, smtp),
+            _ => panic!("mail_connections called on non-IMAP OAuth registration"),
+        }
+    }
+    pub(crate) fn validate_connection_target(
+        &self,
+        mailbox: &str,
+        connection: &crate::accounts::types::MailConnection,
+        graph_base_url: Option<&str>,
+    ) -> Result<(), OAuthError> {
+        match (&self.mail_policy, connection) {
+            (
+                MailEndpointPolicy::ImapSmtp { .. },
+                crate::accounts::types::MailConnection::ImapSmtp { imap, smtp },
+            ) => self.validate_mail_target(mailbox, imap, smtp),
+            (
+                MailEndpointPolicy::Graph { .. },
+                crate::accounts::types::MailConnection::Graph { .. },
+            ) => {
+                let mailbox = mailbox.trim().to_ascii_lowercase();
+                if mailbox.is_empty() || mailbox.chars().any(char::is_control) {
+                    return Err(OAuthError::InvalidRegistration);
+                }
+                let Some(actual_str) = graph_base_url else {
+                    return Err(OAuthError::InvalidRegistration);
+                };
+                let actual = Url::parse(actual_str).map_err(|_| OAuthError::InvalidRegistration)?;
+                self.validate_graph_target(&actual)
+            }
+            _ => Err(OAuthError::InvalidRegistration),
+        }
+    }
+    pub(crate) fn validate_graph_target(&self, base_url: &Url) -> Result<(), OAuthError> {
+        let Some(expected) = self.mail_policy.graph_base_url() else {
+            return Err(OAuthError::InvalidRegistration);
         };
-        (
-            connection(&self.mail_policy.imap),
-            connection(&self.mail_policy.smtp),
-        )
+        validate_registered_endpoint(base_url)?;
+        if base_url.scheme() != expected.scheme()
+            || base_url.host() != expected.host()
+            || base_url.port_or_known_default() != expected.port_or_known_default()
+            || base_url.path().trim_end_matches('/') != expected.path().trim_end_matches('/')
+        {
+            return Err(OAuthError::InvalidRegistration);
+        }
+        Ok(())
     }
     pub(crate) fn validate_mail_target(
         &self,
@@ -203,14 +308,18 @@ impl ProviderRegistration {
         imap: &crate::accounts::types::ConnectionConfig,
         smtp: &crate::accounts::types::ConnectionConfig,
     ) -> Result<(), OAuthError> {
+        let MailEndpointPolicy::ImapSmtp {
+            imap: imap_policy,
+            smtp: smtp_policy,
+        } = &self.mail_policy
+        else {
+            return Err(OAuthError::InvalidRegistration);
+        };
         let mailbox = mailbox.trim().to_ascii_lowercase();
         if mailbox.is_empty() || mailbox.chars().any(char::is_control) {
             return Err(OAuthError::InvalidRegistration);
         }
-        for (policy, connection) in [
-            (&self.mail_policy.imap, imap),
-            (&self.mail_policy.smtp, smtp),
-        ] {
+        for (policy, connection) in [(imap_policy, imap), (smtp_policy, smtp)] {
             let login_matches = match &policy.login {
                 MailLoginPolicy::Mailbox => connection.username.eq_ignore_ascii_case(&mailbox),
                 MailLoginPolicy::Fixed(username) => {
@@ -254,17 +363,24 @@ impl ProviderRegistration {
         {
             return Err(OAuthError::InvalidRegistration);
         }
-        for policy in [&self.mail_policy.imap, &self.mail_policy.smtp] {
-            if policy.host.is_empty()
-                || policy.host.len() > 253
-                || policy
-                    .host
-                    .chars()
-                    .any(|c| c.is_whitespace() || c.is_control())
-                || policy.port == 0
-                || matches!(&policy.login, MailLoginPolicy::Fixed(name) if name.is_empty() || name.chars().any(char::is_control))
-            {
-                return Err(OAuthError::InvalidRegistration);
+        match &self.mail_policy {
+            MailEndpointPolicy::ImapSmtp { imap, smtp } => {
+                for policy in [imap, smtp] {
+                    if policy.host.is_empty()
+                        || policy.host.len() > 253
+                        || policy
+                            .host
+                            .chars()
+                            .any(|c| c.is_whitespace() || c.is_control())
+                        || policy.port == 0
+                        || matches!(&policy.login, MailLoginPolicy::Fixed(name) if name.is_empty() || name.chars().any(char::is_control))
+                    {
+                        return Err(OAuthError::InvalidRegistration);
+                    }
+                }
+            }
+            MailEndpointPolicy::Graph { graph_base_url } => {
+                validate_registered_endpoint(graph_base_url)?;
             }
         }
         for endpoint in [&self.authorization_endpoint, &self.token_endpoint]
@@ -370,13 +486,6 @@ pub(crate) enum RejectionKind {
 /// What one token exchange produced, for identity checks. The `id_token` is
 /// held only for the duration of verification and is never persisted or logged.
 pub(crate) struct IdentityEvidence<'a> {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "For providers whose access token identifies the user; read by test fixtures"
-        )
-    )]
     pub access_token: &'a SecretValue,
     pub id_token: Option<&'a SecretValue>,
     /// The nonce sent in the authorization request, when it carried one.
@@ -411,6 +520,17 @@ pub(crate) trait IdentityVerifier: Send + Sync {
         bearer: &'a SecretValue,
         mailbox: &'a str,
     ) -> BoxFuture<'a, Result<(), OAuthError>>;
+    /// Optionally adapts the active provider registration for a new sign-in
+    /// based on the verified identity (e.g. classifying `/common/` Microsoft
+    /// sign-ins into personal vs organization entries without bouncing the user).
+    /// Never called during reauthorization of an existing account.
+    fn adapt_registration(
+        &self,
+        _current: &ProviderRegistration,
+        _identity: &CheckedIdentity,
+    ) -> Option<ProviderRegistration> {
+        None
+    }
 }
 /// The issuer is whatever the verifier established for this grant. With
 /// multi-tenant endpoints it differs per tenant, so it is not a registration
@@ -677,7 +797,7 @@ impl OAuthSession {
 }
 
 async fn finalize_exchange(
-    provider: ProviderRegistration,
+    mut provider: ProviderRegistration,
     exchange: transport::ExchangeResponse,
     nonce: Option<&str>,
     route: &NetRoute,
@@ -699,6 +819,12 @@ async fn finalize_exchange(
             .await
             .map_err(|_| OAuthError::Timeout)??;
     drop(id_token);
+    if known_mailbox.is_none()
+        && let Some(adapted) = verifier.adapt_registration(&provider, &identity)
+    {
+        adapted.validate()?;
+        provider = adapted;
+    }
     identity.mailbox_hint = identity.mailbox_hint.as_deref().and_then(address_shaped);
     let hint = identity.mailbox_hint.clone();
     let mut signed = SignedIn {
@@ -716,7 +842,9 @@ async fn finalize_exchange(
         None => {
             if let Some(hint) = hint {
                 match signed.prove(verifier, route, &hint).await {
-                    Ok(()) | Err(OAuthError::MailboxRefused) => {}
+                    Ok(()) => {}
+                    Err(OAuthError::MailboxRefused)
+                        if signed.provider.mail_policy.imap().is_some() => {}
                     Err(error) => return Err(error),
                 }
             }

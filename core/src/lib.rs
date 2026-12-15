@@ -21,6 +21,7 @@ pub mod error;
 pub mod events;
 mod ews;
 pub mod fonts;
+mod graph;
 pub mod identities;
 mod imap;
 pub mod localization;

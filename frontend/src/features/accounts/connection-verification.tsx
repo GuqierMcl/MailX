@@ -9,7 +9,7 @@ import { CertificateAction } from './connection-security'
 import type { MailProtocol } from './connection-trust'
 import { failureText, verificationReport, type ConnectionVerificationHandle, type VerificationState } from './use-connection-verification'
 
-type Protocol = 'imap' | 'smtp' | 'ews'
+type Protocol = 'imap' | 'smtp' | 'ews' | 'graph'
 type ProtocolResult = AccountConnectionVerification['imap']
 
 /** The check and cancel buttons; `onStart` runs before a new check begins. */
@@ -38,7 +38,8 @@ export function VerificationSummary({ state }: { state: VerificationState }) {
   useTranslation()
   const report = verificationReport(state)
   if (!report) return null
-  if (report.ews) return <span className={report.ews.status === 'verified' ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>· {t(report.ews.status === 'verified' ? 'accounts:verificationPassed' : 'accounts:verificationNotPassed')}</span>
+  const single = report.ews ?? report.graph
+  if (single) return <span className={single.status === 'verified' ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>· {t(single.status === 'verified' ? 'accounts:verificationPassed' : 'accounts:verificationNotPassed')}</span>
   const incoming = report.imap.status === 'verified'
   const outgoing = report.smtp.status === 'verified'
   if (incoming && outgoing) return <span className="text-xs text-muted-foreground">· {t('accounts:verificationBothPassed')}</span>
@@ -79,12 +80,12 @@ export function ProtocolOutcome({ state, protocol, host, onTrustCertificate }: {
 
 /** Reviewed provider guidance for a rejected login or a provider refusal; nothing otherwise. */
 export function VerificationHelp({ report, client, providerId }: {
-  report: Pick<AccountConnectionVerification, 'imap' | 'smtp' | 'ews'> | null
+  report: Pick<AccountConnectionVerification, 'imap' | 'smtp' | 'ews' | 'graph'> | null
   client: MailxClient
   providerId: string | null
 }) {
   if (!report) return null
-  if (report.ews) return null
+  if (report.ews || report.graph) return null
   const authenticationFailed = report.imap.code === 'authentication' || report.smtp.code === 'authentication'
   const policyFailed = report.imap.code === 'providerPolicy' || report.smtp.code === 'providerPolicy'
   if (!authenticationFailed && !policyFailed) return null
@@ -93,7 +94,7 @@ export function VerificationHelp({ report, client, providerId }: {
 
 /** Saved and unsaved connections share the same protocol results and reviewed help. */
 export function ConnectionVerificationReport({ report, client, providerId, hosts, onTrustCertificate }: {
-  report: Pick<AccountConnectionVerification, 'imap' | 'smtp' | 'ews'>
+  report: Pick<AccountConnectionVerification, 'imap' | 'smtp' | 'ews' | 'graph'>
   client: MailxClient
   providerId: string | null
   /** The servers checked, to explain a certificate issued for another name. */
@@ -102,12 +103,13 @@ export function ConnectionVerificationReport({ report, client, providerId, hosts
   onTrustCertificate?: (protocol: MailProtocol, sha256: string) => void
 }) {
   useTranslation()
-  const passed = report.ews ? report.ews.status === 'verified' : report.imap.status === 'verified' && report.smtp.status === 'verified'
+  const single = report.ews ?? report.graph
+  const passed = single ? single.status === 'verified' : report.imap.status === 'verified' && report.smtp.status === 'verified'
   return <div className="flex w-full flex-col gap-3">
-    {passed && <p className="text-xs text-muted-foreground">{t(report.ews ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded')}</p>}
+    {passed && <p className="text-xs text-muted-foreground">{t(single ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded')}</p>}
     <div className="flex flex-col gap-2">
       {report.ews ? <ReportRow result={report.ews} label={t('accounts:ewsConnection')}
-        host={hosts?.ews} onTrust={onTrustCertificate && ((sha256) => onTrustCertificate('ews', sha256))} /> : (['imap', 'smtp'] as const).map((protocol) => <ReportRow key={protocol} result={report[protocol]}
+        host={hosts?.ews} onTrust={onTrustCertificate && ((sha256) => onTrustCertificate('ews', sha256))} /> : report.graph ? <ReportRow result={report.graph} label={t('accounts:graphConnection')} host="graph.microsoft.com" /> : (['imap', 'smtp'] as const).map((protocol) => <ReportRow key={protocol} result={report[protocol]}
         label={t(protocol === 'imap' ? 'accounts:verificationIncoming' : 'accounts:verificationOutgoing')}
         host={hosts?.[protocol]} onTrust={onTrustCertificate && ((sha256) => onTrustCertificate(protocol, sha256))} />)}
     </div>

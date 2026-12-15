@@ -37,7 +37,7 @@ fn registration(port: u16) -> ProviderRegistration {
         id: "test".into(),
         client_id: "public-client".into(),
         registration_id: "test-registration".into(),
-        mail_policy: MailEndpointPolicy {
+        mail_policy: MailEndpointPolicy::ImapSmtp {
             imap: MailProtocolPolicy {
                 host: "imap.example.com".into(),
                 port: 993,
@@ -65,7 +65,7 @@ fn registration(port: u16) -> ProviderRegistration {
 #[test]
 fn mail_connections_come_from_the_registration_not_the_caller() {
     let mut registration = registration(1);
-    registration.mail_policy.smtp.login = MailLoginPolicy::Fixed("relay".into());
+    registration.mail_policy.smtp_mut().login = MailLoginPolicy::Fixed("relay".into());
     let (imap, smtp) = registration.mail_connections("  Lin@Example.com ");
     assert_eq!(imap.host, "imap.example.com");
     assert_eq!((imap.port, imap.tls), (993, crate::TlsMode::Implicit));
@@ -1149,7 +1149,7 @@ fn trusted_mail_policy_binds_servers_tls_and_both_sasl_identities() {
         Err(OAuthError::InvalidRegistration)
     );
     let mut fixed = registration.clone();
-    fixed.mail_policy.imap.login = MailLoginPolicy::Fixed("tenant-specific-login".into());
+    fixed.mail_policy.imap_mut().login = MailLoginPolicy::Fixed("tenant-specific-login".into());
     assert!(
         fixed
             .validate_mail_target("lin@example.com", &imap, &smtp)

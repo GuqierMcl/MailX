@@ -221,7 +221,7 @@ fn connection_is_dangerous(conn: &MailConnection) -> bool {
                     .as_ref()
                     .is_some_and(|s| s.tls == TlsMode::Plaintext || s.trusted_certificate.is_some())
         }
-        MailConnection::Local { .. } => false,
+        MailConnection::Graph { .. } | MailConnection::Local { .. } => false,
     }
 }
 
@@ -261,6 +261,7 @@ pub(crate) fn account_dedup_key(payload: &SyncedAccountPayload) -> (String, Mail
         MailConnection::ImapSmtp { imap, .. } => imap.host.trim().to_ascii_lowercase(),
         MailConnection::Ews { ews, .. } => ews.url.trim().to_ascii_lowercase(),
         MailConnection::Pop3 { pop3, .. } => pop3.host.trim().to_ascii_lowercase(),
+        MailConnection::Graph { .. } => "graph.microsoft.com".to_owned(),
         MailConnection::Local { .. } => String::new(),
     };
     (
@@ -299,6 +300,7 @@ fn connection_primary_host(conn: &MailConnection) -> String {
         MailConnection::ImapSmtp { imap, .. } => imap.host.trim().to_ascii_lowercase(),
         MailConnection::Ews { ews, .. } => ews.url.trim().to_ascii_lowercase(),
         MailConnection::Pop3 { pop3, .. } => pop3.host.trim().to_ascii_lowercase(),
+        MailConnection::Graph { .. } => "graph.microsoft.com".to_owned(),
         MailConnection::Local { .. } => String::new(),
     }
 }
@@ -1163,6 +1165,10 @@ impl Storage {
                 [&payload.id],
             )?;
             tx.execute(
+                "DELETE FROM graph_connections WHERE account_id = ?1",
+                [&payload.id],
+            )?;
+            tx.execute(
                 "DELETE FROM auth_profiles WHERE account_id = ?1
              AND id NOT IN (SELECT auth_profile_id FROM identity_smtp WHERE account_id = ?1)",
                 [&payload.id],
@@ -1223,9 +1229,10 @@ impl Storage {
                     )?;
                         // Seed built-in OAuth client registration so synced OAuth
                         // accounts never fail with StorageUnavailable before re-sign-in.
-                        if let Ok(policy) = crate::providers::oauth::lookup(&oauth.provider_id)
-                            && policy.registration().registration_id == oauth.client_registration_id
-                        {
+                        if let Ok(policy) = crate::providers::oauth::lookup_registration(
+                            &oauth.provider_id,
+                            &oauth.client_registration_id,
+                        ) {
                             tx.execute(
                             "INSERT INTO oauth_client_registrations(id,provider_id,configuration_json)
                              VALUES (?1,?2,?3)
@@ -1438,6 +1445,63 @@ impl Storage {
                     )?;
                     Storage::ensure_pop3_folders(&tx, &payload.id, &existing_source_id)?;
                     (Some(pop3_sref), smtp_sref)
+                }
+                MailConnection::Graph { .. } => {
+                    let (pid, sref, _old_trust) = existing_receive_ref.unwrap_or_else(|| {
+                        (
+                            Uuid::new_v4().to_string(),
+                            make_secret_ref(&payload.id),
+                            Vec::new(),
+                        )
+                    });
+                    let oauth = payload
+                        .oauth_binding
+                        .as_ref()
+                        .ok_or_else(|| AppError::new(ErrorCode::SyncCorruptData))?;
+                    let base_url_str = crate::providers::oauth::lookup_registration(
+                        &oauth.provider_id,
+                        &oauth.client_registration_id,
+                    )
+                    .ok()
+                    .and_then(|policy| {
+                        policy
+                            .registration()
+                            .graph_base_url()
+                            .map(|u| u.as_str().to_owned())
+                    })
+                    .unwrap_or_else(|| crate::providers::microsoft::GRAPH_BASE_URL.to_owned());
+                    let parsed_url = url::Url::parse(&base_url_str)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    let trust = vec![TrustEndpoint::graph(&parsed_url, &payload.email_address)];
+                    tx.execute(
+                        "INSERT INTO auth_profiles(id,account_id,kind,config_version,generation,secret_ref,trusted_endpoints_json,oauth_binding_json)
+                         VALUES (?1,?2,'oauth2',1,1,?3,?4,?5)",
+                        params![pid, payload.id, sref, encode(&trust)?, encode(oauth)?],
+                    )?;
+                    if let Ok(policy) = crate::providers::oauth::lookup_registration(
+                        &oauth.provider_id,
+                        &oauth.client_registration_id,
+                    ) {
+                        tx.execute(
+                            "INSERT INTO oauth_client_registrations(id,provider_id,configuration_json)
+                             VALUES (?1,?2,?3)
+                             ON CONFLICT(id) DO UPDATE SET configuration_json=excluded.configuration_json
+                             WHERE provider_id=excluded.provider_id",
+                            params![
+                                policy.registration().registration_id,
+                                policy.registration().id,
+                                encode(policy.registration())?
+                            ],
+                        )?;
+                    }
+                    retained_secret_refs.push(sref);
+                    tx.execute(
+                        "INSERT INTO graph_connections(account_id,base_url,auth_profile_id)
+                         VALUES (?1,?2,?3)",
+                        params![payload.id, base_url_str, pid],
+                    )?;
+                    // OAuth tokens are never synced.
+                    (None, None)
                 }
                 MailConnection::Local { .. } => (None, None),
             };

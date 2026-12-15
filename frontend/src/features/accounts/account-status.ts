@@ -4,6 +4,11 @@ import { providerOf } from './providers'
 import { signInNeeded } from './sign-in-state'
 import { visibleSyncFailure } from './sync-quiet'
 
+/** True when the account uses Microsoft Graph REST API over HTTPS. */
+export function isGraphAccount(account: Account | null | undefined): boolean {
+  return Boolean(account && 'backend' in account && account.backend === 'graph')
+}
+
 /** Whether a saved credential or the route must be confirmed again before MailX uses it. */
 export function needsTrust(account: Account): boolean {
   if (account.authentication.kind === 'local') return false

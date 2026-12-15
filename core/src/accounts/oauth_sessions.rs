@@ -217,18 +217,10 @@ impl SessionCoordinator {
     ) -> Result<String, OAuthError> {
         super::oauth::normalize_oauth_request(&mut request)
             .map_err(|_| OAuthError::InvalidRegistration)?;
-        registration.validate_mail_target(
+        registration.validate_connection_target(
             &request.config.email_address,
-            request
-                .config
-                .connection
-                .imap()
-                .map_err(|_| OAuthError::InvalidRegistration)?,
-            request
-                .config
-                .connection
-                .smtp()
-                .map_err(|_| OAuthError::InvalidRegistration)?,
+            &request.config.connection,
+            registration.graph_base_url().map(url::Url::as_str),
         )?;
         Ok(request.config.email_address)
     }

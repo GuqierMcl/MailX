@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    ews,
+    ews, graph,
     headers::parse_header,
     manager::{
         self, Outcome, Shared, SyncError, SyncFailure, SyncFailureCode, SyncWake, WorkerToken,
@@ -31,6 +31,7 @@ use crate::{
     imap::{self, ImapError, Session},
     storage::{
         ews::UID_VALIDITY as EWS_UID_VALIDITY,
+        graph::UID_VALIDITY as GRAPH_UID_VALIDITY,
         messages::{BackfillFolderJob, SyncTarget},
     },
 };
@@ -207,6 +208,8 @@ pub(super) async fn run_budgeted(
     }
     if token.is_ews() {
         run_ews(shared, token, wake, first).await
+    } else if token.is_graph() {
+        run_graph(shared, token, wake, first).await
     } else {
         run_imap(shared, token, wake, first).await
     }
@@ -736,5 +739,229 @@ pub(super) async fn backfill_ews_folder(
         } else {
             offset = next_off;
         }
+    }
+}
+
+async fn run_graph(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    wake: &SyncWake,
+    first: BackfillFolderJob,
+) -> BackfillTurn {
+    let id = token.account_id.clone();
+    let plan = match with_store(shared, token, move |service| Ok(service.graph_plan(&id))).await {
+        Ok(Ok(Some(plan))) if plan.mailbox_source_id == token.source => plan,
+        Ok(Ok(_)) | Err(SyncError::Stale | SyncError::Closed) => return BackfillTurn::Done,
+        Ok(Err(PlanError::CredentialMissing)) => {
+            record_failure(shared, token, &first, SyncFailureCode::CredentialMissing).await;
+            return BackfillTurn::Done;
+        }
+        Ok(Err(PlanError::CredentialUntrusted)) => {
+            record_failure(shared, token, &first, SyncFailureCode::CredentialUntrusted).await;
+            return BackfillTurn::Done;
+        }
+        Ok(Err(PlanError::Account(error))) => {
+            if let Some(code) = failure_code_from_error(error.into()) {
+                record_failure(shared, token, &first, code).await;
+            }
+            return BackfillTurn::Done;
+        }
+        Err(error) => {
+            if let Some(code) = failure_code_from_error(error) {
+                record_failure(shared, token, &first, code).await;
+            }
+            return BackfillTurn::Done;
+        }
+    };
+    let client = crate::graph::GraphClient::from_plan(&plan);
+    let started = Instant::now();
+    let mut did_work = false;
+    let mut current = Some(first);
+    while let Some(job) = current.take() {
+        if wake.has_pending_hot_wake() {
+            return BackfillTurn::Interrupted;
+        }
+        if did_work && started.elapsed() >= BACKFILL_SLICE_BUDGET {
+            return BackfillTurn::ContinueSoon;
+        }
+        match backfill_graph_folder(shared, token, wake, &client, &job, started, &mut did_work)
+            .await
+        {
+            Ok(FolderTurn::Completed) => {}
+            Ok(FolderTurn::Stopped) => return BackfillTurn::Done,
+            Ok(FolderTurn::Interrupted) => return BackfillTurn::Interrupted,
+            Ok(FolderTurn::ContinueSoon) => return BackfillTurn::ContinueSoon,
+            Err(SyncError::Imap(ImapError::Rejected)) => {
+                record_failure(shared, token, &job, SyncFailureCode::FolderUnavailable).await;
+                return BackfillTurn::Done;
+            }
+            Err(error) => {
+                if let Some(code) = failure_code_from_error(error) {
+                    record_failure(shared, token, &job, code).await;
+                }
+                return BackfillTurn::Done;
+            }
+        }
+        current = match next_job(shared, token).await {
+            Ok(job) => job,
+            Err(_) => return BackfillTurn::Done,
+        };
+    }
+    BackfillTurn::Done
+}
+
+async fn backfill_graph_folder(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    wake: &SyncWake,
+    client: &crate::graph::GraphClient,
+    job: &BackfillFolderJob,
+    started: Instant,
+    did_work: &mut bool,
+) -> Result<FolderTurn, SyncError> {
+    let target = SyncTarget {
+        uid_validity: GRAPH_UID_VALIDITY,
+        ..job_target(job)
+    };
+    if job.history_covered_since.as_deref() == Some("all") {
+        let guard = target.clone();
+        with_store(shared, token, move |service| {
+            service.complete_backfill_folder(&guard, "all")
+        })
+        .await?;
+        shared.emit_backfill_tasks();
+        return Ok(FolderTurn::Completed);
+    }
+    let since = if job.history_target_date == "all" {
+        None
+    } else {
+        Some(date_utc_start(parse_date_field(&job.history_target_date)?)?)
+    };
+    let batch_before = match job.history_cursor_before.as_deref() {
+        Some(ts) => DateTime::parse_from_rfc3339(ts)
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?,
+        None => {
+            let upper_str = job
+                .history_covered_since
+                .as_deref()
+                .unwrap_or(&job.window_start);
+            let upper = parse_date_field(upper_str)?;
+            date_utc_start(upper + ChronoDuration::days(1))?
+        }
+    };
+
+    let mut next_link: Option<String> = None;
+    let mut highest_uid = job.highest_uid;
+    let mut revision_throttle = RevisionThrottle::new(shared, token, &job.folder_id);
+    loop {
+        if wake.has_pending_hot_wake() {
+            return Ok(FolderTurn::Interrupted);
+        }
+        if *did_work && started.elapsed() >= BACKFILL_SLICE_BUDGET {
+            return Ok(FolderTurn::ContinueSoon);
+        }
+        let Some(active) = next_job(shared, token).await? else {
+            return Ok(FolderTurn::Stopped);
+        };
+        if active.folder_id != job.folder_id {
+            return Ok(FolderTurn::ContinueSoon);
+        }
+        let page = client
+            .fetch_history_page(&job.remote_name, next_link.as_deref(), since, batch_before)
+            .await
+            .map_err(graph::error)?;
+        let oldest_dt = page.messages.iter().filter_map(|m| m.received_at).min();
+        let finished = page.next_link.is_none();
+        let covered_str = oldest_dt.map(|dt| {
+            let date = dt.date_naive().to_string();
+            if job.history_target_date != "all" && date < job.history_target_date {
+                job.history_target_date.clone()
+            } else {
+                date
+            }
+        });
+        let next_cursor_before = oldest_dt
+            .filter(|dt| *dt < batch_before)
+            .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true));
+        let now = Utc::now();
+        let guard = target.clone();
+        let target_date = job.history_target_date.clone();
+        let items = page.messages;
+        let (stored_any, next_highest) = with_store(shared, token, move |service| {
+            let existing_uids: HashSet<u32> = service
+                .cached_uids(&guard)?
+                .into_iter()
+                .map(|item| item.uid)
+                .collect();
+            let keys: Vec<_> = items
+                .iter()
+                .map(|item| (item.id.clone(), item.change_key.clone()))
+                .collect();
+            let assigned = service
+                .graph_assign(&guard, &keys)?
+                .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
+            let records: Vec<_> = items
+                .iter()
+                .zip(&assigned)
+                .filter(|(_, mapped)| !existing_uids.contains(&mapped.uid))
+                .map(|(item, mapped)| graph::message_record(mapped.uid, item, now))
+                .collect();
+            let max_uid = highest_uid.max(assigned.iter().map(|m| m.uid).max().unwrap_or(0));
+            let stored = if records.is_empty() {
+                0
+            } else {
+                service
+                    .store_message_batch(&guard, &records, max_uid)?
+                    .unwrap_or(0)
+            };
+            let mut previews = HashMap::new();
+            for (item, mapped) in items.iter().zip(&assigned) {
+                if !item.body_preview.trim().is_empty()
+                    && let Some(id) = service.graph_message_id(&guard, mapped.uid)?
+                {
+                    previews.insert(id, crate::mail::render::preview(Some(&item.body_preview)));
+                }
+            }
+            if !previews.is_empty() {
+                let ids: Vec<_> = previews.keys().cloned().collect();
+                let outcomes: Vec<_> = service
+                    .preview_targets(&ids)?
+                    .into_iter()
+                    .map(|identity| {
+                        let preview = previews
+                            .remove(&identity.message_id)
+                            .filter(|v| !v.is_empty());
+                        crate::storage::previews::PreviewOutcome { identity, preview }
+                    })
+                    .collect();
+                let _ = service.preview_commit(&outcomes)?;
+            }
+            let delta = u32::try_from(records.len()).unwrap_or(u32::MAX);
+            service.update_backfill_progress(
+                &guard,
+                delta,
+                None,
+                covered_str.as_deref(),
+                next_cursor_before.as_deref(),
+            )?;
+            if finished {
+                service.complete_backfill_folder(&guard, &target_date)?;
+            }
+            Ok((stored > 0, max_uid))
+        })
+        .await?;
+        highest_uid = next_highest;
+        *did_work = true;
+        if stored_any {
+            revision_throttle.record();
+        }
+        if finished {
+            revision_throttle.flush();
+            shared.emit_backfill_tasks();
+            return Ok(FolderTurn::Completed);
+        }
+        shared.emit_backfill_tasks();
+        next_link = page.next_link;
     }
 }

@@ -35,6 +35,8 @@ impl RoundDiagnostics {
                 round: NEXT_ROUND.fetch_add(1, Ordering::Relaxed),
                 backend: if token.is_ews() {
                     DiagnosticBackend::Exchange
+                } else if token.is_graph() {
+                    DiagnosticBackend::Graph
                 } else {
                     DiagnosticBackend::Imap
                 },

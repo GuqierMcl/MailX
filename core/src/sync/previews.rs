@@ -360,6 +360,25 @@ async fn process(
         .await?
         .map_err(|_| internal())?;
     let Some(plan) = plan else {
+        let account = account_id.to_owned();
+        let is_graph = with_service(shared, move |service| {
+            Ok(service.account_backend(&account)? == crate::accounts::backend::MailBackend::Graph)
+        })
+        .await?;
+        if is_graph {
+            // Microsoft Graph populates `bodyPreview` during header/delta sync; any
+            // message whose preview was empty has no separate preview endpoint to poll.
+            let outcomes: Vec<_> = batch
+                .iter()
+                .cloned()
+                .map(|identity| PreviewOutcome {
+                    identity,
+                    preview: None,
+                })
+                .collect();
+            commit_outcomes(shared, batch, outcomes).await?;
+            return Ok(Next::Continue);
+        }
         return process_imap(shared, account_id, batch).await;
     };
     let items = ews_items(shared, &plan.mailbox_source_id, batch).await?;

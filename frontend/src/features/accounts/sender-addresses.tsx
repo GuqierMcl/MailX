@@ -26,6 +26,7 @@ import type {
   Account, AccountTemplateMode, DraftKind, IdentitySignature, SavePrimaryIdentityRequest, SenderIdentity,
 } from '@/generated/accounts'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { isGraphAccount } from './account-status'
 import { AliasSmtpFields, AliasSmtpSummary } from './alias-smtp'
 import { aliasSmtpDraft, smtpChange } from './alias-smtp-draft'
 import { isValidIdentityAddress } from '@/lib/sender-identities'
@@ -87,7 +88,7 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
               identity.bcc.length > 0 && t('accounts:senderBccCount', { count: identity.bcc.length }), identity.isPrimary && t('accounts:senderPrimary')]
               .filter(Boolean).join(' · ')}
           </span>
-          {!('ews' in account) && !identity.isPrimary && identity.id && identity.smtp && !editing && (
+          {!('ews' in account) && !isGraphAccount(account) && !identity.isPrimary && identity.id && identity.smtp && !editing && (
             <AliasSmtpSummary key={JSON.stringify([account.revision, identity.smtp])} client={client}
               target={{ accountId: account.id, identityId: identity.id }} smtp={identity.smtp} />
           )}
@@ -219,7 +220,7 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
   const [identityId, setIdentityId] = useState(editing?.id ?? undefined)
   const [savingServer, setSavingServer] = useState(false)
   const primary = editing?.isPrimary === true
-  const supportsServer = !primary && !('ews' in account)
+  const supportsServer = !primary && !('ews' in account) && !isGraphAccount(account)
   const saving = save.isPending || savePrimary.isPending || savingServer
   const signatures = useSignatures(client).data?.signatures ?? []
   const templateList = useTemplates(client).data?.templates ?? []

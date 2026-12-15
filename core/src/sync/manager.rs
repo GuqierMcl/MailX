@@ -196,6 +196,9 @@ impl WorkerToken {
     pub(super) fn is_ews(&self) -> bool {
         self.backend == crate::accounts::backend::MailBackend::Ews
     }
+    pub(super) fn is_graph(&self) -> bool {
+        self.backend == crate::accounts::backend::MailBackend::Graph
+    }
 }
 
 pub(super) struct Shared {
@@ -916,7 +919,7 @@ impl SyncManager {
         if let Ok(mut wakers) = self.wakers.lock() {
             wakers.insert(account_id.to_owned(), wake.clone());
         }
-        let is_ews = token.is_ews();
+        let is_imap_idle_capable = !token.is_ews() && !token.is_graph();
         let writer_token = token.clone();
         let watcher_token = token.clone();
         let watcher_wake = wake.clone();
@@ -934,7 +937,7 @@ impl SyncManager {
         );
         drop(workers);
         self.start_writer(account_id, writer_token);
-        if !is_ews {
+        if is_imap_idle_capable {
             self.start_watcher(account_id, watcher_token, watcher_wake, health);
         }
     }
@@ -1432,6 +1435,9 @@ async fn sync_once(
 ) -> Outcome {
     if token.is_ews() {
         return super::ews::sync_once(shared, token).await;
+    }
+    if token.is_graph() {
+        return super::graph::sync_once(shared, token).await;
     }
     let id = token.account_id.clone();
     let plan = match with_store(shared, token, move |service| Ok(service.sync_plan(&id))).await {
@@ -2492,7 +2498,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn refresh_restarts_stopped_signin_required_only_when_oauth_grant_is_usable() {
-        use crate::accounts::types::{AccountConfigInput, MailConnection, RouteInput};
+        use crate::accounts::types::{AccountConfigInput, RouteInput};
         use crate::auth::{GrantBinding, TokenSet, VerifiedAuthorization};
         let directory = TempDir::new().unwrap();
         let secrets = Arc::new(MemorySecrets::default());
@@ -2501,7 +2507,7 @@ mod tests {
             .unwrap()
             .registration()
             .clone();
-        let (imap, smtp) = registration.mail_connections("lin@outlook.com");
+        let connection = registration.mail_connection("lin@outlook.com");
         let request = crate::accounts::types::CreateAccountRequest {
             request_id: uuid::Uuid::new_v4().to_string(),
             config: AccountConfigInput {
@@ -2512,7 +2518,7 @@ mod tests {
                 sync_window: None,
                 email_address: "lin@outlook.com".into(),
                 provider_id: Some(registration.id.clone()),
-                connection: MailConnection::ImapSmtp { imap, smtp },
+                connection,
                 authentication: crate::accounts::types::AuthenticationInput::OAuth2 {
                     configuration: crate::accounts::types::OAuth2Configuration {
                         provider_id: registration.id.clone(),

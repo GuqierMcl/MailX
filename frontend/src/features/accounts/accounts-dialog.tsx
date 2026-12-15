@@ -31,7 +31,7 @@ import { networkKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { sortAccountsForDisplay } from './account-order'
 import { AccountHeader, type ProfilePreview } from './account-header'
-import { accountIssues, connectionMethod, credentialProblem } from './account-status'
+import { accountIssues, connectionMethod, credentialProblem, isGraphAccount } from './account-status'
 import { SortableAccountList } from './sortable-account-list'
 import { ConnectionVerificationActions, VerificationHelp, VerificationNotice, VerificationSummary } from './connection-verification'
 import { useConnectionVerification, verificationFailed, verificationReport } from './use-connection-verification'
@@ -366,9 +366,9 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
         </SettingsRow>
         <SettingsRow
           label={t('accounts:connectionCheck')}
-          description={t(passed ? ('ews' in account ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded') : 'accounts:verificationHint')}
+          description={t(passed ? (('ews' in account || isGraphAccount(account)) ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded') : 'accounts:verificationHint')}
         >
-          <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account} onStart={() => setDetailsOpen(null)} />
+          <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account || isGraphAccount(account)} onStart={() => setDetailsOpen(null)} />
         </SettingsRow>
         <VerificationNotice state={verification.state} />
       </SettingsGroup>

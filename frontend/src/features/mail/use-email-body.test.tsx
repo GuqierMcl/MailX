@@ -298,10 +298,16 @@ describe('on-demand body queries', () => {
       backend: 'ews',
       ews: { url: 'https://mail.example.com/EWS/Exchange.asmx', username: 'test@example.com' },
     } as unknown as Account
+    const graphAccount: Account = {
+      ...accountBase,
+      id: 'acc-graph',
+      backend: 'graph',
+    } as unknown as Account
 
     const base = mail('one', true).summary
     expect(canRefetchEmailBody(base, [account], [remoteFolder])).toBe(true)
     expect(canRefetchEmailBody({ ...base, accountId: ewsAccount.id }, [ewsAccount], [{ ...remoteFolder, accountId: ewsAccount.id }])).toBe(true)
+    expect(canRefetchEmailBody({ ...base, accountId: graphAccount.id }, [graphAccount], [{ ...remoteFolder, accountId: graphAccount.id }])).toBe(true)
     expect(canRefetchEmailBody({ ...base, localOnly: true }, [account], [remoteFolder])).toBe(false)
     expect(canRefetchEmailBody({ ...base, folderId: 'local-f' }, [account], [localFolder])).toBe(false)
     expect(canRefetchEmailBody({ ...base, accountId: pop3Account.id }, [pop3Account], [{ ...remoteFolder, accountId: pop3Account.id }])).toBe(false)

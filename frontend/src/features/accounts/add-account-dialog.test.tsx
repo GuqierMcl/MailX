@@ -725,7 +725,7 @@ describe('add account wizard', () => {
     it('shows the help under the Microsoft entries', async () => {
       const { dialog } = renderDialog()
       fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'outlook' } })
-      expect(within(dialog).getByText(/登录前请先在 Outlook 设置中开启 IMAP/)).toBeInTheDocument()
+      expect(within(dialog).getByText(/无需在 Outlook 设置中手动开启 IMAP/)).toBeInTheDocument()
       expect(within(dialog).getByText(/公司自己搭建的 Exchange 服务器/)).toBeInTheDocument()
     })
 
@@ -786,8 +786,8 @@ describe('add account wizard', () => {
       const { dialog } = renderDialog(client)
       await userEvent.click(await toSignInStep(dialog, MICROSOFT_PERSONAL_PROVIDER))
       const notice = await within(dialog).findByText(/没能用这个微软账号的登录名打开邮箱/)
-      expect(notice).toHaveTextContent(/account\.live\.com\/activity/)
-      expect(notice).toHaveTextContent(/993/)
+      expect(notice).toHaveTextContent(/@outlook\.com/)
+      expect(notice).toHaveTextContent(/访问微软服务/)
       const field = within(dialog).getByLabelText('邮箱地址')
       expect(field).toHaveValue('lin.alias@outlook.com')
       expect(within(dialog).getByText('第 2 步，共 3 步')).toBeInTheDocument()

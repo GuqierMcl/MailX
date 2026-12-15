@@ -207,6 +207,7 @@ pub(crate) struct StreamLimits {
 /// closes the socket, which is how a stream is cancelled.
 pub(crate) struct StreamingReply {
     pub status: u16,
+    pub headers: HeaderMap,
     body: Incoming,
     limits: StreamLimits,
     deadline: Instant,
@@ -251,6 +252,14 @@ pub(crate) async fn send_streaming(
     request: HttpRequest<'_>,
     limits: StreamLimits,
 ) -> Result<StreamingReply, HttpError> {
+    send_streaming_with_accept(request, limits, "text/event-stream").await
+}
+
+pub(crate) async fn send_streaming_with_accept(
+    request: HttpRequest<'_>,
+    limits: StreamLimits,
+    accept: &'static str,
+) -> Result<StreamingReply, HttpError> {
     let started = Instant::now();
     let first_byte = limits.first_byte.min(limits.total);
     let (response, connection) = tokio::time::timeout(first_byte, async {
@@ -258,7 +267,7 @@ pub(crate) async fn send_streaming(
             mut sender,
             connection,
             request,
-        } = open(request, "text/event-stream").await?;
+        } = open(request, accept).await?;
         let response = sender
             .send_request(request)
             .await
@@ -267,8 +276,11 @@ pub(crate) async fn send_streaming(
     })
     .await
     .map_err(|_| HttpError::Timeout)??;
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
     Ok(StreamingReply {
-        status: response.status().as_u16(),
+        status,
+        headers,
         body: response.into_body(),
         limits,
         deadline: started + limits.total,

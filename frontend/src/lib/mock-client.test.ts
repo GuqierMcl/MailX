@@ -645,17 +645,18 @@ describe('mock browser sign-in', () => {
   })
 
   it.each([
-    ['microsoft-personal', 'lin@outlook.com', 'smtp-mail.outlook.com'],
-    ['microsoft-work', 'lin@contoso.com', 'smtp.office365.com'],
-  ])('fills the same servers as the core registration for %s, never placeholders', async (providerId, address, smtpHost) => {
+    ['microsoft-personal', 'lin@outlook.com'],
+    ['microsoft-work', 'lin@contoso.com'],
+  ])('creates a Microsoft Graph account for %s with no IMAP/SMTP placeholders', async (providerId, address) => {
     const client = createMockClient()
     const { sessionId } = await signIn(client, providerId)
     const account = await client.createOAuthAccount({ sessionId, requestId: crypto.randomUUID(), profile })
     expect(account.emailAddress).toBe(address)
-    if (!('imap' in account)) throw new Error('OAuth IMAP fixture')
-    expect(account.imap).toEqual({ host: 'outlook.office365.com', port: 993, tls: 'implicit', username: address })
-    expect(account.smtp).toEqual({ host: smtpHost, port: 587, tls: 'startTls', username: address })
-    expect(await client.getAccount(account.id)).toMatchObject({ imap: account.imap, smtp: account.smtp })
+    if (!('backend' in account)) throw new Error('expected Graph account')
+    expect(account.backend).toBe('graph')
+    expect('imap' in account).toBe(false)
+    expect('smtp' in account).toBe(false)
+    expect(await client.getAccount(account.id)).toMatchObject({ backend: 'graph', emailAddress: address })
   })
 
   it('asks for the address when the sign-in name is an alias, and accepts any typed address without another browser trip', async () => {
@@ -669,8 +670,8 @@ describe('mock browser sign-in', () => {
     expect(await client.confirmOAuthMailbox({ sessionId, emailAddress: ' real@outlook.com ' })).toEqual({ kind: 'verified', emailAddress: 'real@outlook.com' })
     const account = await client.createOAuthAccount({ sessionId, requestId: crypto.randomUUID(), profile })
     expect(account.emailAddress).toBe('real@outlook.com')
-    if (!('imap' in account)) throw new Error('OAuth IMAP fixture')
-    expect(account.imap.username).toBe('real@outlook.com')
+    if (!('backend' in account)) throw new Error('expected Graph account')
+    expect(account.backend).toBe('graph')
   })
 
   it('keeps refusing addresses that start with refused and ends the session after five tries', async () => {

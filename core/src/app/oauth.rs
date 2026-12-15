@@ -219,12 +219,25 @@ impl MailxCore {
         input: BeginOAuthReauthorization,
     ) -> Result<OAuthDeviceAuthorization, AppError> {
         let result = async {
-            let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+            let _ = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+            let (request, route) = self
+                .prepare_reauth(
+                    &input.account_id,
+                    input.expected_revision,
+                    &input.provider_id,
+                )
+                .await?;
+            let registration_id = match &request.config.authentication {
+                crate::accounts::types::AuthenticationInput::OAuth2 { configuration } => {
+                    configuration.client_registration_id.as_str()
+                }
+                _ => return Err(AppError::new(ErrorCode::Unsupported)),
+            };
+            let provider =
+                crate::providers::oauth::lookup_registration(&input.provider_id, registration_id)
+                    .map_err(error)?;
             let registration = provider.registration().clone();
             let verifier = provider.identity_verifier();
-            let (request, route) = self
-                .prepare_reauth(&input.account_id, input.expected_revision, &registration.id)
-                .await?;
             let start = self
                 .oauth_sessions
                 .begin_reauthorization_device(
@@ -276,12 +289,25 @@ impl MailxCore {
         input: BeginOAuthReauthorization,
     ) -> Result<OAuthBrowserAuthorization, AppError> {
         let result = async {
-            let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+            let _ = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+            let (request, route) = self
+                .prepare_reauth(
+                    &input.account_id,
+                    input.expected_revision,
+                    &input.provider_id,
+                )
+                .await?;
+            let registration_id = match &request.config.authentication {
+                crate::accounts::types::AuthenticationInput::OAuth2 { configuration } => {
+                    configuration.client_registration_id.as_str()
+                }
+                _ => return Err(AppError::new(ErrorCode::Unsupported)),
+            };
+            let provider =
+                crate::providers::oauth::lookup_registration(&input.provider_id, registration_id)
+                    .map_err(error)?;
             let registration = provider.registration().clone();
             let verifier = provider.identity_verifier();
-            let (request, route) = self
-                .prepare_reauth(&input.account_id, input.expected_revision, &registration.id)
-                .await?;
             let start = self
                 .oauth_sessions
                 .begin_reauthorization(

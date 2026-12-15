@@ -183,6 +183,7 @@ impl Storage {
                 "mail_connections",
                 "ews_connections",
                 "pop3_connections",
+                "graph_connections",
                 "network_routes",
                 "auth_profiles",
             ] {

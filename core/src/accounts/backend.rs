@@ -11,6 +11,7 @@ pub enum MailBackend {
     ImapSmtp,
     Ews,
     Pop3,
+    Graph,
     Local,
 }
 
@@ -50,6 +51,7 @@ impl MailBackend {
             Self::ImapSmtp => "imapSmtp",
             Self::Ews => "ews",
             Self::Pop3 => "pop3",
+            Self::Graph => "graph",
             Self::Local => "local",
         }
     }
@@ -61,7 +63,7 @@ impl MailBackend {
     pub const fn legacy_db_str(self) -> &'static str {
         match self {
             Self::Ews => "ews",
-            Self::ImapSmtp | Self::Pop3 | Self::Local => "imapSmtp",
+            Self::ImapSmtp | Self::Pop3 | Self::Graph | Self::Local => "imapSmtp",
         }
     }
 
@@ -70,6 +72,7 @@ impl MailBackend {
             "imapSmtp" => Some(Self::ImapSmtp),
             "ews" => Some(Self::Ews),
             "pop3" => Some(Self::Pop3),
+            "graph" => Some(Self::Graph),
             "local" => Some(Self::Local),
             _ => None,
         }
@@ -136,6 +139,19 @@ impl BackendCapabilities {
                 supports_on_demand_body: false,
                 single_session_only: true,
             },
+            MailBackend::Graph => Self {
+                ownership_mode: OwnershipMode::Mirror,
+                supports_sync: true,
+                supports_backfill: true,
+                supports_send: true,
+                supports_sent_copy_append: false,
+                supports_server_folders: true,
+                supports_flag_writeback: true,
+                supports_server_move: true,
+                supports_server_delete: true,
+                supports_on_demand_body: true,
+                single_session_only: false,
+            },
             MailBackend::Local => Self {
                 ownership_mode: OwnershipMode::LocalOnly,
                 supports_sync: false,
@@ -181,6 +197,7 @@ mod tests {
             (MailBackend::ImapSmtp, "imapSmtp"),
             (MailBackend::Ews, "ews"),
             (MailBackend::Pop3, "pop3"),
+            (MailBackend::Graph, "graph"),
             (MailBackend::Local, "local"),
         ] {
             assert_eq!(backend.as_db_str(), raw);
@@ -205,6 +222,10 @@ mod tests {
         assert_eq!(
             MailBackend::resolve_db(Some("pop3"), "imapSmtp"),
             Some(MailBackend::Pop3)
+        );
+        assert_eq!(
+            MailBackend::resolve_db(Some("graph"), "imapSmtp"),
+            Some(MailBackend::Graph)
         );
         assert_eq!(MailBackend::resolve_db(Some("unknown"), "imapSmtp"), None);
     }
@@ -236,6 +257,19 @@ mod tests {
         assert!(ews.supports_server_delete);
         assert!(ews.supports_on_demand_body);
         assert!(!ews.single_session_only);
+
+        let graph = MailBackend::Graph.capabilities();
+        assert_eq!(graph.ownership_mode, OwnershipMode::Mirror);
+        assert!(graph.supports_sync);
+        assert!(graph.supports_backfill);
+        assert!(graph.supports_send);
+        assert!(!graph.supports_sent_copy_append);
+        assert!(graph.supports_server_folders);
+        assert!(graph.supports_flag_writeback);
+        assert!(graph.supports_server_move);
+        assert!(graph.supports_server_delete);
+        assert!(graph.supports_on_demand_body);
+        assert!(!graph.single_session_only);
 
         let pop3 = MailBackend::Pop3.capabilities();
         assert_eq!(pop3.ownership_mode, OwnershipMode::PullAndOwn);

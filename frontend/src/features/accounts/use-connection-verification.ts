@@ -72,8 +72,11 @@ export function verificationReport(state: VerificationState): AccountConnectionV
   return state.kind === 'ready' ? state.report : null
 }
 
-/** Whether either protocol was checked and did not pass. */
+/** Whether any checked protocol did not pass. */
 export function verificationFailed(state: VerificationState): boolean {
   const report = verificationReport(state)
-  return !!report && (report.ews ? report.ews.status !== 'verified' : report.imap.status !== 'verified' || report.smtp.status !== 'verified')
+  if (!report) return false
+  if (report.ews) return report.ews.status !== 'verified'
+  if (report.graph) return report.graph.status !== 'verified'
+  return report.imap.status !== 'verified' || report.smtp.status !== 'verified'
 }

@@ -519,6 +519,7 @@ async fn send_claimed(
         SubmitPlan::Ews { plan, saved_folder } => {
             Ok(send_via_ews(&plan, &mime, &job.envelope, saved_folder.as_deref(), hook).await)
         }
+        SubmitPlan::Graph { plan } => Ok(send_via_graph(&plan, &mime, &job.envelope, hook).await),
         SubmitPlan::Smtp {
             plan,
             account_server,
@@ -617,6 +618,50 @@ async fn send_via_ews(
             SubmitOutcome::Failed(OutboxError::reason("authUnavailable"))
         }
         Err(EwsError::Protocol) => SubmitOutcome::Failed(OutboxError::reason("protocol")),
+    }
+}
+
+async fn send_via_graph(
+    plan: &crate::accounts::sync_plan::GraphPlan,
+    mime: &[u8],
+    envelope: &crate::smtp::message::SmtpEnvelope,
+    hook: DataStarted,
+) -> SubmitOutcome {
+    use crate::graph::GraphError;
+    use crate::smtp::{FailureReason, PreDataFailure};
+    match crate::graph::send_mail(plan, envelope, mime, hook.run()).await {
+        Ok(()) => SubmitOutcome::Accepted,
+        Err(GraphError::DataMarkFailed) => {
+            SubmitOutcome::Failed(OutboxError::reason("dataMarkFailed"))
+        }
+        Err(GraphError::Unknown) => SubmitOutcome::Unknown,
+        Err(GraphError::SignInRequired | GraphError::Authentication) => SubmitOutcome::Smtp(
+            SmtpOutcome::Permanent(PreDataFailure::new(FailureReason::SignInRequired)),
+        ),
+        Err(GraphError::Forbidden) => SubmitOutcome::Smtp(SmtpOutcome::Permanent(
+            PreDataFailure::new(FailureReason::ProviderPolicy),
+        )),
+        Err(GraphError::TooLarge) => SubmitOutcome::Failed(OutboxError::reason("messageTooLarge")),
+        Err(GraphError::InvalidRecipient) => {
+            SubmitOutcome::Failed(OutboxError::reason("recipientRejected"))
+        }
+        Err(GraphError::BadRequest | GraphError::NotFound) => {
+            SubmitOutcome::Failed(OutboxError::reason("rejectedAfterData"))
+        }
+        Err(GraphError::Proxy) => SubmitOutcome::Smtp(SmtpOutcome::Transient(PreDataFailure::new(
+            FailureReason::Proxy,
+        ))),
+        Err(GraphError::Timeout) => SubmitOutcome::Smtp(SmtpOutcome::Transient(
+            PreDataFailure::new(FailureReason::Timeout),
+        )),
+        Err(GraphError::RateLimited | GraphError::Server(_) | GraphError::Network) => {
+            SubmitOutcome::Smtp(SmtpOutcome::Transient(PreDataFailure::new(
+                FailureReason::Network,
+            )))
+        }
+        Err(GraphError::SyncStateInvalid | GraphError::Protocol) => {
+            SubmitOutcome::Failed(OutboxError::reason("protocol"))
+        }
     }
 }
 

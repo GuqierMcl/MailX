@@ -6,6 +6,7 @@ import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import { isGraphAccount } from '@/features/accounts/account-status'
 import type { BodyDownloadQueue } from './body-download-queue'
 
 export function bodyFailureMessage(code: BodyFailureCode): string {
@@ -21,7 +22,7 @@ export function bodyFailureMessage(code: BodyFailureCode): string {
   }
 }
 
-/** True when a message belongs to a remote-linked folder on an on-demand backend (IMAP / EWS). */
+/** True when a message belongs to a remote-linked folder on an on-demand backend (IMAP / EWS / Graph). */
 export function canRefetchEmailBody(
   summary: EmailSummary | null | undefined,
   accounts: readonly Account[],
@@ -29,7 +30,7 @@ export function canRefetchEmailBody(
 ): boolean {
   if (!summary || summary.localOnly) return false
   const account = accounts.find((item) => item.id === summary.accountId)
-  if (!account || !('imap' in account || 'ews' in account)) return false
+  if (!account || !('imap' in account || 'ews' in account || isGraphAccount(account))) return false
   const folder = folders.find((item) => item.id === summary.folderId)
   if (folder && folder.origin === 'local') return false
   return true

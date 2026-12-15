@@ -54,6 +54,22 @@ impl TrustEndpoint {
             path: None,
         }
     }
+
+    /// A Microsoft Graph HTTPS endpoint bound to a specific mailbox address.
+    pub fn graph(base_url: &url::Url, mailbox: &str) -> Self {
+        Self {
+            protocol: "graph".into(),
+            host: base_url.host_str().unwrap_or_default().to_ascii_lowercase(),
+            port: base_url.port_or_known_default().unwrap_or(443),
+            tls: Some(if base_url.scheme() == "https" {
+                TlsMode::Implicit
+            } else {
+                TlsMode::Plaintext
+            }),
+            username: mailbox.to_owned(),
+            path: Some(base_url.path().trim_end_matches('/').to_owned()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -106,6 +122,8 @@ pub(crate) struct Snapshot {
     pub account: Account,
     pub profiles: Vec<AuthRecord>,
     pub proxy_secret: Option<ProxySecret>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_base_url: Option<String>,
     #[serde(default)]
     pub local_folder_source_policy: LocalFolderSourcePolicy,
     #[serde(default)]

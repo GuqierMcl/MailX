@@ -21,12 +21,14 @@ use crate::{
 };
 
 mod ews;
+mod graph;
 mod moves;
 pub(crate) use moves::MoveQueue;
 
 enum WritePlan {
     Imap(crate::accounts::sync_plan::SyncPlan),
     Ews(crate::accounts::sync_plan::EwsPlan),
+    Graph(crate::accounts::sync_plan::GraphPlan),
 }
 
 /// Changes taken from the queue per round, matching the maximum UI batch
@@ -551,9 +553,14 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         };
         let plan = (capabilities.supports_sync
             && (!changes.is_empty() || !deletions.is_empty() || !moves.is_empty()))
-        .then(|| match service.ews_plan(&id)? {
-            Some(plan) => Ok(WritePlan::Ews(plan)),
-            None => service.sync_plan(&id).map(WritePlan::Imap),
+        .then(|| {
+            if let Some(plan) = service.ews_plan(&id)? {
+                Ok(WritePlan::Ews(plan))
+            } else if let Some(plan) = service.graph_plan(&id)? {
+                Ok(WritePlan::Graph(plan))
+            } else {
+                service.sync_plan(&id).map(WritePlan::Imap)
+            }
         });
         Ok::<_, AppError>((
             changes,
@@ -611,6 +618,9 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
                 }
             }
             return ews::run(service, account_id, plan, changes, deletions, report).await;
+        }
+        WritePlan::Graph(plan) => {
+            return graph::run(service, account_id, plan, changes, moves, deletions, report).await;
         }
         WritePlan::Imap(plan) => plan,
     };
