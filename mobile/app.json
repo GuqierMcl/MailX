@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "MailX",
+    "slug": "mailx",
+    "scheme": "mailx",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "../branding/mobile/ios/AppIcon-512@2x.png",
+    "splash": {
+      "image": "../branding/mobile/ios/AppIcon-512@2x.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.mailxapp.mobile",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.mailxapp.mobile",
+      "adaptiveIcon": {
+        "foregroundImage": "../branding/mobile/ios/AppIcon-512@2x.png",
+        "backgroundColor": "#ffffff"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-localization"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

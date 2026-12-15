@@ -1,6 +1,6 @@
 # MailX 仓库协作约定
 
-MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库、`host-rpc`（`mailx-host-rpc` 共享领域 RPC 层）、React + TypeScript + Vite + shadcn 前端（经 `CoreRpcClient` 复用共享命令）、`desktop` Tauri 宿主、本地 MCP 服务与 stdio bridge，以及当前处于测试 / 未发布阶段的自托管 `server` 与移动端 `mobile-ffi`。桌面端是已发布主力产品，已实现多账号同步、统一收件箱、本地全文搜索与分页、按需正文缓存和隔离阅读、标记与移动写回、删除与撤销、本机归档、附件保存、邮件翻译、富文本写信、本地草稿、SMTP 发送队列、写信附件与内嵌图片、已发送本机副本、IMAP IDLE、新邮件通知、应用图标未读角标（macOS、Linux 与 Windows 任务栏，Windows 托盘可选新邮件闪烁）、后台运行、可选开机自启动与内置 AI「此刻」助手。本地 MCP 由设置总开关授权，覆盖读取、整理、草稿与附件管理、直接发信。
+MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库、`host-rpc`（`mailx-host-rpc` 共享领域 RPC 层）、React + TypeScript + Vite + shadcn 前端（经 `CoreRpcClient` 复用共享命令）、`desktop` Tauri 宿主、本地 MCP 服务与 stdio bridge，以及当前处于 **MVP / 第一期**（测试 / 未发布阶段）的自托管 `server` 与移动端（`mobile-ffi` 及 `mobile`）。桌面端是已发布主力产品，已实现多账号同步、统一收件箱、本地全文搜索与分页、按需正文缓存和隔离阅读、标记与移动写回、删除与撤销、本机归档、附件保存、邮件翻译、富文本写信、本地草稿、SMTP 发送队列、写信附件与内嵌图片、已发送本机副本、IMAP IDLE、新邮件通知、应用图标未读角标（macOS、Linux 与 Windows 任务栏，Windows 托盘可选新邮件闪烁）、后台运行、可选开机自启动与内置 AI「此刻」助手。本地 MCP 由设置总开关授权，覆盖读取、整理、草稿与附件管理、直接发信。
 
 已发布版本以 Releases 和 CHANGELOG 为准；`docs/development/validation.md` 只写验证方式（验证什么、怎么验证、什么算验证通过），具体结果、测试数量与实际测试过的平台 / 客户端 / 服务商组合写进当次 PR 描述、CI 运行记录与 Release 说明；不要在各文档入口复制当前版本号、候选提交或最新测试进度。功能存在不等于所有平台和服务商组合均已验证；技术选型、目录、接口和路线图均可随项目演化调整，后续用户要求与明确的新设计优先。
 
@@ -21,7 +21,7 @@ MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库�
 - 不把规划中的功能写成已经可用，不编造启动命令、测试结果、发布地址或性能数据。常规文档描述稳定行为并链接权威来源，不绑定某个版本或提交的临时信息；具体版本与变更写入 CHANGELOG，实际验证结果写入 PR 描述与 CI，验证要求写入验证指引。
 - 分发名称与产物规则以 `docs/development/release.md` 和实际构建配置为准；`mailx-app`、`mx` 等初始示例不代表现有命名，服务器程序与镜像名称仍待设计。
 - Rust 核心合并原 core / infra 职责，存储、协议、共享工具层与共享正文源（`core/src/mail/body_source.rs` 中的 `BodySource` 与 `mail_body_css`）在 `core` 内按需分模块；`core` 不依赖 Tauri、Axum 或 UI。宿主无关的领域 RPC 命令统一收口在 `host-rpc/`（`mailx-host-rpc`）与前端 `frontend/src/lib/core-rpc-client.ts`，由 `desktop`、`server` 与 `mobile-ffi` 共用。
-- 多宿主优先级与架构边界（由 `bun run guardrails:check` 强制检查）：**Tier 1（桌面优先）**为 `core` + `host-rpc` + `frontend`（`CoreRpcClient` 与共享 UI）及 `desktop`；**Tier 2** 为当前未发布 / 测试中的 `server` 与 `mobile-ffi`（暂停新功能对齐，但必须保持可编译并通过门禁）。禁止在 `server/` 或 `mobile-ffi/` 复制共享 RPC 分发分支或 `Args` 结构，也禁止为桌面专属 OS 能力（窗口外观、托盘、开机自启、原生选择器、更新器、本地 MCP Agent、原生日历等，严格归属 `desktop/` 并经 `frontend/src/lib/host/capabilities.ts` 门控）添加伪无操作桩。
+- 多宿主优先级与架构边界（由 `bun run guardrails:check` 强制检查）：**Tier 1（桌面优先）**为 `core` + `host-rpc` + `frontend`（`CoreRpcClient` 与共享 UI）及 `desktop`；**Tier 2** 为当前处于 **MVP / 第一期**（未发布 / 测试中）的 `server` 与 `mobile-ffi` / `mobile`（按各自阶段推进并必须保持可编译、通过门禁，但不阻断桌面端演进）。禁止在 `server/` 或 `mobile-ffi/` 复制共享 RPC 分发分支或 `Args` 结构，也禁止为桌面专属 OS 能力（窗口外观、托盘、开机自启、原生选择器、更新器、本地 MCP Agent、原生日历等，严格归属 `desktop/` 并经 `frontend/src/lib/host/capabilities.ts` 门控）添加伪无操作桩。
 - 协议连接必须走账号路由；自定义代理失败不得回退直连。
 - 用户自定义的服务器（通用 IMAP / SMTP、自建 Exchange 及后续 POP3）尽量提供选项，包括不加密、信任系统拒绝的证书等危险选项：用最醒目的警告或强制确认把关，不剥夺用户的选择。危险选项只能由用户在界面上亲手开启，MCP、自动发现、预设与任何失败回退都不能设置或触发；只作用于单个账号的单个端点，开启后持续显示标记，不提供全局开关。服务商预设与 OAuth 入口不适用。细则见[网络与安全](docs/architecture/network-security.md#用户自定义服务器的危险选项)。
 - 服务商兼容遵循[邮箱服务商兼容层](docs/architecture/provider-compatibility.md)：主干提供中立接口与通用流程，服务商模块实现识别和差异规则，不在同步、发送或存储主流程中散布品牌分支；新增兼容时同步维护该文档与验证指引中的验收清单。

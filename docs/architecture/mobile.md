@@ -1,6 +1,6 @@
 # 移动端宿主（iOS 与 Android）
 
-状态：**`mobile-ffi/` 已入仓（未发布 / 测试中的 Tier 2 底座）；移动端界面（`mobile/`）排在桌面端迭代之后、暂缓建设**。本文定义 MailX 移动端（iOS / Android）的宿主边界、跨语言通信通道、邮件正文隔离、平台凭据与 TLS 策略，以及移动操作系统下的生命周期管理。
+状态：**MVP / 第一期推进中（未发布 / 测试中：`mobile-ffi/` 已入仓，`mobile/` 正在落地 iOS MVP）**。本文定义 MailX 移动端（iOS / Android）的宿主边界、跨语言通信通道、邮件正文隔离、平台凭据与 TLS 策略，以及移动操作系统下的生命周期管理。
 
 ## 1. 目标与总体分层
 
@@ -9,13 +9,13 @@
 Monorepo 中的移动端工程边界分为两块职责单一的目录：
 
 - `mobile-ffi/`（已入仓，未发布 / 测试中）：极薄的 Rust C-ABI 桥接 crate（产出 iOS `.a` 静态库与 Android `.so` 动态库），依赖 `mailx-host-rpc` 与 `mailx-core`。所有宿主无关的领域命令直接委托给 `mailx-host-rpc`，沿用与桌面端一致的规范命令名与 JSON 参数契约；`mobile-ffi/` 只承载移动端宿主初始化、事件回调转发、`MobileBodyProtocol` 正文二进制协议读取、宿主状态 / 活跃度切换、验证码复制与平台 `SecretStore` 回调，不复制共享 `Args` 结构，也不为桌面专属系统命令添加伪桩。
-- `mobile/`（暂缓建设，排在桌面端迭代之后）：规划基于 Expo（React Native 新架构 + TypeScript）的移动端工作台，内含本地原生模块 `modules/mailx-core-bridge`（iOS 使用 Swift，Android 使用 Kotlin）。
-- 共享资产复用：跨边界数据结构统一消费 `mailx-core` 经 `ts-rs` 导出的权威 TypeScript DTO（由 `scripts/generate-types.mjs` 生成与校验），界面文本与错误文案直接复用根目录 `locales/{zh-CN,en}/` 并纳入 `scripts/check-i18n.mjs` 门禁。
+- `mobile/`（MVP / 第一期进行中）：基于 Expo（React Native 新架构 + TypeScript）的移动端工作台，内含本地原生模块 `modules/mailx-core-bridge`（iOS MVP 已实现 Swift 桥接与 Liquid Glass UI；Android Kotlin 桥接将在第一期后续补齐）。
+- 共享资产复用：跨边界数据结构统一消费 `mailx-core` 经 `ts-rs` 导出的权威 TypeScript DTO（由 `scripts/generate-types.mjs` 生成与校验），共享领域 RPC 入口直接复用 `frontend/src/lib/core-rpc-client.ts` 的 `createCoreRpcMethods`，界面文本与错误文案直接复用根目录 `locales/{zh-CN,en}/` 并纳入 `scripts/check-i18n.mjs` 门禁。
 
 ```text
-Mobile UI（规划中；Expo Router 原生导航栈 + FlashList + Reanimated + TanStack Query + i18next）
-    └── Mobile MailxClient（沿用桌面规范命令名与 CoreEvent 订阅，仅面向本机核心）
-         └── 本地 Expo Module（iOS Swift / Android Kotlin，无手写 C++ JSI 绑定层）
+Mobile UI（MVP / 第一期：Expo Router 原生导航栈 + FlashList + Reanimated + TanStack Query + i18next）
+    └── Mobile Client（通过 core-rpc-client.ts 的 createCoreRpcMethods 沿用桌面规范命令名，外加移动宿主专属命令与 CoreEvent 订阅）
+         └── 本地 Expo Module（modules/mailx-core-bridge；iOS Swift / Android Kotlin，无手写 C++ JSI 绑定层）
               ├── 控制与事件：C-ABI JSON 命令 + 异步事件回调
               ├── 凭据回调：iOS Keychain / Android Keystore ──→ SecretStore
               └── 正文隔离：原生受限 WebView 拦截正文源 ─→ mailx_body_fetch（复用 core::mail::BodySource）
@@ -120,6 +120,6 @@ Mobile UI（规划中；Expo Router 原生导航栈 + FlashList + Reanimated + T
 ### 分阶段实施顺序
 
 1. **阶段一（Rust 移动端底座与门禁，已入仓、未发布）**：主仓已落地 `mobile-ffi/`（复用 `mailx-host-rpc` 与 `core::mail::BodySource`）、Android `native-tls`（`vendored`）条件配置与系统 CA 注入接口、跨端 `ts-rs` 类型共享机制，以及 CI 中的 `mobile-ffi` 单测、Clippy、多宿主门禁和 macOS iOS 目标交叉编译检查。
-2. **阶段二（双端阅读与整理 MVP，暂缓、排在桌面端之后）**：待桌面端主线里程碑稳定后再初始化 `mobile/` 与 iOS（Swift）/ Android（Kotlin）双端原生桥接模块，交付系统凭据库接入、账号添加与连接验证、统一收件箱与文件夹浏览、本地全文搜索、滑动标记/归档/删除与撤销、隔离 WebView 正文阅读（含宽版自动缩放与浅深主题）、附件预览分享、验证码快捷复制及中英双语界面。
+2. **阶段二（双端阅读与整理 MVP / 第一期，iOS 已率先跑通，Android 紧随其后）**：在 `mobile/` 中基于 Expo（React Native 新架构）落地原生体验。**阶段 2A（iOS MVP）**已完成 Swift `MailxCoreBridge`、`createCoreRpcMethods` 对接、iOS Keychain 接入、账号添加与连接验证、统一收件箱与滑动抽屉文件夹、滑动标记/归档/删除与撤销、隔离 `WKWebView` 正文阅读（自动缩放与浅深主题）、`attachments_export_to_cache` + QuickLook/分享预览、验证码快捷复制、Liquid Glass 原生质感控件及 `Mobile TypeScript checks` 门禁；**阶段 2B（Android MVP）**将在第一期内补齐 Kotlin 桥接、Android Keystore、`WebViewAssetLoader`、`FileProvider` 与自研拟态控件回退，交付双端基础收阅闭环。
 3. **阶段三（写信、内置 AI 与后台体验）**：补齐新邮件/回复/转发与写信附件、OAuth 浏览器登录、「此刻」页面与内置 AI 流式对话及邮件摘要/翻译入口、系统后台周期拉取与本地新邮件通知。
 4. **阶段四（服务端账号级混排）**：在 `core` 内实现对接自托管 `server/` 的账号后端与推送唤醒衔接，支持本地直连账号与自托管服务端账号在同一移动端工作台内混排协同。
