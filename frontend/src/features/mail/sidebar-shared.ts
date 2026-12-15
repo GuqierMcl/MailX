@@ -39,8 +39,12 @@ export type MailSidebarProps = {
   onCompose: (intent?: OpenIntent) => void
   /** Unfinished drafts; the entry is always there. */
   draftCount: number
+  /** Unfinished draft counts keyed by accountId, for per-account Drafts tooltips. */
+  draftCountsByAccount?: Record<string, number>
   /** Unfinished sends (queued, sending, failed, unknown); the entry only appears when there are some. */
   outboxCount: number
+  /** Unfinished send counts keyed by accountId, for expanding Outbox by account. */
+  outboxCountsByAccount?: Record<string, number>
   /** Whether there are locally blocked senders (shows "Blocked" under More). */
   showBlocked?: boolean
   /** Starts the account's next sync round now. */

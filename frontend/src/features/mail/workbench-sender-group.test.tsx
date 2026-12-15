@@ -94,17 +94,17 @@ describe('grouped sender rows', () => {
   it('opens the contact view on click and Enter, never the reader', async () => {
     const { client } = await setup()
     await userEvent.click(groupRow())
-    await screen.findByRole('button', { name: '返回全部收件箱' })
+    await screen.findByRole('button', { name: '返回收件箱' })
     await waitFor(() => expect(rows()).toHaveLength(3))
     expect(lastQuery(client)).toMatchObject({ fromAddress: 'alice@example.com', groupSenders: false })
     expect(screen.getByRole('heading', { level: 1, name: 'Alice' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 2, name: '主题 a3' })).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: '返回全部收件箱' }))
+    await userEvent.click(screen.getByRole('button', { name: '返回收件箱' }))
     await waitFor(() => expect(rows()).toHaveLength(2))
     within(groupRow()).getByRole('button').focus()
     await userEvent.keyboard('{Enter}')
-    await screen.findByRole('button', { name: '返回全部收件箱' })
+    await screen.findByRole('button', { name: '返回收件箱' })
     expect(screen.queryByRole('heading', { level: 2, name: '主题 a3' })).not.toBeInTheDocument()
   })
 
@@ -148,7 +148,7 @@ describe('grouped sender rows', () => {
     expect(groupRow()).not.toHaveAttribute('data-picked')
     // A click on it neither picks nor opens the contact view.
     await userEvent.click(groupRow())
-    expect(screen.queryByRole('button', { name: '返回全部收件箱' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '返回收件箱' })).not.toBeInTheDocument()
     expect(screen.getByText('点选邮件')).toBeInTheDocument()
 
     // Shift-range from Bob across the group row picks only Bob.
@@ -218,7 +218,7 @@ describe('grouped sender rows', () => {
     const row = await waitFor(() => groupRow())
     expect(within(row).getByText('Dependabot')).toBeInTheDocument()
     await userEvent.click(row)
-    await screen.findByRole('button', { name: '返回全部收件箱' })
+    await screen.findByRole('button', { name: '返回收件箱' })
     expect(lastQuery(client)).toMatchObject({
       fromAddress: 'notifications@github.com',
       fromSenderName: 'dependabot[bot]',

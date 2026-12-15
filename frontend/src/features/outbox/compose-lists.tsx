@@ -67,28 +67,48 @@ function Row({ selected, listDensity, showDivider = false, dividerHidden = false
   )
 }
 
-function ListHeader({ title }: { title: string }) {
+type HeaderScopeAccount = Pick<Account, 'displayName' | 'color'> & { emailAddress?: string }
+
+function ListHeader({ title, scopeAccount, scopeName }: { title: string; scopeAccount?: HeaderScopeAccount | null; scopeName?: string }) {
   return (
     <div className="flex h-12 shrink-0 items-center gap-2 px-3">
-      <h1 className="truncate text-base font-semibold">{title}</h1>
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+        <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={title}>{title}</h1>
+        {scopeAccount ? (
+          <AccountTag
+            name={scopeAccount.displayName}
+            color={scopeAccount.color}
+            title={scopeAccount.emailAddress || scopeAccount.displayName}
+            variant="inline"
+            showFallbackBar={false}
+            className="max-w-full self-start text-[11px] leading-tight"
+          />
+        ) : (
+          scopeName && (
+            <span className="max-w-full min-w-0 self-start truncate text-[11px] leading-tight font-normal text-muted-foreground" title={scopeName}>
+              {scopeName}
+            </span>
+          )
+        )}
+      </div>
     </div>
   )
 }
 
 /** The pane stays a full-height column so `Empty` (flex-1) can centre in what is left under the title. */
-function EmptyShell({ title, children }: { title: string; children: React.ReactNode }) {
+function EmptyShell({ title, scopeAccount, scopeName, children }: { title: string; scopeAccount?: HeaderScopeAccount | null; scopeName?: string; children: React.ReactNode }) {
   return (
     <div data-slot="list-empty" className="flex h-full min-h-0 flex-col">
-      <ListHeader title={title} />
+      <ListHeader title={title} scopeAccount={scopeAccount} scopeName={scopeName} />
       {children}
     </div>
   )
 }
 
-function ListShell({ title, label, listDensity, children }: { title: string; label: string; listDensity: ListDensity; children: React.ReactNode }) {
+function ListShell({ title, scopeAccount, scopeName, label, listDensity, children }: { title: string; scopeAccount?: HeaderScopeAccount | null; scopeName?: string; label: string; listDensity: ListDensity; children: React.ReactNode }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <ListHeader title={title} />
+      <ListHeader title={title} scopeAccount={scopeAccount} scopeName={scopeName} />
       <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&_[data-slot=scroll-area-viewport]>div]:!block">
         <div role="list" aria-label={label} className={cn('flex animate-in flex-col px-3 py-3 duration-150 fade-in-0', LIST_DENSITY_STYLES[listDensity].listGap)}>{children}</div>
       </ScrollArea>
@@ -118,6 +138,8 @@ type DraftListProps = {
   loading: boolean
   error: string | null
   accounts: Account[] | null
+  scopeAccount?: HeaderScopeAccount | null
+  scopeName?: string
   selectedId: string | null
   listDensity?: ListDensity
   listDividers?: boolean
@@ -125,15 +147,15 @@ type DraftListProps = {
   onSelect: (id: string) => void
 }
 
-export function DraftList({ drafts, loading, error, accounts, selectedId, listDensity = 'default', listDividers = false, mailboxLabel = 'name', onSelect }: DraftListProps) {
+export function DraftList({ drafts, loading, error, accounts, scopeAccount, scopeName, selectedId, listDensity = 'default', listDividers = false, mailboxLabel = 'name', onSelect }: DraftListProps) {
   useTranslation(['composer', 'mail'])
   const minuteNow = useMinuteClock()
   const now = new Date(minuteNow)
-  if (error) return <EmptyShell title={t('composer:list.drafts')}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.draftsFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
+  if (error) return <EmptyShell title={t('composer:list.drafts')} scopeAccount={scopeAccount} scopeName={scopeName}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.draftsFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !drafts) return <div className="min-h-0 flex-1" />
   if (!drafts || drafts.length === 0) {
     return (
-      <EmptyShell title={t('composer:list.drafts')}>
+      <EmptyShell title={t('composer:list.drafts')} scopeAccount={scopeAccount} scopeName={scopeName}>
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon"><HugeiconsIcon icon={File01Icon} /></EmptyMedia>
@@ -145,7 +167,7 @@ export function DraftList({ drafts, loading, error, accounts, selectedId, listDe
     )
   }
   return (
-    <ListShell title={t('composer:list.drafts')} label={t('composer:list.draftsLabel')} listDensity={listDensity}>
+    <ListShell title={t('composer:list.drafts')} scopeAccount={scopeAccount} scopeName={scopeName} label={t('composer:list.draftsLabel')} listDensity={listDensity}>
       {drafts.map((draft, index) => {
         const to = draft.to.map((item) => item.name || item.address).join('、')
         const account = accountFor(accounts, draft.accountId)
@@ -175,6 +197,8 @@ type OutboxListProps = {
   loading: boolean
   error: string | null
   accounts: Account[] | null
+  scopeAccount?: HeaderScopeAccount | null
+  scopeName?: string
   selectedId: string | null
   listDensity?: ListDensity
   listDividers?: boolean
@@ -187,15 +211,15 @@ const STATE_TONE: Record<string, string> = {
   unknown: 'text-amber-600 dark:text-amber-400',
 }
 
-export function OutboxList({ items, loading, error, accounts, selectedId, listDensity = 'default', listDividers = false, mailboxLabel = 'name', onSelect }: OutboxListProps) {
+export function OutboxList({ items, loading, error, accounts, scopeAccount, scopeName, selectedId, listDensity = 'default', listDividers = false, mailboxLabel = 'name', onSelect }: OutboxListProps) {
   useTranslation(['composer', 'mail'])
   const minuteNow = useMinuteClock()
   const now = new Date(minuteNow)
-  if (error) return <EmptyShell title={t('composer:list.outbox')}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.outboxFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
+  if (error) return <EmptyShell title={t('composer:list.outbox')} scopeAccount={scopeAccount} scopeName={scopeName}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.outboxFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !items) return <div className="min-h-0 flex-1" />
   if (!items || items.length === 0) {
     return (
-      <EmptyShell title={t('composer:list.outbox')}>
+      <EmptyShell title={t('composer:list.outbox')} scopeAccount={scopeAccount} scopeName={scopeName}>
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon"><HugeiconsIcon icon={MailUpload01Icon} /></EmptyMedia>
@@ -207,7 +231,7 @@ export function OutboxList({ items, loading, error, accounts, selectedId, listDe
     )
   }
   return (
-    <ListShell title={t('composer:list.outbox')} label={t('composer:list.outboxLabel')} listDensity={listDensity}>
+    <ListShell title={t('composer:list.outbox')} scopeAccount={scopeAccount} scopeName={scopeName} label={t('composer:list.outboxLabel')} listDensity={listDensity}>
       {items.map((item, index) => {
         const account = accountFor(accounts, item.accountId)
         const barTitle = account ? `${account.displayName} <${account.emailAddress}>` : undefined

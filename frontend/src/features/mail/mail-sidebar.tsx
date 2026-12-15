@@ -65,7 +65,7 @@ import { toast } from '@/components/ui/toast'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
 import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
-import { folderLabel, type Mailbox } from './mailbox'
+import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
@@ -85,7 +85,7 @@ import { TagDialog } from './tag-dialog'
 /** What the right-click menu can do with a local folder. */
 type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
 
-export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
+export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
   useTranslation()
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
@@ -235,11 +235,54 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
     if (!inbox || (count === 0 && !(mailbox.kind === 'snoozed' && mailbox.accountId === account.id))) return []
     return [{
       account,
-      badge: count > 0 ? <SidebarMenuBadge aria-label={t('mail:snoozedCount', { count })}>{count}</SidebarMenuBadge> : null,
+      badge: count > 0 ? <span aria-label={t('mail:snoozedCount', { count })}>{count}</span> : null,
       active: mailbox.kind === 'snoozed' && mailbox.accountId === account.id,
       mailbox: { kind: 'snoozed', accountId: account.id },
     }]
   })
+  const unreadByAccount: AccountChild[] = remoteAccounts.map((account) => {
+    const tree = accountTrees.get(account.id) ?? []
+    const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
+    const countsKnown = tree.every((node) => node.countsKnown)
+    return {
+      account,
+      badge: countBadge(unread, countsKnown),
+      active: mailbox.kind === 'unread' && mailbox.accountId === account.id,
+      mailbox: { kind: 'unread', accountId: account.id },
+    }
+  })
+  const starredByAccount: AccountChild[] = remoteAccounts.map((account) => ({
+    account,
+    badge: null,
+    active: mailbox.kind === 'starred' && mailbox.accountId === account.id,
+    mailbox: { kind: 'starred', accountId: account.id },
+  }))
+  const draftsByAccount: AccountChild[] = remoteAccounts.map((account) => {
+    const count = draftCountsByAccount?.[account.id] ?? 0
+    return {
+      account,
+      badge: null,
+      title: count > 0 ? `${account.emailAddress} · ${t('mail:draftCount', { count })}` : account.emailAddress,
+      active: mailbox.kind === 'drafts' && mailbox.accountId === account.id,
+      mailbox: { kind: 'drafts', accountId: account.id },
+    }
+  })
+  const outboxByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
+    const count = outboxCountsByAccount?.[account.id] ?? 0
+    if (count === 0 && !(mailbox.kind === 'outbox' && mailbox.accountId === account.id)) return []
+    return [{
+      account,
+      badge: count > 0 ? <span aria-label={t('mail:outboxCount', { count })}>{count}</span> : null,
+      active: mailbox.kind === 'outbox' && mailbox.accountId === account.id,
+      mailbox: { kind: 'outbox', accountId: account.id },
+    }]
+  })
+  const blockedByAccount: AccountChild[] = remoteAccounts.map((account) => ({
+    account,
+    badge: null,
+    active: mailbox.kind === 'blocked' && mailbox.accountId === account.id,
+    mailbox: { kind: 'blocked', accountId: account.id },
+  }))
   const isUnified = (role: FolderRole) => mailbox.kind === 'unified' && mailbox.role === role
   const unifiedMarkAllRead = (role: FolderRole, label: string): MarkAllReadMenuAction | undefined => {
     if (!onMarkScopeRead) return undefined
@@ -287,12 +330,17 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
     ['trash', () => roleRow('trash', Delete02Icon, t('mail:trash'))],
     ...(showBlocked || mailbox.kind === 'blocked'
       ? [['blocked', () => (
-        <SidebarMenuItem>
-          <SidebarMenuButton isActive={mailbox.kind === 'blocked'} onClick={() => onSelect({ kind: 'blocked' })}>
-            <HugeiconsIcon icon={UnavailableIcon} />
-            <span>{t('mail:blockedView')}</span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
+        <TopRow
+          icon={UnavailableIcon}
+          label={t('mail:blockedView')}
+          badge={null}
+          active={mailbox.kind === 'blocked' && !mailbox.accountId}
+          onSelect={() => onSelect({ kind: 'blocked' })}
+          accounts={blockedByAccount}
+          open={isOpen('role:blocked')}
+          onOpenChange={(next) => setOpen('role:blocked', next)}
+          onSelectChild={onSelect}
+        />
       )] as [string, () => React.ReactNode]]
       : []),
   ]
@@ -306,13 +354,28 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
     return rowId !== null && children.length > 1 && isOpen(rowId) && (role === 'inbox' || role === 'sent' || moreOpen)
   }
   const reveal: string[] = mailbox.kind === 'unified' && (mailbox.role === 'junk' || mailbox.role === 'trash') ? ['more']
-    : (mailbox.kind === 'archived' && !mailbox.accountId) || mailbox.kind === 'blocked' ? ['more']
-      : mailbox.kind === 'snoozed' && mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))
-        ? snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
-        : mailbox.kind === 'folder' && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
-          : mailbox.kind === 'archived' && mailbox.accountId && !(archivedByAccount.length > 1 && isOpen('role:archived') && moreOpen) ? [`account:${mailbox.accountId}`]
-            : []
-  const selectionKey = JSON.stringify([mailbox.kind, mailbox.kind === 'folder' ? mailbox.folder.id : (mailbox.kind === 'archived' || mailbox.kind === 'snoozed') ? mailbox.accountId : mailbox.kind === 'unified' ? mailbox.role : null])
+    : mailbox.kind === 'archived' && !mailbox.accountId ? ['more']
+      : mailbox.kind === 'blocked'
+        ? mailbox.accountId && blockedByAccount.length > 1 ? ['more', 'role:blocked'] : ['more']
+        : mailbox.kind === 'unread' && mailbox.accountId && unreadByAccount.length > 1 ? ['role:unread']
+          : mailbox.kind === 'starred' && mailbox.accountId && starredByAccount.length > 1 ? ['role:starred']
+            : mailbox.kind === 'drafts' && mailbox.accountId && draftsByAccount.length > 1 ? ['role:drafts']
+              : mailbox.kind === 'outbox' && mailbox.accountId && outboxByAccount.length > 1 ? ['role:outbox']
+                : mailbox.kind === 'snoozed' && mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))
+                  ? snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
+                  : mailbox.kind === 'folder' && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
+                    : mailbox.kind === 'archived' && mailbox.accountId && !(archivedByAccount.length > 1 && isOpen('role:archived') && moreOpen) ? [`account:${mailbox.accountId}`]
+                      : []
+  const selectionKey = JSON.stringify([
+    mailbox.kind,
+    mailbox.kind === 'folder'
+      ? mailbox.folder.id
+      : mailbox.kind === 'unified'
+        ? mailbox.role
+        : mailbox.kind === 'tag'
+          ? mailbox.tagId
+          : mailboxAccountId(mailbox),
+  ])
   // `null` first, so a selection the sidebar starts with is revealed as well.
   const [revealedFor, setRevealedFor] = useState<string | null>(null)
   if (revealedFor !== selectionKey) {
@@ -346,23 +409,33 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
           <SidebarGroupContent>
             <SidebarMenu>
               {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))}
-              <SidebarMenuItem>
-                <SidebarMenuButton isActive={mailbox.kind === 'unread'} onClick={() => onSelect({ kind: 'unread' })}>
-                  <HugeiconsIcon icon={Mail01Icon} />
-                  <span>{t('mail:allUnread')}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton isActive={mailbox.kind === 'starred'} onClick={() => onSelect({ kind: 'starred' })}>
-                  <HugeiconsIcon icon={StarIcon} />
-                  <span>{t('mail:starredView')}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
+              <TopRow
+                icon={Mail01Icon}
+                label={t('mail:allUnread')}
+                badge={null}
+                active={mailbox.kind === 'unread' && !mailbox.accountId}
+                onSelect={() => onSelect({ kind: 'unread' })}
+                accounts={unreadByAccount}
+                open={isOpen('role:unread')}
+                onOpenChange={(next) => setOpen('role:unread', next)}
+                onSelectChild={onSelect}
+              />
+              <TopRow
+                icon={StarIcon}
+                label={t('mail:starredView')}
+                badge={null}
+                active={mailbox.kind === 'starred' && !mailbox.accountId}
+                onSelect={() => onSelect({ kind: 'starred' })}
+                accounts={starredByAccount}
+                open={isOpen('role:starred')}
+                onOpenChange={(next) => setOpen('role:starred', next)}
+                onSelectChild={onSelect}
+              />
               {showSnoozed && (
                 <TopRow
                   icon={Clock01Icon}
                   label={t('mail:snoozedView')}
-                  badge={snoozedTotal > 0 ? <SidebarMenuBadge aria-label={t('mail:snoozedCount', { count: snoozedTotal })}>{snoozedTotal}</SidebarMenuBadge> : null}
+                  badge={snoozedTotal > 0 ? <span aria-label={t('mail:snoozedCount', { count: snoozedTotal })}>{snoozedTotal}</span> : null}
                   active={mailbox.kind === 'snoozed' && !mailbox.accountId}
                   onSelect={() => onSelect({ kind: 'snoozed', accountId: null })}
                   accounts={snoozedByAccount}
@@ -371,26 +444,33 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                   onSelectChild={onSelect}
                 />
               )}
-              <SidebarMenuItem>
-                {/* Drafts never clear themselves, so a standing number would turn into
-                    noise. The count stays in the tooltip and the drafts view's own header. */}
-                <SidebarMenuButton
-                  isActive={mailbox.kind === 'drafts'} onClick={() => onSelect({ kind: 'drafts' })}
-                  title={draftCount > 0 ? `${t('mail:drafts')} · ${t('mail:draftCount', { count: draftCount })}` : undefined}
-                >
-                  <HugeiconsIcon icon={File01Icon} />
-                  <span>{t('mail:drafts')}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
+              {/* Drafts never clear themselves, so a standing number would turn into
+                  noise. The count stays in the tooltip and the drafts view's own header. */}
+              <TopRow
+                icon={File01Icon}
+                label={t('mail:drafts')}
+                title={draftCount > 0 ? `${t('mail:drafts')} · ${t('mail:draftCount', { count: draftCount })}` : undefined}
+                badge={null}
+                active={mailbox.kind === 'drafts' && !mailbox.accountId}
+                onSelect={() => onSelect({ kind: 'drafts' })}
+                accounts={draftsByAccount}
+                open={isOpen('role:drafts')}
+                onOpenChange={(next) => setOpen('role:drafts', next)}
+                onSelectChild={onSelect}
+              />
               {roleRow('sent', SentIcon, t('mail:sent'))}
-              {outboxCount > 0 && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton isActive={mailbox.kind === 'outbox'} onClick={() => onSelect({ kind: 'outbox' })}>
-                    <HugeiconsIcon icon={MailUpload01Icon} />
-                    <span>{t('mail:outbox')}</span>
-                  </SidebarMenuButton>
-                  <SidebarMenuBadge aria-label={t('mail:outboxCount', { count: outboxCount })}>{outboxCount}</SidebarMenuBadge>
-                </SidebarMenuItem>
+              {(outboxCount > 0 || mailbox.kind === 'outbox') && (
+                <TopRow
+                  icon={MailUpload01Icon}
+                  label={t('mail:outbox')}
+                  badge={outboxCount > 0 ? <span aria-label={t('mail:outboxCount', { count: outboxCount })}>{outboxCount}</span> : null}
+                  active={mailbox.kind === 'outbox' && !mailbox.accountId}
+                  onSelect={() => onSelect({ kind: 'outbox' })}
+                  accounts={outboxByAccount}
+                  open={isOpen('role:outbox')}
+                  onOpenChange={(next) => setOpen('role:outbox', next)}
+                  onSelectChild={onSelect}
+                />
               )}
               <Collapsible open={moreOpen} onOpenChange={(next) => setOpen('more', next)} render={<SidebarMenuItem />}>
                 <CollapsibleTrigger render={<SidebarMenuButton />}>
@@ -891,7 +971,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
 }
 
 /** One account's entry under a top row such as 收件箱. */
-type AccountChild = { account: Account; badge: React.ReactNode; active: boolean; mailbox: Mailbox; markAllRead?: MarkAllReadMenuAction }
+type AccountChild = { account: Account; badge: React.ReactNode; title?: string; active: boolean; mailbox: Mailbox; markAllRead?: MarkAllReadMenuAction }
 
 /** An unread number, "—" while unknown, or nothing for none. */
 function countBadge(count: number, known: boolean): React.ReactNode {
@@ -914,9 +994,10 @@ function UnreadDot() {
  * the badge slides left to make room rather than being covered. `--show` is set
  * by this row's own button or slot only, since the item holds its children too.
  */
-function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead }: {
+function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead }: {
   icon: IconSvgElement
   label: string
+  title?: string
   badge: React.ReactNode
   active: boolean
   onSelect: () => void
@@ -930,7 +1011,7 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
   const expandable = accounts.length > 1
   const open = expandable && wanted
   const rowButton = (
-    <SidebarMenuButton isActive={active} onClick={onSelect} className={cn(expandable ? (badge != null ? 'pr-14' : 'pr-8') : badge != null && 'pr-8')}>
+    <SidebarMenuButton isActive={active} title={title} onClick={onSelect} className={cn(expandable ? (badge != null ? 'pr-14' : 'pr-8') : badge != null && 'pr-8')}>
       <HugeiconsIcon icon={icon} />
       <span>{label}</span>
     </SidebarMenuButton>
@@ -976,7 +1057,7 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
           <SidebarMenuSub>
             {accounts.map((child) => {
               const childButton = (
-                <SidebarMenuButton isActive={child.active} title={child.account.emailAddress} onClick={() => onSelectChild(child.mailbox)} className={cn(child.badge != null && 'pr-8')}>
+                <SidebarMenuButton isActive={child.active} title={child.title ?? child.account.emailAddress} onClick={() => onSelectChild(child.mailbox)} className={cn(child.badge != null && 'pr-8')}>
                   <AccountAvatar displayName={child.account.displayName} color={child.account.color} providerId={child.account.providerId} useProviderIcon={child.account.useProviderIcon} showColorRing={false} className="size-4 text-[9px]" />
                   <span>{child.account.displayName}</span>
                 </SidebarMenuButton>

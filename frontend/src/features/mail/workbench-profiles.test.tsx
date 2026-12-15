@@ -25,25 +25,53 @@ function fixture() {
 }
 
 describe('Workbench Profiles', () => {
-  it('restricts the server archive and its search to eligible Exchange accounts in the profile', async () => {
-    const client = testClient([exampleEwsAccount(work), team, exampleEwsAccount(personal)])
+  it('restricts the server archive and its search to eligible remote accounts (Exchange and IMAP) in the profile while keeping the Archived heading fixed', async () => {
+    const client = testClient([exampleEwsAccount(work), team, personal])
     client.listFolders.mockImplementation(async (id) => [
-      inbox(id), { ...inbox(id), id: `archive-${id}`, role: 'archive', name: 'Stored' },
+      inbox(id),
+      {
+        ...inbox(id),
+        id: `archive-${id}`,
+        // `work` (EWS) and `personal` (IMAP) have server archive folders; `team` does not.
+        role: id === team.id ? 'other' : 'archive',
+        name: id === team.id ? 'Misc' : 'Stored',
+      },
     ])
     await client.updateSettings({ profiles: { profiles: [workProfile, { ...personalProfile, accountIds: [team.id] }], activeProfileId: workProfile.id } })
     render(withTitleBar(<Workbench client={client} />))
+    // Active profile appears as the scope subtitle under the view heading.
+    const inboxHeading = await screen.findByRole('heading', { name: '收件箱' })
+    expect(within(inboxHeading.parentElement!).getByText('Work')).toBeInTheDocument()
+
     await userEvent.click(await screen.findByRole('button', { name: '更多' }))
     await userEvent.click(screen.getByRole('button', { name: '归档' }))
     expect(await screen.findByRole('tab', { name: '本机' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('heading', { name: '已归档' })).toBeInTheDocument()
     expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['team', 'work'], folderRole: 'inbox', archive: 'only' }))
     await userEvent.click(screen.getByRole('tab', { name: '服务器' }))
+    expect(screen.getByRole('heading', { name: '已归档' })).toBeInTheDocument()
     expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['work'], folderRole: 'archive', archive: null }))
     await userEvent.click(screen.getByRole('tab', { name: '未读' }))
     await searchFor('receipt')
     await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['work'], folderRole: 'archive', unread: true, text: 'receipt', archive: 'include' })))
     await userEvent.click(screen.getByRole('tab', { name: '本机' }))
     expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ folderRole: 'inbox', unread: true, text: 'receipt', archive: 'only' }))
+
+    // Switching to All Accounts includes both EWS (`work`) and IMAP (`personal`) server archive folders.
     fireEvent.click(screen.getByRole('button', { name: '切换邮箱分组，当前为Work' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: '全部账号' }))
+    await screen.findByRole('button', { name: '切换邮箱分组，当前为全部账号' })
+    if (!screen.queryByRole('button', { name: '归档' })) {
+      await userEvent.click(screen.getByRole('button', { name: '更多' }))
+    }
+    await userEvent.click(screen.getByRole('button', { name: '归档' }))
+    expect(within(screen.getByRole('heading', { name: '已归档' }).parentElement!).getByText('全部账号')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: '服务器' }))
+    expect(screen.getByRole('heading', { name: '已归档' })).toBeInTheDocument()
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['personal', 'work'], folderRole: 'archive' })))
+
+    // Switching to a profile whose accounts have no server archive hides the Server tab.
+    fireEvent.click(screen.getByRole('button', { name: '切换邮箱分组，当前为全部账号' }))
     fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Home' }))
     await screen.findByRole('button', { name: '切换邮箱分组，当前为Home' })
     await userEvent.click(screen.getByRole('button', { name: '归档' }))
@@ -198,7 +226,7 @@ describe('Workbench Profiles', () => {
     await client.updateSettings({ profiles: { profiles: [workProfile, { ...personalProfile, accountIds: [] }], activeProfileId: workProfile.id } })
     render(withTitleBar(<Workbench client={client} />))
     await screen.findByRole('button', { name: '切换邮箱分组，当前为Work' })
-    await userEvent.click(screen.getByRole('button', { name: '全部未读' }))
+    await userEvent.click(screen.getByRole('button', { name: '未读' }))
     await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ unread: true, accountIds: ['team', 'work'] })))
     fireEvent.click(screen.getByRole('button', { name: '切换邮箱分组，当前为Work' }))
     fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Home' }))

@@ -281,7 +281,7 @@ describe('synced inbox headers', () => {
     render(withTitleBar(<Workbench client={client} />))
     await screen.findByText('邮件 before')
     await userEvent.click(screen.getByRole('button', { name: '已发送' }))
-    await screen.findByRole('heading', { name: '全部已发送' })
+    await screen.findByRole('heading', { name: '已发送' })
 
     // New inbox mail arrives while Sent is on screen.
     client.listEmails.mockResolvedValue(page([email('after'), email('before')]))
@@ -295,7 +295,7 @@ describe('synced inbox headers', () => {
     render(withTitleBar(<Workbench client={client} />))
     await screen.findByText('邮件 cached')
     await userEvent.click(screen.getByRole('button', { name: '已发送' }))
-    await screen.findByRole('heading', { name: '全部已发送' })
+    await screen.findByRole('heading', { name: '已发送' })
     const calls = client.listEmails.mock.calls.length
     await userEvent.click(screen.getByRole('button', { name: '收件箱' }))
     expect(screen.getByText('邮件 cached')).toBeInTheDocument()
@@ -390,7 +390,7 @@ describe('synced inbox headers', () => {
     })
     render(withTitleBar(<Workbench client={client} />))
     await screen.findByRole('list', { name: '邮件列表' })
-    await userEvent.click(screen.getByRole('button', { name: '全部未读' }))
+    await userEvent.click(screen.getByRole('button', { name: '未读' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('操作未完成，请重试。')
     expect(rows()).toHaveLength(1)
     failing = false
@@ -657,14 +657,14 @@ describe('synced inbox headers', () => {
     await screen.findByRole('heading', { name: sentMail.subject })
     client.listFolders.mockResolvedValue([inbox, { ...inbox, id: 'sent', name: 'Sent', role: 'sent', selectable: false }])
     emit(exampleSyncState({ sequence: 2, folderRevision: 1, folders: [exampleFolderSyncState('inbox')] }))
-    await screen.findByRole('heading', { name: '全部收件箱' })
+    await screen.findByRole('heading', { name: '收件箱' })
     // The list is back on the unified inbox and no longer lists the message...
     expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ folderRole: 'inbox', folderId: null }))
     expect(listedRows()).toHaveLength(0)
     // ...but the reader is not part of the list, so the message stays open.
     expect(screen.getByRole('heading', { name: sentMail.subject })).toBeInTheDocument()
     await userEvent.click(screen.getAllByRole('button', { name: '已发送' })[0])
-    expect(await screen.findByRole('heading', { name: '全部已发送' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '已发送' })).toBeInTheDocument()
   })
 
   it('keeps the open message when the user switches to another mailbox', async () => {
@@ -676,7 +676,7 @@ describe('synced inbox headers', () => {
     await userEvent.click(rows()[0])
     await screen.findByRole('heading', { name: opened.subject })
     await userEvent.click(screen.getByRole('button', { name: '已发送' }))
-    await screen.findByRole('heading', { name: '全部已发送' })
+    await screen.findByRole('heading', { name: '已发送' })
     expect(listedRows()).toHaveLength(0)
     expect(screen.getByRole('heading', { name: opened.subject })).toBeInTheDocument()
   })
@@ -795,12 +795,12 @@ describe('clicked notifications', () => {
     render(withTitleBar(<Workbench client={client} />))
     await screen.findByRole('list', { name: '邮件列表' })
     await userEvent.click(screen.getByRole('button', { name: /已发送/ }))
-    await screen.findByRole('heading', { name: '全部已发送' })
+    await screen.findByRole('heading', { name: '已发送' })
 
     click({ accountId: account.id, emailId: arrived.id })
     expect(await screen.findByRole('heading', { name: '新到的周报' })).toBeInTheDocument()
     // The list is left where the user put it.
-    expect(screen.getByRole('heading', { name: '全部已发送' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '已发送' })).toBeInTheDocument()
   })
 
   it("shows the account's inbox for a notification about several messages", async () => {
@@ -809,7 +809,7 @@ describe('clicked notifications', () => {
     await screen.findByRole('list', { name: '邮件列表' })
     await searchFor('周报 今天')
     await userEvent.click(screen.getByRole('button', { name: /已发送/ }))
-    await screen.findByRole('heading', { name: '全部已发送' })
+    await screen.findByRole('heading', { name: '已发送' })
     expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveAccessibleDescription('今天 · 周报')
 
     click({ accountId: account.id, emailId: null })

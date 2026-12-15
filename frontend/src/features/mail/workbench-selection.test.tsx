@@ -150,7 +150,7 @@ describe('selecting messages in the list', () => {
     const { client, user } = await setup(items.slice(0, 2))
     client.selectEmails.mockResolvedValue({ items, truncated: true })
     client.setFlags.mockRejectedValueOnce(new Error('offline'))
-    await user.click(screen.getByRole('button', { name: '全部未读' }))
+    await user.click(screen.getByRole('button', { name: '未读' }))
     expect(screen.queryByRole('tab', { name: '未读' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '搜索邮件' }))
     const input = await screen.findByRole('combobox')

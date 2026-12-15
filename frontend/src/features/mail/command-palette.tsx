@@ -218,7 +218,13 @@ function PaletteBody({
     ...(showBlocked ? [['blocked', t('mail:blockedView'), UnavailableIcon, { kind: 'blocked' }] as [string, string, Entry['icon'], Mailbox]] : []),
   ]
   const jumps: Entry[] = [
-    ...views.map(([id, title, icon, mailbox]): Entry => ({ id: `jump:view:${id}`, title, icon, run: () => onSelectMailbox(mailbox) })),
+    ...views.map(([id, title, icon, mailbox]): Entry => ({
+      id: `jump:view:${id}`,
+      title,
+      keywords: id === 'now' ? undefined : `全部${title} 所有${title} all${id === 'trash' ? ' deleted' : ''}`,
+      icon,
+      run: () => onSelectMailbox(mailbox),
+    })),
     ...tags.map((tag): Entry => ({
       id: `jump:tag:${tag.id}`,
       title: `${t('mail:tagsGroup')} · ${tag.name}`,

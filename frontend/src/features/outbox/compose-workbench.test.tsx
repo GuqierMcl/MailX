@@ -290,7 +290,7 @@ describe('outbox items', () => {
     outbox.current = []
     const onCopies = client.onSentCopiesChanged.mock.lastCall![0]
     await act(async () => onCopies({ accountId: account.id }))
-    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '收件箱' })).toBeInTheDocument()
   })
 
   it('shows the copy error without a retry button when rendered without the main-window action', () => {
@@ -340,7 +340,7 @@ describe('outbox items', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '删除' }))
     await waitFor(() => expect(client.deleteFailedOutbox).toHaveBeenCalledWith('out-1'))
     // The outbox empties and closes once its last item is gone.
-    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '收件箱' })).toBeInTheDocument()
   })
 
   it('failed without a draft: 删除 still works and says only the message goes', async () => {
@@ -360,7 +360,7 @@ describe('outbox items', () => {
     outbox.current = []
     await act(async () => emitDraft({ draftId: 'draft-1', accountId: account.id, change: 'deleted' }))
     await waitFor(() => expect(client.listOutbox.mock.calls.length).toBeGreaterThan(before))
-    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '收件箱' })).toBeInTheDocument()
   })
 
   it('unknown: explains, marks as sent directly, and confirms before a resend', async () => {
@@ -396,7 +396,7 @@ describe('outbox items', () => {
     const { listeners, outbox } = await openOutbox(item())
     outbox.current = []
     await act(async () => listeners.outbox({ accountId: account.id, outboxId: 'out-1', draftId: 'draft-1', state: 'accepted', attempts: 1, nextAttemptAt: null, errorReason: null }))
-    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '收件箱' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '发件箱' })).not.toBeInTheDocument()
   })
 })
@@ -512,7 +512,7 @@ describe('scheduled send in outbox', () => {
     expect(client.deleteOutbox).not.toHaveBeenCalled()
     await userEvent.click(within(dialog).getByRole('button', { name: '删除' }))
     await waitFor(() => expect(client.deleteOutbox).toHaveBeenCalledWith('out-sched'))
-    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '收件箱' })).toBeInTheDocument()
   })
 
   it('hides 立即发送 and shows 立即重试 when a scheduled item enters retry backoff', async () => {
