@@ -5882,6 +5882,14 @@ mod integration_tests {
             }
         });
 
+        let rejecting_proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_proxy_port = rejecting_proxy_listener.local_addr().unwrap().port();
+        let rejecting_proxy_task = tokio::spawn(async move {
+            while let Ok((sock, _)) = rejecting_proxy_listener.accept().await {
+                drop(sock);
+            }
+        });
+
         let noop_events: Events = Arc::new(|_: &CoreEvent| {});
         let dir_a = TempDir::new().unwrap();
         let secrets_a = Arc::new(MemorySecrets::default());
@@ -5907,8 +5915,8 @@ mod integration_tests {
         req_a.config.route = serde_json::from_value(serde_json::json!({
             "kind": "custom",
             "proxyKind": "socks5",
-            "host": "10.0.0.1",
-            "port": 1080,
+            "host": "127.0.0.1",
+            "port": dead_proxy_port,
             "dns": "proxy",
             "imageProxyDns": true,
             "authentication": {
@@ -5929,8 +5937,8 @@ mod integration_tests {
                 network: Some(crate::settings::NetworkSettings {
                     route: crate::settings::DefaultNetworkRoute::Custom {
                         proxy_kind: crate::ProxyKind::Socks5,
-                        host: "10.0.0.2".into(),
-                        port: 7890,
+                        host: "127.0.0.1".into(),
+                        port: dead_proxy_port,
                         username: "net-user".into(),
                         image_proxy_dns: true,
                     },
@@ -6088,8 +6096,8 @@ mod integration_tests {
                 network: Some(crate::settings::NetworkSettings {
                     route: crate::settings::DefaultNetworkRoute::Custom {
                         proxy_kind: crate::ProxyKind::Socks5,
-                        host: "10.0.0.2".into(),
-                        port: 7890,
+                        host: "127.0.0.1".into(),
+                        port: dead_proxy_port,
                         username: "net-user".into(),
                         image_proxy_dns: true,
                     },
@@ -6127,8 +6135,8 @@ mod integration_tests {
                 route: serde_json::from_value(serde_json::json!({
                     "kind": "custom",
                     "proxyKind": "socks5",
-                    "host": "10.0.0.1",
-                    "port": 1080,
+                    "host": "127.0.0.1",
+                    "port": dead_proxy_port,
                     "dns": "proxy",
                     "imageProxyDns": true,
                     "authentication": {
@@ -6147,7 +6155,7 @@ mod integration_tests {
         let b_settings_2 = core_b.e2ee_sync().settings_store().get().unwrap().settings;
         assert!(matches!(
             b_settings_2.network.route,
-            crate::settings::DefaultNetworkRoute::Custom { port: 7890, .. }
+            crate::settings::DefaultNetworkRoute::Custom { port, .. } if port == dead_proxy_port
         ));
         assert!(matches!(
             b_settings_2.translation.route,
@@ -6160,7 +6168,7 @@ mod integration_tests {
         let b_accounts_2 = core_b.accounts_list().unwrap();
         assert!(matches!(
             b_accounts_2[0].route,
-            RouteConfig::Custom { port: 1080, .. }
+            RouteConfig::Custom { port, .. } if port == dead_proxy_port
         ));
         assert!(!core_b.network_proxy_password().unwrap().configured);
         assert!(
@@ -6240,6 +6248,7 @@ mod integration_tests {
             Some(ErrorCode::SyncProxy)
         );
 
+        rejecting_proxy_task.abort();
         server_task.abort();
     }
 }
