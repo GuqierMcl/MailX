@@ -3547,3 +3547,107 @@ fn backfill_tasks_reports_known_total_while_other_folders_are_still_queued() {
     assert_eq!(tasks[0].fetched, 200);
     assert_eq!(tasks[0].total, Some(585));
 }
+
+#[tokio::test]
+async fn interrupted_descending_batches_announce_each_committed_slice_and_seal_cursor() {
+    let fixture = fixture();
+    let now = chrono::Utc::now();
+    let highest_uid = |fixture: &Fixture| -> u32 {
+        let mut service = fixture.service.lock().unwrap();
+        let targets = service
+            .sync_folders(&fixture.account_id, &fixture.source)
+            .unwrap();
+        let target = crate::storage::messages::SyncTarget {
+            account_id: fixture.account_id.clone(),
+            mailbox_source_id: fixture.source.clone(),
+            folder_id: targets[0].0.clone(),
+            uid_validity: 21,
+        };
+        service
+            .ensure_generation(&target, "2026-01-01")
+            .unwrap()
+            .unwrap()
+            .highest_uid
+    };
+    let make_headers = |uids: std::ops::RangeInclusive<u32>| -> Vec<String> {
+        uids.rev()
+            .map(|uid| {
+                header_with(
+                    uid,
+                    &format!("M{uid}"),
+                    "",
+                    now - chrono::Duration::seconds(600 - i64::from(uid)),
+                )
+            })
+            .collect()
+    };
+
+    // Round 1: initial sync establishes cursor highest_uid = 10 with no notifications.
+    let mut first = commands(21, &[10]);
+    add_headers(&mut first, &[(10, "Seed")]);
+    run(&fixture, first, true).await.unwrap();
+    assert!(arrivals(&fixture).is_empty());
+    assert_eq!(highest_uid(&fixture), 10);
+
+    // Round 2: 250 new unread messages arrive (11..=260). Batch 1 (260..=61)
+    // commits and announces immediately; Batch 2 (60..=11) fails, keeping
+    // highest_uid pinned at 10 rather than leaping across the unfetched gap.
+    let round2_remote: Vec<u32> = (10..=260).collect();
+    let mut second = commands(21, &round2_remote);
+    second.push(fetched(&make_headers(61..=260)));
+    second.push(("UID FETCH ".into(), "{tag} NO transient failure\r\n".into()));
+    assert!(run(&fixture, second, false).await.is_err());
+
+    let found = arrivals(&fixture);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, 200);
+    assert_eq!(found[0].messages.first().unwrap().subject, "M260");
+    assert_eq!(found[0].messages.last().unwrap().subject, "M61");
+    assert_eq!(highest_uid(&fixture), 10);
+
+    // Round 3: 11..=30 disappeared remotely while 31..=60 remain. Resuming
+    // fetches and announces only 31..=60 (never re-announcing 61..=260) and
+    // seals highest_uid to 260.
+    let mut round3_remote = vec![10];
+    round3_remote.extend(31..=260);
+    let mut third = commands(21, &round3_remote);
+    third.push(fetched(&make_headers(31..=60)));
+    let mut round3_cached = vec![10];
+    round3_cached.extend(61..=260);
+    third.push(flags_of(&round3_cached));
+    run(&fixture, third, true).await.unwrap();
+
+    let found = arrivals(&fixture);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, 30);
+    assert_eq!(found[0].messages.first().unwrap().subject, "M60");
+    assert_eq!(found[0].messages.last().unwrap().subject, "M31");
+    assert_eq!(highest_uid(&fixture), 260);
+
+    // Round 4: another 240 new messages arrive (261..=500); Batch 1 (500..=301)
+    // commits while Batch 2 (300..=261) fails, leaving highest_uid at 260.
+    let mut round4_remote = vec![10];
+    round4_remote.extend(31..=500);
+    let mut fourth = commands(21, &round4_remote);
+    fourth.push(fetched(&make_headers(301..=500)));
+    fourth.push(("UID FETCH ".into(), "{tag} NO transient failure\r\n".into()));
+    assert!(run(&fixture, fourth, false).await.is_err());
+
+    let found = arrivals(&fixture);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, 200);
+    assert_eq!(highest_uid(&fixture), 260);
+
+    // Round 5: 261..=300 were expunged on another client before resume, so
+    // plan.fetch is empty. The already-resolved upper batch 301..=500 must
+    // still seal highest_uid to 500 without waiting for a future arrival.
+    let mut round5_remote = vec![10];
+    round5_remote.extend(31..=260);
+    round5_remote.extend(301..=500);
+    let mut fifth = commands(21, &round5_remote);
+    fifth.push(flags_of(&round5_remote));
+    run(&fixture, fifth, true).await.unwrap();
+
+    assert!(arrivals(&fixture).is_empty());
+    assert_eq!(highest_uid(&fixture), 500);
+}

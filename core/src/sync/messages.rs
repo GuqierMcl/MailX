@@ -521,6 +521,18 @@ pub(super) async fn sync_folder(
     let mut watermark =
         ContiguousUidWatermark::new(cursor.highest_uid, &cached, &plan.deleted, &plan.fetch);
     let mut persisted_highest_uid = cursor.highest_uid;
+    if watermark.highest_uid > persisted_highest_uid {
+        let sealed = watermark.highest_uid;
+        let guard = target.clone();
+        written(
+            with_store(shared, token, move |service| {
+                service.store_message_batch(&guard, &[], sealed)
+            })
+            .await?,
+            changed,
+        )?;
+        persisted_highest_uid = sealed;
+    }
     for batch in plan.fetch.chunks(HEADER_BATCH_SIZE) {
         let headers = session.fetch_headers(batch).await?;
         let fetched: HashSet<u32> = headers.iter().map(|header| header.uid).collect();
@@ -544,23 +556,31 @@ pub(super) async fn sync_folder(
             .unwrap_or_default();
         let safe_highest = watermark.record_stored(records.iter().map(|record| record.uid));
         let guard = target.clone();
-        written(
-            with_store(shared, token, move |service| {
-                service.store_message_batch(&guard, &records, safe_highest)
-            })
-            .await?,
-            changed,
-        )?;
+        let since = arrival_since.clone();
+        let (stored_rows, batch_arrivals) = with_store(shared, token, move |service| {
+            let rows = service.store_message_batch(&guard, &records, safe_highest)?;
+            let arrivals = if rows.is_some() && !committed_new_uids.is_empty() {
+                service.new_arrivals(&guard, &committed_new_uids, &since)?
+            } else {
+                Vec::new()
+            };
+            Ok((rows, arrivals))
+        })
+        .await?;
+        written(stored_rows, changed)?;
         persisted_highest_uid = persisted_highest_uid.max(safe_highest);
-        if !committed_new_uids.is_empty() {
-            let guard = target.clone();
-            let since = arrival_since.clone();
-            round.arrivals.extend(
-                with_store(shared, token, move |service| {
-                    service.new_arrivals(&guard, &committed_new_uids, &since)
-                })
-                .await?,
-            );
+        if !batch_arrivals.is_empty() {
+            let needs_resort = round
+                .arrivals
+                .last()
+                .zip(batch_arrivals.first())
+                .is_some_and(|(prev, next)| prev.received_at < next.received_at);
+            round.arrivals.extend(batch_arrivals);
+            if needs_resort {
+                round
+                    .arrivals
+                    .sort_by(|a, b| b.received_at.cmp(&a.received_at));
+            }
         }
         // A concurrent expunge or stale search result can leave a UID in the
         // plan that the selected folder can no longer fetch. Recheck only the
@@ -743,7 +763,7 @@ async fn reconcile_cached_sent(
 
 struct ContiguousUidWatermark {
     highest_uid: u32,
-    stored_above_cursor: BTreeSet<u32>,
+    resolved_above_cursor: BTreeSet<u32>,
     pending_above_cursor: BTreeSet<u32>,
 }
 
@@ -755,7 +775,7 @@ impl ContiguousUidWatermark {
         planned_fetch: &[u32],
     ) -> Self {
         let deleted_set: HashSet<u32> = deleted.iter().copied().collect();
-        let stored_above_cursor = cached
+        let resolved_above_cursor = cached
             .iter()
             .map(|item| item.uid)
             .filter(|uid| *uid > initial_highest && !deleted_set.contains(uid))
@@ -767,7 +787,7 @@ impl ContiguousUidWatermark {
             .collect();
         let mut watermark = Self {
             highest_uid: initial_highest,
-            stored_above_cursor,
+            resolved_above_cursor,
             pending_above_cursor,
         };
         watermark.recompute();
@@ -778,7 +798,7 @@ impl ContiguousUidWatermark {
         for uid in uids {
             if uid > self.highest_uid {
                 self.pending_above_cursor.remove(&uid);
-                self.stored_above_cursor.insert(uid);
+                self.resolved_above_cursor.insert(uid);
             }
         }
         self.recompute()
@@ -786,7 +806,10 @@ impl ContiguousUidWatermark {
 
     fn record_expunged(&mut self, uids: impl IntoIterator<Item = u32>) -> u32 {
         for uid in uids {
-            self.pending_above_cursor.remove(&uid);
+            if uid > self.highest_uid {
+                self.pending_above_cursor.remove(&uid);
+                self.resolved_above_cursor.insert(uid);
+            }
         }
         self.recompute()
     }
@@ -794,15 +817,19 @@ impl ContiguousUidWatermark {
     fn recompute(&mut self) -> u32 {
         let resolved_max = match self.pending_above_cursor.first().copied() {
             Some(first_pending) => self
-                .stored_above_cursor
+                .resolved_above_cursor
                 .range(..first_pending)
                 .next_back()
                 .copied(),
-            None => self.stored_above_cursor.last().copied(),
+            None => self.resolved_above_cursor.last().copied(),
         };
         if let Some(next_high) = resolved_max.filter(|uid| *uid > self.highest_uid) {
             self.highest_uid = next_high;
-            self.stored_above_cursor = self.stored_above_cursor.split_off(&(next_high + 1));
+            if let Some(above) = next_high.checked_add(1) {
+                self.resolved_above_cursor = self.resolved_above_cursor.split_off(&above);
+            } else {
+                self.resolved_above_cursor.clear();
+            }
         }
         self.highest_uid
     }
@@ -1167,5 +1194,19 @@ mod tests {
         assert_eq!(chunks.len(), 2);
         assert_eq!(wm.record_stored(chunks[0].iter().copied()), 100);
         assert_eq!(wm.record_stored(chunks[1].iter().copied()), 550);
+    }
+
+    #[test]
+    fn expunged_top_uid_and_u32_max_advance_watermark_without_overflow() {
+        let mut wm = ContiguousUidWatermark::new(100, &[], &[], &[105, 101]);
+        assert_eq!(wm.record_expunged([105]), 100);
+        assert_eq!(wm.record_stored([101]), 105);
+
+        let mut max_wm = ContiguousUidWatermark::new(u32::MAX - 2, &[], &[], &[u32::MAX]);
+        assert_eq!(max_wm.record_stored([u32::MAX]), u32::MAX);
+        assert_eq!(max_wm.record_expunged([u32::MAX]), u32::MAX);
+
+        let mut expunged_max = ContiguousUidWatermark::new(u32::MAX - 1, &[], &[], &[u32::MAX]);
+        assert_eq!(expunged_max.record_expunged([u32::MAX]), u32::MAX);
     }
 }
