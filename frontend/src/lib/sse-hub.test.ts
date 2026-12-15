@@ -304,4 +304,94 @@ describe('SseHub', () => {
     vi.advanceTimersByTime(60_000)
     expect(FakeEventSource.instances).toHaveLength(1)
   })
+
+  it('disconnects after background grace period, resyncs on return, and unbinds listener on close', () => {
+    let visibilityState: DocumentVisibilityState = 'visible'
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    })
+    try {
+      const hub = new SseHub({ hiddenDisconnectGraceMs: 5_000 })
+      const resyncs: unknown[] = []
+      const stop = hub.subscribe(HOST_EVENTS.resync, (payload) => resyncs.push(payload))
+      const first = FakeEventSource.instances[0]
+      first.emit('open')
+
+      visibilityState = 'hidden'
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(4_999)
+      expect(first.readyState).toBe(FakeEventSource.OPEN)
+
+      vi.advanceTimersByTime(1)
+      expect(first.readyState).toBe(FakeEventSource.CLOSED)
+
+      visibilityState = 'visible'
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(FakeEventSource.instances).toHaveLength(2)
+      FakeEventSource.instances[1].emit('open')
+      expect(resyncs).toHaveLength(1)
+
+      const removeSpy = vi.spyOn(document, 'removeEventListener')
+      stop()
+      expect(removeSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
+      removeSpy.mockRestore()
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'visibilityState', originalDescriptor)
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState
+      }
+    }
+  })
+
+  it('cancels hidden disconnect on quick return, pauses tabs opened hidden, and ignores in-flight probes once paused', async () => {
+    let visibilityState: DocumentVisibilityState = 'hidden'
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    })
+    try {
+      let resolveProbe: (value: { authenticated: boolean }) => void = () => undefined
+      const probe = vi.fn(() => new Promise<{ authenticated: boolean }>((resolve) => { resolveProbe = resolve }))
+      const hub = new SseHub({ hiddenDisconnectGraceMs: 5_000, probeSession: probe })
+      const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
+      const first = FakeEventSource.instances[0]
+      first.emit('open')
+
+      // Returning before grace expires keeps the original stream open.
+      vi.advanceTimersByTime(3_000)
+      visibilityState = 'visible'
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(5_000)
+      expect(first.readyState).toBe(FakeEventSource.OPEN)
+      expect(FakeEventSource.instances).toHaveLength(1)
+
+      // Hide again while a close probe is already in flight; once paused, the resolved probe must not reconnect.
+      visibilityState = 'hidden'
+      document.dispatchEvent(new Event('visibilitychange'))
+      first.readyState = FakeEventSource.CLOSED
+      first.emit('error')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(probe).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      resolveProbe({ authenticated: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(FakeEventSource.instances).toHaveLength(1)
+
+      visibilityState = 'visible'
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(FakeEventSource.instances).toHaveLength(2)
+      stop()
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'visibilityState', originalDescriptor)
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState
+      }
+    }
+  })
 })
