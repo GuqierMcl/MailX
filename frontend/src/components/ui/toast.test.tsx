@@ -162,4 +162,21 @@ describe('toast wall-clock expiry', () => {
     await flushToastRemoval()
     expect(screen.queryByText('持久提示')).not.toBeInTheDocument()
   })
+
+  it('lets the user select an error reason but not a success message', () => {
+    render(<Toaster />)
+    act(() => {
+      toast.success('保存成功')
+      toast.error('发送失败', { description: 'SMTP 535 认证失败' })
+    })
+
+    const errorToast = screen.getAllByText('SMTP 535 认证失败')
+      .map((node) => node.closest('[data-slot="toast"]'))
+      .find((node) => node !== null)
+    expect(errorToast?.querySelector('.select-text')).toHaveTextContent('发送失败')
+    const successToast = screen.getAllByText('保存成功')
+      .map((node) => node.closest('[data-slot="toast"]'))
+      .find((node) => node !== null)
+    expect(successToast?.querySelector('.select-text')).toBeNull()
+  })
 })

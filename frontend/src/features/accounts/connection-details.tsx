@@ -68,7 +68,7 @@ function DetailRow({ label, value, children }: { label: string; value: string; c
     <div className="flex flex-col gap-0.5">
       <div className="flex items-baseline justify-between gap-4 text-xs">
         <span className="shrink-0 text-muted-foreground">{label}</span>
-        <span className="min-w-0 text-right [overflow-wrap:anywhere]">{value}</span>
+        <span className="min-w-0 text-right [overflow-wrap:anywhere] select-text">{value}</span>
       </div>
       {children}
     </div>

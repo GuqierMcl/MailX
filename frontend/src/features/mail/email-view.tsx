@@ -26,6 +26,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import type { MailxClient } from '@/lib/mailx-client'
+import { cn } from '@/lib/utils'
 import { AttachmentList } from './attachment-list'
 import { BodyDocument, BodySkeleton } from './body-document'
 import { DecryptedBody, OpenPgpNotice } from './openpgp/openpgp-panel'
@@ -470,7 +471,7 @@ function EmailCardContent({
         {/* Unified top subject & tag chips — wraps naturally without clipping. */}
         <div className="flex flex-col gap-2 px-1">
           <h2
-            className="text-base leading-snug font-semibold break-words"
+            className="text-base leading-snug font-semibold break-words select-text"
             title={decrypted?.subject || props.translation?.subject ? summary.subject : undefined}
           >
             {decrypted?.subject ?? props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}
@@ -676,7 +677,7 @@ function Body({
           } : null}
         />
       ) : (
-        <div className="px-4 py-2 leading-relaxed whitespace-pre-wrap break-words">{body.text || t('mail:bodyEmpty')}</div>
+        <div className={cn('px-4 py-2 leading-relaxed whitespace-pre-wrap break-words', body.text && 'select-text')}>{body.text || t('mail:bodyEmpty')}</div>
       )}
     </div>
   )

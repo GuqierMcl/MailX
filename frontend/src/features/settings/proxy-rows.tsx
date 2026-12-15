@@ -126,7 +126,7 @@ export function NetworkRouteTestRows({
           role={state.result.ok ? 'status' : 'alert'}
           className="flex flex-col gap-2"
         >
-          <div className="flex flex-col gap-1.5 rounded-lg bg-foreground/[0.03] px-3 py-2.5 text-xs dark:bg-white/[0.04]">
+          <div className="flex flex-col gap-1.5 rounded-lg bg-foreground/[0.03] px-3 py-2.5 text-xs select-text dark:bg-white/[0.04]">
             {state.result.checkedSystemProxy && (
               <p className="text-muted-foreground">
                 {state.result.detectedSystemProxy

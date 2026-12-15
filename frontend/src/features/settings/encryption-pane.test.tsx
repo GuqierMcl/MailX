@@ -160,7 +160,12 @@ describe('OpenPGP key manager', () => {
   it('shows key details when a key is expanded', async () => {
     setup({ keys: [key()] })
     await userEvent.click(await screen.findByRole('button', { name: /Lin Chen/ }))
-    expect(await screen.findByText(formatFingerprint(FINGERPRINT))).toBeInTheDocument()
+    const fingerprint = await screen.findByText(formatFingerprint(FINGERPRINT))
+    expect(fingerprint).toBeInTheDocument()
+    expect(fingerprint).toHaveClass('select-all')
+    const details = fingerprint.closest('dl')
+    expect(details).toHaveClass('select-text', '[&_dt]:select-none')
+    expect(details).not.toHaveClass('[&_dd]:select-text')
     expect(screen.getAllByText('RSA 3072').length).toBeGreaterThan(0)
     expect(screen.getByText('签名 · 加密')).toBeInTheDocument()
   })
@@ -208,6 +213,26 @@ describe('import dialog navigation', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '继续' }))
     await userEvent.click(await within(dialog).findByRole('button', { name: '返回' }))
     expect(within(dialog).getByRole('textbox', { name: '密钥文本' })).toHaveValue('pasted block')
+  })
+
+  it('lets the user select a candidate fingerprint without toggling its checkbox', async () => {
+    const { client } = setup()
+    client.previewOpenPgpImport.mockResolvedValue(lockedPreview)
+    await userEvent.click(await screen.findByRole('button', { name: '导入密钥…' }))
+    const dialog = await screen.findByRole('dialog', { name: '导入 OpenPGP 密钥' })
+    await userEvent.type(within(dialog).getByRole('textbox', { name: '密钥文本' }), 'pasted block')
+    await userEvent.click(within(dialog).getByRole('button', { name: '继续' }))
+
+    const checkbox = await within(dialog).findByRole('checkbox', { name: 'Lin Chen <lin@example.com>' })
+    const fingerprint = within(dialog).getByText(formatFingerprint(FINGERPRINT))
+    expect(checkbox).toBeChecked()
+    expect(fingerprint).toHaveClass('select-all')
+
+    await userEvent.click(fingerprint)
+    expect(checkbox).toBeChecked()
+
+    await userEvent.click(within(dialog).getByText('Lin Chen <lin@example.com>'))
+    expect(checkbox).not.toBeChecked()
   })
 })
 

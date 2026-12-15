@@ -151,7 +151,7 @@ export function DraftList({ drafts, loading, error, accounts, scopeAccount, scop
   useTranslation(['composer', 'mail'])
   const minuteNow = useMinuteClock()
   const now = new Date(minuteNow)
-  if (error) return <EmptyShell title={t('composer:list.drafts')} scopeAccount={scopeAccount} scopeName={scopeName}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.draftsFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
+  if (error) return <EmptyShell title={t('composer:list.drafts')} scopeAccount={scopeAccount} scopeName={scopeName}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.draftsFailed')}</EmptyTitle><EmptyDescription className="select-text">{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !drafts) return <div className="min-h-0 flex-1" />
   if (!drafts || drafts.length === 0) {
     return (
@@ -215,7 +215,7 @@ export function OutboxList({ items, loading, error, accounts, scopeAccount, scop
   useTranslation(['composer', 'mail'])
   const minuteNow = useMinuteClock()
   const now = new Date(minuteNow)
-  if (error) return <EmptyShell title={t('composer:list.outbox')} scopeAccount={scopeAccount} scopeName={scopeName}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.outboxFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
+  if (error) return <EmptyShell title={t('composer:list.outbox')} scopeAccount={scopeAccount} scopeName={scopeName}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.outboxFailed')}</EmptyTitle><EmptyDescription className="select-text">{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !items) return <div className="min-h-0 flex-1" />
   if (!items || items.length === 0) {
     return (

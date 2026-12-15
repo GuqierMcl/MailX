@@ -136,7 +136,7 @@ export function UnsubscribeButton({
                 ? t('mail:unsubscribeWebTitle')
                 : t('mail:unsubscribeMailtoTitle')}
             </AlertDialogTitle>
-            <AlertDialogDescription>
+            <AlertDialogDescription className="select-text">
               {primaryWeb
                 ? t('mail:unsubscribeWebDescription', { host: primaryWeb.host })
                 : t('mail:unsubscribeMailtoDescription', { recipient: primaryMailto?.recipient ?? '' })}

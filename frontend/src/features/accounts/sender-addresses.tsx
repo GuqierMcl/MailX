@@ -73,7 +73,7 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
       <li key={identity.id ?? 'primary'} className="group -mx-2 flex items-center gap-2 rounded-lg px-2 py-2 transition-colors hover:bg-foreground/5">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-sm">{identity.address}</span>
+            <span className="truncate text-sm select-text">{identity.address}</span>
             {identity.isWildcard && <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[11px] font-normal">{t('accounts:senderWildcard')}</Badge>}
             {identity.isDefault && aliases.length > 0 && (
               <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[11px] font-normal">{t('accounts:senderDefaultBadge')}</Badge>
@@ -82,7 +82,7 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
               <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-[11px] font-normal">{t('accounts:senderHiddenBadge')}</Badge>
             )}
           </div>
-          <span className="truncate text-xs text-muted-foreground">
+          <span className="truncate text-xs text-muted-foreground select-text">
             {[name, identity.replyTo && t('accounts:senderReplyToShort', { address: identity.replyTo }),
               identity.bcc.length > 0 && t('accounts:senderBccCount', { count: identity.bcc.length }), identity.isPrimary && t('accounts:senderPrimary')]
               .filter(Boolean).join(' · ')}
@@ -169,7 +169,7 @@ function IdentitySuggestions({ client, accountId, onAdd }: {
       <ul>
         {own.map(({ address, count }) => (
           <li className="flex flex-wrap items-center gap-2 py-1" key={address}>
-            <span className="min-w-0 flex-1 truncate text-sm">{address}</span>
+            <span className="min-w-0 flex-1 truncate text-sm select-text">{address}</span>
             <span className="text-xs text-muted-foreground">{t('accounts:senderSuggestionCount', { count })}</span>
             <Button variant="ghost" size="xs" onClick={() => onAdd(address)}>{t('accounts:senderSuggestionAdd')}</Button>
             <Button variant="ghost" size="xs" disabled={dismiss.isPending}
@@ -349,7 +349,7 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
       <DialogContent className="flex max-h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[460px]">
         <DialogHeader className="shrink-0 px-4 pt-4 pb-3 pr-10">
           <DialogTitle>{primary ? t('accounts:senderPrimaryEdit') : editing ? t('accounts:senderDialogEdit') : t('accounts:senderDialogNew')}</DialogTitle>
-          <DialogDescription>{primary ? t('accounts:senderPrimaryHint', { address: account.emailAddress }) : t('accounts:senderDialogDescription')}</DialogDescription>
+          <DialogDescription className={primary ? 'select-text' : undefined}>{primary ? t('accounts:senderPrimaryHint', { address: account.emailAddress }) : t('accounts:senderDialogDescription')}</DialogDescription>
         </DialogHeader>
         <form noValidate className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pt-1 pb-4" onSubmit={(event) => { event.preventDefault(); void submit() }}>
           {!primary && <>

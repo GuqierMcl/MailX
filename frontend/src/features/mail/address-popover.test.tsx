@@ -218,6 +218,8 @@ describe('reader address chips and popovers', () => {
 
       await user.click(fromButtons[0])
       const card = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
+      expect(within(card).getByText('Alice')).toHaveClass('select-text')
+      expect(within(card).getByText('alice@example.com')).toHaveClass('select-text')
       expect(within(card).queryByRole('switch', { name: '自动摘要' })).not.toBeInTheDocument()
       await user.click(within(card).getByRole('button', { name: '复制邮箱地址' }))
       await waitFor(() => expect(writeText).toHaveBeenCalledWith('alice@example.com'))

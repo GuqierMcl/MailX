@@ -80,7 +80,7 @@ export function ThinkingRow({ thought, working }: { thought: RunThought; working
           )}
         >
           <div className="min-h-0 overflow-hidden">
-            <p className="mt-1.5 mb-1 ml-5 border-l-2 border-foreground/15 pl-3 text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap">
+            <p className="mt-1.5 mb-1 ml-5 border-l-2 border-foreground/15 pl-3 text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap select-text">
               {thought.text}
             </p>
           </div>

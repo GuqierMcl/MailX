@@ -206,15 +206,17 @@ function CandidateRow({ candidate, checked, onCheckedChange }: {
   return (
     <li className="flex items-start gap-3 rounded-lg bg-foreground/[0.03] px-3 py-2.5">
       <Checkbox id={id} checked={checked} onCheckedChange={onCheckedChange} className="mt-0.5" />
-      <label htmlFor={id} className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="truncate text-sm font-medium">{primary?.value ?? key.keyId}</span>
-        <span className="font-mono text-[11px] break-all text-muted-foreground">{formatFingerprint(key.fingerprint)}</span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <label htmlFor={id} className="truncate text-sm font-medium">{primary?.value ?? key.keyId}</label>
+        <span className="font-mono text-[11px] break-all text-muted-foreground select-all">
+          {formatFingerprint(key.fingerprint)}
+        </span>
         <span className="flex flex-wrap gap-1.5">
           {key.hasSecret && <Badge variant="secondary">{t('settings:openpgpSecretKey')}</Badge>}
           {key.status !== 'valid' && <Badge variant="destructive">{t(`settings:openpgpStatus_${key.status}`)}</Badge>}
           {existing && <Badge variant="outline">{existing}</Badge>}
         </span>
-      </label>
+      </div>
     </li>
   )
 }

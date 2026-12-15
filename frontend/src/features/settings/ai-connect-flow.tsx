@@ -468,7 +468,7 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
       />
       {preview && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <span className="truncate font-mono" title={preview.url}>
+          <span className="truncate font-mono select-text" title={preview.url}>
             {t('settings:aiEndpointPreview', { url: preview.url })}
           </span>
           {preview.bareOrigin && (isCustom || editing !== null) && (

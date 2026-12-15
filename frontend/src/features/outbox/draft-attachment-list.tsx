@@ -13,7 +13,7 @@ export function DraftAttachmentList({ attachments }: { attachments: DraftAttachm
     <ul className="flex flex-wrap gap-x-6 gap-y-2">
       {files.map((file) => <li key={file.id} className="flex min-w-0 items-center gap-2 text-xs">
         <HugeiconsIcon icon={Attachment01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="max-w-60 break-all">{file.fileName || t('unnamedAttachment')}</span>
+        <span className={file.fileName ? 'max-w-60 break-all select-text' : 'max-w-60 break-all'}>{file.fileName || t('unnamedAttachment')}</span>
         <span className="shrink-0 text-muted-foreground">{formatSize(file.size)}</span>
       </li>)}
     </ul>

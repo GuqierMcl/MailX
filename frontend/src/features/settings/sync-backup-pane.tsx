@@ -1142,7 +1142,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     {t('syncBackup.serverSavedIn', { provider: serverSummaryLines.provider })}
                   </p>
-                  <p className="break-all font-mono text-[11px] leading-relaxed text-muted-foreground/90">
+                  <p className="break-all font-mono text-[11px] leading-relaxed text-muted-foreground/90 select-text">
                     {serverSummaryLines.location}
                   </p>
                 </>
@@ -1300,7 +1300,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         {(status.deviceId || status.vaultId || status.remoteUpdatedByDevice || status.remoteAppVersion) && (
           <div
             data-testid="e2ee-status-diagnostics"
-            className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-[11px] text-muted-foreground"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-[11px] text-muted-foreground select-text"
           >
             {status.deviceId && (
               <span>{t('syncBackup.statusDeviceId', { device: status.deviceId })}</span>
@@ -1339,13 +1339,13 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             {status.accountsNeedingOauth.length > 0 && (
               <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
                 <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="mt-0.5 size-4 shrink-0" />
-                <span>{t('syncBackup.oauthAttention', { accounts: status.accountsNeedingOauth.join('、') })}</span>
+                <span className="select-text">{t('syncBackup.oauthAttention', { accounts: status.accountsNeedingOauth.join('、') })}</span>
               </div>
             )}
             {status.accountsNeedingSecurityConfirmation.length > 0 && (
               <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
                 <HugeiconsIcon icon={Shield01Icon} strokeWidth={2} className="mt-0.5 size-4 shrink-0" />
-                <span>
+                <span className="select-text">
                   {t('syncBackup.securityAttention', {
                     accounts: status.accountsNeedingSecurityConfirmation.join('、'),
                   })}

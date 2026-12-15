@@ -100,7 +100,7 @@ function ConsentRow({ client, ai, assistant, off }: { client: MailxClient; ai: A
   return <SettingsRow label={t('settings:assistantConsent')}>
     <div className="flex flex-col items-end gap-1">
       <div className="flex items-center gap-3">
-        <span className="text-sm text-muted-foreground">{service ? t('settings:assistantConsentGiven', { service }) : t('settings:assistantConsentNone')}</span>
+        <span className={service ? 'text-sm text-muted-foreground select-text' : 'text-sm text-muted-foreground'}>{service ? t('settings:assistantConsentGiven', { service }) : t('settings:assistantConsentNone')}</span>
         {hasAny && <Button variant="outline" size="sm" disabled={off} onClick={revoke}>{t('settings:assistantConsentRevoke')}</Button>}
       </div>
       {failure && <span role="alert" className="max-w-72 text-right text-xs text-destructive">{failure}</span>}
@@ -169,7 +169,7 @@ function SummaryRows({ client, assistant, off, update }: { client: MailxClient; 
         <ul aria-label={t('settings:assistantSummarySenders')} className="flex max-h-48 w-64 flex-col gap-1 overflow-y-auto">
           {summary.senders.map((address) => (
             <li key={address} className="flex min-w-0 items-center gap-1 text-sm">
-              <span className="min-w-0 flex-1 truncate" title={address}>{address}</span>
+              <span className="min-w-0 flex-1 truncate select-text" title={address}>{address}</span>
               <Button variant="ghost" size="icon-sm" className="size-6 text-muted-foreground" disabled={off}
                 aria-label={t('settings:assistantSummarySenderRemove', { address })} onClick={() => remove(address)}>
                 <HugeiconsIcon icon={Cancel01Icon} />

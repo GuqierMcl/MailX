@@ -14,7 +14,7 @@ export function VerificationCodeBar({ emailId, verification, embedded = false }:
   return <div role="status" aria-label={t('mail:verificationCodeBar')} className={cn('flex h-9 w-full shrink-0 items-center gap-3 bg-muted px-3 text-xs', !embedded && 'rounded-md')}>
     <span className="flex min-w-0 flex-1 items-baseline gap-2 leading-5">
       <span className="shrink-0 leading-5">{t('mail:verificationCodeLabel')}</span>
-      <strong className="truncate font-mono text-sm leading-5 tracking-wide">{ready.code}</strong>
+      <strong className="truncate font-mono text-sm leading-5 tracking-wide select-all">{ready.code}</strong>
     </span>
     <Button size="sm" variant="outline" className="h-6 shrink-0 text-xs" disabled={busy}
       onClick={() => void verification.copy(emailId, ready.recognitionId)}>

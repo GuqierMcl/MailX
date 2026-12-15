@@ -108,7 +108,7 @@ export function SecurityPane({ client }: { client: MailxClient }) {
           {trustedDomains.map((domain) => (
             <li key={`domain:${domain}`} className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-muted/50">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="truncate font-mono text-xs" title={`@${domain}`}>@{domain}</span>
+                <span className="truncate font-mono text-xs select-text" title={`@${domain}`}>@{domain}</span>
                 <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
                   {t('settings:trustedImageDomainBadge')}
                 </span>
@@ -129,7 +129,7 @@ export function SecurityPane({ client }: { client: MailxClient }) {
           {trustedSenders.map((sender) => (
             <li key={`sender:${sender}`} className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-muted/50">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="truncate font-mono text-xs" title={sender}>{sender}</span>
+                <span className="truncate font-mono text-xs select-text" title={sender}>{sender}</span>
                 <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
                   {t('settings:trustedImageSenderBadge')}
                 </span>

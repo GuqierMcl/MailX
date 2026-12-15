@@ -441,7 +441,7 @@ function AttachmentItem({ client, attachment, directSave, save: saveFile, onPrev
   const labelContent = (
     <>
       <HugeiconsIcon icon={visual.icon} className={cn('size-4 shrink-0', visual.iconClass)} aria-hidden="true" />
-      <span className="min-w-0 truncate font-medium text-foreground" title={filename}>{displayFilename}</span>
+      <span className={cn('min-w-0 truncate font-medium text-foreground', !onPreview && attachment.filename && 'select-text')} title={filename}>{displayFilename}</span>
       <span className="shrink-0 text-muted-foreground tabular-nums">{formatSize(attachment.size)}</span>
     </>
   )

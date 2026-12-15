@@ -52,7 +52,7 @@ export function VerificationNotice({ state }: { state: VerificationState }) {
   return (
     <div role="status" aria-live="polite" className="text-xs empty:hidden">
       {state.kind === 'cancelled' && <p className="text-muted-foreground">{t('accounts:verificationCancelled')}</p>}
-      {state.kind === 'failed' && <p className="text-destructive">{state.failure.code === 'conflict' ? t('accounts:verificationStale') : errorText(state.failure)}</p>}
+      {state.kind === 'failed' && <p className="text-destructive select-text">{state.failure.code === 'conflict' ? t('accounts:verificationStale') : errorText(state.failure)}</p>}
     </div>
   )
 }
@@ -72,7 +72,7 @@ export function ProtocolOutcome({ state, protocol, host, onTrustCertificate }: {
   return result.status === 'verified'
     ? <p className="text-xs text-muted-foreground">{t('accounts:verificationPassed')}</p>
     : <>
-        <p className="text-xs text-destructive">{failureText(result.code)}</p>
+        <p className="text-xs text-destructive select-text">{failureText(result.code)}</p>
         {result.certificate && onTrustCertificate && <CertificateAction host={host ?? ''} details={result.certificate} onTrust={onTrustCertificate} />}
       </>
 }
@@ -123,7 +123,7 @@ export function ReportRow({ label, result, host, onTrust }: { label: string; res
         <span>{label}</span>
         <span className={ok ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>{t(ok ? 'accounts:verificationPassed' : 'accounts:verificationNotPassed')}</span>
       </div>
-      {!ok && <p className="text-xs text-destructive">{failureText(result.code)}</p>}
+      {!ok && <p className="text-xs text-destructive select-text">{failureText(result.code)}</p>}
       {!ok && result.certificate && onTrust && <CertificateAction host={host ?? ''} details={result.certificate} onTrust={onTrust} />}
     </div>
   )

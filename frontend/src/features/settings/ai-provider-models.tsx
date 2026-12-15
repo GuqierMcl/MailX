@@ -213,7 +213,7 @@ export function ProviderModelsManager({ client, connection, onState }: {
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
-                      <span className="truncate font-mono" title={model.id}>{model.id}</span>
+                      <span className="truncate font-mono select-text" title={model.id}>{model.id}</span>
                       {model.contextLength !== null && (
                         <span>{t('settings:aiContextHint', { size: formatTokens(model.contextLength) })}</span>
                       )}

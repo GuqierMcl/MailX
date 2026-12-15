@@ -35,7 +35,7 @@ export function AccountHeader({ client, account, profile, sync, issues }: {
         <AccountAvatar displayName={profile.displayName} color={profile.color} providerId={account.providerId} useProviderIcon={profile.useProviderIcon} showColorRing={false} className="size-12 text-base" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold tracking-tight">{profile.displayName}</h2>
-          <p className="truncate text-xs text-muted-foreground">{account.emailAddress}</p>
+          <p className="truncate text-xs text-muted-foreground select-text">{account.emailAddress}</p>
         </div>
         <ProviderBadge providerId={account.providerId} className="shrink-0" />
       </div>
@@ -81,7 +81,7 @@ function StatusLine({ tone, children }: { tone: 'bad' | 'warn'; children: ReactN
       tone === 'bad' ? 'bg-destructive/8' : 'bg-amber-500/10',
     )}>
       <span aria-hidden className={cn('mt-1 size-1.5 shrink-0 rounded-full', tone === 'bad' ? 'bg-destructive' : 'bg-amber-500')} />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">{children}</div>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 select-text">{children}</div>
     </div>
   )
 }

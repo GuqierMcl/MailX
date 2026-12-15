@@ -406,8 +406,8 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
                         </AvatarFallback>
                       </Avatar>
                       <div className="flex min-w-0 flex-1 flex-col">
-                        <span className="truncate text-sm font-medium" title={label}>{label}</span>
-                        {name && <span className="truncate text-xs text-muted-foreground" title={rule.address}>{rule.address}</span>}
+                        <span className="truncate text-sm font-medium select-text" title={label}>{label}</span>
+                        {name && <span className="truncate text-xs text-muted-foreground select-text" title={rule.address}>{rule.address}</span>}
                         <span className="truncate text-xs text-muted-foreground">
                           {countSubtitle(rule.messageCount, rule.latestReceivedAt)}
                         </span>
@@ -697,8 +697,8 @@ function ContactRuleRow({
         </AvatarFallback>
       </Avatar>
       <div className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm font-medium" title={label}>{label}</span>
-        {secondLine && <span className="truncate text-xs text-muted-foreground" title={secondLine}>{secondLine}</span>}
+        <span className="truncate text-sm font-medium select-text" title={label}>{label}</span>
+        {secondLine && <span className="truncate text-xs text-muted-foreground select-text" title={secondLine}>{secondLine}</span>}
         {subtitle && <span className="truncate text-xs text-muted-foreground">{subtitle}</span>}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">

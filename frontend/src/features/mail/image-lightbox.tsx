@@ -172,7 +172,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
         {/* Quiet top control bar */}
         <div className="flex h-12 shrink-0 items-center justify-between gap-3 px-4">
           <div className="flex min-w-0 items-center gap-2 text-sm">
-            <span className="truncate font-medium" title={current?.label}>
+            <span className={cn('truncate font-medium', current?.label && 'select-text')} title={current?.label}>
               {current?.label || t('mail:imagePreviewTitle')}
             </span>
             {hasMultiple && (

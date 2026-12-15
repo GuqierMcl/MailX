@@ -136,7 +136,7 @@ export function ActionItemsBar({
       {showError && (
         <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
           <AiMark className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1">
+          <span className="min-w-0 flex-1 select-text">
             {t('mail:actionItemsFailed')}
             {state.error ? ` · ${errorText({ code: state.error })}` : ''}
           </span>

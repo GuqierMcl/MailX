@@ -154,7 +154,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
         {orderedAccounts.map((account) => (
           <SettingsRow key={account.id} htmlFor={`notifications.account.${account.id}`}
             label={<AccountLabel account={account} />}
-            description={account.emailAddress}>
+            description={<span className="select-text">{account.emailAddress}</span>}>
             <Switch id={`notifications.account.${account.id}`} checked={!muted.has(account.id)} disabled={off}
               onCheckedChange={(on) => setMuted(account.id, !on)} />
           </SettingsRow>
@@ -197,7 +197,7 @@ function BadgeSettingsGroups({ client, accounts, windows }: { client: MailxClien
     {accounts.length > 0 && (
       <SettingsGroup title={t('settings:appBadgeAccounts')}>
         {accounts.map((account) => (
-          <SettingsRow key={account.id} htmlFor={`badge.account.${account.id}`} label={<AccountLabel account={account} />} description={account.emailAddress}>
+          <SettingsRow key={account.id} htmlFor={`badge.account.${account.id}`} label={<AccountLabel account={account} />} description={<span className="select-text">{account.emailAddress}</span>}>
             <Switch id={`badge.account.${account.id}`} checked={!excluded.has(account.id)} disabled={!badge.enabled}
               onCheckedChange={(on) => setCounted(account.id, on)} />
           </SettingsRow>

@@ -101,7 +101,7 @@ export function CertificateDialog({ host, details, open, onOpenChange, onTrust, 
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
           {rows.map(([label, value]) => <div key={label} className="contents">
             <dt className="text-muted-foreground">{label}</dt>
-            <dd className="min-w-0 font-mono [overflow-wrap:anywhere]">{value}</dd>
+            <dd className="min-w-0 font-mono [overflow-wrap:anywhere] select-text">{value}</dd>
           </div>)}
         </dl>
         {severe && <label className="flex items-start gap-2 text-sm font-medium text-destructive">

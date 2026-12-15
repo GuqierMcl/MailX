@@ -213,7 +213,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, onOpen
   const openLink = useCallback((url: string) => handler.current(url), [])
   if (pieces.length === 0) return null
   return (
-    <div data-slot="markdown" className={cn('flex flex-col gap-2.5 text-[0.9375rem] leading-relaxed wrap-anywhere', className)}>
+    <div data-slot="markdown" className={cn('flex flex-col gap-2.5 text-[0.9375rem] leading-relaxed wrap-anywhere select-text', className)}>
       {pieces.map((piece, index) => (
         <Piece key={index} piece={piece} caret={index === pieces.length - 1 ? caret : 'none'} fresh={index >= firstFresh} onOpenLink={openLink} />
       ))}

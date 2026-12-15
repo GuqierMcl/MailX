@@ -34,6 +34,11 @@ describe('Markdown view', () => {
     expect(screen.getByText('hi <b>x</b> p')).toBeInTheDocument()
   })
 
+  it('keeps the reply selectable as content', () => {
+    const { container } = render(view('Hello'))
+    expect(container.querySelector('[data-slot="markdown"]')).toHaveClass('select-text')
+  })
+
   it('shows task items with a static mark, strikethrough, and a short rule', () => {
     render(view('- [x] paid\n- [ ] reply\n\n~~old~~\n\n---\n\nend'))
     expect(screen.getByRole('img', { name: '已完成' })).toBeInTheDocument()

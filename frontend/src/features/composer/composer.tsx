@@ -403,7 +403,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       <Empty className="h-full">
         <EmptyHeader>
           <EmptyTitle>{t('composer:draft.openFailed')}</EmptyTitle>
-          <EmptyDescription>{errorText(editor.problem)}</EmptyDescription>
+          <EmptyDescription className="select-text">{errorText(editor.problem)}</EmptyDescription>
         </EmptyHeader>
         <Button variant="outline" onClick={() => void editor.reload()}>{t('composer:action.retry')}</Button>
       </Empty>
