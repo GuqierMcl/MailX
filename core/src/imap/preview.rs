@@ -160,6 +160,12 @@ fn classify(raw: &[u8], requested: &[u32]) -> Result<Reply, ImapError> {
             status: Status::Bye,
             ..
         } => Err(protocol()),
+        // Marking a message read or starred on another connection can push a
+        // separate FLAGS-only FETCH for a requested or unrelated UID while the
+        // preview batch is in flight.
+        Response::Fetch(_, attributes) if super::flags_notification(&attributes) => {
+            Ok(Reply::Unsolicited)
+        }
         Response::Fetch(_, attributes) => {
             let mut uid = None;
             let mut header = None;
@@ -178,7 +184,8 @@ fn classify(raw: &[u8], requested: &[u32]) -> Result<Reply, ImapError> {
                     } if header.is_none() => header = Some(owned(raw, data.as_deref())),
                     AttributeValue::BodySection {
                         section: Some(SectionPath::Full(MessageSection::Text)),
-                        index: Some(0),
+                        // A server ignoring `<0.n>` responds with `BODY[TEXT]` without `<0>`.
+                        index: Some(0) | None,
                         data,
                     } if text.is_none() => text = Some(owned(raw, data.as_deref())),
                     AttributeValue::BodySection { .. }

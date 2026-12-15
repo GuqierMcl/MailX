@@ -100,17 +100,25 @@ fn header(content_type: &str) -> Vec<u8> {
     format!("Content-Type: {content_type}\r\n\r\n").into_bytes()
 }
 
-fn fetched(uid: u32, header: &[u8], text: &[u8]) -> Vec<u8> {
+fn fetched_with_text_section(uid: u32, header: &[u8], section: &str, text: &[u8]) -> Vec<u8> {
     let mut reply = format!(
         "* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] {{{}}}\r\n",
         header.len()
     )
     .into_bytes();
     reply.extend_from_slice(header);
-    reply.extend_from_slice(format!(" BODY[TEXT]<0> {{{}}}\r\n", text.len()).as_bytes());
+    reply.extend_from_slice(format!(" {section} {{{}}}\r\n", text.len()).as_bytes());
     reply.extend_from_slice(text);
     reply.extend_from_slice(b")\r\n");
     reply
+}
+
+fn fetched(uid: u32, header: &[u8], text: &[u8]) -> Vec<u8> {
+    fetched_with_text_section(uid, header, "BODY[TEXT]<0>", text)
+}
+
+fn fetched_full_text(uid: u32, header: &[u8], text: &[u8]) -> Vec<u8> {
+    fetched_with_text_section(uid, header, "BODY[TEXT]", text)
 }
 
 /// A preview session that expects exactly `UID FETCH {uids}` and answers
@@ -402,6 +410,49 @@ async fn a_server_ignoring_the_partial_range_is_truncated_locally() {
     let (state, preview) = harness.preview(0);
     assert_eq!(state, PreviewState::Ready);
     assert!(preview.starts_with("Whole text kept short xxx"));
+}
+
+#[tokio::test]
+async fn flag_updates_and_non_partial_text_do_not_drop_preview_batches() {
+    let large = 2 * PREVIEW_FALLBACK_BYTES as u32;
+    let mut harness = harness(&[Some(41_000), Some(100), Some(large)]);
+    harness.request(&[0, 1, 2]);
+    let mut text = b"Whole text without origin ".to_vec();
+    text.resize(40 * 1024, b'x');
+    let mut first_reply = b"* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n".to_vec();
+    first_reply.extend(fetched_full_text(1, &header("text/plain"), &text));
+    first_reply.extend(b"* 2 FETCH (FLAGS (\\Flagged))\r\n");
+    first_reply.extend(b"* 9 FETCH (UID 99 FLAGS (\\Seen) MODSEQ (42))\r\n");
+    first_reply.extend(fetched(2, &header("text/plain"), b"second"));
+    answer(&mut harness, "1,2", first_reply).await;
+    let oversized = vec![b'x'; PREVIEW_FALLBACK_BYTES as usize + 1];
+    answer(
+        &mut harness,
+        "3",
+        fetched_full_text(3, &header("text/plain"), &oversized),
+    )
+    .await;
+    harness.idle().await;
+    let (state0, preview0) = harness.preview(0);
+    assert_eq!(state0, PreviewState::Ready);
+    assert!(preview0.starts_with("Whole text without origin xxx"));
+    assert_eq!(harness.preview(1), (PreviewState::Ready, "second".into()));
+    assert_eq!(harness.preview(2), (PreviewState::Failed, String::new()));
+    let service = harness.fixture.service.lock().unwrap();
+    assert!(
+        !service
+            .get_email(&harness.fixture.messages[0])
+            .unwrap()
+            .summary
+            .is_read
+    );
+    assert!(
+        !service
+            .get_email(&harness.fixture.messages[1])
+            .unwrap()
+            .summary
+            .is_starred
+    );
 }
 
 #[tokio::test]

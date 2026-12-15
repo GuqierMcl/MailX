@@ -29,17 +29,25 @@ async fn scripted_sized(
     result
 }
 
-fn message(uid: u32, header: &[u8], text: &[u8]) -> Vec<u8> {
+fn message_with_text_section(uid: u32, header: &[u8], section: &str, text: &[u8]) -> Vec<u8> {
     let mut response = format!(
         "* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] {{{}}}\r\n",
         header.len()
     )
     .into_bytes();
     response.extend_from_slice(header);
-    response.extend_from_slice(format!(" BODY[TEXT]<0> {{{}}}\r\n", text.len()).as_bytes());
+    response.extend_from_slice(format!(" {section} {{{}}}\r\n", text.len()).as_bytes());
     response.extend_from_slice(text);
     response.extend_from_slice(b")\r\n");
     response
+}
+
+fn message(uid: u32, header: &[u8], text: &[u8]) -> Vec<u8> {
+    message_with_text_section(uid, header, "BODY[TEXT]<0>", text)
+}
+
+fn message_full_text(uid: u32, header: &[u8], text: &[u8]) -> Vec<u8> {
+    message_with_text_section(uid, header, "BODY[TEXT]", text)
 }
 
 fn done(reply: &str) -> Vec<u8> {
@@ -162,6 +170,98 @@ fn the_budget_follows_the_batch_sizes() {
 }
 
 #[tokio::test]
+async fn flag_updates_do_not_interrupt_preview_fetch() {
+    let mut response = b"* 1 FETCH (UID 3 FLAGS (\\Seen))\r\n".to_vec();
+    response.extend(message(3, b"Content-Type: text/plain\r\n\r\n", b"first"));
+    response.extend(b"* 2 FETCH (FLAGS ())\r\n");
+    response.extend(b"* 9 FETCH (UID 99 FLAGS (\\Flagged) MODSEQ (123))\r\n");
+    response.extend(
+        b"* 7 FETCH (UID 7 FLAGS (\\Seen) BODY[HEADER.FIELDS (CONTENT-TYPE)] {2}\r\n\r\n BODY[TEXT]<0> {6}\r\nsecond)\r\n",
+    );
+    response.extend(b"* 7 FETCH (UID 7 FLAGS (\\Seen))\r\n");
+    response.extend(done("OK"));
+    let fetched = scripted_fetch(&[3, 7], response).await.unwrap();
+    assert_eq!(
+        fetched,
+        [
+            (
+                3,
+                PartialFetch::Data {
+                    header: b"Content-Type: text/plain\r\n\r\n".to_vec(),
+                    text: b"first".to_vec(),
+                }
+            ),
+            (
+                7,
+                PartialFetch::Data {
+                    header: b"\r\n".to_vec(),
+                    text: b"second".to_vec(),
+                }
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn flag_updates_without_preview_data_leave_requested_uids_absent() {
+    let response = [
+        b"* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n".to_vec(),
+        b"* 9 FETCH (UID 99 FLAGS (\\Flagged))\r\n".to_vec(),
+        done("OK"),
+    ]
+    .concat();
+    assert_eq!(scripted_fetch(&[5], response).await.unwrap(), Vec::new());
+}
+
+#[tokio::test]
+async fn full_body_text_without_partial_origin_is_truncated_or_marked_oversized() {
+    let mut long = vec![b'x'; PREVIEW_BYTES as usize];
+    long.extend(vec![b'y'; 40 * 1024]);
+    let oversized = vec![b'z'; PREVIEW_FALLBACK_BYTES as usize + 1];
+    let mut response = message_full_text(5, b"\r\n", &long);
+    response.extend(message_full_text(6, b"\r\n", b"fine"));
+    response.extend(
+        b"* 7 FETCH (UID 7 BODY[HEADER.FIELDS (CONTENT-TYPE)] {2}\r\n\r\n BODY[TEXT] NIL)\r\n",
+    );
+    response.extend(message_full_text(8, b"\r\n", &oversized));
+    response.extend(done("OK"));
+    let fetched = scripted_sized(
+        &[5, 6, 7, 8],
+        &[Some(50_000), Some(300), Some(100), None],
+        response,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fetched,
+        [
+            (
+                5,
+                PartialFetch::Data {
+                    header: b"\r\n".to_vec(),
+                    text: vec![b'x'; PREVIEW_BYTES as usize],
+                }
+            ),
+            (
+                6,
+                PartialFetch::Data {
+                    header: b"\r\n".to_vec(),
+                    text: b"fine".to_vec(),
+                }
+            ),
+            (
+                7,
+                PartialFetch::Data {
+                    header: b"\r\n".to_vec(),
+                    text: Vec::new(),
+                }
+            ),
+            (8, PartialFetch::Oversized),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn unrequested_duplicate_or_foreign_data_is_a_protocol_error() {
     for response in [
         [message(9, b"\r\n", b"x"), done("OK")].concat(),
@@ -177,6 +277,35 @@ async fn unrequested_duplicate_or_foreign_data_is_a_protocol_error() {
         ]
         .concat(),
         [b"* 1 FETCH (UID 5)\r\n".to_vec(), done("OK")].concat(),
+        [
+            b"* 1 FETCH (UID 5 FLAGS (\\Seen) RFC822.SIZE 12)\r\n".to_vec(),
+            done("OK"),
+        ]
+        .concat(),
+        [
+            b"* 2 FETCH (UID 9 FLAGS (\\Seen) BODY[HEADER.FIELDS (CONTENT-TYPE)] \"\" BODY[TEXT]<0> {1}\r\nx)\r\n"
+                .to_vec(),
+            done("OK"),
+        ]
+        .concat(),
+        [
+            b"* 1 FETCH (UID 5 BODY[HEADER.FIELDS (CONTENT-TYPE)] \"\" BODY[TEXT]<16> {1}\r\nx)\r\n"
+                .to_vec(),
+            done("OK"),
+        ]
+        .concat(),
+        [
+            b"* 1 FETCH (UID 5 BODY[HEADER.FIELDS (CONTENT-TYPE)]<0> \"\" BODY[TEXT]<0> {1}\r\nx)\r\n"
+                .to_vec(),
+            done("OK"),
+        ]
+        .concat(),
+        [
+            b"* 1 FETCH (UID 5 BODY[HEADER.FIELDS (CONTENT-TYPE)] \"\" BODY[TEXT]<0> {1}\r\nx BODY[TEXT] {1}\r\ny)\r\n"
+                .to_vec(),
+            done("OK"),
+        ]
+        .concat(),
     ] {
         let error = scripted_fetch(&[5], response).await.unwrap_err();
         assert!(matches!(error, ImapError::Protocol(_)), "{error:?}");
