@@ -55,6 +55,10 @@ const SERVER_DOCKER =
 const NON_MOBILE_IOS_CODE =
   /^(desktop\/|mcp-server\/|mcp-bridge\/|frontend\/|locales\/|branding\/|scripts\/|\.github\/|bun\.lock$)/;
 
+/** Files that can affect `mobile/` TypeScript checks (`mobile:typecheck` / `mobile:test`). */
+const MOBILE_TS =
+  /^(mobile\/|frontend\/src\/generated\/|frontend\/src\/lib\/core-rpc-client\.ts$|frontend\/src\/assets\/providers\/|locales\/|\.github\/workflows\/ci\.yml$|package\.json$)/;
+
 /** Backend/host-only code paths that cannot affect the `frontend/` UI check suite. */
 const NON_FRONTEND_CODE =
   /^(core\/|host-rpc\/|desktop\/|mcp-server\/|mcp-bridge\/|server\/|mobile-ffi\/|mobile\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/(mcp-sidecar|install-linux-build-deps|smoke-linux-appimage|test-windows-touchpad))/;
@@ -77,16 +81,31 @@ function isPureFrontend(file) {
  *   pure `frontend/`, server/Docker, or mobile files.
  * - `mobileIos`: true when `core/`, `host-rpc/`, `mobile-ffi/`, `mobile/`,
  *   `PLATFORM`, or any unknown code file changed.
+ * - `mobileTs`: true when `mobile/`, shared TypeScript/provider/locale inputs, or CI manifests changed.
  * - `serverDocker`: true when server/Docker, shared Rust crates, or build
  *   manifests used by `Dockerfile` changed.
  */
 export function hostScopes(files) {
   if (files.length === 0) {
-    return { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true };
+    return {
+      frontend: true,
+      rust: true,
+      desktopMatrix: true,
+      mobileIos: true,
+      mobileTs: true,
+      serverDocker: true,
+    };
   }
   const codeFiles = files.filter((file) => !isNonCode(file));
   if (codeFiles.length === 0) {
-    return { frontend: false, rust: false, desktopMatrix: false, mobileIos: false, serverDocker: false };
+    return {
+      frontend: false,
+      rust: false,
+      desktopMatrix: false,
+      mobileIos: false,
+      mobileTs: false,
+      serverDocker: false,
+    };
   }
   const frontend = !codeFiles.every((file) => NON_FRONTEND_CODE.test(file));
   const rust = !codeFiles.every(isPureFrontend);
@@ -98,8 +117,9 @@ export function hostScopes(files) {
       PLATFORM.test(file) ||
       (!SERVER_HOST.test(file) && !NON_MOBILE_IOS_CODE.test(file)),
   );
+  const mobileTs = codeFiles.some((file) => MOBILE_TS.test(file));
   const serverDocker = codeFiles.some((file) => SERVER_DOCKER.test(file));
-  return { frontend, rust, desktopMatrix, mobileIos, serverDocker };
+  return { frontend, rust, desktopMatrix, mobileIos, mobileTs, serverDocker };
 }
 
 /**

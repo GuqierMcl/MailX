@@ -149,7 +149,7 @@ import type {
   SetOpenPgpExpiryRequest,
   SetOpenPgpSenderDefaultsRequest,
   SetOpenPgpSenderKeyRequest,
-} from '@/generated/accounts'
+} from '../generated/accounts'
 
 export type ClientFailure = AppError | {
   code: 'hostUnavailable' | 'transport'

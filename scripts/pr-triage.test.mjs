@@ -89,6 +89,7 @@ describe("pr-triage", () => {
       inferPrSizeLabel([
         { filename: "Cargo.lock", additions: 5000, deletions: 2000 },
         { filename: "bun.lock", additions: 3000, deletions: 1000 },
+        { filename: "mobile/bun.lock", additions: 4000, deletions: 0 },
         { filename: "frontend/src/generated/accounts.ts", additions: 500, deletions: 100 },
         { filename: "core/src/lib.rs", additions: 10, deletions: 5 },
       ]),

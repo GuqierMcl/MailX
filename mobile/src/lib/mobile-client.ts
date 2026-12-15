@@ -1,0 +1,252 @@
+import type {
+  AccountSyncState,
+  ApiResult,
+  AppError,
+  ErrorCode,
+  VerificationCodeCopyOutcome,
+} from "@mailx/generated/accounts";
+import {
+  createCoreRpcMethods,
+  MailxClientError,
+} from "@mailx/frontend-lib/core-rpc-client";
+
+import {
+  beginBackgroundDrain,
+  copyToClipboard,
+  initCore,
+  invokeRaw,
+  openExternalUrl,
+  previewFile,
+  shareFile,
+  shutdownCore,
+  subscribeCoreEvents,
+} from "../../modules/mailx-core-bridge";
+
+export interface MobileHostStatus {
+  coreVersion: string;
+  dataDir: string;
+  sqlitePath: string;
+  sqliteExists: boolean;
+  sqliteSizeBytes: number;
+  accountCount: number;
+  locale: string;
+}
+
+export interface PreparedMobileBody {
+  token: string;
+  emailId: string;
+  bodyUrl: string;
+  linkCount: number;
+  loadRemoteImages: boolean;
+}
+
+export interface ExportedAttachment {
+  path: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface MobileVerificationCodeCopy {
+  code: string;
+  outcome: VerificationCodeCopyOutcome;
+}
+
+export type FlagChangeStatus = "unchanged" | "queued" | "localOnly";
+
+export type CoreEventPayload =
+  | { type: "sync"; state: AccountSyncState }
+  | { type: "previews"; items: { emailId: string; preview: string }[] }
+  | {
+      type: "mailStateChanged";
+      accountIds: string[];
+      emailIds: string[];
+      kind: string;
+      changedCount: number;
+      undoToken?: string | null;
+    }
+  | { type: "accountRemoved"; accountId: string; draftIds: string[] }
+  | { type: "newMail"; accountId: string; messages: { emailId: string }[] }
+  | { type: string; [key: string]: unknown };
+
+export type BridgeEventEnvelope = {
+  kind: "core";
+  event: CoreEventPayload;
+};
+
+export class MailxApiError extends Error {
+  readonly code: ErrorCode;
+  readonly field: string | null;
+  readonly requestId: string;
+
+  constructor(error: AppError, requestId: string) {
+    super(error.message || error.code);
+    this.name = "MailxApiError";
+    this.code = error.code;
+    this.field = error.field;
+    this.requestId = requestId;
+  }
+}
+
+export function unwrapApiResult<T>(rawJson: string): T {
+  let parsed: ApiResult<T>;
+  try {
+    parsed = JSON.parse(rawJson) as ApiResult<T>;
+  } catch {
+    throw new MailxApiError(
+      { code: "internal", message: "Invalid JSON from native core", field: null },
+      "parse-error",
+    );
+  }
+  if (parsed.ok) {
+    return parsed.data;
+  }
+  throw new MailxApiError(parsed.error, parsed.requestId);
+}
+
+export { MailxClientError };
+
+async function rpcCall<T>(
+  command: string,
+  payload?: Record<string, unknown>,
+): Promise<T> {
+  const payloadJson = payload === undefined ? "{}" : JSON.stringify(payload);
+  const raw = await invokeRaw(command, payloadJson);
+  return unwrapApiResult<T>(raw);
+}
+
+const coreRpc = createCoreRpcMethods({
+  call: rpcCall,
+  subscribe: () => () => undefined,
+});
+
+export function generateUuidV4(): string {
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 16; i += 1) {
+    bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export const mobileClient = {
+  async init(dataDir?: string): Promise<MobileHostStatus> {
+    const raw = await initCore(dataDir ?? null);
+    return unwrapApiResult<MobileHostStatus>(raw);
+  },
+
+  async shutdown(): Promise<boolean> {
+    const raw = await shutdownCore();
+    return unwrapApiResult<boolean>(raw);
+  },
+
+  // Mobile-host-specific lifecycle & host commands
+  hostStatus: () => rpcCall<MobileHostStatus>("host_status"),
+
+  setActivity: (activity: "foreground" | "background") =>
+    rpcCall<{ ok: true }>("app_set_activity", { activity }),
+
+  // Shared domain RPC commands (`mailx-host-rpc` via `createCoreRpcMethods`)
+  accountsList: coreRpc.listAccounts,
+  accountsGet: coreRpc.getAccount,
+  accountsCreate: coreRpc.createAccount,
+  accountsUpdateProfile: coreRpc.updateProfile,
+  accountsUpdateConnection: coreRpc.updateConnection,
+  accountsRemove: coreRpc.removeAccount,
+  verifyDraftConnection: coreRpc.verifyDraftConnection,
+  verifyAccountConnection: coreRpc.verifyAccountConnection,
+
+  accountsRefreshSync: coreRpc.refreshSync,
+  syncStates: coreRpc.listSyncStates,
+
+  foldersList: coreRpc.listFolders,
+  emailsList: coreRpc.listEmails,
+  emailGet: coreRpc.getEmail,
+  mailConversation: coreRpc.getConversation,
+  emailFetchBody: coreRpc.fetchBody,
+  emailRequestPreviews: coreRpc.requestPreviews,
+
+  // Mobile-host-specific isolated body protocol & sandboxed attachment export
+  emailPrepareBody: (args: {
+    emailId: string;
+    loadRemoteImages?: boolean;
+    originPrefix?: string;
+    darkMode?: boolean;
+  }) => rpcCall<PreparedMobileBody>("emails_prepare_body", args),
+
+  emailReleaseBody: (token: string) =>
+    rpcCall<{ ok: true }>("emails_release_body", { token }),
+
+  emailResolveLink: (emailId: string, token: string, index: number) =>
+    rpcCall<{ url: string }>("emails_resolve_link", { emailId, token, index }),
+
+  attachmentExportToCache: (emailId: string, attachmentId: string) =>
+    rpcCall<ExportedAttachment>("attachments_export_to_cache", {
+      emailId,
+      attachmentId,
+    }),
+
+  // Shared triage, organize & verification code status
+  emailSetFlag: coreRpc.setFlag,
+  emailsSetFlag: coreRpc.setFlags,
+  mailMarkScopeRead: coreRpc.markScopeRead,
+  emailArchive: coreRpc.archiveEmails,
+  emailUnarchive: coreRpc.unarchiveEmails,
+  emailUndoArchive: coreRpc.undoArchive,
+  emailMove: coreRpc.moveEmails,
+  emailUndoMove: coreRpc.undoMove,
+  emailDelete: (
+    emailIds: string[],
+    options?: { confirmedPermanent?: boolean; partial?: boolean },
+  ) =>
+    coreRpc.deleteEmails(
+      emailIds,
+      options?.confirmedPermanent ?? false,
+      options?.partial ?? false,
+    ),
+  emailUndoDelete: coreRpc.undoDelete,
+  verificationCodeStatus: (emailId: string, allowFetch = true) =>
+    coreRpc.getVerificationCode(emailId, allowFetch),
+
+  // Mobile-host-specific OTP copy (returns `{ code, outcome }` for native clipboard)
+  verificationCodeCopy: (
+    emailId: string,
+    recognitionId: string,
+    trashAfterCopy: boolean,
+  ) =>
+    rpcCall<MobileVerificationCodeCopy>("emails_copy_verification_code", {
+      emailId,
+      recognitionId,
+      trashAfterCopy,
+    }),
+
+  verificationCodeUndoDelete: (batchId: string) =>
+    rpcCall<void>("emails_undo_verification_code_delete", { batchId }),
+
+  // Shared settings
+  settingsGet: coreRpc.getSettings,
+  settingsPatch: coreRpc.updateSettings,
+
+  // Native platform helpers
+  copyToClipboard,
+  openExternalUrl,
+  previewFile,
+  shareFile,
+  beginBackgroundDrain,
+
+  subscribeEvents(listener: (event: CoreEventPayload) => void): () => void {
+    const sub = subscribeCoreEvents((rawJson) => {
+      try {
+        const envelope = JSON.parse(rawJson) as BridgeEventEnvelope;
+        if (envelope?.kind === "core" && envelope.event) {
+          listener(envelope.event);
+        }
+      } catch {
+        // Ignore malformed event envelopes; events are refresh hints only.
+      }
+    });
+    return () => sub.remove();
+  },
+};
