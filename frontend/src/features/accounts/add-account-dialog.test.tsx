@@ -146,7 +146,7 @@ describe('add account wizard', () => {
       imap: { host: 'imap.qq.com', port: 993, tls: 'implicit', username: emailAddress },
       smtp: { host: 'smtp.qq.com', port: 465, tls: 'implicit', username: emailAddress },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'syntheticcodeabc' } },
-      route: { kind: 'direct' },
+      route: { kind: 'inherit' },
     })
   })
 
@@ -185,7 +185,7 @@ describe('add account wizard', () => {
       imap: { host: 'imap.mail.me.com', port: 993, tls: 'implicit', username: emailAddress },
       smtp: { host: 'smtp.mail.me.com', port: 587, tls: 'startTls', username: emailAddress },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'abcd-efgh-ijkl-mnop' } },
-      route: { kind: 'direct' },
+      route: { kind: 'inherit' },
     }
     expect(client.verifyDraftConnection.mock.calls[0][0]).toEqual(expected)
     expect(client.createAccount).not.toHaveBeenCalled()
@@ -216,7 +216,7 @@ describe('add account wizard', () => {
       imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: emailAddress },
       smtp: { host: 'smtp.gmail.com', port: 465, tls: 'implicit', username: emailAddress },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'abcdefghijklmnop' } },
-      route: { kind: 'direct' },
+      route: { kind: 'inherit' },
     }
     expect(client.verifyDraftConnection.mock.calls[0][0]).toEqual(expected)
     await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
@@ -245,7 +245,7 @@ describe('add account wizard', () => {
       imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: 'member@workspace.example' },
       smtp: { host: 'smtp.gmail.com', port: 587, tls: 'startTls', username: 'member@workspace.example' },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'abcdefghijklmnop' } },
-      route: { kind: 'direct' },
+      route: { kind: 'inherit' },
     }
     expect(client.verifyDraftConnection.mock.calls[0][0]).toEqual(expected)
     await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
@@ -350,7 +350,7 @@ describe('add account wizard', () => {
       imap: { host: `imap.${domain}`, port: 993, tls: 'implicit', username: emailAddress },
       smtp: { host: `smtp.${domain}`, port: 465, tls: 'implicit', username: emailAddress },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'syntheticcodeabc' } },
-      route: { kind: 'direct' },
+      route: { kind: 'inherit' },
     })
   })
 
@@ -750,7 +750,7 @@ describe('add account wizard', () => {
       const { dialog, onCreated } = renderDialog(client, [])
       await userEvent.click(await toSignInStep(dialog, provider))
       expect(await within(dialog).findByText('第 3 步，共 3 步')).toBeInTheDocument()
-      expect(client.beginOAuthAccount).toHaveBeenCalledExactlyOnceWith({ providerId: provider.id, route: { kind: 'direct' } })
+      expect(client.beginOAuthAccount).toHaveBeenCalledExactlyOnceWith({ providerId: provider.id, route: { kind: 'inherit' } })
       expect(client.verifyDraftConnection).not.toHaveBeenCalled()
       expect(name(dialog)).toHaveValue(address)
       expect(within(dialog).getByText(`邮箱：${address}`)).toBeInTheDocument()
@@ -767,12 +767,27 @@ describe('add account wizard', () => {
       expect(request).toEqual({ sessionId: SESSION, requestId: request.requestId, profile: { displayName: '我的邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null } })
     })
 
+    it('allows overriding the sign-in route to direct under Advanced settings', async () => {
+      const client = testClient()
+      client.finishOAuthAccount.mockResolvedValue({ kind: 'verified', emailAddress: 'lin@outlook.com' })
+      const { dialog } = renderDialog(client, [])
+      const signInButton = await toSignInStep(dialog, MICROSOFT_PERSONAL_PROVIDER)
+      await userEvent.click(within(dialog).getByText('高级设置'))
+      await userEvent.click(within(dialog).getByRole('combobox', { name: '连接方式' }))
+      await userEvent.click(await screen.findByRole('option', { name: '保持直连' }))
+      await userEvent.click(signInButton)
+      expect(await within(dialog).findByText('第 3 步，共 3 步')).toBeInTheDocument()
+      expect(client.beginOAuthAccount).toHaveBeenCalledExactlyOnceWith({ providerId: 'microsoft-personal', route: { kind: 'direct' } })
+    })
+
     it('asks for the address, prefilled, when the mail server will not open the sign-in name, without another browser trip', async () => {
       const client = testClient()
       client.finishOAuthAccount.mockResolvedValue({ kind: 'needsMailbox', suggestion: 'lin.alias@outlook.com' })
       const { dialog } = renderDialog(client)
       await userEvent.click(await toSignInStep(dialog, MICROSOFT_PERSONAL_PROVIDER))
-      expect(await within(dialog).findByText(/没能用这个微软账号的登录名打开邮箱/)).toBeInTheDocument()
+      const notice = await within(dialog).findByText(/没能用这个微软账号的登录名打开邮箱/)
+      expect(notice).toHaveTextContent(/account\.live\.com\/activity/)
+      expect(notice).toHaveTextContent(/993/)
       const field = within(dialog).getByLabelText('邮箱地址')
       expect(field).toHaveValue('lin.alias@outlook.com')
       expect(within(dialog).getByText('第 2 步，共 3 步')).toBeInTheDocument()
@@ -794,6 +809,8 @@ describe('add account wizard', () => {
       const { dialog } = renderDialog(client)
       await userEvent.click(await toSignInStep(dialog, MICROSOFT_WORK_PROVIDER))
       const field = await within(dialog).findByLabelText('邮箱地址')
+      expect(within(dialog).getByText(/微软登录已完成，但未返回邮箱地址/)).toBeInTheDocument()
+      expect(within(dialog).queryByText(/没能用这个微软账号的登录名打开邮箱/)).not.toBeInTheDocument()
       expect(field).toHaveValue('')
       expect(within(dialog).getByRole('button', { name: '下一步' })).toBeDisabled()
       fireEvent.change(field, { target: { value: 'lin@contoso.com' } })

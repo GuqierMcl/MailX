@@ -120,6 +120,19 @@ pub enum ImapDiagnosticOutcome {
     TooLarge,
 }
 
+/// Stage of an OAuth sign-in or reauthorization flow where a failure occurred.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthDiagnosticStage {
+    Begin,
+    Finish,
+    InitialMailboxProof,
+    ConfirmMailbox,
+    Create,
+    ReauthorizeBegin,
+    ReauthorizeFinish,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum DiagnosticEvent {
@@ -254,6 +267,14 @@ pub enum DiagnosticEvent {
     /// may disagree. Only the surface name: the count stays out of the log.
     UnreadIndicatorFailed {
         surface: UnreadSurface,
+    },
+    /// An OAuth sign-in or reauthorization step failed, or the mail server
+    /// refused the initial mailbox hint from `id_token`. Fixed stage and code
+    /// only — never URLs, addresses, account IDs, tokens or server text.
+    #[serde(rename = "oauth_sign_in_failure")]
+    OAuthSignInFailure {
+        stage: OAuthDiagnosticStage,
+        code: crate::ErrorCode,
     },
 }
 
@@ -394,6 +415,18 @@ mod tests {
                 "session_reused": false,
                 "attempts": 1,
                 "failure": null,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::OAuthSignInFailure {
+                stage: OAuthDiagnosticStage::InitialMailboxProof,
+                code: crate::ErrorCode::OAuthMailboxRefused,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "oauth_sign_in_failure",
+                "stage": "initial_mailbox_proof",
+                "code": "oauthMailboxRefused",
             })
         );
     }

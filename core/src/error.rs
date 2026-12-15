@@ -215,7 +215,7 @@ impl AppError {
             ErrorCode::OAuthInvalidResponse => "登录没有完成，请重新登录。",
             ErrorCode::OAuthReauthorizationRequired => "邮箱登录已过期，请重新登录。",
             ErrorCode::OAuthMailboxRefused => {
-                "无法用这个微软账号打开该邮箱。请检查邮箱地址。Outlook.com 请确认已在 Outlook 设置中开启 IMAP；工作或学校邮箱可能需要管理员允许 IMAP。"
+                "无法用这个微软账号打开该邮箱。请检查邮箱地址（非微软后缀注册的账号请填写其 @outlook.com / @hotmail.com / @live.com 别名）。Outlook.com 请确认已在网页版开启 IMAP，并在 account.live.com/activity 确认登录未被拦截；使用代理时请确认节点放行 993 端口；工作或学校邮箱可能需要管理员允许 IMAP。"
             }
             ErrorCode::OAuthUsePersonalEntry => "这是个人微软账号，请改用“Outlook”入口添加。",
             ErrorCode::OAuthUseOrganizationEntry => {
