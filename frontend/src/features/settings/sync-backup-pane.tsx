@@ -410,6 +410,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const [modalForm, setModalForm] = useState<BackendFormState>(() => emptyBackendForm(null))
   const [modalRoute, setModalRoute] = useState<ServiceRoute>({ kind: 'inherit' })
   const [modalRoutePassword, setModalRoutePassword] = useState<SecretUpdate>({ action: 'keep' })
+  const [modalRoutePwVersion, setModalRoutePwVersion] = useState(0)
   const [modalPassphrase, setModalPassphrase] = useState('')
   const [modalPassphraseConfirm, setModalPassphraseConfirm] = useState('')
   const [modalError, setModalError] = useState<unknown>(null)
@@ -2003,6 +2004,21 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 route={modalRoute}
                 networkDescription={t('syncBackup.networkDescription')}
                 onRouteChange={(nextRoute) => setModalRoute(nextRoute)}
+                testResetKey={`${modalRoutePwVersion}`}
+                onTestProxy={(draft) =>
+                  client.testNetworkRoute({
+                    kind: 'proxy',
+                    proxyKind: draft.proxyKind,
+                    host: draft.host,
+                    port: draft.port,
+                    username: draft.username,
+                    password: !draft.username
+                      ? { kind: 'none' }
+                      : modalRoutePassword.action === 'replace'
+                        ? { kind: 'inline', value: modalRoutePassword.value }
+                        : { kind: 'stored', scope: 'e2eeSync' },
+                  })
+                }
                 password={(hasUsername) => (
                   <ProxyPasswordFields
                     id="e2eeSync.proxyPassword"
@@ -2010,9 +2026,11 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     configured={status.routePasswordConfigured}
                     onSave={async (value) => {
                       setModalRoutePassword({ action: 'replace', value })
+                      setModalRoutePwVersion((version) => version + 1)
                     }}
                     onRemove={async () => {
                       setModalRoutePassword({ action: 'replace', value: '' })
+                      setModalRoutePwVersion((version) => version + 1)
                     }}
                   />
                 )}

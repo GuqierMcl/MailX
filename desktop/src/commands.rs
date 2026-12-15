@@ -121,6 +121,7 @@ desktop_rpc_commands!(
     network_proxy_password,
     network_set_proxy_password,
     network_remove_proxy_password,
+    network_test_route,
     // translation
     translation_status,
     translation_translate,

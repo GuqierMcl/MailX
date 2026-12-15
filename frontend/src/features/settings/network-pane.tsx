@@ -22,7 +22,7 @@ import { AI_PROVIDER } from '@/features/mail/translation/languages'
 import type { MailxClient } from '@/lib/mailx-client'
 import { aiKeys, e2eeSyncKeys, networkKeys, translationKeys } from '@/lib/query-client'
 import { useAiState } from './ai-queries'
-import { ProxyPasswordFields, ProxyRows } from './proxy-rows'
+import { NetworkRouteTestRows, ProxyPasswordFields, ProxyRows } from './proxy-rows'
 import { backendSummaryToInput, formatServiceRouteSummary } from './route-summary'
 import type { SettingsSection } from './settings-dialog'
 import {
@@ -125,6 +125,7 @@ function DefaultRouteGroup({
     route.kind === 'custom' ? route.imageProxyDns : false,
   )
   const [lastRoute, setLastRoute] = useState(route)
+  const [pwVersion, setPwVersion] = useState(0)
   if (route !== lastRoute) {
     setLastRoute(route)
     setMode(route.kind)
@@ -174,18 +175,31 @@ function DefaultRouteGroup({
       update.mutate({ route: { kind: 'direct' } })
       return
     }
+    const nextProxyKind = next.proxyKind ?? proxyKind
     const nextHost = (next.host ?? host).trim()
     const nextPortRaw = (next.port ?? port).trim()
     const nextPort = /^\d{1,5}$/.test(nextPortRaw) ? Number(nextPortRaw) : 0
+    const nextUsername = (next.username ?? username).trim()
+    const nextImageProxyDns = next.imageProxyDns ?? imageProxyDns
     if (nextHost && nextPort >= 1 && nextPort <= 65535) {
+      if (
+        route.kind === 'custom' &&
+        route.proxyKind === nextProxyKind &&
+        route.host === nextHost &&
+        route.port === nextPort &&
+        route.username === nextUsername &&
+        route.imageProxyDns === nextImageProxyDns
+      ) {
+        return
+      }
       update.mutate({
         route: {
           kind: 'custom',
-          proxyKind: next.proxyKind ?? proxyKind,
+          proxyKind: nextProxyKind,
           host: nextHost,
           port: nextPort,
-          username: (next.username ?? username).trim(),
-          imageProxyDns: next.imageProxyDns ?? imageProxyDns,
+          username: nextUsername,
+          imageProxyDns: nextImageProxyDns,
         },
       })
     }
@@ -293,8 +307,18 @@ function DefaultRouteGroup({
             id="network.proxyPassword"
             hasUsername={username.trim() !== ''}
             configured={passwordState.data?.configured ?? false}
-            onSave={(value) => client.setNetworkProxyPassword(value).then(publishPassword)}
-            onRemove={() => client.removeNetworkProxyPassword().then(publishPassword)}
+            onSave={(value) =>
+              client.setNetworkProxyPassword(value).then((next) => {
+                publishPassword(next)
+                setPwVersion((version) => version + 1)
+              })
+            }
+            onRemove={() =>
+              client.removeNetworkProxyPassword().then((next) => {
+                publishPassword(next)
+                setPwVersion((version) => version + 1)
+              })
+            }
           />
           <SettingsRow
             label={t('settings:networkImageProxyLabel')}
@@ -311,6 +335,39 @@ function DefaultRouteGroup({
             />
           </SettingsRow>
         </>
+      )}
+      {(mode === 'system' || mode === 'custom') && (
+        <NetworkRouteTestRows
+          buttonId="network.testRoute"
+          buttonLabel={
+            mode === 'custom'
+              ? t('settings:networkTestProxyRun')
+              : t('settings:networkTestRun')
+          }
+          canTest={mode === 'system' || complete}
+          resetKey={
+            mode === 'system'
+              ? 'system'
+              : `custom:${proxyKind}:${host.trim()}:${portNumber}:${username.trim()}:${pwVersion}`
+          }
+          onTest={() => {
+            if (mode === 'system') {
+              return client.testNetworkRoute({ kind: 'system' })
+            }
+            commit({})
+            const trimmedUser = username.trim()
+            return client.testNetworkRoute({
+              kind: 'proxy',
+              proxyKind,
+              host: host.trim(),
+              port: portNumber,
+              username: trimmedUser,
+              password: trimmedUser
+                ? { kind: 'stored', scope: 'network' }
+                : { kind: 'none' },
+            })
+          }}
+        />
       )}
       <SettingsSaveError update={update} fields={['route']} />
     </SettingsGroup>
@@ -350,6 +407,8 @@ function FeaturesRouteGroup({
     enabled: translation.provider !== AI_PROVIDER && translation.route.kind === 'proxy',
   })
   const [aiError, setAiError] = useState<string | null>(null)
+  const [translationPwVersion, setTranslationPwVersion] = useState(0)
+  const [aiPwVersion, setAiPwVersion] = useState(0)
 
   const publishAi = (next: AiState) => queryClient.setQueryData(aiKeys.state(), next)
   const publishTranslationPw = (next: TranslationProxyPasswordState) =>
@@ -411,16 +470,35 @@ function FeaturesRouteGroup({
             route={translation.route}
             networkDescription={t('settings:translationNetworkDescription')}
             onRouteChange={(next) => updateTranslation.mutate({ route: next })}
+            testResetKey={`${translationPwVersion}`}
+            onTestProxy={(draft) =>
+              client.testNetworkRoute({
+                kind: 'proxy',
+                proxyKind: draft.proxyKind,
+                host: draft.host,
+                port: draft.port,
+                username: draft.username,
+                password: draft.username
+                  ? { kind: 'stored', scope: 'translation' }
+                  : { kind: 'none' },
+              })
+            }
             password={(hasUsername) => (
               <ProxyPasswordFields
                 id="network.translation.proxyPassword"
                 hasUsername={hasUsername}
                 configured={translationPwQuery.data?.configured ?? false}
                 onSave={(value) =>
-                  client.setTranslationProxyPassword(value).then(publishTranslationPw)
+                  client.setTranslationProxyPassword(value).then((next) => {
+                    publishTranslationPw(next)
+                    setTranslationPwVersion((version) => version + 1)
+                  })
                 }
                 onRemove={() =>
-                  client.removeTranslationProxyPassword().then(publishTranslationPw)
+                  client.removeTranslationProxyPassword().then((next) => {
+                    publishTranslationPw(next)
+                    setTranslationPwVersion((version) => version + 1)
+                  })
                 }
               />
             )}
@@ -442,13 +520,36 @@ function FeaturesRouteGroup({
                 setAiError(errorText(error))
               })
             }}
+            testResetKey={`${aiPwVersion}`}
+            onTestProxy={(draft) =>
+              client.testNetworkRoute({
+                kind: 'proxy',
+                proxyKind: draft.proxyKind,
+                host: draft.host,
+                port: draft.port,
+                username: draft.username,
+                password: draft.username
+                  ? { kind: 'stored', scope: 'ai' }
+                  : { kind: 'none' },
+              })
+            }
             password={(hasUsername) => (
               <ProxyPasswordFields
                 id="network.ai.proxyPassword"
                 hasUsername={hasUsername}
                 configured={aiState.data.proxyPasswordSet}
-                onSave={(value) => client.aiSetProxyPassword(value).then(publishAi)}
-                onRemove={() => client.aiRemoveProxyPassword().then(publishAi)}
+                onSave={(value) =>
+                  client.aiSetProxyPassword(value).then((next) => {
+                    publishAi(next)
+                    setAiPwVersion((version) => version + 1)
+                  })
+                }
+                onRemove={() =>
+                  client.aiRemoveProxyPassword().then((next) => {
+                    publishAi(next)
+                    setAiPwVersion((version) => version + 1)
+                  })
+                }
               />
             )}
           />

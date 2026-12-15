@@ -157,7 +157,7 @@ Build the server from this repository to use MailX in a browser. MailX Server su
 | --- | --- | --- |
 | Mail, drafts & attachments | Local database & files (unencrypted cache) | No MailX account, cloud relay, or telemetry |
 | Passwords & API keys | System keychain (Keychain / Credential Manager / Secret Service) | Never displayed back in the app |
-| Mail connections & updates | Your mail servers (sync, send, on-demand reading, and optional recent inbox prefetch on desktop); GitHub (default) or CNB mirror (launch & hourly update checks, with automatic fallback when unreachable) | Per-account SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled, and the update source can be switched in About |
+| Mail connections & updates | Your mail servers (sync, send, on-demand reading, and optional recent inbox prefetch on desktop); GitHub (default) or CNB mirror (launch & hourly update checks, with automatic fallback when unreachable; plus a handshake-only check to GitHub when you run the manual connectivity test in Network or Sync & Backup settings) | Application default and per-account / per-feature SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled, and the update source can be switched in About |
 | Remote images & avatars | External image hosts | Remote images ask first; avatar lookups are off by default |
 | OpenPGP key lookup | The address's own mail domain and keys.openpgp.org (the address looked up) | Only when you search; uses the chosen account's proxy |
 | Translation | Your chosen translation service (subject & body text only) | Sent only after you agree; saved translations stay local |

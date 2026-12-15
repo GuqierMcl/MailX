@@ -3743,6 +3743,49 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       defaultRouteRevision += 1
       return { configured: false }
     },
+    async testNetworkRoute(request) {
+      if (request.kind === 'system') {
+        return {
+          ok: true,
+          targetHost: 'github.com',
+          targetPort: 443,
+          checkedSystemProxy: true,
+          detectedSystemProxy: null,
+          steps: [
+            {
+              step: 'targetConnect',
+              status: 'passed',
+              durationMs: 42,
+              failure: null,
+              httpStatus: null,
+            },
+          ],
+        }
+      }
+      return {
+        ok: true,
+        targetHost: 'github.com',
+        targetPort: 443,
+        checkedSystemProxy: false,
+        detectedSystemProxy: null,
+        steps: [
+          {
+            step: 'proxyConnect',
+            status: 'passed',
+            durationMs: 4,
+            failure: null,
+            httpStatus: null,
+          },
+          {
+            step: 'targetConnect',
+            status: 'passed',
+            durationMs: 118,
+            failure: null,
+            httpStatus: null,
+          },
+        ],
+      }
+    },
     async pickDownloadDirectory() {
       readStoredSettings()
       const hadDirectory = Boolean(settings.settings.general.downloadDirectory)

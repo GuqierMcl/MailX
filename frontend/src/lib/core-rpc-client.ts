@@ -80,6 +80,8 @@ import type {
   MessagesDeleted,
   MessagesMoved,
   NetworkProxyPasswordState,
+  NetworkRouteTestInput,
+  NetworkRouteTestResult,
   OutboxChanged,
   OutboxItem,
   ProtocolVerification,
@@ -495,6 +497,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     setNetworkProxyPassword: (password: string) =>
       call<NetworkProxyPasswordState>('network_set_proxy_password', { password }),
     removeNetworkProxyPassword: () => call<NetworkProxyPasswordState>('network_remove_proxy_password'),
+    testNetworkRoute: (request: NetworkRouteTestInput) =>
+      call<NetworkRouteTestResult>('network_test_route', { request }),
 
     // --- Drafts & Attachment Metadata ---
     createDraft: (request: CreateDraftRequest) => call<Draft>('drafts_create', { request }),

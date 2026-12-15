@@ -539,6 +539,7 @@ fn main() {
             commands::network_proxy_password,
             commands::network_set_proxy_password,
             commands::network_remove_proxy_password,
+            commands::network_test_route,
             commands::settings_list_system_fonts,
             commands::settings_pick_download_directory,
             commands::settings_clear_download_directory,

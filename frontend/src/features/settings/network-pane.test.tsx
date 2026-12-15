@@ -174,4 +174,158 @@ describe('NetworkPane', () => {
       routePassword: { action: 'keep' },
     }))
   })
+
+  it('tests the system default route and shows detected system proxy or direct fallback', async () => {
+    const client = testClient()
+    client.testNetworkRoute.mockResolvedValueOnce({
+      ok: true,
+      targetHost: 'github.com',
+      targetPort: 443,
+      checkedSystemProxy: true,
+      detectedSystemProxy: { proxyKind: 'httpConnect', host: '127.0.0.1', port: 7890 },
+      steps: [
+        { step: 'proxyConnect', status: 'passed', durationMs: 2, failure: null, httpStatus: null },
+        { step: 'targetConnect', status: 'passed', durationMs: 88, failure: null, httpStatus: null },
+      ],
+    })
+    render(<NetworkPane client={client} />)
+
+    const button = await screen.findByRole('button', { name: '测试连接' })
+    await userEvent.click(button)
+    expect(client.testNetworkRoute).toHaveBeenCalledExactlyOnceWith({ kind: 'system' })
+    expect(await screen.findByText('已检测到系统代理：HTTP 127.0.0.1:7890')).toBeInTheDocument()
+    expect(screen.getByText('连接代理服务器')).toBeInTheDocument()
+    expect(screen.getByText('2 ms')).toBeInTheDocument()
+    expect(screen.getByText('连通测试目标（github.com:443）')).toBeInTheDocument()
+    expect(screen.getByText('88 ms')).toBeInTheDocument()
+
+    client.testNetworkRoute.mockResolvedValueOnce({
+      ok: true,
+      targetHost: 'github.com',
+      targetPort: 443,
+      checkedSystemProxy: true,
+      detectedSystemProxy: null,
+      steps: [
+        { step: 'targetConnect', status: 'passed', durationMs: 65, failure: null, httpStatus: null },
+      ],
+    })
+    await userEvent.click(button)
+    expect(await screen.findByText('未检测到系统静态代理，已按直连测试')).toBeInTheDocument()
+    expect(screen.getByText('65 ms')).toBeInTheDocument()
+
+    // Direct mode hides the connectivity test button
+    await choose('默认连接方式', '保持直连')
+    expect(screen.queryByRole('button', { name: '测试连接' })).not.toBeInTheDocument()
+  })
+
+  it('tests the default custom proxy, renders classified errors, and clears stale results on edits', async () => {
+    const client = testClient()
+    render(<NetworkPane client={client} />)
+
+    await choose('默认连接方式', '自定义代理')
+    const button = await screen.findByRole('button', { name: '测试代理' })
+    expect(button).toBeDisabled()
+
+    await userEvent.type(screen.getByLabelText('代理地址'), '127.0.0.1')
+    await userEvent.type(screen.getByLabelText('端口'), '7890')
+    expect(button).toBeEnabled()
+
+    // HTTP 407 failure on step 2
+    client.testNetworkRoute.mockResolvedValueOnce({
+      ok: false,
+      targetHost: 'github.com',
+      targetPort: 443,
+      checkedSystemProxy: false,
+      detectedSystemProxy: null,
+      steps: [
+        { step: 'proxyConnect', status: 'passed', durationMs: 3, failure: null, httpStatus: null },
+        { step: 'targetConnect', status: 'failed', durationMs: 14, failure: 'authFailed', httpStatus: 407 },
+      ],
+    })
+    await userEvent.click(button)
+    expect(client.testNetworkRoute).toHaveBeenLastCalledWith({
+      kind: 'proxy',
+      proxyKind: 'socks5',
+      host: '127.0.0.1',
+      port: 7890,
+      username: '',
+      password: { kind: 'none' },
+    })
+    expect(await screen.findByText('代理认证失败（HTTP 407）')).toBeInTheDocument()
+
+    // Editing port clears the stale result immediately
+    await userEvent.type(screen.getByLabelText('端口'), '1')
+    expect(screen.queryByText('代理认证失败（HTTP 407）')).not.toBeInTheDocument()
+
+    // Step 1 connection refused skips step 2
+    await userEvent.clear(screen.getByLabelText('端口'))
+    await userEvent.type(screen.getByLabelText('端口'), '7891')
+    await userEvent.type(screen.getByLabelText('用户名'), 'alice')
+    client.testNetworkRoute.mockResolvedValueOnce({
+      ok: false,
+      targetHost: 'github.com',
+      targetPort: 443,
+      checkedSystemProxy: false,
+      detectedSystemProxy: null,
+      steps: [
+        { step: 'proxyConnect', status: 'failed', durationMs: 1, failure: 'connectionRefused', httpStatus: null },
+        { step: 'targetConnect', status: 'skipped', durationMs: null, failure: null, httpStatus: null },
+      ],
+    })
+    await userEvent.click(button)
+    expect(client.testNetworkRoute).toHaveBeenLastCalledWith({
+      kind: 'proxy',
+      proxyKind: 'socks5',
+      host: '127.0.0.1',
+      port: 7891,
+      username: 'alice',
+      password: { kind: 'stored', scope: 'network' },
+    })
+    expect(await screen.findByText('连接被拒绝')).toBeInTheDocument()
+    expect(screen.getByText('未执行')).toBeInTheDocument()
+  })
+
+  it('tests per-feature custom proxies for translation and AI with their own secret scopes', async () => {
+    const client = testClient()
+    render(<NetworkPane client={client} />)
+
+    await choose('邮件翻译', '自定义代理')
+    const trHost = document.getElementById('network.translation.proxyHost') as HTMLInputElement
+    const trPort = document.getElementById('network.translation.proxyPort') as HTMLInputElement
+    const trUser = document.getElementById('network.translation.proxyUser') as HTMLInputElement
+    const trBtn = screen.getByRole('button', { name: '测试邮件翻译代理' })
+    expect(trBtn).toBeDisabled()
+
+    await userEvent.type(trHost, '127.0.0.1')
+    await userEvent.type(trPort, '1081')
+    await userEvent.type(trUser, 'tr-user')
+    await userEvent.click(trBtn)
+    expect(client.testNetworkRoute).toHaveBeenLastCalledWith({
+      kind: 'proxy',
+      proxyKind: 'socks5',
+      host: '127.0.0.1',
+      port: 1081,
+      username: 'tr-user',
+      password: { kind: 'stored', scope: 'translation' },
+    })
+
+    await choose('AI 服务', '自定义代理')
+    const aiHost = document.getElementById('network.ai.proxyHost') as HTMLInputElement
+    const aiPort = document.getElementById('network.ai.proxyPort') as HTMLInputElement
+    const aiUser = document.getElementById('network.ai.proxyUser') as HTMLInputElement
+    const aiBtn = screen.getByRole('button', { name: '测试AI 服务代理' })
+
+    await userEvent.type(aiHost, '127.0.0.1')
+    await userEvent.type(aiPort, '1082')
+    await userEvent.type(aiUser, 'ai-user')
+    await userEvent.click(aiBtn)
+    expect(client.testNetworkRoute).toHaveBeenLastCalledWith({
+      kind: 'proxy',
+      proxyKind: 'socks5',
+      host: '127.0.0.1',
+      port: 1082,
+      username: 'ai-user',
+      password: { kind: 'stored', scope: 'ai' },
+    })
+  })
 })

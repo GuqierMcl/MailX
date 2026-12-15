@@ -146,6 +146,14 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
+        "network_test_route" => Some(
+            async {
+                let args: WriteArgs<mailx_core::NetworkRouteTestInput> = parse_args(payload)?;
+                let core = ctx.core()?;
+                to_json(core.test_network_route(args.request).await?)
+            }
+            .await,
+        ),
         _ => None,
     }
 }

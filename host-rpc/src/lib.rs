@@ -335,12 +335,13 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "compose_assist_start",
     "compose_assist_cancel",
     "compose_assist_snapshot",
-    // settings & network (5)
+    // settings & network (6)
     "settings_get",
     "settings_update",
     "network_proxy_password",
     "network_set_proxy_password",
     "network_remove_proxy_password",
+    "network_test_route",
     // drafts & attachment metadata (8)
     "drafts_create",
     "drafts_create_from",
@@ -563,7 +564,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "settings_update"
         | "network_proxy_password"
         | "network_set_proxy_password"
-        | "network_remove_proxy_password" => Some(RpcDomain::Settings),
+        | "network_remove_proxy_password"
+        | "network_test_route" => Some(RpcDomain::Settings),
 
         "drafts_create" | "drafts_create_from" | "drafts_list" | "drafts_get" | "drafts_update"
         | "drafts_delete" | "attachments_remove" | "attachments_policy" => Some(RpcDomain::Drafts),
