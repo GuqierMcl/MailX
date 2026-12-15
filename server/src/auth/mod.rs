@@ -35,6 +35,8 @@ pub const SESSION_COOKIE_NAME: &str = "mailx_web_session";
 pub const OIDC_TX_COOKIE_NAME: &str = "mailx_oidc_tx";
 const SESSION_TTL_SECS: i64 = 12 * 3600;
 const OIDC_TX_TTL_SECS: i64 = 300;
+const AUTH_ACTIVITY_WRITE_INTERVAL_SECS: i64 = 60;
+const AUDIT_LOG_RETENTION_SECS: i64 = 90 * 86_400;
 const RATE_LIMIT_BASE_SECS: i64 = 2;
 const RATE_LIMIT_MAX_SECS: i64 = 900;
 const RATE_LIMIT_PAIR_THRESHOLD: i64 = 5;
@@ -220,6 +222,8 @@ impl AuthStore {
             .map_err(|e| format!("failed to open auth sqlite '{}': {e}", db_path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| format!("pragma journal_mode WAL: {e}"))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| format!("pragma synchronous NORMAL: {e}"))?;
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|e| format!("pragma foreign_keys ON: {e}"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
@@ -690,28 +694,39 @@ impl AuthStore {
         let now = Utc::now().timestamp();
         let conn = self.lock_conn()?;
 
-        let row: Option<(String, String, String, i64, String)> = conn
+        let row: Option<(String, String, String, i64, String, Option<i64>)> = conn
             .query_row(
-                "SELECT s.user_id, s.provider, s.csrf_token, s.expires_at, u.status
+                "SELECT s.user_id, s.provider, s.csrf_token, s.expires_at, u.status, s.last_seen_at
                  FROM sessions s
                  JOIN users u ON u.id = s.user_id
                  WHERE s.session_hash = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2",
                 params![session_hash, now],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| AuthError::Internal(e.to_string()))?;
 
-        let Some((user_id, provider, csrf_token, expires_at, status)) = row else {
+        let Some((user_id, provider, csrf_token, expires_at, status, last_seen_at)) = row else {
             return Ok(None);
         };
         if status != "active" {
             return Ok(None);
         }
-        let _ = conn.execute(
-            "UPDATE sessions SET last_seen_at = ?1 WHERE session_hash = ?2",
-            params![now, session_hash],
-        );
+        if auth_activity_write_due(now, last_seen_at) {
+            let _ = conn.execute(
+                "UPDATE sessions SET last_seen_at = ?1 WHERE session_hash = ?2",
+                params![now, session_hash],
+            );
+        }
         let user = load_user_by_id(&conn, &user_id, &provider)?;
         let _ = expires_at;
         Ok(Some(ValidatedSession { csrf_token, user }))
@@ -958,29 +973,31 @@ impl AuthStore {
         let token_hash = sha256_hex(trimmed);
         let now = Utc::now().timestamp();
         let conn = self.lock_conn()?;
-        let row: Option<(String, String, String)> = conn
+        let row: Option<(String, String, String, Option<i64>)> = conn
             .query_row(
-                "SELECT t.id, t.user_id, u.status
+                "SELECT t.id, t.user_id, u.status, t.last_used_at
                  FROM mcp_tokens t
                  JOIN users u ON u.id = t.user_id
                  WHERE t.token_hash = ?1
                    AND t.revoked_at IS NULL
                    AND (t.expires_at IS NULL OR t.expires_at > ?2)",
                 params![token_hash, now],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(|e| AuthError::Internal(e.to_string()))?;
-        let Some((token_id, user_id, status)) = row else {
+        let Some((token_id, user_id, status, last_used_at)) = row else {
             return Ok(None);
         };
         if status != "active" {
             return Ok(None);
         }
-        let _ = conn.execute(
-            "UPDATE mcp_tokens SET last_used_at = ?1 WHERE id = ?2",
-            params![now, token_id],
-        );
+        if auth_activity_write_due(now, last_used_at) {
+            let _ = conn.execute(
+                "UPDATE mcp_tokens SET last_used_at = ?1 WHERE id = ?2",
+                params![now, token_id],
+            );
+        }
         Ok(Some((token_id, user_id)))
     }
 
@@ -1334,6 +1351,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             last_seen_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
         CREATE TABLE IF NOT EXISTS login_rate_limits (
             rate_key TEXT PRIMARY KEY,
@@ -1352,6 +1370,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             consumed_at INTEGER,
             created_at INTEGER NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_oidc_tx_states_expires_at ON oidc_tx_states(expires_at);
 
         CREATE TABLE IF NOT EXISTS mcp_tokens (
             id TEXT PRIMARY KEY,
@@ -1411,6 +1430,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_user ON mcp_oauth_access_tokens(user_id);
         CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_family ON mcp_oauth_access_tokens(family_id);
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_tokens_expires_at ON mcp_oauth_access_tokens(expires_at);
 
         CREATE TABLE IF NOT EXISTS mcp_oauth_refresh_tokens (
             id TEXT PRIMARY KEY,
@@ -1426,6 +1446,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_user ON mcp_oauth_refresh_tokens(user_id);
         CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_family ON mcp_oauth_refresh_tokens(family_id);
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_tokens_expires_at ON mcp_oauth_refresh_tokens(expires_at);
 
         CREATE TABLE IF NOT EXISTS audit_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1434,6 +1455,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             detail_json TEXT NOT NULL,
             created_at INTEGER NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at);
         ",
     )
     .map_err(|e| format!("initialize auth schema: {e}"))?;
@@ -1481,6 +1503,11 @@ fn load_user_by_id(
     })
 }
 
+fn auth_activity_write_due(now: i64, previous: Option<i64>) -> bool {
+    previous
+        .is_none_or(|previous| now.saturating_sub(previous) >= AUTH_ACTIVITY_WRITE_INTERVAL_SECS)
+}
+
 pub(super) fn record_audit_tx(
     tx: &rusqlite::Transaction<'_>,
     user_id: Option<&str>,
@@ -1493,6 +1520,12 @@ pub(super) fn record_audit_tx(
         params![user_id, action, detail_json, now],
     )
     .map_err(|e| AuthError::Internal(e.to_string()))?;
+    if let Err(error) = tx.execute(
+        "DELETE FROM audit_log WHERE created_at < ?1",
+        [now - AUDIT_LOG_RETENTION_SECS],
+    ) {
+        eprintln!("[mailx-server:auth] audit log retention cleanup failed: {error}");
+    }
     Ok(())
 }
 
@@ -1733,6 +1766,98 @@ pub struct CreateMcpTokenRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_and_mcp_token_activity_writes_are_throttled() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path(), AuthMode::Oidc, true).unwrap();
+        let user_id = store
+            .resolve_or_provision_oidc_user("subject", "user@example.test", "User", "user", false)
+            .unwrap();
+        let session = store.issue_session(&user_id, "oidc").unwrap();
+        let token = store.create_mcp_token(&user_id, "test", None).unwrap();
+        let changes = || store.lock_conn().unwrap().total_changes();
+        let before = changes();
+        assert!(
+            store
+                .validate_session(&session.cookie_value)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(changes(), before);
+        assert!(store.verify_mcp_token(&token.token).unwrap().is_some());
+        assert_eq!(changes(), before + 1);
+        assert!(
+            store.list_mcp_tokens(&user_id).unwrap()[0]
+                .last_used_at
+                .is_some()
+        );
+        assert!(store.verify_mcp_token(&token.token).unwrap().is_some());
+        assert_eq!(changes(), before + 1);
+
+        let old = Utc::now().timestamp() - 60;
+        {
+            let conn = store.lock_conn().unwrap();
+            conn.execute("UPDATE sessions SET last_seen_at = ?1", [old])
+                .unwrap();
+            conn.execute("UPDATE mcp_tokens SET last_used_at = ?1", [old])
+                .unwrap();
+        }
+        let before = changes();
+        assert!(
+            store
+                .validate_session(&session.cookie_value)
+                .unwrap()
+                .is_some()
+        );
+        assert!(store.verify_mcp_token(&token.token).unwrap().is_some());
+        assert_eq!(changes(), before + 2);
+    }
+
+    #[test]
+    fn auth_store_adds_expiry_indexes_and_prunes_the_audit_log_on_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path(), AuthMode::Oidc, true).unwrap();
+        let mut conn = store.lock_conn().unwrap();
+        assert_eq!(
+            conn.pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1,
+        );
+        for (name, column) in [
+            ("idx_sessions_expires_at", "expires_at"),
+            ("idx_oidc_tx_states_expires_at", "expires_at"),
+            ("idx_mcp_oauth_access_tokens_expires_at", "expires_at"),
+            ("idx_mcp_oauth_refresh_tokens_expires_at", "expires_at"),
+            ("idx_audit_log_created_at", "created_at"),
+        ] {
+            let actual: String = conn
+                .query_row("SELECT name FROM pragma_index_info(?1)", [name], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(actual, column);
+        }
+        let cutoff = Utc::now().timestamp() - AUDIT_LOG_RETENTION_SECS;
+        conn.execute(
+            "INSERT INTO audit_log(action, detail_json, created_at)
+             VALUES ('old', '{}', ?1), ('recent', '{}', ?2)",
+            params![cutoff - 60, cutoff + 60],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        record_audit_tx(&tx, None, "new", "{}").unwrap();
+        tx.commit().unwrap();
+        let mut actions = conn
+            .prepare("SELECT action FROM audit_log ORDER BY id")
+            .unwrap();
+        let actual = actions
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(actual, ["recent", "new"]);
+    }
 
     fn audit_actions(store: &AuthStore, user_id: &str) -> Vec<String> {
         let conn = store.lock_conn().unwrap();
