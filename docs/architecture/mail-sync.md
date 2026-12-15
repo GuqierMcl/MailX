@@ -54,7 +54,8 @@
 ## 已实现：列表预览
 
 - 列表预览与正文下载是两条独立通道。前端把当前可见行的 id 交给 `emails_request_previews`，核心为每个账号打开一条独立短连接（同 `open_body_session`：账号路由、TLS、认证和接收预算完全一致，代理失败不回退直连），EXAMINE 目录并核对 UIDVALIDITY，每个目录每批至多 50 个 UID 发一条 `UID FETCH <set> (UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] BODY.PEEK[TEXT]<0.16384>)`。PEEK 不改变已读标记。
-- 部分范围不可信：QQ 邮箱等服务器会忽略 `<0.16384>` 并返回完整 TEXT。核心因此接受不超过单封上限 `PREVIEW_FALLBACK_BYTES`（1 MiB）的 TEXT，在本地截取前 16 KiB 再提取；超过上限的邮件记为 failed，预览保持空白，直到用户打开邮件下载完整正文。
+- 其他连接更新已读或星标状态时，服务器可能在预览批次前后或中间单独推送 FLAGS 通知；预览连接跳过这类通知继续接收本批预览，不因此中止整批或丢弃同账号后续队列；仅收到 FLAGS 通知而无预览数据时对应邮件保持 `missing`，不标记为 `failed`。
+- 部分范围不可信：QQ 邮箱等服务器会忽略 `<0.16384>` 并返回完整 TEXT（可能省略 `<0>` 起点标记，直接返回 `BODY[TEXT]`）。核心同时接受 `BODY[TEXT]<0>` 与无起点的 `BODY[TEXT]`（非零起点仍按协议错误拒绝），接受不超过单封上限 `PREVIEW_FALLBACK_BYTES`（1 MiB）的 TEXT，在本地截取前 16 KiB 再提取；超过上限的邮件记为 failed，预览保持空白，直到用户打开邮件下载完整正文。
 - 按大小分批：响应预算由本批自身计算——每封取 min(存储的 RFC822.SIZE, 1 MiB)（大小未知按 1 MiB）加头部余量，再加少量协议余量。`size` 超过 1 MiB 的邮件单独成批，不与其他邮件同批；其余邮件同批时，各封 min(size, 1 MiB) 之和（未知按 1 MiB）不超过每批字节上限 `PREVIEW_BATCH_BYTES`（4 MiB），放不下的留在队列里顺延到后面的批次；服务器若遵守范围则代价很小，若忽略则只让这一封 failed（单封批次 `TooLarge` 只记该封为 failed）。若多封批次仍 `TooLarge`（存储的大小有误），逐封单独重试，只有超限的那封 failed，其余照常。
 - 抓回的头字段与截断正文拼成临时 MIME 交给 mail-parser：优先第一个 text/plain，否则 text/html 走与完整渲染相同的净化与纯文本转换，再折叠空白并截断到与正文下载一致的 200 个字符。base64 / quoted-printable 在中途截断时由解析器丢弃不完整的尾部，未结束的 multipart 在解析前补上结束分隔符。
 - 结果：有文字 → `previewState=ready`；解析成功但没有文字（只有样式、空正文）→ `failed`；网络、认证、代理、超时或服务器错误 → 不写库，行保持 `missing`，该账号尚未开始的队列一并放弃，避免对不通的服务器逐批重试。UIDVALIDITY 已变或邮件已不在服务器上的行同样保持 missing，等头部同步处理。
