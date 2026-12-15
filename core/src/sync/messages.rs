@@ -1,7 +1,7 @@
 //! Bounded per-folder metadata synchronization. Plans are pure; network operations
 //! never hold the account service or a SQLite transaction.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{Duration, NaiveDate, Utc};
 use tokio::time::Instant;
@@ -516,7 +516,23 @@ pub(super) async fn sync_folder(
     // nothing, so all their mail counts as already there.
     let arrived_after = (!cursor.created && (cursor.backfill_done || cursor.highest_uid > 0))
         .then_some(cursor.highest_uid);
-    let mut highest_uid = cursor.highest_uid;
+    let arrival_since = (now - Duration::hours(NEW_MAIL_MAX_AGE_HOURS))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut watermark =
+        ContiguousUidWatermark::new(cursor.highest_uid, &cached, &plan.deleted, &plan.fetch);
+    let mut persisted_highest_uid = cursor.highest_uid;
+    if watermark.highest_uid > persisted_highest_uid {
+        let sealed = watermark.highest_uid;
+        let guard = target.clone();
+        written(
+            with_store(shared, token, move |service| {
+                service.store_message_batch(&guard, &[], sealed)
+            })
+            .await?,
+            changed,
+        )?;
+        persisted_highest_uid = sealed;
+    }
     for batch in plan.fetch.chunks(HEADER_BATCH_SIZE) {
         let headers = session.fetch_headers(batch).await?;
         let fetched: HashSet<u32> = headers.iter().map(|header| header.uid).collect();
@@ -529,25 +545,69 @@ pub(super) async fn sync_folder(
             .iter()
             .map(|header| parse_header(header, now, compatibility))
             .collect();
-        highest_uid = highest_uid.max(records.iter().map(|record| record.uid).max().unwrap_or(0));
-        let guard = target.clone();
-        written(
-            with_store(shared, token, move |service| {
-                service.store_message_batch(&guard, &records, highest_uid)
+        let committed_new_uids: Vec<u32> = arrived_after
+            .map(|after| {
+                records
+                    .iter()
+                    .map(|record| record.uid)
+                    .filter(|uid| *uid > after)
+                    .collect()
             })
-            .await?,
-            changed,
-        )?;
+            .unwrap_or_default();
+        let safe_highest = watermark.record_stored(records.iter().map(|record| record.uid));
+        let guard = target.clone();
+        let since = arrival_since.clone();
+        let (stored_rows, batch_arrivals) = with_store(shared, token, move |service| {
+            let rows = service.store_message_batch(&guard, &records, safe_highest)?;
+            let arrivals = if rows.is_some() && !committed_new_uids.is_empty() {
+                service.new_arrivals(&guard, &committed_new_uids, &since)?
+            } else {
+                Vec::new()
+            };
+            Ok((rows, arrivals))
+        })
+        .await?;
+        written(stored_rows, changed)?;
+        persisted_highest_uid = persisted_highest_uid.max(safe_highest);
+        if !batch_arrivals.is_empty() {
+            let needs_resort = round
+                .arrivals
+                .last()
+                .zip(batch_arrivals.first())
+                .is_some_and(|(prev, next)| prev.received_at < next.received_at);
+            round.arrivals.extend(batch_arrivals);
+            if needs_resort {
+                round
+                    .arrivals
+                    .sort_by(|a, b| b.received_at.cmp(&a.received_at));
+            }
+        }
         // A concurrent expunge or stale search result can leave a UID in the
         // plan that the selected folder can no longer fetch. Recheck only the
-        // missing UIDs so they do not hold up the remaining batches.
-        if !missing.is_empty()
-            && !session
+        // missing UIDs so they do not hold up the remaining batches, and only
+        // advance `highest_uid` past them once disappearance is confirmed.
+        if !missing.is_empty() {
+            if !session
                 .search_uids(&missing, mailbox.uid_validity)
                 .await?
                 .is_empty()
-        {
-            return Err(ImapError::Mailbox("header fetch omitted existing messages".into()).into());
+            {
+                return Err(
+                    ImapError::Mailbox("header fetch omitted existing messages".into()).into(),
+                );
+            }
+            let after_expunge = watermark.record_expunged(missing);
+            if after_expunge > persisted_highest_uid {
+                let guard = target.clone();
+                written(
+                    with_store(shared, token, move |service| {
+                        service.store_message_batch(&guard, &[], after_expunge)
+                    })
+                    .await?,
+                    changed,
+                )?;
+                persisted_highest_uid = after_expunge;
+            }
         }
     }
 
@@ -581,25 +641,6 @@ pub(super) async fn sync_folder(
         )?;
     }
 
-    if let Some(after) = arrived_after {
-        let uids: Vec<u32> = plan
-            .fetch
-            .iter()
-            .copied()
-            .filter(|uid| *uid > after)
-            .collect();
-        if !uids.is_empty() {
-            let guard = target.clone();
-            let since = (now - Duration::hours(NEW_MAIL_MAX_AGE_HOURS))
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            round.arrivals.extend(
-                with_store(shared, token, move |service| {
-                    service.new_arrivals(&guard, &uids, &since)
-                })
-                .await?,
-            );
-        }
-    }
     // Best effort: a server that answers a flags fetch with no data at all (2925)
     // must not fail the folder every round and keep the account reconnecting.
     // Those mails keep their last known state; the round still completes and the
@@ -718,6 +759,80 @@ async fn reconcile_cached_sent(
         .await?,
         changed,
     )
+}
+
+struct ContiguousUidWatermark {
+    highest_uid: u32,
+    resolved_above_cursor: BTreeSet<u32>,
+    pending_above_cursor: BTreeSet<u32>,
+}
+
+impl ContiguousUidWatermark {
+    fn new(
+        initial_highest: u32,
+        cached: &[CachedMessage],
+        deleted: &[u32],
+        planned_fetch: &[u32],
+    ) -> Self {
+        let deleted_set: HashSet<u32> = deleted.iter().copied().collect();
+        let resolved_above_cursor = cached
+            .iter()
+            .map(|item| item.uid)
+            .filter(|uid| *uid > initial_highest && !deleted_set.contains(uid))
+            .collect();
+        let pending_above_cursor = planned_fetch
+            .iter()
+            .copied()
+            .filter(|uid| *uid > initial_highest)
+            .collect();
+        let mut watermark = Self {
+            highest_uid: initial_highest,
+            resolved_above_cursor,
+            pending_above_cursor,
+        };
+        watermark.recompute();
+        watermark
+    }
+
+    fn record_stored(&mut self, uids: impl IntoIterator<Item = u32>) -> u32 {
+        for uid in uids {
+            if uid > self.highest_uid {
+                self.pending_above_cursor.remove(&uid);
+                self.resolved_above_cursor.insert(uid);
+            }
+        }
+        self.recompute()
+    }
+
+    fn record_expunged(&mut self, uids: impl IntoIterator<Item = u32>) -> u32 {
+        for uid in uids {
+            if uid > self.highest_uid {
+                self.pending_above_cursor.remove(&uid);
+                self.resolved_above_cursor.insert(uid);
+            }
+        }
+        self.recompute()
+    }
+
+    fn recompute(&mut self) -> u32 {
+        let resolved_max = match self.pending_above_cursor.first().copied() {
+            Some(first_pending) => self
+                .resolved_above_cursor
+                .range(..first_pending)
+                .next_back()
+                .copied(),
+            None => self.resolved_above_cursor.last().copied(),
+        };
+        if let Some(next_high) = resolved_max.filter(|uid| *uid > self.highest_uid) {
+            self.highest_uid = next_high;
+            if let Some(above) = next_high.checked_add(1) {
+                self.resolved_above_cursor = self.resolved_above_cursor.split_off(&above);
+            } else {
+                self.resolved_above_cursor.clear();
+            }
+        }
+        self.highest_uid
+    }
 }
 
 #[cfg(test)]
@@ -1027,5 +1142,71 @@ mod tests {
         let non_unread = plan_messages(&cursor(), &cached_rows, &[10_000], &[], None, false, true);
         assert!(non_unread.refresh_flags.is_empty());
         assert_eq!(non_unread.deleted, [9_500]);
+    }
+
+    #[test]
+    fn descending_batches_keep_highest_uid_contiguous_until_lower_gaps_resolve() {
+        let mut cur = cursor();
+        cur.highest_uid = 100;
+        let remote: Vec<u32> = (101..=550).collect();
+        let plan = plan_messages(&cur, &[], &remote, &[], None, true, true);
+        assert_eq!(plan.fetch.first(), Some(&550));
+        assert_eq!(plan.fetch.last(), Some(&101));
+
+        let chunks: Vec<&[u32]> = plan.fetch.chunks(HEADER_BATCH_SIZE).collect();
+        assert_eq!(chunks.len(), 3);
+        let mut wm = ContiguousUidWatermark::new(cur.highest_uid, &[], &plan.deleted, &plan.fetch);
+
+        // Batch 1 stores newest UIDs 351..=550 first, but 101..=350 are still pending,
+        // so `highest_uid` stays at 100 rather than leaping to 550.
+        assert_eq!(wm.record_stored(chunks[0].iter().copied()), 100);
+        assert_eq!(wm.record_stored(chunks[1].iter().copied()), 100);
+
+        // Simulate a server omitting UID 120 in the final batch 101..=150:
+        // stored 101..=119 advance `highest_uid` to 119; only once 120 is confirmed
+        // expunged does `highest_uid` seal all the way to 550.
+        assert_eq!(
+            wm.record_stored(chunks[2].iter().copied().filter(|uid| *uid != 120)),
+            119
+        );
+        assert_eq!(wm.record_expunged([120]), 550);
+    }
+
+    #[test]
+    fn interrupted_round_resumes_from_cached_upper_batch_and_seals_watermark() {
+        let mut cur = cursor();
+        cur.highest_uid = 100;
+        let cached_upper: Vec<CachedMessage> = (351..=550)
+            .map(|uid| cached(uid, "2026-03-20", false, false))
+            .collect();
+        let remote: Vec<u32> = (101..=550).collect();
+
+        // Next round sees 351..=550 already cached while `highest_uid` remained 100,
+        // so `arrived_after` is still 100 for the missing 101..=350 range.
+        let plan = plan_messages(&cur, &cached_upper, &remote, &[], None, true, true);
+        assert_eq!(plan.fetch.len(), 250);
+        assert_eq!(plan.fetch.first(), Some(&350));
+        assert_eq!(plan.fetch.last(), Some(&101));
+
+        let mut wm =
+            ContiguousUidWatermark::new(cur.highest_uid, &cached_upper, &plan.deleted, &plan.fetch);
+        let chunks: Vec<&[u32]> = plan.fetch.chunks(HEADER_BATCH_SIZE).collect();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(wm.record_stored(chunks[0].iter().copied()), 100);
+        assert_eq!(wm.record_stored(chunks[1].iter().copied()), 550);
+    }
+
+    #[test]
+    fn expunged_top_uid_and_u32_max_advance_watermark_without_overflow() {
+        let mut wm = ContiguousUidWatermark::new(100, &[], &[], &[105, 101]);
+        assert_eq!(wm.record_expunged([105]), 100);
+        assert_eq!(wm.record_stored([101]), 105);
+
+        let mut max_wm = ContiguousUidWatermark::new(u32::MAX - 2, &[], &[], &[u32::MAX]);
+        assert_eq!(max_wm.record_stored([u32::MAX]), u32::MAX);
+        assert_eq!(max_wm.record_expunged([u32::MAX]), u32::MAX);
+
+        let mut expunged_max = ContiguousUidWatermark::new(u32::MAX - 1, &[], &[], &[u32::MAX]);
+        assert_eq!(expunged_max.record_expunged([u32::MAX]), u32::MAX);
     }
 }
