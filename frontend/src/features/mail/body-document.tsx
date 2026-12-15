@@ -48,6 +48,7 @@ import {
 } from './body-height'
 
 const DevelopmentBody = mockBackend ? lazy(() => import('./development-body')) : null
+const PREPARE_AUTO_RETRY_DELAY_MS = 120
 
 /** The translated variant of the body, which exists only once a translation has been made. */
 export type BodyTranslation = {
@@ -342,6 +343,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   const [attempt, setAttempt] = useState(0)
   const [frameFailed, setFrameFailed] = useState(false)
   const retriedFrame = useRef(false)
+  const retriedPrepare = useRef(false)
   const currentToken = useRef<string | null>(null)
   const loaded = useRef(false)
   const active = useRef(false)
@@ -450,6 +452,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   })
   useEffect(() => {
     let live = true
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
     const release = (value: string) => { void client.releaseBody(emailId, value).catch(() => undefined) }
     active.current = true
     const seen = new Set<string>()
@@ -490,16 +493,25 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       : translation === undefined ? client.prepareBody(emailId, allowImages) : client.prepareBody(emailId, allowImages, translation)
     void preparation.then((prepared) => {
       if (!live) { release(prepared.documentToken); return }
+      retriedPrepare.current = false
       currentToken.current = prepared.documentToken
       setDocumentToken(prepared.documentToken)
     }).catch((failure: unknown) => {
       if (!live) return
+      if (draftRevision === undefined && !openpgp && translation === undefined && !retriedPrepare.current) {
+        retriedPrepare.current = true
+        retryTimer = setTimeout(() => {
+          if (live) setAttempt((value) => value + 1)
+        }, PREPARE_AUTO_RETRY_DELAY_MS)
+        return
+      }
       const cause = clientFailure(failure)
       setError({ operation: 'prepare', cause })
       onPrepareFailed?.(cause)
     })
     return () => {
       live = false
+      if (retryTimer !== undefined) clearTimeout(retryTimer)
       active.current = false
       stop()
       stopAction()
@@ -511,6 +523,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
 
   const reloadFrame = () => {
     loaded.current = false
+    retriedPrepare.current = false
     guardRef.current.reset()
     setFrameReady(false)
     setFrameFailed(false)

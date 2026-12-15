@@ -73,15 +73,51 @@ describe('reader image failure severity', () => {
 })
 
 describe('isolated body, inline links and image policy', () => {
-  it('lets the reader retry a failed document and replaces the notice with its body', async () => {
+  it('silently retries a transient prepareBody failure once without showing an error notice', async () => {
     const { client } = setup()
-    client.prepareBody.mockRejectedValueOnce(new Error('prepare failed'))
+    client.prepareBody.mockRejectedValueOnce(new Error('notFound'))
     render(<BodyDocument client={client} emailId="one" />)
-    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法显示邮件正文。')
-    await userEvent.click(screen.getByRole('button', { name: '重试' }))
     await frame()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(client.prepareBody).toHaveBeenCalledTimes(2)
+    expect(screen.getByTitle('邮件 HTML 正文')).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1')
+  })
+
+  it('cancels a scheduled prepareBody auto-retry when unmounted before the delay elapses', async () => {
+    const { client } = setup()
+    client.prepareBody.mockRejectedValueOnce(new Error('notFound'))
+    const { unmount } = render(<BodyDocument client={client} emailId="one" />)
+    await waitFor(() => expect(client.prepareBody).toHaveBeenCalledTimes(1))
+    unmount()
+    await new Promise((resolve) => setTimeout(resolve, 180))
+    expect(client.prepareBody).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports translated prepareBody failure immediately without waiting for auto-retry', async () => {
+    const { client } = setup()
+    const onFailed = vi.fn()
+    client.prepareBody.mockImplementation(async (_id, _images, language) => {
+      if (language) throw new Error('translation missing')
+      return { documentToken: 'original-token' }
+    })
+    render(<BodyDocument client={client} emailId="one" translated={{ target: 'zh-Hans', version: 1, showing: true, onFailed }} />)
+    await waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 180))
+    expect(client.prepareBody.mock.calls.filter(([, , language]) => language === 'zh-Hans')).toHaveLength(1)
+  })
+
+  it('lets the reader retry a failed document after automatic retry is exhausted and replaces the notice with its body', async () => {
+    const { client } = setup()
+    client.prepareBody
+      .mockRejectedValueOnce(new Error('prepare failed'))
+      .mockRejectedValueOnce(new Error('prepare failed again'))
+    render(<BodyDocument client={client} emailId="one" />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法显示邮件正文。')
+    expect(client.prepareBody).toHaveBeenCalledTimes(2)
+    await userEvent.click(screen.getByRole('button', { name: '重试' }))
+    await frame()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(client.prepareBody).toHaveBeenCalledTimes(3)
   })
 
   it('replaces a frame that never received its document, retrying once before showing a notice', async () => {
