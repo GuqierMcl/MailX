@@ -170,6 +170,7 @@ fn diagnostic_backend(service: &AccountService, account_id: &str) -> DiagnosticB
     match service.account_backend(account_id) {
         Ok(MailBackend::Ews) => DiagnosticBackend::Exchange,
         Ok(MailBackend::Pop3) => DiagnosticBackend::Pop3,
+        Ok(MailBackend::Graph) => DiagnosticBackend::Graph,
         _ => DiagnosticBackend::Imap,
     }
 }
@@ -1105,16 +1106,39 @@ async fn run(
     {
         return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics).await;
     }
-    let ews = match store(&shared, &token, |service, identity| {
-        Ok(service.ews_read_plan(identity))
+    enum DirectReadPlan {
+        Ews(
+            crate::accounts::sync_plan::EwsPlan,
+            crate::storage::ews::EwsItem,
+        ),
+        Graph(
+            crate::accounts::sync_plan::GraphPlan,
+            crate::storage::graph::GraphItemRecord,
+        ),
+        Imap,
+    }
+    let direct = match store(&shared, &token, |service, identity| {
+        if let Some((plan, item)) = match service.ews_read_plan(identity) {
+            Ok(found) => found,
+            Err(error) => return Ok(Err(error)),
+        } {
+            return Ok(Ok(DirectReadPlan::Ews(plan, item)));
+        }
+        if let Some((plan, item)) = match service.graph_read_plan(identity) {
+            Ok(found) => found,
+            Err(error) => return Ok(Err(error)),
+        } {
+            return Ok(Ok(DirectReadPlan::Graph(plan, item)));
+        }
+        Ok(Ok(DirectReadPlan::Imap))
     })
     .await
     {
-        Ok(ews) => ews,
+        Ok(direct) => direct,
         Err(error) => return FlightOutcome::Err(error),
     };
-    let fetched = match ews {
-        Ok(Some((plan, item))) => {
+    let fetched = match direct {
+        Ok(DirectReadPlan::Ews(plan, item)) => {
             let limit = if token.prefetch {
                 PREFETCH_MAX_BYTES
             } else {
@@ -1144,10 +1168,40 @@ async fn run(
             }
             result
         }
+        Ok(DirectReadPlan::Graph(plan, item)) => {
+            let limit = if token.prefetch {
+                PREFETCH_MAX_BYTES
+            } else {
+                MAX_MESSAGE_BYTES
+            };
+            let timeouts = token
+                .prefetch
+                .then_some((PREFETCH_CONNECT_TIMEOUT, PREFETCH_FETCH_TIMEOUT));
+            let mut result = Err(ImapError::Protocol("body fetch did not run".into()));
+            let attempts = if token.prefetch {
+                1
+            } else {
+                MAX_BODY_FETCH_ATTEMPTS
+            };
+            for attempt in 1..=attempts {
+                metrics.attempts = attempt;
+                let transfer_started = Instant::now();
+                result = super::graph::fetch_mime_bounded(&plan, &item, limit, timeouts).await;
+                metrics.transfer += transfer_started.elapsed();
+                if result.is_ok() || attempt == attempts || !result.as_ref().is_err_and(retryable) {
+                    break;
+                }
+                retry_pause(attempt, token.id).await;
+                if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
+                    return FlightOutcome::Err(error);
+                }
+            }
+            result
+        }
         Err(error) => {
             return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
         }
-        Ok(None) => {
+        Ok(DirectReadPlan::Imap) => {
             let plan = match store(&shared, &token, |service, identity| {
                 Ok(service.sync_plan(&identity.account_id))
             })

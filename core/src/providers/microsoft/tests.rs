@@ -38,16 +38,16 @@ fn claims(tid: &str) -> serde_json::Value {
 fn verifier(
     audience: Audience,
     proof: Result<(), OAuthError>,
-) -> (MicrosoftVerifier, Arc<ScriptedProof>) {
+) -> (MicrosoftLegacyVerifier, Arc<ScriptedProof>) {
     let proof = Arc::new(ScriptedProof {
         result: proof,
         seen: Mutex::default(),
     });
-    let provider = MicrosoftProvider::new(audience);
+    let provider = MicrosoftLegacyProvider::new(audience);
     (
-        MicrosoftVerifier {
+        MicrosoftLegacyVerifier {
             audience,
-            imap: provider.registration.mail_policy.imap.clone(),
+            imap: provider.registration.mail_policy.imap().unwrap().clone(),
             proof: proof.clone(),
         },
         proof,
@@ -73,8 +73,8 @@ async fn check(
 
 #[test]
 fn registrations_are_valid_and_match_the_reviewed_facts() {
-    let personal = registration(Audience::Personal);
-    let work = registration(Audience::Organization);
+    let personal = legacy_registration(Audience::Personal);
+    let work = legacy_registration(Audience::Organization);
     for r in [&personal, &work] {
         r.validate().unwrap();
         assert_eq!(r.client_id, "44a7bc3e-d9fd-4af9-90a6-a03b62013b40");
@@ -95,21 +95,25 @@ fn registrations_are_valid_and_match_the_reviewed_facts() {
             r.scopes
                 .contains(&"https://outlook.office.com/IMAP.AccessAsUser.All".into())
         );
-        let imap = &r.mail_policy.imap;
+        let imap = r.mail_policy.imap().unwrap();
         assert_eq!(
             (imap.host.as_str(), imap.port),
             ("outlook.office365.com", 993)
         );
         assert_eq!(imap.tls, TlsMode::Implicit);
-        assert_eq!(r.mail_policy.smtp.port, 587);
-        assert_eq!(r.mail_policy.smtp.tls, TlsMode::StartTls);
-        assert_eq!(r.mail_policy.smtp.login, MailLoginPolicy::Mailbox);
+        let smtp = r.mail_policy.smtp().unwrap();
+        assert_eq!(smtp.port, 587);
+        assert_eq!(smtp.tls, TlsMode::StartTls);
+        assert_eq!(smtp.login, MailLoginPolicy::Mailbox);
     }
     assert_eq!(personal.id, "microsoft-personal");
     assert_eq!(work.id, "microsoft-work");
     assert_ne!(personal.registration_id, work.registration_id);
-    assert_eq!(personal.mail_policy.smtp.host, "smtp-mail.outlook.com");
-    assert_eq!(work.mail_policy.smtp.host, "smtp.office365.com");
+    assert_eq!(
+        personal.mail_policy.smtp().unwrap().host,
+        "smtp-mail.outlook.com"
+    );
+    assert_eq!(work.mail_policy.smtp().unwrap().host, "smtp.office365.com");
     assert_eq!(
         personal.authorization_endpoint.as_str(),
         "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize"
@@ -126,19 +130,52 @@ fn registrations_are_valid_and_match_the_reviewed_facts() {
         work.token_endpoint.as_str(),
         "https://login.microsoftonline.com/organizations/oauth2/v2.0/token"
     );
+
+    let g_personal = graph_registration(Audience::Personal);
+    let g_work = graph_registration(Audience::Organization);
+    for r in [&g_personal, &g_work] {
+        r.validate().unwrap();
+        assert_eq!(r.client_id, "44a7bc3e-d9fd-4af9-90a6-a03b62013b40");
+        assert_eq!(
+            r.authorization_endpoint.as_str(),
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+        );
+        assert_eq!(
+            r.token_endpoint.as_str(),
+            "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+        );
+        assert_eq!(
+            r.graph_base_url().map(Url::as_str),
+            Some("https://graph.microsoft.com/v1.0")
+        );
+        assert!(
+            r.scopes
+                .contains(&"https://graph.microsoft.com/Mail.ReadWrite".into())
+        );
+        assert!(
+            r.scopes
+                .contains(&"https://graph.microsoft.com/Mail.Send".into())
+        );
+        assert!(
+            r.scopes
+                .contains(&"https://graph.microsoft.com/User.Read".into())
+        );
+    }
+    assert_eq!(g_personal.registration_id, "microsoft-personal-graph-v1");
+    assert_eq!(g_work.registration_id, "microsoft-work-graph-v1");
 }
 
 #[test]
 fn reviewed_servers_fill_the_account_settings() {
     for audience in [Audience::Personal, Audience::Organization] {
-        let registration = registration(audience);
+        let registration = legacy_registration(audience);
         let (imap, smtp) = registration.mail_connections("  Lin@Outlook.com ");
         assert_eq!(
             (imap.host.as_str(), imap.port),
             ("outlook.office365.com", 993)
         );
         assert_eq!(imap.username, "Lin@Outlook.com");
-        assert_eq!(smtp.host, registration.mail_policy.smtp.host);
+        assert_eq!(smtp.host, registration.mail_policy.smtp().unwrap().host);
         assert_eq!((smtp.port, smtp.tls), (587, TlsMode::StartTls));
         registration
             .validate_mail_target("Lin@Outlook.com", &imap, &smtp)
@@ -149,7 +186,7 @@ fn reviewed_servers_fill_the_account_settings() {
 #[test]
 fn authorization_url_has_no_path_and_asks_for_account_selection() {
     let (_, url) = crate::auth::OAuthSession::begin(
-        registration(Audience::Personal),
+        graph_registration(Audience::Personal),
         "http://127.0.0.1:5000",
         Some("lin@outlook.com"),
     )
@@ -296,9 +333,13 @@ async fn malformed_identity_claims_are_rejected() {
 #[tokio::test]
 async fn a_missing_id_token_is_not_identity() {
     let access = SecretValue::new("access".into());
-    let verifier = MicrosoftVerifier {
+    let verifier = MicrosoftLegacyVerifier {
         audience: Audience::Organization,
-        imap: registration(Audience::Organization).mail_policy.imap,
+        imap: legacy_registration(Audience::Organization)
+            .mail_policy
+            .imap()
+            .unwrap()
+            .clone(),
         proof: Arc::new(ScriptedProof {
             result: Ok(()),
             seen: Mutex::default(),
@@ -333,7 +374,7 @@ async fn proof_failures_pass_through_unchanged() {
 
 #[test]
 fn only_smtp_535_5_7_139_means_the_administrator_turned_it_off() {
-    let provider = MicrosoftProvider::new(Audience::Organization);
+    let provider = MicrosoftLegacyProvider::new(Audience::Organization);
     let smtp = |code, status| MailRejection {
         protocol: MailProtocol::Smtp,
         smtp_code: code,
@@ -384,4 +425,57 @@ fn guids_must_use_the_canonical_form() {
     ] {
         assert!(!is_guid(text), "{text}");
     }
+}
+
+#[test]
+fn graph_verifier_adapts_common_entry_by_tenant_and_filters_ext_upns() {
+    assert_eq!(
+        clean_mailbox_candidate(Some("12345_qq.com#EXT#@tenant.onmicrosoft.com")),
+        None
+    );
+    assert_eq!(
+        clean_mailbox_candidate(Some("lin@outlook.com")),
+        Some("lin@outlook.com".into())
+    );
+    let verifier = MicrosoftGraphVerifier {
+        graph_base_url: Url::parse(GRAPH_BASE_URL).unwrap(),
+    };
+    let personal_reg = graph_registration(Audience::Personal);
+    let work_reg = graph_registration(Audience::Organization);
+    let work_identity = CheckedIdentity {
+        issuer: format!("https://login.microsoftonline.com/{TENANT}/v2.0"),
+        subject: format!("{TENANT}/{}", OBJECT.to_ascii_lowercase()),
+        mailbox_hint: Some("lin@contoso.com".into()),
+    };
+    let personal_identity = CheckedIdentity {
+        issuer: format!("https://login.microsoftonline.com/{CONSUMER_TENANT}/v2.0"),
+        subject: format!("{CONSUMER_TENANT}/{}", OBJECT.to_ascii_lowercase()),
+        mailbox_hint: Some("lin@outlook.com".into()),
+    };
+    // Signing in with a work account on the personal entry adapts to microsoft-work-graph-v1.
+    let adapted_work = verifier
+        .adapt_registration(&personal_reg, &work_identity)
+        .unwrap();
+    assert_eq!(adapted_work.id, "microsoft-work");
+    assert_eq!(adapted_work.registration_id, "microsoft-work-graph-v1");
+    assert!(
+        verifier
+            .adapt_registration(&work_reg, &work_identity)
+            .is_none()
+    );
+
+    // Signing in with a personal account on the work entry adapts to microsoft-personal-graph-v1.
+    let adapted_personal = verifier
+        .adapt_registration(&work_reg, &personal_identity)
+        .unwrap();
+    assert_eq!(adapted_personal.id, "microsoft-personal");
+    assert_eq!(
+        adapted_personal.registration_id,
+        "microsoft-personal-graph-v1"
+    );
+    assert!(
+        verifier
+            .adapt_registration(&personal_reg, &personal_identity)
+            .is_none()
+    );
 }

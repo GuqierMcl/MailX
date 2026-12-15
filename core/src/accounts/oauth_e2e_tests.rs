@@ -285,7 +285,7 @@ async fn lifecycle(rotating: bool) {
         .into(),
         client_id: "public-client".into(),
         registration_id: uuid::Uuid::new_v4().to_string(),
-        mail_policy: MailEndpointPolicy {
+        mail_policy: MailEndpointPolicy::ImapSmtp {
             imap: MailProtocolPolicy {
                 host: "localhost".into(),
                 port: ip,
@@ -410,7 +410,7 @@ fn pending_fixture(port: u16) -> ProviderRegistration {
         id: "negative-fixture".into(),
         client_id: "fixture-client".into(),
         registration_id: "fixture-registration".into(),
-        mail_policy: MailEndpointPolicy {
+        mail_policy: MailEndpointPolicy::ImapSmtp {
             imap: MailProtocolPolicy {
                 host: "imap.example.com".into(),
                 port: 993,
@@ -724,7 +724,7 @@ fn revoked_manager(token_port: u16, imap: u16, smtp: u16) -> Arc<TokenManager> {
         id: "revoked-fixture".into(),
         client_id: "public-client".into(),
         registration_id: "revoked-registration".into(),
-        mail_policy: MailEndpointPolicy {
+        mail_policy: MailEndpointPolicy::ImapSmtp {
             imap: MailProtocolPolicy {
                 host: "localhost".into(),
                 port: imap,
@@ -1012,7 +1012,7 @@ fn policy_manager(token_port: u16) -> Arc<TokenManager> {
         id: "policy-fixture".into(),
         client_id: "public-client".into(),
         registration_id: "policy-registration".into(),
-        mail_policy: MailEndpointPolicy {
+        mail_policy: MailEndpointPolicy::ImapSmtp {
             imap: MailProtocolPolicy {
                 host: "localhost".into(),
                 port: 1,
@@ -1348,7 +1348,7 @@ async fn session_coordinator_device_poll_preserves_pending_session_until_granted
         id: "device-fixture".into(),
         client_id: "public-client".into(),
         registration_id: "device-fixture-v1".into(),
-        mail_policy: MailEndpointPolicy {
+        mail_policy: MailEndpointPolicy::ImapSmtp {
             imap: MailProtocolPolicy {
                 host: "imap.example.com".into(),
                 port: 993,

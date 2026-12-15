@@ -18,6 +18,7 @@ fn main() {
         ConnectionConfig,
         EwsConnectionConfig,
         EwsBackend,
+        GraphBackend,
         LocalBackend,
         Pop3Backend,
         LeaveOnServerPolicy,

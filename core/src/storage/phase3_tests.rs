@@ -39,6 +39,8 @@ fn local_container_is_created_on_demand_without_credentials_or_server_rows() {
         "auth_profiles",
         "mail_connections",
         "ews_connections",
+        "pop3_connections",
+        "graph_connections",
         "network_routes",
     ] {
         let count: i64 = storage

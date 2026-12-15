@@ -5,7 +5,7 @@ import type { MailProtocol } from './connection-trust'
 import { t } from '@/i18n'
 import { formatAccountRouteSummary } from '@/features/settings/route-summary'
 import { SettingsDisclosure } from '@/features/settings/settings-layout'
-import { needsTrust } from './account-status'
+import { isGraphAccount, needsTrust } from './account-status'
 import { ProtocolOutcome } from './connection-verification'
 import type { VerificationState } from './use-connection-verification'
 
@@ -50,10 +50,14 @@ export function ConnectionDetails({ account, defaultNetworkRoute, verification, 
           <ProtocolOutcome state={verification} protocol="smtp" host={account.smtp.host}
             onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('smtp', sha256))} />
         </DetailRow>
-        </> : (
+        </> : isGraphAccount(account) ? (
+          <DetailRow label={t('accounts:graphConnection')} value={`HTTPS · graph.microsoft.com · ${account.emailAddress}`}>
+            <ProtocolOutcome state={verification} protocol="graph" host="graph.microsoft.com" />
+          </DetailRow>
+        ) : (
           <DetailRow label={t('accounts:localContainer')} value={t('accounts:localContainerDetail')} />
         )}
-        {'imap' in account || 'ews' in account || 'pop3' in account ? <>
+        {'imap' in account || 'ews' in account || 'pop3' in account || isGraphAccount(account) ? <>
           <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
           <DetailRow label={t('accounts:networkRoute')} value={formatAccountRouteSummary(account.route, defaultNetworkRoute)} />
         </> : null}

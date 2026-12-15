@@ -11,6 +11,7 @@ mod deletions;
 pub(crate) mod draft_connection;
 mod drafts;
 pub(crate) mod ews;
+pub(crate) mod graph;
 mod identities;
 mod moves;
 pub(crate) mod oauth;
@@ -534,6 +535,7 @@ impl AccountService {
             account,
             profiles: old.profiles.clone(),
             proxy_secret,
+            graph_base_url: old.graph_base_url.clone(),
             local_folder_source_policy: LocalFolderSourcePolicy::default(),
             confirm_authoritative_destroy: false,
         };
@@ -664,7 +666,7 @@ impl AccountService {
                 TrustEndpoint::pop3(pop3),
                 smtp.as_ref().map(|smtp| TrustEndpoint::mail("smtp", smtp)),
             ),
-            MailConnection::Local { .. } => {
+            MailConnection::Graph { .. } | MailConnection::Local { .. } => {
                 return Err(AppError::new(ErrorCode::Unsupported));
             }
         };
@@ -684,7 +686,9 @@ impl AccountService {
                             .clone()
                             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
                     ],
-                    backend::MailBackend::Pop3 | backend::MailBackend::Local => {
+                    backend::MailBackend::Pop3
+                    | backend::MailBackend::Graph
+                    | backend::MailBackend::Local => {
                         return Err(AppError::new(ErrorCode::Unsupported));
                     }
                 };
@@ -706,7 +710,9 @@ impl AccountService {
                             smtp: profile.summary(smtp),
                         })
                     }
-                    backend::MailBackend::Pop3 | backend::MailBackend::Local => {
+                    backend::MailBackend::Pop3
+                    | backend::MailBackend::Graph
+                    | backend::MailBackend::Local => {
                         return Err(AppError::new(ErrorCode::Unsupported));
                     }
                 };
@@ -830,6 +836,7 @@ impl AccountService {
                 account,
                 profiles,
                 proxy_secret,
+                graph_base_url: None,
                 local_folder_source_policy: LocalFolderSourcePolicy::default(),
                 confirm_authoritative_destroy: false,
             },
@@ -1065,6 +1072,7 @@ fn same_mailbox_source(a: &MailConnection, b: &MailConnection) -> bool {
         (MailConnection::Pop3 { pop3: a, .. }, MailConnection::Pop3 { pop3: b, .. }) => {
             a.host == b.host && a.port == b.port && a.username == b.username
         }
+        (MailConnection::Graph { .. }, MailConnection::Graph { .. }) => true,
         (MailConnection::Local { .. }, MailConnection::Local { .. }) => true,
         _ => false,
     }
@@ -1406,6 +1414,11 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
         ) {
             return Err(AppError::validation("authentication"));
         }
+    }
+    if matches!(config.connection, MailConnection::Graph { .. })
+        && !matches!(config.authentication, AuthenticationInput::OAuth2 { .. })
+    {
+        return Err(AppError::validation("authentication"));
     }
     validate_route(&mut config.route)?;
     if let AuthenticationInput::Password { credentials } = &config.authentication {

@@ -1,6 +1,6 @@
 # Microsoft 365 / Outlook.com（Exchange）接入评估
 
-状态：**已实现；Outlook.com 个人账号已手测添加与收信同步，Microsoft 365 尚未用真实账号验证**。Outlook（个人）与 Microsoft 365 / Exchange（工作或学校）两个入口通过浏览器登录，走 OAuth + IMAP / SMTP（XOAUTH2）；实现位置、规则和与通用 OAuth 基础的分工见[服务商兼容层 4.1](../architecture/provider-compatibility.md#41-microsoftcoresrcprovidersmicrosoftrs)与[账号配置](../architecture/account-configuration.md#5-通用-oauth-基础与开放边界)。本文记录用户所说“Exchange”的实际含义、各接入路径的可行性、Microsoft Entra 应用注册，以及接入时的决定与待验证项。
+状态：**已实现 Microsoft Graph 后端（`MailBackend::Graph`）作为新登录默认路径，并保留旧版 OAuth IMAP/SMTP（`microsoft-personal-v1` / `microsoft-work-v1`）以兼容既有账号**。新添加的 Outlook（个人）与 Microsoft 365（工作或学校）账号通过统一 `/common/` 浏览器授权直接连接 Microsoft Graph HTTPS REST 接口，不再依赖用户在网页端手动开启 IMAP 或放行 993/587 端口；实现位置、规则和与通用 OAuth 基础的分工见[服务商兼容层 4.1](../architecture/provider-compatibility.md#41-microsoftcoresrcprovidersmicrosoftrs)与[账号配置](../architecture/account-configuration.md#5-通用-oauth-基础与开放边界)。本文记录用户所说“Exchange”的实际含义、各接入路径、Microsoft Entra 应用注册，以及接入时的决定与待验证项。
 
 ## 1. “Exchange”指什么
 
@@ -19,8 +19,8 @@ QQ 邮箱、腾讯企业邮等服务商设置里的“Exchange”指 ActiveSync 
 
 | 路径 | 覆盖 | 评估 |
 | --- | --- | --- |
-| **OAuth + IMAP / SMTP（XOAUTH2）** | Microsoft 365、Outlook.com | **选定方案**。复用现有 IMAP 同步、SMTP 发送队列和账号路由，只在认证步骤改用 SASL XOAUTH2；微软确认该方式同时支持 Microsoft 365 与 Outlook.com 用户 [S3]。 |
-| Microsoft Graph | Microsoft 365、Outlook.com | 功能更全，但需要与 IMAP 并列的另一套同步与发送实现。暂不采用；可考虑的局部用途是管理员关闭 SMTP AUTH 时改用 Graph `sendMail` 发信 [S1]。 |
+| **Microsoft Graph REST API（`MailBackend::Graph`）** | Microsoft 365、Outlook.com | **当前默认方案**。全程 HTTPS（443），不依赖 IMAP 开关或 993/587 端口；支持文件夹层级与 `$batch` 角色识别、`/messages/delta` 增量同步、`/$value` 按需原始 MIME 流式读取、已读/星标/移动/删除写回，以及小邮件 `sendMail`（MIME Base64 `<= 4 MiB`）与大附件草稿分片上传（`createUploadSession` + 320 KiB 对齐分片 `PUT`）。 |
+| OAuth + IMAP / SMTP（XOAUTH2） | 既有旧账号兼容 | 保留 `microsoft-personal-v1` / `microsoft-work-v1` 注册项，使升级前已保存的 IMAP OAuth 账号可继续刷新令牌与重新授权。 |
 | EWS | 自建 Exchange Server | Exchange Online 自 2026-10-01 起开始阻断 EWS 请求，自建 Exchange 仍完整支持 [S4]。需要 SOAP、Autodiscover 与 NTLM / Kerberos，成本高，仅在确认大量“自建且关闭 IMAP”的需求后再评估。 |
 | Exchange ActiveSync | 移动端为主 | 不采用。 |
 
@@ -34,12 +34,12 @@ QQ 邮箱、腾讯企业邮等服务商设置里的“Exchange”指 ActiveSync 
 | --- | --- |
 | 应用程序（客户端）ID | `44a7bc3e-d9fd-4af9-90a6-a03b62013b40`；公共客户端，不是机密，可写入客户端；无客户端密钥 |
 | 支持的账户类型 | 任何组织目录中的账户和个人 Microsoft 账户（`AzureADandPersonalMicrosoftAccount`） |
-| 授权端点 | 个人入口 `https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize`，工作入口同路径换成 `/organizations/`（应用注册同时支持个人与组织账号；实现不使用 `/common`，而是按入口固定端点，以便入错入口时能明确提示） |
-| 令牌端点 | 同上，路径为 `/consumers/oauth2/v2.0/token` 与 `/organizations/oauth2/v2.0/token` |
+| 授权端点 | 新 Graph 入口统一使用 `https://login.microsoftonline.com/common/oauth2/v2.0/authorize`（新登录按 `id_token` 的 `tid` 自动归类为 `microsoft-personal-graph-v1` 或 `microsoft-work-graph-v1`）；旧版兼容项保留 `/consumers/` 与 `/organizations/` |
+| 令牌端点 | 新 Graph 入口为 `https://login.microsoftonline.com/common/oauth2/v2.0/token`（设备码端点同目录 `/devicecode`）；旧版兼容项保留 `/consumers/` 与 `/organizations/` |
 | 平台 | 移动和桌面应用程序 |
 | 重定向 URI | `http://localhost`、`http://127.0.0.1`；后者只能通过应用清单添加 [S6] |
-| 声明的委托权限 | Office 365 Exchange Online：`IMAP.AccessAsUser.All`、`SMTP.Send`；Microsoft Graph：`offline_access`、`openid`、`email`、`profile` |
-| 请求的 scope | `offline_access openid profile email https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send` [S3]；一枚 token 同时用于 IMAP 与 SMTP，不设 resource |
+| 声明的委托权限 | Microsoft Graph：`offline_access`、`openid`、`email`、`profile`、`User.Read`、`Mail.ReadWrite`、`Mail.Send`；旧版兼容另保留 Office 365 Exchange Online 的 `IMAP.AccessAsUser.All`、`SMTP.Send` |
+| 请求的 scope | 新 Graph 注册项：`offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send`；旧版 IMAP 兼容项沿用 `outlook.office.com` 作用域 |
 | 浏览器授权试跑 | 已成功取得授权码回调 |
 | 所在目录 | 个人 Microsoft 账号的默认目录 |
 
@@ -88,7 +88,7 @@ XOAUTH2 字符串为 `base64("user=" + 邮箱 + "\x01auth=Bearer " + access_toke
 
 ## 7. 暂不覆盖与待验证
 
-暂不覆盖：自建 Exchange Server 的 EWS 接入（管理员开启了 IMAP / SMTP 时，现有“手动配置 IMAP/SMTP”即可使用）、世纪互联中国版、共享邮箱、Graph 同步。
+暂不覆盖：世纪互联中国版、共享邮箱、Webhook 推送通知（当前沿用轮询与发信后唤醒同步）。自建 Exchange Server 现已独立支持 EWS（见[账号配置](../architecture/account-configuration.md)）。
 
 已验证：2026-11-10 在 macOS 开发版上用一个 Outlook.com 个人账号完成浏览器登录、添加账号与 IMAP 文件夹 / 收件箱同步，见[验证指引](../development/validation.md)。
 

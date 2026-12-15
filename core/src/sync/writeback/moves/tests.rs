@@ -56,9 +56,11 @@ impl MoveQueue for Recorder {
 fn pending(uid: u32) -> PendingMove {
     PendingMove {
         message_id: format!("m{uid}"),
+        folder_id: "folder-inbox".into(),
         folder_remote_name: "INBOX".into(),
         uid_validity: 9,
         uid,
+        target_folder_id: "folder-work".into(),
         target_remote_name: "Work".into(),
         target_uid_validity: None,
         target_uid_next: None,

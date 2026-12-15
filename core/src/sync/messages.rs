@@ -873,6 +873,7 @@ mod tests {
             received_at: received_at.into(),
             is_read,
             is_flagged,
+            is_draft: false,
         }
     }
 

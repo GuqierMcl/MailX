@@ -56,6 +56,7 @@ pub enum DiagnosticBackend {
     Imap,
     Exchange,
     Pop3,
+    Graph,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

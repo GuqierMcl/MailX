@@ -63,9 +63,11 @@ pub(crate) struct ScheduledMove {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingMove {
     pub(crate) message_id: String,
+    pub(crate) folder_id: String,
     pub(crate) folder_remote_name: String,
     pub(crate) uid_validity: u32,
     pub(crate) uid: u32,
+    pub(crate) target_folder_id: String,
     pub(crate) target_remote_name: String,
     /// The target generation and next UID read before the first attempt.
     pub(crate) target_uid_validity: Option<u32>,
@@ -571,9 +573,11 @@ impl Storage {
         let tx = self.db.transaction()?;
         type Row = (
             String,
+            String,
             Option<String>,
             u32,
             u32,
+            String,
             Option<String>,
             Option<u32>,
             Option<u32>,
@@ -583,7 +587,8 @@ impl Storage {
         );
         let rows: Vec<Row> = {
             let mut statement = tx.prepare(
-                "SELECT v.message_id, f.remote_name, v.uid_validity, v.uid, t.remote_name,
+                "SELECT v.message_id, v.folder_id, f.remote_name, v.uid_validity, v.uid,
+                        v.target_folder_id, t.remote_name,
                         v.target_uid_validity, v.target_uid_next, m.message_id_header, v.attempts,
                         (a.mailbox_source_id = v.mailbox_source_id AND f.selectable = 1
                          AND c.uid_validity = v.uid_validity AND t.selectable = 1
@@ -611,7 +616,9 @@ impl Storage {
                         row.get(6)?,
                         row.get(7)?,
                         row.get(8)?,
-                        row.get::<_, Option<bool>>(9)?.unwrap_or(false),
+                        row.get(9)?,
+                        row.get(10)?,
+                        row.get::<_, Option<bool>>(11)?.unwrap_or(false),
                     ))
                 })?
                 .collect::<Result<_, _>>()?
@@ -620,9 +627,11 @@ impl Storage {
         let mut abandoned = 0;
         for (
             message_id,
+            folder_id,
             folder_name,
             uid_validity,
             uid,
+            target_folder_id,
             target_name,
             target_uid_validity,
             target_uid_next,
@@ -642,9 +651,11 @@ impl Storage {
                 .execute([&message_id])?;
             due.push(PendingMove {
                 message_id,
+                folder_id,
                 folder_remote_name,
                 uid_validity,
                 uid,
+                target_folder_id,
                 target_remote_name,
                 target_uid_validity,
                 target_uid_next,

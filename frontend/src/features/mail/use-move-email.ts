@@ -6,6 +6,7 @@ import type { Account, Folder } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import { isGraphAccount } from '@/features/accounts/account-status'
 import { folderLabel } from './mailbox'
 import type { BatchSettle } from './use-delete-email'
 import { SELECTION_LIMIT } from './use-list-selection'
@@ -28,7 +29,7 @@ export function accountMoveAbility(account: Account | undefined): MoveAbility {
   if (!account) return 'none'
   if ('ews' in account) return 'none'
   if ('pop3' in account) return 'local'
-  if ('imap' in account) return 'server'
+  if ('imap' in account || isGraphAccount(account)) return 'server'
   return 'local'
 }
 

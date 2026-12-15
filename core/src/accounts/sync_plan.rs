@@ -35,6 +35,17 @@ impl SyncIdentity {
     pub(crate) fn is_ews(&self) -> bool {
         self.backend == super::backend::MailBackend::Ews
     }
+    pub(crate) fn is_graph(&self) -> bool {
+        self.backend == super::backend::MailBackend::Graph
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct GraphPlan {
+    pub mailbox_source_id: String,
+    pub base_url: url::Url,
+    pub credential: ProtocolCredential,
+    pub route: NetRoute,
 }
 
 #[derive(Debug)]
@@ -61,6 +72,9 @@ pub(crate) enum SubmitPlan {
     Ews {
         plan: EwsPlan,
         saved_folder: Option<String>,
+    },
+    Graph {
+        plan: GraphPlan,
     },
 }
 
@@ -173,6 +187,37 @@ impl AccountService {
         }))
     }
 
+    pub(crate) fn graph_plan(&self, account_id: &str) -> Result<Option<GraphPlan>, PlanError> {
+        let snapshot = self.storage.load(account_id)?;
+        let account = &snapshot.account;
+        if !account.connection.is_graph() {
+            return Ok(None);
+        }
+        let base_url_str = snapshot
+            .graph_base_url
+            .as_deref()
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        let base_url = url::Url::parse(base_url_str)
+            .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+        let endpoint = TrustEndpoint::graph(&base_url, &account.email_address);
+        let profile = snapshot
+            .profile(&account.authentication.receive().id)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        if profile.trust(&endpoint) != CredentialTrust::Trusted {
+            return Err(PlanError::CredentialUntrusted);
+        }
+        let credential =
+            self.protocol_credential_with_graph(profile, account, Some(base_url_str))?;
+        let mut route = self.image_route(account_id)?;
+        route.image_proxy_dns = false;
+        Ok(Some(GraphPlan {
+            mailbox_source_id: account.mailbox_source_id.clone(),
+            base_url,
+            credential,
+            route,
+        }))
+    }
+
     pub(crate) fn submit_plan(
         &self,
         account_id: &str,
@@ -192,6 +237,8 @@ impl AccountService {
         } else if let Some(plan) = self.ews_plan(account_id)? {
             let saved_folder = self.storage.ews_saved_folder(account_id, item_id)?;
             Ok(SubmitPlan::Ews { plan, saved_folder })
+        } else if let Some(plan) = self.graph_plan(account_id)? {
+            Ok(SubmitPlan::Graph { plan })
         } else {
             Ok(SubmitPlan::Smtp {
                 plan: self.smtp_plan(account_id)?,

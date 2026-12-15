@@ -312,7 +312,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     if (accountId === identityId) throw invalidIdentity('identityId')
     const account = accounts.find((a) => a.id === accountId)
     if (!account) throw notFound()
-    if ('ews' in account) throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+    if ('ews' in account || ('backend' in account && account.backend === 'graph')) throw new MailxClientError({ code: 'unsupported', message: '', field: null })
     const alias = aliases.find((a) => a.accountId === accountId && a.id === identityId && !sameAddress(a.address, account.emailAddress))
     if (!alias) throw notFound()
     return alias
@@ -1321,6 +1321,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (account.authentication.kind === 'ewsNtlm') {
         const unused = { status: 'failed' as const, stage: 'configuration' as const, code: 'unsupported' as const }
         return { accountId, revision: account.revision, imap: unused, smtp: unused, ews: verifyCredential(account.authentication.credential.passwordConfigured, account.authentication.credential.trust) }
+      }
+      if ('backend' in account && account.backend === 'graph' && account.authentication.kind === 'oauth2') {
+        const unused = { status: 'failed' as const, stage: 'configuration' as const, code: 'unsupported' as const }
+        return { accountId, revision: account.revision, imap: unused, smtp: unused, graph: verifyCredential(account.authentication.imap.credentialConfigured, account.authentication.imap.trust) }
       }
       if (account.authentication.kind === 'pop3') {
         // POP3 is checked on its receive endpoint; without an outgoing server
@@ -3185,7 +3189,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!sender) throw senderUnavailable()
       const address = sender.isWildcard ? draft.senderAddress! : sender.address
       const account = accounts.find((a) => a.id === draft.accountId)
-      const writeCopy = account && !('ews' in account) && (sender.sentFolder || sender.smtp)
+      const writeCopy = account && !('ews' in account) && !('backend' in account && account.backend === 'graph') && (sender.sentFolder || sender.smtp)
       lockedDrafts.add(draftId)
       announceDraft({ draftId, accountId: draft.accountId, change: 'locked' })
       return clone(outbox.queue({
@@ -3964,15 +3968,7 @@ function createOAuthSessions() {
   }
 }
 
-/** The servers the core's reviewed registrations use; the real host replaces whatever the page sends. */
-function registeredServers(providerId: string, emailAddress: string): { imap: import('@/generated/accounts').ConnectionConfig; smtp: import('@/generated/accounts').ConnectionConfig } {
-  return {
-    imap: { host: 'outlook.office365.com', port: 993, tls: 'implicit', username: emailAddress },
-    smtp: { host: providerId === 'microsoft-personal' ? 'smtp-mail.outlook.com' : 'smtp.office365.com', port: 587, tls: 'startTls', username: emailAddress },
-  }
-}
-
-/** Builds the account like the host: address, servers and route from the session, the rest from the profile. */
+/** Builds the account like the host: address, backend and route from the session, the rest from the profile. */
 function oauthAccountFromSession(id: string, session: CreateSession, profile: Pick<AccountConfigInput, 'displayName' | 'color' | 'senderName' | 'useProviderIcon'> & { syncWindow?: AccountConfigInput['syncWindow'] }): Account {
   const endpoint = (suffix: string) => ({ id: `${id}-${suffix}`, generation: 1, credentialConfigured: true, trust: 'trusted' as const })
   const address = session.mailbox ?? ''
@@ -3981,7 +3977,7 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
   return {
     ...accountFromConfig(id, 1, {
       ...profile, syncWindow: profile.syncWindow ?? null, emailAddress: address, providerId, route: session.route,
-      ...registeredServers(providerId, address),
+      backend: 'graph',
       authentication: { kind: 'oauth2', configuration: { providerId, ...placeholder } },
     }),
     authentication: {
@@ -3989,13 +3985,13 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
       configuration: {
         providerId,
         issuer: 'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0',
-        clientRegistrationId: `${providerId}-v1`,
+        clientRegistrationId: `${providerId}-graph-v1`,
         authorizationSubject: '00000000-0000-0000-0000-000000000000/00000000-0000-0000-0000-000000000001',
         targetMailboxResource: address,
       },
       state: 'connected',
-      imap: endpoint('imap'),
-      smtp: endpoint('smtp'),
+      imap: endpoint('graph'),
+      smtp: endpoint('graph'),
     },
   }
 }
@@ -4036,6 +4032,7 @@ function accountFromConfig(id: string, revision: number, config: AccountConfigIn
     mailboxSourceId: `mock-${id}`,
     ...('ews' in config ? { backend: 'ews' as const, ews: config.ews } : 'pop3' in config
       ? { backend: 'pop3' as const, pop3: config.pop3, ...(config.smtp ? { smtp: config.smtp } : {}) }
+      : 'backend' in config && config.backend === 'graph' ? { backend: 'graph' as const }
       : 'imap' in config ? { imap: config.imap, smtp: config.smtp } : { backend: 'local' as const }),
     authentication: 'ews' in config ? { kind: 'ewsNtlm', credential: auth('ews') } : pop3 ? pop3 : 'imap' in config ? (separate
       ? { kind: 'password', mode: 'separate', imap: auth('imap'), smtp: auth('smtp') }

@@ -266,6 +266,16 @@ frontend/src/features/startup/
 
 `0068_account_route_inherit.sql` 将升级前（尚无应用级网络路由设置时由界面默认写入的）`network_routes` 中 `kind = 'direct'` 的行一次性更新为 `'inherit'`，并将 `e2ee_sync_state.config_json` 中 `$.route.kind = 'direct'` 的同步传输路由一并更新为 `'inherit'`，与 `settings.json` 对旧版翻译、AI 路由的升级策略对齐。已配置自定义代理（`custom` / `proxy`）的账号与同步后端保持不变，不推进 `accounts.revision` 或 `network_routes.revision`，也不访问系统凭据库；迁移完成后用户新保存的 `'direct'`（保持直连）不会被再次覆盖。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### Microsoft Graph 连接、远端邮件映射与增量游标
+
+`0069_microsoft_graph.sql` 为 `MailBackend::Graph`（`accounts.protocol_kind = 'graph'`，`accounts.mail_backend` 写 `'imapSmtp'` 占位）新增三张 `STRICT` 侧表及一个索引，不重建 `accounts` 与 `messages`：
+
+- `graph_connections(account_id, base_url, auth_profile_id)`：保存 Microsoft Graph REST 根地址与 OAuth `auth_profiles` 引用，删除账号时随外键级联清理，复合外键 `(account_id, auth_profile_id)` 指向 `auth_profiles(account_id, id)`。
+- `graph_items(account_id, mailbox_source_id, folder_id, item_id, change_key, uid)` 与索引 `idx_graph_items_account_folder_uid`：将每个文件夹内的 Graph 远端消息 ID 映射为由 `folder_seq` 在 `PROXY_GENERATION` 下单调铸造的本地 `uid`；删除邮件后保留映射以免本地 UID 复用。
+- `graph_folder_cursors(folder_id, account_id, mailbox_source_id, delta_link, next_link, backfill_cutoff, updated_at)`：保存每个文件夹的增量 `@odata.deltaLink`、未完页的 `@odata.nextLink` 与历史回填边界；遇到 `410 Gone` / `syncStateNotFound` 时仅清零 `delta_link` / `next_link` 而不删除 `graph_items`。
+
+旧版已保存的 Microsoft OAuth IMAP/SMTP 账号（`microsoft-personal-v1` / `microsoft-work-v1`）保持原样继续工作；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

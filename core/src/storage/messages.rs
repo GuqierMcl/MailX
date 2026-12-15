@@ -143,6 +143,7 @@ pub(crate) struct CachedMessage {
     pub received_at: String,
     pub is_read: bool,
     pub is_flagged: bool,
+    pub is_draft: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -388,16 +389,22 @@ impl Storage {
             return Ok(vec![]);
         }
         let mut statement = self.db.prepare(
-            "SELECT uid, received_at, is_read, is_flagged FROM messages
+            "SELECT uid, received_at, is_read, is_flagged, flags FROM messages
              WHERE folder_id = ?1 AND uid_validity = ?2 AND remote_state = 'present' ORDER BY uid",
         )?;
         Ok(statement
             .query_map(params![target.folder_id, target.uid_validity], |row| {
+                let raw_flags: String = row.get(4)?;
+                let is_draft = serde_json::from_str::<Vec<String>>(&raw_flags)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|flag| flag.eq_ignore_ascii_case("\\Draft"));
                 Ok(CachedMessage {
                     uid: row.get(0)?,
                     received_at: row.get(1)?,
                     is_read: row.get(2)?,
                     is_flagged: row.get(3)?,
+                    is_draft,
                 })
             })?
             .collect::<Result<_, _>>()?)

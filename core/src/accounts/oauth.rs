@@ -13,6 +13,40 @@ pub(crate) fn summary(
     smtp: &AuthRecord,
     account: &Account,
 ) -> Result<AccountAuthenticationSummary, AppError> {
+    summary_with_graph(binding, imap, smtp, account, None)
+}
+
+pub(crate) fn summary_with_graph(
+    binding: &GrantBinding,
+    imap: &AuthRecord,
+    smtp: &AuthRecord,
+    account: &Account,
+    graph_base_url: Option<&url::Url>,
+) -> Result<AccountAuthenticationSummary, AppError> {
+    let (imap_summary, smtp_summary) = match &account.connection {
+        MailConnection::Graph { .. } => {
+            let parsed;
+            let url = match graph_base_url {
+                Some(url) => url,
+                None => {
+                    parsed = url::Url::parse(crate::providers::microsoft::GRAPH_BASE_URL)
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                    &parsed
+                }
+            };
+            let endpoint = TrustEndpoint::graph(url, &account.email_address);
+            let proto = imap.protocol_summary(&endpoint);
+            (proto.clone(), proto)
+        }
+        _ => (
+            ProtocolAuthenticationSummary::from(
+                &imap.summary(&TrustEndpoint::mail("imap", account.connection.imap()?)),
+            ),
+            ProtocolAuthenticationSummary::from(
+                &smtp.summary(&TrustEndpoint::mail("smtp", account.connection.smtp()?)),
+            ),
+        ),
+    };
     Ok(AccountAuthenticationSummary::OAuth2(
         OAuthAuthenticationSummary {
             configuration: OAuth2Configuration {
@@ -23,12 +57,8 @@ pub(crate) fn summary(
                 target_mailbox_resource: Some(binding.mailbox.clone()),
             },
             state: OAuthAuthenticationState::Connected,
-            imap: ProtocolAuthenticationSummary::from(
-                &imap.summary(&TrustEndpoint::mail("imap", account.connection.imap()?)),
-            ),
-            smtp: ProtocolAuthenticationSummary::from(
-                &smtp.summary(&TrustEndpoint::mail("smtp", account.connection.smtp()?)),
-            ),
+            imap: imap_summary,
+            smtp: smtp_summary,
         },
     ))
 }
@@ -178,14 +208,10 @@ impl AccountService {
                 .map_err(|_| AppError::new(ErrorCode::StorageIncompatible));
         }
         // Synced/restored OAuth accounts may not yet have a local SQLite row in
-        // `oauth_client_registrations`; resolve built-in provider registrations
-        // before falling back to SecretMissing (never StorageUnavailable).
-        for provider_id in ["google", "microsoft"] {
-            if let Ok(policy) = crate::providers::oauth::lookup(provider_id)
-                && policy.registration().registration_id == id
-            {
-                return Ok(policy.registration().clone());
-            }
+        // `oauth_client_registrations`; resolve built-in active + legacy provider
+        // registrations before falling back to SecretMissing (never StorageUnavailable).
+        if let Ok(policy) = crate::providers::oauth::lookup_by_registration_id(id) {
+            return Ok(policy.registration().clone());
         }
         Err(AppError::new(ErrorCode::SecretMissing))
     }
@@ -250,6 +276,15 @@ impl AccountService {
         profile: &AuthRecord,
         account: &Account,
     ) -> Result<ProtocolCredential, sync_plan::PlanError> {
+        self.protocol_credential_with_graph(profile, account, None)
+    }
+
+    pub(super) fn protocol_credential_with_graph(
+        &self,
+        profile: &AuthRecord,
+        account: &Account,
+        graph_base_url: Option<&str>,
+    ) -> Result<ProtocolCredential, sync_plan::PlanError> {
         if self
             .oauth_shutdown
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -281,11 +316,14 @@ impl AccountService {
             registration
         } else {
             let registration = self.load_oauth_registration(&binding.client_registration_id)?;
-            let trusted = crate::providers::oauth::lookup(&binding.provider_id)
-                .ok()
-                .is_some_and(|policy| {
-                    registration_matches_policy(&registration, policy.registration())
-                });
+            let trusted = crate::providers::oauth::lookup_registration(
+                &binding.provider_id,
+                &binding.client_registration_id,
+            )
+            .ok()
+            .is_some_and(|policy| {
+                registration_matches_policy(&registration, policy.registration())
+            });
             #[cfg(test)]
             let trusted = trusted
                 || self
@@ -303,11 +341,7 @@ impl AccountService {
             return Err(sync_plan::PlanError::CredentialUntrusted);
         }
         registration
-            .validate_mail_target(
-                &binding.mailbox,
-                account.connection.imap()?,
-                account.connection.smtp()?,
-            )
+            .validate_connection_target(&binding.mailbox, &account.connection, graph_base_url)
             .map_err(|_| sync_plan::PlanError::CredentialUntrusted)?;
         if let Some(manager) = managers.get(&profile.secret_ref) {
             return Ok(ProtocolCredential::ManagedOAuth2(manager.clone()));
@@ -318,7 +352,11 @@ impl AccountService {
             .ok_or(sync_plan::PlanError::CredentialMissing)?;
         let tokens = TokenSet::decode_secret(&stored)
             .map_err(|_| AppError::new(ErrorCode::SecretMissing))?;
-        let provider = crate::providers::oauth::lookup(&registration.id).ok();
+        let provider = crate::providers::oauth::lookup_registration(
+            &registration.id,
+            &registration.registration_id,
+        )
+        .ok();
         let mut manager = TokenManager::new(
             registration,
             self.secrets.clone(),
@@ -429,10 +467,10 @@ impl AccountService {
             return Err(AppError::new(ErrorCode::Conflict));
         }
         registration
-            .validate_mail_target(
+            .validate_connection_target(
                 &old.account.email_address,
-                old.account.connection.imap()?,
-                old.account.connection.smtp()?,
+                &old.account.connection,
+                old.graph_base_url.as_deref(),
             )
             .map_err(|_| AppError::validation("authentication"))?;
         let old_binding = old
@@ -482,7 +520,13 @@ impl AccountService {
         let smtp = snapshot
             .profile(&old.account.authentication.submit().id)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
-        snapshot.account.authentication = summary(&binding, imap, smtp, &snapshot.account)?;
+        snapshot.account.authentication = summary_with_graph(
+            &binding,
+            imap,
+            smtp,
+            &snapshot.account,
+            registration.graph_base_url(),
+        )?;
         let retained = snapshot.refs();
         let journal = Journal {
             id: new_id(),
@@ -533,10 +577,10 @@ impl AccountService {
         validate_uuid(&request.request_id, "requestId")?;
         let binding = authorization.binding;
         registration
-            .validate_mail_target(
+            .validate_connection_target(
                 &binding.mailbox,
-                request.config.connection.imap()?,
-                request.config.connection.smtp()?,
+                &request.config.connection,
+                registration.graph_base_url().map(url::Url::as_str),
             )
             .map_err(|_| AppError::validation("authentication"))?;
         if !binding_matches_registration(&binding, &registration)
@@ -567,14 +611,23 @@ impl AccountService {
         self.recover()?;
         let id = new_id();
         let secret_ref = secret_key(&id);
+        let trusted_endpoints = match &connection.connection {
+            MailConnection::Graph { .. } => {
+                let base_url = registration
+                    .graph_base_url()
+                    .ok_or_else(|| AppError::validation("authentication"))?;
+                vec![TrustEndpoint::graph(base_url, &connection.email_address)]
+            }
+            _ => vec![
+                TrustEndpoint::mail("imap", connection.connection.imap()?),
+                TrustEndpoint::mail("smtp", connection.connection.smtp()?),
+            ],
+        };
         let auth = AuthRecord {
             id: new_id(),
             generation: 1,
             secret_ref: secret_ref.clone(),
-            trusted_endpoints: vec![
-                TrustEndpoint::mail("imap", connection.connection.imap()?),
-                TrustEndpoint::mail("smtp", connection.connection.smtp()?),
-            ],
+            trusted_endpoints,
             oauth: Some(binding.clone()),
         };
         let mut writes = vec![(
@@ -586,6 +639,7 @@ impl AccountService {
         )];
         let (route, proxy_secret) = self.build_route(&id, connection.route, None, &mut writes)?;
         let timestamp = now();
+        let placeholder_endpoint = auth.trusted_endpoints[0].clone();
         let mut account = Account {
             id,
             revision: 1,
@@ -600,8 +654,8 @@ impl AccountService {
             connection: connection.connection,
             authentication: AccountAuthenticationSummary::Password(PasswordAuthenticationSummary {
                 mode: AuthenticationMode::Shared,
-                imap: auth.summary(&auth.trusted_endpoints[0]),
-                smtp: auth.summary(&auth.trusted_endpoints[1]),
+                imap: auth.summary(&placeholder_endpoint),
+                smtp: auth.summary(&placeholder_endpoint),
             }),
             default_route_revision: matches!(route, RouteConfig::Inherit)
                 .then_some(self.default_route_revision()),
@@ -611,7 +665,13 @@ impl AccountService {
             created_at: timestamp.clone(),
             updated_at: timestamp,
         };
-        account.authentication = summary(&binding, &auth, &auth, &account)?;
+        account.authentication = summary_with_graph(
+            &binding,
+            &auth,
+            &auth,
+            &account,
+            registration.graph_base_url(),
+        )?;
         let journal = Journal {
             id: new_id(),
             expected_revision: None,
@@ -621,6 +681,7 @@ impl AccountService {
                 account,
                 profiles: vec![auth],
                 proxy_secret,
+                graph_base_url: registration.graph_base_url().map(|u| u.as_str().to_owned()),
                 local_folder_source_policy: LocalFolderSourcePolicy::default(),
                 confirm_authoritative_destroy: false,
             }
@@ -669,7 +730,7 @@ pub(crate) fn create_request(
     request_id: String,
     profile: AccountProfileInput,
 ) -> CreateAccountRequest {
-    let (imap, smtp) = registration.mail_connections(mailbox);
+    let connection = registration.mail_connection(mailbox);
     CreateAccountRequest {
         request_id,
         config: AccountConfigInput {
@@ -680,7 +741,7 @@ pub(crate) fn create_request(
             sync_window: profile.sync_window,
             email_address: mailbox.trim().to_owned(),
             provider_id: Some(registration.id.clone()),
-            connection: MailConnection::ImapSmtp { imap, smtp },
+            connection,
             authentication: AuthenticationInput::OAuth2 {
                 configuration: OAuth2Configuration {
                     provider_id: registration.id.clone(),
@@ -752,7 +813,7 @@ pub(crate) mod tests {
             device_authorization_endpoint: None,
             scopes: vec!["mail".into()],
             allowed_targets: vec![],
-            mail_policy: crate::auth::MailEndpointPolicy {
+            mail_policy: crate::auth::MailEndpointPolicy::ImapSmtp {
                 imap: crate::auth::MailProtocolPolicy {
                     host: "imap.example.com".into(),
                     port: 993,
@@ -820,8 +881,8 @@ pub(crate) mod tests {
         registration.token_endpoint = format!("http://127.0.0.1:{token_port}/token")
             .parse()
             .unwrap();
-        registration.mail_policy.smtp.host = "localhost".into();
-        registration.mail_policy.smtp.port = port;
+        registration.mail_policy.smtp_mut().host = "localhost".into();
+        registration.mail_policy.smtp_mut().port = port;
         let authorization = verified("stable-subject");
         let mut request = request();
         let (imap, smtp) = registration.mail_connections(&authorization.binding.mailbox);
@@ -840,16 +901,71 @@ pub(crate) mod tests {
     #[test]
     fn a_new_oauth_account_uses_the_proven_address_and_the_registrations_servers() {
         use crate::auth::{GrantBinding, VerifiedAuthorization};
-        for (provider, smtp_host) in [
-            ("microsoft-personal", "smtp-mail.outlook.com"),
-            ("microsoft-work", "smtp.office365.com"),
-        ] {
+        // 1. Active Microsoft OAuth registrations use Microsoft Graph.
+        for provider in ["microsoft-personal", "microsoft-work"] {
             let registration = crate::providers::oauth::lookup(provider)
                 .unwrap()
                 .registration()
                 .clone();
-            // Only the proven address, the route and the profile come from the
-            // session and page; everything else is the registration's.
+            let request = create_request(
+                &registration,
+                " lin@contoso.com ",
+                route_input(json!({"kind":"inherit"})),
+                new_id(),
+                profile(),
+            );
+            assert_eq!(request.config.email_address, "lin@contoso.com");
+            assert_eq!(request.config.provider_id.as_deref(), Some(provider));
+            let authorization = VerifiedAuthorization {
+                binding: GrantBinding {
+                    provider_id: registration.id.clone(),
+                    issuer: "https://login.microsoftonline.com/t/v2.0".into(),
+                    client_registration_id: registration.registration_id.clone(),
+                    client_id: registration.client_id.clone(),
+                    subject: "t/o".into(),
+                    mailbox: "lin@contoso.com".into(),
+                    grant_id: new_id(),
+                    generation: 1,
+                    resource: registration.resource.clone(),
+                    scopes: registration.scopes.clone(),
+                },
+                tokens: TokenSet {
+                    access_token: SecretValue::new(String::new()),
+                    refresh_token: Some(SecretValue::new("refresh".into())),
+                    expires_at: 0,
+                    target: None,
+                    scopes: registration.scopes.clone(),
+                },
+            };
+            let dir = TempDir::new().unwrap();
+            let mut service =
+                AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+            let account = service
+                .create_oauth(request, authorization, registration)
+                .unwrap();
+            let shown = service.get(&account.id).unwrap();
+            for saved in [&account, &shown] {
+                assert!(saved.connection.is_graph(), "{provider}");
+                assert!(matches!(saved.route, RouteConfig::Inherit));
+            }
+            let plan = service.graph_plan(&account.id).unwrap().unwrap();
+            assert_eq!(plan.base_url.as_str(), "https://graph.microsoft.com/v1.0");
+        }
+
+        // 2. Legacy v1 IMAP OAuth registrations remain supported with reviewed servers.
+        for (provider, registration_id, smtp_host) in [
+            (
+                "microsoft-personal",
+                "microsoft-personal-v1",
+                "smtp-mail.outlook.com",
+            ),
+            ("microsoft-work", "microsoft-work-v1", "smtp.office365.com"),
+        ] {
+            let registration =
+                crate::providers::oauth::lookup_registration(provider, registration_id)
+                    .unwrap()
+                    .registration()
+                    .clone();
             let request = create_request(
                 &registration,
                 " lin@contoso.com ",
@@ -1432,8 +1548,8 @@ pub(crate) mod tests {
             "lin@example.com"
         );
         let mut reg = registration();
-        reg.mail_policy.imap.login = crate::auth::MailLoginPolicy::Mailbox;
-        reg.mail_policy.smtp.login = crate::auth::MailLoginPolicy::Mailbox;
+        reg.mail_policy.imap_mut().login = crate::auth::MailLoginPolicy::Mailbox;
+        reg.mail_policy.smtp_mut().login = crate::auth::MailLoginPolicy::Mailbox;
         assert!(
             reg.validate_mail_target(
                 &request.config.email_address,

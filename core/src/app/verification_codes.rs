@@ -219,6 +219,12 @@ enum Input {
             crate::storage::ews::EwsItem,
         )>,
     ),
+    Graph(
+        Box<(
+            crate::accounts::sync_plan::GraphPlan,
+            crate::storage::graph::GraphItemRecord,
+        )>,
+    ),
 }
 
 enum Prepared {
@@ -499,12 +505,16 @@ impl MailxCore {
                 }
                 match service.ews_read_plan(&identity) {
                     Ok(Some(plan)) => Input::Ews(Box::new(plan)),
-                    Ok(None) => {
-                        let Ok(plan) = service.sync_plan(&identity.account_id) else {
-                            return Ok(empty(VerificationCodeState::Unavailable));
-                        };
-                        Input::Network(plan)
-                    }
+                    Ok(None) => match service.graph_read_plan(&identity) {
+                        Ok(Some(plan)) => Input::Graph(Box::new(plan)),
+                        Ok(None) => {
+                            let Ok(plan) = service.sync_plan(&identity.account_id) else {
+                                return Ok(empty(VerificationCodeState::Unavailable));
+                            };
+                            Input::Network(plan)
+                        }
+                        Err(_) => return Ok(empty(VerificationCodeState::Unavailable)),
+                    },
                     Err(_) => return Ok(empty(VerificationCodeState::Unavailable)),
                 }
             };
@@ -535,6 +545,20 @@ impl MailxCore {
             Input::Ews(read) => {
                 let (plan, item) = *read;
                 let Some(raw) = crate::sync::ews::fetch_mime(&plan, &item, MAX_EML_BYTES)
+                    .await
+                    .ok()
+                    .flatten()
+                else {
+                    return Ok(VerificationCodeStatus::empty(
+                        email_id,
+                        VerificationCodeState::Unavailable,
+                    ));
+                };
+                raw
+            }
+            Input::Graph(read) => {
+                let (plan, item) = *read;
+                let Some(raw) = crate::sync::graph::fetch_mime(&plan, &item, MAX_EML_BYTES)
                     .await
                     .ok()
                     .flatten()

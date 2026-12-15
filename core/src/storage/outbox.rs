@@ -297,8 +297,12 @@ pub(super) fn reconcile_sent_copies(
         .optional()?
         .unwrap_or_default();
     let policy = crate::providers::for_imap_host(&host).policy_key();
-    let is_ews = match Storage::account_backend_in(tx, account_id) {
-        Ok(profile) => profile.backend == crate::accounts::backend::MailBackend::Ews,
+    let server_saves_sent = match Storage::account_backend_in(tx, account_id) {
+        Ok(profile) => matches!(
+            profile.backend,
+            crate::accounts::backend::MailBackend::Ews
+                | crate::accounts::backend::MailBackend::Graph
+        ),
         Err(error) if error.code == ErrorCode::NotFound => return Ok(0),
         Err(error) => return Err(error),
     };
@@ -330,9 +334,10 @@ pub(super) fn reconcile_sent_copies(
                        AND trim(direct.message_id, '<>') = m.message_id_header))))",
         )?;
         select
-            .query_map(params![account_id, policy, folder_id, is_ews], |row| {
-                row.get::<_, String>(0)
-            })?
+            .query_map(
+                params![account_id, policy, folder_id, server_saves_sent],
+                |row| row.get::<_, String>(0),
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for id in &ids {
@@ -374,7 +379,7 @@ pub(super) fn reconcile_sent_copies(
                      AND lower(m.from_address) = lower(json_extract(o.envelope, '$.from'))
                      AND NOT EXISTS (SELECT 1 FROM outbox direct WHERE direct.account_id = m.account_id
                        AND trim(direct.message_id, '<>') = m.message_id_header)))",
-            params![id, policy, folder_id, is_ews],
+            params![id, policy, folder_id, server_saves_sent],
         )?;
         if let Some(hash) = tx
             .query_row(
