@@ -10,7 +10,7 @@ import { AI_PROVIDER, needsKey, TRANSLATION_PROVIDER_NAMES } from './languages'
 /** How many messages the session remembers a choice for; the oldest are forgotten first. */
 const MEMORY_LIMIT = 200
 
-type Showing = 'original' | 'translation'
+type Showing = 'original' | 'translation' | 'comparison'
 export type TranslationPhase = 'idle' | 'translating' | 'translated' | 'error'
 
 /** What the user chose for one message earlier in this app session. Never persisted. */
@@ -184,8 +184,8 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
         }
         let showing = current.showing
         if (!status.translation) showing = 'original'
-        else if (!current.status && (remembered?.mode === 'translation' || (status.autoTranslate && remembered?.mode !== 'original'))) showing = 'translation'
-        return { status, override, showing, viewed: current.viewed || showing === 'translation' }
+        else if (!current.status) showing = remembered?.mode ?? (status.autoTranslate ? 'translation' : 'original')
+        return { status, override, showing, viewed: current.viewed || showing !== 'original' }
       })
       const current = stateRef.current
       if (incoming.autoTranslate && !incoming.translation && remembered?.mode !== 'original' && !current.busy && !current.error && !current.override) {
@@ -197,7 +197,7 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
 
   const status = state.status
   const translation = status?.translation ?? null
-  const showingTranslation = state.showing === 'translation' && translation !== null
+  const showingTranslation = state.showing !== 'original' && translation !== null
   const phase: TranslationPhase = state.busy ? 'translating' : state.error ? 'error' : translation ? 'translated' : 'idle'
 
   const showOriginal = useCallback(() => {
@@ -214,11 +214,20 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
     patch(forId, { showing: 'translation', viewed: true })
   }, [patch, remember])
 
+  const toggleComparison = useCallback(() => {
+    const forId = idRef.current
+    const current = stateRef.current
+    if (!forId || current.id !== forId || !current.status?.translation || current.showing === 'original') return
+    const showing = current.showing === 'comparison' ? 'translation' : 'comparison'
+    remember(forId, { mode: showing })
+    patch(forId, { showing })
+  }, [patch, remember])
+
   const toggle = useCallback(() => {
     const current = stateRef.current
     if (current.busy) return
     if (current.id === idRef.current && current.status?.translation) {
-      if (current.showing === 'translation') showOriginal()
+      if (current.showing !== 'original') showOriginal()
       else showTranslation()
     } else translate()
   }, [showOriginal, showTranslation, translate])
@@ -310,12 +319,13 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
     generation: state.generation,
     subject: showingTranslation ? translation.subject : null,
     translationVisible: showingTranslation,
+    comparing: showingTranslation && state.showing === 'comparison',
     detectedLanguage: detected,
     alwaysTranslating: detected !== null && Boolean(settings?.alwaysTranslate.includes(detected)),
     neverSuggesting: detected !== null && Boolean(settings?.neverSuggest.includes(detected)),
     // For the AI service the dialog names the connection that gets the text, not "AI".
     consentService: state.consent && provider ? (aiTarget ? aiTarget.connection.name : TRANSLATION_PROVIDER_NAMES[provider]) : null,
-    translate, cancel, toggle, showOriginal, showTranslation, dismiss, dismissError, failBody, retranslate,
+    translate, cancel, toggle, showOriginal, showTranslation, toggleComparison, dismiss, dismissError, failBody, retranslate,
     confirmConsent, cancelConsent, toggleLanguageList, openSettings,
   }
 }

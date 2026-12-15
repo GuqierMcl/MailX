@@ -55,8 +55,10 @@ export type BodyTranslation = {
   target: string
   /** Changes whenever a new translation replaces the old one. */
   version: number
-  /** Whether the translation, rather than the original, is the one on screen. */
+  /** Whether the translated document is visible. */
   showing: boolean
+  /** Keep the original below the translated document in the auto-height reader. */
+  comparing?: boolean
   /** The translated document could not be prepared. */
   onFailed: (failure: unknown) => void
 }
@@ -129,6 +131,28 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
   if (translated?.showing && mountedKey !== translationKey) setMountedKey(translationKey)
   const translationMounted = translated !== null && mountedKey === translationKey && failedKey !== translationKey
   const showTranslated = translationMounted && translated.showing
+  const compare = autoHeight && showTranslated && Boolean(translated.comparing)
+  const showOriginal = !showTranslated || compare
+  const documentStack = useRef<HTMLDivElement>(null)
+  const measureStack = compare && Boolean(onHeightChange)
+  const wasComparing = useRef(false)
+  const reportStackHeight = useEffectEvent((height: number) => {
+    if (height > 0) onHeightChange?.(height)
+  })
+  // A conversation card needs the height of both visible documents, not whichever reports last.
+  useLayoutEffect(() => {
+    const stack = documentStack.current
+    const previouslyMeasured = wasComparing.current
+    wasComparing.current = measureStack
+    if ((!measureStack && !previouslyMeasured) || !stack || typeof ResizeObserver !== 'function') return
+    const measure = () => reportStackHeight(stack.offsetHeight)
+    measure()
+    if (!measureStack) return
+    const observer = new ResizeObserver(measure)
+    observer.observe(stack)
+    return () => observer.disconnect()
+  }, [measureStack])
+  const reportIndividualHeight = !compare || typeof ResizeObserver !== 'function'
   const allowImages = policy === 'automatic' || (policy === 'ask' && (senderTrusted || granted))
   // Only expose persistent trust actions when authoritative settings were loaded;
   // a settings read error must never overwrite previously saved preferences.
@@ -224,7 +248,7 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
   const effectiveDark = dark && !forceLight
   const lightOverrideFrame = dark && forceLight
   const originalClass = autoHeight
-    ? cn('flex flex-col', showTranslated ? 'pointer-events-none invisible absolute inset-x-0 top-0' : 'relative w-full')
+    ? cn('flex flex-col', !showOriginal ? 'pointer-events-none invisible absolute inset-x-0 top-0' : 'relative w-full')
     : cn('col-start-1 row-start-1 flex min-h-0 flex-col', showTranslated && 'invisible')
   const translatedClass = autoHeight
     ? cn('flex flex-col', !showTranslated ? 'pointer-events-none invisible absolute inset-x-0 top-0' : 'relative w-full')
@@ -244,17 +268,18 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
       </div>
     )}
     {/* Both documents stay mounted so switching is instant; in auto-height mode the hidden variant sits out-of-flow so it never stretches the card. */}
-    <div className={cn(autoHeight ? 'relative' : 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', lightOverrideFrame && (autoHeight ? 'mx-3 overflow-hidden rounded-lg bg-white' : 'overflow-hidden rounded-lg bg-white'))}>
-      <div className={originalClass} inert={showTranslated}>
-        {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={!showTranslated ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-          <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText} showing={!showTranslated} dark={effectiveDark} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton && !granted} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={!showTranslated ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
-      </div>
+    <div ref={documentStack} className={cn(compare && 'flex flex-col gap-2', autoHeight ? 'relative' : 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', lightOverrideFrame && (autoHeight ? 'mx-3 overflow-hidden rounded-lg bg-white' : 'overflow-hidden rounded-lg bg-white'))}>
       {translationMounted && <div className={translatedClass} inert={!showTranslated}>
-        {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated autoHeight={autoHeight} onHeightChange={showTranslated ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
+        {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated autoHeight={autoHeight} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
           <BodySession key={`${allowImages}:${translationKey}`} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
-            dark={effectiveDark} autoHeight={autoHeight} showing={showTranslated} translation={translated.target} title={t('mail:htmlBodyTranslated')} onActionItemClick={onActionItemClick} onHeightChange={showTranslated ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload}
+            dark={effectiveDark} autoHeight={autoHeight} showing={showTranslated} translation={translated.target} title={t('mail:htmlBodyTranslated')} onActionItemClick={onActionItemClick} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload}
             onPrepareFailed={(failure) => { setFailedKey(translationKey); translated.onFailed(failure) }} />}
       </div>}
+      <div className={originalClass} inert={!showOriginal}>
+        {compare && <div className="px-4 pt-2 text-xs font-medium text-muted-foreground">{t('mail:translationOriginalCaption')}</div>}
+        {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
+          <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText} showing={showOriginal} dark={effectiveDark} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton && !granted} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
+      </div>
     </div>
   </div>
 }

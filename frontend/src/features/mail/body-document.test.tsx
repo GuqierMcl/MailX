@@ -1010,6 +1010,39 @@ describe('auto-height body document and feedback guard', () => {
     expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument()
   })
 
+  it('reports the combined comparison height, then restores single-document measurements', async () => {
+    const { client } = setup()
+    const onHeightChange = vi.fn()
+    const reader = (comparing: boolean) => (
+      <BodyDocument client={client} emailId="one" autoHeight onHeightChange={onHeightChange}
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing, onFailed: vi.fn() }} />
+    )
+    const { rerender } = render(reader(false))
+    await screen.findByTitle('邮件 HTML 正文（译文）')
+    const disconnect = vi.fn()
+    let resize = () => {}
+    let height = 650
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback }
+      observe(stack: HTMLElement) { Object.defineProperty(stack, 'offsetHeight', { get: () => height }) }
+      disconnect = disconnect
+    })
+    try {
+      rerender(reader(true))
+      act(() => resize())
+      expect(onHeightChange).toHaveBeenLastCalledWith(650)
+      height = 780
+      act(() => resize())
+      expect(onHeightChange).toHaveBeenLastCalledWith(780)
+      height = 310
+      rerender(reader(false))
+      expect(disconnect).toHaveBeenCalledOnce()
+      expect(onHeightChange).toHaveBeenLastCalledWith(310)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps hidden translation out of flow in auto-height mode so it never stretches the card', async () => {
     const { client } = setup()
     const { rerender } = render(
