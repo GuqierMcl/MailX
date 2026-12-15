@@ -205,6 +205,30 @@ pub struct VerifiedOidcIdentity {
     pub return_to: String,
 }
 
+#[derive(Debug)]
+pub struct OidcCallbackError {
+    pub message: String,
+    /// Whether the pending `oidc_tx_states` row bound to the caller's browser
+    /// cookie was matched and marked consumed before failing.
+    pub tx_consumed: bool,
+}
+
+impl OidcCallbackError {
+    fn unconsumed(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            tx_consumed: false,
+        }
+    }
+
+    fn consumed(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            tx_consumed: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct VerifiedBearerIdentity {
     pub subject: String,
@@ -545,9 +569,14 @@ impl OidcAuthProvider {
         code: &str,
         state: &str,
         browser_token: Option<&str>,
-    ) -> Result<VerifiedOidcIdentity, String> {
+    ) -> Result<VerifiedOidcIdentity, OidcCallbackError> {
         if code.trim().is_empty() {
-            return Err("missing authorization code".to_owned());
+            return Err(OidcCallbackError::unconsumed("missing authorization code"));
+        }
+        if state.trim().is_empty() {
+            return Err(OidcCallbackError::unconsumed(
+                "invalid or expired OIDC state",
+            ));
         }
         let callback_state = state.to_owned();
         let callback_token = browser_token.map(str::to_owned);
@@ -556,26 +585,37 @@ impl OidcAuthProvider {
                 auth.consume_oidc_tx_bound(&callback_state, callback_token.as_deref())
             })
             .await
-            .map_err(|e| e.message())?
-            .ok_or_else(|| "invalid or expired OIDC state".to_owned())?;
+            .map_err(|e| OidcCallbackError::unconsumed(e.message()))?
+            .ok_or_else(|| OidcCallbackError::unconsumed("invalid or expired OIDC state"))?;
 
-        let discovery = self.get_discovery(false).await?;
+        let discovery = self
+            .get_discovery(false)
+            .await
+            .map_err(OidcCallbackError::consumed)?;
         let token_resp = self
             .exchange_code(&discovery.token_endpoint, code.trim(), &tx.code_verifier)
-            .await?;
+            .await
+            .map_err(OidcCallbackError::consumed)?;
 
         let raw_id_token = token_resp
             .id_token
             .as_deref()
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "OIDC token response did not include id_token".to_owned())?;
+            .ok_or_else(|| {
+                OidcCallbackError::consumed("OIDC token response did not include id_token")
+            })?;
 
-        let claims = self.verify_id_token(raw_id_token, &tx.nonce).await?;
+        let claims = self
+            .verify_id_token(raw_id_token, &tx.nonce)
+            .await
+            .map_err(OidcCallbackError::consumed)?;
 
         if !self.config.allowed_subs.is_empty()
             && !self.config.allowed_subs.contains(claims.sub.trim())
         {
-            return Err("subject is not in MAILX_OIDC_ALLOWED_SUBS".to_owned());
+            return Err(OidcCallbackError::consumed(
+                "subject is not in MAILX_OIDC_ALLOWED_SUBS",
+            ));
         }
 
         let mut email = claims.email.unwrap_or_default();
@@ -595,7 +635,9 @@ impl OidcAuthProvider {
                 .await
         {
             if uinfo.sub != claims.sub {
-                return Err("OIDC userinfo subject mismatch".to_owned());
+                return Err(OidcCallbackError::consumed(
+                    "OIDC userinfo subject mismatch",
+                ));
             }
             if email.is_empty()
                 && let Some(e) = uinfo.email

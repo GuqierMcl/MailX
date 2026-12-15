@@ -12,7 +12,7 @@
 
 ## Web 认证
 
-本地模式通过数据目录中的一次性引导令牌创建管理员。服务使用 Argon2id 保存密码哈希，登录使用 TOTP 或一次性恢复码。管理员恢复通过本机维护命令办理。OIDC 模式通过 Discovery、Authorization Code + PKCE S256、`state`（与发起浏览器的短期事务 Cookie 常量时间绑定，仅在校验非空授权码与匹配浏览器绑定后一次性消费）、`nonce`、JWKS 和令牌声明验证身份，首次登录按签发者与 subject 建立用户映射。可通过 `MAILX_OIDC_ALLOWED_SUBS` 限制允许登录的 subject。
+本地模式通过数据目录中的一次性引导令牌创建管理员。服务使用 Argon2id 保存密码哈希，登录使用 TOTP 或一次性恢复码。管理员恢复通过本机维护命令办理。OIDC 模式通过 Discovery、Authorization Code + PKCE S256、`state`（与发起浏览器的短期事务 Cookie 常量时间绑定，仅在校验非空授权码与匹配浏览器绑定后一次性消费并清理该事务 Cookie）、`nonce`、JWKS 和令牌声明验证身份，首次登录按签发者与 subject 建立用户映射。可通过 `MAILX_OIDC_ALLOWED_SUBS` 限制允许登录的 subject。
 
 主站通过 HttpOnly、SameSite=Lax Cookie 持有可撤销服务端会话，HTTPS 时启用 Secure。写请求校验 Origin 和 CSRF 令牌，业务请求通过会话查找租户。浏览器 Web 登录、邮箱供应商授权与远程 MCP 授权各自使用独立凭据。
 

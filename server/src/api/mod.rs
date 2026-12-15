@@ -624,12 +624,18 @@ async fn auth_oidc_callback(
 
     let browser_token = extract_cookie(&headers, OIDC_TX_COOKIE_NAME);
 
-    // Consume state even on upstream error so pending transaction cannot be replayed.
+    // Consume state even on upstream error so pending transaction cannot be replayed,
+    // but only clear the browser tx cookie when this request actually matched and
+    // consumed the bound transaction.
     if let Some(err_code) = query.error.as_deref().filter(|s| !s.is_empty()) {
+        let mut tx_consumed = false;
         if let Some(st) = query.state {
-            let _ = state
+            tx_consumed = state
                 .run_auth(move |auth| auth.consume_oidc_tx_bound(&st, browser_token.as_deref()))
-                .await;
+                .await
+                .ok()
+                .flatten()
+                .is_some();
         }
         let encoded_query = {
             let mut form = url::form_urlencoded::Serializer::new(String::new());
@@ -637,10 +643,12 @@ async fn auth_oidc_callback(
             form.finish()
         };
         let _ = &query.error_description;
-        return attach_clear_oidc_tx_cookie(
-            redirect_found(&format!("/?{encoded_query}")),
-            state.config.cookie_secure,
-        );
+        let resp = redirect_found(&format!("/?{encoded_query}"));
+        return if tx_consumed {
+            attach_clear_oidc_tx_cookie(resp, state.config.cookie_secure)
+        } else {
+            resp
+        };
     }
 
     let raw_code = query.code.as_deref().unwrap_or("");
@@ -650,11 +658,13 @@ async fn auth_oidc_callback(
         .await
     {
         Ok(v) => v,
-        Err(_) => {
-            return attach_clear_oidc_tx_cookie(
-                redirect_found("/?auth_error=oidc_verification_failed"),
-                state.config.cookie_secure,
-            );
+        Err(err) => {
+            let resp = redirect_found("/?auth_error=oidc_verification_failed");
+            return if err.tx_consumed {
+                attach_clear_oidc_tx_cookie(resp, state.config.cookie_secure)
+            } else {
+                resp
+            };
         }
     };
 

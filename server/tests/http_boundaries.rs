@@ -541,3 +541,161 @@ fn handlers_do_not_call_the_auth_store_directly() {
         offenders.join("\n")
     );
 }
+
+#[tokio::test]
+async fn oidc_callback_only_clears_tx_cookie_when_bound_state_is_consumed() {
+    let data = tempfile::tempdir().expect("temp data dir");
+    let data_dir = data.path().to_string_lossy().into_owned();
+    let config = ServerConfig::from_lookup(|key| {
+        let value = match key {
+            "MAILX_DATA_DIR" => data_dir.clone(),
+            "MAILX_MASTER_KEY" => "ab".repeat(32),
+            "MAILX_PUBLIC_ORIGIN" => PUBLIC_ORIGIN.to_owned(),
+            "MAILX_BODY_ORIGIN" => BODY_ORIGIN.to_owned(),
+            "MAILX_OIDC_ISSUER" => "http://127.0.0.1:1".to_owned(),
+            "MAILX_OIDC_CLIENT_ID" => "mailx-web".to_owned(),
+            _ => return None,
+        };
+        Some(value)
+    })
+    .expect("oidc test config is valid");
+    let state = AppState::new(config).expect("app state opens");
+    let app = mailx_server::api::router(Arc::clone(&state));
+
+    let send_callback = |uri: &str, cookie: Option<&str>| {
+        let app = app.clone();
+        let uri = uri.to_owned();
+        let cookie = cookie.map(str::to_owned);
+        async move {
+            let mut builder = Request::builder().uri(uri);
+            if let Some(cookie) = cookie {
+                builder = builder.header(header::COOKIE, cookie);
+            }
+            app.oneshot(builder.body(Body::empty()).expect("request builds"))
+                .await
+                .expect("router answers")
+        }
+    };
+    let clears_oidc_tx_cookie = |response: &Response| {
+        response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|v| {
+                v.to_str().is_ok_and(|raw| {
+                    raw.starts_with(&format!("{}=", mailx_server::auth::OIDC_TX_COOKIE_NAME))
+                        && raw.contains("Max-Age=0")
+                })
+            })
+    };
+
+    state
+        .run_auth(|auth| {
+            auth.save_oidc_tx_bound(
+                "st-live",
+                "nonce-1",
+                "verifier-1",
+                "/?view=inbox",
+                Some("browser-tok-live"),
+            )
+        })
+        .await
+        .expect("pending oidc state saves");
+
+    // 1. Unbound link-preview request (no cookie) must neither burn state nor clear tx cookie.
+    let preview = send_callback(
+        "/api/v1/auth/oidc/callback?code=preview&state=st-live",
+        None,
+    )
+    .await;
+    assert_eq!(preview.status(), StatusCode::FOUND);
+    assert!(!clears_oidc_tx_cookie(&preview));
+
+    // 2. Same-browser empty-code callback carrying the live tx cookie must not wipe the cookie.
+    let live_cookie = format!(
+        "{}=browser-tok-live",
+        mailx_server::auth::OIDC_TX_COOKIE_NAME
+    );
+    let empty_code = send_callback(
+        "/api/v1/auth/oidc/callback?code=&state=st-live",
+        Some(&live_cookie),
+    )
+    .await;
+    assert_eq!(empty_code.status(), StatusCode::FOUND);
+    assert!(!clears_oidc_tx_cookie(&empty_code));
+
+    // 3. Same-browser stale-tab or forged-state callback / error redirect must not wipe live cookie.
+    let stale_tab = send_callback(
+        "/api/v1/auth/oidc/callback?code=abc&state=st-other",
+        Some(&live_cookie),
+    )
+    .await;
+    assert_eq!(stale_tab.status(), StatusCode::FOUND);
+    assert!(!clears_oidc_tx_cookie(&stale_tab));
+
+    let forged_err = send_callback(
+        "/api/v1/auth/oidc/callback?error=access_denied&state=st-other",
+        Some(&live_cookie),
+    )
+    .await;
+    assert_eq!(forged_err.status(), StatusCode::FOUND);
+    assert!(!clears_oidc_tx_cookie(&forged_err));
+
+    let wrong_cookie = format!("{}=wrong", mailx_server::auth::OIDC_TX_COOKIE_NAME);
+    let wrong_cookie_err = send_callback(
+        "/api/v1/auth/oidc/callback?error=access_denied&state=st-live",
+        Some(&wrong_cookie),
+    )
+    .await;
+    assert_eq!(wrong_cookie_err.status(), StatusCode::FOUND);
+    assert!(!clears_oidc_tx_cookie(&wrong_cookie_err));
+
+    // 4. Legitimate initiating browser with matching cookie and non-empty code consumes `st-live`
+    // and clears `mailx_oidc_tx`, even when downstream discovery against 127.0.0.1:1 fails.
+    let consumed_resp = send_callback(
+        "/api/v1/auth/oidc/callback?code=real-code&state=st-live",
+        Some(&live_cookie),
+    )
+    .await;
+    assert_eq!(consumed_resp.status(), StatusCode::FOUND);
+    assert!(clears_oidc_tx_cookie(&consumed_resp));
+    let replay = state
+        .run_auth(|auth| auth.consume_oidc_tx_bound("st-live", Some("browser-tok-live")))
+        .await
+        .expect("auth query succeeds");
+    assert!(replay.is_none(), "bound state must have been consumed once");
+
+    // 5. Upstream IdP error callback carrying the matching cookie consumes the bound state and
+    // clears `mailx_oidc_tx`.
+    state
+        .run_auth(|auth| {
+            auth.save_oidc_tx_bound(
+                "st-err",
+                "nonce-2",
+                "verifier-2",
+                "/",
+                Some("browser-tok-err"),
+            )
+        })
+        .await
+        .expect("second oidc state saves");
+    let err_cookie = format!(
+        "{}=browser-tok-err",
+        mailx_server::auth::OIDC_TX_COOKIE_NAME
+    );
+    let matching_err = send_callback(
+        "/api/v1/auth/oidc/callback?error=access_denied&state=st-err",
+        Some(&err_cookie),
+    )
+    .await;
+    assert_eq!(matching_err.status(), StatusCode::FOUND);
+    assert!(clears_oidc_tx_cookie(&matching_err));
+    let replay_err = state
+        .run_auth(|auth| auth.consume_oidc_tx_bound("st-err", Some("browser-tok-err")))
+        .await
+        .expect("auth query succeeds");
+    assert!(
+        replay_err.is_none(),
+        "upstream error with matching browser cookie must consume bound state"
+    );
+}
