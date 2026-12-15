@@ -7,18 +7,26 @@ use super::{MAX_DATA_IMAGE_URL_BYTES, MAX_INLINE_IMAGE_BYTES, RenderError};
 
 pub(crate) const MAX_IMAGE_DIMENSION: u32 = 32_768;
 /// 36 megapixels: accommodates mobile long screenshots (e.g. 1080×32000) and 8K
-/// imagery while still rejecting 8192×8192 (67.1 MP) decompression bombs.
+/// imagery for zero-allocation browser-native passthrough while still rejecting
+/// 8192×8192 (67.1 MP) decompression bombs.
 const MAX_IMAGE_PIXELS: u64 = 36_000_000;
-const MAX_DECODED_IMAGE_BYTES: u64 = MAX_IMAGE_PIXELS * 4;
+/// 16 megapixels / 64 MiB RGBA buffer for software fallback decoders (TIFF,
+/// TGA, PNM, QOI, DDS, HDR, Farbfeld), keeping 4 concurrent decode workers
+/// bounded.
+const MAX_FALLBACK_PIXELS: u64 = 16 * 1024 * 1024;
+const MAX_DECODED_IMAGE_BYTES: u64 = MAX_FALLBACK_PIXELS * 4;
 const MAX_REMOTE_IMAGE_INPUT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REMOTE_IMAGE_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SVG_BYTES: usize = 1024 * 1024;
+const MAX_SVG_EXPANDED_NODES: usize = 20_000;
+const MAX_DATA_SVG_EXPANDED_NODES: usize = 4_000;
+pub(super) const MAX_DATA_TRANSCODES: usize = 16;
 
 /// A validated passive image ready to serve to the reader or preview UI.
 ///
-/// Browser-native raster formats (PNG/APNG, JPEG, GIF, WebP, AVIF, HEIC/HEIF,
-/// BMP, ICO) keep their original format and animations without re-encoding to
-/// PNG. Non-native raster formats (TIFF, TGA, PNM, QOI, DDS, HDR, Farbfeld) and
+/// Browser-native raster formats (PNG/APNG, JPEG, GIF, WebP, AVIF, BMP, ICO)
+/// keep their original format and animations without re-encoding to PNG.
+/// Non-native raster formats (TIFF, TGA, PNM, QOI, DDS, HDR, Farbfeld) and
 /// SVG vectors are converted to bounded static PNGs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct InlineImage {
@@ -81,10 +89,14 @@ pub(crate) fn sniff_upload_image_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Leading-byte format recognition for every passive image MIME that our disk
-/// cache may store and read back.
-pub(crate) fn sniff_cached_image_mime(bytes: &[u8]) -> Option<&'static str> {
-    sniff_upload_image_mime(bytes).or_else(|| sniff_isobmff_mime(bytes))
+/// Structurally verifies cached image bytes against their stored MIME type
+/// without allowing trailing bytes or allocating a copy.
+pub(crate) fn validate_cached_image(bytes: &[u8], mime: &str) -> bool {
+    let Some(expected) = sniff_upload_image_mime(bytes) else {
+        return false;
+    };
+    expected == mime
+        && validate_native_slice(bytes, expected).is_ok_and(|clean| clean.len() == bytes.len())
 }
 
 /// Structurally verified image sniffing for regular attachment content-type
@@ -174,7 +186,7 @@ pub fn decode_remote_raster(bytes: &[u8]) -> Result<InlineImage, RenderError> {
     if bytes.len() > MAX_REMOTE_IMAGE_INPUT_BYTES {
         return Err(RenderError::TooLarge);
     }
-    if let Some(mime) = sniff_cached_image_mime(bytes) {
+    if let Some(mime) = sniff_upload_image_mime(bytes) {
         return validate_native(bytes, mime);
     }
     decode_fallback_raster(
@@ -205,7 +217,7 @@ fn decode_any_image(
     if bytes.len() > input_limit {
         return Err(RemoteDecodeError::TooLarge);
     }
-    if let Some(mime) = sniff_cached_image_mime(bytes) {
+    if let Some(mime) = sniff_upload_image_mime(bytes) {
         return validate_native(bytes, mime).map_err(RemoteDecodeError::from);
     }
     if fallback_raster_format(bytes).is_some() {
@@ -215,17 +227,21 @@ fn decode_any_image(
     rasterize_svg(bytes, output_limit)
 }
 
+fn validate_native_slice<'a>(bytes: &'a [u8], mime: &'static str) -> Result<&'a [u8], RenderError> {
+    match mime {
+        "image/jpeg" => validate_jpeg(bytes),
+        "image/png" => validate_png(bytes),
+        "image/gif" => validate_gif(bytes),
+        "image/webp" => validate_webp(bytes),
+        "image/bmp" => validate_bmp(bytes),
+        "image/x-icon" => validate_ico(bytes),
+        "image/avif" => validate_isobmff(bytes).map(|(_, clean)| clean),
+        _ => Err(RenderError::InvalidImage),
+    }
+}
+
 fn validate_native(bytes: &[u8], mime: &'static str) -> Result<InlineImage, RenderError> {
-    let clean = match mime {
-        "image/jpeg" => validate_jpeg(bytes)?,
-        "image/png" => validate_png(bytes)?,
-        "image/gif" => validate_gif(bytes)?,
-        "image/webp" => validate_webp(bytes)?,
-        "image/bmp" => validate_bmp(bytes)?,
-        "image/x-icon" => validate_ico(bytes)?,
-        "image/avif" | "image/heic" | "image/heif" => validate_isobmff(bytes)?.1,
-        _ => return Err(RenderError::InvalidImage),
-    };
+    let clean = validate_native_slice(bytes, mime)?;
     Ok(InlineImage {
         bytes: clean.to_vec(),
         mime_type: mime.to_owned(),
@@ -267,6 +283,9 @@ fn decode_fallback_raster(
     let mut decoder = reader.into_decoder().map_err(image_error)?;
     let (width, height) = decoder.dimensions();
     check_dimensions(width, height)?;
+    if u64::from(width) * u64::from(height) > MAX_FALLBACK_PIXELS {
+        return Err(RenderError::TooLarge);
+    }
     limits.reserve(decoder.total_bytes()).map_err(image_error)?;
     decoder.set_limits(limits).map_err(image_error)?;
     let decoded = image::DynamicImage::from_decoder(decoder).map_err(image_error)?;
@@ -294,17 +313,137 @@ fn decode_fallback_raster(
 
 /// Rasterize static SVG shapes via `resvg` into a bounded PNG. Raw SVG XML
 /// never reaches the WebView; scripts, DTDs, external/local/data images, and
-/// fonts are not resolved. Expensive filter primitives and unbounded filter
-/// chains are rejected by inspecting the parsed `usvg::Tree`.
+/// fonts are not resolved. Expensive filter primitives, unbounded `<pattern>`
+/// tiles, and `<use>` tree expansion bombs are rejected by walking the entire
+/// expanded `usvg::Tree`.
 fn rasterize_svg(bytes: &[u8], output_limit: usize) -> Result<InlineImage, RemoteDecodeError> {
-    rasterize_svg_with_limits(bytes, MAX_SVG_BYTES, 4096, 4 * 1024 * 1024, output_limit)
+    rasterize_svg_with_limits(
+        bytes,
+        MAX_SVG_BYTES,
+        4096,
+        4 * 1024 * 1024,
+        MAX_SVG_EXPANDED_NODES,
+        output_limit,
+    )
+}
+
+struct SvgValidationState {
+    expanded_nodes: usize,
+    max_expanded_nodes: usize,
+    filters: usize,
+    primitives: usize,
+    pattern_uses: usize,
+}
+
+impl SvgValidationState {
+    fn visit_node(&mut self) -> Result<(), RemoteDecodeError> {
+        self.expanded_nodes += 1;
+        if self.expanded_nodes > self.max_expanded_nodes {
+            return Err(RemoteDecodeError::TooLarge);
+        }
+        Ok(())
+    }
+}
+
+fn validate_svg_paint(
+    paint: &resvg::usvg::Paint,
+    transform: resvg::tiny_skia::Transform,
+    depth: usize,
+    state: &mut SvgValidationState,
+) -> Result<(), RemoteDecodeError> {
+    use resvg::{tiny_skia, usvg::Paint};
+
+    const MAX_PATTERN_USES: usize = 32;
+    const MAX_PATTERN_SIDE: f32 = 2048.0;
+    const MAX_PATTERN_PIXELS: f32 = 1_048_576.0;
+
+    if let Paint::Pattern(pattern) = paint {
+        state.pattern_uses += 1;
+        if state.pattern_uses > MAX_PATTERN_USES {
+            return Err(RemoteDecodeError::InvalidImage);
+        }
+        let rect = pattern.rect();
+        let (sx, sy) = transform.pre_concat(pattern.transform()).get_scale();
+        if !rect.width().is_finite()
+            || !rect.height().is_finite()
+            || !sx.is_finite()
+            || !sy.is_finite()
+        {
+            return Err(RemoteDecodeError::InvalidImage);
+        }
+        let scaled_w = rect.width() * sx;
+        let scaled_h = rect.height() * sy;
+        if !scaled_w.is_finite() || !scaled_h.is_finite() {
+            return Err(RemoteDecodeError::InvalidImage);
+        }
+        if rect.width() > MAX_PATTERN_SIDE
+            || rect.height() > MAX_PATTERN_SIDE
+            || rect.width() * rect.height() > MAX_PATTERN_PIXELS
+            || scaled_w > MAX_PATTERN_SIDE
+            || scaled_h > MAX_PATTERN_SIDE
+            || scaled_w * scaled_h > MAX_PATTERN_PIXELS
+        {
+            return Err(RemoteDecodeError::TooLarge);
+        }
+        validate_svg_group(
+            pattern.root(),
+            tiny_skia::Transform::from_scale(sx, sy),
+            depth + 1,
+            state,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_svg_clip_path(
+    clip: &resvg::usvg::ClipPath,
+    transform: resvg::tiny_skia::Transform,
+    depth: usize,
+    state: &mut SvgValidationState,
+) -> Result<(), RemoteDecodeError> {
+    const MAX_TREE_DEPTH: usize = 32;
+    if depth > MAX_TREE_DEPTH {
+        return Err(RemoteDecodeError::InvalidImage);
+    }
+    state.visit_node()?;
+    validate_svg_group(clip.root(), transform, depth + 1, state)?;
+    if let Some(nested) = clip.clip_path() {
+        validate_svg_clip_path(nested, transform, depth + 1, state)?;
+    }
+    Ok(())
+}
+
+fn validate_svg_mask(
+    mask: &resvg::usvg::Mask,
+    transform: resvg::tiny_skia::Transform,
+    depth: usize,
+    state: &mut SvgValidationState,
+) -> Result<(), RemoteDecodeError> {
+    const MAX_TREE_DEPTH: usize = 32;
+    const MAX_MASK_PIXELS: f32 = 4_194_304.0;
+    if depth > MAX_TREE_DEPTH {
+        return Err(RemoteDecodeError::InvalidImage);
+    }
+    state.visit_node()?;
+    let rect = mask.rect();
+    if !rect.width().is_finite() || !rect.height().is_finite() {
+        return Err(RemoteDecodeError::InvalidImage);
+    }
+    if rect.width() * rect.height() > MAX_MASK_PIXELS {
+        return Err(RemoteDecodeError::TooLarge);
+    }
+    validate_svg_group(mask.root(), transform, depth + 1, state)?;
+    if let Some(nested) = mask.mask() {
+        validate_svg_mask(nested, transform, depth + 1, state)?;
+    }
+    Ok(())
 }
 
 fn validate_svg_group(
     group: &resvg::usvg::Group,
+    parent_transform: resvg::tiny_skia::Transform,
     depth: usize,
-    filters: &mut usize,
-    primitives: &mut usize,
+    state: &mut SvgValidationState,
 ) -> Result<(), RemoteDecodeError> {
     use resvg::usvg::{Node, filter::Kind};
 
@@ -317,31 +456,45 @@ fn validate_svg_group(
     if depth > MAX_TREE_DEPTH {
         return Err(RemoteDecodeError::InvalidImage);
     }
+    state.visit_node()?;
+    let transform = parent_transform.pre_concat(group.transform());
+    let (sx, sy) = transform.get_scale();
     for filter in group.filters() {
-        *filters += 1;
-        if *filters > MAX_FILTERS {
+        state.filters += 1;
+        if state.filters > MAX_FILTERS {
             return Err(RemoteDecodeError::InvalidImage);
         }
         let rect = filter.rect();
+        if !rect.width().is_finite() || !rect.height().is_finite() {
+            return Err(RemoteDecodeError::InvalidImage);
+        }
         if rect.width() * rect.height() > MAX_FILTER_PIXELS {
             return Err(RemoteDecodeError::TooLarge);
         }
         for primitive in filter.primitives() {
-            *primitives += 1;
-            if *primitives > MAX_FILTER_PRIMITIVES {
+            state.primitives += 1;
+            if state.primitives > MAX_FILTER_PRIMITIVES {
                 return Err(RemoteDecodeError::InvalidImage);
             }
             match primitive.kind() {
                 Kind::GaussianBlur(fe) => {
-                    if fe.std_dev_x().get() > MAX_BLUR_STD_DEV
-                        || fe.std_dev_y().get() > MAX_BLUR_STD_DEV
+                    let dx = fe.std_dev_x().get();
+                    let dy = fe.std_dev_y().get();
+                    if dx > MAX_BLUR_STD_DEV
+                        || dy > MAX_BLUR_STD_DEV
+                        || dx * sx > MAX_BLUR_STD_DEV
+                        || dy * sy > MAX_BLUR_STD_DEV
                     {
                         return Err(RemoteDecodeError::InvalidImage);
                     }
                 }
                 Kind::DropShadow(fe) => {
-                    if fe.std_dev_x().get() > MAX_BLUR_STD_DEV
-                        || fe.std_dev_y().get() > MAX_BLUR_STD_DEV
+                    let dx = fe.std_dev_x().get();
+                    let dy = fe.std_dev_y().get();
+                    if dx > MAX_BLUR_STD_DEV
+                        || dy > MAX_BLUR_STD_DEV
+                        || dx * sx > MAX_BLUR_STD_DEV
+                        || dy * sy > MAX_BLUR_STD_DEV
                     {
                         return Err(RemoteDecodeError::InvalidImage);
                     }
@@ -367,16 +520,116 @@ fn validate_svg_group(
         }
     }
     if let Some(clip) = group.clip_path() {
-        validate_svg_group(clip.root(), depth + 1, filters, primitives)?;
+        validate_svg_clip_path(clip, transform, depth + 1, state)?;
     }
     if let Some(mask) = group.mask() {
-        validate_svg_group(mask.root(), depth + 1, filters, primitives)?;
+        validate_svg_mask(mask, transform, depth + 1, state)?;
     }
     for child in group.children() {
-        if let Node::Group(sub) = child {
-            validate_svg_group(sub, depth + 1, filters, primitives)?;
+        match child {
+            Node::Group(sub) => {
+                validate_svg_group(sub, transform, depth + 1, state)?;
+            }
+            Node::Path(path) => {
+                state.visit_node()?;
+                if let Some(fill) = path.fill() {
+                    validate_svg_paint(fill.paint(), transform, depth + 1, state)?;
+                }
+                if let Some(stroke) = path.stroke() {
+                    validate_svg_paint(stroke.paint(), transform, depth + 1, state)?;
+                }
+            }
+            Node::Text(text) => {
+                validate_svg_group(text.flattened(), transform, depth + 1, state)?;
+            }
+            Node::Image(_) => {
+                return Err(RemoteDecodeError::InvalidImage);
+            }
         }
     }
+    Ok(())
+}
+
+fn check_svg_xml_expansion(
+    xml: &resvg::usvg::roxmltree::Document<'_>,
+    max_expanded_nodes: usize,
+) -> Result<(), RemoteDecodeError> {
+    use std::collections::HashMap;
+
+    const MAX_EXPANDED_XML_DEPTH: usize = 64;
+
+    let mut id_map: HashMap<&str, resvg::usvg::roxmltree::Node<'_, '_>> = HashMap::new();
+    for node in xml.descendants().filter(|n| n.is_element()) {
+        if let Some(id) = node.attribute("id").filter(|id| !id.is_empty()) {
+            id_map.entry(id).or_insert(node);
+        }
+    }
+
+    fn visit<'a, 'input>(
+        node: resvg::usvg::roxmltree::Node<'a, 'input>,
+        depth: usize,
+        max_expanded_nodes: usize,
+        id_map: &HashMap<&str, resvg::usvg::roxmltree::Node<'a, 'input>>,
+        memo: &mut HashMap<usize, Option<(usize, usize)>>,
+    ) -> Result<(usize, usize), RemoteDecodeError> {
+        if depth > MAX_EXPANDED_XML_DEPTH {
+            return Err(RemoteDecodeError::InvalidImage);
+        }
+        let key = node.range().start;
+        if let Some(&entry) = memo.get(&key) {
+            return match entry {
+                Some((cached_count, cached_height)) => {
+                    if depth + cached_height > MAX_EXPANDED_XML_DEPTH {
+                        return Err(RemoteDecodeError::InvalidImage);
+                    }
+                    Ok((cached_count, cached_height))
+                }
+                None => Err(RemoteDecodeError::InvalidImage),
+            };
+        }
+        memo.insert(key, None);
+
+        let mut count = 1usize;
+        let mut max_child_height = 0usize;
+        for child in node.children().filter(|n| n.is_element()) {
+            let (child_count, child_height) =
+                visit(child, depth + 1, max_expanded_nodes, id_map, memo)?;
+            count = count
+                .checked_add(child_count)
+                .filter(|&total| total <= max_expanded_nodes)
+                .ok_or(RemoteDecodeError::TooLarge)?;
+            max_child_height = max_child_height.max(child_height + 1);
+        }
+
+        if node.tag_name().name() == "use"
+            && let Some(target_id) = node
+                .attributes()
+                .find(|attr| attr.name() == "href")
+                .map(|attr| attr.value().trim())
+                .and_then(|value| value.strip_prefix('#'))
+            && let Some(&target) = id_map.get(target_id)
+        {
+            let (target_count, target_height) =
+                visit(target, depth + 1, max_expanded_nodes, id_map, memo)?;
+            count = count
+                .checked_add(target_count)
+                .filter(|&total| total <= max_expanded_nodes)
+                .ok_or(RemoteDecodeError::TooLarge)?;
+            max_child_height = max_child_height.max(target_height + 1);
+        }
+
+        memo.insert(key, Some((count, max_child_height)));
+        Ok((count, max_child_height))
+    }
+
+    let mut memo = HashMap::new();
+    let _ = visit(
+        xml.root_element(),
+        0,
+        max_expanded_nodes,
+        &id_map,
+        &mut memo,
+    )?;
     Ok(())
 }
 
@@ -385,6 +638,7 @@ fn rasterize_svg_with_limits(
     max_input_bytes: usize,
     max_side: u32,
     max_pixels: u64,
+    max_expanded_nodes: usize,
     output_limit: usize,
 ) -> Result<InlineImage, RemoteDecodeError> {
     use resvg::{tiny_skia, usvg};
@@ -417,6 +671,7 @@ fn rasterize_svg_with_limits(
     if xml.descendants().any(|node| node.ancestors().count() > 32) {
         return Err(RemoteDecodeError::InvalidImage);
     }
+    check_svg_xml_expansion(&xml, max_expanded_nodes)?;
     let options = usvg::Options {
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_string: Box::new(|_, _| None),
@@ -434,9 +689,14 @@ fn rasterize_svg_with_limits(
     {
         return Err(RemoteDecodeError::TooLarge);
     }
-    let mut filter_count = 0usize;
-    let mut primitive_count = 0usize;
-    validate_svg_group(tree.root(), 0, &mut filter_count, &mut primitive_count)?;
+    let mut state = SvgValidationState {
+        expanded_nodes: 0,
+        max_expanded_nodes,
+        filters: 0,
+        primitives: 0,
+        pattern_uses: 0,
+    };
+    validate_svg_group(tree.root(), tiny_skia::Transform::identity(), 0, &mut state)?;
     let mut pixmap =
         tiny_skia::Pixmap::new(size.width(), size.height()).ok_or(RemoteDecodeError::TooLarge)?;
     resvg::render(
@@ -828,35 +1088,23 @@ fn sniff_isobmff_mime(bytes: &[u8]) -> Option<&'static str> {
     }
     let payload = &bytes[payload_start..end];
     let major = &payload[..4];
-    // Require the major brand itself to be an image/image-sequence brand so
-    // MP4/QuickTime videos (`isom`, `mp42`, `qt  `) carrying `hevc` or `mif1`
-    // as a compatible brand are never misidentified as images.
-    if !matches!(
-        major,
-        b"avif" | b"avis" | b"heic" | b"heix" | b"hevc" | b"hevx" | b"heif" | b"mif1" | b"msf1"
-    ) {
+    // Only recognize AVIF (`avif`/`avis`), which renders natively across
+    // WKWebView, WebView2, and WebKitGTK. Require the major brand to be an
+    // AVIF/HEIF image container brand so MP4/QuickTime videos (`isom`, `mp42`,
+    // `qt  `) are never misidentified as images. HEIC/HEIF (`heic`/`heix`/
+    // `hevc`/`heif` without AVIF) is intentionally excluded because Windows
+    // WebView2 and Linux WebKitGTK cannot render HEIC in `<img>`.
+    if !matches!(major, b"avif" | b"avis" | b"mif1" | b"msf1") {
         return None;
     }
-    let mut is_avif = false;
-    let mut is_heic = false;
-    let mut is_heif = false;
-    for brand in std::iter::once(major).chain(payload[8..].chunks_exact(4)) {
-        match brand {
-            b"avif" | b"avis" => is_avif = true,
-            b"heic" | b"heix" | b"hevc" | b"hevx" => is_heic = true,
-            b"heif" | b"mif1" | b"msf1" => is_heif = true,
-            _ => {}
-        }
-    }
-    if is_avif {
-        Some("image/avif")
-    } else if is_heic {
-        Some("image/heic")
-    } else if is_heif {
-        Some("image/heif")
-    } else {
-        None
-    }
+    let is_avif = std::iter::once(major)
+        .chain(payload[8..].chunks_exact(4))
+        .any(|brand| matches!(brand, b"avif" | b"avis"));
+    is_avif.then_some("image/avif")
+}
+
+fn is_valid_isobmff_box_type(kind: &[u8; 4]) -> bool {
+    kind.iter().all(|&b| b.is_ascii_graphic() || b == b' ')
 }
 
 fn validate_isobmff_moov(moov: &[u8]) -> Result<usize, RenderError> {
@@ -949,7 +1197,26 @@ fn validate_isobmff(bytes: &[u8]) -> Result<(&'static str, &[u8]), RenderError> 
     let mut ispe_count = 0usize;
     let mut track_dim_count = 0usize;
 
-    while let Some((kind, payload_start, end)) = next_isobmff_box(bytes, offset)? {
+    while offset < bytes.len() {
+        let complete =
+            saw_pixels && ((saw_meta && ispe_count > 0) || (saw_moov && track_dim_count > 0));
+        let Some((kind, payload_start, end)) = (match next_isobmff_box(bytes, offset) {
+            Ok(Some((kind, payload_start, end))) => {
+                // Once a complete image container (`meta`+`ispe` or `moov`+track
+                // dimensions plus `mdat`/`idat`) has already been validated,
+                // trim any trailing non-box bytes or unbounded trailing box.
+                let raw_size = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
+                if complete && (!is_valid_isobmff_box_type(&kind) || raw_size == 0) {
+                    break;
+                }
+                Some((kind, payload_start, end))
+            }
+            Ok(None) => None,
+            Err(_) if complete => break,
+            Err(error) => return Err(error),
+        }) else {
+            break;
+        };
         match &kind {
             b"mdat" => {
                 if end > payload_start {
@@ -1084,7 +1351,7 @@ fn validate_ico(bytes: &[u8]) -> Result<&[u8], RenderError> {
     if dir_end > bytes.len() {
         return Err(RenderError::InvalidImage);
     }
-    let mut max_end = dir_end;
+    let mut ranges = Vec::with_capacity(count);
     for index in 0..count {
         let entry = &bytes[6 + index * 16..6 + (index + 1) * 16];
         let size = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
@@ -1093,7 +1360,17 @@ fn validate_ico(bytes: &[u8]) -> Result<&[u8], RenderError> {
             .checked_add(size)
             .filter(|&end| size >= 16 && offset >= dir_end && end <= bytes.len())
             .ok_or(RenderError::InvalidImage)?;
-        max_end = max_end.max(end);
+        ranges.push((offset, end));
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    for pair in ranges.windows(2) {
+        if pair[0].1 > pair[1].0 {
+            return Err(RenderError::InvalidImage);
+        }
+    }
+    let max_end = ranges.last().map_or(dir_end, |&(_, end)| end);
+    for (offset, end) in ranges {
         let sub = &bytes[offset..end];
         if sub.starts_with(b"\x89PNG\r\n\x1a\n") {
             validate_png(sub)?;
@@ -1151,7 +1428,13 @@ impl Write for BoundedOutput {
     }
 }
 
+#[cfg(test)]
 pub(super) fn data_url(value: &str) -> Option<String> {
+    let mut transcodes = MAX_DATA_TRANSCODES;
+    data_url_with_budget(value, &mut transcodes)
+}
+
+pub(super) fn data_url_with_budget(value: &str, transcode_remaining: &mut usize) -> Option<String> {
     if value.len() > MAX_DATA_IMAGE_URL_BYTES || !value.get(..5)?.eq_ignore_ascii_case("data:") {
         return None;
     }
@@ -1174,18 +1457,31 @@ pub(super) fn data_url(value: &str) -> Option<String> {
     } else {
         percent_decode(data)?
     };
-    let image = if let Some(mime) = sniff_cached_image_mime(&bytes) {
+    let image = if let Some(mime) = sniff_upload_image_mime(&bytes) {
         validate_native(&bytes, mime).ok()?
     } else if fallback_raster_format(&bytes).is_some() {
+        if *transcode_remaining == 0 {
+            return None;
+        }
+        *transcode_remaining -= 1;
         decode_fallback_raster(&bytes, MAX_DATA_IMAGE_URL_BYTES, MAX_DATA_IMAGE_URL_BYTES).ok()?
     } else {
+        let looks_like_xml = std::str::from_utf8(&bytes).is_ok_and(|text| {
+            text.trim_start_matches(['\u{feff}', ' ', '\r', '\n', '\t'])
+                .starts_with('<')
+        });
+        if !looks_like_xml || *transcode_remaining == 0 {
+            return None;
+        }
+        *transcode_remaining -= 1;
         // `data:` SVG runs synchronously during HTML sanitization, so apply a
-        // tighter input/pixel budget than async remote/cid SVG rasterization.
+        // tighter input/pixel/node budget than async remote/cid SVG rasterization.
         rasterize_svg_with_limits(
             &bytes,
             256 * 1024,
-            2048,
-            2 * 1024 * 1024,
+            1024,
+            1024 * 1024,
+            MAX_DATA_SVG_EXPANDED_NODES,
             MAX_DATA_IMAGE_URL_BYTES,
         )
         .ok()?
@@ -1410,18 +1706,35 @@ mod remote_tests {
     }
 
     #[test]
-    fn avif_and_heic_isobmff_containers_are_validated_and_passed_through() {
+    fn avif_isobmff_containers_validate_trim_and_exclude_heic() {
         let avif = synthetic_isobmff(b"avif", 640, 480);
         let decoded = decode_remote_image(&avif).unwrap();
         assert_eq!(decoded.mime_type, "image/avif");
         assert_eq!(decoded.bytes, avif);
         assert_eq!(sniff_upload_image_mime(&avif), Some("image/avif"));
         assert!(validate_upload(&avif, "image/avif").is_ok());
+        assert!(validate_cached_image(&avif, "image/avif"));
 
+        // M1: Trailing non-box junk and short padding after a complete AVIF are trimmed cleanly.
+        for trailer in [
+            b"<script>trailing()</script>".as_slice(),
+            b"12345".as_slice(),
+        ] {
+            let mut with_trailer = avif.clone();
+            with_trailer.extend_from_slice(trailer);
+            let cleaned = decode_remote_image(&with_trailer).unwrap();
+            assert_eq!(cleaned.mime_type, "image/avif");
+            assert_eq!(cleaned.bytes, avif);
+            assert!(!validate_cached_image(&with_trailer, "image/avif"));
+        }
+
+        // M2: HEIC/HEIF does not render on Windows WebView2 / Linux WebKitGTK and
+        // must report UnsupportedType rather than passing through silently.
         let heic = synthetic_isobmff(b"heic", 1200, 900);
-        let decoded = decode_remote_image(&heic).unwrap();
-        assert_eq!(decoded.mime_type, "image/heic");
-        assert_eq!(decoded.bytes, heic);
+        assert_eq!(
+            decode_remote_image(&heic).err(),
+            Some(RemoteDecodeError::UnsupportedType)
+        );
         assert_eq!(sniff_upload_image_mime(&heic), None);
         assert!(validate_upload(&heic, "image/heic").is_err());
 
@@ -1457,7 +1770,7 @@ mod remote_tests {
             Some(RemoteDecodeError::TooLarge)
         );
 
-        // MP4 video (`mp42` major brand with `hevc` compatible brand) is never misidentified as HEIC.
+        // MP4 video (`mp42` major brand with `hevc` compatible brand) is never misidentified.
         let mp4 = synthetic_isobmff(b"mp42", 1920, 1080);
         assert_eq!(sniff_isobmff_mime(&mp4), None);
         assert_eq!(sniff_attachment_image_mime(&mp4), None);
@@ -1485,6 +1798,36 @@ mod remote_tests {
         let cleaned = validate(&ico_trailing, "image/x-icon").unwrap();
         assert_eq!(cleaned.mime_type, "image/x-icon");
         assert_eq!(cleaned.bytes, ico);
+
+        // M4: ICO with 256 duplicate directory entries pointing to one PNG
+        // validates once in O(bytes), while partially overlapping ranges fail.
+        let png_payload = encoded(ImageFormat::Png, 4, 4);
+        let dir_end = 6 + 256 * 16;
+        let mut dup_ico = Vec::with_capacity(dir_end + png_payload.len());
+        dup_ico.extend_from_slice(&[0x00, 0x00, 0x01, 0x00]);
+        dup_ico.extend_from_slice(&256u16.to_le_bytes());
+        for _ in 0..256 {
+            dup_ico.extend_from_slice(&[4, 4, 0, 0, 1, 0, 32, 0]);
+            dup_ico.extend_from_slice(&(png_payload.len() as u32).to_le_bytes());
+            dup_ico.extend_from_slice(&(dir_end as u32).to_le_bytes());
+        }
+        dup_ico.extend_from_slice(&png_payload);
+        assert_eq!(validate(&dup_ico, "image/x-icon").unwrap().bytes, dup_ico);
+
+        let mut overlap_ico = Vec::new();
+        overlap_ico.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 2, 0]);
+        let overlap_dir_end = 6 + 2 * 16;
+        // Entry 0: [overlap_dir_end .. overlap_dir_end + png_len]
+        overlap_ico.extend_from_slice(&[4, 4, 0, 0, 1, 0, 32, 0]);
+        overlap_ico.extend_from_slice(&(png_payload.len() as u32).to_le_bytes());
+        overlap_ico.extend_from_slice(&(overlap_dir_end as u32).to_le_bytes());
+        // Entry 1: partially overlaps Entry 0 starting 4 bytes inside it.
+        overlap_ico.extend_from_slice(&[4, 4, 0, 0, 1, 0, 32, 0]);
+        overlap_ico.extend_from_slice(&(png_payload.len() as u32).to_le_bytes());
+        overlap_ico.extend_from_slice(&((overlap_dir_end + 4) as u32).to_le_bytes());
+        overlap_ico.extend_from_slice(&png_payload);
+        overlap_ico.extend_from_slice(&[0u8; 4]);
+        assert!(validate(&overlap_ico, "image/x-icon").is_err());
 
         // Plain text starting with "BM" and truncated uncompressed BMPs are rejected.
         assert_eq!(sniff_attachment_image_mime(b"BM25 ranking notes"), None);
@@ -1520,6 +1863,135 @@ mod remote_tests {
         .expect("folded data svg rasterizes");
         assert!(data.starts_with("data:image/png;base64,"));
         assert!(!data.contains("image/svg"));
+    }
+
+    #[test]
+    fn svg_rejects_pattern_filter_bypass_oversized_pattern_and_use_bomb() {
+        // B1: Expensive filter hidden inside a <pattern> paint server must be rejected.
+        let pattern_filter = br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+            <defs>
+                <filter id="slow"><feMorphology operator="dilate" radius="40"/></filter>
+                <pattern id="p" width="16" height="16" patternUnits="userSpaceOnUse">
+                    <rect width="16" height="16" fill="red" filter="url(#slow)"/>
+                </pattern>
+            </defs>
+            <rect width="64" height="64" fill="url(#p)"/>
+        </svg>"#;
+        assert_eq!(
+            decode_remote_image(pattern_filter).err(),
+            Some(RemoteDecodeError::InvalidImage)
+        );
+        assert!(validate(pattern_filter, "image/svg+xml").is_err());
+
+        // B1 (turbulence inside pattern stroke): also rejected.
+        let pattern_turbulence =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+            <defs>
+                <filter id="turb"><feTurbulence baseFrequency="0.05" numOctaves="4"/></filter>
+                <pattern id="p" width="16" height="16" patternUnits="userSpaceOnUse">
+                    <rect width="16" height="16" fill="blue" filter="url(#turb)"/>
+                </pattern>
+            </defs>
+            <rect width="64" height="64" fill="none" stroke="url(#p)" stroke-width="4"/>
+        </svg>"#;
+        assert_eq!(
+            decode_remote_image(pattern_turbulence).err(),
+            Some(RemoteDecodeError::InvalidImage)
+        );
+
+        // B2: Huge <pattern> tile (direct or via scale transform) must fail without OOM.
+        let huge_pattern = br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+            <defs>
+                <pattern id="big" width="8192" height="8192" patternUnits="userSpaceOnUse">
+                    <rect width="10" height="10" fill="green"/>
+                </pattern>
+            </defs>
+            <rect width="64" height="64" fill="url(#big)"/>
+        </svg>"#;
+        assert_eq!(
+            decode_remote_image(huge_pattern).err(),
+            Some(RemoteDecodeError::TooLarge)
+        );
+
+        let scaled_pattern = br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+            <defs>
+                <pattern id="scaled" width="64" height="64" patternUnits="userSpaceOnUse" patternTransform="scale(200)">
+                    <rect width="10" height="10" fill="green"/>
+                </pattern>
+            </defs>
+            <rect width="64" height="64" fill="url(#scaled)"/>
+        </svg>"#;
+        assert_eq!(
+            decode_remote_image(scaled_pattern).err(),
+            Some(RemoteDecodeError::TooLarge)
+        );
+
+        // B3: 16-level doubling <use> tree bomb (2^16 = 65,536 expanded nodes) must be rejected.
+        let mut use_bomb = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><rect id="u0" width="4" height="4" fill="red"/>"#,
+        );
+        for level in 1..=16 {
+            use_bomb.push_str(&format!(
+                r##"<g id="u{level}"><use href="#u{prev}"/><use href="#u{prev}"/></g>"##,
+                prev = level - 1
+            ));
+        }
+        use_bomb.push_str(r##"</defs><use href="#u16"/></svg>"##);
+        assert_eq!(
+            decode_remote_image(use_bomb.as_bytes()).err(),
+            Some(RemoteDecodeError::TooLarge)
+        );
+        assert!(validate(use_bomb.as_bytes(), "image/svg+xml").is_err());
+
+        // B3 (wide shallow fan-out): 8-level 10x <use> bomb (10^8 nodes at depth ~18)
+        // must be rejected before usvg::Tree::from_xmltree expands it.
+        let mut wide_bomb = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><rect id="w0" width="4" height="4" fill="red"/>"#,
+        );
+        for level in 1..=8 {
+            wide_bomb.push_str(&format!(r#"<g id="w{level}">"#));
+            for _ in 0..10 {
+                wide_bomb.push_str(&format!(r##"<use href="#w{prev}"/>"##, prev = level - 1));
+            }
+            wide_bomb.push_str("</g>");
+        }
+        wide_bomb.push_str(r##"</defs><use href="#w8"/></svg>"##);
+        assert_eq!(
+            decode_remote_image(wide_bomb.as_bytes()).err(),
+            Some(RemoteDecodeError::TooLarge)
+        );
+
+        // Safe small <pattern> still rasterizes cleanly.
+        let safe_pattern = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+            <defs>
+                <pattern id="ok" width="8" height="8" patternUnits="userSpaceOnUse">
+                    <rect width="4" height="4" fill="red"/>
+                </pattern>
+            </defs>
+            <rect width="16" height="16" fill="url(#ok)"/>
+        </svg>"#;
+        assert_eq!(
+            decode_remote_image(safe_pattern).unwrap().mime_type,
+            "image/png"
+        );
+
+        // Per-document `data:` transcode budget caps synchronous SVG/fallback transcodes
+        // without blocking lightweight native passthrough `data:` images.
+        let svg_uri = format!(
+            "data:image/svg+xml;base64,{}",
+            STANDARD.encode(safe_pattern)
+        );
+        let png_uri = format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(encoded(ImageFormat::Png, 2, 2))
+        );
+        let mut budget = MAX_DATA_TRANSCODES;
+        for _ in 0..MAX_DATA_TRANSCODES {
+            assert!(data_url_with_budget(&svg_uri, &mut budget).is_some());
+        }
+        assert_eq!(budget, 0);
+        assert!(data_url_with_budget(&svg_uri, &mut budget).is_none());
+        assert!(data_url_with_budget(&png_uri, &mut budget).is_some());
     }
 
     #[test]
@@ -1571,7 +2043,12 @@ mod remote_tests {
             );
         }
         // The dimensions fit individually, but allocating their pixel matrix
-        // exceeds the budget. No pixel payload is needed to reject this header.
+        // exceeds the Tier B fallback budget (16 MP / 64 MiB). No pixel payload
+        // is needed to reject these headers.
+        assert!(matches!(
+            decode_remote_raster(b"P6\n5000 5000\n255\n"),
+            Err(RenderError::TooLarge)
+        ));
         assert!(matches!(
             decode_remote_raster(b"P6\n8192 8192\n255\n"),
             Err(RenderError::TooLarge)

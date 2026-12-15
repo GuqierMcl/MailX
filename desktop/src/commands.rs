@@ -1202,8 +1202,9 @@ struct AttachmentImagePreviewArgs {
     attachment_id: String,
 }
 
-/// Returns a validated, static raster preview (JPEG or PNG) of an image
-/// attachment from the local raw copy for the in-app lightbox.
+/// Returns a validated passive preview (browser-native format or static PNG
+/// fallback) of an image attachment from the local raw copy for the in-app
+/// lightbox.
 #[tauri::command]
 pub(crate) async fn attachments_preview_image(
     window: WebviewWindow,

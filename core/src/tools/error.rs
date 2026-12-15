@@ -66,7 +66,7 @@ impl ToolErrorCode {
             Self::AttachmentTooLarge => "The attachments exceed the allowed size.",
             Self::TooManyAttachments => "The draft has too many attachments.",
             Self::UnsupportedImage => {
-                "Only PNG, JPEG, GIF, WebP, AVIF, BMP and ICO images can be used here."
+                "Only PNG/APNG, JPEG, GIF, WebP, AVIF, BMP and ICO images can be used here."
             }
             Self::FileUnavailable => "The attachment file could not be read.",
             Self::FileWriteFailed => "The attachment could not be exported.",

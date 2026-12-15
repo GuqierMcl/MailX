@@ -40,15 +40,33 @@ function sniffImage(bytes: Uint8Array): string | null {
   }
   if (bytes.length >= 16 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
     const boxSize = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0
-    if (boxSize === 0 || boxSize >= 16) {
-      const end = boxSize === 0 ? bytes.length : Math.min(bytes.length, boxSize)
+    let payloadStart = 0
+    let end = 0
+    if (boxSize === 0) {
+      payloadStart = 8
+      end = bytes.length
+    } else if (boxSize === 1) {
+      if (bytes.length >= 24) {
+        const hi = ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0
+        const lo = ((bytes[12] << 24) | (bytes[13] << 16) | (bytes[14] << 8) | bytes[15]) >>> 0
+        const largeSize = hi * 0x1_0000_0000 + lo
+        if (largeSize >= 24) {
+          payloadStart = 16
+          end = Math.min(bytes.length, largeSize)
+        }
+      }
+    } else if (boxSize >= 16) {
+      payloadStart = 8
+      end = Math.min(bytes.length, boxSize)
+    }
+    if (payloadStart > 0 && end >= payloadStart + 8) {
       const brandAt = (offset: number) => offset + 4 <= end
         ? String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3])
         : ''
-      const major = brandAt(8)
+      const major = brandAt(payloadStart)
       if (major === 'avif' || major === 'avis') return 'image/avif'
       if (major === 'mif1' || major === 'msf1') {
-        for (let offset = 16; offset + 4 <= end; offset += 4) {
+        for (let offset = payloadStart + 8; offset + 4 <= end; offset += 4) {
           const brand = brandAt(offset)
           if (brand === 'avif' || brand === 'avis') return 'image/avif'
         }

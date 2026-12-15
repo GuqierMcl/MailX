@@ -292,6 +292,11 @@ export function ImageLightbox<T extends LightboxImageItem>({
               src={state.url}
               alt={current?.label || t('mail:imagePreviewTitle')}
               onDoubleClick={() => setZoom((z) => (z === 1 ? 2 : 1))}
+              onError={() => {
+                if (requestKey) {
+                  setLoaded({ key: requestKey, kind: 'error', message: t('mail:unsupportedImageFormat') })
+                }
+              }}
               style={zoom === 1 ? undefined : { transform: `scale(${zoom})`, transformOrigin: 'center center' }}
               className={cn(
                 'max-h-full max-w-full rounded-md object-contain shadow-sm transition-transform duration-150 select-none',

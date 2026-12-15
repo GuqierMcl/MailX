@@ -53,9 +53,10 @@ fn decode(bytes: &[u8]) -> Option<InlineImage> {
     let newline = rest.iter().position(|b| *b == b'\n')?;
     let mime = std::str::from_utf8(&rest[..newline]).ok()?;
     let data = &rest[newline + 1..];
-    // Only what validation can produce; and the bytes must still match that format.
+    // Only what validation can produce; structurally verify cached bytes
+    // against their recorded MIME type with no trailing garbage.
     decode_mime(mime)?;
-    (crate::mail::render::sniff_cached_image_mime(data) == Some(mime)).then(|| InlineImage {
+    crate::mail::render::validate_cached_image(data, mime).then(|| InlineImage {
         bytes: data.to_vec(),
         mime_type: mime.to_owned(),
     })
@@ -253,8 +254,6 @@ fn decode_mime(mime: &str) -> Option<()> {
             | "image/bmp"
             | "image/x-icon"
             | "image/avif"
-            | "image/heic"
-            | "image/heif"
     )
     .then_some(())
 }
@@ -371,6 +370,14 @@ mod tests {
         assert!(!path.exists());
         fs::write(&path, b"not a cache entry").unwrap();
         assert!(cache.get("k", Duration::MAX).is_none());
+
+        // A truncated/corrupt entry that only matches the magic prefix ("BM")
+        // is structurally rejected and evicted.
+        let mut fake_bmp = MAGIC.to_vec();
+        fake_bmp.extend_from_slice(b"image/bmp\nBMnot-a-real-bitmap");
+        fs::write(&path, &fake_bmp).unwrap();
+        assert!(cache.get("k", Duration::MAX).is_none());
+        assert!(!path.exists());
     }
 
     #[test]

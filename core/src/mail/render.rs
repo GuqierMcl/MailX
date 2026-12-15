@@ -42,8 +42,8 @@ pub use images::{
     validate_upload,
 };
 pub(crate) use images::{
-    RemoteDecodeError, decode_remote_image, sniff_attachment_image_mime, sniff_cached_image_mime,
-    sniff_upload_image_mime,
+    RemoteDecodeError, decode_remote_image, sniff_attachment_image_mime, sniff_upload_image_mime,
+    validate_cached_image,
 };
 
 pub const SANITIZER_VERSION: u32 = 8;
