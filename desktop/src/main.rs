@@ -206,6 +206,13 @@ fn main() {
                             previews,
                         );
                     }
+                    mailx_core::CoreEvent::BodyDownloadProgress(progress) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            progress,
+                        );
+                    }
                     mailx_core::CoreEvent::SentCopies(changed) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),

@@ -999,3 +999,110 @@ async fn mid_stream_section_protocol_error_poisons_session_and_requests_fresh_fa
     drop(session);
     peer.await.unwrap();
 }
+
+#[test]
+fn root_leaf_deferred_attachment_without_disposition_preserves_estimated_size() {
+    let structure =
+        r#"("APPLICATION" "PDF" ("NAME" "single.pdf") NIL NIL "BASE64" 120000 NIL NIL NIL)"#;
+    let plan = partial_plan(structure.as_bytes()).unwrap().unwrap();
+    assert_eq!(plan.sections, ["HEADER"]);
+
+    let mut parts = HashMap::new();
+    parts.insert(
+        "HEADER".to_owned(),
+        b"From: sender@example.test\r\nSubject: Single attachment\r\nMIME-Version: 1.0\r\nContent-Type: application/pdf; name=\"single.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n".to_vec(),
+    );
+    let raw = synthesize_partial(&plan, &parts).unwrap();
+    let header_text = String::from_utf8_lossy(&raw);
+    assert!(
+        header_text.contains("Content-Disposition: attachment"),
+        "root leaf deferred attachment must synthesize Content-Disposition: attachment"
+    );
+    let rendered = crate::mail::render::render_stored(&raw, "single-leaf", true).unwrap();
+    let attachment = rendered
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("single.pdf"))
+        .expect("single-part deferred attachment must appear in rendered parts");
+    assert_eq!(attachment.size, 90_000);
+}
+
+#[test]
+fn synthesize_partial_rejects_header_and_bodystructure_boundary_mismatch() {
+    let structure = concat!(
+        r#"(("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "8BIT" 12 1 NIL NIL NIL)"#,
+        r#"("APPLICATION" "PDF" ("NAME" "big.pdf") NIL NIL "BASE64" 120000 NIL ("ATTACHMENT" ("FILENAME" "big.pdf")) NIL)"#,
+        r#""MIXED" ("BOUNDARY" "expected-boundary") NIL NIL)"#
+    );
+    let plan = partial_plan(structure.as_bytes()).unwrap().unwrap();
+    let mut parts = HashMap::new();
+    parts.insert(
+        "HEADER".to_owned(),
+        b"From: sender@example.test\r\nSubject: Mismatch\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"different-boundary\"\r\n\r\n".to_vec(),
+    );
+    parts.insert("1".to_owned(), b"hello".to_vec());
+    assert!(matches!(
+        synthesize_partial(&plan, &parts),
+        Err(ImapError::Protocol(_))
+    ));
+}
+
+#[tokio::test]
+async fn non_synchronizing_literal_plus_is_accepted_on_body_session() {
+    let structure = concat!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 17 1 NIL NIL NIL)",
+        "(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" 120000 NIL (\"ATTACHMENT\" (\"FILENAME\" {7+}\r\nbig.pdf)) NIL)",
+        "\"MIXED\" (\"BOUNDARY\" \"plus-b\") NIL NIL)"
+    );
+    let header = b"From: sender@example.test\r\nSubject: Literal plus\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"plus-b\"\r\n\r\n";
+    let body_text = b"literal plus body";
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        authenticated_peer(&mut server).await;
+        let tag = command(&mut server, "EXAMINE").await;
+        server
+            .get_mut()
+            .write_all(format!("* OK [UIDVALIDITY 7]\r\n{tag} OK [READ-ONLY]\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = command(&mut server, "UID FETCH 42 (UID BODYSTRUCTURE)").await;
+        server
+            .get_mut()
+            .write_all(
+                format!("* 1 FETCH (UID 42 BODYSTRUCTURE {structure})\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let tag = command(
+            &mut server,
+            "UID FETCH 42 (UID BODY.PEEK[HEADER] BODY.PEEK[1])",
+        )
+        .await;
+        let mut reply =
+            format!("* 1 FETCH (UID 42 BODY[HEADER] {{{}}}\r\n", header.len()).into_bytes();
+        reply.extend_from_slice(header);
+        reply.extend_from_slice(format!(" BODY[1] {{{}}}\r\n", body_text.len()).as_bytes());
+        reply.extend_from_slice(body_text);
+        reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let mut session = test_body_session(Box::new(client), &login()).await.unwrap();
+    session.examine("INBOX").await.unwrap();
+    let fetched = session
+        .fetch_message_content_reusing(42, Some(300 * 1024), true, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(fetched.is_partial);
+    let rendered = crate::mail::render::render_stored(&fetched.raw, "literal-plus", true).unwrap();
+    assert_eq!(rendered.plain_text.as_deref(), Some("literal plus body"));
+    assert!(
+        rendered
+            .parts
+            .iter()
+            .any(|part| part.filename.as_deref() == Some("big.pdf") && part.size == 90_000)
+    );
+    assert!(session.is_body_reusable());
+    peer.await.unwrap();
+}

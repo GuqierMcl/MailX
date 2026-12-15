@@ -22,17 +22,30 @@ impl AccountService {
     }
 
     /// Writes only while the message still has the body the translation was
-    /// made from; `false` means it changed in the meantime and nothing was written.
+    /// made from (or transparently upgraded from that partial cache with
+    /// unchanged HTML/links); `false` means it changed in the meantime and
+    /// nothing was written.
     pub(crate) fn translation_put(
         &mut self,
         identity: &BodyIdentity,
         expected: &(StoredBlob, u32),
         row: &NewTranslation<'_>,
     ) -> Result<bool, AppError> {
-        if self.storage.body_stamp(identity)?.as_ref() != Some(expected) {
+        let Some((current, version, upgraded_from)) =
+            self.storage.body_stamp_with_upgrade(identity)?
+        else {
+            return Ok(false);
+        };
+        if version != expected.1
+            || (current != expected.0 && upgraded_from.as_ref() != Some(&expected.0))
+        {
             return Ok(false);
         }
-        self.storage.translation_put(row)?;
+        let target = NewTranslation {
+            raw_sha256: &current.sha256,
+            ..*row
+        };
+        self.storage.translation_put(&target)?;
         Ok(true)
     }
 

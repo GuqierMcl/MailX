@@ -675,6 +675,7 @@ fn serialize_core_event(event: &CoreEvent) -> Option<(&'static str, Value)> {
         CoreEvent::Deletions(deleted) => serde_json::to_value(deleted).ok()?,
         CoreEvent::Moves(moved) => serde_json::to_value(moved).ok()?,
         CoreEvent::Previews(previews) => serde_json::to_value(previews).ok()?,
+        CoreEvent::BodyDownloadProgress(progress) => serde_json::to_value(progress).ok()?,
         CoreEvent::SentCopies(changed) => serde_json::to_value(changed).ok()?,
         CoreEvent::Outbox(change) => serde_json::to_value(change).ok()?,
         CoreEvent::AccountRemoved(removed) => serde_json::to_value(removed).ok()?,

@@ -1353,6 +1353,13 @@ export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<stri
  */
 undoToken: string | null, };
 
+export type BodyDownloadProgress = { emailId: string, downloadedBytes: number,
+/**
+ * Total wire bytes expected (`Some` from the IMAP literal declaration or
+ * known `RFC822.SIZE`; `None` only when neither is known).
+ */
+totalBytes: number | null, done: boolean, };
+
 export type MessagesDeleted = { accountId: string, deleted: number, givenBack: number, };
 
 export type EmailDeletion = { batchId: string,

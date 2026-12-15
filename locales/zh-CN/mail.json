@@ -15,6 +15,7 @@
   "saveTo": "保存到…",
   "saveToDefaultFolder": "保存到默认下载位置",
   "saving": "正在保存",
+  "savingProgress": "正在保存 {{percent}}%",
   "saved": "已保存",
   "savedAfterFallback": "默认下载位置不可用，已保存到所选位置",
   "downloadStarted": "已开始下载",

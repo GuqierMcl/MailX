@@ -16,6 +16,7 @@ import { useSettings } from '@/features/settings/settings-queries'
 import { formatSize } from './format'
 import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
 import { ImageLightbox, type LightboxImageItem } from './image-lightbox'
+import { useBodyDownloadPercent } from './use-body-download-progress'
 
 type SaveState =
   | { kind: 'idle' }
@@ -200,6 +201,8 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
   const [expanded, setExpanded] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
+  const packPercent = useBodyDownloadPercent(client, emailId, save.kind === 'saving')
+  const previewPercent = useBodyDownloadPercent(client, emailId, previewIndex !== null)
 
   if (listed.length === 0) return null
 
@@ -211,6 +214,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
           <AttachmentItem
             key={attachment.id}
             client={client}
+            emailId={emailId}
             attachment={attachment}
             directSave={directSave}
             save={saveOne ?? saveStored}
@@ -231,8 +235,10 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
           </span>
         )}
         {!saveOne && (
-          <Button size="xs" variant="ghost" className="h-6 bg-muted/60 px-2 hover:bg-muted" disabled={save.kind === 'saving'} onClick={() => void pack(listed.map((a) => a.id), () => setSelecting(false))}>
-            {save.kind === 'saving' ? t('mail:saving') : t('mail:saveZip')}
+          <Button size="xs" variant="ghost" className="h-6 bg-muted/60 px-2 tabular-nums hover:bg-muted" disabled={save.kind === 'saving'} onClick={() => void pack(listed.map((a) => a.id), () => setSelecting(false))}>
+            {save.kind === 'saving'
+              ? (packPercent !== null ? t('mail:savingProgress', { percent: packPercent }) : t('mail:saving'))
+              : t('mail:saveZip')}
           </Button>
         )}
         {!saveOne && <Popover open={selecting} onOpenChange={setSelecting}>
@@ -278,6 +284,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
             initialIndex={previewIndex ?? 0}
             loadBytes={loadAttachmentImage}
             onSaveItem={saveFromLightbox}
+            loadingPercent={previewPercent}
           />
         </FailureBoundary>
       )}
@@ -318,6 +325,8 @@ export function HeaderAttachmentButton({
     saveStored,
   } = useAttachmentListActions({ client, emailId, attachments, saveOne })
   const [open, setOpen] = useState(false)
+  const packPercent = useBodyDownloadPercent(client, emailId, save.kind === 'saving')
+  const previewPercent = useBodyDownloadPercent(client, emailId, previewIndex !== null)
 
   if (listed.length === 0) return null
 
@@ -361,11 +370,13 @@ export function HeaderAttachmentButton({
               <Button
                 size="xs"
                 variant="ghost"
-                className="h-6 shrink-0 bg-muted/60 px-2 hover:bg-muted"
+                className="h-6 shrink-0 bg-muted/60 px-2 tabular-nums hover:bg-muted"
                 disabled={save.kind === 'saving'}
                 onClick={() => void pack(listed.map((a) => a.id))}
               >
-                {save.kind === 'saving' ? t('mail:saving') : t('mail:saveZip')}
+                {save.kind === 'saving'
+                  ? (packPercent !== null ? t('mail:savingProgress', { percent: packPercent }) : t('mail:saving'))
+                  : t('mail:saveZip')}
               </Button>
             )}
           </div>
@@ -376,6 +387,7 @@ export function HeaderAttachmentButton({
                 <AttachmentItem
                   key={attachment.id}
                   client={client}
+                  emailId={emailId}
                   attachment={attachment}
                   directSave={directSave}
                   save={saveOne ?? saveStored}
@@ -402,6 +414,7 @@ export function HeaderAttachmentButton({
             initialIndex={previewIndex ?? 0}
             loadBytes={loadAttachmentImage}
             onSaveItem={saveFromLightbox}
+            loadingPercent={previewPercent}
           />
         </FailureBoundary>
       )}
@@ -409,8 +422,9 @@ export function HeaderAttachmentButton({
   )
 }
 
-function AttachmentItem({ client, attachment, directSave, save: saveFile, onPreview, fullWidth = false }: {
+function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, onPreview, fullWidth = false }: {
   client: MailxClient
+  emailId: string
   attachment: AttachmentSummary
   directSave: boolean
   save: SaveOneAttachment
@@ -423,6 +437,7 @@ function AttachmentItem({ client, attachment, directSave, save: saveFile, onPrev
   const visual = classifyAttachmentVisual(attachment)
   const [state, setState] = useSaveState()
   const busy = state.kind === 'saving'
+  const downloadPercent = useBodyDownloadPercent(client, emailId, busy)
   const save = (prompt?: boolean) => {
     if (busy) return
     setState({ kind: 'saving' })
@@ -442,7 +457,9 @@ function AttachmentItem({ client, attachment, directSave, save: saveFile, onPrev
     <>
       <HugeiconsIcon icon={visual.icon} className={cn('size-4 shrink-0', visual.iconClass)} aria-hidden="true" />
       <span className={cn('min-w-0 truncate font-medium text-foreground', !onPreview && attachment.filename && 'select-text')} title={filename}>{displayFilename}</span>
-      <span className="shrink-0 text-muted-foreground tabular-nums">{formatSize(attachment.size)}</span>
+      <span className="shrink-0 text-muted-foreground tabular-nums">
+        {downloadPercent !== null ? `${formatSize(attachment.size)} · ${downloadPercent}%` : formatSize(attachment.size)}
+      </span>
     </>
   )
   return (

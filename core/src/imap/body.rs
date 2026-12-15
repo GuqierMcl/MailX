@@ -123,12 +123,31 @@ impl Session {
         !self.body_poisoned && self.body_guard.as_ref().is_some_and(ReceiveGuard::is_clean)
     }
 
+    #[cfg(test)]
     pub(crate) async fn fetch_message_content_reusing(
         &mut self,
         uid: u32,
         size: Option<u64>,
         has_attachment: bool,
         force_full: bool,
+    ) -> Result<Option<FetchedBody>, ContentFetchError> {
+        self.fetch_message_content_reusing_with_progress(
+            uid,
+            size,
+            has_attachment,
+            force_full,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn fetch_message_content_reusing_with_progress(
+        &mut self,
+        uid: u32,
+        size: Option<u64>,
+        has_attachment: bool,
+        force_full: bool,
+        on_progress: Option<BodyProgressSink<'_>>,
     ) -> Result<Option<FetchedBody>, ContentFetchError> {
         if !self.is_body_reusable() {
             return Err(ContentFetchError::Imap(protocol()));
@@ -234,7 +253,7 @@ impl Session {
         if !self.is_body_reusable() {
             return Err(ContentFetchError::FallbackFreshSession);
         }
-        self.fetch_message_limited_reusing(uid, size, MAX_MESSAGE_BYTES)
+        self.fetch_message_limited_reusing_with_progress(uid, size, MAX_MESSAGE_BYTES, on_progress)
             .await
             .map_err(ContentFetchError::Imap)
             .map(|raw| {
@@ -252,6 +271,17 @@ impl Session {
         size: Option<u64>,
         payload_limit: usize,
     ) -> Result<Option<Vec<u8>>, ImapError> {
+        self.fetch_message_limited_reusing_with_progress(uid, size, payload_limit, None)
+            .await
+    }
+
+    pub(crate) async fn fetch_message_limited_reusing_with_progress(
+        &mut self,
+        uid: u32,
+        size: Option<u64>,
+        payload_limit: usize,
+        on_progress: Option<BodyProgressSink<'_>>,
+    ) -> Result<Option<Vec<u8>>, ImapError> {
         if !self.is_body_reusable() || uid == 0 {
             return Err(protocol());
         }
@@ -266,7 +296,7 @@ impl Session {
         self.body_poisoned = true;
         let result = timeout(
             body_timeout(size),
-            fetch(
+            fetch_with_progress(
                 self.inner.get_mut(),
                 &tag,
                 uid,
@@ -274,6 +304,8 @@ impl Session {
                     payload: payload_limit,
                     ..Limits::default()
                 },
+                size,
+                on_progress,
             ),
         )
         .await
@@ -285,6 +317,12 @@ impl Session {
         checked
     }
 }
+
+pub(crate) trait BodyProgress: Send {
+    fn on_progress(&mut self, downloaded_bytes: u64, total_bytes: Option<u64>);
+}
+
+pub(crate) type BodyProgressSink<'a> = &'a mut (dyn BodyProgress + 'static);
 
 pub(crate) struct FetchedBody {
     pub raw: Vec<u8>,
@@ -331,11 +369,23 @@ pub(super) struct Budget {
     control: usize,
 }
 
+#[cfg(test)]
 async fn fetch<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     tag: &str,
     uid: u32,
     limits: Limits,
+) -> Result<Option<Vec<u8>>, ImapError> {
+    fetch_with_progress(stream, tag, uid, limits, None, None).await
+}
+
+async fn fetch_with_progress<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    tag: &str,
+    uid: u32,
+    limits: Limits,
+    size_hint: Option<u64>,
+    mut on_progress: Option<BodyProgressSink<'_>>,
 ) -> Result<Option<Vec<u8>>, ImapError> {
     let command = format!("{tag} UID FETCH {uid} (UID BODY.PEEK[])\r\n");
     stream
@@ -348,7 +398,14 @@ async fn fetch<S: AsyncRead + AsyncWrite + Unpin>(
     let mut body = None;
     let mut saw_flags = false;
     loop {
-        let mut raw = read_response(&mut reader, &mut budget, limits).await?;
+        let mut raw = read_response_with_progress(
+            &mut reader,
+            &mut budget,
+            limits,
+            size_hint,
+            on_progress.as_deref_mut(),
+        )
+        .await?;
         match classify_response(&raw, tag, uid)? {
             Reply::Body { range, quoted } => {
                 if body.is_some() {
@@ -1192,17 +1249,37 @@ fn synthesize_partial(
     let mut raw = header.clone();
     match &plan.root {
         MimeNode::Multipart { boundary, .. } => {
+            if boundary.is_empty()
+                || !header
+                    .windows(boundary.len())
+                    .any(|window| window == boundary.as_bytes())
+            {
+                return Err(protocol());
+            }
             let delimiter = format!("--{boundary}\r\n");
             synthesize_children(&mut raw, &plan.root, parts, &delimiter)?;
             raw.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
         }
         MimeNode::Leaf {
             section,
+            headers,
             deferred_size,
-            ..
         } => {
             if let Some(size) = deferred_size {
                 raw.truncate(raw.len() - 2);
+                let has_disposition = header
+                    .windows(20)
+                    .any(|window| window.eq_ignore_ascii_case(b"Content-Disposition:"));
+                if !has_disposition {
+                    let disposition_line = headers
+                        .split("\r\n")
+                        .find(|line| {
+                            line.get(..20)
+                                .is_some_and(|p| p.eq_ignore_ascii_case("Content-Disposition:"))
+                        })
+                        .unwrap_or("Content-Disposition: attachment; filename=\"attachment\"");
+                    raw.extend_from_slice(format!("{disposition_line}\r\n").as_bytes());
+                }
                 raw.extend_from_slice(
                     format!("X-MailX-Deferred-Attachment: {size}\r\n\r\n").as_bytes(),
                 );
@@ -1214,6 +1291,10 @@ fn synthesize_partial(
     if raw.len() > MAX_MESSAGE_BYTES {
         return Err(ImapError::TooLarge);
     }
+    // Validate that the synthesized MIME parses cleanly before accepting it;
+    // any mismatch between root HEADER and BODYSTRUCTURE falls back to a full
+    // `BODY.PEEK[]` on the same session rather than failing during render.
+    crate::mail::render::parse(&raw).map_err(|_| protocol())?;
     Ok(raw)
 }
 
@@ -1267,6 +1348,16 @@ pub(super) async fn read_response<R: AsyncRead + Unpin>(
     budget: &mut Budget,
     limits: Limits,
 ) -> Result<Vec<u8>, ImapError> {
+    read_response_with_progress(reader, budget, limits, None, None).await
+}
+
+async fn read_response_with_progress<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    budget: &mut Budget,
+    limits: Limits,
+    size_hint: Option<u64>,
+    mut on_progress: Option<BodyProgressSink<'_>>,
+) -> Result<Vec<u8>, ImapError> {
     let mut raw = Vec::new();
     let mut nesting = 0;
     loop {
@@ -1300,6 +1391,12 @@ pub(super) async fn read_response<R: AsyncRead + Unpin>(
                 .ok_or(ImapError::TooLarge)?;
             append(&mut raw, &chunk[..received], limits)?;
             remaining -= received;
+            if let Some(report) = on_progress.as_deref_mut() {
+                let total = (budget.declared > 0)
+                    .then_some(budget.declared as u64)
+                    .or(size_hint);
+                report.on_progress(budget.received as u64, total);
+            }
         }
     }
 }
@@ -1390,6 +1487,7 @@ fn literal_length(line: &[u8], nesting: &mut usize) -> Result<Option<usize>, Ima
         return Ok(None);
     }
     let digits = &line[marker + 1..line.len() - 3];
+    let digits = digits.strip_suffix(b"+").unwrap_or(digits);
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
         return Err(protocol());
     }

@@ -249,7 +249,7 @@ needs_server = capabilities.supports_server_delete
 
 ### 4.3 派生离线状态（只读计算属性，不落库）
 
-`BlobStore` 写入的始终是完整原始 RFC 5322 MIME；`message_bodies.truncated = 1` 仅表示渲染提取出的文本/HTML 超长被截断，**不代表原始 MIME 不完整**。对外 DTO 暴露计算属性 `offline_state`（落地时同步更新 `docs/contracts/app-api.md`）。
+`BlobStore` 在 `message_bodies.is_partial = 0` 时保存完整原始 RFC 5322 MIME；`message_bodies.truncated = 1` 仅表示渲染提取出的文本/HTML 超长被截断，**不代表原始 MIME 不完整**。当大附件邮件按需缓存为局部正文（`is_partial = 1`）时，正文可读但大附件尚未落盘，因此不标为 `offline_ready`（`linked` 时保持 `headers_only`，已 `detached` 时降为 `body_unavailable`），直至补齐完整原文（`is_partial = 0`）后转为 `offline_ready`。对外 DTO 暴露计算属性 `offline_state`（落地时同步更新 `docs/contracts/app-api.md`）。
 
 为保证 0 迁移且不破坏现有数据库字符串与 MCP 错误映射（`core/src/mail/mod.rs` 的 `BodyFailureCode` 与 `core/src/storage/bodies.rs`），Phase 0 先按现有 7 个枚举值完成归类，Phase 2 仅增量补充本地损坏码 `corrupt`：
 

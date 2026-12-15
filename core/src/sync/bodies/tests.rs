@@ -2082,3 +2082,245 @@ async fn failed_uncached_full_fetch_returns_body_fetch_failed() {
     );
     assert_eq!(state(&fixture, 0), BodyState::Failed);
 }
+
+#[tokio::test]
+async fn fetch_full_joining_failing_foreground_flight_fails_immediately_without_second_retry_storm()
+{
+    let mut fixture = fixture(&[None]);
+    let foreground_manager = fixture.manager.clone();
+    let full_manager = fixture.manager.clone();
+    let id_fg = fixture.messages[0].clone();
+    let id_full = fixture.messages[0].clone();
+
+    let foreground = tokio::spawn(async move { foreground_manager.fetch(id_fg).await });
+    // Wait until the foreground flight is actually in flight and requests its first connection.
+    let first_attempt = connection(&mut fixture).await;
+
+    // Now join the same in-flight message with ReadMode::Full (`fetch_full`).
+    let full = tokio::spawn(async move { full_manager.fetch_full(id_full).await });
+    tokio::task::yield_now().await;
+
+    assert!(
+        first_attempt
+            .send(Err(ImapError::Net(crate::net::NetError::Connect(
+                "synthetic offline".into(),
+            ))))
+            .is_ok()
+    );
+    for _ in 1..MAX_BODY_FETCH_ATTEMPTS {
+        assert!(
+            connection(&mut fixture)
+                .await
+                .send(Err(ImapError::Net(crate::net::NetError::Connect(
+                    "synthetic offline".into(),
+                ))))
+                .is_ok()
+        );
+    }
+
+    let detail = finished(foreground).await.unwrap();
+    assert_eq!(detail.summary.body_state, BodyState::Failed);
+    assert_eq!(
+        finished(full).await.unwrap_err().code,
+        ErrorCode::BodyFetchFailed
+    );
+    // Crucially, `fetch_full` must NOT have triggered a second retry storm.
+    assert!(
+        timeout(Duration::from_millis(80), fixture.connections.recv())
+            .await
+            .is_err(),
+        "fetch_full must not start a second connection attempt after joining a failed foreground flight"
+    );
+}
+
+#[tokio::test]
+async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_prefetch() {
+    let directory = TempDir::new().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let mut service = AccountService::open(directory.path(), secrets).unwrap();
+    let account = create_account(&mut service, "progress");
+    let (target, messages) = seed(
+        &mut service,
+        &account,
+        &[Some(64 * 1024), Some(2 * 1024 * 1024)],
+    );
+    let service = Arc::new(Mutex::new(service));
+    let recorded = Arc::new(Mutex::new(Vec::<crate::events::BodyDownloadProgress>::new()));
+    let sink_events = recorded.clone();
+    let events: crate::events::Events = Arc::new(move |event: &crate::events::CoreEvent| {
+        if let crate::events::CoreEvent::BodyDownloadProgress(progress) = event {
+            sink_events.lock().unwrap().push(progress.clone());
+        }
+    });
+    let manager = BodyManager::new(&service, Handle::current(), None).with_events(events);
+    let (connector, mut connections) = mpsc::unbounded_channel();
+    manager.set_test_connector(connector);
+    let manager = Arc::new(manager);
+
+    let payload = format!(
+        "From: sender@example.test\r\nSubject: Large\r\n\r\n{}\r\n",
+        "A".repeat(64 * 1024)
+    )
+    .into_bytes();
+    let payload_static: &'static [u8] = Box::leak(payload.into_boxed_slice());
+
+    // 1. Background prefetch must NOT emit any BodyDownloadProgress events.
+    manager.set_prefetch_enabled(true, 1).unwrap();
+    manager.prefetch_inbox(target.account_id.clone(), |_| {});
+    let req = timeout(Duration::from_secs(5), connections.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (client, server) = tokio::io::duplex(8 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server
+            .get_mut()
+            .write_all(b"* OK synthetic\r\n")
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "LOGIN \"fixture\" \"synthetic-password\"").await;
+        server
+            .get_mut()
+            .write_all(format!("{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "CAPABILITY").await;
+        server
+            .get_mut()
+            .write_all(format!("* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "EXAMINE \"INBOX\"").await;
+        server
+            .get_mut()
+            .write_all(format!("* OK [UIDVALIDITY 7]\r\n{tag} OK [READ-ONLY]\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "UID FETCH 1 (UID BODY.PEEK[])").await;
+        let mut reply =
+            format!("* 1 FETCH (UID 1 BODY[] {{{}}}\r\n", payload_static.len()).into_bytes();
+        reply.extend_from_slice(payload_static);
+        reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let sess = imap::test_body_session(
+        Box::new(client),
+        &ImapLogin {
+            host: "imap.example.test".into(),
+            port: 993,
+            tls: crate::accounts::types::TlsMode::Implicit,
+            username: "fixture".into(),
+            credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+                "synthetic-password".into(),
+            )),
+            trusted_certificate: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(req.send(Ok(sess)).is_ok());
+    peer.await.unwrap();
+    // Wait briefly for message 0 to commit, then stop prefetch so message 1 stays uncached.
+    for _ in 0..40 {
+        if service
+            .lock()
+            .unwrap()
+            .get_email(&messages[0])
+            .unwrap()
+            .summary
+            .body_state
+            == BodyState::Ready
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    manager.set_prefetch_enabled(false, 2).unwrap();
+    manager.shared.flights.lock().unwrap().idle_sessions.clear();
+    assert!(
+        recorded.lock().unwrap().is_empty(),
+        "background prefetch must never emit BodyDownloadProgress events"
+    );
+
+    // 2. Foreground full fetch of message 1 MUST emit intermediate (`done: false`) + terminal (`done: true`).
+    let fg_manager = manager.clone();
+    let msg1 = messages[1].clone();
+    let full = tokio::spawn(async move { fg_manager.fetch_full(msg1).await });
+    // Drain any idle-reused/stale connection request if prefetch had asked for msg 1, or accept the fg one.
+    let req2 = timeout(Duration::from_secs(5), connections.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (client2, server2) = tokio::io::duplex(8 * 1024);
+    let peer2 = tokio::spawn(async move {
+        let mut server = BufReader::new(server2);
+        server
+            .get_mut()
+            .write_all(b"* OK synthetic\r\n")
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "LOGIN \"fixture\" \"synthetic-password\"").await;
+        server
+            .get_mut()
+            .write_all(format!("{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "CAPABILITY").await;
+        server
+            .get_mut()
+            .write_all(format!("* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "EXAMINE \"INBOX\"").await;
+        server
+            .get_mut()
+            .write_all(format!("* OK [UIDVALIDITY 7]\r\n{tag} OK [READ-ONLY]\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "UID FETCH 2 (UID BODY.PEEK[])").await;
+        let header =
+            format!("* 2 FETCH (UID 2 BODY[] {{{}}}\r\n", payload_static.len()).into_bytes();
+        server.get_mut().write_all(&header).await.unwrap();
+        for chunk in payload_static.chunks(8 * 1024) {
+            server.get_mut().write_all(chunk).await.unwrap();
+            server.get_mut().flush().await.unwrap();
+        }
+        server
+            .get_mut()
+            .write_all(format!(")\r\n{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+    });
+    let sess2 = imap::test_body_session(
+        Box::new(client2),
+        &ImapLogin {
+            host: "imap.example.test".into(),
+            port: 993,
+            tls: crate::accounts::types::TlsMode::Implicit,
+            username: "fixture".into(),
+            credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+                "synthetic-password".into(),
+            )),
+            trusted_certificate: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(req2.send(Ok(sess2)).is_ok());
+    finished(full).await.unwrap();
+    peer2.await.unwrap();
+
+    let events_seen = recorded.lock().unwrap().clone();
+    assert!(
+        events_seen
+            .iter()
+            .any(|e| e.email_id == messages[1] && !e.done && e.downloaded_bytes > 0),
+        "expected at least one intermediate BodyDownloadProgress event, got {events_seen:?}"
+    );
+    let last = events_seen.last().expect("expected terminal event");
+    assert_eq!(last.email_id, messages[1]);
+    assert!(last.done);
+    assert_eq!(last.downloaded_bytes, payload_static.len() as u64);
+    assert_eq!(last.total_bytes, Some(payload_static.len() as u64));
+}

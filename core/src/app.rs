@@ -265,11 +265,10 @@ impl MailxCore {
         let search_backfill = crate::accounts::messages::spawn_search_backfill(&service, &runtime);
         let rethread_backfill =
             crate::accounts::messages::spawn_rethread_backfill(&service, &runtime);
-        let bodies = Arc::new(BodyManager::new(
-            &service,
-            runtime.clone(),
-            events.diagnostics(),
-        ));
+        let bodies = Arc::new(
+            BodyManager::new(&service, runtime.clone(), events.diagnostics())
+                .with_events(events.clone()),
+        );
         let previews = Arc::new(PreviewManager::new(
             &service,
             runtime.clone(),
@@ -1817,7 +1816,7 @@ impl MailxCore {
             let should_upgrade = {
                 let service = self.read_accounts()?;
                 let identity = service.body_identity(&request.email_id)?;
-                service.body_is_partial(&identity)? && service.body_can_fetch_remote(&identity)?
+                service.body_is_partial(&identity)?
             };
             if should_upgrade {
                 self.ensure_full_body_blocking(&request.email_id)?;

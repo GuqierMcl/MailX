@@ -810,3 +810,92 @@ fn deleting_a_local_folder_takes_back_pending_work_instead_of_losing_mail() {
         .unwrap();
     assert_eq!(visible, 2, "both messages stay recoverable in Trash");
 }
+
+#[test]
+fn partial_body_offline_state_and_detached_export_guards() {
+    use crate::mail::{BodyState, OfflineState, SyncLinkState};
+
+    assert_eq!(
+        OfflineState::derive(BodyState::Ready, true, None, SyncLinkState::Linked),
+        (OfflineState::HeadersOnly, false)
+    );
+    assert_eq!(
+        OfflineState::derive(BodyState::Ready, true, None, SyncLinkState::Detached),
+        (OfflineState::BodyUnavailable, false)
+    );
+    assert_eq!(
+        OfflineState::derive(BodyState::Ready, true, None, SyncLinkState::LocalOnly),
+        (OfflineState::BodyUnavailable, true)
+    );
+    assert_eq!(
+        OfflineState::derive(BodyState::Ready, false, None, SyncLinkState::Linked),
+        (OfflineState::OfflineReady, false)
+    );
+
+    let directory = TempDir::new().unwrap();
+    let mut storage = Storage::open(directory.path()).unwrap();
+    let folder = storage.create_local_folder("PartialCheck", None).unwrap();
+    let raw = b"From: sender@example.test\r\nSubject: Partial\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n--b\r\nContent-Type: application/pdf; name=\"doc.pdf\"\r\nContent-Disposition: attachment; filename=\"doc.pdf\"\r\nX-MailX-Deferred-Attachment: 4096\r\n\r\n--b--\r\n";
+    let (batch, _account_id, _source_id) = storage.start_local_import(&folder.id).unwrap();
+    let message_id = Uuid::new_v4().to_string();
+    let record = parse_file_header(raw, chrono::Utc::now());
+    let blob = storage.put_blob(raw).unwrap();
+    let rendered = render(raw, &message_id).unwrap();
+    assert_eq!(
+        storage
+            .import_local_message(&batch, &folder.id, &blob, &message_id, &record, &rendered)
+            .unwrap(),
+        LocalImportOutcome::Imported
+    );
+    storage.finish_local_import(&batch, 1, 1, 0, 0).unwrap();
+
+    // Simulate a linked message with a partial body cache (`is_partial = 1`).
+    storage
+        .db
+        .execute(
+            "UPDATE messages SET sync_link_state = 'linked' WHERE id = ?1",
+            [&message_id],
+        )
+        .unwrap();
+    storage
+        .db
+        .execute(
+            "UPDATE message_bodies SET is_partial = 1 WHERE message_id = ?1",
+            [&message_id],
+        )
+        .unwrap();
+    let linked = storage.email_summary(&message_id).unwrap();
+    assert_eq!(linked.offline_state, OfflineState::HeadersOnly);
+    assert_eq!(
+        storage.export_message_blob(&message_id).unwrap_err().code,
+        ErrorCode::BodyNotCached,
+        "partial bodies must not be exported directly as .eml"
+    );
+
+    // Detaching a partial message marks it bodyUnavailable and still blocks .eml export.
+    storage
+        .db
+        .execute(
+            "UPDATE messages SET sync_link_state = 'detached' WHERE id = ?1",
+            [&message_id],
+        )
+        .unwrap();
+    let detached = storage.email_summary(&message_id).unwrap();
+    assert_eq!(detached.offline_state, OfflineState::BodyUnavailable);
+    assert_eq!(
+        storage.export_message_blob(&message_id).unwrap_err().code,
+        ErrorCode::BodyNotCached
+    );
+
+    // Upgrading to a full body (`is_partial = 0`) restores OfflineReady and allows export.
+    storage
+        .db
+        .execute(
+            "UPDATE message_bodies SET is_partial = 0 WHERE message_id = ?1",
+            [&message_id],
+        )
+        .unwrap();
+    let full = storage.email_summary(&message_id).unwrap();
+    assert_eq!(full.offline_state, OfflineState::OfflineReady);
+    assert!(storage.export_message_blob(&message_id).is_ok());
+}

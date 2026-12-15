@@ -191,14 +191,28 @@ fn internal() -> AppError {
     AppError::new(ErrorCode::Internal)
 }
 
-pub(super) fn check(service: &AccountService, binding: &BodyBinding) -> Result<(), AppError> {
-    if binding.sanitizer_version != SANITIZER_VERSION
-        || service.body_stamp(&binding.identity)?.as_ref()
-            != Some(&(binding.raw.clone(), binding.sanitizer_version))
+pub(super) fn check_stamp(
+    service: &AccountService,
+    binding: &BodyBinding,
+) -> Result<StoredBlob, AppError> {
+    if binding.sanitizer_version != SANITIZER_VERSION {
+        return Err(missing());
+    }
+    let Some((current, version, upgraded_from)) =
+        service.body_stamp_with_upgrade(&binding.identity)?
+    else {
+        return Err(missing());
+    };
+    if version != binding.sanitizer_version
+        || (current != binding.raw && upgraded_from.as_ref() != Some(&binding.raw))
     {
         return Err(missing());
     }
-    Ok(())
+    Ok(current)
+}
+
+pub(super) fn check(service: &AccountService, binding: &BodyBinding) -> Result<(), AppError> {
+    check_stamp(service, binding).map(|_| ())
 }
 
 /// `None` requests one local sanitizer refresh; missing/invisible bodies fail.
@@ -308,9 +322,9 @@ impl MailxCore {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
             let service = core.read_accounts()?;
-            check(&service, &binding)?;
+            let current_raw = check_stamp(&service, &binding)?;
             let body = service.body_cache(&binding.identity)?.ok_or_else(missing)?;
-            if body.raw != binding.raw || body.sanitizer_version != binding.sanitizer_version {
+            if body.raw != current_raw || body.sanitizer_version != binding.sanitizer_version {
                 return Err(missing());
             }
             Ok(BodyDocument {

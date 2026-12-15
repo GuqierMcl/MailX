@@ -3825,5 +3825,37 @@ async fn aliases_keep_the_order_they_were_added_in_even_within_one_millisecond()
     assert_eq!(addresses, expected);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detached_partial_message_cannot_be_forwarded_or_exported_with_zero_byte_stubs() {
+    let raw = b"From: alice@example.test\r\nSubject: Big file\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n\
+--b\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\n\
+Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+X-MailX-Deferred-Attachment: 25000\r\n\r\n\
+--b--\r\n"
+        .to_vec();
+    let f = fixture(&[raw]);
+    f.db.execute(
+        "UPDATE messages SET sync_link_state = 'detached' WHERE id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE message_bodies SET is_partial = 1 WHERE message_id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+
+    // Forwarding a detached partial message must fail with BodyNotCached instead of
+    // attaching a 0-byte deferred placeholder to the outgoing draft.
+    let forward_err = f.derive(0, DraftKind::Forward).unwrap_err();
+    assert_eq!(forward_err.code, ErrorCode::BodyNotCached);
+
+    // Exporting as .eml via MailxCore::export_local_message must likewise fail cleanly.
+    let export_err = f.core.export_local_message(&f.emails[0]).unwrap_err();
+    assert_eq!(export_err.code, ErrorCode::BodyNotCached);
+}
+
 #[path = "variable_tests.rs"]
 mod variable_tests;

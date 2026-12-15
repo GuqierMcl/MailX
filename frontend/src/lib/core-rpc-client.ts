@@ -22,6 +22,7 @@ import type {
   AttachmentPolicy,
   AvatarImage,
   BackfillControlAction,
+  BodyDownloadProgress,
   CachedEmailActionItems,
   CachedEmailSummary,
   ComposeAssistState,
@@ -208,6 +209,7 @@ export const HOST_EVENTS = {
   deletions: 'mailx://deletions',
   moves: 'mailx://moves',
   emailPreviews: 'mailx://email-previews',
+  bodyDownloadProgress: 'mailx://body-download-progress',
   linkRequest: 'mailx://link-request',
   actionItemRequest: 'mailx://action-item-request',
   e2eeSync: 'mailx://e2ee-sync',
@@ -396,6 +398,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<SnoozeDue>(HOST_EVENTS.snoozeDue, listener),
     onMailStateChanged: (listener: (change: MailStateChanged) => void) =>
       subscribe<MailStateChanged>(HOST_EVENTS.mailStateChanged, listener),
+    onBodyDownloadProgress: (listener: (progress: BodyDownloadProgress) => void) =>
+      subscribe<BodyDownloadProgress>(HOST_EVENTS.bodyDownloadProgress, listener),
     onDeletions: (listener: (deleted: MessagesDeleted) => void) =>
       subscribe<MessagesDeleted>(HOST_EVENTS.deletions, listener),
     onMoves: (listener: (moved: MessagesMoved) => void) =>

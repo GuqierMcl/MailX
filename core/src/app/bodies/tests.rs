@@ -1007,3 +1007,144 @@ async fn attachments_are_not_handed_out_once_the_message_is_gone() {
     assert_missing(core.attachment_content(ids[0].clone(), id.clone()).await);
     assert_missing(core.attachment_info(ids[0].clone(), id).await);
 }
+
+#[tokio::test]
+async fn partial_to_full_upgrade_preserves_live_bindings_and_cached_translations_while_full_replacement_invalidates()
+ {
+    let mut image = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb([12, 34, 56])))
+        .write_to(&mut image, ImageFormat::Png)
+        .unwrap();
+    let image = image.into_inner();
+    let image_b64 = STANDARD.encode(&image);
+    let partial_raw = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n\
+         --outer\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n\
+         --rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>Hello world</p><img src=\"cid:logo\"><a href=\"https://example.invalid/doc\">doc</a>\r\n\
+         --rel\r\nContent-Type: image/png\r\nContent-Disposition: inline\r\n\
+         Content-ID: <logo>\r\nContent-Transfer-Encoding: base64\r\n\r\n{image_b64}\r\n\
+         --rel--\r\n\
+         --outer\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\n\
+         Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+         X-MailX-Deferred-Attachment: 20480\r\n\r\n\
+         --outer--\r\n"
+    )
+    .into_bytes();
+    let full_raw = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n\
+         --outer\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n\
+         --rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>Hello world</p><img src=\"cid:logo\"><a href=\"https://example.invalid/doc\">doc</a>\r\n\
+         --rel\r\nContent-Type: image/png\r\nContent-Disposition: inline\r\n\
+         Content-ID: <logo>\r\nContent-Transfer-Encoding: base64\r\n\r\n{image_b64}\r\n\
+         --rel--\r\n\
+         --outer\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\n\
+         Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{}\r\n\
+         --outer--\r\n",
+        STANDARD.encode(b"%PDF-1.7 full attachment payload")
+    )
+    .into_bytes();
+    let replacement_raw = b"MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>Completely different replacement body</p><a href=\"https://example.invalid/other\">other</a>\r\n"
+        .to_vec();
+
+    let (_directory, core, ids, db) = fixture(&[&partial_raw]);
+    // Mark the initially seeded body as partial so the subsequent commit runs the
+    // transparent `is_partial: 1 -> 0` upgrade path.
+    db.execute(
+        "UPDATE message_bodies SET is_partial = 1 WHERE message_id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+
+    let document = core.body_document(ids[0].clone()).await.unwrap();
+    core.body_test_translation(&ids[0], "de", false).unwrap();
+
+    // Commit the full raw body (same sanitized HTML + links, real attachment bytes).
+    {
+        let mut service = core.accounts().unwrap();
+        let identity = service.body_identity(&ids[0]).unwrap();
+        let blobs = service.body_blobs();
+        let blob = blobs.put(&full_raw).unwrap();
+        let rendered = crate::mail::render::render_stored(&full_raw, &ids[0], false).unwrap();
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, false)
+                .unwrap()
+        );
+    }
+
+    // Live binding captured before the transparent upgrade stays valid across
+    // document, link, links, inline part, and cached translation reads.
+    let bound_doc = core
+        .body_document_bound(document.binding.clone())
+        .await
+        .unwrap();
+    assert!(bound_doc.html.contains("Hello world"));
+    assert_eq!(
+        core.body_link(ids[0].clone(), 0, Some(document.binding.clone()))
+            .await
+            .unwrap(),
+        "https://example.invalid/doc"
+    );
+    assert_eq!(
+        core.body_links(ids[0].clone(), Some(document.binding.clone()))
+            .await
+            .unwrap()
+            .links,
+        vec!["https://example.invalid/doc".to_owned()]
+    );
+    assert_eq!(
+        core.body_part(document.binding.clone(), "logo".into())
+            .await
+            .unwrap()
+            .bytes,
+        image
+    );
+    let translated = core
+        .body_translation(&document.binding, "de".into(), false)
+        .await
+        .unwrap()
+        .expect("cached translation must survive transparent partial->full upgrade");
+    assert!(
+        translated
+            .iter()
+            .flatten()
+            .any(|segment| segment.contains("[de]"))
+    );
+
+    // A subsequent full->full replacement must clear upgraded_from_* and invalidate old bindings.
+    {
+        let mut service = core.accounts().unwrap();
+        let identity = service.body_identity(&ids[0]).unwrap();
+        let blobs = service.body_blobs();
+        let blob = blobs.put(&replacement_raw).unwrap();
+        let rendered =
+            crate::mail::render::render_stored(&replacement_raw, &ids[0], false).unwrap();
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, false)
+                .unwrap()
+        );
+    }
+
+    assert_missing(core.body_document_bound(document.binding.clone()).await);
+    assert_missing(
+        core.body_link(ids[0].clone(), 0, Some(document.binding.clone()))
+            .await,
+    );
+    assert_missing(
+        core.body_links(ids[0].clone(), Some(document.binding.clone()))
+            .await,
+    );
+    assert_missing(
+        core.body_part(document.binding.clone(), "logo".into())
+            .await,
+    );
+    assert_missing(
+        core.body_translation(&document.binding, "de".into(), false)
+            .await,
+    );
+}

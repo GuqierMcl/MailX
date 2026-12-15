@@ -4,7 +4,7 @@ mod append;
 mod esearch;
 pub(crate) use append::SentCopySearch;
 mod body;
-pub(crate) use body::{ContentFetchError, FetchedBody};
+pub(crate) use body::{BodyProgress, BodyProgressSink, ContentFetchError, FetchedBody};
 mod idle;
 #[cfg(test)]
 mod peer;
@@ -1069,6 +1069,7 @@ impl Session {
     pub(crate) async fn examine(&mut self, name: &str) -> Result<MailboxInfo, ImapError> {
         if let Some(guard) = &self.body_guard {
             guard.reset_budget();
+            self.body_poisoned = true;
         }
         let command = format!("EXAMINE {}", quoted_mailbox(name)?);
         let mut result = MailboxInfo {
@@ -1092,6 +1093,13 @@ impl Session {
             Ok(None)
         })
         .await?;
+        if self
+            .body_guard
+            .as_ref()
+            .is_none_or(body::ReceiveGuard::is_clean)
+        {
+            self.body_poisoned = false;
+        }
         // RFC 3501 requires a non-zero UIDVALIDITY, but some servers send 0
         // or none at all (Sina's category folders report 0 in STATUS and
         // omit it from EXAMINE). Like Thunderbird, both mean generation 0:

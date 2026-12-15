@@ -15,6 +15,7 @@
   "saveTo": "Save as…",
   "saveToDefaultFolder": "Save to default folder",
   "saving": "Saving",
+  "savingProgress": "Saving {{percent}}%",
   "saved": "Saved",
   "savedAfterFallback": "Default folder unavailable — saved to chosen location",
   "downloadStarted": "Download started",

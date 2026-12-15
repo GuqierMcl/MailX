@@ -204,6 +204,7 @@ fn main() {
         MailChangeSource,
         MailStateChangeKind,
         MailStateChanged,
+        BodyDownloadProgress,
         MessagesDeleted,
         EmailDeletion,
         LocalFolderDeletion,

@@ -2917,6 +2917,16 @@ mod tests {
             .unwrap();
         assert!(not_null);
         assert_eq!(default, "0");
+        for column in ["upgraded_from_sha256", "upgraded_from_size"] {
+            let exists: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('message_bodies') WHERE name = ?1)",
+                    [column],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists, "expected column {column} on message_bodies");
+        }
         apply(&mut db, MIGRATIONS).unwrap();
     }
 

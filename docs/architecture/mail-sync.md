@@ -34,7 +34,7 @@
 ## 已实现：按需正文
 
 - 打开缺少正文的邮件时，按账号路由建立只读正文会话并 EXAMINE 目录、核对 UIDVALIDITY，不改变已读标记。同账号正文请求仍由 `Semaphore(1)` 串行，健康会话在完成后最多空闲保留 30 秒；来源或账号 revision 不匹配、超时或连接不可用时丢弃。复用会话中已选中同一目录与代际时跳过重复 EXAMINE；空闲断连立即新建会话，不占用新连接的三次重试预算。
-- 普通邮件直接用 `UID FETCH <uid> (UID BODY.PEEK[])` 下载完整 MIME。带附件且大小至少 96 KiB，或任何邮件大小至少 256 KiB 时，先读取 `BODYSTRUCTURE`；只有可延迟附件的编码体积合计至少 64 KiB，才合并抓取根头、正文和内联部件并把大附件写成内部占位。被拒绝、语法不支持、嵌套 `MESSAGE/RFC822` / `MESSAGE/GLOBAL`、`MULTIPART/ENCRYPTED` / `MULTIPART/SIGNED` 与 PGP / S/MIME 加密签名载荷或可延迟附件不足阈值时，同一会话回退完整原文。用户显式触发重新拉取正文时始终拉取完整原文；按需缓存中的附件、OpenPGP 解密验签与 `.eml` 导出、转发和本地复制在需要完整原文时自动升级（升级失败时复用 `preserve_ready_cache` 保留已有可读局部缓存），正文读取、内联图片与搜索无需等待大附件。
+- 普通邮件直接用 `UID FETCH <uid> (UID BODY.PEEK[])` 下载完整 MIME。带附件且大小至少 96 KiB，或任何邮件大小至少 256 KiB 时，先读取 `BODYSTRUCTURE`；只有可延迟附件的编码体积合计至少 64 KiB，才合并抓取根头、正文和内联部件并把大附件写成内部占位（合成前先经 MIME 解析校验，异常立即回退完整原文）。被拒绝、语法不支持、嵌套 `MESSAGE/RFC822` / `MESSAGE/GLOBAL`、`MULTIPART/ENCRYPTED` / `MULTIPART/SIGNED` 与 PGP / S/MIME 加密签名载荷或可延迟附件不足阈值时，同一会话回退完整原文。用户显式触发重新拉取正文时始终拉取完整原文；按需缓存中的附件、OpenPGP 解密验签与 `.eml` 导出、转发和本地复制在需要完整原文时自动升级（升级失败时复用 `preserve_ready_cache` 保留已有可读局部缓存，已脱离远端的局部缓存拒绝导出或转发 0 字节占位附件），正文读取、内联图片与搜索无需等待大附件。前台与完整补齐下载期间通过 `CoreEvent::BodyDownloadProgress`（`mailx://body-download-progress`）节流推送字节进度与完成标记，后台预取保持静默。
 - 其他连接写回已读状态时，服务器可能在正文前后单独推送 FLAGS。下载连接跳过这类通知，继续等待目标 UID 的完整正文和匹配的成功响应。如果只收到标记通知就结束，保留可重试的协议错误。
 - 同一邮件的请求共享结果。来源、账号 revision、可选目录、UIDVALIDITY、present 与任务代际在开始、提交和读取时验证；账号修改会取消旧任务。网络、MIME 解析和 blob I/O 不持全局服务锁。
 - 已知 RFC822.SIZE 超过 100 MiB 时不发 FETCH；接收层在超限 literal 预分配前拒绝，累计 payload 同样受限。正文 FETCH 预算为 `max(30s, size / 64 KiB/s)`，最多 10 分钟；未知大小用 10 分钟硬上限，其余命令仍为 30 秒。

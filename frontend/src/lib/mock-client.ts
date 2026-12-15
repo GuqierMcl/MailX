@@ -2427,6 +2427,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       mailStateListeners.add(listener)
       return () => { mailStateListeners.delete(listener) }
     },
+    onBodyDownloadProgress: () => () => undefined,
     onDeletions: () => () => undefined,
     refreshSync: async () => undefined,
     listBackfillTasks: async () => structuredClone(backfillTasks),

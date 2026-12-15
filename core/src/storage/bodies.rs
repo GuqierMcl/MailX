@@ -1039,32 +1039,67 @@ impl Storage {
         &self,
         identity: &BodyIdentity,
     ) -> Result<Option<(StoredBlob, u32)>, AppError> {
+        Ok(self
+            .body_stamp_with_upgrade(identity)?
+            .map(|(raw, version, _)| (raw, version)))
+    }
+
+    /// Returns `(current_raw, sanitizer_version, upgraded_from_partial_raw)`
+    /// for a ready body. `upgraded_from_partial_raw` is populated only when a
+    /// partial cache (`is_partial = 1`) was transparently upgraded to a full
+    /// MIME cache (`is_partial = 0`) with identical sanitized HTML and links, so
+    /// already-open reader bindings survive attachment downloads.
+    pub(crate) fn body_stamp_with_upgrade(
+        &self,
+        identity: &BodyIdentity,
+    ) -> Result<Option<(StoredBlob, u32, Option<StoredBlob>)>, AppError> {
         if !current(&self.db, identity)? {
             return Err(AppError::new(ErrorCode::NotFound));
         }
         if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
-            return Ok(Some((self.local_snapshot(identity)?, SANITIZER_VERSION)));
+            return Ok(Some((
+                self.local_snapshot(identity)?,
+                SANITIZER_VERSION,
+                None,
+            )));
         }
         let raw = self
             .db
             .query_row(
-                "SELECT b.raw_sha256, b.raw_size, b.sanitizer_version FROM message_bodies b
-             JOIN messages m ON m.id = b.message_id
-             WHERE b.message_id = ?1 AND m.body_state = 'ready'",
+                "SELECT b.raw_sha256, b.raw_size, b.sanitizer_version,
+                        b.upgraded_from_sha256, b.upgraded_from_size
+                 FROM message_bodies b
+                 JOIN messages m ON m.id = b.message_id
+                 WHERE b.message_id = ?1 AND m.body_state = 'ready'",
                 [&identity.message_id],
                 |row| {
+                    let upgraded_sha: Option<String> = row.get(3)?;
+                    let upgraded_size: Option<i64> = row.get(4)?;
+                    let upgraded = match (upgraded_sha, upgraded_size) {
+                        (Some(sha256), Some(size)) => Some(StoredBlob {
+                            sha256,
+                            size: u64::try_from(size)
+                                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(4, size))?,
+                        }),
+                        _ => None,
+                    };
                     Ok((
                         StoredBlob {
                             sha256: row.get(0)?,
                             size: unsigned(row, 1)?,
                         },
                         row.get(2)?,
+                        upgraded,
                     ))
                 },
             )
             .optional()?;
-        if raw.as_ref().is_some_and(|(raw, _version)| {
-            !valid_hash(&raw.sha256) || raw.size > MAX_MESSAGE_BYTES as u64
+        if raw.as_ref().is_some_and(|(raw, _version, upgraded)| {
+            !valid_hash(&raw.sha256)
+                || raw.size > MAX_MESSAGE_BYTES as u64
+                || upgraded
+                    .as_ref()
+                    .is_some_and(|u| !valid_hash(&u.sha256) || u.size > MAX_MESSAGE_BYTES as u64)
         }) {
             return Err(AppError::new(ErrorCode::StorageIncompatible));
         }
@@ -1226,29 +1261,62 @@ impl Storage {
             return Ok(false);
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let previous_sha: Option<String> = tx
+        let previous: Option<(String, i64, bool, Option<String>, String, u32)> = tx
             .query_row(
-                "SELECT raw_sha256 FROM message_bodies WHERE message_id = ?1",
+                "SELECT raw_sha256, raw_size, is_partial, sanitized_html, links, sanitizer_version
+                 FROM message_bodies WHERE message_id = ?1",
                 [&identity.message_id],
-                |row| row.get(0),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
             )
             .optional()?;
-        if let Some(prev) = previous_sha.as_deref()
-            && prev != blob.sha256
+        let mut preserved_partial: Option<(String, i64)> = None;
+        if let Some((
+            prev_sha,
+            prev_size,
+            prev_is_partial,
+            prev_sanitized_html,
+            prev_links,
+            prev_sanitizer_version,
+        )) = previous
+            && prev_sha != blob.sha256
         {
-            retire_blob_hashes(&tx, [prev], "body_replace", &now)?;
+            retire_blob_hashes(&tx, [prev_sha.as_str()], "body_replace", &now)?;
+            if prev_is_partial
+                && !is_partial
+                && prev_sanitizer_version == SANITIZER_VERSION
+                && prev_sanitized_html == rendered.sanitized_html
+                && prev_links == links
+            {
+                preserved_partial = Some((prev_sha, prev_size));
+            }
         }
+        let (upgraded_from_sha256, upgraded_from_size) = match &preserved_partial {
+            Some((sha, size)) => (Some(sha.as_str()), Some(*size)),
+            None => (None, None),
+        };
         tx.execute(
             "INSERT INTO message_bodies
                 (message_id, raw_sha256, raw_size, plain_text, sanitized_html,
-                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at,
+                 is_partial, upgraded_from_sha256, upgraded_from_size)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(message_id) DO UPDATE SET
                 raw_sha256=excluded.raw_sha256, raw_size=excluded.raw_size,
                 plain_text=excluded.plain_text, sanitized_html=excluded.sanitized_html,
                 sanitizer_version=excluded.sanitizer_version, links=excluded.links,
                 remote_images_blocked=excluded.remote_images_blocked,
-                truncated=excluded.truncated, is_partial=excluded.is_partial",
+                truncated=excluded.truncated, is_partial=excluded.is_partial,
+                upgraded_from_sha256=excluded.upgraded_from_sha256,
+                upgraded_from_size=excluded.upgraded_from_size",
             params![
                 identity.message_id,
                 blob.sha256,
@@ -1261,8 +1329,23 @@ impl Storage {
                 rendered.truncated,
                 now,
                 is_partial,
+                upgraded_from_sha256,
+                upgraded_from_size,
             ],
         )?;
+        if let Some((prev_sha, _)) = &preserved_partial {
+            tx.execute(
+                "UPDATE message_translations
+                 SET raw_sha256 = ?2
+                 WHERE message_id = ?1 AND raw_sha256 = ?3 AND sanitizer_version = ?4",
+                params![
+                    identity.message_id,
+                    blob.sha256,
+                    prev_sha,
+                    SANITIZER_VERSION
+                ],
+            )?;
+        }
         tx.execute(
             "DELETE FROM message_parts WHERE message_id = ?1",
             [&identity.message_id],

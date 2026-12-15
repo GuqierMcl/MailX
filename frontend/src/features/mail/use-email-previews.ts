@@ -61,4 +61,13 @@ export function useEmailPreviews(client: MailxClient) {
       },
     })
   }), [client, queryClient])
+  useEffect(() => client.onBodyDownloadProgress?.((event) => {
+    if (!event.done || event.downloadedBytes === 0) return
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    void queryClient.invalidateQueries({
+      queryKey: mailKeys.emailDetails(),
+      predicate: ({ queryKey }) => mailKeys.emailIdFromDetailKey(queryKey) === event.emailId,
+    })
+  }), [client, queryClient])
 }
