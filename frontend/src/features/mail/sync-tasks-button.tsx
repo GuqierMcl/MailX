@@ -257,7 +257,7 @@ export function SyncTasksButton({
                     {coveredText && <span className="shrink-0">{coveredText}</span>}
                   </div>
                   {task.phase === 'failed' && task.failure && (
-                    <p className="text-[11px] leading-snug text-destructive">{errorText(task.failure)}</p>
+                    <p className="text-[11px] leading-snug text-destructive select-text">{errorText(task.failure)}</p>
                   )}
                 </div>
               )

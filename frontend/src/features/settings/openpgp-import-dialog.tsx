@@ -208,7 +208,12 @@ function CandidateRow({ candidate, checked, onCheckedChange }: {
       <Checkbox id={id} checked={checked} onCheckedChange={onCheckedChange} className="mt-0.5" />
       <label htmlFor={id} className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="truncate text-sm font-medium">{primary?.value ?? key.keyId}</span>
-        <span className="font-mono text-[11px] break-all text-muted-foreground">{formatFingerprint(key.fingerprint)}</span>
+        <span
+          className="font-mono text-[11px] break-all text-muted-foreground select-all"
+          onClick={(event) => event.stopPropagation()}
+        >
+          {formatFingerprint(key.fingerprint)}
+        </span>
         <span className="flex flex-wrap gap-1.5">
           {key.hasSecret && <Badge variant="secondary">{t('settings:openpgpSecretKey')}</Badge>}
           {key.status !== 'valid' && <Badge variant="destructive">{t(`settings:openpgpStatus_${key.status}`)}</Badge>}

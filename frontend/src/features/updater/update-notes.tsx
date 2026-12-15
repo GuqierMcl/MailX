@@ -44,7 +44,7 @@ export function UpdateNotes({ notes, language, onOpenLink, truncatedHint }: {
   const { text, truncated } = truncateNotes(notes)
   const blocks = parseNotes(text, language ?? i18n.language)
   return (
-    <div className="flex flex-col gap-3 text-sm leading-relaxed">
+    <div className="flex flex-col gap-3 text-sm leading-relaxed select-text">
       {blocks.map((block, index) => {
         const key = `block-${index}`
         switch (block.kind) {

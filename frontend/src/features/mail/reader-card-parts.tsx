@@ -258,7 +258,7 @@ export function MessageCardHeader({
           <time
             dateTime={summary.receivedAt}
             title={formatFullTime(summary.receivedAt)}
-            className="px-1 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+            className="px-1 text-xs whitespace-nowrap text-muted-foreground tabular-nums select-text"
           >
             {timeFormat === 'full' ? formatFullTime(summary.receivedAt) : formatListTime(summary.receivedAt)}
           </time>
@@ -357,7 +357,7 @@ export function MessageCardHeader({
                     style={{ backgroundColor: location.accountColor }}
                   />
                 )}
-                <span className="truncate text-foreground/80">
+                <span className="truncate text-foreground/80 select-text">
                   {[location.accountName, location.folderLabel].filter(Boolean).join(' · ')}
                 </span>
               </span>

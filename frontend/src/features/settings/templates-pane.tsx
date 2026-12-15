@@ -303,7 +303,7 @@ function AccountTemplatesDialog({ client, account, state, onClose }: {
       <DialogContent className="sm:max-w-[460px]">
         <DialogHeader>
           <DialogTitle>{t('settings:templatesAccountDialogTitle', { name: account.displayName })}</DialogTitle>
-          <DialogDescription>{account.emailAddress}</DialogDescription>
+          <DialogDescription><span className="select-text">{account.emailAddress}</span></DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
           {ALL_TEMPLATE_KINDS.map((kind) => {

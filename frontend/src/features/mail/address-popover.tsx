@@ -87,7 +87,7 @@ export function PlainAddress({
   const title = formattedAddress(address)
   if (label !== undefined) {
     return (
-      <span className={className} title={title || undefined}>
+      <span className={cn('select-text', className)} title={title || undefined}>
         {label}
       </span>
     )
@@ -95,13 +95,13 @@ export function PlainAddress({
   const name = address.name?.trim()
   if (!showAngleAddress) {
     return (
-      <span className={className} title={title || undefined}>
+      <span className={cn('select-text', className)} title={title || undefined}>
         {name || trimmedAddress}
       </span>
     )
   }
   return (
-    <span className={className} title={title || undefined}>
+    <span className={cn('select-text', className)} title={title || undefined}>
       {name ? `${name} <${trimmedAddress}>` : trimmedAddress}
     </span>
   )

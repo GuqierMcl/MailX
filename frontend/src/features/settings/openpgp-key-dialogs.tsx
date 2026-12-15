@@ -373,7 +373,7 @@ export function LookupDialog({ client, open, accounts, onClose }: {
           {result.preview.candidates.map(({ key, existing }) => (
             <div key={key.fingerprint} className="flex flex-col gap-0.5">
               <span className="font-medium">{key.userIds[0]?.value ?? key.keyId}</span>
-              <span className="font-mono text-xs break-all text-muted-foreground">{formatFingerprint(key.fingerprint)}</span>
+              <span className="font-mono text-xs break-all text-muted-foreground select-all">{formatFingerprint(key.fingerprint)}</span>
               {existing !== 'none' && <span className="text-xs text-muted-foreground">{t('settings:openpgpLookupKnown')}</span>}
             </div>
           ))}

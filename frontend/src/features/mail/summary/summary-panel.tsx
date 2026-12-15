@@ -239,7 +239,7 @@ export function SummaryCard({ summary, client, onAsk, onOpenSettings }: {
     const notConfigured = summary.error === 'aiNotConfigured' || summary.error === 'assistantDisabled'
     body = (
       <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1">{t('mail:summaryFailed')}{summary.error ? ` · ${errorText({ code: summary.error })}` : ''}</span>
+        <span className="min-w-0 flex-1 select-text">{t('mail:summaryFailed')}{summary.error ? ` · ${errorText({ code: summary.error })}` : ''}</span>
         {notConfigured
           ? <Button size="sm" variant="outline" className="h-6 text-xs" onClick={onOpenSettings}>{t('mail:summaryOpenSettings')}</Button>
           : <Button size="sm" variant="outline" className="h-6 text-xs" onClick={summary.resume}>{t('mail:summaryRetry')}</Button>}
@@ -249,7 +249,7 @@ export function SummaryCard({ summary, client, onAsk, onOpenSettings }: {
     body = <span className="text-muted-foreground">{t('mail:summaryWorking')}</span>
   } else {
     body = collapsed && !working
-      ? <p className="truncate" title={summary.text}>{summary.text.replace(/^[-*]\s+/gm, '').replace(/\*\*/g, '').split('\n').filter(Boolean).join(' ').replace(/([。！？；：，])\s+/g, '$1')}</p>
+      ? <p className="truncate select-text" title={summary.text}>{summary.text.replace(/^[-*]\s+/gm, '').replace(/\*\*/g, '').split('\n').filter(Boolean).join(' ').replace(/([。！？；：，])\s+/g, '$1')}</p>
       : <>
         <Markdown text={summary.text} streaming={working} onOpenLink={openLink} className="text-sm" />
         {summary.cut && <p className="mt-1 text-xs text-muted-foreground">{t('mail:summaryCut')}</p>}

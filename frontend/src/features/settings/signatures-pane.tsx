@@ -185,7 +185,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
                     <span className="truncate">{account.displayName}</span>
                   </span>
                 }
-                description={account.emailAddress}
+                description={<span className="select-text">{account.emailAddress}</span>}
               >
                 <Select
                   value={value}

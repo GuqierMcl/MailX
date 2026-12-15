@@ -52,7 +52,7 @@ export function VerificationNotice({ state }: { state: VerificationState }) {
   return (
     <div role="status" aria-live="polite" className="text-xs empty:hidden">
       {state.kind === 'cancelled' && <p className="text-muted-foreground">{t('accounts:verificationCancelled')}</p>}
-      {state.kind === 'failed' && <p className="text-destructive">{state.failure.code === 'conflict' ? t('accounts:verificationStale') : errorText(state.failure)}</p>}
+      {state.kind === 'failed' && <p className="text-destructive select-text">{state.failure.code === 'conflict' ? t('accounts:verificationStale') : errorText(state.failure)}</p>}
     </div>
   )
 }

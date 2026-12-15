@@ -132,8 +132,8 @@ export function DraftDetail({ client, draftId, accounts, onEdit, onMailto, onGon
         <article className="flex min-h-0 flex-1 animate-in flex-col overflow-hidden duration-150 fade-in-0">
           <ScrollArea className="max-h-[35%] shrink-0">
             <header className="flex flex-col gap-4 p-4">
-              <h2 className="text-lg font-semibold">{data.subject || t('composer:list.noSubject')}</h2>
-              <div className="grid gap-0.5 break-words text-xs text-muted-foreground">
+              <h2 className="text-lg font-semibold select-text">{data.subject || t('composer:list.noSubject')}</h2>
+              <div className="grid gap-0.5 break-words text-xs text-muted-foreground select-text">
                 {account && <div>{t('composer:detail.from')}{account.senderName ? `${account.senderName} <${account.emailAddress}>` : account.emailAddress}</div>}
                 <div>{t('composer:detail.to')}{data.to.length ? addressText(data.to) : t('composer:detail.none')}</div>
                 {data.cc.length > 0 && <div>{t('composer:detail.cc')}{addressText(data.cc)}</div>}
@@ -246,8 +246,8 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
 
   const headerAndStatus = (
     <div className="flex flex-col gap-4 p-4">
-      <h2 className="text-lg font-semibold">{item.subject || t('composer:list.noSubject')}</h2>
-      <div className="grid gap-0.5 text-xs text-muted-foreground">
+      <h2 className="text-lg font-semibold select-text">{item.subject || t('composer:list.noSubject')}</h2>
+      <div className="grid gap-0.5 text-xs text-muted-foreground select-text">
         <div>{t('composer:detail.status')}<span className="font-medium text-foreground">{statusLabel}</span></div>
         {account && <div>{t('composer:detail.sendingAccount')}{account.displayName}（{account.emailAddress}）</div>}
         <div>{t('composer:detail.to')}{recipientsPreview(item) || t('composer:detail.none')}</div>

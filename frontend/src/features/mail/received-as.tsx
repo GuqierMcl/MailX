@@ -8,7 +8,7 @@ function ReceivedAsHint({ email }: { email: EmailDetail }) {
   const { t } = useTranslation('mail')
   const address = email.receivedAs
   if (typeof address !== 'string' || !address.trim()) return null
-  return <div className="break-all text-xs text-muted-foreground">{t('receivedAs', { address })}</div>
+  return <div className="break-all text-xs text-muted-foreground select-text">{t('receivedAs', { address })}</div>
 }
 
 export function ReceivedAs({ email, client }: { email: EmailDetail; client: MailxClient }) {

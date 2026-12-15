@@ -533,6 +533,25 @@ html[data-translucent].dark .app-canvas {
     @apply bg-background text-foreground;}
   html {
     @apply font-sans;}
+  /* Text selection policy (docs/architecture/ui-design.md#文本选中): the shell,
+     navigation, controls and guidance are UI chrome, so nothing is selectable by
+     default. Content and data opt back in with `select-text` (`select-all` for a
+     short value copied whole); alerts, code and form controls keep native
+     selection here so error text can always be copied into a search or an issue. */
+  html {
+    -webkit-user-select: none;
+    user-select: none;}
+  input,
+  textarea,
+  select,
+  [contenteditable]:not([contenteditable='false']) {
+    -webkit-user-select: text;
+    user-select: text;}
+  [role='alert'],
+  code,
+  pre {
+    -webkit-user-select: text;
+    user-select: text;}
   /* The app lays out its own scroll areas inside a fixed-height shell, so the
      document itself never scrolls. Without this, the WebView rubber-bands the
      whole window on trackpad overscroll, including when an inner list reaches

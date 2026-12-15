@@ -142,7 +142,7 @@ function UserMessage({ message, fresh, editable }: { message: Extract<ChatMessag
   }
   return (
     <div className="group flex flex-col items-end gap-1" data-slot="chat-user-row">
-      <div data-slot="chat-user" className={cn('max-w-[80%] self-end rounded-2xl bg-muted px-3.5 py-2 text-[0.9375rem] leading-relaxed wrap-anywhere whitespace-pre-wrap', fresh && 'animate-chat-rise')}>
+      <div data-slot="chat-user" className={cn('max-w-[80%] self-end rounded-2xl bg-muted px-3.5 py-2 text-[0.9375rem] leading-relaxed wrap-anywhere whitespace-pre-wrap select-text', fresh && 'animate-chat-rise')}>
         {message.text}
       </div>
       <MessageActions at={messageTime(message)} align="end">
@@ -194,7 +194,7 @@ const AssistantMessage = memo(function AssistantMessage({ turn, latest }: { turn
       {turn.state === 'canceled' && <p className="text-sm text-muted-foreground">{t('ai:chat.stopped')}</p>}
       {failed && (
         <p className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
-          <span>{errorText(turn.error ? { code: turn.error } : null)}</span>
+          <span className="select-text">{errorText(turn.error ? { code: turn.error } : null)}</span>
           {latest && !turn.saved && <Button type="button" variant="ghost" size="lg" onClick={env.retry}>{t('ai:chat.retry')}</Button>}
         </p>
       )}

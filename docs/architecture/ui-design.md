@@ -10,6 +10,29 @@
 
 文字平滑在所有屏幕密度下统一使用 `-webkit-font-smoothing: antialiased`，不按密度切换：动画层绘制时 WebKit 不叠加 macOS 的字形加粗，动画结束后又恢复，按密度关掉会让每次淡入后字重跳变一次。代价是 macOS 1x 屏幕上字形偏细（在本应用 webview 实测，浅色下墨量约少 15%，深色下约少 32%）；由 `frontend/src/index.css` 在 1x 且 `data-os="macos"` 时对每个文本元素加 `-webkit-text-stroke` 补回，浅色 0.014em、深色 0.034em，实测在 11–18px 与 600 字重下与默认渲染相差 2% 以内，图标、emoji 和 Retina 屏不受影响。必须作用到元素而非根节点：`em` 与 `currentColor` 在声明处解析，写在根上会给深色背景上的白字加一圈黑边。Windows 端 DirectWrite 依赖 ClearType 子像素抗锯齿与 TrueType Hinting，不加 `-webkit-text-stroke`（否则会退化为灰度路径描边并糊掉汉字网格对齐）：默认界面字体栈在 Windows 下将 `Microsoft YaHei UI` / `Microsoft YaHei` 排在 `PingFang SC` 之前，防止系统中安装的苹方（无 TrueType Hinting 或仅装了细体单字重）抢占中文渲染导致 400 / 500 字重发虚，且用户自选不含通用族的界面字体时自动去重追加当前平台默认回退链（选纯西文字体时中文仍回退到对应平台原生黑体而非裸 `sans-serif`）；`1dppx–1.3dppx`（100%–125% 缩放）且 `data-os="windows"` 时微调 `--muted-foreground` 对比度以弥补小字号灰字在 RGB 子像素下的衰减；弹窗（`DialogContent` / `AlertDialogContent`）通过全屏 `Viewport`（`fixed inset-0 flex`）配合弹窗自身 `relative` + `margin: auto` 盒对齐替代 `-translate-x-1/2 -translate-y-1/2` 居中，既避免奇数视口尺寸下的半像素插值模糊，也避免 WebKit 在 `fixed` + `top/bottom: 0` + `height: fit-content` 下将自适应高度弹窗拉伸至全屏高度，并为圆角裁切弹窗内的主内容区保留独立不透明合成层以维持 ClearType。`data-os` 只在桌面外壳中设置，规则也只在已实测的环境生效。
 
+## 文本选中
+
+桌面应用与类桌面的 Web 界面遵循同一条规则：**区分“界面骨架（UI Chrome）”与“业务内容（Content）”，全局禁止，按需放开。** 判断标准是这段文字是否在“告诉用户怎么操作软件”：是则不可选中；是用户正在阅读、编辑、需要复制带走的数据则必须可选中。`frontend/src/index.css` 的 base 层在 `html` 上全局设置 `user-select: none`，表单控件、`contenteditable`、`[role="alert"]`、`code` / `pre` 保留原生选择，内容组件再用 `select-text`（短值用 `select-all`）显式放开。
+
+| 类别 | 典型元素 | 是否允许选中 | 实现 |
+| --- | --- | --- | --- |
+| **交互控件** | 按钮、标签页、菜单项、可点击的列表行、复选框/开关文案 | ❌ 禁止 | 默认 |
+| **导航与布局** | 侧栏菜单、面包屑、窗口标题栏、步骤条、页脚版权 | ❌ 禁止 | 默认 |
+| **表单与说明** | 表单 Label、占位符、空状态提示、引导文案、快捷键提示 | ❌ 禁止 | 默认 |
+| **内容主体** | 邮件正文、聊天记录、AI 回复、摘要、文档内容、文章段落、评论 | ✅ 允许 | `select-text` |
+| **输入与代码** | 输入框内容、写信编辑器、代码块、终端输出、日志流 | ✅ 允许 | 原生 / `code` / `pre` |
+| **诊断与参数** | 报错弹窗、错误码、版本号、IP/端口、邮箱、路径、API Key、ID、指纹 | ✅ 允许 | `[role="alert"]`、`select-text`、`select-all` |
+
+具体约定：
+
+- **邮件正文不受主文档规则影响。** HTML 正文在隔离 iframe 内，选择行为由正文文档自己的样式决定；纯文本正文和 OpenPGP 解密正文加 `select-text`。
+- **表单控件和编辑器不逐个加类。** `input`、`textarea`、`select` 与 Tiptap 的 `contenteditable` 在 base 层统一恢复 `user-select: text`，写信正文始终可选中。
+- **短值用 `select-all`。** 验证码、API Key、Hash、指纹、短链接、端口号等必须完整复制的短字符串，单击一次即可全选；长路径、URL、邮箱和原始报错用 `select-text`，允许按需拖选。
+- **错误信息一律可选中。** `ErrorNotice`、`Alert`、`FieldError` 等带 `role="alert"` 的容器由 base 层自动放开；错误 Toast 单独加 `select-text`，并沿用 8 秒停留、悬停或聚焦暂停计时。成功的轻提示仍不可选中。
+- **表格分两类。** 可点击表头排序的数据表，表头用 `select-none`、单元格业务数据用 `select-text`；AI 回复等纯内容型 Markdown 表格整体视为内容，根节点加 `select-text`。
+- **拖选不能触发点击。** 可点击区域若允许选中内部数据，必须像对话卡片头部那样在点击处理里检查 `window.getSelection()`，拖选文字后不执行激活、收起或打开动作。
+- **只在真正的内容根节点放开。** 不要给整个应用或含导航、按钮的大容器加 `select-text`；按钮等控件自身的 `select-none` 继续保留，避免在内容区内点击按钮时出现选区。
+
 ## 总体结构
 
 整个窗口是一块**画布**，邮件内容是浮在画布上的**岛屿**：
@@ -362,3 +385,4 @@ macOS 使用系统菜单栏，Windows 在标题栏最小化按钮左侧固定一
 4. 可点击的东西不要让标题栏拖动抢走事件（使用 button、input 等语义元素或 `data-window-no-drag`）。
 5. 邮件正文始终留在隔离 iframe 内，不获得 IPC 权限；拖动或调整大小时要避免 iframe 吞掉指针事件。
 6. 不把未实现的功能展示成可用。
+7. 文字分骨架与内容：骨架默认不可选；正文、聊天、错误、版本、路径等数据用 `select-text` / `select-all` 显式放开，短值优先 `select-all`。

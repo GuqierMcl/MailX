@@ -30,8 +30,8 @@ export function TranslationBar({ translation, embedded = false }: { translation:
       {children}
     </div>
   )
-  const text = (value: string, extra?: React.ReactNode) => (
-    <span className="min-w-0 flex-1 truncate" title={value}>{value}{extra}</span>
+  const text = (value: string, extra?: React.ReactNode, selectable = false) => (
+    <span className={cn('min-w-0 flex-1 truncate', selectable && 'select-text')} title={value}>{value}{extra}</span>
   )
   const close = (onClick: () => void) => (
     <Button size="icon-sm" variant="ghost" className="size-6 shrink-0" aria-label={t('mail:translationDismiss')} onClick={onClick}>×</Button>
@@ -51,7 +51,7 @@ export function TranslationBar({ translation, embedded = false }: { translation:
     // A model that is gone or a request it refuses is fixed the same way, in the translation settings.
     const channelFailed = translation.keyless && code !== null && KEYLESS_FAILURES.includes(code)
     return shell(<>
-      {text(message)}
+      {text(message, undefined, true)}
       {code === 'translationNotConfigured'
         ? <Button size="sm" variant="outline" className={action} onClick={translation.openSettings}>{t('mail:translationOpenSettings')}</Button>
         : <Button size="sm" variant="outline" className={action} onClick={() => translation.translate(translation.target ?? undefined)}>{t('mail:retry')}</Button>}

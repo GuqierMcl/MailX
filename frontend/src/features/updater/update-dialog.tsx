@@ -58,7 +58,7 @@ export function UpdateDialog({ client, snapshot, open, onOpenChange }: {
           <DialogTitle>{t('updater:dialogTitle', { version })}</DialogTitle>
           <DialogDescription className="flex flex-wrap items-center gap-x-2 gap-y-1">
             {info && (
-              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground/80 tabular-nums">
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground/80 tabular-nums select-text">
                 {t('updater:fromTo', { current: info.current, version })}
               </span>
             )}
@@ -184,7 +184,7 @@ export function InstalledNotesDialog({ client, installed, open, onOpenChange }: 
         <DialogHeader className="border-b px-5 py-4">
           <DialogTitle>{t('updater:installedDialogTitle', { version: installed.version })}</DialogTitle>
           <DialogDescription className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground/80 tabular-nums">
+            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground/80 tabular-nums select-text">
               {t('updater:fromTo', { current: installed.current, version: installed.version })}
             </span>
             {date && <span>{t('updater:published', { date })}</span>}

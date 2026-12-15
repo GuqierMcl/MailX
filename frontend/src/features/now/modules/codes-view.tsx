@@ -20,7 +20,7 @@ export function CodeRow({ code, language, now, verification, onOpenEmail }: { co
   const label = busy ? t('mail:verificationCopying') : copied ? t('mail:verificationCopiedShort') : t('now:copyCode', { code: shown })
   return (
     <li className="flex items-center gap-3 rounded-lg px-3 py-2">
-      <p className="font-mono text-2xl font-semibold tracking-[0.18em] tabular-nums">
+      <p className="font-mono text-2xl font-semibold tracking-[0.18em] tabular-nums select-all">
         <span className="sr-only">{t('now:codeLabel', { code: shown })}</span>
         <span aria-hidden>{shown}</span>
       </p>

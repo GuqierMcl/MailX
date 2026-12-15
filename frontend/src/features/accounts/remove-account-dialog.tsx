@@ -70,7 +70,7 @@ export function RemoveAccountDialog({ account, client, onClose, onBusyChange, on
         <AlertDialogHeader>
           <AlertDialogTitle>{t('accounts:removeAccountTitle', { name: account.displayName })}</AlertDialogTitle>
           <AlertDialogDescription className="space-y-3">
-            <span className="block">{account.emailAddress}</span>
+            <span className="block select-text">{account.emailAddress}</span>
             <span className="block text-sm text-foreground">{t('accounts:removeAccountDescription')}</span>
             <span className="block">{t('accounts:removeAccountComposerHint')}</span>
             <span className="block">{t('accounts:removeAccountDeliveryHint')}</span>

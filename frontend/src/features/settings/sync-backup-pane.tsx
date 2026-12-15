@@ -1142,7 +1142,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     {t('syncBackup.serverSavedIn', { provider: serverSummaryLines.provider })}
                   </p>
-                  <p className="break-all font-mono text-[11px] leading-relaxed text-muted-foreground/90">
+                  <p className="break-all font-mono text-[11px] leading-relaxed text-muted-foreground/90 select-text">
                     {serverSummaryLines.location}
                   </p>
                 </>

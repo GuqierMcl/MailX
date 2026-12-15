@@ -346,7 +346,7 @@ export function OnboardingStage({
                             />
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-sm font-medium">{account.displayName}</p>
-                              <p className="truncate text-xs text-muted-foreground">{account.emailAddress}</p>
+                              <p className="truncate text-xs text-muted-foreground select-text">{account.emailAddress}</p>
                             </div>
                             <HugeiconsIcon icon={CheckmarkCircle02Icon} className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                           </li>
