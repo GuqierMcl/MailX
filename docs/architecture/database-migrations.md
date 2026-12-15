@@ -262,6 +262,10 @@ frontend/src/features/startup/
 
 `0067_openpgp_keys.sql` 新建三张 STRICT 表：`openpgp_keys(fingerprint, public_key, secret_key, secret_ref, imported_at, updated_at)` 以大写十六进制指纹为主键，`CHECK` 保证 `secret_key` 与 `secret_ref` 同时为空或同时存在；`openpgp_key_addresses(address, fingerprint)` 与 `openpgp_sender_keys(address, fingerprint, encrypt_by_default, sign_by_default, updated_at)`（两个默认值列为 0 / 1，默认 0）以外键引用 `openpgp_keys` 并 `ON DELETE CASCADE`，各有按指纹的索引。私钥以 OpenPGP S2K 加密保存，口令在系统凭据库，见 [OpenPGP](openpgp.md)。不改动已有表与数据。
 
+### 历史默认直连路由升级为跟随应用默认
+
+`0068_account_route_inherit.sql` 将升级前（尚无应用级网络路由设置时由界面默认写入的）`network_routes` 中 `kind = 'direct'` 的行一次性更新为 `'inherit'`，并将 `e2ee_sync_state.config_json` 中 `$.route.kind = 'direct'` 的同步传输路由一并更新为 `'inherit'`，与 `settings.json` 对旧版翻译、AI 路由的升级策略对齐。已配置自定义代理（`custom` / `proxy`）的账号与同步后端保持不变，不推进 `accounts.revision` 或 `network_routes.revision`，也不访问系统凭据库；迁移完成后用户新保存的 `'direct'`（保持直连）不会被再次覆盖。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式
