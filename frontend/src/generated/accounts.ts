@@ -1149,9 +1149,9 @@ enabled: boolean,
  */
 allowTrash: boolean, };
 
-export type LanguagePreference = "system" | "zh-CN" | "en";
+export type LanguagePreference = "system" | "zh-CN" | "en" | "ar";
 
-export type SupportedLocale = "zh-CN" | "en";
+export type SupportedLocale = "zh-CN" | "en" | "ar";
 
 export type CloseBehavior = "ask" | "background" | "quit";
 

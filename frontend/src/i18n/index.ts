@@ -12,7 +12,7 @@ export const i18n = i18next.createInstance()
 void i18n.use(initReactI18next).init({
   resources,
   lng: 'zh-CN',
-  supportedLngs: ['zh-CN', 'en'],
+  supportedLngs: ['zh-CN', 'en', 'ar'],
   fallbackLng: 'zh-CN',
   defaultNS: 'common',
   initAsync: false,

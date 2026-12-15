@@ -21,7 +21,7 @@ export function GeneralPane({ client }: { client: MailxClient }) {
   const lifecycle = useLifecycle()
   const [quitError, setQuitError] = useState<unknown>(null)
   const [quitPending, setQuitPending] = useState(false)
-  const items = { system: t('system'), 'zh-CN': '简体中文', en: 'English' }
+  const items = { system: t('system'), 'zh-CN': '简体中文', en: 'English', ar: 'العربية' }
   const startupItems: Record<StartupView, string> = { inbox: t('startupInbox'), now: t('startupNow') }
   const snapshot = lifecycle?.snapshot
   const closeItems: Record<CloseBehavior, string> = {
