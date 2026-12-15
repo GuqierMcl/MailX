@@ -139,7 +139,10 @@ pub(crate) async fn signatures_add_image(
             .file()
             .set_parent(&window)
             .set_title("插入图片")
-            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp"])
+            .add_filter(
+                "图片",
+                &["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico"],
+            )
             .pick_files(move |paths| {
                 let _ = reply.send(paths);
             });

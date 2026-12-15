@@ -1,7 +1,7 @@
-//! A bounded on-disk cache of images that were already validated and, where
-//! needed, re-encoded (PNG or JPEG only). Keys are hashed, so nothing on disk
-//! names a URL, sender address or domain. The cache is an optimization: every
-//! failure reads as a miss or is ignored, and it can be deleted at any time.
+//! A bounded on-disk cache of validated passive images (browser-native formats
+//! plus PNG fallbacks). Keys are hashed, so nothing on disk names a URL, sender
+//! address or domain. The cache is an optimization: every failure reads as a
+//! miss or is ignored, and it can be deleted at any time.
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -53,13 +53,9 @@ fn decode(bytes: &[u8]) -> Option<InlineImage> {
     let newline = rest.iter().position(|b| *b == b'\n')?;
     let mime = std::str::from_utf8(&rest[..newline]).ok()?;
     let data = &rest[newline + 1..];
-    // Only what validation can produce; and the bytes must still be that format.
-    let expected = match mime {
-        "image/png" => image::ImageFormat::Png,
-        "image/jpeg" => image::ImageFormat::Jpeg,
-        _ => return None,
-    };
-    (image::guess_format(data).ok()? == expected).then(|| InlineImage {
+    // Only what validation can produce; and the bytes must still match that format.
+    decode_mime(mime)?;
+    (crate::mail::render::sniff_cached_image_mime(data) == Some(mime)).then(|| InlineImage {
         bytes: data.to_vec(),
         mime_type: mime.to_owned(),
     })
@@ -248,7 +244,19 @@ impl ImageCache {
 }
 
 fn decode_mime(mime: &str) -> Option<()> {
-    matches!(mime, "image/png" | "image/jpeg").then_some(())
+    matches!(
+        mime,
+        "image/png"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/webp"
+            | "image/bmp"
+            | "image/x-icon"
+            | "image/avif"
+            | "image/heic"
+            | "image/heif"
+    )
+    .then_some(())
 }
 
 #[cfg(test)]
@@ -301,6 +309,31 @@ mod tests {
         for name in names(&directory) {
             assert!(is_entry_name(&name), "{name}");
             assert!(!name.contains("example"));
+        }
+
+        // Browser-native formats beyond PNG/JPEG also round-trip through disk cache.
+        for (format, mime) in [
+            (ImageFormat::Gif, "image/gif"),
+            (ImageFormat::WebP, "image/webp"),
+            (ImageFormat::Bmp, "image/bmp"),
+            (ImageFormat::Ico, "image/x-icon"),
+        ] {
+            let mut out = Cursor::new(Vec::new());
+            let image = if format == ImageFormat::Ico {
+                DynamicImage::new_rgba8(2, 2)
+            } else {
+                DynamicImage::new_rgb8(2, 2)
+            };
+            image.write_to(&mut out, format).unwrap();
+            let entry = InlineImage {
+                bytes: out.into_inner(),
+                mime_type: mime.into(),
+            };
+            let key = format!("remote:https://t.example/{mime}");
+            cache.put(&key, &entry);
+            let hit = cache.get(&key, Duration::MAX).expect(mime);
+            assert_eq!(hit.mime_type, mime);
+            assert_eq!(hit.bytes, entry.bytes);
         }
     }
 

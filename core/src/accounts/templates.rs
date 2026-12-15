@@ -141,7 +141,7 @@ impl AccountService {
         self.storage.templates_state()
     }
 
-    /// Safe re-encoded preview bytes for an inline image on a saved template.
+    /// Validated preview bytes for an inline image on a saved template.
     pub fn template_image_preview(
         &self,
         template_id: &str,

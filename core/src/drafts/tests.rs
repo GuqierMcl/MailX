@@ -1779,10 +1779,8 @@ async fn inline_images_outside_the_whitelist_are_refused() {
             "a.svg",
             b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec(),
         ),
-        ("a.png", picture(image::ImageFormat::Bmp, 2, 2)),
         ("a.png", picture(image::ImageFormat::Tiff, 2, 2)),
-        ("a.png", apng),
-        ("a.png", picture(image::ImageFormat::Png, 8193, 1)),
+        ("a.png", picture(image::ImageFormat::Png, 32_769, 1)),
         ("a.png", truncated),
     ] {
         assert_eq!(
@@ -1793,14 +1791,21 @@ async fn inline_images_outside_the_whitelist_are_refused() {
     }
     // Refused adds leave the draft untouched.
     assert_eq!(f.core.get_draft(&draft.id).unwrap(), draft);
-    for format in [image::ImageFormat::Jpeg, image::ImageFormat::Gif] {
-        let ok = add_inline(
-            &f,
-            &f.core.get_draft(&draft.id).unwrap(),
-            "p",
-            &picture(format, 3, 3),
-        );
-        assert!(ok.is_ok(), "{format:?}");
+
+    // Accepted formats: JPEG (including trailing WeChat MD5 bytes), GIF, BMP, APNG, tall screenshots.
+    let mut wechat_jpeg = picture(image::ImageFormat::Jpeg, 4, 4);
+    wechat_jpeg.extend_from_slice(&[0x7e, 0xdd, 0x53, 0x09, 0, 0, 0, 0]);
+    wechat_jpeg.extend_from_slice(&[0xaa; 16]);
+    for (label, bytes) in [
+        ("jpeg", picture(image::ImageFormat::Jpeg, 3, 3)),
+        ("wechat-jpeg", wechat_jpeg),
+        ("gif", picture(image::ImageFormat::Gif, 3, 3)),
+        ("bmp", picture(image::ImageFormat::Bmp, 2, 2)),
+        ("apng", apng),
+        ("tall-png", picture(image::ImageFormat::Png, 8_193, 1)),
+    ] {
+        let ok = add_inline(&f, &f.core.get_draft(&draft.id).unwrap(), "p", &bytes);
+        assert!(ok.is_ok(), "{label}");
     }
 }
 
@@ -1902,16 +1907,17 @@ async fn a_locked_draft_refuses_inline_images_and_stale_revisions() {
 }
 
 #[tokio::test]
-async fn inline_previews_are_the_validated_transcode_never_the_raw_bytes() {
+async fn inline_previews_return_validated_native_bytes_without_trailing_junk() {
     let f = fixture(&[plain("x")]);
     let draft = f.core.draft_create(f.blank(None), NONE).unwrap();
     let gif = picture(image::ImageFormat::Gif, 5, 4);
-    let draft = add_inline(&f, &draft, "anim.gif", &gif).unwrap();
+    let mut with_trailing = gif.clone();
+    with_trailing.extend_from_slice(b"<script>bad()</script>");
+    let draft = add_inline(&f, &draft, "anim.gif", &with_trailing).unwrap();
     let id = inline_of(&draft)[0].id.clone();
     let (media_type, bytes) = f.core.inline_image_preview(&draft.id, &id).unwrap();
-    assert_eq!(media_type, "image/png");
-    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-    assert_ne!(bytes, gif);
+    assert_eq!(media_type, "image/gif");
+    assert_eq!(bytes, gif);
 
     let draft = add(&f, &draft, "a.txt", b"regular").unwrap();
     let regular = draft.attachments.iter().find(|a| !a.inline).unwrap();

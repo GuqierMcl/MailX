@@ -57,7 +57,7 @@ fn remote_cache_key(binding: &BodyBinding, url: &str) -> String {
     // Account revision includes route and proxy policy changes. Never reuse the
     // previous global URL cache after introducing delegated proxy DNS.
     format!(
-        "remote-v2:{}:{}:{}:{url}",
+        "remote-v3:{}:{}:{}:{url}",
         binding.identity.account_id,
         binding.identity.mailbox_source_id,
         binding.identity.account_revision,
