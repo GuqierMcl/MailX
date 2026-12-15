@@ -249,7 +249,7 @@ function KeyRow({ openPgpKey: key, onCopy, onExtend, onBackup, onRevoke, onDelet
           </Button>
         </div>
         <CollapsibleContent>
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-8 pb-3 text-xs [&_dd]:select-text">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 px-8 pb-3 text-xs select-text [&_dt]:select-none">
             <dt className="text-muted-foreground">{t('settings:openpgpFingerprint')}</dt>
             <dd className="font-mono break-all select-all">{formatFingerprint(key.fingerprint)}</dd>
             <dt className="text-muted-foreground">{t('settings:openpgpAlgorithm')}</dt>

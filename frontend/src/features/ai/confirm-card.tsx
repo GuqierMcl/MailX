@@ -167,7 +167,7 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
             {rows(request.details).map((row, index) => (
               <div key={index} className="contents">
                 <dt className="text-muted-foreground">{row.label}</dt>
-                <dd className={cn('min-w-0 wrap-anywhere', row.block && 'line-clamp-4 whitespace-pre-line text-muted-foreground', !row.label && 'col-span-2 col-start-1')}>{row.value}</dd>
+                <dd className={cn('min-w-0 wrap-anywhere select-text', row.block && 'line-clamp-4 whitespace-pre-line text-muted-foreground', !row.label && 'col-span-2 col-start-1')}>{row.value}</dd>
               </div>
             ))}
           </dl>

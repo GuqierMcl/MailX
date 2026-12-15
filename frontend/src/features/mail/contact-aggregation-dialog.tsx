@@ -116,7 +116,7 @@ export function ContactAggregationDialog({
           <DialogTitle>
             {canChooseSender ? t('mail:contactGroupScopeTitle') : t('mail:contactGroupConfirmAddressTitle')}
           </DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
+          <DialogDescription className="select-text">{description}</DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           {canChooseSender && trimmedSender && (
@@ -309,7 +309,7 @@ export function RenameAggregationDialog({
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>{t('mail:contactRenameTitle')}</DialogTitle>
-          <DialogDescription className="break-all">
+          <DialogDescription className="break-all select-text">
             {t('mail:contactRenameScopeLabel', { scope: scopeSummary })}
           </DialogDescription>
         </DialogHeader>

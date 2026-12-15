@@ -227,7 +227,7 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
             <SettingsRow
               label={t('settings:downloadDirectory')}
               description={downloadDirectory
-                ? <span className="break-all" title={downloadDirectory}>{downloadDirectory}</span>
+                ? <span className="break-all select-text" title={downloadDirectory}>{downloadDirectory}</span>
                 : t('settings:downloadDirectoryUnset')}
             >
               <div className="flex shrink-0 items-center gap-2">

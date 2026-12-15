@@ -392,12 +392,12 @@ function AddressPopoverBody({
         <SenderAvatar sender={address} accountId={accountId} size="lg" />
         <div className="min-w-0 flex-1">
           {name && (
-            <div className="truncate text-sm font-semibold text-foreground" title={name}>
+            <div className="truncate text-sm font-semibold text-foreground select-text" title={name}>
               {name}
             </div>
           )}
           <div
-            className={cn('truncate text-xs', name ? 'text-muted-foreground' : 'font-semibold text-foreground')}
+            className={cn('truncate text-xs select-text', name ? 'text-muted-foreground' : 'font-semibold text-foreground')}
             title={canonical}
           >
             {canonical}

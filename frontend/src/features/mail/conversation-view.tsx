@@ -1365,7 +1365,7 @@ function CardBodyContent({
           } : null}
         />
       ) : (
-        <div className="px-4 py-2 leading-relaxed whitespace-pre-wrap break-words select-text">{body.text || t('mail:bodyEmpty')}</div>
+        <div className={cn('px-4 py-2 leading-relaxed whitespace-pre-wrap break-words', body.text && 'select-text')}>{body.text || t('mail:bodyEmpty')}</div>
       )}
     </div>
   )

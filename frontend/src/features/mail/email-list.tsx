@@ -522,8 +522,8 @@ function ContactTitle({ contact }: { contact: ContactHeading }) {
         <HugeiconsIcon icon={ArrowLeft01Icon} />
       </IconButton>
       <div className="flex min-w-0 flex-col leading-tight">
-        <h1 className="truncate text-base font-semibold" title={name ?? contact.address}>{name ?? contact.address}</h1>
-        {name && <p className="truncate text-xs text-muted-foreground" title={contact.address}>{contact.address}</p>}
+        <h1 className="truncate text-base font-semibold select-text" title={name ?? contact.address}>{name ?? contact.address}</h1>
+        {name && <p className="truncate text-xs text-muted-foreground select-text" title={contact.address}>{contact.address}</p>}
       </div>
     </div>
   )

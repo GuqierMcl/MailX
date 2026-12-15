@@ -76,10 +76,10 @@ export function AliasSmtpSummary({ client, target, smtp }: { client: MailxClient
   const cancel = () => { pending.current?.abort(); pending.current = null; setChecking(false) }
   return <div className="flex min-w-0 flex-col gap-1">
     <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
-      <span className="break-all">{smtp.host}:{smtp.port} · {t(smtp.passwordConfigured ? 'accounts:aliasSmtpConfigured' : 'accounts:missingPassword')}</span>
+      <span className="break-all select-text">{smtp.host}:{smtp.port} · {t(smtp.passwordConfigured ? 'accounts:aliasSmtpConfigured' : 'accounts:missingPassword')}</span>
       {smtp.trust === 'needsConfirmation' && <span className="text-destructive">{t('accounts:needsConfirmation')}</span>}
       {smtp.tls === 'none' && <span className="text-destructive">{t('accounts:plaintextWarning')}</span>}
-      {smtp.trustedCertificate && <span>{t('accounts:trustedCertificateNote', { fingerprint: shortFingerprint(smtp.trustedCertificate) })}</span>}
+      {smtp.trustedCertificate && <span className="select-text">{t('accounts:trustedCertificateNote', { fingerprint: shortFingerprint(smtp.trustedCertificate) })}</span>}
       <Button type="button" variant="link" size="xs" className="px-0" disabled={!client.available}
         onClick={checking ? cancel : () => void verify()}>{t(checking ? 'accounts:cancelVerification' : 'accounts:aliasSmtpVerify')}</Button>
     </div>

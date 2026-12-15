@@ -364,7 +364,7 @@ export function LookupDialog({ client, open, accounts, onClose }: {
         <SelectField id={ids.account} label={t('settings:openpgpLookupAccount')} value={chosenAccount} items={accountItems}
           onChange={setAccountId} disabled={busy} />
       )}
-      {result?.status === 'notFound' && <p role="status" className="text-sm text-muted-foreground">{t('settings:openpgpLookupNotFound', { address: address.trim() })}</p>}
+      {result?.status === 'notFound' && <p role="status" className="text-sm text-muted-foreground select-text">{t('settings:openpgpLookupNotFound', { address: address.trim() })}</p>}
       {result?.status === 'found' && (
         <div role="status" className="flex flex-col gap-2 rounded-lg bg-foreground/[0.03] p-3 text-sm">
           <span className="text-xs text-muted-foreground">
@@ -372,7 +372,7 @@ export function LookupDialog({ client, open, accounts, onClose }: {
           </span>
           {result.preview.candidates.map(({ key, existing }) => (
             <div key={key.fingerprint} className="flex flex-col gap-0.5">
-              <span className="font-medium">{key.userIds[0]?.value ?? key.keyId}</span>
+              <span className="font-medium select-text">{key.userIds[0]?.value ?? key.keyId}</span>
               <span className="font-mono text-xs break-all text-muted-foreground select-all">{formatFingerprint(key.fingerprint)}</span>
               {existing !== 'none' && <span className="text-xs text-muted-foreground">{t('settings:openpgpLookupKnown')}</span>}
             </div>

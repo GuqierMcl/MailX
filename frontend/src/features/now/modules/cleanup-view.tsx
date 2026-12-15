@@ -25,7 +25,7 @@ export function CleanupView({ client, accountIds, senders, contactAccountId, onO
           <li key={sender.address} className="flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm hover:bg-foreground/5">
             <SenderAvatar sender={{ name: sender.name, address: sender.address }} accountId={contactAccountId} size="sm" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{label}</span>
+              <span className="block truncate font-medium select-text">{label}</span>
               <span className="block text-xs text-muted-foreground">{t('now:cleanupUnread', { count: sender.count })}</span>
             </span>
             <span className="flex shrink-0 items-center gap-1">

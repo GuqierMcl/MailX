@@ -380,7 +380,7 @@ export function AddAccountFlow({
         {step.kind === 'profile' && (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             <SettingsPage footerNotice={saveError && <ErrorNotice message={errorText(saveError)} />} footer={<>
-              <FieldDescription>{saving ? t('accounts:savingSecurely') : t('accounts:mailboxAddress', { address: step.signedIn?.emailAddress ?? step.connection?.emailAddress ?? '' })}</FieldDescription>
+              <FieldDescription className={!saving ? 'select-text' : undefined}>{saving ? t('accounts:savingSecurely') : t('accounts:mailboxAddress', { address: step.signedIn?.emailAddress ?? step.connection?.emailAddress ?? '' })}</FieldDescription>
               <div className="flex shrink-0 gap-2">
                 <Button variant="outline" onClick={back} disabled={saving}>{t('accounts:back')}</Button>
                 <Button onClick={() => void finish()} disabled={saving || !client.available}>{saving ? t('accounts:savingEllipsis') : t('accounts:finish')}</Button>

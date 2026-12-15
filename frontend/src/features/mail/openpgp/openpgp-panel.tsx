@@ -85,7 +85,7 @@ function signatureLine(signature: OpenPgpSignatureStatus, sender: string): { ton
 function SignatureLine({ signature, sender }: { signature: OpenPgpSignatureStatus; sender: string }) {
   const line = signatureLine(signature, sender)
   return (
-    <span className={cn('inline-flex items-center gap-1.5', TONE_CLASS[line.tone])}>
+    <span className={cn('inline-flex items-center gap-1.5 select-text', TONE_CLASS[line.tone])}>
       {line.tone === 'good' && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-3.5" />}
       {(line.tone === 'warning' || line.tone === 'bad') && <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5" />}
       {line.text}
@@ -144,7 +144,7 @@ export function DecryptedBody({ client, emailId, sender, message, attachmentDisp
 function DecryptedText({ text }: { text: string }) {
   useTranslation()
   return (
-    <div className="px-4 py-2 leading-relaxed whitespace-pre-wrap break-words select-text">{text || t('mail:bodyEmpty')}</div>
+    <div className={cn('px-4 py-2 leading-relaxed whitespace-pre-wrap break-words', text && 'select-text')}>{text || t('mail:bodyEmpty')}</div>
   )
 }
 

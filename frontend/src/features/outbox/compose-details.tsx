@@ -26,6 +26,7 @@ import { toast } from '@/components/ui/toast'
 import { formatFullTime } from '@/features/mail/format'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
+import { cn } from '@/lib/utils'
 import { copyErrorText, copyStatusText, errorSummary, recipientsPreview, STATE_LABELS } from './outbox-text'
 import { DraftBodyPreview } from './draft-body-preview'
 import { DraftAttachmentList } from './draft-attachment-list'
@@ -113,7 +114,7 @@ export function DraftDetail({ client, draftId, accounts, onEdit, onMailto, onGon
   if (draft.isError) {
     return clientFailureCode(draft.error) === 'notFound'
       ? <Placeholder icon={File01Icon} title={t('composer:draft.gone')} description={t('composer:draft.goneDescription')} />
-      : <CenteredPane><Empty><EmptyHeader><EmptyTitle>{t('composer:draft.openFailed')}</EmptyTitle><EmptyDescription>{errorText(draft.error)}</EmptyDescription></EmptyHeader></Empty></CenteredPane>
+      : <CenteredPane><Empty><EmptyHeader><EmptyTitle>{t('composer:draft.openFailed')}</EmptyTitle><EmptyDescription className="select-text">{errorText(draft.error)}</EmptyDescription></EmptyHeader></Empty></CenteredPane>
   }
   const data = draft.data
   const account = accounts.find((row) => row.id === data?.accountId)
@@ -132,7 +133,7 @@ export function DraftDetail({ client, draftId, accounts, onEdit, onMailto, onGon
         <article className="flex min-h-0 flex-1 animate-in flex-col overflow-hidden duration-150 fade-in-0">
           <ScrollArea className="max-h-[35%] shrink-0">
             <header className="flex flex-col gap-4 p-4">
-              <h2 className="text-lg font-semibold select-text">{data.subject || t('composer:list.noSubject')}</h2>
+              <h2 className={cn('text-lg font-semibold', data.subject && 'select-text')}>{data.subject || t('composer:list.noSubject')}</h2>
               <div className="grid gap-0.5 break-words text-xs text-muted-foreground select-text">
                 {account && <div>{t('composer:detail.from')}{account.senderName ? `${account.senderName} <${account.emailAddress}>` : account.emailAddress}</div>}
                 <div>{t('composer:detail.to')}{data.to.length ? addressText(data.to) : t('composer:detail.none')}</div>
@@ -246,7 +247,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
 
   const headerAndStatus = (
     <div className="flex flex-col gap-4 p-4">
-      <h2 className="text-lg font-semibold select-text">{item.subject || t('composer:list.noSubject')}</h2>
+      <h2 className={cn('text-lg font-semibold', item.subject && 'select-text')}>{item.subject || t('composer:list.noSubject')}</h2>
       <div className="grid gap-0.5 text-xs text-muted-foreground select-text">
         <div>{t('composer:detail.status')}<span className="font-medium text-foreground">{statusLabel}</span></div>
         {account && <div>{t('composer:detail.sendingAccount')}{account.displayName}（{account.emailAddress}）</div>}
@@ -273,7 +274,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
                 ? t('composer:detail.scheduledTitle')
                 : t('composer:detail.waiting')}
           </AlertTitle>
-          <AlertDescription>
+          <AlertDescription className="select-text">
             {item.nextAttemptAt
               ? t('composer:detail.nextAttempt', { previous: error ? t('composer:detail.previousAttempt', { reason: errorSummary(error) }) : '', date: formatFullTime(item.nextAttemptAt) })
               : isScheduled

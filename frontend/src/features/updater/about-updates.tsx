@@ -36,7 +36,7 @@ export function UpdateStatusRow({ client }: { client: MailxClient }) {
       case 'ready':
         return <span className="text-primary">{t('updater:statusReady', { version: snapshot.version })}</span>
       case 'failed':
-        return <span className="text-destructive">{failureText(snapshot.stage)}</span>
+        return <span className="text-destructive select-text">{failureText(snapshot.stage)}</span>
       default:
         return checked ? <span className="text-muted-foreground">{t('updater:statusLatest')}</span> : null
     }

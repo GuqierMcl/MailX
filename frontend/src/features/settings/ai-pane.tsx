@@ -150,7 +150,7 @@ export function AiPane({ client, assistantChat = false, onNavigate }: {
                             <span className="shrink-0 text-xs text-muted-foreground">{t('settings:aiNoKey')}</span>
                           )}
                         </div>
-                        <span className="truncate text-xs text-muted-foreground">{details.join(' · ')}</span>
+                        <span className="truncate text-xs text-muted-foreground select-text">{details.join(' · ')}</span>
                       </div>
                       <div className="flex shrink-0 items-center gap-0.5">
                         <Button
