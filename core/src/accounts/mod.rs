@@ -233,6 +233,14 @@ impl AccountService {
         self.storage.set_diagnostics(sink);
     }
 
+    pub(crate) fn prune_retired_blobs(
+        &self,
+        min_age_secs: i64,
+        limit: usize,
+    ) -> Result<usize, AppError> {
+        self.storage.prune_retired_blobs(min_age_secs, limit)
+    }
+
     pub fn list(&self) -> Result<Vec<Account>, AppError> {
         self.storage
             .account_ids()?
@@ -1548,6 +1556,34 @@ fn canonical_config(
         canonical["syncWindow"] = serde_json::json!(sync_window);
     }
     encode(&canonical)
+}
+
+/// Periodically reclaims retired, unreferenced MIME/attachment blobs in small
+/// non-blocking batches so long-running desktop and self-hosted runtimes do not
+/// wait for a process restart to free disk space.
+pub(crate) fn spawn_retired_blob_pruner(
+    service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    runtime: &tokio::runtime::Handle,
+) -> tokio::task::AbortHandle {
+    const INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+    const MIN_AGE_SECS: i64 = 300;
+    const BATCH_LIMIT: usize = 100;
+    let weak = std::sync::Arc::downgrade(service);
+    let task = runtime.spawn(async move {
+        loop {
+            tokio::time::sleep(INTERVAL).await;
+            let Some(service) = weak.upgrade() else {
+                return;
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(service) = service.try_lock() {
+                    let _ = service.prune_retired_blobs(MIN_AGE_SECS, BATCH_LIMIT);
+                }
+            })
+            .await;
+        }
+    });
+    task.abort_handle()
 }
 
 #[cfg(test)]
