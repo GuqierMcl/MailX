@@ -1,5 +1,6 @@
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { getActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
+import type { TranslationComparisonStyle } from '@/generated/accounts'
 import { currentHost, currentTransport } from './env'
 
 /**
@@ -31,13 +32,14 @@ export function bodyAutoSizeEnabled(): boolean {
 export function bodyDocumentUrl(
   emailId: string,
   documentToken: string,
-  options: { dark: boolean; autoSize: boolean },
+  options: { dark: boolean; autoSize: boolean; bilingualStyle?: TranslationComparisonStyle },
 ): string {
   if (currentHost() === 'browser') {
     const base = getActiveWebBodyOrigin() ?? window.location.origin
     const url = new URL(`${base}/body/${encodeURIComponent(emailId)}/${encodeURIComponent(documentToken)}/document`)
     if (options.dark) url.searchParams.set('scheme', 'dark')
     if (options.autoSize) url.searchParams.set('autosize', '1')
+    if (options.bilingualStyle) url.searchParams.set('bilingual', options.bilingualStyle)
     return url.href
   }
   const url = new URL(convertFileSrc('', 'mailx-body'))
@@ -45,5 +47,6 @@ export function bodyDocumentUrl(
   url.searchParams.set('token', documentToken)
   if (options.dark) url.searchParams.set('scheme', 'dark')
   if (options.autoSize) url.searchParams.set('autosize', '1')
+  if (options.bilingualStyle) url.searchParams.set('bilingual', options.bilingualStyle)
   return url.href
 }

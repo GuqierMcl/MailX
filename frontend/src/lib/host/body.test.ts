@@ -10,11 +10,13 @@ async function loadBody(env: { host: 'desktop' | 'browser'; webTransport: boolea
       return env.host === 'desktop' ? 'ipc' : 'mock'
     },
   }))
+  vi.doMock('@tauri-apps/api/core', () => ({ convertFileSrc: () => 'mailx-body://localhost/' }))
   vi.doMock('@/features/web-auth/auth-api', () => ({ getActiveWebBodyOrigin: () => null }))
   return import('./body')
 }
 
 afterEach(() => {
+  vi.doUnmock('@tauri-apps/api/core')
   vi.doUnmock('@/lib/host/env')
   vi.doUnmock('@/features/web-auth/auth-api')
   vi.resetModules()
@@ -48,5 +50,15 @@ describe('host body decisions', () => {
     const plain = new URL(browser.bodyDocumentUrl('mail-1', 'tok-1', { dark: false, autoSize: false }))
     expect(plain.searchParams.has('scheme')).toBe(false)
     expect(plain.searchParams.has('autosize')).toBe(false)
+    expect(plain.searchParams.has('bilingual')).toBe(false)
+
+    const bilingualBrowser = new URL(browser.bodyDocumentUrl('mail-1', 'tok-1', { dark: true, autoSize: true, bilingualStyle: 'dashed' }))
+    expect(bilingualBrowser.search).toBe('?scheme=dark&autosize=1&bilingual=dashed')
+
+    const desktop = await loadBody({ host: 'desktop', webTransport: false })
+    const bilingualDesktop = new URL(desktop.bodyDocumentUrl('mail-1', 'tok-1', { dark: true, autoSize: true, bilingualStyle: 'quote' }))
+    expect(bilingualDesktop.search).toBe('?token=tok-1&scheme=dark&autosize=1&bilingual=quote')
+    const plainDesktop = new URL(desktop.bodyDocumentUrl('mail-1', 'tok-1', { dark: false, autoSize: true }))
+    expect(plainDesktop.search).toBe('?token=tok-1&autosize=1')
   })
 })

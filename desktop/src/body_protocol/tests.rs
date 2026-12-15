@@ -136,6 +136,7 @@ fn both_platform_forms_round_trip_encoded_cids_and_canonical_links() {
                     token: token.clone(),
                     dark: false,
                     autosize: false,
+                    bilingual: None,
                 },
                 BODY_ORIGIN.into()
             ))
@@ -193,6 +194,7 @@ fn only_documents_accept_the_dark_scheme_and_autosize_hints() {
                 token: token.clone(),
                 dark: true,
                 autosize: false,
+                bilingual: None,
             },
             BODY_ORIGIN.into()
         ))
@@ -207,6 +209,7 @@ fn only_documents_accept_the_dark_scheme_and_autosize_hints() {
                 token: token.clone(),
                 dark: false,
                 autosize: true,
+                bilingual: None,
             },
             BODY_ORIGIN.into()
         ))
@@ -217,10 +220,41 @@ fn only_documents_accept_the_dark_scheme_and_autosize_hints() {
         )),
         Some((
             Route::Document {
+                id: id.clone(),
+                token: token.clone(),
+                dark: true,
+                autosize: true,
+                bilingual: None,
+            },
+            BODY_ORIGIN.into()
+        ))
+    );
+    assert_eq!(
+        parse_route(&format!(
+            "mailx-body://localhost/document/{id}?token={token}&bilingual=quote"
+        )),
+        Some((
+            Route::Document {
+                id: id.clone(),
+                token: token.clone(),
+                dark: false,
+                autosize: false,
+                bilingual: Some(TranslationComparisonStyle::Quote),
+            },
+            BODY_ORIGIN.into()
+        ))
+    );
+    assert_eq!(
+        parse_route(&format!(
+            "mailx-body://localhost/document/{id}?token={token}&scheme=dark&autosize=1&bilingual=dashed"
+        )),
+        Some((
+            Route::Document {
                 id,
                 token,
                 dark: true,
                 autosize: true,
+                bilingual: Some(TranslationComparisonStyle::Dashed),
             },
             BODY_ORIGIN.into()
         ))
@@ -242,6 +276,7 @@ fn local_sent_copy_ids_are_routable_but_only_in_exact_form() {
                 token: token.clone(),
                 dark: false,
                 autosize: false,
+                bilingual: None,
             },
             BODY_ORIGIN.into()
         ))
@@ -303,6 +338,12 @@ fn malformed_routes_cannot_create_an_authorized_resource() {
         format!("mailx-body://localhost/remote/{id}/0?token={token}&autosize=1"),
         format!("mailx-body://localhost/link/{id}/0?token={token}&autosize=1"),
         format!("mailx-body://localhost/action/{id}/0?token={token}&autosize=1"),
+        format!("mailx-body://localhost/document/{id}?token={token}&bilingual=evil"),
+        format!(
+            "mailx-body://localhost/document/{id}?token={token}&bilingual=quote&bilingual=tint"
+        ),
+        format!("mailx-body://localhost/document/{id}?token={token}&bilingual=quote&autosize=1"),
+        format!("mailx-body://localhost/part/{id}/pixel?token={token}&bilingual=quote"),
     ] {
         assert!(
             parse_route(&url).is_none(),

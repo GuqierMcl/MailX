@@ -28,7 +28,7 @@ use mailx_core::mail::{
 };
 use mailx_core::{
     AppError, DetectedActionItem, ErrorCode, LOCAL_SENT_PREFIX, MailxCore, RemoteImagePolicy,
-    RemoteImageStatus, SupportedLocale, translate,
+    RemoteImageStatus, SupportedLocale, TranslationComparisonStyle, translate,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -116,6 +116,7 @@ pub struct ServeDocumentOptions<'a> {
     pub email_id: &'a str,
     pub token: &'a str,
     pub dark: bool,
+    pub bilingual: Option<TranslationComparisonStyle>,
     pub base_css: &'a str,
     pub locale: SupportedLocale,
     pub detect_action_items: bool,
@@ -523,6 +524,7 @@ impl BodyTokenStore {
             email_id,
             token,
             dark,
+            bilingual,
             base_css,
             locale,
             detect_action_items,
@@ -547,7 +549,18 @@ impl BodyTokenStore {
                     .await?
                     .ok_or_else(missing)?;
                 self.resolve(email_id, token)?;
-                translate::apply(&html, *include_quotes, &translations).ok_or_else(missing)?
+                match bilingual {
+                    Some(style) => translate::apply_bilingual(
+                        &html,
+                        *include_quotes,
+                        &translations,
+                        style,
+                        Some(target.as_str()),
+                    )
+                    .ok_or_else(missing)?,
+                    None => translate::apply(&html, *include_quotes, &translations)
+                        .ok_or_else(missing)?,
+                }
             }
             (Some(_), BodySource::Draft(_) | BodySource::OpenPgp(_)) => return Err(missing()),
             (None, _) => html,
@@ -615,10 +628,10 @@ impl BodyTokenStore {
         };
 
         let html = render::bind_resources_with_prefix(&html, &prefix, resolve);
-        let lang = document
-            .translation
-            .as_ref()
-            .map_or_else(String::new, |(target, _)| format!(" lang=\"{target}\""));
+        let lang = match (&document.translation, bilingual) {
+            (Some((target, _)), None) => format!(" lang=\"{target}\""),
+            _ => String::new(),
+        };
         let dark_css = body_dark_css(dark);
         let full_doc = format!(
             "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}</style></head><body><div class=\"mailx-page\">{html}</div></body></html>"
@@ -775,6 +788,8 @@ pub fn sandbox_response(
 pub struct BodyDocumentQuery {
     #[serde(default)]
     pub scheme: Option<String>,
+    #[serde(default)]
+    pub bilingual: Option<String>,
 }
 
 pub fn router(tenants: Arc<TenantManager>) -> Router {
@@ -841,6 +856,20 @@ async fn handle_document(
             )
         });
     let dark = query.scheme.as_deref() == Some("dark");
+    let bilingual = match query.bilingual.as_deref() {
+        None => None,
+        Some(raw) => match TranslationComparisonStyle::from_query(raw) {
+            Some(style) => Some(style),
+            None => {
+                return sandbox_response(
+                    StatusCode::NOT_FOUND,
+                    "text/plain; charset=utf-8",
+                    Vec::new(),
+                    &public_origin,
+                );
+            }
+        },
+    };
     match runtime
         .body_store
         .serve_document(
@@ -849,6 +878,7 @@ async fn handle_document(
                 email_id: &email_id,
                 token: &token,
                 dark,
+                bilingual,
                 base_css: &base_css,
                 locale,
                 detect_action_items: detect_actions,
@@ -1067,6 +1097,7 @@ mod tests {
                         email_id,
                         token,
                         dark: false,
+                        bilingual: None,
                         base_css: "",
                         locale: SupportedLocale::default(),
                         detect_action_items: false,

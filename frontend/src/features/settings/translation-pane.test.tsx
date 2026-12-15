@@ -211,6 +211,20 @@ describe('translation settings: translating and foreign-language mail', () => {
     await waitFor(() => expect(saved()).toEqual(expect.objectContaining({ suggest: false })))
   })
 
+  it('picks comparison layout and style and updates the live preview', async () => {
+    const { saved } = await setup()
+    expect(await screen.findByRole('combobox', { name: '对照方式' })).toHaveTextContent('双语逐段对照')
+    expect(screen.getByRole('combobox', { name: '对照译文样式' })).toHaveTextContent('左侧细竖线')
+    expect(screen.getByTestId('translation-style-preview')).toHaveAttribute('data-style', 'quote')
+
+    await choose('对照方式', '上下分栏对照')
+    await waitFor(() => expect(saved()).toEqual(expect.objectContaining({ comparisonLayout: 'stacked' })))
+
+    await choose('对照译文样式', '柔和虚线下划线')
+    await waitFor(() => expect(saved()).toEqual(expect.objectContaining({ comparisonStyle: 'dashed' })))
+    await waitFor(() => expect(screen.getByTestId('translation-style-preview')).toHaveAttribute('data-style', 'dashed'))
+  })
+
   it('edits the two language lists so a language is never in both', async () => {
     const { saved } = await setup({ neverSuggest: ['ja'] })
     const never = await screen.findByRole('combobox', { name: /不提示的语言/ })

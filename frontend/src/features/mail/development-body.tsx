@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import type { TranslationComparisonStyle } from '@/generated/accounts'
 import { bodyAutoSizeEnabled } from '@/lib/host'
 import { FALLBACK_AUTO_HEIGHT, registerBodyHeightListener } from './body-height'
 
@@ -20,18 +21,27 @@ const TRANSLATED = {
 
 const DEV_MEASURE_SCRIPT = `<script>(function(){function report(){var r=document.body&&document.body.firstElementChild;if(!r)return;var h=Math.ceil(Math.max(r.getBoundingClientRect().height,r.scrollHeight));window.parent.postMessage({type:'mailx:body-height',height:h,clamped:false},'*');}function focus(){window.parent.postMessage({type:'mailx:body-focus'},'*');}document.addEventListener('pointerdown',focus,true);window.addEventListener('focus',focus);window.addEventListener('load',report);if(typeof ResizeObserver==='function'){document.addEventListener('DOMContentLoaded',function(){var r=document.body&&document.body.firstElementChild;if(r)new ResizeObserver(report).observe(r);report();});}})();</script>`
 
-function sampleDocument(translated: boolean, autoHeight: boolean) {
+const BILINGUAL_STYLE = '.mailx-tr{display:block;margin-top:4px}.mailx-tr--quote{border-left:2px solid rgba(37,99,235,0.55);padding-left:8px}.mailx-tr--dashed{text-decoration-line:underline;text-decoration-style:dashed;text-decoration-thickness:1px;text-underline-offset:4px;text-decoration-color:rgba(37,99,235,0.45)}.mailx-tr--tint{background:rgba(37,99,235,0.07);border-radius:4px;padding:3px 8px}.mailx-tr--plain{opacity:0.86}'
+
+function sampleDocument(translated: boolean, autoHeight: boolean, bilingualStyle?: TranslationComparisonStyle) {
   const text = translated ? TRANSLATED : ORIGINAL
-  const accent = translated ? 'border-left:6px solid #2563eb;' : ''
-  const paragraphs = Array.from({ length: autoHeight ? 6 : 24 }, (_, index) => `<p>${text.paragraph(index + 1)}</p>`).join('')
+  const count = autoHeight ? 6 : 24
+  const body = bilingualStyle
+    ? `<h1>${ORIGINAL.title}<span class="mailx-tr mailx-tr--${bilingualStyle}">${TRANSLATED.title}</span></h1>`
+      + `<p>${ORIGINAL.lead}<span class="mailx-tr mailx-tr--${bilingualStyle}">${TRANSLATED.lead}</span></p>`
+      + `<aside>${ORIGINAL.aside}<span class="mailx-tr mailx-tr--${bilingualStyle}">${TRANSLATED.aside}</span></aside>`
+      + Array.from({ length: count }, (_, index) => `<p>${ORIGINAL.paragraph(index + 1)}<span class="mailx-tr mailx-tr--${bilingualStyle}">${TRANSLATED.paragraph(index + 1)}</span></p>`).join('')
+    : `<h1>${text.title}</h1><p>${text.lead}</p><aside>${text.aside}</aside>`
+      + Array.from({ length: count }, (_, index) => `<p>${text.paragraph(index + 1)}</p>`).join('')
   const csp = autoHeight
     ? "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
     : "default-src 'none'; style-src 'unsafe-inline'"
-  return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${csp}"><meta charset="utf-8"><style>${STYLE}body{${accent}}${autoHeight ? 'html,body{overflow:hidden}' : ''}</style>${autoHeight ? DEV_MEASURE_SCRIPT : ''}</head><body><main><h1>${text.title}</h1><p>${text.lead}</p><aside>${text.aside}</aside>${paragraphs}</main></body></html>`
+  return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${csp}"><meta charset="utf-8"><style>${STYLE}${BILINGUAL_STYLE}${autoHeight ? 'html,body{overflow:hidden}' : ''}</style>${autoHeight ? DEV_MEASURE_SCRIPT : ''}</head><body><main>${body}</main></body></html>`
 }
 
-export default function DevelopmentBody({ translated = false, autoHeight = false, onHeightChange, onFocus }: {
+export default function DevelopmentBody({ translated = false, bilingualStyle, autoHeight = false, onHeightChange, onFocus }: {
   translated?: boolean
+  bilingualStyle?: TranslationComparisonStyle
   autoHeight?: boolean
   onHeightChange?: (height: number) => void
   onFocus?: () => void
@@ -64,7 +74,7 @@ export default function DevelopmentBody({ translated = false, autoHeight = false
       scrolling={effectiveAutoHeight ? 'no' : undefined}
       style={effectiveAutoHeight ? { height: `${height}px` } : undefined}
       className={effectiveAutoHeight ? 'block w-full border-0 bg-white' : autoHeight ? 'block h-[min(65vh,520px)] w-full border-0 bg-white' : 'min-h-0 w-full flex-1 border-0 bg-white'}
-      srcDoc={sampleDocument(translated, effectiveAutoHeight)}
+      srcDoc={sampleDocument(translated, effectiveAutoHeight, bilingualStyle)}
     />
   </div>
 }

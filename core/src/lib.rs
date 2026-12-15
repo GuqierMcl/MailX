@@ -164,8 +164,9 @@ pub use settings::{
     NotificationSettings, NotificationSound, NowArrangement, NowSettings, PreviewLines,
     ProfilesSettings, ProfilesSettingsPatch, ReadingMode, RemoteImagePolicy, SecuritySettings,
     ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
-    SwipeAction, SyncWindow, ThemeMode, ThreadOrder, TranslationProviderId, TranslationSettings,
-    UpdateSource, WeekStartsOn, mail_body_css,
+    SwipeAction, SyncWindow, ThemeMode, ThreadOrder, TranslationComparisonLayout,
+    TranslationComparisonStyle, TranslationProviderId, TranslationSettings, UpdateSource,
+    WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};

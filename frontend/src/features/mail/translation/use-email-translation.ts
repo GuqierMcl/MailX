@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import type { AiConsent, EmailDetail, TranslationSettings, TranslationStatus } from '@/generated/accounts'
+import type { AiConsent, EmailDetail, TranslationComparisonLayout, TranslationComparisonStyle, TranslationSettings, TranslationStatus } from '@/generated/accounts'
 import { translationTarget, useAiState } from '@/features/settings/ai-queries'
 import { useSettings, useUpdateTranslation } from '@/features/settings/settings-queries'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
@@ -297,6 +297,14 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
     update.mutate({ alwaysTranslate: [...always], neverSuggest: [...never] })
   }, [update])
 
+  const setComparisonLayout = useCallback((comparisonLayout: TranslationComparisonLayout) => {
+    update.mutate({ comparisonLayout })
+  }, [update])
+
+  const setComparisonStyle = useCallback((comparisonStyle: TranslationComparisonStyle) => {
+    update.mutate({ comparisonStyle })
+  }, [update])
+
   const detected = status?.detectedLanguage ?? null
   return {
     /** Whether this message can be translated at all; otherwise the feature is absent. */
@@ -320,12 +328,14 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
     subject: showingTranslation ? translation.subject : null,
     translationVisible: showingTranslation,
     comparing: showingTranslation && state.showing === 'comparison',
+    comparisonLayout: settings?.comparisonLayout ?? 'inline',
+    comparisonStyle: settings?.comparisonStyle ?? 'quote',
     detectedLanguage: detected,
     alwaysTranslating: detected !== null && Boolean(settings?.alwaysTranslate.includes(detected)),
     neverSuggesting: detected !== null && Boolean(settings?.neverSuggest.includes(detected)),
     // For the AI service the dialog names the connection that gets the text, not "AI".
     consentService: state.consent && provider ? (aiTarget ? aiTarget.connection.name : TRANSLATION_PROVIDER_NAMES[provider]) : null,
-    translate, cancel, toggle, showOriginal, showTranslation, toggleComparison, dismiss, dismissError, failBody, retranslate,
+    translate, cancel, toggle, showOriginal, showTranslation, toggleComparison, setComparisonLayout, setComparisonStyle, dismiss, dismissError, failBody, retranslate,
     confirmConsent, cancelConsent, toggleLanguageList, openSettings,
   }
 }

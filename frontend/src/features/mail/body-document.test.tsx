@@ -240,7 +240,7 @@ describe('isolated body, inline links and image policy', () => {
       render(<BodyDocument client={client} emailId="one" />)
       expect(await frame()).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1&scheme=dark')
       vi.mocked(client.getSettings).mockResolvedValue({
-        settings: { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: { ...DEFAULT_APPEARANCE, mailTheme: 'light' }, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } },
+        settings: { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: { ...DEFAULT_APPEARANCE, mailTheme: 'light' }, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } },
         effectiveLocale: 'zh-CN', revision: 0, stored: true, recovered: false,
       })
     } finally {
@@ -1015,7 +1015,7 @@ describe('auto-height body document and feedback guard', () => {
     const onHeightChange = vi.fn()
     const reader = (comparing: boolean) => (
       <BodyDocument client={client} emailId="one" autoHeight onHeightChange={onHeightChange}
-        translated={{ target: 'zh-CN', version: 1, showing: true, comparing, onFailed: vi.fn() }} />
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing, comparisonLayout: 'stacked', onFailed: vi.fn() }} />
     )
     const { rerender } = render(reader(false))
     await screen.findByTitle('邮件 HTML 正文（译文）')
@@ -1091,7 +1091,7 @@ describe('auto-height body document and feedback guard', () => {
             emailId="one"
             autoHeight
             hasRemoteImages
-            translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, onFailed: vi.fn() }}
+            translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'stacked', onFailed: vi.fn() }}
           />
         </ImageDetailsSlot.Provider>,
       )
@@ -1103,6 +1103,82 @@ describe('auto-height body document and feedback guard', () => {
     } finally {
       slot.remove()
     }
+  })
+
+  it('applies bilingual styles only during comparison and switches inline styles via URL without re-preparing', async () => {
+    const { client } = setup()
+    const { rerender } = render(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: false, comparisonLayout: 'inline', comparisonStyle: 'quote', onFailed: vi.fn() }}
+      />,
+    )
+    const translated = await screen.findByTitle('邮件 HTML 正文（译文）')
+    // Single-view translation never adds bilingual query or comparison rails.
+    expect(translated.getAttribute('src')).not.toContain('bilingual=')
+    expect(screen.queryByTestId('translation-compare-rail')).not.toBeInTheDocument()
+    const prepareCount = client.prepareBody.mock.calls.length
+
+    // Inline comparison adds bilingual=<style> on the existing prepared token.
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'inline', comparisonStyle: 'quote', onFailed: vi.fn() }}
+      />,
+    )
+    expect(translated.getAttribute('src')).toContain('bilingual=quote')
+    expect(screen.queryByTestId('translation-compare-rail')).not.toBeInTheDocument()
+    expect(client.prepareBody).toHaveBeenCalledTimes(prepareCount)
+
+    // Switching inline style updates only the query parameter.
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'inline', comparisonStyle: 'dashed', onFailed: vi.fn() }}
+      />,
+    )
+    expect(translated.getAttribute('src')).toContain('bilingual=dashed')
+    expect(client.prepareBody).toHaveBeenCalledTimes(prepareCount)
+
+    // Stacked comparison drops bilingual= and reflects the chosen style on the upper translated block.
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'stacked', comparisonStyle: 'dashed', onFailed: vi.fn() }}
+      />,
+    )
+    expect(translated.getAttribute('src')).not.toContain('bilingual=')
+    expect(screen.getByTestId('translation-compare-rail')).toHaveClass('border-dashed')
+
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'stacked', comparisonStyle: 'tint', onFailed: vi.fn() }}
+      />,
+    )
+    expect(screen.queryByTestId('translation-compare-rail')).not.toBeInTheDocument()
+    expect(translated.closest('[data-compare-style="tint"]')).toHaveClass('bg-primary/[0.05]')
+
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, comparing: true, comparisonLayout: 'stacked', comparisonStyle: 'plain', onFailed: vi.fn() }}
+      />,
+    )
+    expect(screen.queryByTestId('translation-compare-rail')).not.toBeInTheDocument()
+    expect(translated.closest('[data-compare-style="plain"]')).not.toHaveClass('bg-primary/[0.05]')
   })
 
   it('portals remote-image pill into ImageDetailsSlot when provided', async () => {

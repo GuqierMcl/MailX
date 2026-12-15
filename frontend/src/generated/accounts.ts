@@ -2136,6 +2136,10 @@ export type DraftChanged = { draftId: string, accountId: string, change: DraftCh
 
 export type TranslationProviderId = "deepl" | "microsoft" | "google" | "microsoftFree" | "googleFree" | "ai";
 
+export type TranslationComparisonLayout = "inline" | "stacked";
+
+export type TranslationComparisonStyle = "quote" | "dashed" | "tint" | "plain";
+
 export type ServiceRoute = { "kind": "inherit" } | { "kind": "direct" } | { "kind": "proxy", proxyKind: ProxyKind, host: string, port: number, username: string, };
 
 export type AiConsent = { connectionId: string, baseUrl: string, };
@@ -2168,7 +2172,15 @@ alwaysTranslate: Array<string>,
 /**
  * Translate folded quoted text too.
  */
-includeQuotes: boolean, consentedProvider: TranslationProviderId | null,
+includeQuotes: boolean,
+/**
+ * Arrangement used when the reader opens original-vs-translation comparison.
+ */
+comparisonLayout: TranslationComparisonLayout,
+/**
+ * Visual style applied to translated text while comparison mode is active.
+ */
+comparisonStyle: TranslationComparisonStyle, consentedProvider: TranslationProviderId | null,
 /**
  * With `consented_provider = ai`: which connection the agreement covers.
  */

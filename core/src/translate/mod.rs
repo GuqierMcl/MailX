@@ -132,6 +132,43 @@ fn apply_all(html: &str, include_quotes: bool, translations: &[Option<String>]) 
     Some(document.root_element().inner_html())
 }
 
+/// Like [`apply`], but keeps each original segment in place and appends its
+/// translated counterpart right below it in a styled `.mailx-tr` block.
+pub fn apply_bilingual(
+    html: &str,
+    include_quotes: bool,
+    translations: &[Option<String>],
+    style: crate::settings::TranslationComparisonStyle,
+    target_lang: Option<&str>,
+) -> Option<String> {
+    crate::diagnostics::addon(
+        || apply_all_bilingual(html, include_quotes, translations, style, target_lang),
+        || None,
+    )
+}
+
+fn apply_all_bilingual(
+    html: &str,
+    include_quotes: bool,
+    translations: &[Option<String>],
+    style: crate::settings::TranslationComparisonStyle,
+    target_lang: Option<&str>,
+) -> Option<String> {
+    if html.len() > MAX_HTML_BYTES {
+        return None;
+    }
+    let (mut document, plans, _) = analyze(html, include_quotes);
+    if plans.len() != translations.len() {
+        return None;
+    }
+    for (plan, translation) in plans.iter().zip(translations) {
+        if let Some(wire) = translation {
+            rewrite::rewrite_bilingual(&mut document.tree, plan, wire, style, target_lang);
+        }
+    }
+    Some(document.root_element().inner_html())
+}
+
 /// Up to `max_chars` of plain text from the segments, in order, one per line.
 pub fn sample_text(segments: &[Segment], max_chars: usize) -> String {
     let mut out = String::new();

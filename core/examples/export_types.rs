@@ -318,6 +318,8 @@ fn main() {
         DraftChange,
         DraftChanged,
         TranslationProviderId,
+        TranslationComparisonLayout,
+        TranslationComparisonStyle,
         ServiceRoute,
         AiConsent,
         TranslationSettings,

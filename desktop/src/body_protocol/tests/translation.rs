@@ -68,6 +68,31 @@ async fn translated_variant_serves_translated_text_with_bound_slots_and_lang() {
     assert_eq!(again.replace(&original.document_token, "T"), {
         plain.replace(&original.document_token, "T")
     });
+
+    // Bilingual query serves both original text and styled translated blocks without setting root lang.
+    let bilingual_url = format!(
+        "{BODY_ORIGIN}/document/{id}?token={}&bilingual=dashed",
+        prepared.document_token
+    );
+    let (bilingual_reply, _) = protocol
+        .serve(&core, request(Method::GET, &bilingual_url), APP_ORIGIN)
+        .await;
+    assert_eq!(bilingual_reply.status(), StatusCode::OK);
+    let bilingual_html = String::from_utf8(bilingual_reply.into_body()).unwrap();
+    assert!(!bilingual_html.starts_with("<!doctype html><html lang="));
+    assert!(bilingual_html.contains("Synthetic protocol fixture"));
+    assert!(bilingual_html.contains("class=\"mailx-tr mailx-tr--dashed\""));
+    assert!(bilingual_html.contains("lang=\"zh-Hans\""));
+    assert!(bilingual_html.contains("[zh-Hans] Synthetic protocol fixture"));
+    // Invalid bilingual style is rejected with 404.
+    let invalid_url = format!(
+        "{BODY_ORIGIN}/document/{id}?token={}&bilingual=evil",
+        prepared.document_token
+    );
+    let (invalid_reply, _) = protocol
+        .serve(&core, request(Method::GET, &invalid_url), APP_ORIGIN)
+        .await;
+    assert_eq!(invalid_reply.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

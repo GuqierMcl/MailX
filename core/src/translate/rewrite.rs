@@ -6,10 +6,13 @@
 use std::collections::HashSet;
 
 use ego_tree::{NodeId, Tree};
+use html5ever::QualName;
 use scraper::{
     Node,
     node::{Element, Text},
 };
+
+use crate::settings::TranslationComparisonStyle;
 
 use super::{
     Piece, pieces_text,
@@ -35,6 +38,31 @@ pub(super) fn rewrite(tree: &mut Tree<Node>, plan: &Planned, translation: &str) 
     };
     restore_edges(&mut pieces, plan.lead, plan.trail);
     splice(tree, plan, &pieces);
+}
+
+pub(super) fn rewrite_bilingual(
+    tree: &mut Tree<Node>,
+    plan: &Planned,
+    translation: &str,
+    style: TranslationComparisonStyle,
+    target_lang: Option<&str>,
+) {
+    let decoded = wire::decode(translation);
+    let translated_plain = pieces_text(&decoded);
+    let translated_trimmed = translated_plain.trim();
+    if translated_trimmed.is_empty() {
+        return;
+    }
+    if translated_trimmed == plan.segment.plain_text().trim() {
+        return;
+    }
+    let mut pieces = if fits(plan, &decoded) {
+        decoded
+    } else {
+        vec![Piece::Text(translated_plain)]
+    };
+    restore_edges(&mut pieces, false, false);
+    splice_bilingual(tree, plan, &pieces, style, target_lang);
 }
 
 /// Every placeholder exists in the source with the same kind and is used at
@@ -181,4 +209,109 @@ fn splice(tree: &mut Tree<Node>, plan: &Planned, pieces: &[Piece]) {
         }
     }
     tree.get_mut(marker).unwrap().detach();
+}
+
+fn clone_object_without_images(tree: &mut Tree<Node>, root: NodeId) -> Option<NodeId> {
+    let cloned_root = match tree.get(root)?.value() {
+        Node::Element(el) if el.name() == "img" => return None,
+        Node::Element(el) => tree.orphan(Node::Element(el.clone())).id(),
+        Node::Text(text) => tree.orphan(Node::Text(text.clone())).id(),
+        _ => return None,
+    };
+    let mut stack = vec![(root, cloned_root)];
+    while let Some((src, dst)) = stack.pop() {
+        let children: Vec<NodeId> = tree
+            .get(src)
+            .unwrap()
+            .children()
+            .map(|child| child.id())
+            .collect();
+        for child_id in children {
+            let cloned_child = match tree.get(child_id).unwrap().value() {
+                Node::Element(el) if el.name() == "img" => continue,
+                Node::Element(el) => tree.orphan(Node::Element(el.clone())).id(),
+                Node::Text(text) => tree.orphan(Node::Text(text.clone())).id(),
+                _ => continue,
+            };
+            tree.get_mut(dst).unwrap().append_id(cloned_child);
+            stack.push((child_id, cloned_child));
+        }
+    }
+    Some(cloned_root)
+}
+
+fn splice_bilingual(
+    tree: &mut Tree<Node>,
+    plan: &Planned,
+    pieces: &[Piece],
+    style: TranslationComparisonStyle,
+    target_lang: Option<&str>,
+) {
+    let Some(&anchor) = plan.nodes.last() else {
+        return;
+    };
+    let mut wrapper_el = Element::new(qual("span"), vec![]);
+    wrapper_el.attrs.push((
+        QualName::new(None, "".into(), "class".into()),
+        format!("mailx-tr mailx-tr--{}", style.as_str()).into(),
+    ));
+    if let Some(lang) = target_lang.filter(|lang| {
+        !lang.is_empty()
+            && lang.len() <= 32
+            && lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        wrapper_el
+            .attrs
+            .push((QualName::new(None, "".into(), "lang".into()), lang.into()));
+    }
+    let wrapper = tree.orphan(Node::Element(wrapper_el)).id();
+    let mut parents = vec![wrapper];
+    let mut has_visible_text = false;
+    for piece in pieces {
+        let parent = *parents.last().unwrap();
+        match piece {
+            Piece::Text(text) => {
+                if !text.trim().is_empty() {
+                    has_visible_text = true;
+                }
+                let node = tree
+                    .orphan(Node::Text(Text {
+                        text: text.clone().into(),
+                    }))
+                    .id();
+                tree.get_mut(parent).unwrap().append_id(node);
+            }
+            Piece::Open(n) => {
+                let source = plan.slots[usize::from(*n) - 1].node;
+                let copy = tree
+                    .get(source)
+                    .and_then(|node| node.value().as_element())
+                    .cloned()
+                    .expect("slot is an element");
+                let node = tree.orphan(Node::Element(copy)).id();
+                tree.get_mut(parent).unwrap().append_id(node);
+                parents.push(node);
+            }
+            Piece::Close(_) => {
+                if parents.len() > 1 {
+                    parents.pop();
+                }
+            }
+            Piece::Break(_) => {
+                let br = tree
+                    .orphan(Node::Element(Element::new(qual("br"), vec![])))
+                    .id();
+                tree.get_mut(parent).unwrap().append_id(br);
+            }
+            Piece::Object(n) => {
+                let source = plan.slots[usize::from(*n) - 1].node;
+                if let Some(cloned) = clone_object_without_images(tree, source) {
+                    tree.get_mut(parent).unwrap().append_id(cloned);
+                }
+            }
+        }
+    }
+    if has_visible_text {
+        tree.get_mut(anchor).unwrap().insert_id_after(wrapper);
+    }
 }
