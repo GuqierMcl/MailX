@@ -237,6 +237,10 @@ pub(crate) struct Session {
     /// Verb of the last command the server completed with NO/BAD, so a failure
     /// can be attributed without forwarding any server text.
     last_rejected_command: Option<String>,
+    /// Verb of the last command that failed for any other reason (an
+    /// unreadable or unusable response). Recorded so a folder failure can name
+    /// the operation instead of staying anonymous.
+    last_failed_command: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -798,6 +802,7 @@ async fn authenticate(
         compatibility: crate::providers::for_imap_host(&login.host),
         diagnostics: None,
         last_rejected_command: None,
+        last_failed_command: None,
     };
     // The library collector drops tagged NO/BAD. Use the same checked
     // completion boundary as mailbox commands so policy refusals cannot vanish.
@@ -849,6 +854,12 @@ impl Session {
     /// Reading it clears it so each rejection is attributed once.
     pub(crate) fn take_rejected_command(&mut self) -> Option<String> {
         self.last_rejected_command.take()
+    }
+
+    /// The verb of the command that last failed with an unusable response, if
+    /// any. Reading it clears it so each failure is attributed once.
+    pub(crate) fn take_failed_command(&mut self) -> Option<String> {
+        self.last_failed_command.take()
     }
 
     /// Whether the server announced a capability atom such as `MOVE`.
@@ -1819,6 +1830,11 @@ impl Session {
             }
         })
         .await;
+        if result.is_err() {
+            // Name the operation that failed so a folder failure can be
+            // attributed without forwarding any server text.
+            self.last_failed_command = command_verb(command);
+        }
         match &self.body_guard {
             Some(guard) => guard.check(result),
             None => result,

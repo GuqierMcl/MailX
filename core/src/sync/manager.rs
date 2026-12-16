@@ -1713,6 +1713,11 @@ where
     let mut failed = None;
     let mut isolated_rejection = None;
     let mut any_succeeded = false;
+    // A connection that stopped answering is replaced once per round, and the
+    // folder that hit it is tried again on the fresh connection. Servers close
+    // idle sessions on their own schedule; without this the whole round failed
+    // with "protocol error" although the very next attempt succeeded.
+    let mut retried_after_reconnect = false;
     let has_targets = !targets.is_empty();
     for (folder_id, remote_name) in targets {
         if shared.policy_blocked(token) {
@@ -1728,170 +1733,204 @@ where
             isolated_rejection.get_or_insert(cached_failure);
             continue;
         }
-        while session.is_none() {
-            if shared.policy_blocked(token) {
-                return classify(ImapError::ProviderPolicy);
-            }
-            let delay = backoff(reconnect_failures.saturating_sub(1));
-            tokio::time::sleep(delay).await;
-            if shared.policy_blocked(token) {
-                return classify(ImapError::ProviderPolicy);
-            }
-            if let Some(log) = diagnostics {
-                log.retry(delay);
-            }
-            match connect().await {
-                Ok(mut connected) => {
-                    if let Some(log) = diagnostics {
-                        log.attach(&mut connected);
-                    }
-                    session = Some(connected);
-                    shared.update(token, |state| {
-                        state.phase = SyncPhase::Syncing;
-                        state.failure = failed.clone();
-                    });
+        let mut attempts = 0u32;
+        loop {
+            while session.is_none() {
+                if shared.policy_blocked(token) {
+                    return classify(ImapError::ProviderPolicy);
                 }
-                Err(error) => match classify(error) {
-                    Outcome::Transient(failure) => {
+                let delay = backoff(reconnect_failures.saturating_sub(1));
+                tokio::time::sleep(delay).await;
+                if shared.policy_blocked(token) {
+                    return classify(ImapError::ProviderPolicy);
+                }
+                if let Some(log) = diagnostics {
+                    log.retry(delay);
+                }
+                match connect().await {
+                    Ok(mut connected) => {
                         if let Some(log) = diagnostics {
-                            log.failure(&failure);
+                            log.attach(&mut connected);
                         }
-                        reconnect_failures = reconnect_failures.saturating_add(1);
+                        session = Some(connected);
                         shared.update(token, |state| {
-                            state.phase = SyncPhase::Failed;
-                            state.failure = Some(failure);
-                            state.failure_since.get_or_insert_with(now_rfc3339);
+                            state.phase = SyncPhase::Syncing;
+                            state.failure = failed.clone();
                         });
                     }
-                    outcome => return outcome,
-                },
-            }
-        }
-        shared.folder_update(token, &folder_id, |folder| {
-            folder.phase = FolderSyncPhase::Syncing;
-            folder.failure = None;
-        });
-        let mut round = messages::FolderRound::default();
-        let result = messages::sync_folder(
-            shared,
-            token,
-            &folder_id,
-            &remote_name,
-            session.as_mut().expect("connected session"),
-            memory,
-            &mut round,
-        )
-        .await;
-        let changed = round.changed;
-        // Stored arrivals are announced even if the round failed afterwards:
-        // the cursor already moved past them, so they never come up again.
-        shared.announce(token, round.arrivals).await;
-        match result {
-            Ok(()) => {
-                any_succeeded = true;
-                reconnect_failures = 0;
-                // The folder is synced; some mails just kept their last known flags.
-                // Say so quietly and without retrying the connection: 2925 answers a
-                // flags fetch with no data, and reconnecting every round would only
-                // annoy it further.
-                let warning = (round.unresolved_flags > 0).then(|| {
-                    failure(
-                        SyncFailureCode::FlagsIncomplete,
-                        Some(format!(
-                            "{} mails kept their last known flags",
-                            round.unresolved_flags
-                        )),
-                        true,
-                    )
-                });
-                shared.folder_update(token, &folder_id, |folder| {
-                    folder.phase = FolderSyncPhase::Idle;
-                    folder.last_synced_at = Some(
-                        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    );
-                    // Some mails kept their last known flags: a retryable
-                    // warning, not a failure of the round.
-                    folder.failure = warning.clone();
-                    if warning.is_some() {
-                        folder.failure_since.get_or_insert_with(now_rfc3339);
-                    } else {
-                        folder.failure_since = None;
-                    }
-                    // Readers refetch on a new revision, so it only moves when data did.
-                    if changed {
-                        folder.data_revision = folder.data_revision.saturating_add(1);
-                    }
-                });
-            }
-            Err(SyncError::Imap(error)) => {
-                let is_rejected = matches!(error, ImapError::Rejected);
-                let usable = error.session_usable();
-                let command = session.as_mut().and_then(Session::take_rejected_command);
-                let outcome = if is_rejected {
-                    Outcome::Transient(failure(
-                        SyncFailureCode::FolderUnavailable,
-                        Some(error.to_string()),
-                        true,
-                    ))
-                } else {
-                    classify(error)
-                };
-                if let Some(log) = diagnostics
-                    && let Outcome::Transient(failure) | Outcome::Blocked(failure) = &outcome
-                    && matches!(
-                        failure.code,
-                        SyncFailureCode::Protocol | SyncFailureCode::FolderUnavailable
-                    )
-                {
-                    log.folder_failure(
-                        super::diagnostics::folder_alias(&folder_id),
-                        failure.code,
-                        command.clone(),
-                    );
+                    Err(error) => match classify(error) {
+                        Outcome::Transient(failure) => {
+                            if let Some(log) = diagnostics {
+                                log.failure(&failure);
+                            }
+                            reconnect_failures = reconnect_failures.saturating_add(1);
+                            shared.update(token, |state| {
+                                state.phase = SyncPhase::Failed;
+                                state.failure = Some(failure);
+                                state.failure_since.get_or_insert_with(now_rfc3339);
+                            });
+                        }
+                        outcome => return outcome,
+                    },
                 }
-                let failure = match outcome {
-                    Outcome::Transient(failure) => failure,
-                    Outcome::Blocked(failure) => {
-                        shared.folder_update(token, &folder_id, |folder| {
-                            folder.phase = FolderSyncPhase::Failed;
-                            folder.failure = Some(failure.clone());
+            }
+            shared.folder_update(token, &folder_id, |folder| {
+                folder.phase = FolderSyncPhase::Syncing;
+                folder.failure = None;
+            });
+            let mut round = messages::FolderRound::default();
+            let result = messages::sync_folder(
+                shared,
+                token,
+                &folder_id,
+                &remote_name,
+                session.as_mut().expect("connected session"),
+                memory,
+                &mut round,
+            )
+            .await;
+            let changed = round.changed;
+            // Stored arrivals are announced even if the round failed afterwards:
+            // the cursor already moved past them, so they never come up again.
+            shared.announce(token, round.arrivals).await;
+            match result {
+                Ok(()) => {
+                    any_succeeded = true;
+                    reconnect_failures = 0;
+                    // The folder is synced; some mails just kept their last known flags.
+                    // Say so quietly and without retrying the connection: 2925 answers a
+                    // flags fetch with no data, and reconnecting every round would only
+                    // annoy it further.
+                    let warning = (round.unresolved_flags > 0).then(|| {
+                        failure(
+                            SyncFailureCode::FlagsIncomplete,
+                            Some(format!(
+                                "{} mails kept their last known flags",
+                                round.unresolved_flags
+                            )),
+                            true,
+                        )
+                    });
+                    shared.folder_update(token, &folder_id, |folder| {
+                        folder.phase = FolderSyncPhase::Idle;
+                        folder.last_synced_at = Some(
+                            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                        );
+                        // Some mails kept their last known flags: a retryable
+                        // warning, not a failure of the round.
+                        folder.failure = warning.clone();
+                        if warning.is_some() {
                             folder.failure_since.get_or_insert_with(now_rfc3339);
+                        } else {
+                            folder.failure_since = None;
+                        }
+                        // Readers refetch on a new revision, so it only moves when data did.
+                        if changed {
                             folder.data_revision = folder.data_revision.saturating_add(1);
-                        });
-                        return Outcome::Blocked(failure);
-                    }
-                    outcome => return outcome,
-                };
-                shared.folder_update(token, &folder_id, |folder| {
-                    folder.phase = FolderSyncPhase::Failed;
-                    folder.failure = Some(failure.clone());
-                    folder.failure_since.get_or_insert_with(now_rfc3339);
-                    folder.data_revision = folder.data_revision.saturating_add(1);
-                });
-                if is_rejected && !is_inbox {
-                    if command.as_deref() == Some("EXAMINE") {
-                        memory.remember_rejected_examine(folder_id, failure.clone());
-                    }
-                    isolated_rejection.get_or_insert(failure);
-                } else {
-                    failed.get_or_insert(failure);
+                        }
+                    });
+                    break;
                 }
-                if !usable {
-                    session = None;
-                    reconnect_failures = reconnect_failures.saturating_add(1);
-                }
-            }
-            Err(error) => {
-                if let SyncError::Storage(error) = &error {
-                    let failure =
-                        failure(SyncFailureCode::Storage, Some(error.message.clone()), true);
+                Err(SyncError::Imap(error)) => {
+                    let is_rejected = matches!(error, ImapError::Rejected);
+                    let usable = error.session_usable();
+                    // A transport or answer that cannot be used again: the
+                    // connection is the suspect, not the folder.
+                    let transient = matches!(
+                        error,
+                        ImapError::Protocol(_) | ImapError::Net(_) | ImapError::Timeout
+                    );
+                    // Name the command that failed. A rejection remembers its own
+                    // verb; any other unusable answer is remembered by the
+                    // session, so the report says which operation broke.
+                    let command = session
+                        .as_mut()
+                        .and_then(Session::take_rejected_command)
+                        .or_else(|| session.as_mut().and_then(Session::take_failed_command));
+                    let outcome = if is_rejected {
+                        Outcome::Transient(failure(
+                            SyncFailureCode::FolderUnavailable,
+                            Some(error.to_string()),
+                            true,
+                        ))
+                    } else {
+                        classify(error)
+                    };
+                    // The connection can no longer be trusted: a server that
+                    // closed an idle session answers with something unusable.
+                    // Replace the connection and read this folder once more
+                    // before reporting a failure, so a hiccup on one folder does
+                    // not fail the whole account.
+                    if transient
+                        && !usable
+                        && !is_rejected
+                        && attempts == 0
+                        && !retried_after_reconnect
+                    {
+                        session = None;
+                        reconnect_failures = reconnect_failures.saturating_add(1);
+                        attempts += 1;
+                        retried_after_reconnect = true;
+                        continue;
+                    }
+                    if let Some(log) = diagnostics
+                        && let Outcome::Transient(failure) | Outcome::Blocked(failure) = &outcome
+                        && matches!(
+                            failure.code,
+                            SyncFailureCode::Protocol | SyncFailureCode::FolderUnavailable
+                        )
+                    {
+                        log.folder_failure(
+                            super::diagnostics::folder_alias(&folder_id),
+                            failure.code,
+                            command.clone(),
+                        );
+                    }
+                    let failure = match outcome {
+                        Outcome::Transient(failure) => failure,
+                        Outcome::Blocked(failure) => {
+                            shared.folder_update(token, &folder_id, |folder| {
+                                folder.phase = FolderSyncPhase::Failed;
+                                folder.failure = Some(failure.clone());
+                                folder.failure_since.get_or_insert_with(now_rfc3339);
+                                folder.data_revision = folder.data_revision.saturating_add(1);
+                            });
+                            return Outcome::Blocked(failure);
+                        }
+                        outcome => return outcome,
+                    };
                     shared.folder_update(token, &folder_id, |folder| {
                         folder.phase = FolderSyncPhase::Failed;
-                        folder.failure = Some(failure);
+                        folder.failure = Some(failure.clone());
+                        folder.failure_since.get_or_insert_with(now_rfc3339);
                         folder.data_revision = folder.data_revision.saturating_add(1);
                     });
+                    if is_rejected && !is_inbox {
+                        if command.as_deref() == Some("EXAMINE") {
+                            memory.remember_rejected_examine(folder_id, failure.clone());
+                        }
+                        isolated_rejection.get_or_insert(failure);
+                    } else {
+                        failed.get_or_insert(failure);
+                    }
+                    if !usable {
+                        session = None;
+                        reconnect_failures = reconnect_failures.saturating_add(1);
+                    }
+                    break;
                 }
-                return from_sync_error(error);
+                Err(error) => {
+                    if let SyncError::Storage(error) = &error {
+                        let failure =
+                            failure(SyncFailureCode::Storage, Some(error.message.clone()), true);
+                        shared.folder_update(token, &folder_id, |folder| {
+                            folder.phase = FolderSyncPhase::Failed;
+                            folder.failure = Some(failure);
+                            folder.data_revision = folder.data_revision.saturating_add(1);
+                        });
+                    }
+                    return from_sync_error(error);
+                }
             }
         }
     }
