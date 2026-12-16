@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import { MailxClientError } from '@/lib/mailx-client'
-import { SettingsDialog } from './settings-dialog'
+import { SettingsDialog, type SettingsSection } from './settings-dialog'
 
 vi.mock('@/lib/host', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/host')>()), supports: () => true }))
 
@@ -20,8 +20,8 @@ const overview = {
   ],
 }
 
-function renderPane(client = testClient()) {
-  render(<SettingsDialog client={client} target={{ section: 'diagnostics' }} onClose={() => undefined} />)
+function renderPane(client = testClient(), section: SettingsSection = 'diagnostics') {
+  render(<SettingsDialog client={client} target={{ section }} onClose={() => undefined} />)
   return { client, dialog: screen.getByRole('dialog', { name: '设置' }) }
 }
 
@@ -49,14 +49,14 @@ describe('diagnostic logs settings page', () => {
     expect(within(dialog).getByText(/邮件主题、正文、附件与验证码/)).toBeInTheDocument()
   })
 
-  it('reflects the recorded total and shows the localized page from the navigation', async () => {
+  it('opens the diagnostic logs page from the navigation', async () => {
     const client = testClient()
     client.getDiagnosticsOverview.mockResolvedValue(overview)
-    const { dialog } = renderPane(client)
-    await within(dialog).findByText('诊断事件 5 条 · 报错 2 条')
+    const { dialog } = renderPane(client, 'general')
     const nav = within(dialog).getByRole('navigation', { name: '设置' })
-    const button = within(nav).getByRole('button', { name: '诊断日志' })
-    expect(button).toHaveAttribute('aria-current', 'page')
+    await userEvent.click(within(nav).getByRole('button', { name: '诊断日志' }))
+    expect(within(dialog).getByRole('heading', { name: '诊断日志' })).toBeInTheDocument()
+    expect(await within(dialog).findByText('诊断事件 5 条 · 报错 2 条')).toBeInTheDocument()
   })
 
   it('exports through the host save dialog and confirms when the file is saved', async () => {

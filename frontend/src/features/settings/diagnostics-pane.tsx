@@ -9,7 +9,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { SETTINGS_CARD_CLASS, SettingsGroup, SettingsPage, SettingsRow } from './settings-layout'
 
 /** Diagnostic events that the settings page lists as errors, mapped to their message key. */
-const ERROR_EVENT_KEYS: Record<string, string> = {
+const ERROR_EVENT_KEYS = {
   startup_failure: 'startupFailure',
   window_build_failed: 'windowBuildFailed',
   window_load_stalled: 'windowLoadStalled',
@@ -27,13 +27,15 @@ const ERROR_EVENT_KEYS: Record<string, string> = {
   unread_indicator_failed: 'unreadIndicatorFailed',
   oauth_sign_in_failure: 'oauthSignInFailure',
   close_without_ui: 'closeWithoutUi',
-}
+} as const
+
+type ErrorEventKey = keyof typeof ERROR_EVENT_KEYS
 
 const INCLUDED_FIELDS = ['includedFields1', 'includedFields2', 'includedFields3', 'includedFields4'] as const
 const EXCLUDED_FIELDS = ['excludedFields1', 'excludedFields2', 'excludedFields3', 'excludedFields4'] as const
 
-function errorTitleKey(event: string): string | null {
-  return Object.hasOwn(ERROR_EVENT_KEYS, event) ? ERROR_EVENT_KEYS[event] : null
+function errorTitleKey(event: string): (typeof ERROR_EVENT_KEYS)[ErrorEventKey] | null {
+  return Object.hasOwn(ERROR_EVENT_KEYS, event) ? ERROR_EVENT_KEYS[event as ErrorEventKey] : null
 }
 
 function formatTime(value: string): string {
