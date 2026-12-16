@@ -358,4 +358,18 @@ describe('command palette', () => {
       expect(marks).toContain('路线图')
     })
   })
+
+  it('jumps to a pinned folder by its custom alias', async () => {
+    const client = createMockClient()
+    const accounts = await client.listAccounts()
+    const folders = await client.listFolders(accounts[0]!.id)
+    const target = folders.find((f) => f.role === 'other' && f.selectable) ?? folders.find((f) => f.selectable)!
+    await client.setFolderPreferences({ folderId: target.id, pinned: true, pinnedAlias: 'VIP简报' })
+
+    const { input, palette } = await openPalette(client)
+    await userEvent.type(input, 'VIP简报')
+    const option = await within(palette).findByRole('option', { name: /已置顶.*VIP简报/ })
+    await userEvent.click(option)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
 })

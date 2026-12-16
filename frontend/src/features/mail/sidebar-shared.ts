@@ -54,7 +54,7 @@ export type MailSidebarProps = {
   /** Local folder management; omitted leaves the group read-only. */
   client?: MailxClient
   /** Re-reads accounts and folders after a local folder changes. */
-  onFoldersChanged?: () => void
+  onFoldersChanged?: () => void | Promise<unknown>
   /** Marks all unread mail in a folder subtree, account, archived view, or unified role as read. */
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
   /** Local user tags; the sidebar group stays hidden until at least one tag exists. */

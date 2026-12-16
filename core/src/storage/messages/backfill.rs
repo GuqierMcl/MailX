@@ -156,7 +156,7 @@ impl Storage {
                AND f.origin = 'remote'
                AND f.role NOT IN ('junk', 'trash')
                AND NOT {}",
-            crate::storage::folders::virtual_mirror_folder_sql!("f")
+            crate::storage::folders::on_demand_sync_folder_sql!("f")
         ))?;
         let rows: Vec<ScheduledRow> = stmt
             .query_map(params![account_id, source], |row| {

@@ -284,6 +284,10 @@ frontend/src/features/startup/
 
 `0071_folder_role_overrides.sql` 为 `folders` 增加可空列 `detected_role TEXT CHECK (detected_role IS NULL OR detected_role IN ('inbox', 'sent', 'drafts', 'archive', 'junk', 'trash', 'other'))`，用既有 `origin = 'remote'` 文件夹的 `role` 一次性回填 `detected_role`，并新建 STRICT 侧表 `account_folder_role_overrides(account_id, mailbox_source_id, role, folder_id, updated_at)`（主键 `(account_id, mailbox_source_id, role)`，`role` 限定为 `archive` / `sent` / `drafts` / `junk` / `trash`，`UNIQUE(account_id, mailbox_source_id, folder_id)` 防止同一文件夹同时持有多个手动覆盖，外键引用 `accounts(id)` 与 `folders(id)` 均 `ON DELETE CASCADE`）。每次文件夹列表同步（`replace_folders`）或离线调整映射后均在事务内按 `detected_role` 与 `account_folder_role_overrides` 重算生效的 `folders.role`，使已有同步、删除、清空、归档与已发送查询自动遵循手动映射；若被指定的远端文件夹在服务器上被删除，级联删除该覆盖行并自动回退至服务器自动识别结果。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 侧栏文件夹本地偏好与排序
+
+`0072_folder_preferences.sql` 新建 STRICT 侧表 `folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)`，主键 `folder_id` 外键引用 `folders(id) ON DELETE CASCADE`，并为非空 `pinned_position` 建立部分索引 `idx_folder_preferences_pinned`。仅在某文件夹存在非默认偏好时保留行（全恢复默认时自动清理稀疏行），从而在目录重命名或 `MigrateLocalFolders` 迁移来源时完整保留偏好、删除目录或账号时自动级联清理。其中 `sync_paused = 1` 使远端目录跳过后台自动轮询与历史回填、改为打开时按需同步（与虚拟镜像目录共享唤醒通路，但不改变 `Folder.on_demand_sync` 的虚拟镜像语义，也不影响已缓存邮件的跨目录检索与标签）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

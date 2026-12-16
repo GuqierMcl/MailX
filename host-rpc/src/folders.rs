@@ -1,6 +1,6 @@
 //! Folder listing, unified local/remote folder management, and local import undo commands.
 
-use mailx_core::{AppError, DeleteFolderStrategy, FolderRole};
+use mailx_core::{AppError, DeleteFolderStrategy, FolderPreferencePatch, FolderRole};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -57,6 +57,29 @@ pub struct SetFolderRoleOverrideArgs {
     pub role: FolderRole,
     #[serde(default)]
     pub folder_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReorderPinnedFoldersArgs {
+    pub folder_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReorderFoldersArgs {
+    pub account_id: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    pub folder_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResetFolderOrderArgs {
+    pub account_id: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
 }
 
 pub(crate) async fn dispatch<C: HostRpcContext>(
@@ -138,6 +161,52 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                     .await?;
                 ctx.on_badge_changed();
                 to_json(updated)
+            }
+            .await,
+        ),
+        "folders_preferences_set" => Some(
+            async {
+                let args: FolderPreferencePatch = parse_args(payload)?;
+                let updated = ctx
+                    .run_core(move |core| core.set_folder_preferences(&args))
+                    .await?;
+                ctx.on_badge_changed();
+                to_json(updated)
+            }
+            .await,
+        ),
+        "folders_pinned_reorder" => Some(
+            async {
+                let args: ReorderPinnedFoldersArgs = parse_args(payload)?;
+                ctx.run_core(move |core| core.reorder_pinned_folders(&args.folder_ids))
+                    .await?;
+                to_json(())
+            }
+            .await,
+        ),
+        "folders_reorder" => Some(
+            async {
+                let args: ReorderFoldersArgs = parse_args(payload)?;
+                ctx.run_core(move |core| {
+                    core.reorder_folders(
+                        &args.account_id,
+                        args.parent_id.as_deref(),
+                        &args.folder_ids,
+                    )
+                })
+                .await?;
+                to_json(())
+            }
+            .await,
+        ),
+        "folders_order_reset" => Some(
+            async {
+                let args: ResetFolderOrderArgs = parse_args(payload)?;
+                ctx.run_core(move |core| {
+                    core.reset_folder_order(&args.account_id, args.parent_id.as_deref())
+                })
+                .await?;
+                to_json(())
             }
             .await,
         ),

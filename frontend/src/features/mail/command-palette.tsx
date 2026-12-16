@@ -20,6 +20,7 @@ import {
   Notification03Icon,
   PaintBoardIcon,
   PencilEdit02Icon,
+  PinIcon,
   RefreshIcon,
   Search01Icon,
   SentIcon,
@@ -55,6 +56,7 @@ import { mailKeys } from '@/lib/query-client'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { displayName, emailQuery, formatListTime } from './format'
 import { folderLabel, totalSnoozedCount, type Mailbox } from './mailbox'
+import { pinnedFolderLabel } from './folder-tree'
 import { cn } from '@/lib/utils'
 import { DateSearchCalendar } from './date-search-calendar'
 import { dateSearchLabel, parseDateSearch, readSavedSearchScope, resolveDateSearch, writeSavedSearchScope, type DateSearchFilter, type MailSearchQuery, type SearchScopeMode } from './date-search'
@@ -265,6 +267,9 @@ function PaletteBody({
   )
 
   const accountPosition = new Map(accounts.map((account, index) => [account.id, index]))
+  const pinnedFolders = folders
+    .filter((folder) => folder.selectable && folder.pinnedPosition != null && accountPosition.has(folder.accountId))
+    .sort((left, right) => ((left.pinnedPosition ?? 0) - (right.pinnedPosition ?? 0)) || left.id.localeCompare(right.id))
   const orderedFolders = [...folders].sort((left, right) =>
     (accountPosition.get(left.accountId) ?? accounts.length) - (accountPosition.get(right.accountId) ?? accounts.length))
   const snoozedTotal = totalSnoozedCount(folders)
@@ -290,6 +295,18 @@ function PaletteBody({
       icon,
       run: () => onSelectMailbox(mailbox),
     })),
+    ...pinnedFolders.map((folder): Entry => {
+      const account = accounts.find((item) => item.id === folder.accountId)
+      const prefix = account && account.authentication.kind !== 'local' ? `${account.displayName} · ` : ''
+      return {
+        id: `jump:pinned:${folder.id}`,
+        title: `${t('mail:pinnedFoldersGroup')} · ${prefix}${pinnedFolderLabel(folder)}`,
+        keywords: `pinned favorite 置顶 收藏 ${folder.pinnedAlias ?? ''} ${folder.name} ${account?.displayName ?? ''} ${account?.emailAddress ?? ''}`,
+        color: account?.color ?? null,
+        icon: PinIcon,
+        run: () => onSelectMailbox({ kind: 'folder', folder }),
+      }
+    }),
     ...tags.map((tag): Entry => ({
       id: `jump:tag:${tag.id}`,
       title: `${t('mail:tagsGroup')} · ${tag.name}`,

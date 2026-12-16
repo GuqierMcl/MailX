@@ -44,6 +44,18 @@ fn clean_folder_name(name: &str) -> Result<String, AppError> {
 
 fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Result<Folder> {
     let role = role_from_text(&row.get::<_, String>(3)?);
+    let selectable: bool = row.get(4)?;
+    let raw_pinned_pos: Option<u32> = row.get(8)?;
+    let raw_pinned_alias: Option<String> = row.get(9)?;
+    let raw_hidden: bool = row.get(10)?;
+    let sort_order: Option<u32> = row.get(11)?;
+    let pinned_position = if selectable { raw_pinned_pos } else { None };
+    let pinned_alias = if pinned_position.is_some() {
+        raw_pinned_alias
+    } else {
+        None
+    };
+    let hidden = role != FolderRole::Inbox && raw_hidden;
     Ok(Folder {
         id: row.get(0)?,
         account_id: account_id.to_owned(),
@@ -51,7 +63,7 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         name: row.get(2)?,
         role,
         origin: FolderOrigin::Local,
-        selectable: row.get(4)?,
+        selectable,
         counts_known: true,
         unread_count: row.get(5)?,
         total_count: row.get(6)?,
@@ -64,6 +76,11 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         virtual_summary: false,
         on_demand_sync: false,
         role_overridden: false,
+        pinned_position,
+        pinned_alias,
+        hidden,
+        sync_paused: false,
+        sort_order,
     })
 }
 
@@ -812,11 +829,14 @@ pub(super) fn cancel_unstarted_message_work(
 /// The most messages one save-to-local request may copy.
 pub(crate) const MAX_SAVE_BATCH: usize = 500;
 
-fn read_local_folder(conn: &Connection, folder_id: &str) -> Result<Folder, AppError> {
+pub(super) fn read_local_folder(conn: &Connection, folder_id: &str) -> Result<Folder, AppError> {
     conn.query_row(
         "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
-                f.account_id
-         FROM folders f WHERE f.id = ?1 AND f.origin = 'local'",
+                f.account_id, fp.pinned_position, fp.pinned_alias, COALESCE(fp.hidden, 0),
+                fp.sort_order
+         FROM folders f
+         LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
+         WHERE f.id = ?1 AND f.origin = 'local'",
         [folder_id],
         |row| {
             let account_id: String = row.get(7)?;

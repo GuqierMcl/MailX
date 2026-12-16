@@ -594,6 +594,53 @@ impl AccountService {
             .set_folder_role_override(account_id, role, folder_id)
     }
 
+    pub(crate) fn set_folder_preferences(
+        &mut self,
+        patch: &crate::mail::FolderPreferencePatch,
+    ) -> Result<(Folder, bool, Vec<String>), AppError> {
+        validate_uuid(&patch.folder_id, "folderId")?;
+        self.storage.set_folder_preferences(patch)
+    }
+
+    pub(crate) fn reorder_pinned_folders(
+        &mut self,
+        folder_ids: &[String],
+    ) -> Result<Vec<String>, AppError> {
+        for folder_id in folder_ids {
+            validate_uuid(folder_id, "folderIds")?;
+        }
+        self.storage.reorder_pinned_folders(folder_ids)
+    }
+
+    pub(crate) fn reorder_folders(
+        &mut self,
+        account_id: &str,
+        parent_id: Option<&str>,
+        folder_ids: &[String],
+    ) -> Result<(), AppError> {
+        validate_uuid(account_id, "accountId")?;
+        if let Some(parent_id) = parent_id {
+            validate_uuid(parent_id, "parentId")?;
+        }
+        for folder_id in folder_ids {
+            validate_uuid(folder_id, "folderIds")?;
+        }
+        self.storage
+            .reorder_folders(account_id, parent_id, folder_ids)
+    }
+
+    pub(crate) fn reset_folder_order(
+        &mut self,
+        account_id: &str,
+        parent_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        validate_uuid(account_id, "accountId")?;
+        if let Some(parent_id) = parent_id {
+            validate_uuid(parent_id, "parentId")?;
+        }
+        self.storage.reset_folder_order(account_id, parent_id)
+    }
+
     /// Copies messages into a local folder; bodies must already be cached.
     pub fn copy_messages_to_local(
         &mut self,

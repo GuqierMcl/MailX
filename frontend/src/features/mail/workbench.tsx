@@ -6,6 +6,10 @@ import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
+import { Accessibility, PointerSensor } from '@dnd-kit/dom'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { Mail01Icon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
@@ -88,6 +92,20 @@ import {
 } from './use-workbench-navigation'
 import { useDeleteEmail } from './use-delete-email'
 import { accountMoveAbility, canMove, canRestoreToInbox, inboxOf, useMoveEmail, type MoveAbility, type MoveItem } from './use-move-email'
+import {
+  MAIL_DND_ACTIVATION,
+  MAIL_DRAG_TYPE,
+  MailDndContext,
+  resolveMailDrop,
+  type ActiveMailDrag,
+  type FolderDropData,
+  type MailDndContextValue,
+  type MailDragData,
+  type PinnedDragData,
+  type SiblingDragData,
+} from './folder-dnd'
+import { pinnedFolderLabel } from './folder-tree'
+import { ROLE_ICONS } from './sidebar-shared'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
 import { EmptyFolderDialog } from './folder-dialogs'
 import { canManageRemoteFolders } from './folder-capabilities'
@@ -1054,6 +1072,15 @@ export function Workbench({ client }: { client: MailxClient }) {
   const deleteEmail = useDeleteEmail(client, folders, letGo)
   const moveEmail = useMoveEmail(client, folders, letGo)
   const saveLocal = useSaveToLocal(client)
+  const accountsById = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts])
+  const [activeMailDrag, setActiveMailDrag] = useState<ActiveMailDrag | null>(null)
+  const mailDndValue = useMemo<MailDndContextValue>(() => ({
+    hasProvider: true,
+    activeMailDrag,
+    canDropOnFolder: (targetFolder) => (
+      activeMailDrag ? resolveMailDrop(activeMailDrag.items, targetFolder, accountsById, folders) : null
+    ),
+  }), [activeMailDrag, accountsById, folders])
   // Export needs the complete original; the marker already says when it is on disk.
   const exportLocal = useCallback(async (emailId: string) => {
     try {
@@ -2001,8 +2028,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     getScrollTop: () => liveScroll.current,
     canRestore: canRestoreSnapshot,
     startupApplied,
-    blocked: menuBlocked || Boolean(onboarding) || inlineShown || selecting,
-    escapeBlocked: menuBlocked || Boolean(onboarding) || inlineShown,
+    blocked: menuBlocked || Boolean(onboarding) || inlineShown || selecting || Boolean(activeMailDrag),
+    escapeBlocked: menuBlocked || Boolean(onboarding) || inlineShown || Boolean(activeMailDrag),
     readerActive,
     inSubView,
     escapeGoesBack,
@@ -2059,7 +2086,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     },
   })
 
-  const refreshAccounts = () => void queryClient.invalidateQueries({ queryKey: mailKeys.all })
+  const refreshAccounts = () => queryClient.invalidateQueries({ queryKey: mailKeys.all })
   const finishOnboarding = useCallback(() => {
     markOnboardingCompleted()
     navigationHistory.reset()
@@ -2483,6 +2510,47 @@ export function Workbench({ client }: { client: MailxClient }) {
       {/* The assistant conversation lives here, above the views, so it survives leaving the Now page. */}
       <AssistantChatProvider client={client}>
       <AvatarSourceProvider client={client} enabled={senderAvatars}>
+      <MailDndContext.Provider value={mailDndValue}>
+      <DragDropProvider
+        sensors={[PointerSensor.configure({ activationConstraints: MAIL_DND_ACTIVATION })]}
+        plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility)}
+        onDragStart={({ operation: { source } }) => {
+          if (source?.type === MAIL_DRAG_TYPE) {
+            const data = source.data as MailDragData | undefined
+            if (data?.kind === 'mail-item') {
+              setActiveMailDrag({ items: data.items, label: data.label, fromSelection: data.fromSelection })
+            }
+          }
+        }}
+        onDragEnd={(event) => {
+          setActiveMailDrag(null)
+          if (event.canceled) return
+          const source = event.operation.source
+          const target = event.operation.target
+          if (source?.type !== MAIL_DRAG_TYPE) return
+          const sourceData = source.data as MailDragData | undefined
+          const targetData = target?.data as FolderDropData | undefined
+          if (sourceData?.kind !== 'mail-item' || targetData?.kind !== 'folder-drop') return
+          const outcome = resolveMailDrop(sourceData.items, targetData.folder, accountsById, folders)
+          if (!outcome) return
+          if (outcome.kind === 'move') {
+            void moveEmail.moveTo(
+              outcome.items,
+              outcome.target,
+              sourceData.fromSelection
+                ? ({ done, failed }) => {
+                    if (failed.length === 0) selection.exit()
+                    else if (done.length > 0) selection.keep(failed)
+                  }
+                : undefined,
+            )
+            return
+          }
+          void saveLocal.saveTo(outcome.emailIds, outcome.target.id, false).then((ok) => {
+            if (ok && sourceData.fromSelection) selection.exit()
+          })
+        }}
+      >
       <ShellLayout
         navLabel={t('mail:mailboxNavigation')}
         navWidth={navWidth}
@@ -2716,6 +2784,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             >
             <ReaderAddons slots={addons}>{({ verification }) => (
             <EmailList
+              canDragEmails={!(activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'drafts')}
               verification={verification ?? undefined}
               onRequestPreviews={requestPreviews}
               title={globalSearchActive ? t('mail:allMail') : contactView ? contactView.name ?? contactView.address : activeCategoryView ? categoryLabel(activeCategoryView) : baseTitle}
@@ -3059,6 +3128,37 @@ export function Workbench({ client }: { client: MailxClient }) {
         {accounts.length > 0 && !nowPage && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
         {capsuleShown && <AssistantCapsule view={assistantView} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
       </ShellLayout>
+      <DragOverlay dropAnimation={null}>
+        {(source) => {
+          const data = source?.data as MailDragData | PinnedDragData | SiblingDragData | undefined
+          if (data?.kind === 'mail-item') {
+            return (
+              <div className="pointer-events-none flex max-w-64 items-center gap-2 rounded-lg bg-popover px-3 py-1.5 text-xs font-medium text-popover-foreground shadow-lg ring-1 ring-border">
+                <HugeiconsIcon icon={Mail01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 truncate">{data.label}</span>
+                {data.items.length > 1 && (
+                  <span className="shrink-0 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary tabular-nums">
+                    {data.items.length}
+                  </span>
+                )}
+              </div>
+            )
+          }
+          if (data?.kind === 'pinned-folder' || data?.kind === 'sibling-folder') {
+            return (
+              <div className="pointer-events-none flex max-w-52 items-center gap-2 rounded-lg bg-popover px-2.5 py-1.5 text-xs font-medium text-popover-foreground shadow-lg ring-1 ring-border">
+                <HugeiconsIcon icon={ROLE_ICONS[data.folder.role]} className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 truncate">
+                  {data.kind === 'pinned-folder' ? pinnedFolderLabel(data.folder) : folderLabel(data.folder)}
+                </span>
+              </div>
+            )
+          }
+          return null
+        }}
+      </DragOverlay>
+      </DragDropProvider>
+      </MailDndContext.Provider>
       </AvatarSourceProvider>
       {dialog}
       <ReaderAddonSources

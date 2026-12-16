@@ -49,10 +49,24 @@ export function useSaveToLocal(client: MailxClient) {
     } : undefined)
   }, [refresh, undoDelete])
 
+  const saveTo = useCallback(async (emailIds: string[], targetFolderId: string, deleteOriginal = false) => {
+    if (emailIds.length === 0) return false
+    try {
+      const save = await client.saveEmailsToLocal(emailIds, targetFolderId, deleteOriginal)
+      finish(save)
+      return true
+    } catch (error) {
+      toast.error(t('mail:saveToLocalFailed'), { description: errorText(error) })
+      return false
+    }
+  }, [client, finish])
+
   return {
     request,
     /** Opens the picker for these messages. */
     choose: (emailIds: string[]) => setRequest({ emailIds }),
+    /** Directly saves copies to a chosen local folder (used by drag-and-drop). */
+    saveTo,
     onSaved: (save: LocalFolderSave) => {
       setRequest(null)
       finish(save)

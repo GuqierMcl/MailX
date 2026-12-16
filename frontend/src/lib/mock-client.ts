@@ -1701,6 +1701,158 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       folderRoleOverrides.set(accountId, current)
       return structuredClone(recomputeMockFolderRoles(accountId))
     },
+    async setFolderPreferences(patch) {
+      const target = folders.find((row) => row.id === patch.folderId)
+      if (!target) throw notFound()
+      const account = accounts.find((row) => row.id === target.accountId)
+      if (!account) throw notFound()
+      if (patch.pinned === true) {
+        if (!target.selectable) {
+          throw new MailxClientError({ code: 'unsupported', message: '此文件夹不能置顶。', field: null })
+        }
+        if (target.pinnedPosition == null) {
+          const maxPos = folders.reduce((max, row) => Math.max(max, row.pinnedPosition ?? -1), -1)
+          target.pinnedPosition = maxPos + 1
+        }
+      } else if (patch.pinned === false) {
+        delete target.pinnedPosition
+        delete target.pinnedAlias
+        const remaining = folders
+          .filter((row) => row.selectable && row.pinnedPosition != null)
+          .sort((a, b) => (a.pinnedPosition! - b.pinnedPosition!) || a.id.localeCompare(b.id))
+        remaining.forEach((row, index) => { row.pinnedPosition = index })
+      }
+      if (patch.pinnedAlias !== undefined) {
+        const trimmed = patch.pinnedAlias.trim()
+        if (!trimmed) {
+          delete target.pinnedAlias
+        } else {
+          if (trimmed.length > 120 || /\p{Cc}/u.test(trimmed)) {
+            throw new MailxClientError({ code: 'validation', message: '文件夹名称无效。', field: 'folder.name' })
+          }
+          if (target.pinnedPosition == null) {
+            throw new MailxClientError({ code: 'validation', message: '请先置顶文件夹。', field: 'folder.pinned' })
+          }
+          target.pinnedAlias = trimmed
+        }
+      }
+      if (patch.hidden !== undefined) {
+        if (patch.hidden) {
+          if (target.role === 'inbox') {
+            throw new MailxClientError({ code: 'unsupported', message: '无法隐藏收件箱。', field: null })
+          }
+          const subtree = new Set([target.id])
+          for (let changed = true; changed;) {
+            changed = false
+            for (const row of folders) {
+              if (row.accountId === target.accountId && row.parentId && subtree.has(row.parentId) && !subtree.has(row.id)) {
+                subtree.add(row.id)
+                changed = true
+              }
+            }
+          }
+          if (folders.some((row) => subtree.has(row.id) && row.role === 'inbox')) {
+            throw new MailxClientError({ code: 'unsupported', message: '无法隐藏包含收件箱的文件夹。', field: null })
+          }
+          target.hidden = true
+        } else {
+          delete target.hidden
+        }
+      }
+      if (patch.syncPaused !== undefined) {
+        if (patch.syncPaused) {
+          if (
+            target.origin !== 'remote'
+            || !target.selectable
+            || target.role === 'inbox'
+            || target.onDemandSync
+            || 'pop3' in account
+            || account.authentication.kind === 'local'
+          ) {
+            throw new MailxClientError({ code: 'unsupported', message: '此文件夹不支持暂停后台同步。', field: null })
+          }
+          target.syncPaused = true
+        } else {
+          delete target.syncPaused
+        }
+      }
+      return structuredClone(target)
+    },
+    async reorderPinnedFolders(folderIds) {
+      const unique = new Set(folderIds)
+      if (unique.size !== folderIds.length) {
+        throw new MailxClientError({ code: 'validation', message: '置顶顺序无效。', field: 'folderIds' })
+      }
+      if (folderIds.length === 0) return
+      const pinned = folders
+        .filter((row) => row.selectable && row.pinnedPosition != null)
+        .sort((a, b) => (a.pinnedPosition! - b.pinnedPosition!) || a.id.localeCompare(b.id))
+      const pinnedById = new Map(pinned.map((row) => [row.id, row]))
+      for (const id of folderIds) {
+        if (!pinnedById.has(id)) {
+          throw new MailxClientError({ code: 'validation', message: '置顶顺序无效。', field: 'folderIds' })
+        }
+      }
+      const next = pinned.map((row) => row.id)
+      let cursor = 0
+      for (let i = 0; i < next.length; i++) {
+        if (unique.has(next[i])) {
+          next[i] = folderIds[cursor++]
+        }
+      }
+      next.forEach((id, index) => {
+        const row = pinnedById.get(id)
+        if (row) row.pinnedPosition = index
+      })
+    },
+    async reorderFolders(accountId, parentId, folderIds) {
+      if (!accounts.some((row) => row.id === accountId)) throw notFound()
+      const unique = new Set(folderIds)
+      if (unique.size !== folderIds.length) {
+        throw new MailxClientError({ code: 'validation', message: '文件夹顺序无效。', field: 'folderIds' })
+      }
+      const own = folders.filter((row) => row.accountId === accountId)
+      const ids = new Set(own.map((row) => row.id))
+      if (parentId != null && !ids.has(parentId)) throw notFound()
+      if (folderIds.length === 0) return
+      const siblings = own.filter((row) => ((row.parentId && ids.has(row.parentId)) ? row.parentId : null) === parentId)
+      const siblingById = new Map(siblings.map((row) => [row.id, row]))
+      for (const id of folderIds) {
+        if (!siblingById.has(id)) {
+          throw new MailxClientError({ code: 'validation', message: '文件夹顺序无效。', field: 'folderIds' })
+        }
+      }
+      const roleOrder = ['inbox', 'drafts', 'sent', 'archive', 'junk', 'trash', 'other']
+      const sorted = [...siblings].sort((a, b) => {
+        if (a.sortOrder != null && b.sortOrder != null && a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder
+        if (a.sortOrder != null) return -1
+        if (b.sortOrder != null) return 1
+        return roleOrder.indexOf(a.role) - roleOrder.indexOf(b.role) || a.name.localeCompare(b.name)
+      })
+      const next = sorted.map((row) => row.id)
+      let cursor = 0
+      for (let i = 0; i < next.length; i++) {
+        if (unique.has(next[i])) {
+          next[i] = folderIds[cursor++]
+        }
+      }
+      next.forEach((id, index) => {
+        const row = siblingById.get(id)
+        if (row) row.sortOrder = index
+      })
+    },
+    async resetFolderOrder(accountId, parentId = null) {
+      if (!accounts.some((row) => row.id === accountId)) throw notFound()
+      const own = folders.filter((row) => row.accountId === accountId)
+      const ids = new Set(own.map((row) => row.id))
+      if (parentId != null && !ids.has(parentId)) throw notFound()
+      for (const row of own) {
+        const effectiveParent = row.parentId && ids.has(row.parentId) ? row.parentId : null
+        if (parentId === null || effectiveParent === parentId) {
+          delete row.sortOrder
+        }
+      }
+    },
     async createLocalFolder(name, parentId = null) {
       const clean = cleanLocalFolderName(name)
       const account = localAccount()

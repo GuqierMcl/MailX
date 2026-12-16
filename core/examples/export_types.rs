@@ -215,6 +215,7 @@ fn main() {
         FolderEmptyOutcome,
         FolderRoleEntry,
         AccountFolderRoles,
+        FolderPreferencePatch,
         LocalFolderSave,
         LocalImportReport,
         MessagesMoved,

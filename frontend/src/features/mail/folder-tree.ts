@@ -1,4 +1,5 @@
 import type { Folder, FolderRole } from '@/generated/accounts'
+import { folderLabel } from './mailbox'
 
 export type FolderNode = {
   folder: Folder
@@ -73,7 +74,94 @@ const ROLE_ORDER: FolderRole[] = ['inbox', 'drafts', 'sent', 'archive', 'junk', 
 const collator = new Intl.Collator('zh-CN', { numeric: true })
 
 function compareFolders(a: Folder, b: Folder) {
+  if (a.sortOrder != null && b.sortOrder != null && a.sortOrder !== b.sortOrder) {
+    return a.sortOrder - b.sortOrder
+  }
+  if (a.sortOrder != null) return -1
+  if (b.sortOrder != null) return 1
   return ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role) || collator.compare(a.name, b.name)
+}
+
+/** Label shown for a pinned folder: custom short alias when set, otherwise its regular label. */
+export function pinnedFolderLabel(folder: Folder): string {
+  const alias = folder.pinnedAlias?.trim()
+  return alias && alias.length > 0 ? alias : folderLabel(folder)
+}
+
+/** Full display path for tooltips (e.g. `Projects / Tech`), guarding against cycles. */
+export function folderPathLabel(folder: Folder, foldersById: ReadonlyMap<string, Folder>): string {
+  const parts: string[] = [folderLabel(folder)]
+  const seen = new Set<string>([folder.id])
+  let parentId = folder.parentId
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId)
+    const parent = foldersById.get(parentId)
+    if (!parent || parent.accountId !== folder.accountId) break
+    parts.unshift(folderLabel(parent))
+    parentId = parent.parentId
+  }
+  return parts.join(' / ')
+}
+
+export function folderSubtreeHasInbox(node: FolderNode): boolean {
+  return node.folder.role === 'inbox' || node.children.some(folderSubtreeHasInbox)
+}
+
+export type PartitionedFolderTree = {
+  /** Visible folder hierarchy; unread totals exclude hidden folders and their subtrees. */
+  visible: FolderNode[]
+  /** Hidden subtree roots (each keeping its own descendants intact) in display order. */
+  hidden: FolderNode[]
+  /** Number of top-level hidden entries shown when the hidden section is expanded. */
+  hiddenCount: number
+}
+
+/**
+ * Splits one account's folders into visible and hidden hierarchies without
+ * promoting children of a hidden parent to the account root, and ensures
+ * hidden subtrees never inflate collapsed parent or account unread totals.
+ */
+export function partitionFolderTree(folders: Folder[]): PartitionedFolderTree {
+  const ids = new Set(folders.map((folder) => folder.id))
+  const byParent = new Map<string | null, Folder[]>()
+  for (const folder of folders) {
+    const parent = folder.parentId && ids.has(folder.parentId) ? folder.parentId : null
+    byParent.set(parent, [...(byParent.get(parent) ?? []), folder])
+  }
+  const hasInboxInSubtree = (folder: Folder): boolean =>
+    folder.role === 'inbox' || (byParent.get(folder.id) ?? []).some(hasInboxInSubtree)
+  const buildFull = (folder: Folder): FolderNode => {
+    const children = (byParent.get(folder.id) ?? []).slice().sort(compareFolders).map(buildFull)
+    return {
+      folder,
+      children,
+      unreadWithChildren: countedUnread(folder) + children.reduce((total, child) => total + child.unreadWithChildren, 0),
+      junkUnread: (folder.role === 'junk' && folder.selectable && folder.countsKnown && folder.unreadCount > 0) || children.some((child) => child.junkUnread),
+      countsKnown: (!countsUnread(folder) || folder.countsKnown) && children.every((child) => child.countsKnown),
+    }
+  }
+  const hidden: FolderNode[] = []
+  const buildVisible = (parent: string | null): FolderNode[] => {
+    const siblings = (byParent.get(parent) ?? []).slice().sort(compareFolders)
+    const visible: FolderNode[] = []
+    for (const folder of siblings) {
+      if (folder.hidden && !hasInboxInSubtree(folder)) {
+        hidden.push(buildFull(folder))
+        continue
+      }
+      const children = buildVisible(folder.id)
+      visible.push({
+        folder,
+        children,
+        unreadWithChildren: countedUnread(folder) + children.reduce((total, child) => total + child.unreadWithChildren, 0),
+        junkUnread: (folder.role === 'junk' && folder.selectable && folder.countsKnown && folder.unreadCount > 0) || children.some((child) => child.junkUnread),
+        countsKnown: (!countsUnread(folder) || folder.countsKnown) && children.every((child) => child.countsKnown),
+      })
+    }
+    return visible
+  }
+  const visible = buildVisible(null)
+  return { visible, hidden, hiddenCount: hidden.length }
 }
 
 /**

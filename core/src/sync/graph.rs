@@ -33,14 +33,22 @@ const WINDOW_DAYS: i64 = 30;
 /// makes steady progress without starving other folders.
 const MAX_DELTA_PAGES_PER_ROUND: usize = 10;
 
-pub(super) async fn sync_once(shared: &Arc<Shared>, token: &WorkerToken) -> Outcome {
-    match round(shared, token).await {
+pub(super) async fn sync_once(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    requested_folders: &HashSet<String>,
+) -> Outcome {
+    match round(shared, token, requested_folders).await {
         Ok(outcome) => outcome,
         Err(error) => manager::from_sync_error(error),
     }
 }
 
-async fn round(shared: &Arc<Shared>, token: &WorkerToken) -> Result<Outcome, SyncError> {
+async fn round(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    requested_folders: &HashSet<String>,
+) -> Result<Outcome, SyncError> {
     let id = token.account_id.clone();
     let plan = with_store(shared, token, move |service| Ok(service.graph_plan(&id))).await?;
     let plan = match plan {
@@ -67,7 +75,8 @@ async fn round(shared: &Arc<Shared>, token: &WorkerToken) -> Result<Outcome, Syn
     let records = folder_records(&folders);
     let account = token.account_id.clone();
     let source = token.source.clone();
-    let (targets, listed) = with_store(shared, token, move |service| {
+    let requested = requested_folders.clone();
+    let (targets, preserved, listed) = with_store(shared, token, move |service| {
         let shape = |folders: Vec<crate::mail::Folder>| {
             let mut shape: Vec<_> = folders
                 .into_iter()
@@ -89,10 +98,14 @@ async fn round(shared: &Arc<Shared>, token: &WorkerToken) -> Result<Outcome, Syn
             return Err(AppError::new(ErrorCode::Conflict));
         }
         let listed = before != shape(service.mail_folders(&account)?);
-        Ok((service.sync_folders(&account, &source)?, listed))
+        Ok((
+            service.sync_folders_with_requested(&account, &source, &requested)?,
+            service.on_demand_mirror_folder_ids(&account, &source)?,
+            listed,
+        ))
     })
     .await?;
-    shared.reconcile_targets(token, &targets, listed);
+    shared.reconcile_targets_with_preserved(token, &targets, &preserved, listed);
     let counts: HashMap<_, _> = folders
         .into_iter()
         .map(|folder| (folder.id, (folder.unread, folder.total)))
