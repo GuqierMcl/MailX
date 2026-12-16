@@ -5,7 +5,13 @@
 //! current UIDVALIDITY generation, present on the server, not deleted locally.
 //! Inbox queries also leave out mail archived on this device, as the inbox
 //! list does; junk and trash are other folder roles and never match.
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashSet},
+};
+
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
+use serde::Deserialize;
 
 use super::{
     LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state,
@@ -638,33 +644,90 @@ impl Storage {
 
     /// Which of `candidates` (lowercased) any message of the Sent view, at
     /// any time, was addressed to.
+    ///
+    /// Checks local Sent copies first and then streams visible sent-role rows
+    /// in a single pass, stopping as soon as every candidate has been matched
+    /// instead of expanding and sorting every historical Sent recipient.
     pub(crate) fn overview_sent_to(
         &self,
         scope: &OverviewScope<'_>,
         candidates: &[String],
     ) -> Result<Vec<String>, AppError> {
-        let remote = OverviewScope::clause("m", 2);
-        let local = OverviewScope::clause("o", 2);
         if candidates.is_empty() {
             return Ok(vec![]);
         }
-        let mut statement = self.db.prepare(&format!(
-            "WITH k AS (SELECT value AS address FROM json_each(?1)),
-                  s AS (SELECT m.to_addresses, m.cc_addresses {VISIBLE_MESSAGES} {remote} AND {SENT}),
-                  l AS (SELECT o.envelope {LOCAL_COPIES} {local})
-             SELECT lower(json_extract(j.value, '$.address')) AS address FROM s, json_each(s.to_addresses) j
-             UNION
-             SELECT lower(json_extract(j.value, '$.address')) FROM s, json_each(s.cc_addresses) j
-             UNION
-             SELECT lower(j.value) FROM l, json_each(l.envelope, '$.recipients') j WHERE {EXPLICIT_RECIPIENT}
-             INTERSECT SELECT address FROM k"
+        let mut remaining: HashSet<&str> = candidates
+            .iter()
+            .map(String::as_str)
+            .filter(|address| !address.bytes().any(|byte| byte.is_ascii_uppercase()))
+            .collect();
+        if remaining.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut matched = BTreeSet::new();
+        let local = OverviewScope::clause("o", 1);
+        {
+            let mut local_statement = self.db.prepare_cached(&format!(
+                "WITH l AS (SELECT o.envelope {LOCAL_COPIES} {local})
+                 SELECT lower(j.value) FROM l, json_each(l.envelope, '$.recipients') j
+                  WHERE {EXPLICIT_RECIPIENT}"
+            ))?;
+            let mut rows = local_statement.query([scope.json.as_deref()])?;
+            while let Some(row) = rows.next()? {
+                let Some(address) = row
+                    .get_ref(0)?
+                    .as_str_or_null()
+                    .map_err(|_| AppError::new(crate::ErrorCode::StorageIncompatible))?
+                else {
+                    continue;
+                };
+                if let Some(&found) = remaining.get(address) {
+                    remaining.remove(found);
+                    matched.insert(found.to_owned());
+                    if remaining.is_empty() {
+                        return Ok(matched.into_iter().collect());
+                    }
+                }
+            }
+        }
+        let remote = OverviewScope::clause("m", 1);
+        let mut remote_statement = self.db.prepare_cached(&format!(
+            "SELECT m.to_addresses, m.cc_addresses {VISIBLE_MESSAGES} {remote} AND {SENT}"
         ))?;
-        let candidates = serde_json::to_string(candidates)
-            .map_err(|_| AppError::new(crate::ErrorCode::Internal))?;
-        let rows = statement
-            .query_map(params![candidates, scope.json], |row| row.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        let mut rows = remote_statement.query([scope.json.as_deref()])?;
+        while let Some(row) = rows.next()? {
+            for column in [0, 1] {
+                let raw = row
+                    .get_ref(column)?
+                    .as_str()
+                    .map_err(|_| AppError::new(crate::ErrorCode::StorageIncompatible))?;
+                if raw == "[]" {
+                    continue;
+                }
+                let recipients: Vec<SentAddress<'_>> = serde_json::from_str(raw)
+                    .map_err(|_| AppError::new(crate::ErrorCode::StorageIncompatible))?;
+                for recipient in recipients {
+                    let found = if recipient
+                        .address
+                        .bytes()
+                        .all(|byte| !byte.is_ascii_uppercase())
+                    {
+                        remaining.get(recipient.address.as_ref()).copied()
+                    } else {
+                        let lower = recipient.address.to_ascii_lowercase();
+                        remaining.get(lower.as_str()).copied()
+                    };
+                    if let Some(found) = found {
+                        remaining.remove(found);
+                        matched.insert(found.to_owned());
+                        if remaining.is_empty() {
+                            return Ok(matched.into_iter().collect());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(matched.into_iter().collect())
     }
 
     /// Which of `candidates` (lowercased) appear on any message of the
@@ -703,5 +766,175 @@ impl Storage {
     /// Every account's own addresses (primary and aliases), lowercased.
     pub(crate) fn overview_own_addresses(&self) -> Result<Vec<String>, AppError> {
         self.own_addresses(None)
+    }
+}
+
+#[derive(Deserialize)]
+struct SentAddress<'a> {
+    #[serde(borrow)]
+    address: Cow<'a, str>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ErrorCode;
+
+    #[test]
+    fn overview_sent_to_matches_visible_sent_to_cc_and_explicit_local_recipients() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Storage::open(directory.path()).unwrap();
+        store
+            .db
+            .execute_batch(
+                r#"INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+                     VALUES ('account', 1, 'Test', 'me@example.test', 'source', 't', 't');
+                 INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role,
+                     selectable, attributes, unread_count, total_count, synced_at)
+                     VALUES ('sent', 'account', 'source', 'Sent', 'Sent', 'sent', 1, '[]', 0, 1, 't'),
+                            ('inbox', 'account', 'source', 'INBOX', 'Inbox', 'inbox', 1, '[]', 0, 1, 't');
+                 INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                     subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                     is_read, is_flagged, flags, has_attachment, remote_state, updated_at)
+                     VALUES ('sent-visible', 'account', 'source', 'sent', 1, 1, 'sent', 'me@example.test',
+                             '[{"address":"TO@example.test"},{"address":"escaped\u0040example.test"}]',
+                             '[{"address":"CC@example.test"}]',
+                             '[]', '2026-12-02T00:00:00.000Z', 0, 0, '[]', 0, 'present', 't'),
+                            ('sent-stale', 'account', 'source', 'sent', 1, 2, 'stale', 'me@example.test',
+                             '[{"address":"stale@example.test"}]', '[]',
+                             '[]', '2026-12-01T00:00:00.000Z', 0, 0, '[]', 0, 'stale', 't'),
+                            ('sent-deleted-locally', 'account', 'source', 'sent', 1, 3, 'del', 'me@example.test',
+                             '[{"address":"pending-delete@example.test"}]', '[]',
+                             '[]', '2026-12-01T00:00:00.000Z', 0, 0, '[]', 0, 'present', 't'),
+                            ('inbox-message', 'account', 'source', 'inbox', 1, 1, 'received', 'me@example.test',
+                             '[{"address":"inbox@example.test"}]', '[]',
+                             '[]', '2026-12-02T00:00:00.000Z', 0, 0, '[]', 0, 'present', 't');
+                 INSERT INTO message_deletions(message_id, batch_id, account_id, mailbox_source_id, folder_id, uid_validity, uid, permanent, due_at, created_at)
+                     VALUES ('sent-deleted-locally', 'batch-1', 'account', 'source', 'sent', 1, 3, 0, 't', 't');
+                 INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
+                     snapshot_hash, snapshot_size, envelope, subject, recipients_preview, recipient_count,
+                     state, server_copy_message_id, not_before, first_queued_at, accepted_at, created_at, updated_at)
+                     VALUES ('11111111-1111-4111-8111-111111111111', 'account',
+                             '22222222-2222-4222-8222-222222222222', '{}', '<local@example.test>',
+                             printf('%064x', 0), 1,
+                             '{"recipients":["Explicit@example.test","auto-bcc@example.test"],"explicitRecipientCount":1}',
+                             'local', '[]', 1, 'accepted', NULL, 't', 't', 't', 't', 't'),
+                            ('33333333-3333-4333-8333-333333333333', 'account',
+                             '44444444-4444-4444-8444-444444444444', '{}', '<synced@example.test>',
+                             printf('%064x', 0), 1,
+                             '{"recipients":["reconciled-only@example.test"],"explicitRecipientCount":1}',
+                             'synced', '[]', 1, 'accepted', 'sent-visible', 't', 't', 't', 't', 't');"#,
+            )
+            .unwrap();
+        let candidates = [
+            "to@example.test",
+            "TO@example.test",
+            "cc@example.test",
+            "escaped@example.test",
+            "explicit@example.test",
+            "auto-bcc@example.test",
+            "stale@example.test",
+            "pending-delete@example.test",
+            "reconciled-only@example.test",
+            "inbox@example.test",
+            "missing@example.test",
+            "to@example.test",
+        ]
+        .map(str::to_owned);
+        let all_scope = OverviewScope::default();
+        let expected = [
+            "cc@example.test",
+            "escaped@example.test",
+            "explicit@example.test",
+            "to@example.test",
+        ];
+        assert_eq!(
+            store.overview_sent_to(&all_scope, &candidates).unwrap(),
+            expected,
+        );
+        let account_ids = ["account".to_owned()];
+        let matching_scope = OverviewScope::new(Some(&account_ids)).unwrap();
+        assert_eq!(
+            store
+                .overview_sent_to(&matching_scope, &candidates)
+                .unwrap(),
+            expected,
+        );
+        let other_ids = ["other".to_owned()];
+        let other_scope = OverviewScope::new(Some(&other_ids)).unwrap();
+        assert!(
+            store
+                .overview_sent_to(&other_scope, &candidates)
+                .unwrap()
+                .is_empty()
+        );
+        let empty_ids: [String; 0] = [];
+        let empty_scope = OverviewScope::new(Some(&empty_ids)).unwrap();
+        assert!(
+            store
+                .overview_sent_to(&empty_scope, &candidates)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.overview_sent_to(&all_scope, &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn overview_sent_to_short_circuits_once_all_candidates_match() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Storage::open(directory.path()).unwrap();
+        store
+            .db
+            .execute_batch(
+                r#"INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+                     VALUES ('account', 1, 'Test', 'me@example.test', 'source', 't', 't');
+                 INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role,
+                     selectable, attributes, unread_count, total_count, synced_at)
+                     VALUES ('sent', 'account', 'source', 'Sent', 'Sent', 'sent', 1, '[]', 0, 2, 't');
+                 INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                     subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                     is_read, is_flagged, flags, has_attachment, remote_state, updated_at)
+                     VALUES ('sent-newest', 'account', 'source', 'sent', 1, 2, 'newest', 'me@example.test',
+                             '[{"address":"recent@example.test"}]', '[]',
+                             '[]', '2026-12-10T00:00:00.000Z', 0, 0, '[]', 0, 'present', 't'),
+                            ('sent-older-corrupt', 'account', 'source', 'sent', 1, 1, 'older', 'me@example.test',
+                             'not-json', '[]',
+                             '[]', '2024-01-01T00:00:00.000Z', 0, 0, '[]', 0, 'present', 't');
+                 INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
+                     snapshot_hash, snapshot_size, envelope, subject, recipients_preview, recipient_count,
+                     state, not_before, first_queued_at, accepted_at, created_at, updated_at)
+                     VALUES ('11111111-1111-4111-8111-111111111111', 'account',
+                             '22222222-2222-4222-8222-222222222222', '{}', '<local@example.test>',
+                             printf('%064x', 0), 1,
+                             '{"recipients":["local-hit@example.test"],"explicitRecipientCount":1}',
+                             'local', '[]', 1, 'accepted', 't', 't', 't', 't', 't');"#,
+            )
+            .unwrap();
+        let scope = OverviewScope::default();
+        // Local Sent copy match short-circuits before scanning `messages` at all.
+        assert_eq!(
+            store
+                .overview_sent_to(&scope, &["local-hit@example.test".to_owned()])
+                .unwrap(),
+            ["local-hit@example.test"],
+        );
+        // Newer Sent row match short-circuits before reaching the older corrupt row.
+        assert_eq!(
+            store
+                .overview_sent_to(
+                    &scope,
+                    &[
+                        "local-hit@example.test".to_owned(),
+                        "recent@example.test".to_owned(),
+                    ],
+                )
+                .unwrap(),
+            ["local-hit@example.test", "recent@example.test"],
+        );
+        // An unmatched candidate scans past the newer row and surfaces StorageIncompatible.
+        let err = store
+            .overview_sent_to(&scope, &["never-sent@example.test".to_owned()])
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::StorageIncompatible);
     }
 }
