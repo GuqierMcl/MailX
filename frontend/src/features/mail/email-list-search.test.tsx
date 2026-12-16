@@ -1,6 +1,6 @@
 import { render, screen, within } from '@/test/render'
 import { describe, expect, it, vi } from 'vitest'
-import type { EmailSummary } from '@/generated/accounts'
+import type { EmailSummary, PreviewLines } from '@/generated/accounts'
 import { errorText } from '@/i18n/errors'
 import { MailxClientError } from '@/lib/mailx-client'
 import { EmailList } from './email-list'
@@ -14,13 +14,20 @@ function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary 
   }
 }
 
-function renderList(emails: EmailSummary[], search: string, indexedBodies = 0, windowCapped = false, sentView = false) {
+function renderList(
+  emails: EmailSummary[],
+  search: string,
+  indexedBodies = 0,
+  windowCapped = false,
+  sentView = false,
+  previewLines: PreviewLines = 'two',
+) {
   render(
     <EmailList
       title="全部收件箱" sentView={sentView} emails={emails} accounts={null} loading={false}
       syncStatus={{ phase: 'idle', failure: null, windowCapped }}
       hasMore={false} loadingMore={false} refreshing={false} stale={false} loadMoreError={null} error={null}
-      filter="all" search={search} indexedBodies={indexedBodies} selectedId={null} previewLines="two"
+      filter="all" search={search} indexedBodies={indexedBodies} selectedId={null} previewLines={previewLines}
       onFilterChange={vi.fn()} onSelect={vi.fn()} onLoadMore={vi.fn()}
     />,
   )
@@ -90,6 +97,37 @@ describe('search snippets in the list', () => {
   it('renders zero marks when search is empty', () => {
     const [row] = renderList([email('a')], '')
     expect(row.querySelector('mark')).toBeNull()
+  })
+
+  it('trims overly long leading preview context in one-line mode so the first hit stays visible while keeping subjects intact', () => {
+    const longPrefix = '前'.repeat(40)
+    const [snippetRow, previewRow] = renderList([
+      email('snippet', {
+        subject: '这是一段很长的标题用于确认标题开头不会被截断订阅提醒',
+        matchSnippet: [
+          { text: `…${longPrefix}`, hit: false },
+          { text: '订阅', hit: true },
+          { text: '即将到期', hit: false },
+        ],
+      }),
+      email('preview', {
+        subject: '这是一段很长的标题用于确认标题开头不会被截断订阅提醒',
+        preview: `${'尊敬的用户您好感谢您长期支持我们服务的说明'.repeat(2)}您的订阅即将到期`,
+        bodyState: 'missing',
+        previewState: 'ready',
+        matchSnippet: null,
+      }),
+    ], '订阅', 2, false, false, 'one')
+
+    const snippetPreview = snippetRow.querySelector('p')!
+    expect(snippetPreview.textContent).toBe(`…${'前'.repeat(8)}订阅即将到期`)
+    expect(snippetPreview.querySelector('mark')?.textContent).toBe('订阅')
+
+    const fallbackPreview = previewRow.querySelector('p')!
+    expect(fallbackPreview.textContent?.startsWith('…')).toBe(true)
+    expect(fallbackPreview.querySelector('mark')?.textContent).toBe('订阅')
+    // Subject keeps its original start rather than being front-trimmed.
+    expect(previewRow.textContent).toContain('这是一段很长的标题用于确认标题开头不会被截断订阅提醒')
   })
 })
 

@@ -641,9 +641,9 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 {categoryGroup
                   ? categoryPreviewLine
                   : email.matchSnippet && email.matchSnippet.length > 0
-                    ? <SnippetText segments={email.matchSnippet} />
+                    ? <SnippetText segments={email.matchSnippet} previewLines={previewLines} />
                     : (email.bodyState === 'ready' || email.previewState === 'ready')
-                      ? <HighlightText text={email.preview} terms={highlightTerms} />
+                      ? <HighlightText text={email.preview} terms={highlightTerms} previewLines={previewLines} />
                       : previewText(email)}
               </p>
             )}
