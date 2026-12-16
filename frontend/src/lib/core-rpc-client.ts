@@ -2,6 +2,7 @@ import type {
   Account,
   AccountBackfillTask,
   AccountConnectionVerification,
+  AccountFolderRoles,
   AccountRemoval,
   AccountSyncState,
   ActionItemStatus,
@@ -70,6 +71,7 @@ import type {
   Folder,
   FolderDeletion,
   FolderEmptyOutcome,
+  FolderRole,
   IdentitySmtpTarget,
   IdentitySuggestion,
   LocalFolderDeletion,
@@ -330,6 +332,10 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       call<FolderDeletion>('folders_delete', { folderId, strategy }),
     emptyFolder: (folderId: string) =>
       call<FolderEmptyOutcome>('folders_empty', { folderId }),
+    getFolderRoleOverrides: (accountId: string) =>
+      call<AccountFolderRoles>('folders_role_overrides_get', { accountId }),
+    setFolderRoleOverride: (accountId: string, role: FolderRole, folderId: string | null = null) =>
+      call<AccountFolderRoles>('folders_role_overrides_set', { accountId, role, folderId }),
     createLocalFolder: (name: string, parentId: string | null = null) =>
       call<Folder>('folders_create_local', { name, parentId }),
     renameLocalFolder: (folderId: string, name: string) =>

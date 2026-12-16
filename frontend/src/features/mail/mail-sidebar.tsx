@@ -91,6 +91,19 @@ import { TagDialog } from './tag-dialog'
 /** What the right-click menu can do with a folder. */
 type FolderManageAction = 'import' | 'export' | 'newSubfolder' | 'rename' | 'delete' | 'empty'
 
+const SPECIAL_ROLE_OPTIONS = ['archive', 'sent', 'drafts', 'junk', 'trash'] as const
+type SpecialRoleOption = (typeof SPECIAL_ROLE_OPTIONS)[number]
+
+function specialRoleLabel(role: SpecialRoleOption): string {
+  switch (role) {
+    case 'archive': return t('accounts:specialFoldersRoleArchive')
+    case 'sent': return t('accounts:specialFoldersRoleSent')
+    case 'drafts': return t('accounts:specialFoldersRoleDrafts')
+    case 'junk': return t('accounts:specialFoldersRoleJunk')
+    case 'trash': return t('accounts:specialFoldersRoleTrash')
+  }
+}
+
 export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
   useTranslation()
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
@@ -156,6 +169,22 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
       : exportLocalFolder(client, folder)
     void work
       .catch((cause) => toast.error(t('mail:localFolderFailed'), { description: errorText(cause) }))
+      .finally(() => setBusyFolder(null))
+  }
+
+  const assignFolderRole = (folder: Folder, role: SpecialRoleOption | null) => {
+    if (!client || busyFolder) return
+    setBusyFolder(folder.id)
+    const work = role === null
+      ? client.setFolderRoleOverride(folder.accountId, folder.role, null).then(() => {
+        toast.success(t('mail:folderRoleReset', { folder: folder.name }))
+      })
+      : client.setFolderRoleOverride(folder.accountId, role, folder.id).then(() => {
+        toast.success(t('mail:folderRoleAssigned', { folder: folder.name, role: specialRoleLabel(role) }))
+      })
+    void work
+      .then(() => onFoldersChanged?.())
+      .catch((cause) => toast.error(t('mail:folderRoleUpdateFailed'), { description: errorText(cause) }))
       .finally(() => setBusyFolder(null))
   }
 
@@ -776,6 +805,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                               onToggle={toggle}
                               onSelect={(folder) => onSelect({ kind: 'folder', folder })}
                               onFolderAction={client ? runFolderAction : undefined}
+                              onAssignFolderRole={client ? assignFolderRole : undefined}
                               onMarkScopeRead={onMarkScopeRead}
                             />
                             {node.folder.role === 'inbox' && node.folder.selectable && (
@@ -1278,10 +1308,12 @@ type FolderItemProps = {
   onSelect: (folder: Folder) => void
   /** Right-click management actions (create subfolder, rename, delete, empty, local import/export). */
   onFolderAction?: (folder: Folder, action: FolderManageAction) => void
+  /** Quick special-role mapping override for remote selectable folders. */
+  onAssignFolderRole?: (folder: Folder, role: SpecialRoleOption | null) => void
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
 }
 
-function FolderItem({ node, account, selectedId, collapsed, onToggle, onSelect, onFolderAction, onMarkScopeRead }: FolderItemProps) {
+function FolderItem({ node, account, selectedId, collapsed, onToggle, onSelect, onFolderAction, onAssignFolderRole, onMarkScopeRead }: FolderItemProps) {
   useTranslation()
   const { folder, children } = node
   const hasChildren = children.length > 0
@@ -1383,7 +1415,16 @@ function FolderItem({ node, account, selectedId, collapsed, onToggle, onSelect, 
     const canSub = canManage && !folder.noInferiors
     const canEdit = canManage && folder.role === 'other' && !folder.systemProtected
     const canEmpty = canManage && folder.selectable && (folder.role === 'trash' || folder.role === 'junk')
-    if (!canSub && !canEdit && !canEmpty) return undefined
+    const canAssignRole = Boolean(
+      onAssignFolderRole
+      && canManage
+      && folder.selectable
+      && folder.role !== 'inbox'
+      && folder.name.toUpperCase() !== 'INBOX'
+      && !folder.onDemandSync
+      && (!folder.systemProtected || folder.roleOverridden),
+    )
+    if (!canSub && !canEdit && !canEmpty && !canAssignRole) return undefined
     return (
       <>
         {canSub && (
@@ -1405,9 +1446,44 @@ function FolderItem({ node, account, selectedId, collapsed, onToggle, onSelect, 
             </ContextMenuItem>
           </>
         )}
-        {canEmpty && (
+        {canAssignRole && (
           <>
             {(canSub || canEdit) && <ContextMenuSeparator />}
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>
+                <HugeiconsIcon icon={Folder01Icon} />
+                {t('mail:folderMenu.specialRole')}
+              </ContextMenuSubTrigger>
+              <ContextMenuSubContent>
+                {SPECIAL_ROLE_OPTIONS.map((roleOption) => {
+                  const activeRole = folder.role === roleOption
+                  return (
+                    <ContextMenuItem
+                      key={roleOption}
+                      disabled={activeRole && Boolean(folder.roleOverridden)}
+                      onClick={() => onAssignFolderRole?.(folder, roleOption)}
+                    >
+                      <HugeiconsIcon icon={ROLE_ICONS[roleOption]} />
+                      <span className="flex-1">{specialRoleLabel(roleOption)}</span>
+                      {activeRole && <HugeiconsIcon icon={Tick02Icon} className="size-3.5" />}
+                    </ContextMenuItem>
+                  )
+                })}
+                {folder.roleOverridden && (
+                  <>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem onClick={() => onAssignFolderRole?.(folder, null)}>
+                      {t('mail:folderMenu.resetSpecialRole')}
+                    </ContextMenuItem>
+                  </>
+                )}
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+          </>
+        )}
+        {canEmpty && (
+          <>
+            {(canSub || canEdit || canAssignRole) && <ContextMenuSeparator />}
             <ContextMenuItem
               variant="destructive"
               disabled={folder.countsKnown && folder.totalCount === 0}
@@ -1463,6 +1539,7 @@ function FolderItem({ node, account, selectedId, collapsed, onToggle, onSelect, 
                   onToggle={onToggle}
                   onSelect={onSelect}
                   onFolderAction={onFolderAction}
+                  onAssignFolderRole={onAssignFolderRole}
                   onMarkScopeRead={onMarkScopeRead}
                 />
               ))}

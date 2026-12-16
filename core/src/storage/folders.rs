@@ -14,14 +14,26 @@ use super::{Storage, decode, encode};
 use crate::accounts::backend::MailBackend;
 use crate::error::{AppError, ErrorCode};
 use crate::mail::{
-    DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome, FolderOrigin, FolderRole,
-    PROXY_GENERATION,
+    AccountFolderRoles, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
+    FolderOrigin, FolderRole, FolderRoleEntry, PROXY_GENERATION,
 };
 use crate::providers;
 use crate::sync::folders::FolderRecord;
 
 const MAX_REMOTE_FOLDER_NAME_CHARS: usize = 120;
 const MAX_REMOTE_FOLDER_DEPTH: i64 = 16;
+
+const OVERRIDABLE_ROLES: [FolderRole; 5] = [
+    FolderRole::Archive,
+    FolderRole::Sent,
+    FolderRole::Drafts,
+    FolderRole::Junk,
+    FolderRole::Trash,
+];
+
+fn is_overridable_role(role: FolderRole) -> bool {
+    OVERRIDABLE_ROLES.contains(&role)
+}
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -361,10 +373,11 @@ impl Storage {
         }
 
         let mut upsert = tx.prepare(
-            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at, origin)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 'remote')
+            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, detected_role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 'remote')
              ON CONFLICT (account_id, mailbox_source_id, remote_name) DO UPDATE SET
-               parent_id = excluded.parent_id, name = excluded.name, delimiter = excluded.delimiter, role = excluded.role,
+               parent_id = excluded.parent_id, name = excluded.name, delimiter = excluded.delimiter,
+               role = excluded.role, detected_role = excluded.detected_role,
                selectable = excluded.selectable, attributes = excluded.attributes,
                unread_count = CASE WHEN ?16 THEN excluded.unread_count ELSE folders.unread_count END,
                total_count = CASE WHEN ?16 THEN excluded.total_count ELSE folders.total_count END,
@@ -402,6 +415,7 @@ impl Storage {
             ])?;
         }
         drop(upsert);
+        recompute_effective_folder_roles(&tx, account_id, mailbox_source_id)?;
         tx.commit()?;
         Ok(true)
     }
@@ -432,7 +446,13 @@ impl Storage {
              f.origin,
              f.remote_name,
              f.delimiter,
-             f.attributes
+             f.attributes,
+             EXISTS (
+               SELECT 1 FROM account_folder_role_overrides o
+               WHERE o.account_id = f.account_id
+                 AND o.mailbox_source_id = f.mailbox_source_id
+                 AND o.folder_id = f.id
+             )
              FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              WHERE f.account_id = ?1",
         )?;
@@ -444,6 +464,7 @@ impl Storage {
                 let remote_name: String = row.get(10)?;
                 let delimiter: Option<String> = row.get(11)?;
                 let attributes_json: String = row.get(12)?;
+                let role_overridden: bool = row.get(13)?;
                 let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
                     compute_folder_flags(
                         backend,
@@ -474,6 +495,7 @@ impl Storage {
                         system_protected,
                         virtual_summary,
                         on_demand_sync,
+                        role_overridden,
                     },
                     row.get(8)?,
                 ))
@@ -692,7 +714,10 @@ impl Storage {
         parent_id: Option<&str>,
     ) -> Result<RemoteFolderCreatePlan, AppError> {
         let backend = self.account_backend(account_id)?.backend;
-        if !matches!(backend, MailBackend::ImapSmtp | MailBackend::Ews) {
+        if !matches!(
+            backend,
+            MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
+        ) {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         let mailbox_source_id: String = self
@@ -893,10 +918,10 @@ impl Storage {
             tx.execute(
                 "INSERT INTO folders (
                     id, account_id, mailbox_source_id, remote_name, parent_id, name,
-                    delimiter, role, selectable, attributes, unread_count, total_count,
+                    delimiter, role, detected_role, selectable, attributes, unread_count, total_count,
                     uid_next, uid_validity, synced_at, origin
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'other', 1, '[]', 0, 0, NULL, NULL, ?8, 'remote')",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'other', 'other', 1, '[]', 0, 0, NULL, NULL, ?8, 'remote')",
                 params![
                     id,
                     account_id,
@@ -908,7 +933,7 @@ impl Storage {
                     timestamp,
                 ],
             )?;
-            if backend == MailBackend::Ews {
+            if matches!(backend, MailBackend::Ews | MailBackend::Graph) {
                 tx.execute(
                     "INSERT OR IGNORE INTO folder_seq (folder_id, generation, highest_uid)
                      VALUES (?1, ?2, 0)",
@@ -976,7 +1001,10 @@ impl Storage {
             return Err(AppError::new(ErrorCode::NotFound));
         };
         let backend = self.account_backend(&account_id)?.backend;
-        if !matches!(backend, MailBackend::ImapSmtp | MailBackend::Ews) {
+        if !matches!(
+            backend,
+            MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
+        ) {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         let role = role_from_text(&role_str);
@@ -1039,7 +1067,7 @@ impl Storage {
         }
 
         let new_remote_name = match backend {
-            MailBackend::Ews => current_remote_name.clone(),
+            MailBackend::Ews | MailBackend::Graph => current_remote_name.clone(),
             MailBackend::ImapSmtp => {
                 let encoded_segment = crate::imap::utf7::encode(&new_display_name);
                 let candidate = match effective_delimiter.as_deref() {
@@ -1220,7 +1248,10 @@ impl Storage {
             return Err(AppError::new(ErrorCode::NotFound));
         };
         let backend = self.account_backend(&account_id)?.backend;
-        if !matches!(backend, MailBackend::ImapSmtp | MailBackend::Ews) {
+        if !matches!(
+            backend,
+            MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
+        ) {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         let imap_host = if backend == MailBackend::ImapSmtp {
@@ -1303,8 +1334,8 @@ impl Storage {
             DeleteFolderStrategy::Permanent => None,
         };
         if strategy == DeleteFolderStrategy::MoveToTrash
-            && backend == MailBackend::ImapSmtp
-            && !compat.folder_delete_preserves_messages()
+            && ((backend == MailBackend::ImapSmtp && !compat.folder_delete_preserves_messages())
+                || backend == MailBackend::Graph)
             && trash.is_none()
         {
             return Err(AppError::new(ErrorCode::FolderUnavailable));
@@ -1439,7 +1470,10 @@ impl Storage {
             return Err(AppError::new(ErrorCode::NotFound));
         };
         let backend = self.account_backend(&account_id)?.backend;
-        if !matches!(backend, MailBackend::ImapSmtp | MailBackend::Ews) {
+        if !matches!(
+            backend,
+            MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
+        ) {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         let role = role_from_text(&role_str);
@@ -1528,12 +1562,134 @@ impl Storage {
                  WHERE id = ?1",
                 params![plan.folder_id, timestamp],
             )?;
+            if plan.backend == MailBackend::Graph {
+                tx.execute(
+                    "UPDATE graph_folder_cursors SET delta_link = NULL, next_link = NULL, updated_at = ?2
+                     WHERE folder_id = ?1",
+                    params![plan.folder_id, timestamp],
+                )?;
+            }
             tx.commit()?;
             Ok(FolderEmptyOutcome {
                 folder_id: plan.folder_id.clone(),
                 deleted_count: server_deleted_count.max(local_deleted_count),
             })
         })
+    }
+
+    /// Reads the per-account special-role mapping table (overridable roles:
+    /// Archive, Sent, Drafts, Junk, Trash) showing each role's auto-detected,
+    /// manually overridden, and effective folder id.
+    pub(crate) fn folder_role_overrides(
+        &self,
+        account_id: &str,
+    ) -> Result<AccountFolderRoles, AppError> {
+        let profile = self.account_backend(account_id)?;
+        if !profile.capabilities.supports_server_folders {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let mailbox_source_id: String = self
+            .db
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        read_account_folder_roles(&self.db, account_id, &mailbox_source_id)
+    }
+
+    /// Sets or clears a manual special-role folder override for an account and
+    /// immediately recomputes effective `folders.role` values offline.
+    pub(crate) fn set_folder_role_override(
+        &mut self,
+        account_id: &str,
+        role: FolderRole,
+        folder_id: Option<&str>,
+    ) -> Result<AccountFolderRoles, AppError> {
+        if !is_overridable_role(role) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let profile = self.account_backend(account_id)?;
+        if !profile.capabilities.supports_server_folders {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let timestamp = now();
+        let tx = self.db.transaction()?;
+        let mailbox_source_id: String = tx
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+
+        let role_str = role_text(role);
+        if let Some(target_folder_id) = folder_id {
+            let folder_row: Option<(String, bool, String, String, String)> = tx
+                .query_row(
+                    "SELECT origin, selectable, remote_name, COALESCE(detected_role, role), attributes
+                     FROM folders
+                     WHERE id = ?1 AND account_id = ?2 AND mailbox_source_id = ?3",
+                    params![target_folder_id, account_id, mailbox_source_id],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((origin, selectable, remote_name, detected_role, attributes)) = folder_row
+            else {
+                return Err(AppError::new(ErrorCode::NotFound));
+            };
+            if origin != "remote"
+                || !selectable
+                || detected_role == "inbox"
+                || remote_name.eq_ignore_ascii_case("INBOX")
+                || has_virtual_mirror_attr(&attributes)
+            {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+            // A folder can hold at most one manual role override at a time.
+            tx.execute(
+                "DELETE FROM account_folder_role_overrides
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2
+                   AND folder_id = ?3 AND role <> ?4",
+                params![account_id, mailbox_source_id, target_folder_id, role_str],
+            )?;
+            tx.execute(
+                "INSERT INTO account_folder_role_overrides (account_id, mailbox_source_id, role, folder_id, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (account_id, mailbox_source_id, role) DO UPDATE SET
+                   folder_id = excluded.folder_id,
+                   updated_at = excluded.updated_at",
+                params![
+                    account_id,
+                    mailbox_source_id,
+                    role_str,
+                    target_folder_id,
+                    timestamp,
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM account_folder_role_overrides
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = ?3",
+                params![account_id, mailbox_source_id, role_str],
+            )?;
+        }
+
+        recompute_effective_folder_roles(&tx, account_id, &mailbox_source_id)?;
+        let roles = read_account_folder_roles(&tx, account_id, &mailbox_source_id)?;
+        tx.commit()?;
+        Ok(roles)
     }
 }
 
@@ -1598,6 +1754,141 @@ fn check_no_active_folder_work_conn(conn: &Connection, subtree: &[String]) -> Re
     Ok(())
 }
 
+fn recompute_effective_folder_roles(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    mailbox_source_id: &str,
+) -> Result<(), AppError> {
+    // Backfill `detected_role` on any remote folder rows inserted without it
+    // (for example, test fixtures) before applying overrides.
+    tx.execute(
+        "UPDATE folders SET detected_role = role
+         WHERE account_id = ?1 AND mailbox_source_id = ?2
+           AND origin = 'remote' AND detected_role IS NULL",
+        params![account_id, mailbox_source_id],
+    )?;
+
+    // Drop stale overrides if a server resync turned the target unselectable
+    // or promoted it to Inbox.
+    tx.execute(
+        "DELETE FROM account_folder_role_overrides
+         WHERE account_id = ?1 AND mailbox_source_id = ?2
+           AND NOT EXISTS (
+             SELECT 1 FROM folders f
+             WHERE f.id = account_folder_role_overrides.folder_id
+               AND f.account_id = account_folder_role_overrides.account_id
+               AND f.mailbox_source_id = account_folder_role_overrides.mailbox_source_id
+               AND f.origin = 'remote'
+               AND f.selectable = 1
+               AND COALESCE(f.detected_role, f.role) <> 'inbox'
+           )",
+        params![account_id, mailbox_source_id],
+    )?;
+
+    let overrides: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT role, folder_id FROM account_folder_role_overrides
+             WHERE account_id = ?1 AND mailbox_source_id = ?2",
+        )?;
+        stmt.query_map(params![account_id, mailbox_source_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+
+    let mut override_by_folder: HashMap<String, String> = HashMap::with_capacity(overrides.len());
+    let mut overridden_roles: HashSet<String> = HashSet::with_capacity(overrides.len());
+    for (role, folder_id) in overrides {
+        overridden_roles.insert(role.clone());
+        override_by_folder.insert(folder_id, role);
+    }
+
+    let folders: Vec<(String, String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, COALESCE(detected_role, role), role FROM folders
+             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'",
+        )?;
+        stmt.query_map(params![account_id, mailbox_source_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+
+    let mut update = tx.prepare("UPDATE folders SET role = ?2 WHERE id = ?1")?;
+    for (id, detected_role, current_role) in folders {
+        let effective = if detected_role == "inbox" {
+            "inbox"
+        } else if let Some(ov_role) = override_by_folder.get(&id) {
+            ov_role.as_str()
+        } else if overridden_roles.contains(&detected_role) {
+            "other"
+        } else {
+            detected_role.as_str()
+        };
+        if effective != current_role {
+            update.execute(params![id, effective])?;
+        }
+    }
+    Ok(())
+}
+
+fn read_account_folder_roles(
+    conn: &Connection,
+    account_id: &str,
+    mailbox_source_id: &str,
+) -> Result<AccountFolderRoles, AppError> {
+    let mut override_stmt = conn.prepare(
+        "SELECT folder_id FROM account_folder_role_overrides
+         WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = ?3",
+    )?;
+    let mut detected_stmt = conn.prepare(
+        "SELECT id FROM folders
+         WHERE account_id = ?1 AND mailbox_source_id = ?2
+           AND origin = 'remote' AND selectable = 1
+           AND COALESCE(detected_role, role) = ?3
+         ORDER BY id ASC
+         LIMIT 1",
+    )?;
+    let mut effective_stmt = conn.prepare(
+        "SELECT id FROM folders
+         WHERE account_id = ?1 AND mailbox_source_id = ?2
+           AND origin = 'remote' AND selectable = 1
+           AND role = ?3
+         ORDER BY id ASC
+         LIMIT 1",
+    )?;
+
+    let mut roles = Vec::with_capacity(OVERRIDABLE_ROLES.len());
+    for role in OVERRIDABLE_ROLES {
+        let role_str = role_text(role);
+        let override_folder_id: Option<String> = override_stmt
+            .query_row(params![account_id, mailbox_source_id, role_str], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let detected_folder_id: Option<String> = detected_stmt
+            .query_row(params![account_id, mailbox_source_id, role_str], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let effective_folder_id: Option<String> = effective_stmt
+            .query_row(params![account_id, mailbox_source_id, role_str], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        roles.push(FolderRoleEntry {
+            role,
+            effective_folder_id,
+            detected_folder_id,
+            override_folder_id,
+        });
+    }
+    Ok(AccountFolderRoles {
+        account_id: account_id.to_owned(),
+        roles,
+    })
+}
+
 fn read_remote_folder(
     tx: &Transaction<'_>,
     folder_id: &str,
@@ -1607,7 +1898,13 @@ fn read_remote_folder(
     tx.query_row(
         "SELECT f.id, f.account_id, f.parent_id, f.name, f.role, f.selectable,
                 f.unread_count, f.total_count, (f.selectable = 1 AND f.synced_at <> ''),
-                f.remote_name, f.delimiter, f.attributes
+                f.remote_name, f.delimiter, f.attributes,
+                EXISTS (
+                  SELECT 1 FROM account_folder_role_overrides o
+                  WHERE o.account_id = f.account_id
+                    AND o.mailbox_source_id = f.mailbox_source_id
+                    AND o.folder_id = f.id
+                )
          FROM folders f WHERE f.id = ?1 AND f.origin = 'remote'",
         [folder_id],
         |row| {
@@ -1615,6 +1912,7 @@ fn read_remote_folder(
             let remote_name: String = row.get(9)?;
             let delimiter: Option<String> = row.get(10)?;
             let attributes_json: String = row.get(11)?;
+            let role_overridden: bool = row.get(12)?;
             let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
                 compute_folder_flags(
                     Some(backend),
@@ -1644,6 +1942,7 @@ fn read_remote_folder(
                 system_protected,
                 virtual_summary,
                 on_demand_sync,
+                role_overridden,
             })
         },
     )
@@ -1917,5 +2216,212 @@ mod tests {
             validate_folder_segment_name("  工作  ", Some("/")).unwrap(),
             "工作"
         );
+    }
+
+    #[test]
+    fn folder_role_overrides_promote_demote_persist_and_fallback_cleanly() {
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
+                .unwrap();
+        let account = service
+            .create(imap_account_request("imap.example.test"))
+            .unwrap();
+        let source = account.mailbox_source_id.clone();
+
+        let initial_records = vec![
+            record(
+                "INBOX",
+                None,
+                "INBOX",
+                Some("/"),
+                FolderRole::Inbox,
+                true,
+                &[],
+            ),
+            record(
+                "Sent",
+                None,
+                "Sent",
+                Some("/"),
+                FolderRole::Sent,
+                true,
+                &["\\Sent"],
+            ),
+            record(
+                "已发送",
+                None,
+                "已发送",
+                Some("/"),
+                FolderRole::Other,
+                true,
+                &[],
+            ),
+            record(
+                "垃圾箱",
+                None,
+                "垃圾箱",
+                Some("/"),
+                FolderRole::Other,
+                true,
+                &[],
+            ),
+            record(
+                "Starred",
+                None,
+                "Starred",
+                Some("/"),
+                FolderRole::Other,
+                true,
+                &["\\Starred"],
+            ),
+            record(
+                "Container",
+                None,
+                "Container",
+                Some("/"),
+                FolderRole::Other,
+                false,
+                &["\\Noselect"],
+            ),
+        ];
+        service
+            .store_folders(&account.id, &source, &initial_records)
+            .unwrap();
+
+        let folders = service.mail_folders(&account.id).unwrap();
+        let by_name = |list: &[Folder], n: &str| list.iter().find(|f| f.name == n).unwrap().clone();
+        let inbox = by_name(&folders, "INBOX");
+        let sent_auto = by_name(&folders, "Sent");
+        let sent_cn = by_name(&folders, "已发送");
+        let trash_cn = by_name(&folders, "垃圾箱");
+        let starred = by_name(&folders, "Starred");
+        let container = by_name(&folders, "Container");
+
+        // Initial auto-detected mapping.
+        let roles = service.folder_role_overrides(&account.id).unwrap();
+        let sent_entry = roles
+            .roles
+            .iter()
+            .find(|r| r.role == FolderRole::Sent)
+            .unwrap();
+        assert_eq!(
+            sent_entry.detected_folder_id.as_deref(),
+            Some(sent_auto.id.as_str())
+        );
+        assert_eq!(
+            sent_entry.effective_folder_id.as_deref(),
+            Some(sent_auto.id.as_str())
+        );
+        assert_eq!(sent_entry.override_folder_id, None);
+
+        // Reject invalid roles and invalid target folders.
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Inbox, Some(&sent_cn.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Other, Some(&sent_cn.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Sent, Some(&inbox.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Sent, Some(&starred.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Sent, Some(&container.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+
+        // Map Sent -> 已发送: demotes auto-detected Sent to Other and promotes 已发送.
+        let updated = service
+            .set_folder_role_override(&account.id, FolderRole::Sent, Some(&sent_cn.id))
+            .unwrap();
+        let sent_entry = updated
+            .roles
+            .iter()
+            .find(|r| r.role == FolderRole::Sent)
+            .unwrap();
+        assert_eq!(
+            sent_entry.detected_folder_id.as_deref(),
+            Some(sent_auto.id.as_str())
+        );
+        assert_eq!(
+            sent_entry.override_folder_id.as_deref(),
+            Some(sent_cn.id.as_str())
+        );
+        assert_eq!(
+            sent_entry.effective_folder_id.as_deref(),
+            Some(sent_cn.id.as_str())
+        );
+
+        let folders = service.mail_folders(&account.id).unwrap();
+        assert_eq!(by_name(&folders, "Sent").role, FolderRole::Other);
+        assert!(!by_name(&folders, "Sent").role_overridden);
+        assert_eq!(by_name(&folders, "已发送").role, FolderRole::Sent);
+        assert!(by_name(&folders, "已发送").role_overridden);
+
+        // Overrides survive subsequent server folder syncs (replace_folders).
+        service
+            .store_folders(&account.id, &source, &initial_records)
+            .unwrap();
+        let folders = service.mail_folders(&account.id).unwrap();
+        assert_eq!(by_name(&folders, "Sent").role, FolderRole::Other);
+        assert_eq!(by_name(&folders, "已发送").role, FolderRole::Sent);
+        assert!(by_name(&folders, "已发送").role_overridden);
+
+        // Assigning the same folder to Trash moves the override cleanly without leaving stale Sent override.
+        service
+            .set_folder_role_override(&account.id, FolderRole::Trash, Some(&trash_cn.id))
+            .unwrap();
+        // Now Empty Trash is permitted on 垃圾箱 because its effective role is Trash.
+        assert!(service.prepare_remote_folder_empty(&trash_cn.id).is_ok());
+
+        // If the server deletes 已发送 on the next sync, ON DELETE CASCADE drops the
+        // override and auto-detected Sent is automatically restored!
+        let without_sent_cn: Vec<_> = initial_records
+            .into_iter()
+            .filter(|r| r.remote_name != "已发送")
+            .collect();
+        service
+            .store_folders(&account.id, &source, &without_sent_cn)
+            .unwrap();
+        let folders = service.mail_folders(&account.id).unwrap();
+        assert_eq!(by_name(&folders, "Sent").role, FolderRole::Sent);
+        assert!(!by_name(&folders, "Sent").role_overridden);
+
+        // Resetting Trash override offline restores 垃圾箱 back to Other.
+        let cleared = service
+            .set_folder_role_override(&account.id, FolderRole::Trash, None)
+            .unwrap();
+        let trash_entry = cleared
+            .roles
+            .iter()
+            .find(|r| r.role == FolderRole::Trash)
+            .unwrap();
+        assert_eq!(trash_entry.override_folder_id, None);
+        assert_eq!(trash_entry.effective_folder_id, None);
+        let folders = service.mail_folders(&account.id).unwrap();
+        assert_eq!(by_name(&folders, "垃圾箱").role, FolderRole::Other);
+        assert!(!by_name(&folders, "垃圾箱").role_overridden);
     }
 }

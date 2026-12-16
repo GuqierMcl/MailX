@@ -248,6 +248,30 @@ pub(super) fn empty_folder(folder_id: &str) -> String {
     ))
 }
 
+pub(super) fn move_item(item_id: &str, destination_folder_id: &str) -> String {
+    envelope(format!(
+        "<m:MoveItem><m:ToFolderId><t:FolderId Id=\"{}\"/></m:ToFolderId><m:ItemIds><t:ItemId Id=\"{}\"/></m:ItemIds></m:MoveItem>",
+        escape(destination_folder_id),
+        escape(item_id)
+    ))
+}
+
+pub(super) fn parse_moved_item(bytes: &[u8]) -> Result<Option<(String, Option<String>)>, EwsError> {
+    let doc = document(bytes)?;
+    let response = response(&doc, "MoveItemResponseMessage")?;
+    let Some(items) = child(response, MESSAGES, "Items") else {
+        return Ok(None);
+    };
+    let mut rows = items.children().filter(Node::is_element);
+    let Some(item) = rows.next() else {
+        return Ok(None);
+    };
+    if rows.next().is_some() {
+        return Err(EwsError::Protocol);
+    }
+    Ok(Some(identifier(item, "ItemId")?))
+}
+
 pub(super) fn parse_created_folder(bytes: &[u8]) -> Result<String, EwsError> {
     let doc = document(bytes)?;
     let response = response(&doc, "CreateFolderResponseMessage")?;
@@ -465,6 +489,8 @@ fn server_error(code: &str) -> EwsError {
         | "ErrorInvalidFolderTypeForOperation"
         | "ErrorFolderExists"
         | "ErrorDeleteDistinguishedFolder"
+        | "ErrorMoveCopyFailed"
+        | "ErrorInvalidFolderId"
         | "ErrorInvalidRequest"
         | "ErrorNonExistentMailbox" => EwsError::Server {
             code: code.to_owned(),

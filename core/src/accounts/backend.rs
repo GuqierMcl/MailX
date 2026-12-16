@@ -121,7 +121,7 @@ impl BackendCapabilities {
                 supports_sent_copy_append: false,
                 supports_server_folders: true,
                 supports_flag_writeback: true,
-                supports_server_move: false,
+                supports_server_move: true,
                 supports_server_delete: true,
                 supports_on_demand_body: true,
                 single_session_only: false,
@@ -253,7 +253,7 @@ mod tests {
         assert!(!ews.supports_sent_copy_append);
         assert!(ews.supports_server_folders);
         assert!(ews.supports_flag_writeback);
-        assert!(!ews.supports_server_move);
+        assert!(ews.supports_server_move);
         assert!(ews.supports_server_delete);
         assert!(ews.supports_on_demand_body);
         assert!(!ews.single_session_only);

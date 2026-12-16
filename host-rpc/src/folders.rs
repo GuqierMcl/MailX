@@ -1,6 +1,6 @@
 //! Folder listing, unified local/remote folder management, and local import undo commands.
 
-use mailx_core::{AppError, DeleteFolderStrategy};
+use mailx_core::{AppError, DeleteFolderStrategy, FolderRole};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -48,6 +48,15 @@ pub struct RenameLocalFolderArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FolderIdArgs {
     pub folder_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetFolderRoleOverrideArgs {
+    pub account_id: String,
+    pub role: FolderRole,
+    #[serde(default)]
+    pub folder_id: Option<String>,
 }
 
 pub(crate) async fn dispatch<C: HostRpcContext>(
@@ -102,6 +111,33 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 let outcome = core.empty_folder(&args.folder_id).await?;
                 ctx.on_badge_changed();
                 to_json(outcome)
+            }
+            .await,
+        ),
+        "folders_role_overrides_get" => Some(
+            async {
+                let args: AccountIdArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.folder_role_overrides(&args.account_id))
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "folders_role_overrides_set" => Some(
+            async {
+                let args: SetFolderRoleOverrideArgs = parse_args(payload)?;
+                let updated = ctx
+                    .run_core(move |core| {
+                        core.set_folder_role_override(
+                            &args.account_id,
+                            args.role,
+                            args.folder_id.as_deref(),
+                        )
+                    })
+                    .await?;
+                ctx.on_badge_changed();
+                to_json(updated)
             }
             .await,
         ),

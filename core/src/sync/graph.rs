@@ -586,6 +586,8 @@ pub(crate) fn error(error: GraphError) -> ImapError {
         GraphError::SyncStateInvalid
         | GraphError::InvalidRecipient
         | GraphError::BadRequest
+        | GraphError::FolderAlreadyExists
+        | GraphError::FolderRejected
         | GraphError::DataMarkFailed
         | GraphError::Unknown
         | GraphError::Protocol => ImapError::Protocol("Microsoft Graph request failed".into()),

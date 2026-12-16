@@ -1,9 +1,11 @@
-//! Unified folder management (`create`, `rename`, `delete`, `empty`) across
-//! local folders, IMAP/SMTP, and Exchange EWS.
+//! Unified folder management (`create`, `rename`, `delete`, `empty`) and
+//! per-account special-folder role overrides across local folders, IMAP/SMTP,
+//! Exchange EWS, and Microsoft Graph.
 //!
-//! Local folders operate completely offline. Remote folders execute
-//! synchronously against the server while serialized with the account's
-//! background write-back worker via [`SyncManager::account_write_lock`].
+//! Local folders and role overrides operate completely offline. Remote folder
+//! mutations execute synchronously against the server while serialized with
+//! the account's background write-back worker via
+//! [`SyncManager::account_write_lock`].
 
 use std::time::Duration;
 
@@ -15,8 +17,12 @@ use crate::accounts::sync_plan::PlanError;
 use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, MailChangeSource, MailStateChangeKind, MailStateChanged};
 use crate::ews::{EwsClient, EwsError};
+use crate::graph::{GraphClient, GraphError};
 use crate::imap::{self, ImapError, utf7};
-use crate::mail::{DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome, FolderOrigin};
+use crate::mail::{
+    AccountFolderRoles, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
+    FolderOrigin, FolderRole,
+};
 use crate::net::NetError;
 use crate::providers;
 use crate::storage::folders::validate_folder_segment_name;
@@ -41,7 +47,7 @@ impl MailxCore {
                 self.emit_folder_mail_state(&folder.account_id);
                 Ok(folder)
             }
-            MailBackend::Pop3 | MailBackend::Graph => Err(AppError::new(ErrorCode::Unsupported)),
+            MailBackend::Pop3 => Err(AppError::new(ErrorCode::Unsupported)),
             MailBackend::ImapSmtp => {
                 let write_lock = self.sync.account_write_lock(account_id);
                 let _guard = write_lock.lock().await;
@@ -101,6 +107,35 @@ impl MailxCore {
                 self.sync.notify_folders_changed(&plan.account_id, false);
                 Ok(folder)
             }
+            MailBackend::Graph => {
+                let write_lock = self.sync.account_write_lock(account_id);
+                let _guard = write_lock.lock().await;
+                let (plan, graph_plan) = {
+                    let service = self.accounts()?;
+                    let plan = service.prepare_remote_folder_create(account_id, name, parent_id)?;
+                    let graph_plan = service
+                        .graph_plan(account_id)
+                        .map_err(map_plan_error)?
+                        .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
+                    (plan, graph_plan)
+                };
+                let client = GraphClient::from_plan(&graph_plan);
+                let remote_id = client
+                    .create_folder(plan.parent_remote_name.as_deref(), &plan.display_name)
+                    .await
+                    .map_err(map_graph_error)?;
+                let folder = self.accounts()?.commit_created_remote_folder(
+                    &plan.account_id,
+                    &plan.mailbox_source_id,
+                    plan.parent_id.as_deref(),
+                    &remote_id,
+                    &plan.display_name,
+                    None,
+                    plan.backend,
+                )?;
+                self.sync.notify_folders_changed(&plan.account_id, false);
+                Ok(folder)
+            }
         }
     }
 
@@ -120,7 +155,7 @@ impl MailxCore {
             self.emit_folder_mail_state(&folder.account_id);
             return Ok(folder);
         }
-        if matches!(backend, MailBackend::Pop3 | MailBackend::Graph) {
+        if backend == MailBackend::Pop3 {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         if self._closing.runtime.runtime_flavor() == RuntimeFlavor::CurrentThread {
@@ -211,9 +246,30 @@ impl MailxCore {
                 self.sync.notify_folders_changed(&plan.account_id, false);
                 Ok(folder)
             }
-            MailBackend::Pop3 | MailBackend::Graph | MailBackend::Local => {
-                Err(AppError::new(ErrorCode::Unsupported))
+            MailBackend::Graph => {
+                let write_lock = self.sync.account_write_lock(&location.account_id);
+                let _guard = write_lock.lock().await;
+                let (plan, graph_plan) = {
+                    let service = self.accounts()?;
+                    let plan = service.prepare_remote_folder_rename(folder_id, name)?;
+                    let graph_plan = service
+                        .graph_plan(&plan.account_id)
+                        .map_err(map_plan_error)?
+                        .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
+                    (plan, graph_plan)
+                };
+                if plan.current_display_name != plan.new_display_name {
+                    let client = GraphClient::from_plan(&graph_plan);
+                    client
+                        .rename_folder(&plan.current_remote_name, &plan.new_display_name)
+                        .await
+                        .map_err(map_graph_error)?;
+                }
+                let folder = self.accounts()?.commit_renamed_remote_folder(&plan, None)?;
+                self.sync.notify_folders_changed(&plan.account_id, false);
+                Ok(folder)
             }
+            MailBackend::Pop3 | MailBackend::Local => Err(AppError::new(ErrorCode::Unsupported)),
         }
     }
 
@@ -299,9 +355,54 @@ impl MailxCore {
                 self.emit_folder_mail_state(&plan.account_id);
                 Ok(outcome)
             }
-            MailBackend::Pop3 | MailBackend::Graph | MailBackend::Local => {
-                Err(AppError::new(ErrorCode::Unsupported))
+            MailBackend::Graph => {
+                let write_lock = self.sync.account_write_lock(&location.account_id);
+                let _guard = write_lock.lock().await;
+                let (plan, graph_plan) = {
+                    let service = self.accounts()?;
+                    let plan = service.prepare_remote_folder_delete(folder_id, strategy)?;
+                    let graph_plan = service
+                        .graph_plan(&plan.account_id)
+                        .map_err(map_plan_error)?
+                        .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
+                    (plan, graph_plan)
+                };
+                let root_remote_name = plan
+                    .subtree
+                    .iter()
+                    .find(|node| node.id == plan.folder_id)
+                    .map(|node| node.remote_name.as_str())
+                    .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+                let client = GraphClient::from_plan(&graph_plan);
+                let mut moved_messages = 0u32;
+                if plan.strategy == DeleteFolderStrategy::MoveToTrash {
+                    let trash_remote = plan
+                        .trash_remote_name
+                        .as_deref()
+                        .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
+                    for node in &plan.subtree {
+                        if node.selectable {
+                            let moved = client
+                                .rescue_folder_messages_to_trash(&node.remote_name, trash_remote)
+                                .await
+                                .map_err(map_graph_error)?;
+                            moved_messages = moved_messages.saturating_add(moved);
+                        }
+                    }
+                }
+                client
+                    .delete_folder_permanent(root_remote_name)
+                    .await
+                    .map_err(map_graph_error)?;
+                let outcome = self
+                    .accounts()?
+                    .commit_deleted_remote_folder_subtree(&plan, moved_messages)?;
+                self.sync
+                    .notify_folders_changed(&plan.account_id, moved_messages > 0);
+                self.emit_folder_mail_state(&plan.account_id);
+                Ok(outcome)
             }
+            MailBackend::Pop3 | MailBackend::Local => Err(AppError::new(ErrorCode::Unsupported)),
         }
     }
 
@@ -368,10 +469,55 @@ impl MailxCore {
                 self.emit_folder_mail_state(&plan.account_id);
                 Ok(outcome)
             }
-            MailBackend::Pop3 | MailBackend::Graph | MailBackend::Local => {
-                Err(AppError::new(ErrorCode::Unsupported))
+            MailBackend::Graph => {
+                let write_lock = self.sync.account_write_lock(&location.account_id);
+                let _guard = write_lock.lock().await;
+                let (plan, graph_plan) = {
+                    let service = self.accounts()?;
+                    let plan = service.prepare_remote_folder_empty(folder_id)?;
+                    let graph_plan = service
+                        .graph_plan(&plan.account_id)
+                        .map_err(map_plan_error)?
+                        .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
+                    (plan, graph_plan)
+                };
+                let client = GraphClient::from_plan(&graph_plan);
+                let deleted = client
+                    .empty_folder(&plan.remote_name)
+                    .await
+                    .map_err(map_graph_error)?;
+                let outcome = self
+                    .accounts()?
+                    .commit_emptied_remote_folder(&plan, deleted)?;
+                self.sync
+                    .notify_folder_data_changed(&plan.account_id, folder_id);
+                self.emit_folder_mail_state(&plan.account_id);
+                Ok(outcome)
             }
+            MailBackend::Pop3 | MailBackend::Local => Err(AppError::new(ErrorCode::Unsupported)),
         }
+    }
+
+    /// Returns the account's special-folder role mappings (manual overrides and
+    /// server-detected defaults). Works completely offline.
+    pub fn folder_role_overrides(&self, account_id: &str) -> Result<AccountFolderRoles, AppError> {
+        self.accounts()?.folder_role_overrides(account_id)
+    }
+
+    /// Sets or clears (`folder_id = None`) one special-folder role override on
+    /// an account and immediately recomputes effective folder roles offline.
+    pub fn set_folder_role_override(
+        &self,
+        account_id: &str,
+        role: FolderRole,
+        folder_id: Option<&str>,
+    ) -> Result<AccountFolderRoles, AppError> {
+        let updated = self
+            .accounts()?
+            .set_folder_role_override(account_id, role, folder_id)?;
+        self.sync.notify_folders_changed(account_id, false);
+        self.emit_folder_mail_state(account_id);
+        Ok(updated)
     }
 
     fn emit_folder_mail_state(&self, account_id: &str) {
@@ -659,6 +805,29 @@ fn map_ews_error(error: EwsError) -> AppError {
         EwsError::Protocol | EwsError::TooLarge | EwsError::DataMarkFailed | EwsError::Unknown => {
             AppError::new(ErrorCode::Protocol)
         }
+    }
+}
+
+fn map_graph_error(error: GraphError) -> AppError {
+    match error {
+        GraphError::SignInRequired => AppError::new(ErrorCode::SignInRequired),
+        GraphError::Authentication => AppError::new(ErrorCode::Authentication),
+        GraphError::Forbidden => AppError::new(ErrorCode::ProviderPolicy),
+        GraphError::NotFound => AppError::new(ErrorCode::FolderUnavailable),
+        GraphError::FolderAlreadyExists => AppError::new(ErrorCode::FolderAlreadyExists),
+        GraphError::FolderRejected => AppError::new(ErrorCode::FolderRejected),
+        GraphError::Proxy => AppError::new(ErrorCode::Proxy),
+        GraphError::Timeout => AppError::new(ErrorCode::Timeout),
+        GraphError::RateLimited | GraphError::Server(_) | GraphError::Network => {
+            AppError::new(ErrorCode::Network)
+        }
+        GraphError::BadRequest
+        | GraphError::InvalidRecipient
+        | GraphError::TooLarge
+        | GraphError::SyncStateInvalid
+        | GraphError::DataMarkFailed
+        | GraphError::Unknown
+        | GraphError::Protocol => AppError::new(ErrorCode::Protocol),
     }
 }
 

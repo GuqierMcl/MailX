@@ -737,8 +737,13 @@
     "rename": "重命名…",
     "delete": "删除文件夹…",
     "emptyTrash": "清空废纸篓…",
-    "emptyJunk": "清空垃圾邮件…"
+    "emptyJunk": "清空垃圾邮件…",
+    "specialRole": "设为特殊文件夹",
+    "resetSpecialRole": "恢复自动识别"
   },
+  "folderRoleAssigned": "已将「{{folder}}」设为{{role}}",
+  "folderRoleReset": "已恢复「{{folder}}」的自动识别",
+  "folderRoleUpdateFailed": "无法更新特殊文件夹映射",
   "markedScopeRead_other": "已将 {{count}} 封邮件标为已读",
   "markedScopeReadNone": "没有未读邮件",
   "markScopeReadFailed": "全部标为已读失败",

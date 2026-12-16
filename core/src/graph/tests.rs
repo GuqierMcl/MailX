@@ -1073,3 +1073,104 @@ async fn batch_folder_role_throttling_fails_instead_of_demoting_inbox_and_get_re
     retry_client.verify_inbox().await.unwrap();
     assert_eq!(*attempts.lock().unwrap(), 2);
 }
+
+#[tokio::test]
+async fn folder_crud_rescue_and_batch_empty_work_end_to_end() {
+    let items_in_work = Arc::new(Mutex::new(vec!["m-1".to_owned(), "m-2".to_owned()]));
+    let items_in_trash = Arc::new(Mutex::new(vec![
+        "t-1".to_owned(),
+        "t-2".to_owned(),
+        "t-3".to_owned(),
+    ]));
+    let work_ref = items_in_work.clone();
+    let trash_ref = items_in_trash.clone();
+    let (base, recorded) = spawn_mock_graph(move |req, _| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/v1.0/me/mailFolders") => {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            if body["displayName"] == "Duplicate" {
+                MockReply::json(409, json!({ "error": { "code": "ErrorFolderExists" } }))
+            } else {
+                MockReply::json(201, json!({ "id": "f-created" }))
+            }
+        }
+        ("POST", "/v1.0/me/mailFolders/f-created/childFolders") => {
+            MockReply::json(201, json!({ "id": "f-child" }))
+        }
+        ("PATCH", "/v1.0/me/mailFolders/f-created") => {
+            MockReply::json(200, json!({ "id": "f-created", "displayName": "Renamed" }))
+        }
+        ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-created/messages") => {
+            let list: Vec<_> = work_ref
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|id| json!({ "id": id }))
+                .collect();
+            MockReply::json(200, json!({ "value": list }))
+        }
+        ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-trash/messages") => {
+            let list: Vec<_> = trash_ref
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|id| json!({ "id": id }))
+                .collect();
+            MockReply::json(200, json!({ "value": list }))
+        }
+        ("POST", "/v1.0/$batch") => {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let requests = body["requests"].as_array().unwrap();
+            let mut responses = Vec::new();
+            for sub in requests {
+                let id = sub["id"].as_str().unwrap();
+                let method = sub["method"].as_str().unwrap();
+                let url = sub["url"].as_str().unwrap();
+                if method == "POST" && url.ends_with("/move") {
+                    work_ref.lock().unwrap().clear();
+                    responses.push(json!({ "id": id, "status": 201, "body": { "id": format!("moved-{id}") } }));
+                } else if method == "DELETE" {
+                    trash_ref.lock().unwrap().clear();
+                    responses.push(json!({ "id": id, "status": 204 }));
+                }
+            }
+            MockReply::json(200, json!({ "responses": responses }))
+        }
+        ("DELETE", "/v1.0/me/mailFolders/f-created") => MockReply::empty(204),
+        _ => MockReply::empty(404),
+    })
+    .await;
+
+    let client = GraphClient::from_plan(&test_plan(base));
+    let created = client.create_folder(None, "Work").await.unwrap();
+    assert_eq!(created, "f-created");
+    assert!(matches!(
+        client.create_folder(None, "Duplicate").await,
+        Err(GraphError::FolderAlreadyExists)
+    ));
+    let child = client
+        .create_folder(Some("f-created"), "Sub")
+        .await
+        .unwrap();
+    assert_eq!(child, "f-child");
+    client.rename_folder("f-created", "Renamed").await.unwrap();
+
+    let moved = client
+        .rescue_folder_messages_to_trash("f-created", "f-trash")
+        .await
+        .unwrap();
+    assert_eq!(moved, 2);
+    client.delete_folder_permanent("f-created").await.unwrap();
+
+    let emptied = client.empty_folder("f-trash").await.unwrap();
+    assert_eq!(emptied, 3);
+
+    let log = recorded.lock().unwrap();
+    assert!(
+        log.iter()
+            .any(|r| r.method == "PATCH" && r.path == "/v1.0/me/mailFolders/f-created")
+    );
+    assert!(
+        log.iter()
+            .any(|r| r.method == "DELETE" && r.path == "/v1.0/me/mailFolders/f-created")
+    );
+}

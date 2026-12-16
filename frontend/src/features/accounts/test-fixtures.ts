@@ -126,6 +126,24 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     renameFolder: vi.fn<MailxClient['renameFolder']>().mockImplementation(async (folderId, name) => ({ id: folderId, accountId: 'account-1', parentId: null, name: name.trim(), role: 'other', origin: 'remote', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 })),
     deleteFolder: vi.fn<MailxClient['deleteFolder']>().mockImplementation(async (folderId, strategy) => ({ folderId, deletedFolderIds: [folderId], movedMessages: 0, trashFolderId: strategy === 'moveToTrash' ? 'trash-1' : null })),
     emptyFolder: vi.fn<MailxClient['emptyFolder']>().mockImplementation(async (folderId) => ({ folderId, deletedCount: 0 })),
+    getFolderRoleOverrides: vi.fn<MailxClient['getFolderRoleOverrides']>().mockImplementation(async (accountId) => ({
+      accountId,
+      roles: (['archive', 'sent', 'drafts', 'junk', 'trash'] as const).map((role) => ({
+        role,
+        effectiveFolderId: null,
+        detectedFolderId: null,
+        overrideFolderId: null,
+      })),
+    })),
+    setFolderRoleOverride: vi.fn<MailxClient['setFolderRoleOverride']>().mockImplementation(async (accountId, role, folderId = null) => ({
+      accountId,
+      roles: (['archive', 'sent', 'drafts', 'junk', 'trash'] as const).map((entryRole) => ({
+        role: entryRole,
+        effectiveFolderId: entryRole === role ? folderId : null,
+        detectedFolderId: null,
+        overrideFolderId: entryRole === role ? folderId : null,
+      })),
+    })),
     createLocalFolder: vi.fn<MailxClient['createLocalFolder']>().mockImplementation(async (name, parentId = null) => ({ id: 'local-folder', accountId: 'local', parentId, name: name.trim(), role: 'other', origin: 'local', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 })),
     renameLocalFolder: vi.fn<MailxClient['renameLocalFolder']>().mockImplementation(async (folderId, name) => ({ id: folderId, accountId: 'local', parentId: null, name, role: 'other', origin: 'local', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 })),
     deleteLocalFolder: vi.fn<MailxClient['deleteLocalFolder']>().mockImplementation(async (folderId) => ({ folderId, movedMessages: 0, trashFolderId: 'local-trash' })),

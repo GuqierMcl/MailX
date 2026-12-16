@@ -47,6 +47,8 @@ import { ConnectionDialog } from './connection-dialog'
 import { MailProfilesPage, type MailProfilesManager } from './mail-profiles-page'
 import { ProfileFields } from './profile-fields'
 import { SenderAddresses } from './sender-addresses'
+import { SpecialFoldersDisclosure } from './special-folders-section'
+import { canManageRemoteFolders } from '@/features/mail/folder-capabilities'
 import { useAccount } from './use-account'
 import { RemoveAccountDialog } from './remove-account-dialog'
 
@@ -386,6 +388,15 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
           }} />
       )}
       <VerificationHelp report={verificationReport(verification.state)} client={client} providerId={account.providerId} />
+      {canManageRemoteFolders(account) && (
+        <SpecialFoldersDisclosure
+          key={`special-folders:${account.id}:${account.mailboxSourceId}`}
+          client={client}
+          account={account}
+          disabled={removing || !client.available}
+          onChanged={onSaved}
+        />
+      )}
       {account.authentication.kind !== 'local' && (
         <AccountRouteDisclosure
           key={`${account.id}:${account.revision}:${account.routeRevision}`}

@@ -1,16 +1,22 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Duration;
 
+use hyper::Method;
 use serde::Deserialize;
 use serde_json::json;
 use url::Url;
 
-use super::http::{GraphClient, GraphError, classify_status, encode_path_segment};
+use super::http::{
+    DEFAULT_TIMEOUT, GraphClient, GraphError, check_status, classify_status, encode_path_segment,
+};
 use crate::mail::FolderRole;
 
 const FOLDER_SELECT: &str =
     "id,displayName,parentFolderId,childFolderCount,unreadItemCount,totalItemCount";
 const MAX_FOLDER_PAGES: usize = 200;
 const MAX_FOLDERS: usize = 1_000;
+const MAX_MESSAGE_OP_ROUNDS: usize = 500;
+const GRAPH_BATCH_LIMIT: usize = 20;
 
 const WELL_KNOWN_FOLDERS: [(&str, FolderRole); 6] = [
     ("inbox", FolderRole::Inbox),
@@ -64,12 +70,21 @@ struct BatchResponse {
 struct BatchSubResponse {
     id: String,
     status: u16,
-    body: Option<BatchFolderBody>,
+    #[serde(default)]
+    headers: Option<HashMap<String, String>>,
+    #[serde(default)]
+    body: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
 struct BatchFolderBody {
     id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MessageIdPage {
+    #[serde(default)]
+    value: Vec<BatchFolderBody>,
 }
 
 impl GraphClient {
@@ -194,11 +209,15 @@ impl GraphClient {
                 for sub in batch.responses {
                     match sub.status {
                         200 => {
-                            if let Some(folder_id) = sub.body.and_then(|b| b.id)
+                            if let Some(folder_id) = sub
+                                .body
+                                .as_ref()
+                                .and_then(|b| b.get("id"))
+                                .and_then(|v| v.as_str())
                                 && let Some((_, role)) =
                                     WELL_KNOWN_FOLDERS.iter().find(|(name, _)| *name == sub.id)
                             {
-                                roles.insert(folder_id, *role);
+                                roles.insert(folder_id.to_owned(), *role);
                             }
                         }
                         404 => continue,
@@ -226,5 +245,312 @@ impl GraphClient {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Creates a new mail folder at root (`POST /me/mailFolders`) or nested
+    /// under `parent_id` (`POST /me/mailFolders/{parent_id}/childFolders`).
+    pub(crate) async fn create_folder(
+        &self,
+        parent_id: Option<&str>,
+        display_name: &str,
+    ) -> Result<String, GraphError> {
+        let suffix = match parent_id {
+            Some(pid) => format!("/me/mailFolders/{}/childFolders", encode_path_segment(pid)),
+            None => "/me/mailFolders".to_owned(),
+        };
+        let url = self.endpoint(&suffix)?;
+        let parsed: BatchFolderBody = self
+            .post_json(&url, &json!({ "displayName": display_name }))
+            .await?;
+        parsed
+            .id
+            .filter(|id| !id.trim().is_empty())
+            .ok_or(GraphError::Protocol)
+    }
+
+    /// Renames a user folder in place (`PATCH /me/mailFolders/{id}`).
+    pub(crate) async fn rename_folder(
+        &self,
+        folder_id: &str,
+        display_name: &str,
+    ) -> Result<(), GraphError> {
+        let encoded = encode_path_segment(folder_id);
+        let url = self.endpoint(&format!("/me/mailFolders/{encoded}"))?;
+        let bytes = serde_json::to_vec(&json!({ "displayName": display_name }))
+            .map_err(|_| GraphError::Protocol)?;
+        let reply = self
+            .request(
+                Method::PATCH,
+                &url,
+                &[],
+                Some(bytes),
+                DEFAULT_TIMEOUT,
+                256 * 1024,
+            )
+            .await?;
+        check_status(&reply, false)
+    }
+
+    /// Permanently removes a folder and its descendants (`DELETE /me/mailFolders/{id}`).
+    pub(crate) async fn delete_folder_permanent(&self, folder_id: &str) -> Result<(), GraphError> {
+        let encoded = encode_path_segment(folder_id);
+        let url = self.endpoint(&format!("/me/mailFolders/{encoded}"))?;
+        let reply = self
+            .request(Method::DELETE, &url, &[], None, DEFAULT_TIMEOUT, 64 * 1024)
+            .await?;
+        check_status(&reply, false)
+    }
+
+    /// Moves every message currently in `folder_id` into `trash_folder_id`
+    /// using chunked `/$batch` moves (falling back to individual moves when
+    /// `/$batch` is unavailable).
+    pub(crate) async fn rescue_folder_messages_to_trash(
+        &self,
+        folder_id: &str,
+        trash_folder_id: &str,
+    ) -> Result<u32, GraphError> {
+        let encoded = encode_path_segment(folder_id);
+        let url = self.endpoint(&format!(
+            "/me/mailFolders/{encoded}/messages?$select=id&$top=100"
+        ))?;
+        let mut total_moved = 0u32;
+        let mut previous_ids: HashSet<String> = HashSet::new();
+        for _ in 0..MAX_MESSAGE_OP_ROUNDS {
+            let page: MessageIdPage = self.get_json(&url).await?;
+            let ids: Vec<String> = page
+                .value
+                .into_iter()
+                .filter_map(|row| row.id.filter(|id| !id.trim().is_empty()))
+                .collect();
+            if ids.is_empty() {
+                return Ok(total_moved);
+            }
+            if ids.iter().all(|id| previous_ids.contains(id)) {
+                return Err(GraphError::Protocol);
+            }
+            previous_ids = ids.iter().cloned().collect();
+            for chunk in ids.chunks(GRAPH_BATCH_LIMIT) {
+                total_moved = total_moved
+                    .saturating_add(self.batch_move_messages(chunk, trash_folder_id).await?);
+            }
+        }
+        Err(GraphError::TooLarge)
+    }
+
+    /// Permanently deletes all messages inside a Trash or Junk folder via
+    /// chunked `/$batch` `DELETE /me/messages/{id}` calls (with sequential
+    /// fallback when `/$batch` is unavailable).
+    pub(crate) async fn empty_folder(&self, folder_id: &str) -> Result<u32, GraphError> {
+        let encoded = encode_path_segment(folder_id);
+        let url = self.endpoint(&format!(
+            "/me/mailFolders/{encoded}/messages?$select=id&$top=100"
+        ))?;
+        let mut total_deleted = 0u32;
+        let mut previous_ids: HashSet<String> = HashSet::new();
+        for _ in 0..MAX_MESSAGE_OP_ROUNDS {
+            let page: MessageIdPage = self.get_json(&url).await?;
+            let ids: Vec<String> = page
+                .value
+                .into_iter()
+                .filter_map(|row| row.id.filter(|id| !id.trim().is_empty()))
+                .collect();
+            if ids.is_empty() {
+                return Ok(total_deleted);
+            }
+            if ids.iter().all(|id| previous_ids.contains(id)) {
+                return Err(GraphError::Protocol);
+            }
+            previous_ids = ids.iter().cloned().collect();
+            for chunk in ids.chunks(GRAPH_BATCH_LIMIT) {
+                total_deleted =
+                    total_deleted.saturating_add(self.batch_delete_messages(chunk).await?);
+            }
+        }
+        Err(GraphError::TooLarge)
+    }
+
+    async fn batch_move_messages(
+        &self,
+        item_ids: &[String],
+        destination_folder_id: &str,
+    ) -> Result<u32, GraphError> {
+        let batch_url = self.endpoint("/$batch")?;
+        let mut pending: Vec<(String, String)> = item_ids
+            .iter()
+            .enumerate()
+            .map(|(idx, id)| (idx.to_string(), id.clone()))
+            .collect();
+        let mut moved = 0u32;
+        for attempt in 0..=2usize {
+            let requests: Vec<_> = pending
+                .iter()
+                .map(|(req_id, item_id)| {
+                    json!({
+                        "id": req_id,
+                        "method": "POST",
+                        "url": format!("/me/messages/{}/move", encode_path_segment(item_id)),
+                        "headers": { "Content-Type": "application/json" },
+                        "body": { "destinationId": destination_folder_id }
+                    })
+                })
+                .collect();
+            match self
+                .post_json::<BatchResponse>(&batch_url, &json!({ "requests": requests }))
+                .await
+            {
+                Ok(batch) => {
+                    let mut retry_ids = Vec::new();
+                    let mut retry_delay = Duration::from_millis(20);
+                    let id_by_req: HashMap<&str, &str> = pending
+                        .iter()
+                        .map(|(req_id, item_id)| (req_id.as_str(), item_id.as_str()))
+                        .collect();
+                    let mut seen_responses = HashSet::new();
+                    for sub in batch.responses {
+                        seen_responses.insert(sub.id.clone());
+                        match sub.status {
+                            200..=299 => moved = moved.saturating_add(1),
+                            404 => {}
+                            429 | 503 if attempt < 2 => {
+                                if let Some(item_id) = id_by_req.get(sub.id.as_str()) {
+                                    retry_ids.push((sub.id.clone(), (*item_id).to_owned()));
+                                }
+                                retry_delay = retry_delay.max(batch_retry_delay(&sub, attempt));
+                            }
+                            other => {
+                                let code = batch_error_code(&sub);
+                                return Err(classify_status(other, code, false));
+                            }
+                        }
+                    }
+                    if seen_responses.len() < pending.len() {
+                        return Err(GraphError::Protocol);
+                    }
+                    if retry_ids.is_empty() {
+                        return Ok(moved);
+                    }
+                    pending = retry_ids;
+                    tokio::time::sleep(retry_delay).await;
+                }
+                Err(GraphError::NotFound | GraphError::BadRequest | GraphError::Server(501)) => {
+                    for (_, item_id) in pending {
+                        match self.move_message(&item_id, destination_folder_id).await {
+                            Ok(_) => moved = moved.saturating_add(1),
+                            Err(GraphError::NotFound) => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    return Ok(moved);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(GraphError::RateLimited)
+    }
+
+    async fn batch_delete_messages(&self, item_ids: &[String]) -> Result<u32, GraphError> {
+        let batch_url = self.endpoint("/$batch")?;
+        let mut pending: Vec<(String, String)> = item_ids
+            .iter()
+            .enumerate()
+            .map(|(idx, id)| (idx.to_string(), id.clone()))
+            .collect();
+        let mut deleted = 0u32;
+        for attempt in 0..=2usize {
+            let requests: Vec<_> = pending
+                .iter()
+                .map(|(req_id, item_id)| {
+                    json!({
+                        "id": req_id,
+                        "method": "DELETE",
+                        "url": format!("/me/messages/{}", encode_path_segment(item_id)),
+                    })
+                })
+                .collect();
+            match self
+                .post_json::<BatchResponse>(&batch_url, &json!({ "requests": requests }))
+                .await
+            {
+                Ok(batch) => {
+                    let mut retry_ids = Vec::new();
+                    let mut retry_delay = Duration::from_millis(20);
+                    let id_by_req: HashMap<&str, &str> = pending
+                        .iter()
+                        .map(|(req_id, item_id)| (req_id.as_str(), item_id.as_str()))
+                        .collect();
+                    let mut seen_responses = HashSet::new();
+                    for sub in batch.responses {
+                        seen_responses.insert(sub.id.clone());
+                        match sub.status {
+                            200..=299 => deleted = deleted.saturating_add(1),
+                            404 => {}
+                            429 | 503 if attempt < 2 => {
+                                if let Some(item_id) = id_by_req.get(sub.id.as_str()) {
+                                    retry_ids.push((sub.id.clone(), (*item_id).to_owned()));
+                                }
+                                retry_delay = retry_delay.max(batch_retry_delay(&sub, attempt));
+                            }
+                            other => {
+                                let code = batch_error_code(&sub);
+                                return Err(classify_status(other, code, false));
+                            }
+                        }
+                    }
+                    if seen_responses.len() < pending.len() {
+                        return Err(GraphError::Protocol);
+                    }
+                    if retry_ids.is_empty() {
+                        return Ok(deleted);
+                    }
+                    pending = retry_ids;
+                    tokio::time::sleep(retry_delay).await;
+                }
+                Err(GraphError::NotFound | GraphError::BadRequest | GraphError::Server(501)) => {
+                    for (_, item_id) in pending {
+                        match self.delete_message(&item_id).await {
+                            Ok(()) => deleted = deleted.saturating_add(1),
+                            Err(GraphError::NotFound) => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    return Ok(deleted);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(GraphError::RateLimited)
+    }
+}
+
+fn batch_error_code(sub: &BatchSubResponse) -> Option<&str> {
+    sub.body
+        .as_ref()
+        .and_then(|body| body.get("error"))
+        .and_then(|error| error.get("code"))
+        .and_then(|code| code.as_str())
+}
+
+fn batch_retry_delay(sub: &BatchSubResponse, attempt: usize) -> Duration {
+    if let Some(secs) = sub
+        .headers
+        .as_ref()
+        .and_then(|headers| {
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+                .map(|(_, v)| v)
+        })
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        return Duration::from_secs(secs.min(5));
+    }
+    #[cfg(test)]
+    {
+        let _ = attempt;
+        Duration::from_millis(20)
+    }
+    #[cfg(not(test))]
+    {
+        Duration::from_secs((attempt as u64 + 1).min(5))
     }
 }

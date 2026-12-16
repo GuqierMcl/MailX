@@ -784,8 +784,13 @@
     "rename": "Rename…",
     "delete": "Delete folder…",
     "emptyTrash": "Empty Trash…",
-    "emptyJunk": "Empty Junk…"
+    "emptyJunk": "Empty Junk…",
+    "specialRole": "Set as special folder",
+    "resetSpecialRole": "Reset to automatic"
   },
+  "folderRoleAssigned": "Assigned “{{folder}}” as {{role}}",
+  "folderRoleReset": "Reset “{{folder}}” to automatic detection",
+  "folderRoleUpdateFailed": "Could not update special folder mapping",
   "markedScopeRead_one": "Marked {{count}} message as read",
   "markedScopeRead_other": "Marked {{count}} messages as read",
   "markedScopeReadNone": "No unread messages",

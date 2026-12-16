@@ -27,9 +27,8 @@ export type MoveAbility = 'server' | 'local' | 'none'
 /** The move ability of an account, from the connection it uses. */
 export function accountMoveAbility(account: Account | undefined): MoveAbility {
   if (!account) return 'none'
-  if ('ews' in account) return 'none'
   if ('pop3' in account) return 'local'
-  if ('imap' in account || isGraphAccount(account)) return 'server'
+  if ('imap' in account || 'ews' in account || isGraphAccount(account)) return 'server'
   return 'local'
 }
 
@@ -83,8 +82,9 @@ export function moveTargets(folders: Folder[], accountId: string, items: Pick<Mo
 /**
  * Whether these messages can be moved together: messages of one account,
  * outside Drafts and outside local sent copies, with somewhere to go, and an
- * account whose folders can take a move at all. Exchange accounts cannot move
- * mail yet, and a POP3 or local account only moves between its local folders.
+ * account whose folders can take a move at all. IMAP, Exchange, and Microsoft
+ * Graph accounts move on the server, while POP3 and local accounts only move
+ * between their local folders.
  */
 export function canMove(items: MoveItem[], folders: Folder[], abilityOf: (accountId: string) => MoveAbility): boolean {
   const server = items.filter((item) => !item.localOnly)
@@ -103,8 +103,7 @@ export function inboxOf(folders: Folder[], accountId: string): Folder | undefine
 
 /**
  * Whether these messages can go back to their account's inbox: every one is
- * Trash mail of the same account, and that account has an inbox. An account
- * that cannot move mail at all (Exchange) has none.
+ * Trash mail of the same account, and that account has an inbox.
  */
 export function canRestoreToInbox(items: MoveItem[], folders: Folder[], abilityOf: (accountId: string) => MoveAbility): boolean {
   const movable = items.filter((item) => !item.localOnly)

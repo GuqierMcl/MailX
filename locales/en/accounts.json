@@ -512,5 +512,20 @@
   "pop3FirstSyncHint": "Once this account finishes its first complete sync, you can mark the history that was already on the server as read. It happens only that once; mail arriving later is unaffected.",
   "pop3MarkHistoryRead": "Mark history as read",
   "pop3MarkHistoryReadHint": "After the first complete sync, mark the mail that was already on the server as read. Mail arriving afterwards keeps the state the server gave it. Off by default.",
-  "pop3MarkHistoryReadSpent": "The first sync has finished. This option applies only to that one time, so it can no longer change which messages are marked read."
+  "pop3MarkHistoryReadSpent": "The first sync has finished. This option applies only to that one time, so it can no longer change which messages are marked read.",
+  "specialFoldersTitle": "Special folders",
+  "specialFoldersSummaryAuto": "Automatic",
+  "specialFoldersSummaryCustom": "{{count}} customized",
+  "specialFoldersDescription": "Manually assign Archive, Sent, Drafts, Junk, or Trash when your server does not tag them automatically. Stored locally and editable offline.",
+  "specialFoldersAutoDetected": "Automatic ({{folder}})",
+  "specialFoldersAutoNone": "Automatic (none detected)",
+  "specialFoldersUnavailable": "Folder unavailable",
+  "specialFoldersLoadFailed": "Could not load special folder settings",
+  "specialFoldersSaved": "Special folder mapping updated",
+  "specialFoldersSaveFailed": "Could not save special folder mapping",
+  "specialFoldersRoleArchive": "Archive",
+  "specialFoldersRoleSent": "Sent",
+  "specialFoldersRoleDrafts": "Drafts",
+  "specialFoldersRoleJunk": "Junk",
+  "specialFoldersRoleTrash": "Trash"
 }

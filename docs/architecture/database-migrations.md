@@ -280,6 +280,10 @@ frontend/src/features/startup/
 
 `0070_partial_message_bodies.sql` 为 `message_bodies` 增加 `is_partial INTEGER NOT NULL DEFAULT 0 CHECK (is_partial IN (0, 1))`、`upgraded_from_sha256 TEXT` 与 `upgraded_from_size INTEGER`。已有正文保留为完整缓存，按需下载的局部正文标记为 `1`。当局部正文原地透明升级为完整缓存且净化 HTML 与链接未变时，记录升级前的局部哈希与大小（并同步迁移匹配的 `message_translations.raw_sha256`），避免当前已打开的阅读器 `BodyBinding` 或译文缓存失效；后续显式重拉会清空该字段。读取大附件、解密签名校验或导出原文等操作需要完整缓存时，会按[正文同步规则](mail-sync.md#已实现按需正文)补齐原文。
 
+### 账号特殊文件夹角色手动映射
+
+`0071_folder_role_overrides.sql` 为 `folders` 增加可空列 `detected_role TEXT CHECK (detected_role IS NULL OR detected_role IN ('inbox', 'sent', 'drafts', 'archive', 'junk', 'trash', 'other'))`，用既有 `origin = 'remote'` 文件夹的 `role` 一次性回填 `detected_role`，并新建 STRICT 侧表 `account_folder_role_overrides(account_id, mailbox_source_id, role, folder_id, updated_at)`（主键 `(account_id, mailbox_source_id, role)`，`role` 限定为 `archive` / `sent` / `drafts` / `junk` / `trash`，`UNIQUE(account_id, mailbox_source_id, folder_id)` 防止同一文件夹同时持有多个手动覆盖，外键引用 `accounts(id)` 与 `folders(id)` 均 `ON DELETE CASCADE`）。每次文件夹列表同步（`replace_folders`）或离线调整映射后均在事务内按 `detected_role` 与 `account_folder_role_overrides` 重算生效的 `folders.role`，使已有同步、删除、清空、归档与已发送查询自动遵循手动映射；若被指定的远端文件夹在服务器上被删除，级联删除该覆盖行并自动回退至服务器自动识别结果。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

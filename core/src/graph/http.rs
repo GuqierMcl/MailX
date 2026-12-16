@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -29,6 +29,10 @@ pub(crate) enum GraphError {
     /// Authenticated but refused (e.g. missing Mail.ReadWrite / Mail.Send or tenant policy).
     Forbidden,
     NotFound,
+    /// Creating or renaming a folder collided with an existing sibling (`409` / `ErrorFolderExists`).
+    FolderAlreadyExists,
+    /// Server rejected a folder mutation (for example deleting a distinguished folder).
+    FolderRejected,
     /// Delta token expired or invalidated (`410 Gone`, `syncStateNotFound`, `resyncRequired`).
     SyncStateInvalid,
     RateLimited,
@@ -465,6 +469,7 @@ pub(super) fn classify_status(status: u16, code: Option<&str>, is_delta: bool) -
         401 => GraphError::Authentication,
         403 => GraphError::Forbidden,
         404 => GraphError::NotFound,
+        409 => GraphError::FolderAlreadyExists,
         413 => GraphError::TooLarge,
         429 | 503 => GraphError::RateLimited,
         400 => match code {
@@ -472,6 +477,12 @@ pub(super) fn classify_status(status: u16, code: Option<&str>, is_delta: bool) -
                 GraphError::InvalidRecipient
             }
             Some("ErrorMessageSizeExceeded") => GraphError::TooLarge,
+            Some("ErrorFolderExists" | "NameAlreadyExists") => GraphError::FolderAlreadyExists,
+            Some(
+                "ErrorDeleteDistinguishedFolder"
+                | "ErrorCannotDeleteObject"
+                | "ErrorInvalidFolderTypeForOperation",
+            ) => GraphError::FolderRejected,
             _ => GraphError::BadRequest,
         },
         500..=599 => GraphError::Server(status),

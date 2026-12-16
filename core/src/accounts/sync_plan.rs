@@ -9,7 +9,8 @@ use crate::error::{AppError, ErrorCode};
 use crate::imap::{ImapLogin, ProtocolCredential};
 use crate::mail::render::Rendered;
 use crate::mail::{
-    DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome, LocalFolderDeletion,
+    AccountFolderRoles, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
+    FolderRole, LocalFolderDeletion,
 };
 use crate::net::{NetRoute, ProxyRoute};
 use crate::secrets::SecretStoreError;
@@ -569,6 +570,28 @@ impl AccountService {
     ) -> Result<FolderEmptyOutcome, AppError> {
         self.storage
             .commit_emptied_remote_folder(plan, server_deleted_count)
+    }
+
+    pub(crate) fn folder_role_overrides(
+        &self,
+        account_id: &str,
+    ) -> Result<AccountFolderRoles, AppError> {
+        validate_uuid(account_id, "accountId")?;
+        self.storage.folder_role_overrides(account_id)
+    }
+
+    pub(crate) fn set_folder_role_override(
+        &mut self,
+        account_id: &str,
+        role: FolderRole,
+        folder_id: Option<&str>,
+    ) -> Result<AccountFolderRoles, AppError> {
+        validate_uuid(account_id, "accountId")?;
+        if let Some(folder_id) = folder_id {
+            validate_uuid(folder_id, "folderId")?;
+        }
+        self.storage
+            .set_folder_role_override(account_id, role, folder_id)
     }
 
     /// Copies messages into a local folder; bodies must already be cached.

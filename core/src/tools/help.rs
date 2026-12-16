@@ -106,7 +106,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "mail_folder_create",
-        "Creates a new mail folder in a permitted account (IMAP, Exchange EWS, or local folders), optionally nested under \
+        "Creates a new mail folder in a permitted account (IMAP, Exchange EWS, Microsoft Graph, or local folders), optionally nested under \
          parentId from mail_folders. Remote accounts execute synchronously against the mail server and return conflict if \
          a sibling with the same name already exists. Folder deletion and emptying are intentionally never exposed to MCP.",
     ),

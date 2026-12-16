@@ -512,5 +512,20 @@
   "pop3FirstSyncHint": "这个账号第一次完整同步完成后，可以选择把当时已经在服务器上的历史邮件标记为已读。只执行一次，之后收到的邮件不受影响。",
   "pop3MarkHistoryRead": "把历史邮件标记为已读",
   "pop3MarkHistoryReadHint": "首次完整同步结束后，把这次同步之前就已在服务器上的邮件标记为已读。之后收到的邮件保持服务器上的原样。默认关闭。",
-  "pop3MarkHistoryReadSpent": "首次同步已经完成，这个选项只在那一次生效，现在已经无法再改变哪些邮件被标记为已读。"
+  "pop3MarkHistoryReadSpent": "首次同步已经完成，这个选项只在那一次生效，现在已经无法再改变哪些邮件被标记为已读。",
+  "specialFoldersTitle": "特殊文件夹",
+  "specialFoldersSummaryAuto": "自动识别",
+  "specialFoldersSummaryCustom": "已自定义 {{count}} 项",
+  "specialFoldersDescription": "当服务器没有正确标记归档、已发送、草稿、垃圾邮件或废纸篓时，可在此手动指定。仅在本机生效，离线也可修改。",
+  "specialFoldersAutoDetected": "自动识别（{{folder}}）",
+  "specialFoldersAutoNone": "自动识别（未匹配）",
+  "specialFoldersUnavailable": "当前文件夹不可用",
+  "specialFoldersLoadFailed": "无法加载特殊文件夹设置",
+  "specialFoldersSaved": "已更新特殊文件夹映射",
+  "specialFoldersSaveFailed": "无法保存特殊文件夹映射",
+  "specialFoldersRoleArchive": "归档",
+  "specialFoldersRoleSent": "已发送",
+  "specialFoldersRoleDrafts": "草稿",
+  "specialFoldersRoleJunk": "垃圾邮件",
+  "specialFoldersRoleTrash": "废纸篓"
 }
