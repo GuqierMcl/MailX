@@ -1248,3 +1248,84 @@ async fn discovery_credentials_require_an_explicit_target_before_network() {
     .await;
     assert!(matches!(result, Err(EwsError::Protocol)));
 }
+
+#[test]
+fn soap_folder_operations_build_parse_and_classify_errors() {
+    let root_create = soap::create_folder(None, "Work & Ops");
+    assert!(root_create.contains("<t:DistinguishedFolderId Id=\"msgfolderroot\"/>"));
+    assert!(root_create.contains("<t:FolderClass>IPF.Note</t:FolderClass>"));
+    assert!(root_create.contains("<t:DisplayName>Work &amp; Ops</t:DisplayName>"));
+
+    let nested_create = soap::create_folder(Some("parent-folder-id"), "2026");
+    assert!(nested_create.contains("<t:FolderId Id=\"parent-folder-id\"/>"));
+    assert!(nested_create.contains("<t:DisplayName>2026</t:DisplayName>"));
+
+    let created_xml = success(
+        "CreateFolder",
+        "<m:Folders><t:Folder><t:FolderId Id=\"new-ews-id\" ChangeKey=\"ck1\"/></t:Folder></m:Folders>",
+    );
+    assert_eq!(
+        soap::parse_created_folder(created_xml.as_bytes()).unwrap(),
+        "new-ews-id"
+    );
+
+    let rename = soap::rename_folder("fld-1", "Renamed");
+    assert!(rename.contains("<t:FolderId Id=\"fld-1\"/>"));
+    assert!(rename.contains("FieldURI=\"folder:DisplayName\""));
+    assert!(rename.contains("<t:DisplayName>Renamed</t:DisplayName>"));
+    assert!(
+        soap::check(
+            success("UpdateFolder", "").as_bytes(),
+            "UpdateFolderResponseMessage"
+        )
+        .is_ok()
+    );
+
+    let soft_delete = soap::delete_folder("fld-1", false);
+    assert!(soft_delete.contains("DeleteType=\"MoveToDeletedItems\""));
+    let hard_delete = soap::delete_folder("fld-1", true);
+    assert!(hard_delete.contains("DeleteType=\"HardDelete\""));
+    assert!(
+        soap::check(
+            success("DeleteFolder", "").as_bytes(),
+            "DeleteFolderResponseMessage"
+        )
+        .is_ok()
+    );
+
+    let empty = soap::empty_folder("trash-1");
+    assert!(empty.contains("DeleteType=\"HardDelete\""));
+    assert!(empty.contains("DeleteSubFolders=\"false\""));
+    assert!(empty.contains("<t:FolderId Id=\"trash-1\"/>"));
+    assert!(
+        soap::check(
+            success("EmptyFolder", "").as_bytes(),
+            "EmptyFolderResponseMessage"
+        )
+        .is_ok()
+    );
+
+    let exists_err = format!(
+        "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"{}\" xmlns:m=\"{}\"><s:Body><m:CreateFolderResponse><m:ResponseMessages><m:CreateFolderResponseMessage ResponseClass=\"Error\"><m:ResponseCode>ErrorFolderExists</m:ResponseCode></m:CreateFolderResponseMessage></m:ResponseMessages></m:CreateFolderResponse></s:Body></s:Envelope>",
+        "http://schemas.xmlsoap.org/soap/envelope/",
+        soap::MESSAGES
+    );
+    assert_eq!(
+        soap::parse_created_folder(exists_err.as_bytes()),
+        Err(EwsError::Server {
+            code: "ErrorFolderExists".into()
+        })
+    );
+
+    let protected_err = format!(
+        "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"{}\" xmlns:m=\"{}\"><s:Body><m:DeleteFolderResponse><m:ResponseMessages><m:DeleteFolderResponseMessage ResponseClass=\"Error\"><m:ResponseCode>ErrorDeleteDistinguishedFolder</m:ResponseCode></m:DeleteFolderResponseMessage></m:ResponseMessages></m:DeleteFolderResponse></s:Body></s:Envelope>",
+        "http://schemas.xmlsoap.org/soap/envelope/",
+        soap::MESSAGES
+    );
+    assert_eq!(
+        soap::check(protected_err.as_bytes(), "DeleteFolderResponseMessage"),
+        Err(EwsError::Server {
+            code: "ErrorDeleteDistinguishedFolder".into()
+        })
+    );
+}

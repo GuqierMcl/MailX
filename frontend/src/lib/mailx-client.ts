@@ -125,7 +125,10 @@ import type {
   EmailPreviews,
   EmailListQuery,
   EmailPage,
+  DeleteFolderStrategy,
   Folder,
+  FolderDeletion,
+  FolderEmptyOutcome,
   LocalFolderDeletion,
   LocalFolderSave,
   LocalImportReport,
@@ -318,6 +321,14 @@ export interface MailxClient {
   /** Main and composer windows refresh accounts and retire the exact removed drafts. */
   onAccountRemoved(listener: (removal: AccountRemoval) => void): () => void
   listFolders(accountId: string): Promise<Folder[]>
+  /** Creates a local or remote folder under `accountId`, optionally nested inside `parentId`. */
+  createFolder(accountId: string, name: string, parentId?: string | null): Promise<Folder>
+  /** Renames a user-created local or remote folder in place. */
+  renameFolder(folderId: string, name: string): Promise<Folder>
+  /** Deletes a user-created local or remote folder and its descendants. */
+  deleteFolder(folderId: string, strategy: DeleteFolderStrategy): Promise<FolderDeletion>
+  /** Permanently empties a local or remote Trash / Junk folder. */
+  emptyFolder(folderId: string): Promise<FolderEmptyOutcome>
   /** Creates a folder in the local container; the container appears on first use. */
   createLocalFolder(name: string, parentId?: string | null): Promise<Folder>
   /** Renames a user-created local folder. */

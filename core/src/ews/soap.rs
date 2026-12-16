@@ -210,6 +210,57 @@ pub(super) fn delete(id: &str, permanent: bool) -> String {
     ))
 }
 
+pub(super) fn create_folder(parent_id: Option<&str>, name: &str) -> String {
+    let parent = match parent_id {
+        Some(id) => format!("<t:FolderId Id=\"{}\"/>", escape(id)),
+        None => "<t:DistinguishedFolderId Id=\"msgfolderroot\"/>".to_owned(),
+    };
+    envelope(format!(
+        "<m:CreateFolder><m:ParentFolderId>{parent}</m:ParentFolderId><m:Folders><t:Folder><t:FolderClass>IPF.Note</t:FolderClass><t:DisplayName>{}</t:DisplayName></t:Folder></m:Folders></m:CreateFolder>",
+        escape(name)
+    ))
+}
+
+pub(super) fn rename_folder(folder_id: &str, name: &str) -> String {
+    envelope(format!(
+        "<m:UpdateFolder><m:FolderChanges><t:FolderChange><t:FolderId Id=\"{}\"/><t:Updates><t:SetFolderField><t:FieldURI FieldURI=\"folder:DisplayName\"/><t:Folder><t:DisplayName>{}</t:DisplayName></t:Folder></t:SetFolderField></t:Updates></t:FolderChange></m:FolderChanges></m:UpdateFolder>",
+        escape(folder_id),
+        escape(name)
+    ))
+}
+
+pub(super) fn delete_folder(folder_id: &str, permanent: bool) -> String {
+    envelope(format!(
+        "<m:DeleteFolder DeleteType=\"{}\"><m:FolderIds><t:FolderId Id=\"{}\"/></m:FolderIds></m:DeleteFolder>",
+        if permanent {
+            "HardDelete"
+        } else {
+            "MoveToDeletedItems"
+        },
+        escape(folder_id)
+    ))
+}
+
+pub(super) fn empty_folder(folder_id: &str) -> String {
+    envelope(format!(
+        "<m:EmptyFolder DeleteType=\"HardDelete\" DeleteSubFolders=\"false\"><m:FolderIds><t:FolderId Id=\"{}\"/></m:FolderIds></m:EmptyFolder>",
+        escape(folder_id)
+    ))
+}
+
+pub(super) fn parse_created_folder(bytes: &[u8]) -> Result<String, EwsError> {
+    let doc = document(bytes)?;
+    let response = response(&doc, "CreateFolderResponseMessage")?;
+    let folders = child(response, MESSAGES, "Folders").ok_or(EwsError::Protocol)?;
+    let mut rows = folders.children().filter(Node::is_element);
+    let folder = rows.next().ok_or(EwsError::Protocol)?;
+    if rows.next().is_some() || !folder.has_tag_name((TYPES, "Folder")) {
+        return Err(EwsError::Protocol);
+    }
+    let (id, _) = identifier(folder, "FolderId")?;
+    Ok(id)
+}
+
 pub(super) fn send(
     mime: &[u8],
     envelope_to: &SmtpEnvelope,
@@ -412,6 +463,8 @@ fn server_error(code: &str) -> EwsError {
         | "ErrorRecipientNotFound"
         | "ErrorOperationNotAllowedWithPublicFolderRoot"
         | "ErrorInvalidFolderTypeForOperation"
+        | "ErrorFolderExists"
+        | "ErrorDeleteDistinguishedFolder"
         | "ErrorInvalidRequest"
         | "ErrorNonExistentMailbox" => EwsError::Server {
             code: code.to_owned(),

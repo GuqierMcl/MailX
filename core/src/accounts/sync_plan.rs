@@ -8,11 +8,17 @@ use super::{AccountService, validate_uuid};
 use crate::error::{AppError, ErrorCode};
 use crate::imap::{ImapLogin, ProtocolCredential};
 use crate::mail::render::Rendered;
-use crate::mail::{Folder, LocalFolderDeletion};
+use crate::mail::{
+    DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome, LocalFolderDeletion,
+};
 use crate::net::{NetRoute, ProxyRoute};
 use crate::secrets::SecretStoreError;
 use crate::smtp::{SmtpLogin, SmtpPlan};
 use crate::storage::bodies::StoredBlob;
+use crate::storage::folders::{
+    FolderLocation, RemoteFolderCreatePlan, RemoteFolderDeletePlan, RemoteFolderEmptyPlan,
+    RemoteFolderRenamePlan,
+};
 use crate::storage::import_export::{LocalExportRow, LocalImportOutcome};
 use crate::storage::proxy_endpoint;
 use crate::sync::folders::FolderRecord;
@@ -445,6 +451,124 @@ impl AccountService {
     ) -> Result<LocalFolderDeletion, AppError> {
         validate_uuid(folder_id, "folderId")?;
         self.storage.delete_local_folder(folder_id)
+    }
+
+    pub(crate) fn folder_location(&self, folder_id: &str) -> Result<FolderLocation, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.folder_location(folder_id)
+    }
+
+    pub(crate) fn delete_local_folder_with_strategy(
+        &mut self,
+        folder_id: &str,
+        strategy: DeleteFolderStrategy,
+    ) -> Result<FolderDeletion, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage
+            .delete_local_folder_with_strategy(folder_id, strategy)
+    }
+
+    pub(crate) fn empty_local_folder(
+        &mut self,
+        folder_id: &str,
+    ) -> Result<(String, FolderEmptyOutcome), AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.empty_local_folder(folder_id)
+    }
+
+    pub(crate) fn prepare_remote_folder_create(
+        &self,
+        account_id: &str,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<RemoteFolderCreatePlan, AppError> {
+        validate_uuid(account_id, "accountId")?;
+        if let Some(parent_id) = parent_id {
+            validate_uuid(parent_id, "parentId")?;
+        }
+        self.storage
+            .prepare_remote_folder_create(account_id, name, parent_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_created_remote_folder(
+        &mut self,
+        account_id: &str,
+        mailbox_source_id: &str,
+        parent_id: Option<&str>,
+        remote_name: &str,
+        display_name: &str,
+        delimiter: Option<&str>,
+        backend: super::backend::MailBackend,
+    ) -> Result<Folder, AppError> {
+        validate_uuid(account_id, "accountId")?;
+        if let Some(parent_id) = parent_id {
+            validate_uuid(parent_id, "parentId")?;
+        }
+        self.storage.commit_created_remote_folder(
+            account_id,
+            mailbox_source_id,
+            parent_id,
+            remote_name,
+            display_name,
+            delimiter,
+            backend,
+        )
+    }
+
+    pub(crate) fn prepare_remote_folder_rename(
+        &self,
+        folder_id: &str,
+        new_name: &str,
+    ) -> Result<RemoteFolderRenamePlan, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage
+            .prepare_remote_folder_rename(folder_id, new_name)
+    }
+
+    pub(crate) fn commit_renamed_remote_folder(
+        &mut self,
+        plan: &RemoteFolderRenamePlan,
+        observed_uid_validity: Option<u32>,
+    ) -> Result<Folder, AppError> {
+        self.storage
+            .commit_renamed_remote_folder(plan, observed_uid_validity)
+    }
+
+    pub(crate) fn prepare_remote_folder_delete(
+        &self,
+        folder_id: &str,
+        strategy: DeleteFolderStrategy,
+    ) -> Result<RemoteFolderDeletePlan, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage
+            .prepare_remote_folder_delete(folder_id, strategy)
+    }
+
+    pub(crate) fn commit_deleted_remote_folder_subtree(
+        &mut self,
+        plan: &RemoteFolderDeletePlan,
+        moved_messages: u32,
+    ) -> Result<FolderDeletion, AppError> {
+        self.storage
+            .commit_deleted_remote_folder_subtree(plan, moved_messages)
+    }
+
+    pub(crate) fn prepare_remote_folder_empty(
+        &self,
+        folder_id: &str,
+    ) -> Result<RemoteFolderEmptyPlan, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.prepare_remote_folder_empty(folder_id)
+    }
+
+    pub(crate) fn commit_emptied_remote_folder(
+        &mut self,
+        plan: &RemoteFolderEmptyPlan,
+        server_deleted_count: u32,
+    ) -> Result<FolderEmptyOutcome, AppError> {
+        self.storage
+            .commit_emptied_remote_folder(plan, server_deleted_count)
     }
 
     /// Copies messages into a local folder; bodies must already be cached.

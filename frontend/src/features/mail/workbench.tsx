@@ -7,7 +7,7 @@ import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, EmailListQuery, EmailSummary, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem } from '@/generated/accounts'
+import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
 import { usePanelRef } from 'react-resizable-panels'
@@ -78,6 +78,8 @@ import { useMailShortcuts } from './use-mail-shortcuts'
 import { useDeleteEmail } from './use-delete-email'
 import { accountMoveAbility, canMove, canRestoreToInbox, inboxOf, useMoveEmail, type MoveAbility, type MoveItem } from './use-move-email'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
+import { EmptyFolderDialog } from './folder-dialogs'
+import { canManageRemoteFolders } from './folder-capabilities'
 import { useSaveToLocal } from './use-save-to-local'
 import { SaveToLocalDialog } from './save-to-local-dialog'
 import type { MoveMenu } from './email-menu-actions'
@@ -971,6 +973,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     })
   }, [client, letGo, openedState, queryClient, readerHidden])
   const [removeLocalChoice, setRemoveLocalChoice] = useState<EmailSummary | null>(null)
+  const [emptyingFolder, setEmptyingFolder] = useState<Folder | null>(null)
   const requestRemoveLocal = useCallback((email: EmailSummary) => setRemoveLocalChoice(email), [setRemoveLocalChoice])
   const confirmRemoveLocal = useCallback(() => {
     const email = removeLocalChoice
@@ -2649,6 +2652,11 @@ export function Workbench({ client }: { client: MailxClient }) {
               onLoadMore={loadMore}
               selection={selection}
               selectionActions={selectionActions}
+              emptyFolderAction={activeMailbox.kind === 'folder' && !contactView && activeMailbox.folder.selectable && (activeMailbox.folder.role === 'trash' || activeMailbox.folder.role === 'junk') && (activeMailbox.folder.origin === 'local' || canManageRemoteFolders(accounts.find((account) => account.id === activeMailbox.folder.accountId))) ? {
+                label: activeMailbox.folder.role === 'junk' ? t('mail:folderEmptyJunk') : t('mail:folderEmptyTrash'),
+                disabled: emails.length === 0 && activeMailbox.folder.countsKnown && activeMailbox.folder.totalCount === 0,
+                onTrigger: () => setEmptyingFolder(activeMailbox.folder),
+              } : undefined}
               reveal={reveal}
               historyCoverage={(() => {
                 const latestCoverage = pages?.at(-1)?.coverage
@@ -2820,9 +2828,42 @@ export function Workbench({ client }: { client: MailxClient }) {
         {...moveEmail.picker}
         folders={folders}
         ability={moveAbilityOf(moveEmail.picker.request?.items.find((item) => !item.localOnly)?.accountId ?? '')}
+        onCreateFolder={(() => {
+          const targetAccountId = moveEmail.picker.request?.items.find((item) => !item.localOnly)?.accountId ?? ''
+          const targetAccount = accounts.find((account) => account.id === targetAccountId)
+          if (!targetAccount) return undefined
+          if (targetAccount.authentication.kind === 'local') {
+            return async (name: string) => {
+              const created = await client.createLocalFolder(name)
+              refreshAccounts()
+              return created
+            }
+          }
+          if (canManageRemoteFolders(targetAccount) && moveAbilityOf(targetAccountId) === 'server') {
+            return async (name: string) => {
+              const created = await client.createFolder(targetAccountId, name, null)
+              refreshAccounts()
+              return created
+            }
+          }
+          return undefined
+        })()}
         // `V` set the reader to advance; a cancelled picker moved nothing.
         onCancel={() => { advanceAfter.current = null; moveEmail.picker.onCancel() }}
       />
+      {emptyingFolder && (
+        <EmptyFolderDialog
+          open
+          folder={emptyingFolder}
+          onClose={() => setEmptyingFolder(null)}
+          onConfirm={async () => {
+            await client.emptyFolder(emptyingFolder.id)
+            setOpened(null)
+            toast.success(t('mail:folderEmptied', { name: folderLabel(emptyingFolder) }))
+            refreshAccounts()
+          }}
+        />
+      )}
       {saveLocal.request && (
         <SaveToLocalDialog
           request={saveLocal.request}

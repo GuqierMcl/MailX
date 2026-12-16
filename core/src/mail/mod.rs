@@ -122,6 +122,51 @@ pub struct Folder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub snoozed_unread_count: Option<u32>,
+    /// `true` when child folders cannot be created under this folder (such as
+    /// IMAP `\NoInferiors`, flat servers without a hierarchy delimiter, Trash,
+    /// or provider-managed root containers).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub no_inferiors: bool,
+    /// `true` when a `FolderRole::Other` folder is provider-managed and must
+    /// not be renamed or deleted (for example Gmail's `[Gmail]` container).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub system_protected: bool,
+}
+
+/// How messages inside a deleted folder should be handled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DeleteFolderStrategy {
+    /// Move all messages in the folder subtree into Trash before deleting the
+    /// folder (or remove only the label on providers that preserve messages).
+    MoveToTrash,
+    /// Permanently delete the folder subtree and all messages inside it.
+    Permanent,
+}
+
+/// Outcome of deleting a local or remote folder and its descendants.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderDeletion {
+    pub folder_id: String,
+    /// All deleted folder ids in the subtree, including `folder_id`.
+    pub deleted_folder_ids: Vec<String>,
+    /// Messages moved into Trash before removing the folder (0 for permanent
+    /// deletion or providers whose folder delete preserves messages).
+    #[ts(type = "number")]
+    pub moved_messages: u32,
+    pub trash_folder_id: Option<String>,
+}
+
+/// Outcome of emptying a Trash or Junk folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderEmptyOutcome {
+    pub folder_id: String,
+    #[ts(type = "number")]
+    pub deleted_count: u32,
 }
 
 /// What saving copies of messages into a local folder produced.

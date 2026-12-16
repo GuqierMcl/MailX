@@ -1508,6 +1508,109 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     onAccountRemoved(listener) { removalListeners.add(listener); return () => { removalListeners.delete(listener) } },
     listFolders: async (accountId) => structuredClone(folders.filter((folder) => folder.accountId === accountId)),
+    async createFolder(accountId, name, parentId = null) {
+      const account = accounts.find((row) => row.id === accountId)
+      if (!account) throw notFound()
+      if (account.authentication.kind === 'local') {
+        return this.createLocalFolder(name, parentId)
+      }
+      if ('pop3' in account) {
+        throw new MailxClientError({ code: 'unsupported', message: 'POP3 账号不支持创建服务器文件夹。', field: null })
+      }
+      const clean = cleanLocalFolderName(name)
+      if (parentId != null) {
+        const parent = folders.find((row) => row.id === parentId && row.accountId === accountId && row.origin === 'remote')
+        if (!parent) throw notFound()
+        if (parent.noInferiors || parent.role === 'trash') {
+          throw new MailxClientError({ code: 'unsupported', message: '无法在此文件夹下新建子文件夹。', field: null })
+        }
+      }
+      const dup = folders.some((row) => row.accountId === accountId && row.origin === 'remote'
+        && (row.parentId ?? null) === parentId && row.name.toLowerCase() === clean.toLowerCase())
+      if (dup) {
+        throw new MailxClientError({ code: 'folderAlreadyExists', message: '同一位置已有同名文件夹。', field: null })
+      }
+      const folder: Folder = {
+        id: `remote-${crypto.randomUUID()}`, accountId, parentId, name: clean, role: 'other', origin: 'remote',
+        selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+      }
+      folders.push(folder)
+      return structuredClone(folder)
+    },
+    async renameFolder(folderId, name) {
+      const folder = folders.find((row) => row.id === folderId)
+      if (!folder) throw notFound()
+      if (folder.origin === 'local') return this.renameLocalFolder(folderId, name)
+      const clean = cleanLocalFolderName(name)
+      if (folder.role !== 'other' || folder.systemProtected) {
+        throw new MailxClientError({ code: 'unsupported', message: '这个文件夹不能重命名。', field: null })
+      }
+      const dup = folders.some((row) => row.accountId === folder.accountId && row.origin === 'remote'
+        && (row.parentId ?? null) === (folder.parentId ?? null) && row.id !== folder.id
+        && row.name.toLowerCase() === clean.toLowerCase())
+      if (dup) {
+        throw new MailxClientError({ code: 'folderAlreadyExists', message: '同一位置已有同名文件夹。', field: null })
+      }
+      folder.name = clean
+      return structuredClone(folder)
+    },
+    async deleteFolder(folderId, strategy) {
+      const folder = folders.find((row) => row.id === folderId)
+      if (!folder) throw notFound()
+      if (folder.role !== 'other' || folder.systemProtected) {
+        throw new MailxClientError({ code: 'unsupported', message: '这个文件夹不能删除。', field: null })
+      }
+      const subtree = new Set([folder.id])
+      for (let changed = true; changed;) {
+        changed = false
+        for (const row of folders) {
+          if (row.parentId && subtree.has(row.parentId) && !subtree.has(row.id)) {
+            subtree.add(row.id)
+            changed = true
+          }
+        }
+      }
+      const trash = strategy === 'moveToTrash'
+        ? folders.find((row) => row.accountId === folder.accountId && row.role === 'trash' && row.origin === folder.origin && row.selectable)
+        : undefined
+      let movedMessages = 0
+      if (strategy === 'moveToTrash' && trash) {
+        const moved = emails.filter((email) => subtree.has(email.summary.folderId))
+        for (const email of moved) email.summary.folderId = trash.id
+        movedMessages = moved.length
+        if (moved.length > 0) {
+          trash.totalCount += moved.length
+          trash.unreadCount += moved.filter((email) => !email.summary.isRead).length
+        }
+      } else if (strategy === 'permanent') {
+        for (let i = emails.length - 1; i >= 0; i -= 1) {
+          if (subtree.has(emails[i].summary.folderId)) emails.splice(i, 1)
+        }
+      }
+      const deletedFolderIds = Array.from(subtree)
+      for (const id of deletedFolderIds) {
+        const index = folders.findIndex((row) => row.id === id)
+        if (index >= 0) folders.splice(index, 1)
+      }
+      return { folderId, deletedFolderIds, movedMessages, trashFolderId: trash?.id ?? null }
+    },
+    async emptyFolder(folderId) {
+      const folder = folders.find((row) => row.id === folderId)
+      if (!folder) throw notFound()
+      if (!folder.selectable || (folder.role !== 'trash' && folder.role !== 'junk')) {
+        throw new MailxClientError({ code: 'unsupported', message: '此文件夹不支持清空。', field: null })
+      }
+      let deletedCount = 0
+      for (let i = emails.length - 1; i >= 0; i -= 1) {
+        if (emails[i].summary.folderId === folderId) {
+          emails.splice(i, 1)
+          deletedCount += 1
+        }
+      }
+      folder.totalCount = 0
+      folder.unreadCount = 0
+      return { folderId, deletedCount }
+    },
     async createLocalFolder(name, parentId = null) {
       const clean = cleanLocalFolderName(name)
       const account = localAccount()

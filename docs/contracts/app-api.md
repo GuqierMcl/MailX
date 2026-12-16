@@ -299,7 +299,11 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 | 命令与参数 | 结果 |
 | --- | --- |
-| `folders_list`，`{ accountId }` | `Folder[]`：该账号当前服务器身份（`mailboxSourceId`）下的文件夹，含 `parentId` 层级、角色、`origin`（`remote` 服务器文件夹 / `local` 本地文件夹）、`selectable`（`false` 对应 IMAP `\Noselect` 分组）、`countsKnown` 与未读 / 总数；countsKnown=false 时计数未知 |
+| `folders_list`，`{ accountId }` | `Folder[]`：该账号当前服务器身份（`mailboxSourceId`）下的文件夹，含 `parentId` 层级、角色、`origin`（`remote` 服务器文件夹 / `local` 本地文件夹）、`selectable`（`false` 对应 IMAP `\Noselect` 分组）、可选 `noInferiors`（不可创建子文件夹）与 `systemProtected`（如 Gmail `[Gmail]` 命名空间等受保护系统分组）、`countsKnown` 与未读 / 总数；countsKnown=false 时计数未知 |
+| `folders_create`，`{ accountId, name, parentId? }` | `Folder`：在本地容器或远端账号（IMAP / Exchange EWS）下新建文件夹，可选嵌套在 `parentId` 下；本地文件夹离线即时完成，IMAP 走 RFC 3501 modified UTF-7 `CREATE`（遇 `INBOX.` 个人前缀按需回退）并尽力 `SUBSCRIBE`，EWS 走 `CreateFolder`（`IPF.Note`）。POP3、Microsoft Graph（后续对齐）、`noInferiors` 或受保护命名空间返回 `unsupported`，重名返回 `folderAlreadyExists`，非法名称或含分隔符返回 `validation`（`folder.name` / `folder.delimiter`） |
+| `folders_rename`，`{ folderId, name }` | `Folder`：就地重命名用户创建的本机或远端（IMAP / EWS）文件夹，保留 `folders.id`、正文缓存、同步游标、标签、翻译、摘要与待写回记录，并同步改写子树的 IMAP `remote_name` 前缀；系统角色文件夹、`INBOX`、受保护命名空间与 Microsoft Graph 返回 `unsupported`，重名返回 `folderAlreadyExists` |
+| `folders_delete`，`{ folderId, strategy }` | `FolderDeletion { folderId, deletedFolderIds, movedMessages, trashFolderId }`：按 `strategy`（`moveToTrash` / `permanent`）删除用户创建的本机或远端文件夹子树（最深子目录优先）。`moveToTrash` 下标准 IMAP 会经 `UID SEARCH ALL` 将全量服务器邮件（含超过 30 天未缓存的历史邮件）移入 `Trash` 后再 `DELETE`，Gmail 则按兼容层仅删除标签而不误删“所有邮件”；系统角色文件夹、受保护命名空间、Microsoft Graph 或存在正在执行的写回任务时拒绝 |
+| `folders_empty`，`{ folderId }` | `FolderEmptyOutcome { folderId, deletedCount }`：永久清空本机废纸篓（含本机容器与 POP3 本机废纸篓）或远端（IMAP / EWS）废纸篓 / 垃圾邮件文件夹，并回收本机正文 blob 与搜索索引。IMAP 要求服务器声明 `UIDPLUS`（经 `UID SEARCH ALL` 分批 `UID STORE +FLAGS.SILENT (\Deleted)` + `UID EXPUNGE`，绝不使用裸 `EXPUNGE` 或 `CLOSE`），EWS 走 `EmptyFolder`（`HardDelete`，保留 `ews_items` 映射避免重用本地 UID）；非废纸篓 / 垃圾邮件文件夹、Microsoft Graph 或无 `UIDPLUS` 返回 `unsupported` |
 | `folders_create_local`，`{ name, parentId? }` | `Folder`：在本机容器中新建文件夹，首次调用会创建容器（不写凭证、连接或路由）。`parentId` 须为同容器内可选的本机文件夹；同父级重名（不区分大小写）、空名或名称过长返回 `validation`，父级不存在返回 `notFound` |
 | `folders_rename_local`，`{ folderId, name }` | `Folder`：重命名用户创建的本机文件夹；结构性「已删除」返回 `unsupported`，名称规则与新建相同 |
 | `folders_delete_local`，`{ folderId }` | `LocalFolderDeletion`：删除本机文件夹及其子文件夹，邮件在同一事务内移入本机「已删除」，保持 `messages.id` 不变并从目标 `folder_seq` 重铸 `uid`；只有清空「已删除」才永久删除。结构性「已删除」、没有可用「已删除」或对远端文件夹调用时返回 `unsupported`；删除或移动已在进行时返回 `alreadyDeleting` / `alreadyMoving` |
@@ -661,7 +665,7 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **正文完整。** 源正文未缓存时先抓齐整封 RFC 5322 MIME 再复制；抓取失败整批返回错误且不落库。目标必须是可选的本机文件夹（不能是「已删除」），否则 `validation`；源已在同一本机容器时为 `unsupported`，应改用「移动到…」。
 - **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
 - **两个独立入口。** 右键菜单、阅读区工具栏与多选工具栏分别列出「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
-- **Web 宿主 HTTP 端点。** `folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，跨租户与不存在资源统一返回 HTTP 404）：
+- **Web 宿主 HTTP 端点。** `folders_create`、`folders_rename`、`folders_delete`、`folders_empty`、`folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，跨租户与不存在资源统一返回 HTTP 404）：
 
 | 端点 | 方法与输入 | 成功响应与边界 |
 | --- | --- | --- |

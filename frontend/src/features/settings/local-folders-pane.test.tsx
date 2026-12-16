@@ -61,14 +61,37 @@ describe('local folders settings', () => {
     await waitFor(() => expect(client.renameLocalFolder).toHaveBeenCalledWith('local-1', '项目'))
   })
 
-  it('deleting promises that Trash keeps the mail first', async () => {
+  it('deleting offers moving mail to Trash by default or deleting permanently', async () => {
     const { client } = setup([trash, archive])
     const row = (await screen.findByText('资料')).closest('li') as HTMLElement
     await userEvent.click(within(row).getByRole('button', { name: '删除「资料」' }))
-    const dialog = await screen.findByRole('alertdialog', { name: '删除「资料」？' })
-    expect(within(dialog).getByText('其中的邮件会先移到「已删除」，清空「已删除」后才永久删除。')).toBeInTheDocument()
-    await userEvent.click(within(dialog).getByRole('button', { name: '删除' }))
+    const dialog = await screen.findByRole('dialog', { name: '删除「资料」？' })
+    expect(within(dialog).getByText('先将邮件移到「已删除」，再删除文件夹')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '删除文件夹' }))
     await waitFor(() => expect(client.deleteLocalFolder).toHaveBeenCalledWith('local-1'))
+
+    // Reopen and choose permanent deletion.
+    await userEvent.click(within(row).getByRole('button', { name: '删除「资料」' }))
+    const dialog2 = await screen.findByRole('dialog', { name: '删除「资料」？' })
+    await userEvent.click(within(dialog2).getByText('直接永久删除文件夹及其中所有邮件'))
+    await userEvent.click(within(dialog2).getByRole('button', { name: '永久删除' }))
+    await waitFor(() => expect(client.deleteFolder).toHaveBeenCalledWith('local-1', 'permanent'))
+  })
+
+  it('creates nested subfolders and empties local Trash offline', async () => {
+    const { client } = setup([{ ...trash, totalCount: 3 }, archive])
+    const row = (await screen.findByText('资料')).closest('li') as HTMLElement
+    await userEvent.click(within(row).getByRole('button', { name: '在「资料」下新建子文件夹' }))
+    const dialog = await screen.findByRole('dialog', { name: '新建本地文件夹' })
+    await userEvent.type(within(dialog).getByRole('textbox', { name: '文件夹名称' }), '2026')
+    await userEvent.click(within(dialog).getByRole('button', { name: '新建文件夹' }))
+    await waitFor(() => expect(client.createLocalFolder).toHaveBeenCalledWith('2026', 'local-1'))
+
+    const trashRow = (await screen.findByText('已删除')).closest('li') as HTMLElement
+    await userEvent.click(within(trashRow).getByRole('button', { name: '清空「已删除」' }))
+    const emptyDialog = await screen.findByRole('dialog', { name: '清空「已删除」？' })
+    await userEvent.click(within(emptyDialog).getByRole('button', { name: '立即清空' }))
+    await waitFor(() => expect(client.emptyFolder).toHaveBeenCalledWith('local-trash'))
   })
 
   it('imports and exports through the host dialogs', async () => {

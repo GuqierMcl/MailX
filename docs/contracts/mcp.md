@@ -81,7 +81,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 ## 3. 工具草案
 
-下表列出对 MCP 可见的工具，其中 `show_in_app`、`mail_save_attachment`、`mail_move` 与 `mail_trash` 仅 MCP 可见，其余（含 `mail_help`）与内置 Agent 共用。工具 ID 按用途分组命名（`accounts_*`、`mail_*`、`draft_*`、`outbox_*`），MCP 名称再加 `mailx_` 前缀；旧名称（如 `list_accounts`、`search_emails`）已不存在，客户端升级后须重新执行 `tools/list`。整理工具与搜索增强的行为详见[整理邮件与 MCP 工具扩展](../architecture/mail-organize-tools.md)。
+下表列出对 MCP 可见的工具，其中 `show_in_app`、`mail_save_attachment`、`mail_move`、`mail_folder_create` 与 `mail_trash` 仅 MCP 可见，其余（含 `mail_help`）与内置 Agent 共用。工具 ID 按用途分组命名（`accounts_*`、`mail_*`、`draft_*`、`outbox_*`），MCP 名称再加 `mailx_` 前缀；旧名称（如 `list_accounts`、`search_emails`）已不存在，客户端升级后须重新执行 `tools/list`。整理工具与搜索增强的行为详见[整理邮件与 MCP 工具扩展](../architecture/mail-organize-tools.md)。
 
 工具 JSON Schema 拒绝未知字段；ID 与字符串长度有上限。表内字段采用 camelCase，与应用 DTO 一致。
 
@@ -90,7 +90,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 | `mailx_accounts_list` | `{}` | `accounts[]`：`id, displayName, emailAddress, senderAddresses[], defaultSenderAddress, isDefault, syncStatus, lastSyncedAt?`，范围内账号（首版为全部账号）。`senderAddresses` 为该账号能发信的全部地址（主地址在前，通配别名原样列为 `*@domain`，可选用该域名下的具体地址；v46 已有的同形字面地址仅授权它本身），`defaultSenderAddress` 为新草稿默认使用的地址。`isDefault` 标记省略新草稿账号时的实际选择。`syncStatus` 取自同步状态：`ok`（最近一轮同步成功）、`syncing`、`authError`（认证、凭据缺失 / 不可信、服务商策略；需用户在 MailX 中处理）、`connectionError`（网络、代理、TLS、超时、协议或本地存储等其他失败）、`unknown`（本次启动尚无同步结果，不表示异常）；不含服务器原文。`lastSyncedAt` 为 RFC 3339，本次启动后尚无成功同步时省略 | `accounts:read` |
 | `mailx_mail_search` | `query?, fromAddress?, accountIds?, folderRole?, folderId?, receivedAfter?, receivedBefore?, unread?, starred?, priority?, tag?, archive?, hasAttachment?, limit?, cursor?` | `emails[]`：`id, accountId, folderId, subject, from{name?,address}, to{addresses[],total}, receivedAt, preview, matchSnippet?, isRead, isStarred, isPriority, archived, pendingChanges, localOnly, hasAttachment, bodyCached, tags[]{id,name,color}`；`coverage, nextCursor` | `mail:read` |
 | `mailx_mail_read` | `emailId, offset?, maxChars?, download?` | `id, accountId, folderId, isRead, isStarred, isPriority, archived, pendingChanges, localOnly, tags[]{id,name,color}, subject, from, to[], cc[], receivedAt, attachments[]{id,name,mimeType,size,isInline}, text, nextOffset（末尾省略）, totalChars, bodyTruncated, remoteImagesBlocked, textSource（plain / html）, html?`；`attachments` 含正文里引用的内嵌图片（`isInline: true`），`text` 只有纯文本；`textSource` 表示 `text` 来自邮件自带纯文本（`plain`）还是由 HTML 展平（`html`，会丢失表格与图片）；`html` 仅对内置 Agent 且设置 `assistant.readHtml` 开启时返回，MCP 不返回 | `mail:read` |
-| `mailx_mail_folders` | `accountId?` | `folders[]`：`id, accountId, name, role, unreadCount?, totalCount?`（计数服务器尚未报告时省略） | `mail:read` |
+| `mailx_mail_folders` | `accountId?` | `folders[]`：`id, accountId, parentId?, name, role, selectable, unreadCount?, totalCount?`（计数服务器尚未报告时省略） | `mail:read` |
 | `mailx_tags_list` | `{}` | `tags[]`：`id, name, color, unreadCount, totalCount`（仅本机标签目录） | `mail:read` |
 | `mailx_draft_create` | `accountId?, senderAddress?, to[], cc?, bcc?, subject, bodyHtml, clientMutationId?` | `draftId, accountId, senderEmailAddress, subject, revision` | `draft:create` |
 | `mailx_draft_reply` | `emailId, mode（reply / replyAll / forward）, senderAddress?, bodyHtml?, clientMutationId?` | `draftId, accountId, senderEmailAddress, subject, mode, revision, quoteTruncated`；转发带上原邮件附件与正文引用的内嵌图片，回复只保留引用的替代文字；`quoteTruncated` 为 true 表示原邮件超出引用预算、结尾被截断 | `draft:create` + `mail:read` |
@@ -102,6 +102,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 | `mailx_mail_tags` | `emailIds`（1–50 个不同 ID）、`addTags?[]`、`removeTags?[]`（标签 UUID 或名称）、`createMissing?`（默认 `false`）、`color?`（`#rrggbb`） | `processedCount, changedCount, createdTags?[]{id,name,color,unreadCount,totalCount}`；仅本机，严格校验邮件账号授权范围 | `mail:organize` |
 | `mailx_mail_archive` | `emailIds`（1–50 个不同 ID）、`archive`（必填布尔：true 隐藏，false 恢复本机收件箱显示） | `processedCount, changedCount`，仅本机，全有或全无 | `mail:archive` |
 | `mailx_mail_move` | `accountId, sourceFolderId, targetFolderId, emailIds`（1–50 个不同 ID） | `batchId, undoUntil`，本地整批入队，后台按邮件写回服务器 | `mail:move` |
+| `mailx_mail_folder_create` | `accountId, name, parentId?` | `FolderInfo`（`id, accountId, parentId?, name, role, selectable, unreadCount?, totalCount?`）；在授权账号（IMAP / EWS / 本机文件夹；POP3 与 Microsoft Graph 暂不支持）新建文件夹或子文件夹，远端账号需联网同步执行；不暴露删除或清空文件夹能力 | `mail:move` |
 | `mailx_mail_trash` | `emailIds`（1–50 个不同非废纸篓可见邮件 ID） | `batchId, undoUntil`，整批入队移入各账号废纸篓（不含永久删除）；仅当 `mcp.allowTrash` 开启时开放 | `mail:trash` |
 | `mailx_accounts_refresh_sync` | `accountId` | `accountId, accepted, syncStatus, userActionRequired`；只请求正常同步任务刷新，不等待完成 | `mail:sync` |
 | `mailx_show_in_app` | `emailId` 或 `draftId`（二选一，仅 MCP） | `opened`；邮件在主窗口打开，草稿只打开 / 聚焦写信窗口，不发送 | `mail:read` |

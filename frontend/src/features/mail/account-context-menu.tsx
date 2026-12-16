@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
+  Add01Icon,
   Cancel01Icon,
   Copy01Icon,
   MailOpen01Icon,
@@ -38,6 +39,7 @@ type AccountContextMenuProps = {
   onCompose: (intent?: OpenIntent) => void
   onOpenAccounts: (accountId?: string) => void
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
+  onCreateFolder?: (account: Account) => void
   markAllRead?: MarkAllReadMenuAction
   children: ReactElement
 }
@@ -50,6 +52,7 @@ export function AccountContextMenu({
   onCompose,
   onOpenAccounts,
   onChangeAccountColor,
+  onCreateFolder,
   markAllRead,
   children,
 }: AccountContextMenuProps) {
@@ -89,6 +92,12 @@ export function AccountContextMenu({
           <HugeiconsIcon icon={PencilEdit02Icon} />
           {t('mail:accountMenu.composeFrom')}
         </ContextMenuItem>
+        {onCreateFolder && (
+          <ContextMenuItem onClick={() => onCreateFolder(account)}>
+            <HugeiconsIcon icon={Add01Icon} />
+            {t('mail:accountMenu.newFolder')}
+          </ContextMenuItem>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem onClick={copyAddress}>
           <HugeiconsIcon icon={Copy01Icon} />

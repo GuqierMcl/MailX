@@ -1,10 +1,33 @@
-//! Folder listing, local folder management, and local import undo commands.
+//! Folder listing, unified local/remote folder management, and local import undo commands.
 
-use mailx_core::AppError;
+use mailx_core::{AppError, DeleteFolderStrategy};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{AccountIdArgs, BatchIdArgs, HostRpcContext, parse_args, to_json};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateFolderArgs {
+    pub account_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenameFolderArgs {
+    pub folder_id: String,
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteFolderArgs {
+    pub folder_id: String,
+    pub strategy: DeleteFolderStrategy,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -40,6 +63,45 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                     ctx.run_core(move |core| core.mail_folders(&args.account_id))
                         .await?,
                 )
+            }
+            .await,
+        ),
+        "folders_create" => Some(
+            async {
+                let args: CreateFolderArgs = parse_args(payload)?;
+                let core = ctx.core()?;
+                to_json(
+                    core.create_folder(&args.account_id, &args.name, args.parent_id.as_deref())
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "folders_rename" => Some(
+            async {
+                let args: RenameFolderArgs = parse_args(payload)?;
+                let core = ctx.core()?;
+                to_json(core.rename_folder(&args.folder_id, &args.name).await?)
+            }
+            .await,
+        ),
+        "folders_delete" => Some(
+            async {
+                let args: DeleteFolderArgs = parse_args(payload)?;
+                let core = ctx.core()?;
+                let outcome = core.delete_folder(&args.folder_id, args.strategy).await?;
+                ctx.on_badge_changed();
+                to_json(outcome)
+            }
+            .await,
+        ),
+        "folders_empty" => Some(
+            async {
+                let args: FolderIdArgs = parse_args(payload)?;
+                let core = ctx.core()?;
+                let outcome = core.empty_folder(&args.folder_id).await?;
+                ctx.on_badge_changed();
+                to_json(outcome)
             }
             .await,
         ),

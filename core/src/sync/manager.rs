@@ -492,6 +492,9 @@ pub(crate) struct SyncManager {
     wakers: Arc<Mutex<HashMap<String, Arc<SyncWake>>>>,
     /// One write-back worker per account, beside its sync worker.
     writers: Mutex<HashMap<String, Writer>>,
+    /// Per-account async lock serializing write-back rounds with direct remote
+    /// folder DDL and folder-empty operations so neither races the other.
+    write_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// IDLE watchers, shared with the sleep ticker.
     watchers: Arc<Mutex<HashMap<String, Watcher>>>,
     sleep_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -545,6 +548,7 @@ impl SyncManager {
             workers: Mutex::new(HashMap::new()),
             wakers: Arc::new(Mutex::new(HashMap::new())),
             writers: Mutex::new(HashMap::new()),
+            write_locks: Mutex::new(HashMap::new()),
             watchers: Arc::new(Mutex::new(HashMap::new())),
             sleep_watch: Mutex::new(None),
             activity: tokio::sync::watch::channel(Activity::default()).0,
@@ -583,6 +587,70 @@ impl SyncManager {
         });
     }
 
+    /// Returns the per-account async lock shared by write-back rounds and
+    /// interactive remote folder mutations (create / rename / delete / empty).
+    pub(crate) fn account_write_lock(&self, account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .write_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks
+            .entry(account_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    /// Publishes a folder list change to subscribers after an interactive
+    /// folder creation, rename, or deletion, optionally waking header sync so
+    /// newly moved Trash messages reconcile promptly.
+    pub(crate) fn notify_folders_changed(&self, account_id: &str, wake_sync: bool) {
+        let snapshot = {
+            let Ok(mut states) = self.shared.states.lock() else {
+                return;
+            };
+            let Some(state) = states.get_mut(account_id) else {
+                return;
+            };
+            state.folder_revision = state.folder_revision.saturating_add(1);
+            state.sequence = state.sequence.saturating_add(1);
+            state.clone()
+        };
+        self.shared.events.emit(&CoreEvent::Sync(snapshot));
+        if wake_sync
+            && let Some(wake) = self
+                .wakers
+                .lock()
+                .ok()
+                .and_then(|wakers| wakers.get(account_id).cloned())
+        {
+            wake.notify();
+        }
+    }
+
+    /// Publishes a single folder's data revision bump (for example after
+    /// emptying Trash or Junk) so readers refresh immediately.
+    pub(crate) fn notify_folder_data_changed(&self, account_id: &str, folder_id: &str) {
+        let snapshot = {
+            let Ok(mut states) = self.shared.states.lock() else {
+                return;
+            };
+            let Some(state) = states.get_mut(account_id) else {
+                return;
+            };
+            if let Some(folder) = state
+                .folders
+                .iter_mut()
+                .find(|folder| folder.folder_id == folder_id)
+            {
+                folder.data_revision = folder.data_revision.saturating_add(1);
+            }
+            state.folder_revision = state.folder_revision.saturating_add(1);
+            state.sequence = state.sequence.saturating_add(1);
+            state.clone()
+        };
+        self.shared.events.emit(&CoreEvent::Sync(snapshot));
+    }
+
     /// Tells the account's write-back worker that a local change is waiting.
     pub(crate) fn changes_waiting(&self, account_id: &str) {
         if self.shared.states.lock().is_ok_and(|states| {
@@ -616,6 +684,7 @@ impl SyncManager {
         let sync_wakers = self.wakers.clone();
         let account = account_id.to_owned();
         let signal = wake.clone();
+        let write_lock = self.account_write_lock(account_id);
         let handle = self.runtime.spawn(async move {
             let mut failures = 0u32;
             let mut oauth_rejections = 0u32;
@@ -634,7 +703,10 @@ impl SyncManager {
                     if !live || shared.policy_blocked(&token) {
                         return;
                     }
-                    let end = writeback::run_round(&service, &account).await;
+                    let end = {
+                        let _guard = write_lock.lock().await;
+                        writeback::run_round(&service, &account).await
+                    };
                     if let writeback::RoundEnd::Done(report)
                     | writeback::RoundEnd::Retry(report)
                     | writeback::RoundEnd::OAuthRejected(report) = &end
@@ -1030,6 +1102,10 @@ impl SyncManager {
             .remove(account_id);
         self.shared
             .states
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(account_id);
+        self.write_locks
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(account_id);
@@ -1780,6 +1856,7 @@ pub(super) fn classify(error: ImapError) -> Outcome {
         ImapError::Protocol(_)
         | ImapError::Mailbox(_)
         | ImapError::Rejected
+        | ImapError::AlreadyExists
         | ImapError::TooLarge => {
             Outcome::Transient(failure(SyncFailureCode::Protocol, detail, true))
         }

@@ -15,6 +15,19 @@ pub(crate) trait ProviderCompatibility: Send + Sync {
     /// An original Message-ID retained by the provider, without angle brackets.
     /// Implementations must reject ambiguous input and preserve case.
     fn original_message_id(&self, message: &mail_parser::Message<'_>) -> Option<String>;
+
+    /// Whether issuing IMAP `DELETE` on a user folder preserves its messages
+    /// elsewhere in the mailbox (for example Gmail labels kept in All Mail).
+    fn folder_delete_preserves_messages(&self) -> bool {
+        false
+    }
+
+    /// Whether a server folder name is a provider-managed namespace container
+    /// or system subtree that must never be renamed, deleted, or accept child
+    /// folders created by the user.
+    fn is_protected_namespace_folder(&self, _remote_name: &str) -> bool {
+        false
+    }
 }
 
 pub(crate) struct StandardCompatibility;

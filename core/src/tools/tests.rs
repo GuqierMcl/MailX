@@ -190,6 +190,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
         if audience == Audience::Mcp {
             expected.insert(14, "mail_move");
             expected.insert(15, "mail_trash");
+            expected.insert(16, "mail_folder_create");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts"]);
@@ -3303,4 +3304,109 @@ async fn tags_list_mail_tags_search_read_and_account_scope() {
         .call(&scoped, "mail_search", json!({ "tag": "财务" }))
         .unwrap();
     assert_eq!(after["emails"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn mail_folder_create_enforces_grants_and_creates_nested_local_folders() {
+    let f = fx();
+    let local_seed = f.core.create_local_folder("Seed", None).unwrap();
+    let local_account_id = local_seed.account_id.clone();
+
+    // Built-in agent does not see mail_folder_create.
+    let agent_ctx = agent();
+    assert_eq!(
+        code(f.call(
+            &agent_ctx,
+            "mail_folder_create",
+            json!({ "accountId": local_account_id, "name": "Nope" })
+        )),
+        ToolErrorCode::UnknownTool
+    );
+
+    // MCP without MailMove is denied.
+    let read_only = with_grant(
+        mcp(),
+        Grant {
+            accounts: AccountScope::All,
+            actions: [Action::MailRead].into_iter().collect(),
+        },
+    );
+    assert_eq!(
+        code(f.call(
+            &read_only,
+            "mail_folder_create",
+            json!({ "accountId": local_account_id, "name": "Nope" })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+
+    // Out-of-scope account looks like notFound.
+    let other_scope = with_grant(
+        mcp(),
+        Grant {
+            accounts: AccountScope::Only(vec![f.account.clone()]),
+            actions: [Action::MailRead, Action::MailMove].into_iter().collect(),
+        },
+    );
+    assert_eq!(
+        code(f.call(
+            &other_scope,
+            "mail_folder_create",
+            json!({ "accountId": local_account_id, "name": "Hidden" })
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Permitted MCP call creates nested local subfolder and mail_folders returns parentId + selectable.
+    let permitted = with_grant(
+        mcp(),
+        Grant {
+            accounts: AccountScope::Only(vec![local_account_id.clone()]),
+            actions: [Action::MailRead, Action::MailMove].into_iter().collect(),
+        },
+    );
+    let created = f
+        .call(
+            &permitted,
+            "mail_folder_create",
+            json!({
+                "accountId": local_account_id,
+                "name": "Invoices",
+                "parentId": local_seed.id,
+            }),
+        )
+        .unwrap();
+    assert_eq!(created["name"], "Invoices");
+    assert_eq!(created["parentId"], local_seed.id);
+    assert_eq!(created["selectable"], true);
+
+    let listed = f
+        .call(
+            &permitted,
+            "mail_folders",
+            json!({ "accountId": local_account_id }),
+        )
+        .unwrap();
+    let found = listed["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == created["id"])
+        .unwrap();
+    assert_eq!(found["parentId"], local_seed.id);
+    assert_eq!(found["selectable"], true);
+
+    // Duplicate sibling name is rejected cleanly.
+    assert_eq!(
+        code(f.call(
+            &permitted,
+            "mail_folder_create",
+            json!({
+                "accountId": local_account_id,
+                "name": "invoices",
+                "parentId": local_seed.id,
+            })
+        )),
+        ToolErrorCode::InvalidInput
+    );
 }
