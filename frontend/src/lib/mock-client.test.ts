@@ -152,6 +152,8 @@ describe('mock provider help', () => {
         lark: 'https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client',
         aliyun: 'https://help.aliyun.com/zh/document_detail/36576.html',
         'aliyun-qiye': 'https://help.aliyun.com/zh/document_detail/36576.html',
+        yahoo: 'https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html',
+        yandex: 'https://yandex.com/support/yandex-360/customers/mail/en/mail-clients/others',
       }
       for (const [providerId, url] of Object.entries(helpUrls)) {
         await client.openProviderHelp(providerId)
@@ -162,7 +164,9 @@ describe('mock provider help', () => {
         'SINA', 'sina.com', 'fastmail', 'Fastmail', 'fastmail.com', 'fastmail ',
         'FEISHU', 'feishu/../', 'feishu-intl', 'lark-cn', 'LARK', 'larksuite',
         'ALIYUN', 'aliyun.com', 'qiye.aliyun.com', 'aliyun_qiye',
-        helpUrls.sina, helpUrls.feishu, helpUrls.lark, helpUrls.aliyun,
+        'YAHOO', 'yahoo.com', 'yahoo.co.jp', 'ymail.com',
+        'YANDEX', 'yandex.com', 'yandex.ru', 'ya.ru',
+        helpUrls.sina, helpUrls.feishu, helpUrls.lark, helpUrls.aliyun, helpUrls.yahoo, helpUrls.yandex,
       ]) {
         await expect(client.openProviderHelp(providerId)).rejects.toMatchObject({ failure: { code: 'validation', field: 'providerId' } })
       }

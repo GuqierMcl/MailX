@@ -400,6 +400,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - 飞书和 Lark：用同一个合成企业地址分别选择两个入口，核对新建时展示、诊断和保存的固定端点，以及各自的官方帮助。中国版只使用 `imap.feishu.cn` / `smtp.feishu.cn`；国际版只使用 `imap.larksuite.com` / `smtp.larksuite.com`。某一服务拒绝登录后，不得向另一服务或公司域发送凭证。真实测试需分别使用对应服务托管的成员账号，验证管理员放行、禁止第三方客户端以及撤销设备密码后的提示和恢复流程。
 - 三者都用独立测试收件箱确认一次往返投递；核对标记、收件箱更新和已发送副本。服务商列表、账号头像和紧凑标识在中英文及浅深主题下应清楚完整；关闭图标后应回到既有的账号首字显示。
 - 阿里云邮箱与阿里企业邮箱：`aliyun` 精确校验 `@aliyun.com` 并预填 `imap.aliyun.com:993` / `smtp.aliyun.com:465`（拒绝企业域与形似后缀）；`aliyun-qiye` 接受企业自定义域名并预填 `imap.qiye.aliyun.com:993` / `smtp.qiye.aliyun.com:465`，且允许在高级设置修改为香港/海外或旧版 `mxhichina.com` 节点而不被预设覆盖。两者的 `accounts_open_provider_help` 均只接受白名单 ID 并指向阿里云官方帮助页。真实账号验收需分别用 `@aliyun.com` 与阿里企业邮箱租户验证开启/未开启三方客户端安全密码登录、收发往返、已发送副本与目录同步。
+- Yahoo 邮箱与 Yandex 邮箱：`yahoo` 校验国际版 Yahoo 域（`@yahoo.com`、`@ymail.com`、`@rocketmail.com`、`@myyahoo.com` 与国际地区后缀）并预填 `imap.mail.yahoo.com:993` / `smtp.mail.yahoo.com:465`，显式拒绝 `@yahoo.co.jp` / `@yahoo.jp` / `@ymail.ne.jp`（给出 Yahoo! JAPAN 手动配置提示）以及形似仿冒域；`yandex` 接受个人后缀及 Yandex 360 自定义域名并预填 `imap.yandex.com:993` / `smtp.yandex.com:465`，允许在高级设置覆盖为 `imap.ya.ru` 等主机。两者的 `accounts_open_provider_help` 均只接受白名单 ID 并指向各自官方帮助页；通用目录角色单元测试覆盖 `\Spam`、`Bulk` / `Bulk Mail` 与 Modified-UTF-7 俄文系统目录名。真实账号验收需分别使用 Yahoo 国际版与 Yandex 真实账号验证网页端开关（Yandex 启用 IMAP）、应用专用密码登录、撤销后恢复、已发送副本 `Message-ID` 对账、目录角色识别与往返投递。
 
 ### POP3 收信
 

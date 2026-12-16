@@ -10,6 +10,8 @@ import netease163Logo from "@mailx/provider-assets/netease-163.png";
 import neteaseYeahLogo from "@mailx/provider-assets/netease-yeah.png";
 import qqmailLogo from "@mailx/provider-assets/qqmail.png";
 import sinaMailLogo from "@mailx/provider-assets/sina-mail.png";
+import yahooMailLogo from "@mailx/provider-assets/yahoo-mail.png";
+import yandexMailLogo from "@mailx/provider-assets/yandex-mail.png";
 
 export interface MobileProviderServers {
   imap: { host: string; port: number; tls: TlsMode };
@@ -189,6 +191,39 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
     },
     helpZh: "请在阿里企业邮箱安全设置中开启第三方客户端并使用专用密码登录。",
     helpEn: "Enable third-party client access in Alibaba Enterprise Mail security settings and sign in with an app password.",
+  },
+  {
+    id: "yahoo",
+    nameZh: "Yahoo 邮箱",
+    nameEn: "Yahoo Mail",
+    domainHint: "yahoo.com",
+    credentialKind: "appPassword",
+    logo: yahooMailLogo,
+    servers: {
+      imap: { host: "imap.mail.yahoo.com", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.mail.yahoo.com", port: 465, tls: "implicit" },
+    },
+    helpZh:
+      "请在 Yahoo 账号安全设置开启两步验证并生成 16 位应用专用密码（不含 Yahoo! JAPAN）。",
+    helpEn:
+      "Enable two-step verification in Yahoo Account Security and generate a 16-character app password (excludes Yahoo! JAPAN).",
+  },
+  {
+    id: "yandex",
+    nameZh: "Yandex 邮箱",
+    nameEn: "Yandex Mail",
+    domainHint: "organization",
+    credentialKind: "appPassword",
+    logo: yandexMailLogo,
+    logoShape: "launcher",
+    servers: {
+      imap: { host: "imap.yandex.com", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.yandex.com", port: 465, tls: "implicit" },
+    },
+    helpZh:
+      "请先在 Yandex 邮箱网页端「设置 → 邮件客户端」开启 IMAP，并在 Yandex ID 生成邮件应用密码。",
+    helpEn:
+      "Enable IMAP under Yandex Mail web settings → Email clients first, then create a Mail app password in Yandex ID.",
   },
   {
     id: null,

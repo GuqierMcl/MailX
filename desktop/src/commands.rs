@@ -1835,6 +1835,14 @@ mod tests {
                 "aliyun-qiye",
                 "https://help.aliyun.com/zh/document_detail/36576.html",
             ),
+            (
+                "yahoo",
+                "https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html",
+            ),
+            (
+                "yandex",
+                "https://yandex.com/support/yandex-360/customers/mail/en/mail-clients/others",
+            ),
         ] {
             let args = parse::<ProviderHelpArgs>(&InvokeBody::Json(json!({"providerId":provider})))
                 .unwrap();
@@ -1878,6 +1886,14 @@ mod tests {
             "aliyun.com",
             "qiye.aliyun.com",
             "aliyun_qiye",
+            "YAHOO",
+            "yahoo.com",
+            "yahoo.co.jp",
+            "ymail.com",
+            "YANDEX",
+            "yandex.com",
+            "yandex.ru",
+            "ya.ru",
         ] {
             assert_eq!(
                 provider_help_url(provider).unwrap_err(),
@@ -1893,6 +1909,8 @@ mod tests {
             "lark",
             "aliyun",
             "aliyun-qiye",
+            "yahoo",
+            "yandex",
         ] {
             assert!(
                 parse::<ProviderHelpArgs>(&InvokeBody::Json(

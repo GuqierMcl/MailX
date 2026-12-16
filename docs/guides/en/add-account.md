@@ -99,6 +99,28 @@ Choose **Alibaba Cloud Mail** for an `@aliyun.com` address, or **Alibaba Mail (E
 </details>
 
 <details>
+<summary><strong>Yahoo Mail (International)</strong></summary>
+
+Supports `@yahoo.com`, `@ymail.com`, `@rocketmail.com`, `@myyahoo.com` and international regional Yahoo domains (excludes Yahoo! JAPAN, which uses separate servers):
+
+1. Open [Yahoo Account Security](https://login.yahoo.com/account/security) in a regular browser window (avoid private browsing) and turn on two-step verification.
+2. Under **App passwords**, generate a 16-character app password.
+3. Enter your full email address and that 16-character app password in MailX, rather than your regular password. For Yahoo! JAPAN (`@yahoo.co.jp` / `@ymail.ne.jp`), choose **Manual setup** instead.
+
+</details>
+
+<details>
+<summary><strong>Yandex Mail / Yandex 360</strong></summary>
+
+Supports personal `@yandex.com`, `@yandex.ru`, `@ya.ru` addresses as well as custom organization domains hosted on Yandex 360:
+
+1. Sign in to Yandex Mail webmail (`mail.yandex.com`), open **Settings → Email clients**, enable external client access and app passwords, and save.
+2. Turn on two-factor authentication in Yandex ID, then open **Security → App passwords** and create a 16-character password for **Mail** (changing your main password revokes existing app passwords).
+3. Enter your full email address and that app password in MailX. If you need `imap.ya.ru` or another Yandex host, update it in **Advanced settings**.
+
+</details>
+
+<details>
 <summary><strong>Exchange (self-hosted)</strong></summary>
 
 For a company-hosted Exchange mailbox, choose **Exchange (self-hosted)**. Enter your email address and click **Find server**, or enter the server address from your administrator, then enter your login name (such as `DOMAIN\user`) and password. If you need a proxy, set it before clicking **Find server**.

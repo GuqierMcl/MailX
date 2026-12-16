@@ -19,12 +19,13 @@ pub(crate) struct FolderRecord {
     pub status: Option<FolderStatus>,
 }
 
-/// SPECIAL-USE attributes (RFC 6154) that map to a role.
-const SPECIAL_USE: [(&str, FolderRole); 5] = [
+/// SPECIAL-USE attributes (RFC 6154, plus legacy `\Spam`) that map to a role.
+const SPECIAL_USE: [(&str, FolderRole); 6] = [
     ("\\Sent", FolderRole::Sent),
     ("\\Drafts", FolderRole::Drafts),
     ("\\Trash", FolderRole::Trash),
     ("\\Junk", FolderRole::Junk),
+    ("\\Spam", FolderRole::Junk),
     ("\\Archive", FolderRole::Archive),
 ];
 
@@ -40,9 +41,13 @@ const WELL_KNOWN_NAMES: [(FolderRole, &[&str]); 5] = [
             "已发送",
             "已发送邮件",
             "已发邮件",
+            "отправленные",
         ],
     ),
-    (FolderRole::Drafts, &["drafts", "draft", "草稿", "草稿箱"]),
+    (
+        FolderRole::Drafts,
+        &["drafts", "draft", "草稿", "草稿箱", "черновики"],
+    ),
     (
         FolderRole::Trash,
         &[
@@ -55,6 +60,8 @@ const WELL_KNOWN_NAMES: [(FolderRole, &[&str]); 5] = [
             "已删除邮件",
             "废纸篓",
             "回收站",
+            "удаленные",
+            "удалённые",
         ],
     ),
     (
@@ -64,13 +71,16 @@ const WELL_KNOWN_NAMES: [(FolderRole, &[&str]); 5] = [
             "spam",
             "junk e-mail",
             "junk email",
+            "bulk",
+            "bulk mail",
             "垃圾邮件",
             "垃圾箱",
+            "спам",
         ],
     ),
     (
         FolderRole::Archive,
-        &["archive", "archives", "归档", "存档"],
+        &["archive", "archives", "归档", "存档", "архив"],
     ),
 ];
 
@@ -354,6 +364,61 @@ mod tests {
         assert_eq!(
             interpret(&[folder("Bad&Name", "/", &[])])[0].name,
             "Bad&Name"
+        );
+    }
+
+    #[test]
+    fn recognizes_russian_modified_utf7_system_folders_and_spam_attribute() {
+        let records = interpret(&[
+            folder("INBOX", "|", &[]),
+            folder("&BB4EQgQ,BEAEMAQyBDsENQQ9BD0ESwQ1-", "|", &[]),
+            folder("&BCcENQRABD0EPgQyBDgEOgQ4-", "|", &[]),
+            folder("&BCMENAQwBDsENQQ9BD0ESwQ1-", "|", &[]),
+            folder("&BCEEPwQwBDw-", "|", &[]),
+            folder("&BBAEQARFBDgEMg-", "|", &[]),
+        ]);
+        assert_eq!(
+            roles(&records),
+            [
+                ("INBOX", FolderRole::Inbox),
+                ("Отправленные", FolderRole::Sent),
+                ("Черновики", FolderRole::Drafts),
+                ("Удаленные", FolderRole::Trash),
+                ("Спам", FolderRole::Junk),
+                ("Архив", FolderRole::Archive),
+            ]
+        );
+        let with_yo = interpret(&[folder("Удалённые", "/", &[])]);
+        assert_eq!(roles(&with_yo), [("Удалённые", FolderRole::Trash)]);
+        let with_spam_attr = interpret(&[folder("CustomSpam", "/", &["\\Spam"])]);
+        assert_eq!(roles(&with_spam_attr), [("CustomSpam", FolderRole::Junk)]);
+    }
+
+    #[test]
+    fn recognizes_bulk_mail_as_junk_fallback_without_overriding_special_use() {
+        let bulk_only = interpret(&[folder("INBOX", "/", &[]), folder("Bulk", "/", &[])]);
+        assert_eq!(
+            roles(&bulk_only),
+            [("INBOX", FolderRole::Inbox), ("Bulk", FolderRole::Junk)]
+        );
+        let bulk_mail = interpret(&[folder("INBOX", "/", &[]), folder("Bulk Mail", "/", &[])]);
+        assert_eq!(
+            roles(&bulk_mail),
+            [
+                ("INBOX", FolderRole::Inbox),
+                ("Bulk Mail", FolderRole::Junk)
+            ]
+        );
+        let explicit_junk = interpret(&[
+            folder("Bulk", "/", &[]),
+            folder("CustomJunk", "/", &["\\Junk"]),
+        ]);
+        assert_eq!(
+            roles(&explicit_junk),
+            [
+                ("Bulk", FolderRole::Other),
+                ("CustomJunk", FolderRole::Junk)
+            ]
         );
     }
 }

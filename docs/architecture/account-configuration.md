@@ -32,7 +32,7 @@ POP3 账号使用 `MailConnection::Pop3 { pop3, smtp? }`，以 `backend: "pop3"`
 
 ## 2. 认证与写入型秘密
 
-当前 `AuthenticationInput` 支持密码类配置：普通密码、邮箱授权码和应用专用密码在这里都属于 `password`。QQ / Foxmail、网易 163 / 126 / yeah.net、139 和新浪免费邮提供授权码引导；iCloud、Gmail、飞书中国版、国际版 Lark、阿里云邮箱和阿里企业邮箱提供各自的应用或设备专用密码（三方客户端安全密码）引导。`mode=shared` 让收发引用同一认证配置；`mode=separate` 使用独立配置。
+当前 `AuthenticationInput` 支持密码类配置：普通密码、邮箱授权码和应用专用密码在这里都属于 `password`。QQ / Foxmail、网易 163 / 126 / yeah.net、139 和新浪免费邮提供授权码引导；iCloud、Gmail、飞书中国版、国际版 Lark、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱和 Yandex 邮箱提供各自的应用或设备专用密码（三方客户端安全密码）引导。`mode=shared` 让收发引用同一认证配置；`mode=separate` 使用独立配置。
 
 秘密修改必须明确选择：
 

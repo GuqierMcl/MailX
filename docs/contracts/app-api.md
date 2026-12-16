@@ -1216,7 +1216,7 @@ Linux 使用 Tauri / tao 的 Unity LauncherEntry 实现：需要系统能加载 
 
 ### 收发连接诊断与服务商帮助
 
-`sina`、`feishu`、`lark`、`aliyun`、`aliyun-qiye` 均是使用既有 `password/shared` 的 IMAP/SMTP 预设，不是新的认证或连接类型。新浪免费邮在新建时按 `sina.com` / `sina.cn` 选择各自明确登记的端点；飞书中国版（`feishu`）和国际版 Lark（`lark`）由用户显式选择，分别连接 `imap.feishu.cn` / `smtp.feishu.cn` 和 `imap.larksuite.com` / `smtp.larksuite.com`，不从企业邮箱地址推导服务商，也不跨服务重试；阿里云邮箱（`aliyun`）精确匹配 `@aliyun.com` 并预填 `imap.aliyun.com` / `smtp.aliyun.com`，阿里企业邮箱（`aliyun-qiye`）接受企业自定义域名并默认预填 `imap.qiye.aliyun.com` / `smtp.qiye.aliyun.com`（允许用户在高级设置修改为区域或旧版节点）。端口均为 993 / 465 隐式 TLS。各地址和凭证要求见[接入评估](../reference/mail-provider-preset-candidates.md)。验证和保存使用同一份表单配置；重开已保存账号不会重新套用预设。
+`sina`、`feishu`、`lark`、`aliyun`、`aliyun-qiye`、`yahoo`、`yandex` 均是使用既有 `password/shared` 的 IMAP/SMTP 预设，不是新的认证或连接类型。新浪免费邮在新建时按 `sina.com` / `sina.cn` 选择各自明确登记的端点；飞书中国版（`feishu`）和国际版 Lark（`lark`）由用户显式选择，分别连接 `imap.feishu.cn` / `smtp.feishu.cn` 和 `imap.larksuite.com` / `smtp.larksuite.com`，不从企业邮箱地址推导服务商，也不跨服务重试；阿里云邮箱（`aliyun`）精确匹配 `@aliyun.com` 并预填 `imap.aliyun.com` / `smtp.aliyun.com`，阿里企业邮箱（`aliyun-qiye`）接受企业自定义域名并默认预填 `imap.qiye.aliyun.com` / `smtp.qiye.aliyun.com`（允许用户在高级设置修改为区域或旧版节点）；Yahoo 邮箱（`yahoo`）匹配国际版 Yahoo 域并显式拒绝 Yahoo! JAPAN（`@yahoo.co.jp` / `@yahoo.jp` / `@ymail.ne.jp`），预填 `imap.mail.yahoo.com` / `smtp.mail.yahoo.com`；Yandex 邮箱（`yandex`）接受个人后缀及 Yandex 360 自定义域名并默认预填 `imap.yandex.com` / `smtp.yandex.com`（允许用户在高级设置修改为 `imap.ya.ru` 等节点）。端口均为 993 / 465 隐式 TLS。各地址和凭证要求见[接入评估](../reference/mail-provider-preset-candidates.md)。验证和保存使用同一份表单配置；重开已保存账号不会重新套用预设。
 
 QQ / Foxmail 使用 `providerId=qq`，网易 163 / 126 / yeah.net 分别使用 `netease163` / `netease126` / `neteaseYeah`，均复用既有 `password/shared` 认证。预设只为新账号填充端点：QQ 为 `imap.qq.com:993`、`smtp.qq.com:465`；网易分别为 `imap.163.com:993` / `smtp.163.com:465`、`imap.126.com:993` / `smtp.126.com:465`、`imap.yeah.net:993` / `smtp.yeah.net:465`，均为隐式 TLS。默认登录名为本次完整邮箱地址，授权码作为密码类秘密处理。已保存的端点、独立用户名、路由与凭证不会被预设覆盖；`providerId` 不授予新端点信任。原通用配置账号不自动迁移，VIP、企业及其他网易域名不套用这三个免费邮箱预设。
 
@@ -1226,7 +1226,7 @@ QQ / Foxmail 使用 `providerId=qq`，网易 163 / 126 / yeah.net 分别使用 `
 | --- | --- | --- |
 | `verifyAccountConnection(accountId, expectedRevision, signal?)` | `accounts_verify_connection`，`{ request: { accountId, expectedRevision, verificationId } }` | `AccountConnectionVerification` |
 | adapter 的 AbortSignal 处理 | `accounts_cancel_verification`，`{ request: { accountId, verificationId } }` | 无数据；只取消对应尝试 |
-| `openProviderHelp(providerId)` | `accounts_open_provider_help`，`{ providerId }` | 无数据；仅接受 `qq`、`netease163`、`netease126`、`neteaseYeah`、`139`、`icloud`、`gmail`、`sina`、`feishu`、`lark`，由系统浏览器打开对应的固定官方客户端凭证指引 |
+| `openProviderHelp(providerId)` | `accounts_open_provider_help`，`{ providerId }` | 无数据；仅接受 `qq`、`netease163`、`netease126`、`neteaseYeah`、`139`、`icloud`、`gmail`、`sina`、`feishu`、`lark`、`aliyun`、`aliyun-qiye`、`yahoo`、`yandex`，由系统浏览器打开对应的固定官方客户端凭证指引 |
 
 上述命令只向受信主窗口开放，诊断和取消还要求核心 Ready；写信窗口和邮件正文不能调用。两个 ID 均为 UUID，verificationId 由 adapter 为每次尝试新建；未知顶层字段被拒绝。帮助命令不接受客户端 URL，未知 providerId 返回固定参数错误，不扩大任意外链打开权限。
 

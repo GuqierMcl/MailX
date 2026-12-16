@@ -114,6 +114,8 @@ const PROVIDER_HELP_URLS = new Map<string, string>([
   ['feishu', 'https://www.feishu.cn/hc/zh-CN/articles/902478147400'],
   ['lark', 'https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client'],
   ['aliyun', ALIYUN_HELP], ['aliyun-qiye', ALIYUN_HELP],
+  ['yahoo', 'https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html'],
+  ['yandex', 'https://yandex.com/support/yandex-360/customers/mail/en/mail-clients/others'],
 ])
 
 /** The core's rule for Now module ids: lowercase-initial ASCII letters, at most 32 characters, at most 32 distinct ids. */

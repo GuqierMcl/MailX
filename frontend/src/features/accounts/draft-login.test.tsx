@@ -5,7 +5,7 @@ import { toast } from '@/components/ui/toast'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { i18n } from '@/i18n'
 import { AddAccountDialog } from './add-account-dialog'
-import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GENERIC_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, type MailProvider } from './providers'
+import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GENERIC_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, YAHOO_PROVIDER, YANDEX_PROVIDER, type MailProvider } from './providers'
 import { testClient } from './test-fixtures'
 
 vi.mock('@/components/ui/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), close: vi.fn() } }))
@@ -73,6 +73,8 @@ describe('testing a connection before saving an account', () => {
     { provider: SINA_PROVIDER, domain: 'SINA.CN', serverDomain: 'sina.cn' },
     { provider: ALIYUN_PROVIDER, domain: 'ALIYUN.COM', serverDomain: 'aliyun.com' },
     { provider: ALIYUN_QIYE_PROVIDER, domain: 'Mail.Example.COM', serverDomain: 'qiye.aliyun.com' },
+    { provider: YAHOO_PROVIDER, domain: 'YAHOO.COM', serverDomain: 'mail.yahoo.com' },
+    { provider: YANDEX_PROVIDER, domain: 'YANDEX.COM', serverDomain: 'yandex.com' },
     { provider: GENERIC_PROVIDER, domain: 'FASTMAIL.COM', serverDomain: 'fastmail.com' },
     ...regionalPresets.map((preset) => ({ ...preset, domain: 'Mail.Example.COM' })),
   ])('tests $provider.id for $domain without creating an account and retains the credential for the final save', async ({ provider, domain, serverDomain }) => {
@@ -160,6 +162,9 @@ describe('testing a connection before saving an account', () => {
     { provider: LARK_PROVIDER, address: 'me@company.com/path', guidance: '请填写有效的 Lark 成员邮箱地址', english: 'Enter a valid Lark member address' },
     { provider: ALIYUN_PROVIDER, address: 'me@company.com', guidance: '企业自定义域名请选择「阿里企业邮箱」', english: 'choose Alibaba Mail (Enterprise)' },
     { provider: ALIYUN_QIYE_PROVIDER, address: 'me@company.com/path', guidance: '请填写有效的阿里企业邮箱地址', english: 'Enter a valid Alibaba Mail (Enterprise) address' },
+    { provider: YAHOO_PROVIDER, address: 'me@yahoo.co.jp', guidance: 'Yahoo! JAPAN（@yahoo.co.jp / @ymail.ne.jp）使用独立服务器与登录设置', english: 'Yahoo! JAPAN (@yahoo.co.jp / @ymail.ne.jp) uses different servers' },
+    { provider: YAHOO_PROVIDER, address: 'me@company.com', guidance: '请填写完整的国际版 Yahoo 邮箱地址', english: 'Enter a full international Yahoo Mail address' },
+    { provider: YANDEX_PROVIDER, address: 'me@company.com/path', guidance: '请填写有效的 Yandex 邮箱或 Yandex 360 域名地址', english: 'Enter a valid Yandex Mail or Yandex 360 address' },
   ])('blocks testing and creating $provider.id for $address, with localized correction', async ({ provider, address, guidance, english }) => {
     const { client, dialog } = setup()
     await select(provider)

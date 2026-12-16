@@ -288,8 +288,8 @@ export function ConnectionForm({
   const newProvider = account ? undefined : provider
   const setup = provider.setup
   const credentialText = providerCredentialText(setup)
-  const errorContext = !account && provider.preset ? { emailAddress: providerEmailRequired(provider) } : undefined
   const [draft, setDraft] = useState(() => resume ?? initialDraft(account, provider))
+  const errorContext = !account && provider.preset ? { emailAddress: providerEmailRequired(provider, draft.emailAddress) } : undefined
   const [advanced, setAdvanced] = useState(() => Boolean(resume) || (!setup && Boolean(account)))
   const [helpFailed, setHelpFailed] = useState(false)
   const [error, setError] = useState<ClientFailure | null>(initialError)
