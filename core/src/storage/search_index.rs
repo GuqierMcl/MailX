@@ -545,11 +545,18 @@ impl Storage {
                     .into_iter()
                     .find(|snippet| snippet.contains(MARK_START));
                 if let (Some(snippet), Some(id)) = (hit, by_rowid.get(&rowid)) {
-                    result.insert((*id).clone(), split_snippet(&snippet));
+                    let segments = mark_extra_terms(split_snippet(&snippet), &terms.short);
+                    result.insert((*id).clone(), segments);
                 }
             }
         }
         if !terms.short.is_empty() {
+            let all_terms: Vec<String> = terms
+                .long
+                .iter()
+                .chain(terms.short.iter())
+                .cloned()
+                .collect();
             let mut statement = self.db.prepare(&format!(
                 "SELECT rowid, body, attachments FROM search_fts WHERE rowid IN ({list})"
             ))?;
@@ -570,7 +577,7 @@ impl Storage {
                 }
                 let found = [body, attachments]
                     .iter()
-                    .find_map(|text| short_snippet(text, &terms.short));
+                    .find_map(|text| short_snippet(text, &terms.short, &all_terms));
                 if let Some(segments) = found {
                     result.insert((*id).clone(), segments);
                 }
@@ -642,17 +649,102 @@ fn collapse_whitespace_keep_edges(text: &str) -> String {
 }
 
 fn fold_char(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
+    let width_folded = match c {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+        '\u{3000}' => ' ',
+        _ => c,
+    };
+    width_folded.to_lowercase().next().unwrap_or(width_folded)
 }
 
-/// Snippet around the first occurrence of any short term, +-40 characters.
-fn short_snippet(text: &str, terms: &[String]) -> Option<Vec<SnippetSegment>> {
+fn build_needles(terms: &[String]) -> Vec<Vec<char>> {
+    terms
+        .iter()
+        .map(|term| term.chars().map(fold_char).collect::<Vec<_>>())
+        .filter(|needle| !needle.is_empty())
+        .collect()
+}
+
+fn mark_hit_mask(folded: &[char], needles: &[Vec<char>]) -> (Vec<bool>, bool) {
+    let mut hits = vec![false; folded.len()];
+    let mut any = false;
+    for needle in needles {
+        let len = needle.len();
+        if len == 0 || len > folded.len() {
+            continue;
+        }
+        for start in 0..=folded.len() - len {
+            if folded[start..start + len] == needle.as_slice()[..] {
+                hits[start..start + len].fill(true);
+                any = true;
+            }
+        }
+    }
+    (hits, any)
+}
+
+fn push_merged_segment(out: &mut Vec<SnippetSegment>, text: String, hit: bool) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = out.last_mut()
+        && last.hit == hit
+    {
+        last.text.push_str(&text);
+    } else {
+        out.push(SnippetSegment { text, hit });
+    }
+}
+
+fn mark_extra_terms(segments: Vec<SnippetSegment>, extra_terms: &[String]) -> Vec<SnippetSegment> {
+    if extra_terms.is_empty() {
+        return segments;
+    }
+    let needles = build_needles(extra_terms);
+    if needles.is_empty() {
+        return segments;
+    }
+    let mut out = Vec::with_capacity(segments.len());
+    for segment in segments {
+        if segment.hit {
+            push_merged_segment(&mut out, segment.text, true);
+            continue;
+        }
+        let chars: Vec<char> = segment.text.chars().collect();
+        let folded: Vec<char> = chars.iter().map(|c| fold_char(*c)).collect();
+        let (hits, any) = mark_hit_mask(&folded, &needles);
+        if !any {
+            push_merged_segment(&mut out, segment.text, false);
+            continue;
+        }
+        let mut run_start = 0;
+        while run_start < chars.len() {
+            let is_hit = hits[run_start];
+            let mut run_end = run_start + 1;
+            while run_end < chars.len() && hits[run_end] == is_hit {
+                run_end += 1;
+            }
+            let text: String = chars[run_start..run_end].iter().collect();
+            push_merged_segment(&mut out, text, is_hit);
+            run_start = run_end;
+        }
+    }
+    out
+}
+
+/// Snippet around the first occurrence of any short term, +-40 characters,
+/// marking every occurrence of `mark_terms` inside that window.
+fn short_snippet(
+    text: &str,
+    center_terms: &[String],
+    mark_terms: &[String],
+) -> Option<Vec<SnippetSegment>> {
     let chars: Vec<char> = text.chars().collect();
     let folded: Vec<char> = chars.iter().map(|c| fold_char(*c)).collect();
+    let center_needles = build_needles(center_terms);
     let mut best: Option<(usize, usize)> = None;
-    for term in terms {
-        let needle: Vec<char> = term.chars().map(fold_char).collect();
-        if needle.is_empty() || needle.len() > folded.len() {
+    for needle in &center_needles {
+        if needle.len() > folded.len() {
             continue;
         }
         let found = folded
@@ -667,31 +759,57 @@ fn short_snippet(text: &str, terms: &[String]) -> Option<Vec<SnippetSegment>> {
     let (at, len) = best?;
     let from = at.saturating_sub(SHORT_CONTEXT);
     let to = (at + len + SHORT_CONTEXT).min(chars.len());
-    let mut segments = Vec::new();
-    let mut before = String::new();
+    let window_chars = &chars[from..to];
+    let window_folded = &folded[from..to];
+    let mark_needles = build_needles(mark_terms);
+    let (hits, _) = mark_hit_mask(window_folded, &mark_needles);
+
+    let mut segments: Vec<SnippetSegment> = Vec::new();
+    let mut run_start = 0;
+    while run_start < window_chars.len() {
+        let is_hit = hits[run_start];
+        let mut run_end = run_start + 1;
+        while run_end < window_chars.len() && hits[run_end] == is_hit {
+            run_end += 1;
+        }
+        let raw: String = window_chars[run_start..run_end].iter().collect();
+        let text = if is_hit {
+            collapse_whitespace(&raw)
+        } else {
+            collapse_whitespace_keep_edges(&raw)
+        };
+        if !text.is_empty() {
+            segments.push(SnippetSegment { text, hit: is_hit });
+        }
+        run_start = run_end;
+    }
+
     if from > 0 {
-        before.push('…');
+        if let Some(first) = segments.first_mut()
+            && !first.hit
+        {
+            first.text.insert(0, '…');
+        } else {
+            segments.insert(
+                0,
+                SnippetSegment {
+                    text: "…".to_owned(),
+                    hit: false,
+                },
+            );
+        }
     }
-    before.extend(&chars[from..at]);
-    let mut after: String = chars[at + len..to].iter().collect();
     if to < chars.len() {
-        after.push('…');
-    }
-    if !before.is_empty() {
-        segments.push(SnippetSegment {
-            text: collapse_whitespace_keep_edges(&before),
-            hit: false,
-        });
-    }
-    segments.push(SnippetSegment {
-        text: chars[at..at + len].iter().collect(),
-        hit: true,
-    });
-    if !after.is_empty() {
-        segments.push(SnippetSegment {
-            text: collapse_whitespace_keep_edges(&after),
-            hit: false,
-        });
+        if let Some(last) = segments.last_mut()
+            && !last.hit
+        {
+            last.text.push('…');
+        } else {
+            segments.push(SnippetSegment {
+                text: "…".to_owned(),
+                hit: false,
+            });
+        }
     }
     Some(segments)
 }

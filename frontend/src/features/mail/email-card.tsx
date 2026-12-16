@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, News01Icon, Notification03Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines, SnippetSegment } from '@/generated/accounts'
+import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -17,6 +17,8 @@ import { SenderAvatar } from './sender-avatar'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { readyVerificationCode, type ReadyVerificationCode, type VerificationCodes } from './use-verification-codes'
+import type { HighlightTerm } from './search-highlight'
+import { HighlightText, SnippetText } from './search-highlight-text'
 
 const PREVIEW_CLAMP: Record<Exclude<PreviewLines, 'none'>, string> = {
   one: 'line-clamp-1',
@@ -132,6 +134,8 @@ type EmailCardProps = {
   tagsById?: ReadonlyMap<string, MailTag>
   /** When viewing a single tag view, hide that tag's own micro-pill on rows. */
   activeTagId?: string | null
+  /** Pre-parsed search terms to highlight in-place on sender/recipient, subject, and preview. */
+  highlightTerms?: readonly HighlightTerm[]
   /** A click on the row; Cmd/Ctrl asks to toggle it, Shift to pick the range up to it. */
   onSelect: (intent: RowClick) => void
 }
@@ -139,7 +143,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, highlightTerms, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // While picking messages the opened-message highlight and the quick actions step aside.
@@ -559,7 +563,11 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                     categoryGroup && categoryGroup.unread > 0 ? 'font-medium' : 'font-normal',
                     mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate',
                   )}>
-                    {categoryTitle ?? (sentView ? recipientsLabel(email.to) : (groupDisplayName ?? displayName(email.from)))}
+                    {categoryTitle
+                      ? categoryTitle
+                      : sentView
+                        ? <HighlightedRecipients to={email.to} terms={highlightTerms} />
+                        : <HighlightText text={groupDisplayName ?? displayName(email.from)} terms={highlightTerms} />}
                   </span>
                   {categoryGroup && (
                     <>
@@ -617,7 +625,9 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                         ? `${categorySendersLine} · ${email.subject || t('mail:noSubject')}`
                         : categorySendersLine
                       : (email.subject || t('mail:noSubject'))
-                    : (email.subject || t('mail:noSubject'))}
+                    : email.subject
+                      ? <HighlightText text={email.subject} terms={highlightTerms} />
+                      : t('mail:noSubject')}
                 </span>
                 {!categoryGroup && email.hasAttachment && (
                   <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3.5 shrink-0 text-muted-foreground" />
@@ -630,9 +640,11 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               <p className={cn(PREVIEW_CLAMP[previewLines], PREVIEW_HEIGHT[previewLines], 'w-full overflow-hidden text-xs text-muted-foreground', isGroup && 'pr-5')}>
                 {categoryGroup
                   ? categoryPreviewLine
-                  : email.matchSnippet
-                    ? <SnippetText segments={email.matchSnippet} />
-                    : previewText(email)}
+                  : email.matchSnippet && email.matchSnippet.length > 0
+                    ? <SnippetText segments={email.matchSnippet} previewLines={previewLines} />
+                    : (email.bodyState === 'ready' || email.previewState === 'ready')
+                      ? <HighlightText text={email.preview} terms={highlightTerms} previewLines={previewLines} />
+                      : previewText(email)}
               </p>
             )}
           </div>
@@ -726,10 +738,24 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   )
 }
 
-/** What the preview slot shows while the body is fetched or unavailable. */
-/** Search hits use a faint wash and stronger text, while other segments remain plain text. */
-function SnippetText({ segments }: { segments: SnippetSegment[] }) {
-  return segments.map((segment, index) => segment.hit
-    ? <mark key={index} className="rounded-xs bg-foreground/10 text-foreground">{segment.text}</mark>
-    : <span key={index}>{segment.text}</span>)
+/** Highlights only the actual recipient name inside the localized sent-row label (never "致：" / "To:" / "无收件人"). */
+function HighlightedRecipients({ to, terms }: { to: EmailRecipients; terms?: readonly HighlightTerm[] }) {
+  const first = to.addresses[0]
+  if (!first || !terms || terms.length === 0) return recipientsLabel(to)
+  const name = displayName(first)
+  const sentinel = '\0'
+  const template = to.total > 1
+    ? t('mail:toRecipientsMany', { name: sentinel, count: to.total })
+    : t('mail:toRecipient', { name: sentinel })
+  const splitAt = template.indexOf(sentinel)
+  if (splitAt < 0) return recipientsLabel(to)
+  const prefix = template.slice(0, splitAt)
+  const suffix = template.slice(splitAt + sentinel.length)
+  return (
+    <>
+      {prefix}
+      <HighlightText text={name} terms={terms} />
+      {suffix}
+    </>
+  )
 }

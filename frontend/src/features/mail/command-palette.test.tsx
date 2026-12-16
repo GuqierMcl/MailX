@@ -349,4 +349,13 @@ describe('command palette', () => {
     await userEvent.click(await screen.findByRole('option', { name: '检查更新' }))
     await waitFor(() => expect(checkSpy).toHaveBeenCalledOnce())
   })
+
+  it('highlights matched keywords inside live mail preview rows in the command palette', async () => {
+    const { input, palette } = await openPalette()
+    await userEvent.type(input, '路线图')
+    await waitFor(() => {
+      const marks = [...palette.querySelectorAll('mark')].map((node) => node.textContent)
+      expect(marks).toContain('路线图')
+    })
+  })
 })
