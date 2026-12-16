@@ -690,6 +690,107 @@ fn tag_end(bytes: &[u8], from: usize) -> Option<usize> {
     None
 }
 
+/// HTML elements that never have content; a trailing slash is plain syntax.
+const VOID_ELEMENTS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
+
+/// Elements whose content the HTML parser reads as text, not markup.
+const RAW_TEXT_ELEMENTS: &[&str] = &[
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "noscript",
+    "plaintext",
+];
+
+/// Senders sometimes write XML-style self-closing tags for HTML elements, as in
+/// `<div style="height:3px; background-image:..."/>`. HTML ignores the slash on
+/// non-void elements, so such a divider stays open and nests every following
+/// block inside a 3px-tall box. With the autosized document's scrolling root,
+/// WebKit clips that overflow away and the whole message disappears. Rewrite
+/// those start tags as explicit empty elements, which is what the sender meant.
+pub(super) fn expand_self_closing_tags(value: &str) -> Cow<'_, str> {
+    let bytes = value.as_bytes();
+    let mut out: Option<String> = None;
+    let mut flushed = 0usize;
+    let mut at = 0usize;
+    while at < bytes.len() {
+        let Some(offset) = bytes[at..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+        let lt = at + offset;
+        if bytes[lt..].starts_with(b"<!--") {
+            at = find_ascii_ci(bytes, lt + 4, b"-->").map_or(bytes.len(), |end| end + 3);
+            continue;
+        }
+        if matches!(bytes.get(lt + 1), Some(b'!' | b'?')) {
+            at = tag_end(bytes, lt + 2).map_or(bytes.len(), |end| end + 1);
+            continue;
+        }
+        if bytes.get(lt + 1) == Some(&b'/') {
+            at = tag_end(bytes, lt + 2).map_or(bytes.len(), |end| end + 1);
+            continue;
+        }
+        if !bytes.get(lt + 1).is_some_and(u8::is_ascii_alphabetic) {
+            at = lt + 1;
+            continue;
+        }
+        let mut name_end = lt + 2;
+        while name_end < bytes.len() && is_tag_name_byte(bytes[name_end]) {
+            name_end += 1;
+        }
+        let Some(close) = tag_end(bytes, name_end) else {
+            break;
+        };
+        let name = value[lt + 1..name_end].to_ascii_lowercase();
+        let mut slash = close;
+        while slash > name_end && bytes[slash - 1].is_ascii_whitespace() {
+            slash -= 1;
+        }
+        let self_closing = slash > name_end && bytes[slash - 1] == b'/';
+        let raw_text = RAW_TEXT_ELEMENTS.contains(&name.as_str());
+        if self_closing && !raw_text && !VOID_ELEMENTS.contains(&name.as_str()) {
+            let buffer = out.get_or_insert_with(|| String::with_capacity(value.len() + 16));
+            buffer.push_str(&value[flushed..slash - 1]);
+            buffer.push_str("></");
+            buffer.push_str(&name);
+            buffer.push('>');
+            flushed = close + 1;
+            at = close + 1;
+            continue;
+        }
+        at = close + 1;
+        if raw_text {
+            if name == "plaintext" {
+                break;
+            }
+            let needle = format!("</{name}");
+            at = match find_ascii_ci(bytes, at, needle.as_bytes()) {
+                Some(end) => tag_end(bytes, end + needle.len()).map_or(bytes.len(), |gt| gt + 1),
+                None => bytes.len(),
+            };
+        }
+    }
+    match out {
+        Some(mut buffer) => {
+            buffer.push_str(&value[flushed..]);
+            Cow::Owned(buffer)
+        }
+        None => Cow::Borrowed(value),
+    }
+}
+
+fn is_tag_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.')
+}
+
 /// Fragment parsing discards `<body>`, and with it the page-level `style`,
 /// `align` and `bgcolor` that many layouts rely on for centering. Keep them on
 /// a `div` that goes through the same attribute sanitization as any other.
@@ -734,7 +835,8 @@ fn body_as_div(value: &str) -> String {
 }
 
 pub(crate) fn sanitize(value: &str) -> Sanitized {
-    let value = body_as_div(value);
+    let value = expand_self_closing_tags(value);
+    let value = body_as_div(&value);
     let mut document = Html::parse_fragment(&value);
     let mut links = Vec::new();
     let mut data_images = Vec::new();

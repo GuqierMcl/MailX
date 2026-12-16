@@ -1246,7 +1246,85 @@ fn blockquote_type_cite_survives_so_quotes_can_be_recognized() {
     assert!(html.contains(r#"<blockquote type="cite">"#), "{html}");
     assert!(!html.contains("onclick"));
     // Bumped together with the sanitizer change so cached bodies are rebuilt.
-    assert_eq!(SANITIZER_VERSION, 9);
+    assert_eq!(SANITIZER_VERSION, 10);
+}
+
+#[test]
+fn self_closed_div_does_not_swallow_following_blocks() {
+    // The verification-code template marks its gradient divider with XML-style
+    // `<div .../>`; HTML keeps that div open, so every following block would be
+    // laid out inside a 3px box and clipped by the reader's scrolling root.
+    let html = rendered_html(concat!(
+        r#"<div style="width:800px">"#,
+        r#"<div style="height:3px; background-image:linear-gradient(to right,#c021d6,#0ef2dd)"/>"#,
+        r#"<div style="padding:16px 0;background:#F4F4F4">邮件验证码</div>"#,
+        r#"<div style="padding:0 37px">您好！验证码：<b>968258</b></div>"#,
+        r#"</div>"#,
+    ))
+    .sanitized_html
+    .unwrap();
+    let document = scraper::Html::parse_fragment(&html);
+    let divider = document
+        .tree
+        .root()
+        .descendants()
+        .find(|node| {
+            node.value().as_element().is_some_and(|element| {
+                element.name() == "div"
+                    && element
+                        .attr("style")
+                        .is_some_and(|style| style.contains("height:3px"))
+            })
+        })
+        .expect("divider kept");
+    assert!(
+        !divider.descendants().any(|node| {
+            node.value()
+                .as_text()
+                .is_some_and(|text| text.text.contains("968258"))
+        }),
+        "{html}"
+    );
+    let sibling = divider.next_sibling().expect("title follows divider");
+    assert!(
+        sibling.descendants().any(|node| {
+            node.value()
+                .as_text()
+                .is_some_and(|text| text.text.contains("邮件验证码"))
+        }),
+        "{html}"
+    );
+}
+
+#[test]
+fn self_closing_normalization_leaves_void_raw_text_and_attributes_alone() {
+    assert_eq!(
+        html::expand_self_closing_tags(concat!(
+            r#"<p title="<span/>">x<br/><img src="cid:a"/></p>"#,
+            r#"<style>.a:before { content: "<div/>"; }</style>"#,
+            r#"<script>if (a <b) { x = "<div/>"; }</script>"#,
+            r#"a<!-- <div/> -->b<textarea><div/></textarea>"#,
+            r#"<p>1 < 2</p>"#,
+        )),
+        concat!(
+            r#"<p title="<span/>">x<br/><img src="cid:a"/></p>"#,
+            r#"<style>.a:before { content: "<div/>"; }</style>"#,
+            r#"<script>if (a <b) { x = "<div/>"; }</script>"#,
+            r#"a<!-- <div/> -->b<textarea><div/></textarea>"#,
+            r#"<p>1 < 2</p>"#,
+        )
+    );
+    assert_eq!(
+        html::expand_self_closing_tags(r#"<div style="height:3px"/><p>x</p><DIV />"#),
+        r#"<div style="height:3px"></div><p>x</p><DIV ></div>"#
+    );
+    // A document whose self-closed divider stays empty keeps its content after it.
+    let html =
+        html::sanitize(r#"<div style="height:3px"/><div>正文</div><br/><img src="cid:a"/>"#).html;
+    assert!(html.contains("></div>"), "{html}");
+    assert!(html.contains("正文"), "{html}");
+    assert!(html.contains("<br>") && !html.contains("</br>"), "{html}");
+    assert!(!html.contains("</img>"), "{html}");
 }
 
 #[test]
