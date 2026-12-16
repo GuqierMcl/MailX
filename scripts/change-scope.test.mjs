@@ -57,131 +57,141 @@ describe("platformScope", () => {
 
 describe("hostScopes", () => {
   const cases = [
-    ["frontend-only", ["frontend/src/App.tsx"], { frontend: true, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: false }],
+    ["frontend-only", ["frontend/src/App.tsx"], { frontend: true, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: false, linuxInstallers: false }],
     [
       "frontend plus docs and website",
       ["frontend/src/features/mail/view.tsx", "docs/architecture/ui-design.md", "website/src/pages/en/index.astro"],
-      { frontend: true, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: false },
+      { frontend: true, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: false, linuxInstallers: false },
     ],
     [
       "shared core-rpc-client",
       ["frontend/src/lib/core-rpc-client.ts"],
-      { frontend: true, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: true, serverDocker: false },
+      { frontend: true, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: true, serverDocker: false, linuxInstallers: false },
     ],
     [
       "frontend/src/generated",
       ["frontend/src/generated/accounts.ts"],
-      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: true, serverDocker: false },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: true, serverDocker: false, linuxInstallers: false },
     ],
     [
       "locales",
       ["locales/en/notifications.json"],
-      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: true, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: true, serverDocker: true, linuxInstallers: false },
     ],
     [
       "branding",
       ["branding/logo.svg"],
-      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false, linuxInstallers: false },
     ],
     [
       "desktop-only",
       ["desktop/src/main.rs"],
-      { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false, linuxInstallers: false },
+    ],
+    [
+      "desktop tauri config",
+      ["desktop/tauri.conf.json"],
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false, linuxInstallers: true },
+    ],
+    [
+      "Linux installer builder script and Dockerfile",
+      ["scripts/build-linux-installers.sh", "scripts/lib/linux-builder.Dockerfile"],
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false, linuxInstallers: true },
     ],
     [
       "mcp-server and mcp-bridge",
       ["mcp-server/src/handler.rs", "mcp-bridge/src/main.rs"],
-      { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false, linuxInstallers: false },
     ],
     [
       "server-only",
       ["server/src/main.rs"],
-      { frontend: false, rust: true, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: true, linuxInstallers: false },
     ],
     [
       "Dockerfile, .dockerignore and compose.example.yaml",
       ["Dockerfile", ".dockerignore", "compose.example.yaml", "docs/architecture/web-server.md"],
-      { frontend: false, rust: true, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: true, linuxInstallers: false },
     ],
     [
       "server plus frontend",
       ["server/src/routes.rs", "frontend/src/App.tsx"],
-      { frontend: true, rust: true, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: true, linuxInstallers: false },
     ],
     [
       "mobile-ffi-only",
       ["mobile-ffi/src/lib.rs"],
-      { frontend: false, rust: true, desktopMatrix: false, mobileIos: true, mobileTs: false, serverDocker: false },
+      { frontend: false, rust: true, desktopMatrix: false, mobileIos: true, mobileTs: false, serverDocker: false, linuxInstallers: false },
     ],
     [
       "mobile-only",
       ["mobile/modules/mailx-core/ios/MailxCoreModule.swift", "docs/architecture/mobile.md"],
-      { frontend: false, rust: true, desktopMatrix: false, mobileIos: true, mobileTs: true, serverDocker: false },
+      { frontend: false, rust: true, desktopMatrix: false, mobileIos: true, mobileTs: true, serverDocker: false, linuxInstallers: false },
     ],
     [
       "mobile screen only",
       ["mobile/app/index.tsx"],
-      { frontend: false, rust: true, desktopMatrix: false, mobileIos: true, mobileTs: true, serverDocker: false },
+      { frontend: false, rust: true, desktopMatrix: false, mobileIos: true, mobileTs: true, serverDocker: false, linuxInstallers: false },
     ],
     [
       "core shared crate",
       ["core/src/lib.rs"],
-      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: true, linuxInstallers: false },
     ],
     [
       "host-rpc shared crate",
       ["host-rpc/src/accounts.rs"],
-      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: true, linuxInstallers: false },
     ],
     [
       "CI workflow",
       [".github/workflows/ci.yml"],
-      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: true, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: true, serverDocker: true, linuxInstallers: true },
     ],
     [
       "Cargo.lock and rust-toolchain.toml",
       ["Cargo.lock", "rust-toolchain.toml"],
-      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: true, linuxInstallers: true },
     ],
     [
       "package.json",
       ["package.json"],
-      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: true, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: true, serverDocker: true, linuxInstallers: false },
     ],
     [
       "bun.lock",
       ["bun.lock"],
-      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: true, linuxInstallers: false },
     ],
     [
       "Cargo.toml",
       ["Cargo.toml"],
-      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: true, linuxInstallers: false },
     ],
     [
       "non-platform script",
       ["scripts/check-change-scope.mjs"],
-      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false, linuxInstallers: false },
     ],
     [
       "unknown root code file",
       ["custom-crate/src/lib.rs"],
-      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: false },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: false, linuxInstallers: false },
     ],
     [
       "docs-only",
       ["README.md", "docs/architecture/overview.md"],
-      { frontend: false, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: false },
+      { frontend: false, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: false, linuxInstallers: false },
     ],
     [
       "site-only",
       ["website/src/pages/en/index.astro", "docs/guides/en/index.md"],
-      { frontend: false, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: false },
+      { frontend: false, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: false, linuxInstallers: false },
     ],
     [
       "no files (fail-safe)",
       [],
-      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: true, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: true, serverDocker: true, linuxInstallers: true },
     ],
   ];
   for (const [name, files, expected] of cases) {
@@ -226,7 +236,7 @@ describe("check-change-scope", () => {
     const far = commit();
     const farOut = run(`${near}...${far}`).stdout.toString();
     expect(farOut).toContain("platform=false\n");
-    expect(farOut).toContain("frontend=false\nrust=true\ndesktop_matrix=true\nmobile_ios=true\nmobile_ts=false\nserver_docker=true\n");
+    expect(farOut).toContain("frontend=false\nrust=true\ndesktop_matrix=true\nmobile_ios=true\nmobile_ts=false\nserver_docker=true\nlinux_installers=false\n");
   });
 
   test("CLI emits narrowed host scopes for frontend-only and server-only commits", () => {
@@ -237,12 +247,12 @@ describe("check-change-scope", () => {
     writeFileSync(join(dir, "frontend/src/App.tsx"), "export const a = 2;\n");
     const c2 = commit();
     expect(run(`${c1}...${c2}`).stdout.toString()).toContain(
-      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nfrontend=true\nrust=false\ndesktop_matrix=false\nmobile_ios=false\nmobile_ts=false\nserver_docker=false\n",
+      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nfrontend=true\nrust=false\ndesktop_matrix=false\nmobile_ios=false\nmobile_ts=false\nserver_docker=false\nlinux_installers=false\n",
     );
     writeFileSync(join(dir, "server/src/main.rs"), "fn main() {}\n");
     const c3 = commit();
     expect(run(`${c2}...${c3}`).stdout.toString()).toContain(
-      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nfrontend=false\nrust=true\ndesktop_matrix=false\nmobile_ios=false\nmobile_ts=false\nserver_docker=true\n",
+      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nfrontend=false\nrust=true\ndesktop_matrix=false\nmobile_ios=false\nmobile_ts=false\nserver_docker=true\nlinux_installers=false\n",
     );
   });
 

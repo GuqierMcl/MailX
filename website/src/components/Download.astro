@@ -28,7 +28,7 @@ const groups: { os: string; name: string; note: string; extra: string | null; co
     { id: 'windows-x64', label: t.windows.x64, download: find('windows-x64') },
     { id: 'windows-arm64', label: t.windows.arm64, download: find('windows-arm64') },
   ] }] },
-  { os: 'linux', name: t.linux.name, note: hasLinuxArm64 ? `${t.linux.ubuntuMinimum} ${t.linux.note}` : t.linux.note, extra: null, linkGroups: linuxArchitectures.map((arch) => ({
+  { os: 'linux', name: t.linux.name, note: hasLinuxArm64 ? `${t.linux.minimum} ${t.linux.note}` : t.linux.note, extra: null, linkGroups: linuxArchitectures.map((arch) => ({
     label: t.linux[arch],
     links: linuxFormats.map((format) => ({
       id: `${arch}-${format}`,

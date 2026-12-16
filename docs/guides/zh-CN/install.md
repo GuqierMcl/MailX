@@ -21,12 +21,13 @@ description: 在 macOS、Windows 和 Linux 上安装 MailX，并保持版本最�
 
 ### Linux
 
-64 位 Intel 或 AMD 处理器请选择 **x64**，64 位 ARM 处理器请选择 **ARM64**。可以在终端运行 `uname -m` 查看，输出 `x86_64` 对应 x64，`aarch64` 对应 ARM64。
+64 位 Intel、AMD、海光或兆芯处理器请选择 **x64**，64 位 ARM（鲲鹏、飞腾等）处理器请选择 **ARM64**。可以在终端运行 `uname -m` 查看，输出 `x86_64` 对应 x64，`aarch64` 对应 ARM64。
 
-请在下载页查看你的架构可用的安装格式，包括 **AppImage**、**deb**（Debian / Ubuntu）和 **rpm**（Fedora / openSUSE）。从提供 ARM64 安装包的版本起，Ubuntu 上两种架构均请使用 24.04 或更新版本。
+请在下载页查看你的架构可用的安装格式，支持 Ubuntu 22.04、Debian 12、Deepin 23、openKylin 2.0（银河麒麟 V11）或更新版本：
 
-- **AppImage**：下载后即可运行，支持在应用内直接更新。
-- **deb / rpm**：通过系统的软件包管理器安装；有新版本时会收到提醒，需要手动下载安装。
+- **AppImage**：下载后即可直接运行，支持在应用内自动更新；自带网页渲染运行时，也适合软件源缺少对应依赖包的发行版。若系统未预装 FUSE 2 导致双击无反应，可先安装 `libfuse2`，或在终端附加 `--appimage-extract-and-run` 参数启动。
+- **deb**：适合 Debian、Ubuntu、Deepin、openKylin 等系统，安装时系统软件包管理器会校验最低系统版本要求；有新版本时会收到提醒，需要手动下载安装。
+- **rpm**：适合 Fedora、openSUSE，以及提供新版桌面网页组件的 openEuler 24.03、龙蜥 Anolis OS 23 等系统；安装时软件包管理器会校验依赖，有新版本时需要手动下载安装。
 
 ## 保持更新
 

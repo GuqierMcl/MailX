@@ -12,6 +12,7 @@ if [[ $# -lt 2 || $# -gt 3 || $(uname -s) != Linux ]]; then
   exit 2
 fi
 
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 appdir=$(realpath "$1")
 mkdir -p "$2"
 evidence=$(realpath "$2")
@@ -31,70 +32,7 @@ library_path="$appdir/usr/lib:$appdir/usr/lib/$multiarch:$appdir/lib:$appdir/lib
 
 # Inspect GNU version requirements, not strings or version definitions (which
 # advertise what a library provides rather than what it needs from glibc).
-python3 - "$appdir" "$elf_machine" "${3:-}" > "$evidence/glibc.json" <<'PY'
-import json
-import pathlib
-import re
-import subprocess
-import sys
-
-appdir = pathlib.Path(sys.argv[1])
-expected_machine = sys.argv[2]
-files = [(path, str(path.relative_to(appdir))) for path in appdir.rglob("*")
-         if path.is_file() and not path.is_symlink()]
-if sys.argv[3]:
-    files.append((pathlib.Path(sys.argv[3]), "@AppImage-runtime"))
-records = []
-errors = []
-limit = (2, 39)
-highest = None
-for path, name in sorted(files, key=lambda item: item[1]):
-    with path.open("rb") as stream:
-        if stream.read(4) != b"\x7fELF":
-            continue
-    result = subprocess.run(["readelf", "--file-header", "--version-info", "--wide", str(path)],
-                            capture_output=True, text=True, env={"LC_ALL": "C"})
-    if result.returncode:
-        errors.append({"file": name, "error": result.stderr})
-        continue
-    in_needs = False
-    has_needs = False
-    machine = None
-    versions = set()
-    for line in result.stdout.splitlines():
-        if line.lstrip().startswith("Machine:"):
-            machine = line.split(":", 1)[1].strip()
-        if line.startswith("Version "):
-            in_needs = line.startswith("Version needs section")
-            has_needs |= in_needs
-        if in_needs:
-            versions.update(re.findall(r"\bName: (GLIBC_[A-Za-z0-9_.]+)", line))
-    if machine != expected_machine:
-        errors.append({"file": name, "error": f"Expected {expected_machine} ELF, got {machine}"})
-    dynamic = subprocess.run(["readelf", "--dynamic", "--wide", str(path)],
-                             capture_output=True, text=True, env={"LC_ALL": "C"})
-    if dynamic.returncode or ("(VERNEED)" in dynamic.stdout and not has_needs):
-        errors.append({"file": name, "error": "Cannot inspect ELF version-needs table"})
-    for version in versions:
-        suffix = version.removeprefix("GLIBC_")
-        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", suffix):
-            errors.append({"file": name, "error": "Unknown glibc requirement: " + version})
-            continue
-        numeric = tuple(map(int, suffix.split(".")))
-        if highest is None or numeric > highest:
-            highest = numeric
-        if numeric > limit:
-            errors.append({"file": name, "error": "Above Ubuntu 24.04 baseline: " + version})
-    records.append({"file": name, "machine": machine, "required_versions": sorted(versions)})
-if not records:
-    errors.append({"error": "No ELF files were checked"})
-print(json.dumps({"ok": not errors, "maximum_allowed": "GLIBC_2.39",
-                  "highest_required": "GLIBC_" + ".".join(map(str, highest)) if highest else None,
-                  "elf_files_checked": len(records), "errors": errors,
-                  "files": records}, indent=2))
-if errors:
-    raise SystemExit("AppImage ELF architecture or glibc verification failed; see glibc.json")
-PY
+python3 "$script_dir/lib/check-linux-elf.py" "$appdir" "$elf_machine" "${3:-}" > "$evidence/glibc.json"
 
 for name in "${libraries[@]}"; do
   library="$appdir/usr/lib/$name"
