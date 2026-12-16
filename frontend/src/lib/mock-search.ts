@@ -1,44 +1,85 @@
 import type { EmailDetail, SnippetSegment } from '@/generated/accounts'
+import { foldCodePoint, tokenizeSearchQuery } from '@/features/mail/search-highlight'
 
 /** Same limits as the core's local search. */
 export const MAX_SEARCH_TERMS = 16
 export const MAX_SEARCH_CHARS = 256
 
+function foldSearchText(text: string): string {
+  return Array.from(text).map(foldCodePoint).join('')
+}
+
 /**
  * Browser-preview twin of the core's query parsing: whitespace-separated terms that
- * must all match, double quotes group a phrase. `null` means the text breaks a limit.
+ * must all match, double quotes group a phrase, full-width ASCII folds to half-width.
+ * `null` means the text breaks a limit.
  */
 export function parseSearchTerms(text: string): string[] | null {
-  if ([...text].length > MAX_SEARCH_CHARS) return null
-  const terms = [...text.matchAll(/"([^"]*)"|(\S+)/g)]
-    .map((match) => (match[1] ?? match[2]).replace(/"/g, '').trim().toLowerCase())
-    .filter(Boolean)
-  return terms.length > MAX_SEARCH_TERMS ? null : terms
+  const trimmed = text.trim()
+  if (!trimmed) return []
+  if ([...trimmed].length > MAX_SEARCH_CHARS) return null
+  const raw = tokenizeSearchQuery(trimmed)
+  if (raw.length > MAX_SEARCH_TERMS) return null
+  return raw.map(foldSearchText).filter(Boolean)
 }
 
 const SNIPPET_RADIUS = 24
 
-function snippetAround(text: string, terms: string[]): SnippetSegment[] | null {
+function snippetAround(text: string, centerTerms: string[], markTerms: string[]): SnippetSegment[] | null {
   const flat = text.replace(/\s+/g, ' ')
-  const lower = flat.toLowerCase()
-  const first = terms.map((term) => lower.indexOf(term)).filter((index) => index >= 0).sort((a, b) => a - b)[0]
-  if (first === undefined) return null
-  const start = Math.max(0, first - SNIPPET_RADIUS)
-  const end = Math.min(flat.length, first + SNIPPET_RADIUS * 2)
-  const window = flat.slice(start, end)
-  const windowLower = lower.slice(start, end)
-  const hits = new Array<boolean>(window.length).fill(false)
-  for (const term of terms) {
-    for (let at = windowLower.indexOf(term); at >= 0; at = windowLower.indexOf(term, at + term.length)) hits.fill(true, at, at + term.length)
+  const chars = Array.from(flat)
+  const folded = chars.map(foldCodePoint)
+  const needles = centerTerms.map((term) => Array.from(term)).filter((n) => n.length > 0)
+  let first = -1
+  for (const needle of needles) {
+    if (needle.length > folded.length) continue
+    for (let i = 0; i <= folded.length - needle.length; i++) {
+      let ok = true
+      for (let k = 0; k < needle.length; k++) {
+        if (folded[i + k] !== needle[k]) {
+          ok = false
+          break
+        }
+      }
+      if (ok) {
+        if (first < 0 || i < first) first = i
+        break
+      }
+    }
   }
+  if (first < 0) return null
+
+  const start = Math.max(0, first - SNIPPET_RADIUS)
+  const end = Math.min(chars.length, first + SNIPPET_RADIUS * 2)
+  const windowChars = chars.slice(start, end)
+  const windowFolded = folded.slice(start, end)
+  const hits = new Uint8Array(windowChars.length)
+  for (const term of markTerms) {
+    const needle = Array.from(term)
+    if (needle.length === 0 || needle.length > windowFolded.length) continue
+    for (let i = 0; i <= windowFolded.length - needle.length; i++) {
+      let ok = true
+      for (let k = 0; k < needle.length; k++) {
+        if (windowFolded[i + k] !== needle[k]) {
+          ok = false
+          break
+        }
+      }
+      if (ok) hits.fill(1, i, i + needle.length)
+    }
+  }
+
   const segments: SnippetSegment[] = []
-  for (let index = 0; index < window.length; index++) {
-    const last = segments.at(-1)
-    if (last && last.hit === hits[index]) last.text += window[index]
-    else segments.push({ text: window[index], hit: hits[index] })
+  let runStart = 0
+  while (runStart < windowChars.length) {
+    const isHit = hits[runStart] === 1
+    let runEnd = runStart + 1
+    while (runEnd < windowChars.length && (hits[runEnd] === 1) === isHit) runEnd++
+    segments.push({ text: windowChars.slice(runStart, runEnd).join(''), hit: isHit })
+    runStart = runEnd
   }
   if (start > 0) segments.unshift({ text: '…', hit: false })
-  if (end < flat.length) segments.push({ text: '…', hit: false })
+  if (end < chars.length) segments.push({ text: '…', hit: false })
   return segments
 }
 
@@ -48,17 +89,26 @@ function snippetAround(text: string, terms: string[]): SnippetSegment[] | null {
  */
 export function matchEmail(email: EmailDetail, terms: string[]): { matched: boolean; snippet: SnippetSegment[] | null } {
   const { summary } = email
-  const header = [
-    summary.subject, summary.preview,
-    summary.from.name ?? '', summary.from.address,
+  // Fold each field before joining with '\n' so phrases never match across field boundaries.
+  const headerFields = [
+    summary.subject,
+    summary.preview,
+    summary.from.name ?? '',
+    summary.from.address,
     ...[...email.to, ...email.cc].flatMap((person) => [person.name ?? '', person.address]),
-  ].join('\n').toLowerCase()
+  ].map(foldSearchText)
   const body = (email.body?.text ?? '').replace(/\s+/g, ' ')
-  const attachments = email.attachments.map((attachment) => attachment.filename).join('\n')
-  const deep = `${body}\n${attachments}`.toLowerCase()
-  const matched = terms.every((term) => header.includes(term) || deep.includes(term))
+  const attachmentNames = email.attachments.map((attachment) => attachment.filename)
+  const deepFields = [body, ...attachmentNames].map(foldSearchText)
+  const matched = terms.every((term) => headerFields.some((f) => f.includes(term)) || deepFields.some((f) => f.includes(term)))
   if (!matched) return { matched, snippet: null }
-  const missing = terms.filter((term) => !header.includes(term))
+  const missing = terms.filter((term) => !headerFields.some((f) => f.includes(term)))
   if (missing.length === 0) return { matched, snippet: null }
-  return { matched, snippet: snippetAround(body, missing) ?? snippetAround(attachments, missing) }
+  const bodySnippet = snippetAround(body, missing, terms)
+  if (bodySnippet) return { matched, snippet: bodySnippet }
+  for (const name of attachmentNames) {
+    const attachmentSnippet = snippetAround(name, missing, terms)
+    if (attachmentSnippet) return { matched, snippet: attachmentSnippet }
+  }
+  return { matched, snippet: null }
 }

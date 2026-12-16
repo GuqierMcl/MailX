@@ -52,6 +52,28 @@ describe('mock search matching', () => {
     expect(named.snippet?.find((s) => s.hit)?.text).toBe('报价')
   })
 
+  it('folds full-width ASCII and marks all query terms present in a body snippet', () => {
+    const terms = parseSearchTerms('Ｑ４ 合同')!
+    expect(terms).toEqual(['q4', '合同'])
+    const result = matchEmail(
+      detail({ subject: 'Q4 汇总', body: '关于 Q4 项目的两份合同：主合同已签。' }),
+      terms,
+    )
+    expect(result.matched).toBe(true)
+    expect(result.snippet?.filter((s) => s.hit).map((s) => s.text)).toEqual(['Q4', '合同', '合同'])
+  })
+
+  it('matches Rust quote-toggle tokenization and never matches quoted phrases across field boundaries', () => {
+    expect(parseSearchTerms('"foo bar')).toEqual(['foo bar'])
+    expect(parseSearchTerms('foo"bar baz"qux')).toEqual(['foo', 'bar baz', 'qux'])
+    expect(
+      matchEmail(detail({ subject: 'Alpha', preview: 'Beta', body: '' }), parseSearchTerms('"alpha beta"')!).matched,
+    ).toBe(false)
+    expect(
+      matchEmail(detail({ body: 'gamma', attachment: 'delta.pdf' }), parseSearchTerms('"gamma delta"')!).matched,
+    ).toBe(false)
+  })
+
   it('is served by the mock client with the indexed count', async () => {
     const client = createMockClient()
     const all = await client.listEmails({ limit: 500 } as never)

@@ -436,6 +436,75 @@ fn snippets_split_on_markers_and_skip_header_only_hits() {
     assert_eq!(segments[2].text, format!("{}…", "后".repeat(40)));
 }
 
+#[test]
+fn snippets_mark_repeated_short_terms_and_mixed_long_plus_short_terms() {
+    let (_directory, mut store) = open();
+    add_message(&store.db, "m1", 1, "报销");
+    add_message(&store.db, "m2", 2, "Updates");
+    commit_body(
+        &mut store,
+        "m1",
+        "报销单已提交，附第一张发票与第二张发票。",
+        None,
+    );
+    commit_body(
+        &mut store,
+        "m2",
+        "Project alpha 发票已确认并归档，project 阶段总结见附件。",
+        None,
+    );
+    let ids = vec!["m1".to_owned(), "m2".to_owned()];
+
+    // Multiple short terms & repeated hits inside the same window are all marked.
+    let multi_short = parse_query("发票 报销").unwrap().unwrap();
+    let segments = &store.search_snippets(&multi_short, &ids).unwrap()["m1"];
+    let hits: Vec<&str> = segments
+        .iter()
+        .filter(|s| s.hit)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(hits, vec!["报销", "发票", "发票"]);
+
+    // Mixed long + short query marks both FTS5 long hits and 1-2 char short hits.
+    let mixed = parse_query("project 发票").unwrap().unwrap();
+    let segments = &store.search_snippets(&mixed, &ids).unwrap()["m2"];
+    let hits: Vec<&str> = segments
+        .iter()
+        .filter(|s| s.hit)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert!(
+        hits.iter().any(|h| h.eq_ignore_ascii_case("project")),
+        "{hits:?}"
+    );
+    assert!(hits.contains(&"发票"), "{hits:?}");
+
+    // Adjacent long + short hits coalesce into one contiguous hit segment.
+    add_message(&store.db, "m3", 3, "Adjacent");
+    commit_body(&mut store, "m3", "查看 project发票 详情", None);
+    let adjacent = &store.search_snippets(&mixed, &["m3".to_owned()]).unwrap()["m3"];
+    assert!(
+        adjacent
+            .iter()
+            .any(|s| s.hit && s.text.eq_ignore_ascii_case("project发票")),
+        "{adjacent:?}"
+    );
+
+    // Long term hitting only subject falls back cleanly to short_snippet on body, including full-width ASCII.
+    add_message(&store.db, "m4", 4, "Quarterly Roadmap");
+    commit_body(&mut store, "m4", "请确认 Ｑ４ 进度与 Q4 交付。", None);
+    let subject_long_body_short = parse_query("roadmap q4").unwrap().unwrap();
+    let fallback = &store
+        .search_snippets(&subject_long_body_short, &["m4".to_owned()])
+        .unwrap()["m4"];
+    let fallback_hits: Vec<&str> = fallback
+        .iter()
+        .filter(|s| s.hit)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(fallback_hits, vec!["Q4", "Q4"]);
+}
+
 const LOCAL_FIXTURE: &str = "
     INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
         snapshot_hash, snapshot_size, envelope, subject, recipients_preview, recipient_count,
