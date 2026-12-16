@@ -414,6 +414,50 @@ impl EwsClient {
         soap::check(&response, "DeleteItemResponseMessage")
     }
 
+    pub(crate) async fn create_folder(
+        &mut self,
+        parent_id: Option<&str>,
+        name: &str,
+    ) -> Result<String, EwsError> {
+        let response = self
+            .http
+            .post("CreateFolder", soap::create_folder(parent_id, name))
+            .await?;
+        soap::parse_created_folder(&response)
+    }
+
+    pub(crate) async fn rename_folder(
+        &mut self,
+        folder_id: &str,
+        name: &str,
+    ) -> Result<(), EwsError> {
+        let response = self
+            .http
+            .post("UpdateFolder", soap::rename_folder(folder_id, name))
+            .await?;
+        soap::check(&response, "UpdateFolderResponseMessage")
+    }
+
+    pub(crate) async fn delete_folder(
+        &mut self,
+        folder_id: &str,
+        permanent: bool,
+    ) -> Result<(), EwsError> {
+        let response = self
+            .http
+            .post("DeleteFolder", soap::delete_folder(folder_id, permanent))
+            .await?;
+        soap::check(&response, "DeleteFolderResponseMessage")
+    }
+
+    pub(crate) async fn empty_folder(&mut self, folder_id: &str) -> Result<(), EwsError> {
+        let response = self
+            .http
+            .post("EmptyFolder", soap::empty_folder(folder_id))
+            .await?;
+        soap::check(&response, "EmptyFolderResponseMessage")
+    }
+
     pub(crate) async fn send(
         &mut self,
         mime: &[u8],

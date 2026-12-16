@@ -1,6 +1,6 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "bodyFetchFailed" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncRecoveryKeyInvalid" | "syncRecoveryKeyVaultMismatch" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncResourceNotFound" | "syncDirectoryMissing" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "openPgpNoKeys" | "openPgpKeyTooLarge" | "openPgpPassphraseRequired" | "openPgpWrongPassphrase" | "openPgpNoSecretKey" | "openPgpDecryptFailed" | "openPgpLookupFailed" | "openPgpRecipientKeyMissing" | "openPgpSenderKeyMissing" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "bodyFetchFailed" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "protocol" | "folderUnavailable" | "folderAlreadyExists" | "folderRejected" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncRecoveryKeyInvalid" | "syncRecoveryKeyVaultMismatch" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncResourceNotFound" | "syncDirectoryMissing" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "openPgpNoKeys" | "openPgpKeyTooLarge" | "openPgpPassphraseRequired" | "openPgpWrongPassphrase" | "openPgpNoSecretKey" | "openPgpDecryptFailed" | "openPgpLookupFailed" | "openPgpRecipientKeyMissing" | "openPgpSenderKeyMissing" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
 export type AppError = { code: ErrorCode, message: string, field: string | null,
 /**
@@ -357,7 +357,18 @@ snoozedCount?: number,
 /**
  * Actively snoozed unread messages of this inbox (`None` when 0 or non-inbox).
  */
-snoozedUnreadCount?: number, };
+snoozedUnreadCount?: number,
+/**
+ * `true` when child folders cannot be created under this folder (such as
+ * IMAP `\NoInferiors`, flat servers without a hierarchy delimiter, Trash,
+ * or provider-managed root containers).
+ */
+noInferiors?: boolean,
+/**
+ * `true` when a `FolderRole::Other` folder is provider-managed and must
+ * not be renamed or deleted (for example Gmail's `[Gmail]` container).
+ */
+systemProtected?: boolean, };
 
 export type MailAddress = { name: string | null, address: string, };
 
@@ -1383,6 +1394,21 @@ export type LocalFolderDeletion = { folderId: string,
  * Present messages moved into Trash (their ids and bodies are unchanged).
  */
 movedMessages: number, trashFolderId: string, };
+
+export type DeleteFolderStrategy = "moveToTrash" | "permanent";
+
+export type FolderDeletion = { folderId: string,
+/**
+ * All deleted folder ids in the subtree, including `folder_id`.
+ */
+deletedFolderIds: Array<string>,
+/**
+ * Messages moved into Trash before removing the folder (0 for permanent
+ * deletion or providers whose folder delete preserves messages).
+ */
+movedMessages: number, trashFolderId: string | null, };
+
+export type FolderEmptyOutcome = { folderId: string, deletedCount: number, };
 
 export type LocalFolderSave = {
 /**

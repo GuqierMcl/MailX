@@ -48,13 +48,15 @@ SMTP 接受发送后保留本机快照，IMAP 同步到服务器副本后再对�
 | `policy_key` | 标识当前兼容策略及版本，判断缓存头部是否需要重新处理 |
 | `extra_header_fields` | 声明标准邮件头之外需要获取的字段，由既有 IMAP 头部通道按账号路由读取 |
 | `original_message_id` | 从已获取的头部提取并校验原始邮件标识；没有确定证据时返回空 |
+| `folder_delete_preserves_messages` | 标识该服务商删除 IMAP 文件夹是否仅移除标签而保留原邮件（默认 `false`；Gmail 为 `true`） |
+| `is_protected_namespace_folder` | 标识服务商托管命名空间容器（如 `[Gmail]` / `[Google Mail]` 及其子路径），禁止在其下建子目录、重命名或删除 |
 | 会话线索（`In-Reply-To`、`References`） | 不是服务商扩展点：这两个标准头部属于所有端点的基础头部集合，由 `parse_header` 解析后随头部入库，供会话归并使用（`storage/conversations.rs`）。引入时两种策略的 `policy_key` 都升到 v2（`default:v2`、`qq:v2`），已缓存邮件因此按下文补抓一次；归并只在同一账号内进行，不依据服务商品牌分支 |
 
 策略根据实际 IMAP 连接端点选择。未知端点采用标准默认实现，不请求服务商扩展头部，也不启用其他服务商的规则；不能只凭账号邮箱后缀、UI 的 `providerId` 或用户选择的图标启动兼容行为。
 
 iCloud 预设的 `imap.mail.me.com` 端点当前沿用标准默认策略，以原生 `Message-ID` 对账；没有已验证的 iCloud 专属身份规则，也未建立空的 iCloud 兼容模块。iCloud 无匹配时省略 SEARCH 响应，由上文的通用规则处理。若真实账号显示出协议或副本差异，再按本页边界补充证据与适配，不能将品牌分支散入同步、发送或存储主流程。
 
-Gmail 预设的 `imap.gmail.com` 端点同样沿用标准默认策略。Gmail 以标签模拟文件夹，同一封邮件可出现在多个 IMAP 文件夹，删除、归档和已发送副本的实际语义尚待真实账号验证；有证据后再按本页边界决定是否增加兼容规则，见 [Gmail 接入评估](../reference/gmail-integration.md#待验证的-gmail-语义)。
+Gmail 模块位于 `core/src/providers/gmail.rs`，仅对实际 IMAP 主机名精确等于 `imap.gmail.com` 或 `imap.googlemail.com` 的账号启用（不区分 ASCII 大小写），头部 `policy_key` 仍保持 `default:v2`（不触发既有缓存重抓）。Gmail 以标签模拟文件夹，模块通过 `folder_delete_preserves_messages() = true` 声明删除用户文件夹时仅移除标签而无需先把邮件移入 `[Gmail]/Trash`（邮件保留在 All Mail 中），并通过 `is_protected_namespace_folder` 保护 `[Gmail]` 与 `[Google Mail]` 命名空间容器及其系统子路径不被用户新建子目录、重命名或删除；其余删除、归档和已发送副本语义持续按真实账号验证演进，见 [Gmail 接入评估](../reference/gmail-integration.md#待验证的-gmail-语义)。
 
 ### 3.2 QQ 邮箱
 

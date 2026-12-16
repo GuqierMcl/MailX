@@ -1,0 +1,13 @@
+import type { Account } from '@/generated/accounts'
+
+/** Whether an account supports creating, renaming, and deleting remote server folders. */
+export function canManageRemoteFolders(account: Account | undefined): boolean {
+  return Boolean(account && ('imap' in account || 'ews' in account))
+}
+
+/** Whether an account connects to Gmail IMAP where deleting a folder removes only its label. */
+export function isGmailAccount(account: Account | undefined): boolean {
+  if (!account || !('imap' in account)) return false
+  const host = account.imap.host.trim().toLowerCase()
+  return host === 'imap.gmail.com' || host === 'imap.googlemail.com'
+}

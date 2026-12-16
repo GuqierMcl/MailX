@@ -262,6 +262,7 @@ async fn default_grant_exposes_organizing_and_reports_safe_per_field_failures() 
         "mailx_mail_flags",
         "mailx_mail_archive",
         "mailx_mail_move",
+        "mailx_mail_folder_create",
         "mailx_accounts_refresh_sync",
         "mailx_show_in_app",
     ] {
@@ -271,6 +272,8 @@ async fn default_grant_exposes_organizing_and_reports_safe_per_field_failures() 
         "mailx_delete_emails",
         "mailx_send_draft",
         "mailx_get_grant_scope",
+        "mailx_mail_folder_delete",
+        "mailx_mail_folder_empty",
     ] {
         assert!(!tools.iter().any(|tool| tool.name == name), "{name}");
     }

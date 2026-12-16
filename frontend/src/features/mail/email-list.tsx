@@ -9,6 +9,7 @@ import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   CheckmarkSquare02Icon,
+  Delete02Icon,
   InboxIcon,
   MailOpen01Icon,
   MoreHorizontalIcon,
@@ -215,6 +216,8 @@ type EmailListProps = Pick<
   selection?: ListSelection
   /** What the selection header does with the picked messages. */
   selectionActions?: SelectionActions
+  /** Header action to empty a single Trash or Junk folder. */
+  emptyFolderAction?: { label: string; disabled?: boolean; onTrigger: () => void }
   /** Current tag when showing a local tag view (shows colored dot + total count and hides this tag on rows). */
   activeTag?: MailTag | null
   /** Local tags catalog for list row micro-pills and right-click tagging. */
@@ -235,7 +238,7 @@ const HEADER_FOLD_SELECT_WIDTH = 340
 
 export function EmailList(props: EmailListProps) {
   useTranslation()
-  const { title, account, accountName, contact, categoryHeading, focusedInboxControl, activeTag, filter, onFilterChange, selection, selectionActions, sentView = false, blockedView = false, emails } = props
+  const { title, account, accountName, contact, categoryHeading, focusedInboxControl, activeTag, filter, onFilterChange, selection, selectionActions, emptyFolderAction, sentView = false, blockedView = false, emails } = props
   const headerRef = useRef<HTMLDivElement>(null)
   const [headerWidth, setHeaderWidth] = useState(0)
 
@@ -257,11 +260,13 @@ export function EmailList(props: EmailListProps) {
   const hasAccountSubtitle = Boolean(account || accountName)
   const showPriorityFilter = !sentView && !blockedView && !categoryHeading && !activeTag
   const hasCategoryActions = Boolean(categoryHeading && !contact && (categoryHeading.onMarkAllRead || categoryHeading.onArchiveAll))
+  const hasEmptyFolderAction = Boolean(emptyFolderAction && !contact && !categoryHeading)
   const canEnterSelection = Boolean(selection && selectionActions)
   // `headerWidth === 0` (jsdom / before layout): keep all buttons inline.
   const foldCategoryActions = hasCategoryActions && headerWidth > 0 && headerWidth < HEADER_FOLD_CATEGORY_ACTIONS_WIDTH
+  const foldEmptyFolder = hasEmptyFolderAction && headerWidth > 0 && headerWidth < HEADER_FOLD_CATEGORY_ACTIONS_WIDTH
   const foldSelect = canEnterSelection && headerWidth > 0 && headerWidth < HEADER_FOLD_SELECT_WIDTH
-  const hasHeaderOverflow = foldCategoryActions || foldSelect
+  const hasHeaderOverflow = foldCategoryActions || foldEmptyFolder || foldSelect
   const markAllReadDisabled = Boolean(categoryHeading && categoryHeading.countsKnown !== false && categoryHeading.unreadCount === 0)
   const hasSelectableEmails = emails.some((email) => !email.senderGroup && !email.categoryGroup)
   useSelectionKeys(headerRef, selection, selectionActions, hasSelectableEmails)
@@ -375,6 +380,19 @@ export function EmailList(props: EmailListProps) {
                   )}
                 </>
               )}
+              {!foldEmptyFolder && hasEmptyFolderAction && emptyFolderAction && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="px-2 text-xs text-destructive hover:text-destructive"
+                  disabled={emptyFolderAction.disabled}
+                  onClick={emptyFolderAction.onTrigger}
+                >
+                  <HugeiconsIcon icon={Delete02Icon} className="size-3.5" aria-hidden />
+                  <span>{emptyFolderAction.label}</span>
+                </Button>
+              )}
               {!foldSelect && selection && selectionActions && (
                 <Button variant="ghost" size="sm" onClick={selection.enter}>{t('mail:select')}</Button>
               )}
@@ -415,7 +433,17 @@ export function EmailList(props: EmailListProps) {
                         )}
                       </>
                     )}
-                    {foldCategoryActions && foldSelect && <DropdownMenuSeparator />}
+                    {foldEmptyFolder && emptyFolderAction && (
+                      <DropdownMenuItem
+                        variant="destructive"
+                        disabled={emptyFolderAction.disabled}
+                        onClick={emptyFolderAction.onTrigger}
+                      >
+                        <HugeiconsIcon icon={Delete02Icon} />
+                        <span>{emptyFolderAction.label}</span>
+                      </DropdownMenuItem>
+                    )}
+                    {(foldCategoryActions || foldEmptyFolder) && foldSelect && <DropdownMenuSeparator />}
                     {foldSelect && selection && selectionActions && (
                       <DropdownMenuItem onClick={selection.enter}>
                         <HugeiconsIcon icon={CheckmarkSquare02Icon} />

@@ -53,6 +53,7 @@ mod draft_bodies;
 mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 mod flags;
+mod folders;
 mod local_files;
 mod oauth;
 mod openpgp;

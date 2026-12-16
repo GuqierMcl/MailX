@@ -1,9 +1,13 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { Add01Icon } from '@hugeicons/core-free-icons'
 import type { Folder } from '@/generated/accounts'
 import { t } from '@/i18n'
+import { Button } from '@/components/ui/button'
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { buildFolderTree, type FolderNode } from './folder-tree'
+import { FolderNameDialog } from './folder-dialogs'
 import { folderLabel } from './mailbox'
 import { ROLE_ICONS } from './sidebar-shared'
 import { loadRecentTargets, moveTargets, type MoveAbility, type MoveRequest } from './use-move-email'
@@ -15,6 +19,8 @@ type MoveToFolderDialogProps = {
   ability: MoveAbility
   onPick: (folder: Folder) => void
   onCancel: () => void
+  /** Creates a new folder for the messages' account and picks it immediately. */
+  onCreateFolder?: (name: string) => Promise<Folder>
 }
 
 /** The folder tree in display order, each with its depth; containers that cannot take mail stay as headings. */
@@ -34,8 +40,9 @@ function emptyTargetsText(ability: MoveAbility): string {
  * first, then its whole folder tree. Type to filter, arrows to choose, Enter to
  * move, Esc to close. See `useMoveEmail`.
  */
-export function MoveToFolderDialog({ request, folders, ability, onPick, onCancel }: MoveToFolderDialogProps) {
+export function MoveToFolderDialog({ request, folders, ability, onPick, onCancel, onCreateFolder }: MoveToFolderDialogProps) {
   useTranslation()
+  const [creating, setCreating] = useState(false)
   const items = request?.items.filter((item) => !item.localOnly) ?? []
   const accountId = items[0]?.accountId ?? ''
   const accountFolders = folders.filter((folder) => folder.accountId === accountId)
@@ -61,31 +68,60 @@ export function MoveToFolderDialog({ request, folders, ability, onPick, onCancel
     </CommandItem>
   )
   return (
-    <CommandDialog
-      open={request !== null}
-      onOpenChange={(open) => { if (!open) onCancel() }}
-      title={t('mail:moveToTitle', { count: items.length })}
-      description={t('mail:moveToDescription')}
-      className="sm:max-w-md"
-    >
-      {/* Match folder names only, never the internal ids in item values. */}
-      <Command loop filter={(_value, search, keywords) => {
-        const query = search.trim().toLowerCase()
-        return !query || keywords?.some((keyword) => keyword.toLowerCase().includes(query)) ? 1 : 0
-      }}>
-        <CommandInput placeholder={t('mail:moveToSearch')} />
-        <CommandList>
-          <CommandEmpty>{targets.size === 0 ? emptyTargetsText(ability) : t('mail:moveToNoFolder')}</CommandEmpty>
-          {recent.length > 0 && (
-            <CommandGroup heading={t('mail:moveToRecent')}>
-              {recent.map((folder) => row(folder, 0, 'recent'))}
+    <>
+      <CommandDialog
+        open={request !== null && !creating}
+        onOpenChange={(open) => { if (!open && !creating) onCancel() }}
+        title={t('mail:moveToTitle', { count: items.length })}
+        description={t('mail:moveToDescription')}
+        className="sm:max-w-md"
+      >
+        {/* Match folder names only, never the internal ids in item values. */}
+        <Command loop filter={(_value, search, keywords) => {
+          const query = search.trim().toLowerCase()
+          return !query || keywords?.some((keyword) => keyword.toLowerCase().includes(query)) ? 1 : 0
+        }}>
+          <CommandInput placeholder={t('mail:moveToSearch')} />
+          <CommandList>
+            <CommandEmpty>{targets.size === 0 ? emptyTargetsText(ability) : t('mail:moveToNoFolder')}</CommandEmpty>
+            {recent.length > 0 && (
+              <CommandGroup heading={t('mail:moveToRecent')}>
+                {recent.map((folder) => row(folder, 0, 'recent'))}
+              </CommandGroup>
+            )}
+            <CommandGroup heading={t('mail:moveToAll')}>
+              {tree.map(({ folder, depth }) => row(folder, depth, 'all'))}
             </CommandGroup>
+          </CommandList>
+          {onCreateFolder && (
+            <div className="flex items-center border-t border-border/60 p-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="w-full justify-start gap-2 font-normal"
+                onClick={() => setCreating(true)}
+              >
+                <HugeiconsIcon icon={Add01Icon} strokeWidth={2} className="size-4 text-muted-foreground" />
+                <span>{t('mail:moveToNewFolder')}</span>
+              </Button>
+            </div>
           )}
-          <CommandGroup heading={t('mail:moveToAll')}>
-            {tree.map(({ folder, depth }) => row(folder, depth, 'all'))}
-          </CommandGroup>
-        </CommandList>
-      </Command>
-    </CommandDialog>
+        </Command>
+      </CommandDialog>
+      {creating && onCreateFolder && (
+        <FolderNameDialog
+          open
+          title={t('mail:folderCreateTitle')}
+          submitLabel={t('mail:folderCreateSubmit')}
+          onClose={() => setCreating(false)}
+          onSubmit={async (name) => {
+            const created = await onCreateFolder(name)
+            setCreating(false)
+            onPick(created)
+          }}
+        />
+      )}
+    </>
   )
 }

@@ -32,6 +32,9 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
       if (field === 'template.subject') return t('settings:templatesSubjectInvalid')
       if (field === 'templates.limit') return t('settings:templatesLimit')
       if (field === 'scheduledAt') return t('composer:schedule.pastError')
+      if (field === 'folder.name') return t('mail:folderNameInvalid')
+      if (field === 'folder.delimiter') return t('mail:folderNameContainsDelimiter')
+      if (field === 'folder.duplicate') return t('errors:folderAlreadyExists')
     }
     if (context === 'account' && code === 'notFound') return t('errors:accountNotFound')
     // Only controlled catalog entries can be shown, never raw IPC/OS error text.

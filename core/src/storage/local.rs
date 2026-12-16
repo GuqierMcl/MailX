@@ -10,7 +10,10 @@ use uuid::Uuid;
 use super::folders::role_from_text;
 use super::{Storage, folder_seq};
 use crate::error::{AppError, ErrorCode};
-use crate::mail::{Folder, FolderOrigin, PROXY_GENERATION};
+use crate::mail::{
+    DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome, FolderOrigin, FolderRole,
+    PROXY_GENERATION,
+};
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -34,18 +37,19 @@ fn clean_folder_name(name: &str) -> Result<String, AppError> {
         || name.chars().count() > MAX_FOLDER_NAME_CHARS
         || name.chars().any(char::is_control)
     {
-        return Err(AppError::new(ErrorCode::Validation));
+        return Err(AppError::validation("folder.name"));
     }
     Ok(name.to_owned())
 }
 
 fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Result<Folder> {
+    let role = role_from_text(&row.get::<_, String>(3)?);
     Ok(Folder {
         id: row.get(0)?,
         account_id: account_id.to_owned(),
         parent_id: row.get(1)?,
         name: row.get(2)?,
-        role: role_from_text(&row.get::<_, String>(3)?),
+        role,
         origin: FolderOrigin::Local,
         selectable: row.get(4)?,
         counts_known: true,
@@ -55,6 +59,8 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         archived_unread_count: 0,
         snoozed_count: None,
         snoozed_unread_count: None,
+        no_inferiors: role == FolderRole::Trash,
+        system_protected: false,
     })
 }
 
@@ -328,6 +334,228 @@ impl Storage {
         })
     }
 
+    /// Deletes a local folder and its subtree using `strategy`:
+    /// - `MoveToTrash` moves present messages into the container's Trash first.
+    /// - `Permanent` retires their blobs and permanently removes the subtree.
+    pub(crate) fn delete_local_folder_with_strategy(
+        &mut self,
+        folder_id: &str,
+        strategy: DeleteFolderStrategy,
+    ) -> Result<FolderDeletion, AppError> {
+        let timestamp = now();
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            let folder: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT account_id, role FROM folders WHERE id = ?1 AND origin = 'local'",
+                    [folder_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((account_id, role)) = folder else {
+                return Err(AppError::new(ErrorCode::NotFound));
+            };
+            if role != "other" {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+            let trash: Option<String> = match strategy {
+                DeleteFolderStrategy::MoveToTrash => {
+                    let found: Option<String> = tx
+                        .query_row(
+                            "SELECT id FROM folders
+                             WHERE account_id = ?1 AND mailbox_source_id = 'local'
+                               AND origin = 'local' AND role = 'trash' AND selectable = 1
+                             LIMIT 1",
+                            [&account_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    let Some(trash) = found else {
+                        return Err(AppError::new(ErrorCode::Unsupported));
+                    };
+                    Some(trash)
+                }
+                DeleteFolderStrategy::Permanent => None,
+            };
+
+            let subtree = local_subtree_ids(&tx, folder_id)?;
+            ensure_no_active_folder_work(&tx, &subtree)?;
+
+            let messages = present_messages_in_subtree(&tx, &subtree)?;
+            let mut moved = 0u32;
+            let mut moved_unread = 0u32;
+
+            for (message_id, unread) in messages {
+                cancel_unstarted_message_work(&tx, &message_id, unread)?;
+                if let Some(trash_id) = trash.as_deref() {
+                    let uid = folder_seq::allocate_next(&tx, trash_id, PROXY_GENERATION)?;
+                    tx.execute(
+                        "UPDATE messages
+                         SET folder_id = ?2, uid_validity = ?3, uid = ?4,
+                             sync_link_state = CASE WHEN sync_link_state = 'linked' THEN 'detached'
+                                                    ELSE sync_link_state END,
+                             updated_at = ?5
+                         WHERE id = ?1",
+                        params![message_id, trash_id, PROXY_GENERATION.get(), uid, timestamp,],
+                    )?;
+                    moved += 1;
+                    if unread {
+                        moved_unread += 1;
+                    }
+                } else {
+                    if let Some(sha256) = tx
+                        .query_row(
+                            "SELECT raw_sha256 FROM message_bodies WHERE message_id = ?1",
+                            [&message_id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?
+                    {
+                        super::bodies::retire_blob_hashes(
+                            &tx,
+                            [sha256.as_str()],
+                            "local_folder_permanent_delete",
+                            &timestamp,
+                        )?;
+                    }
+                    tx.execute(
+                        "DELETE FROM message_bodies WHERE message_id = ?1",
+                        [&message_id],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM message_parts WHERE message_id = ?1",
+                        [&message_id],
+                    )?;
+                    tx.execute(
+                        "UPDATE messages SET remote_state = 'deleted', updated_at = ?2 WHERE id = ?1",
+                        params![message_id, timestamp],
+                    )?;
+                    super::search_index::refresh_message(&tx, &message_id)?;
+                }
+            }
+            if let Some(trash_id) = trash.as_deref()
+                && moved > 0
+            {
+                tx.execute(
+                    "UPDATE folders
+                     SET total_count = total_count + ?2, unread_count = unread_count + ?3,
+                         synced_at = ?4
+                     WHERE id = ?1",
+                    params![trash_id, moved, moved_unread, timestamp],
+                )?;
+            }
+            for id in &subtree {
+                tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+            }
+            tx.commit()?;
+            Ok(FolderDeletion {
+                folder_id: folder_id.to_owned(),
+                deleted_folder_ids: subtree,
+                moved_messages: moved,
+                trash_folder_id: trash,
+            })
+        })
+    }
+
+    /// Permanently empties a local Trash or Junk folder (including the local
+    /// container's Trash and POP3 accounts' local Trash). Works offline.
+    pub(crate) fn empty_local_folder(
+        &mut self,
+        folder_id: &str,
+    ) -> Result<(String, FolderEmptyOutcome), AppError> {
+        let timestamp = now();
+        let account_id: String = self
+            .db
+            .query_row(
+                "SELECT account_id FROM folders WHERE id = ?1 AND origin = 'local'",
+                [folder_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let pop3 = self.account_backend(&account_id)?.backend
+            == crate::accounts::backend::MailBackend::Pop3;
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            let folder: Option<(String, bool)> = tx
+                .query_row(
+                    "SELECT role, selectable FROM folders WHERE id = ?1 AND origin = 'local'",
+                    [folder_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((role, selectable)) = folder else {
+                return Err(AppError::new(ErrorCode::NotFound));
+            };
+            if !selectable || !matches!(role.as_str(), "trash" | "junk") {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+            let scope = vec![folder_id.to_owned()];
+            ensure_no_active_folder_work(&tx, &scope)?;
+            let messages = present_messages_in_subtree(&tx, &scope)?;
+            let mut deleted_count = 0u32;
+            for (message_id, unread) in messages {
+                cancel_unstarted_message_work(&tx, &message_id, unread)?;
+                if let Some(sha256) = tx
+                    .query_row(
+                        "SELECT raw_sha256 FROM message_bodies WHERE message_id = ?1",
+                        [&message_id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?
+                {
+                    super::bodies::retire_blob_hashes(
+                        &tx,
+                        [sha256.as_str()],
+                        "local_folder_empty",
+                        &timestamp,
+                    )?;
+                }
+                tx.execute(
+                    "DELETE FROM message_bodies WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM message_parts WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                tx.execute(
+                    "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
+                     WHERE id = ?1 AND remote_state = 'present'",
+                    params![message_id, timestamp],
+                )?;
+                if pop3 {
+                    tx.execute(
+                        "UPDATE messages SET sync_link_state = 'detached'
+                         WHERE id = ?1 AND sync_link_state = 'linked'",
+                        [&message_id],
+                    )?;
+                }
+                super::search_index::refresh_message(&tx, &message_id)?;
+                tx.execute(
+                    "DELETE FROM flag_changes WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                super::moves::clear_archive(&tx, &message_id)?;
+                super::snoozes::clear_orphaned_for_message(&tx, &message_id)?;
+                deleted_count += 1;
+            }
+            tx.execute(
+                "UPDATE folders SET total_count = 0, unread_count = 0, synced_at = ?2
+                 WHERE id = ?1",
+                params![folder_id, timestamp],
+            )?;
+            tx.commit()?;
+            Ok((
+                account_id,
+                FolderEmptyOutcome {
+                    folder_id: folder_id.to_owned(),
+                    deleted_count,
+                },
+            ))
+        })
+    }
+
     /// Copies the complete original MIME of each message into a local folder,
     /// returning the new message ids in input order. The copies are
     /// `local_only` + `authoritative` and share the source's raw body blob;
@@ -484,6 +712,100 @@ impl Storage {
     }
 }
 
+fn local_subtree_ids(tx: &Transaction<'_>, folder_id: &str) -> Result<Vec<String>, AppError> {
+    let mut statement = tx.prepare(
+        "WITH RECURSIVE sub(id, depth) AS (
+            SELECT ?1, 0
+            UNION ALL
+            SELECT f.id, sub.depth + 1 FROM folders f JOIN sub ON f.parent_id = sub.id
+            WHERE sub.depth < ?2
+         )
+         SELECT id FROM sub ORDER BY depth DESC",
+    )?;
+    let ids = statement
+        .query_map(params![folder_id, MAX_FOLDER_DEPTH], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(ids)
+}
+
+pub(super) fn ensure_no_active_folder_work(
+    tx: &Transaction<'_>,
+    subtree: &[String],
+) -> Result<(), AppError> {
+    let mut statement = tx.prepare(
+        "SELECT EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
+                        WHERE m.folder_id = ?1 AND d.started = 1),
+                EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
+                        WHERE (m.folder_id = ?1 OR v.target_folder_id = ?1) AND v.started = 1)",
+    )?;
+    let mut deleting = false;
+    let mut moving = false;
+    for id in subtree {
+        let (d, v): (bool, bool) =
+            statement.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        deleting |= d;
+        moving |= v;
+    }
+    if deleting {
+        return Err(AppError::new(ErrorCode::AlreadyDeleting));
+    }
+    if moving {
+        return Err(AppError::new(ErrorCode::AlreadyMoving));
+    }
+    Ok(())
+}
+
+fn present_messages_in_subtree(
+    tx: &Transaction<'_>,
+    subtree: &[String],
+) -> Result<Vec<(String, bool)>, AppError> {
+    let mut statement = tx.prepare(
+        "SELECT m.id, m.is_read = 0 FROM messages m
+         WHERE m.folder_id = ?1 AND m.remote_state = 'present'",
+    )?;
+    let mut messages = Vec::new();
+    for id in subtree {
+        messages.extend(
+            statement
+                .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+    }
+    Ok(messages)
+}
+
+pub(super) fn cancel_unstarted_message_work(
+    tx: &Transaction<'_>,
+    message_id: &str,
+    unread: bool,
+) -> Result<(), AppError> {
+    tx.execute(
+        "DELETE FROM message_deletions WHERE message_id = ?1",
+        [message_id],
+    )?;
+    let move_target: Option<String> = tx
+        .query_row(
+            "SELECT target_folder_id FROM message_moves WHERE message_id = ?1",
+            [message_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(target) = move_target {
+        if unread {
+            tx.execute(
+                "UPDATE folders SET unread_count = MAX(0, unread_count - 1)
+                 WHERE id = ?1 AND synced_at <> ''",
+                [&target],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM message_moves WHERE message_id = ?1",
+            [message_id],
+        )?;
+    }
+    Ok(())
+}
+
 /// The most messages one save-to-local request may copy.
 pub(crate) const MAX_SAVE_BATCH: usize = 500;
 
@@ -523,7 +845,7 @@ fn ensure_unique_sibling(
         |row| row.get(0),
     )?;
     if exists {
-        return Err(AppError::new(ErrorCode::Validation));
+        return Err(AppError::validation("folder.duplicate"));
     }
     Ok(())
 }

@@ -37,6 +37,22 @@ pub enum ErrorCode {
     TooManyAttachments,
     UnsupportedImage,
     Unsupported,
+    Network,
+    Proxy,
+    Tls,
+    Certificate,
+    Timeout,
+    Authentication,
+    SignInRequired,
+    ProviderPolicy,
+    CredentialUntrusted,
+    CredentialMissing,
+    Protocol,
+    FolderUnavailable,
+    /// A folder with the same name already exists under the same parent.
+    FolderAlreadyExists,
+    /// The mail server refused the requested folder operation.
+    FolderRejected,
     #[serde(rename = "oauthNetwork")]
     OAuthNetwork,
     #[serde(rename = "oauthProxy")]
@@ -205,6 +221,24 @@ impl AppError {
                 "不支持该图片，仅支持 PNG（含 APNG）、JPEG、GIF、WebP、AVIF、BMP 和 ICO 图片。"
             }
             ErrorCode::Unsupported => "当前版本尚不支持此认证方式。",
+            ErrorCode::Network => "网络连接失败，请稍后重试。",
+            ErrorCode::Proxy => "代理连接失败，请检查代理设置。",
+            ErrorCode::Tls => "无法建立安全连接，请检查服务器的加密配置。",
+            ErrorCode::Certificate => {
+                "邮件服务器的证书无法验证，请到账号设置里验证连接，查看证书后决定是否信任。"
+            }
+            ErrorCode::Timeout => "连接超时，请稍后重试。",
+            ErrorCode::Authentication => "邮箱服务器拒绝了账号登录，请检查密码或授权码。",
+            ErrorCode::SignInRequired => "邮箱登录已过期，请在账号设置中重新登录。",
+            ErrorCode::ProviderPolicy => {
+                "邮箱服务商的安全策略阻止了连接。请先查看官网安全提示，处理后手动重试。"
+            }
+            ErrorCode::CredentialUntrusted => "账号凭证需要重新确认，请在账号设置中处理。",
+            ErrorCode::CredentialMissing => "没有找到账号凭证，请在账号设置中重新输入。",
+            ErrorCode::Protocol => "邮箱服务器返回了无法识别的回复。",
+            ErrorCode::FolderUnavailable => "邮箱服务器拒绝访问此文件夹。",
+            ErrorCode::FolderAlreadyExists => "同一位置已有同名文件夹。",
+            ErrorCode::FolderRejected => "邮箱服务器拒绝了这次文件夹操作。",
             ErrorCode::OAuthProxy => "无法通过你设置的代理连接邮箱服务商，请检查代理设置。",
             ErrorCode::OAuthTls => "无法与邮箱服务商建立安全连接，请检查网络后重试。",
             ErrorCode::OAuthRateLimited => "尝试次数过多，请稍等几分钟再试。",

@@ -58,7 +58,9 @@ impl From<ImapError> for Failure {
                 Self::Permanent("authentication")
             }
             ImapError::OAuthRejected => Self::Transient("protocol"),
-            ImapError::Rejected | ImapError::ProviderPolicy => Self::Permanent("serverRejected"),
+            ImapError::Rejected | ImapError::AlreadyExists | ImapError::ProviderPolicy => {
+                Self::Permanent("serverRejected")
+            }
             ImapError::Unsupported(_) => Self::Permanent("protocol"),
             ImapError::TooLarge => Self::Permanent("messageTooLarge"),
             ImapError::Mailbox(_) => Self::Permanent("folderUnavailable"),

@@ -39,6 +39,7 @@ import type {
   CreateDraftFromRequest,
   CreateDraftRequest,
   CreateMailTagRequest,
+  DeleteFolderStrategy,
   DetectedActionItem,
   DiscoverEwsSettings,
   Draft,
@@ -67,6 +68,8 @@ import type {
   FlagBatchOutcome,
   FlagWriteBack,
   Folder,
+  FolderDeletion,
+  FolderEmptyOutcome,
   IdentitySmtpTarget,
   IdentitySuggestion,
   LocalFolderDeletion,
@@ -319,6 +322,14 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
 
     // --- Folders ---
     listFolders: (accountId: string) => call<Folder[]>('folders_list', { accountId }),
+    createFolder: (accountId: string, name: string, parentId: string | null = null) =>
+      call<Folder>('folders_create', { accountId, name, parentId }),
+    renameFolder: (folderId: string, name: string) =>
+      call<Folder>('folders_rename', { folderId, name }),
+    deleteFolder: (folderId: string, strategy: DeleteFolderStrategy) =>
+      call<FolderDeletion>('folders_delete', { folderId, strategy }),
+    emptyFolder: (folderId: string) =>
+      call<FolderEmptyOutcome>('folders_empty', { folderId }),
     createLocalFolder: (name: string, parentId: string | null = null) =>
       call<Folder>('folders_create_local', { name, parentId }),
     renameLocalFolder: (folderId: string, name: string) =>

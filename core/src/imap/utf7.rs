@@ -3,6 +3,56 @@
 //! Printable ASCII stands for itself, `&-` is a literal `&`, and other text is
 //! UTF-16BE in base64 using `,` instead of `/`, between `&` and `-`.
 
+/// Encodes a Unicode mailbox name into IMAP modified UTF-7 (RFC 3501 §5.1.3).
+pub(crate) fn encode(name: &str) -> String {
+    let mut output = String::with_capacity(name.len());
+    let mut shifted: Vec<u16> = Vec::new();
+    let flush = |shifted: &mut Vec<u16>, output: &mut String| {
+        if shifted.is_empty() {
+            return;
+        }
+        output.push('&');
+        encode_shifted(shifted, output);
+        output.push('-');
+        shifted.clear();
+    };
+    for ch in name.chars() {
+        if ch == '&' {
+            flush(&mut shifted, &mut output);
+            output.push_str("&-");
+        } else if matches!(ch, '\u{20}'..='\u{7e}') {
+            flush(&mut shifted, &mut output);
+            output.push(ch);
+        } else {
+            let mut units = [0u16; 2];
+            shifted.extend_from_slice(ch.encode_utf16(&mut units));
+        }
+    }
+    flush(&mut shifted, &mut output);
+    output
+}
+
+fn encode_shifted(units: &[u16], output: &mut String) {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+    let mut buffer = 0u32;
+    let mut bits = 0u8;
+    for &unit in units {
+        for byte in unit.to_be_bytes() {
+            buffer = (buffer << 8) | u32::from(byte);
+            bits += 8;
+            while bits >= 6 {
+                bits -= 6;
+                let index = ((buffer >> bits) & 0x3f) as usize;
+                output.push(ALPHABET[index] as char);
+            }
+        }
+    }
+    if bits > 0 {
+        let index = ((buffer << (6 - bits)) & 0x3f) as usize;
+        output.push(ALPHABET[index] as char);
+    }
+}
+
 /// Decodes a mailbox name; `None` when the name is not valid modified UTF-7,
 /// so callers can fall back to the raw name instead of showing garbage.
 pub(crate) fn decode(name: &str) -> Option<String> {
@@ -59,7 +109,45 @@ fn sextet(character: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    use super::{decode, encode};
+
+    #[test]
+    fn encodes_names_to_rfc3501_modified_utf7() {
+        assert_eq!(encode("INBOX"), "INBOX");
+        assert_eq!(encode("已发送"), "&XfJT0ZAB-");
+        assert_eq!(encode("草稿箱"), "&g0l6P3ux-");
+        assert_eq!(encode("已删除"), "&XfJSIJZk-");
+        assert_eq!(encode("垃圾邮件"), "&V4NXPpCuTvY-");
+        assert_eq!(encode("Tom & Jerry"), "Tom &- Jerry");
+        assert_eq!(encode("😀"), "&2D3eAA-");
+        assert_eq!(encode("Projects/日本語"), "Projects/&ZeVnLIqe-");
+        assert_eq!(encode("A&B"), "A&-B");
+        assert_eq!(encode("&&"), "&-&-");
+    }
+
+    #[test]
+    fn round_trips_ascii_cjk_ampersands_and_surrogate_pairs() {
+        for name in [
+            "",
+            "Work",
+            "Archive 2026",
+            "Tom & Jerry",
+            "R&D & 测试",
+            "已发送",
+            "项目/2026-重要",
+            "日本語テスト",
+            "Folder 😀🚀 Name",
+            "Mixed 中文 & English 😀 end",
+            "&-",
+        ] {
+            let encoded = encode(name);
+            assert!(
+                encoded.is_ascii(),
+                "modified UTF-7 must be pure ASCII for {name:?}: {encoded:?}"
+            );
+            assert_eq!(decode(&encoded).as_deref(), Some(name), "{name:?}");
+        }
+    }
 
     #[test]
     fn decodes_names_used_by_real_servers() {

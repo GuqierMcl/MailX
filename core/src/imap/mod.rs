@@ -106,6 +106,8 @@ pub(crate) enum ImapError {
     Protocol(String),
     /// A completed tagged NO/BAD, with all response data consumed.
     Rejected,
+    /// A completed tagged NO `[ALREADYEXISTS]` on folder creation or rename.
+    AlreadyExists,
     /// A completed command whose mailbox data is unusable; connection is healthy.
     Mailbox(String),
     /// A reconciliation round still lacks flags for some requested messages.
@@ -125,6 +127,7 @@ impl fmt::Display for ImapError {
             Self::Unsupported(reason) => write!(formatter, "unsupported by server: {reason}"),
             Self::Protocol(reason) => write!(formatter, "protocol error: {reason}"),
             Self::Rejected => formatter.write_str("protocol error: IMAP command failed"),
+            Self::AlreadyExists => formatter.write_str("mailbox already exists"),
             Self::Mailbox(reason) => write!(formatter, "mailbox response error: {reason}"),
             Self::TooLarge => formatter.write_str("message exceeds size limit"),
             Self::Timeout => formatter.write_str("server stopped responding"),
@@ -134,7 +137,10 @@ impl fmt::Display for ImapError {
 
 impl ImapError {
     pub(crate) fn session_usable(&self) -> bool {
-        matches!(self, Self::Rejected | Self::Mailbox(_))
+        matches!(
+            self,
+            Self::Rejected | Self::AlreadyExists | Self::Mailbox(_)
+        )
     }
 
     fn diagnostic_outcome(&self) -> ImapDiagnosticOutcome {
@@ -147,7 +153,7 @@ impl ImapError {
             Self::ProviderPolicy => ImapDiagnosticOutcome::Policy,
             Self::Unsupported(_) => ImapDiagnosticOutcome::Unsupported,
             Self::Protocol(_) => ImapDiagnosticOutcome::Protocol,
-            Self::Rejected => ImapDiagnosticOutcome::Rejected,
+            Self::Rejected | Self::AlreadyExists => ImapDiagnosticOutcome::Rejected,
             Self::Mailbox(_) => ImapDiagnosticOutcome::Mailbox,
             Self::TooLarge => ImapDiagnosticOutcome::TooLarge,
         }
@@ -327,6 +333,8 @@ pub(crate) struct WritableMailbox {
     /// keywords but says nothing about `\\Flagged`, so it is kept as written.
     pub permanent_flags: Vec<String>,
     pub read_only: bool,
+    /// Message count reported by `SELECT` (`EXISTS`), when present.
+    pub exists: Option<u32>,
 }
 
 impl WritableMailbox {
@@ -963,6 +971,109 @@ impl Session {
         Ok(folders)
     }
 
+    /// Queries the server's hierarchy delimiter via RFC 3501 `LIST "" ""`.
+    pub(crate) async fn hierarchy_delimiter(&mut self) -> Result<Option<String>, ImapError> {
+        let delimiters = self
+            .checked_command("LIST \"\" \"\"", |response, raw| {
+                Ok(match response {
+                    Response::MailboxData(MailboxDatum::List(name)) => Some(
+                        name.delimiter
+                            .as_ref()
+                            .map(|delimiter| mailbox_text(delimiter, raw))
+                            .filter(|delimiter| !delimiter.is_empty()),
+                    ),
+                    _ => None,
+                })
+            })
+            .await?;
+        Ok(delimiters.into_iter().flatten().next())
+    }
+
+    /// Creates a new mailbox on the server (`CREATE`). `name` must already be
+    /// encoded in IMAP modified UTF-7.
+    pub(crate) async fn create_mailbox(&mut self, name: &str) -> Result<(), ImapError> {
+        let command = format!("CREATE {}", quoted_mailbox(name)?);
+        self.checked_command::<()>(&command, |_, _| Ok(None))
+            .await?;
+        Ok(())
+    }
+
+    /// Renames a mailbox on the server (`RENAME`). Both names must already be
+    /// encoded in IMAP modified UTF-7.
+    pub(crate) async fn rename_mailbox(&mut self, from: &str, to: &str) -> Result<(), ImapError> {
+        let command = format!("RENAME {} {}", quoted_mailbox(from)?, quoted_mailbox(to)?);
+        self.checked_command::<()>(&command, |_, _| Ok(None))
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes a mailbox on the server (`DELETE`). `name` must already be
+    /// encoded in IMAP modified UTF-7.
+    pub(crate) async fn delete_mailbox(&mut self, name: &str) -> Result<(), ImapError> {
+        let command = format!("DELETE {}", quoted_mailbox(name)?);
+        self.checked_command::<()>(&command, |_, _| Ok(None))
+            .await?;
+        Ok(())
+    }
+
+    /// Best-effort `SUBSCRIBE` so clients relying on `LSUB` also see a folder
+    /// created or renamed by MailX. Non-fatal rejections are ignored.
+    pub(crate) async fn subscribe_mailbox(&mut self, name: &str) {
+        if let Ok(quoted) = quoted_mailbox(name) {
+            let command = format!("SUBSCRIBE {quoted}");
+            let _ = self.checked_command::<()>(&command, |_, _| Ok(None)).await;
+        }
+    }
+
+    /// Best-effort `UNSUBSCRIBE` paired with `RENAME` / `DELETE`.
+    pub(crate) async fn unsubscribe_mailbox(&mut self, name: &str) {
+        if let Ok(quoted) = quoted_mailbox(name) {
+            let command = format!("UNSUBSCRIBE {quoted}");
+            let _ = self.checked_command::<()>(&command, |_, _| Ok(None)).await;
+        }
+    }
+
+    /// Deselects the currently selected mailbox without ever issuing `CLOSE`
+    /// (which silently expunges `\Deleted` messages). Uses `UNSELECT` (RFC 3691)
+    /// when advertised, otherwise switches to read-only `EXAMINE "INBOX"`.
+    pub(crate) async fn deselect_mailbox(&mut self) -> Result<(), ImapError> {
+        if self.supports("UNSELECT") {
+            match self
+                .checked_command::<()>("UNSELECT", |_, _| Ok(None))
+                .await
+            {
+                Ok(_) | Err(ImapError::Rejected) => return Ok(()),
+                Err(error) => return Err(error),
+            }
+        }
+        match self.examine("INBOX").await {
+            Ok(_) | Err(ImapError::Rejected | ImapError::Mailbox(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Lists every UID currently in the selected writable mailbox.
+    pub(crate) async fn search_all_uids(
+        &mut self,
+        mailbox: &WritableMailbox,
+    ) -> Result<Vec<u32>, ImapError> {
+        if mailbox.exists == Some(0) {
+            return Ok(Vec::new());
+        }
+        let mut info = MailboxInfo {
+            uid_validity: mailbox.uid_validity,
+            uid_next: None,
+            exists: mailbox.exists,
+        };
+        self.search(
+            "UID SEARCH ALL",
+            Some(&mut info),
+            None,
+            ImapSearchKind::Uids,
+        )
+        .await
+    }
+
     /// Call before EXAMINE: STATUS is not intended for the selected mailbox.
     pub(crate) async fn status(&mut self, name: &str) -> Result<FolderStatus, ImapError> {
         let command = format!(
@@ -1115,14 +1226,15 @@ impl Session {
             uid_validity: 0,
             permanent_flags: Vec::new(),
             read_only: false,
+            exists: None,
         };
         self.checked_command::<()>(&command, |response, _| {
-            if let Response::Data {
-                status: Status::Ok,
-                outcome,
-            } = response
-            {
-                match outcome.code {
+            match response {
+                Response::MailboxData(MailboxDatum::Exists(value)) => mailbox.exists = Some(*value),
+                Response::Data {
+                    status: Status::Ok,
+                    outcome,
+                } => match outcome.code {
                     Some(ResponseCode::UidValidity(value)) => mailbox.uid_validity = value,
                     Some(ResponseCode::PermanentFlags(ref flags)) => {
                         mailbox.permanent_flags =
@@ -1130,7 +1242,8 @@ impl Session {
                     }
                     Some(ResponseCode::ReadOnly) => mailbox.read_only = true,
                     _ => {}
-                }
+                },
+                _ => {}
             }
             Ok(None)
         })
@@ -1660,7 +1773,12 @@ impl Session {
                             }
                             Status::No | Status::Bad => {
                                 self.last_rejected_command = command_verb(command);
-                                Err(ImapError::Rejected)
+                                if *status == Status::No && response_has_code(raw, b"ALREADYEXISTS")
+                                {
+                                    Err(ImapError::AlreadyExists)
+                                } else {
+                                    Err(ImapError::Rejected)
+                                }
                             }
                             _ => Err(ImapError::Protocol("unexpected completion status".into())),
                         };
@@ -1737,6 +1855,43 @@ fn mailbox_text(name: &str, response: &[u8]) -> String {
         }
     }
     decoded
+}
+
+fn response_has_code(raw: &[u8], code: &[u8]) -> bool {
+    let Some(open) = raw.iter().position(|&b| b == b'[') else {
+        return false;
+    };
+    let rest = &raw[open + 1..];
+    if rest.len() <= code.len() {
+        return false;
+    }
+    rest[..code.len()].eq_ignore_ascii_case(code)
+        && matches!(rest.get(code.len()), Some(b']' | b' '))
+}
+
+/// Splits a UID slice into chunks that stay within RFC 2683's command-line
+/// length budget (`<= 100` UIDs and `<= 800` ASCII bytes per command).
+pub(crate) fn uid_chunks(uids: &[u32]) -> Vec<&[u32]> {
+    const MAX_UIDS: usize = 100;
+    const MAX_BYTES: usize = 800;
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    let mut bytes = 0usize;
+    for (index, uid) in uids.iter().enumerate() {
+        let digits = uid.to_string().len();
+        let separator = usize::from(index > start);
+        if index > start && (index - start >= MAX_UIDS || bytes + digits + separator > MAX_BYTES) {
+            chunks.push(&uids[start..index]);
+            start = index;
+            bytes = digits;
+        } else {
+            bytes += digits + separator;
+        }
+    }
+    if start < uids.len() {
+        chunks.push(&uids[start..]);
+    }
+    chunks
 }
 
 fn quoted_mailbox(name: &str) -> Result<String, ImapError> {
@@ -1879,6 +2034,9 @@ fn attribute_name(attribute: &NameAttribute<'_>) -> String {
         other => format!("{other:?}"),
     }
 }
+
+#[cfg(test)]
+pub(crate) use tests::test_scripted_session;
 
 #[cfg(test)]
 mod tests {
@@ -3683,5 +3841,148 @@ mod tests {
         .unwrap();
         assert!(matches!(error, ImapError::Net(error) if error.is_tls_incompatible()));
         assert_eq!(connections.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn folder_management_commands_and_deselect_behave_per_rfc() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script: Vec<(String, String)> = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS MOVE UNSELECT\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "LIST \"\" \"\"".into(),
+                "* LIST (\\Noselect) \"/\" \"\"\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                format!("CREATE \"{}\"", utf7::encode("工作")),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                format!("SUBSCRIBE \"{}\"", utf7::encode("工作")),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "CREATE \"Existing\"".into(),
+                "{tag} NO [ALREADYEXISTS] Mailbox already exists\r\n".into(),
+            ),
+            (
+                format!("RENAME \"{}\" \"Work\"", utf7::encode("工作")),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Work\"".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 42]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID SEARCH ALL".into(),
+                "* SEARCH 10 20\r\n{tag} OK\r\n".into(),
+            ),
+            ("UNSELECT".into(), "{tag} OK\r\n".into()),
+            ("DELETE \"Work\"".into(), "{tag} OK\r\n".into()),
+            ("UNSUBSCRIBE \"Work\"".into(), "{tag} OK\r\n".into()),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+
+        assert_eq!(
+            session.hierarchy_delimiter().await.unwrap().as_deref(),
+            Some("/")
+        );
+        let encoded = utf7::encode("工作");
+        session.create_mailbox(&encoded).await.unwrap();
+        session.subscribe_mailbox(&encoded).await;
+        let dup = session.create_mailbox("Existing").await.unwrap_err();
+        assert_eq!(dup, ImapError::AlreadyExists);
+        assert!(dup.session_usable());
+
+        session.rename_mailbox(&encoded, "Work").await.unwrap();
+        let mailbox = session.select("Work").await.unwrap();
+        assert_eq!(mailbox.exists, Some(2));
+        assert_eq!(
+            session.search_all_uids(&mailbox).await.unwrap(),
+            vec![10, 20]
+        );
+        session.deselect_mailbox().await.unwrap();
+        session.delete_mailbox("Work").await.unwrap();
+        session.unsubscribe_mailbox("Work").await;
+        let _ = session.logout().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn deselect_mailbox_falls_back_to_examine_inbox_without_unselect() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Temp\"".into(),
+                "* 0 EXISTS\r\n* OK [UIDVALIDITY 7]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "EXAMINE \"INBOX\"".into(),
+                "* 0 EXISTS\r\n* OK [UIDVALIDITY 1]\r\n{tag} OK [READ-ONLY]\r\n".into(),
+            ),
+            ("DELETE \"Temp\"".into(), "{tag} OK\r\n".into()),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let mailbox = session.select("Temp").await.unwrap();
+        assert_eq!(mailbox.exists, Some(0));
+        assert!(session.search_all_uids(&mailbox).await.unwrap().is_empty());
+        session.deselect_mailbox().await.unwrap();
+        session.delete_mailbox("Temp").await.unwrap();
+        let _ = session.logout().await;
+        server.await.unwrap();
+    }
+
+    /// Opens a scripted writable IMAP session over an in-memory duplex stream
+    /// for cross-module orchestration tests (such as `app::folders`).
+    pub(crate) async fn test_scripted_session(
+        capabilities: &str,
+        commands: Vec<(String, String)>,
+    ) -> (Session, tokio::task::JoinHandle<()>) {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let mut script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                format!("* CAPABILITY {capabilities}\r\n{{tag}} OK\r\n"),
+            ),
+        ];
+        script.extend(commands);
+        let server = tokio::spawn(serve_writable(server, script));
+        let session = test_session(Box::new(client), &login()).await.unwrap();
+        (session, server)
+    }
+
+    #[test]
+    fn uid_chunks_respects_count_and_byte_budgets() {
+        let uids: Vec<u32> = (1..=250).collect();
+        let chunks = uid_chunks(&uids);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].len(), 100);
+        assert_eq!(chunks[1].len(), 100);
+        assert_eq!(chunks[2].len(), 50);
+
+        let large_uids: Vec<u32> = (1_000_000_000..1_000_000_090).collect();
+        let large_chunks = uid_chunks(&large_uids);
+        assert!(large_chunks.len() >= 2);
+        for chunk in large_chunks {
+            let joined = chunk
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            assert!(joined.len() <= 800, "len was {}", joined.len());
+        }
     }
 }

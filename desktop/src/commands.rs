@@ -65,6 +65,10 @@ desktop_rpc_commands!(
     accounts_discover_ews_settings,
     // folders
     folders_list,
+    folders_create,
+    folders_rename,
+    folders_delete,
+    folders_empty,
     folders_create_local,
     folders_rename_local,
     folders_delete_local,

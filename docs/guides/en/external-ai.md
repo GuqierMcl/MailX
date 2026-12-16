@@ -9,11 +9,11 @@ This feature is **off by default**.
 
 :::caution[Read before turning this on]
 Once the master switch is on, connected local AI tools can:
-- read mail and conversations across all your accounts, and mark read, star, archive locally or move messages to ordinary server folders in the same IMAP account;
+- read mail and conversations across all your accounts, mark read, star, archive locally, create folders in your mail accounts, or move messages between ordinary server folders;
 - create and edit drafts, attach local files and export received attachments to your computer;
 - **send mail directly, without asking you to confirm each message**.
 
-They **cannot delete mail by default**; if you want an external tool to clear unwanted messages, you can separately confirm and turn on **Allow external agents to move mail to Trash** after enabling MCP (a reminder stays visible while on). Even when enabled, tools can only move messages outside Trash into each account’s Trash folder and **can never empty Trash or delete mail permanently**. Keep in mind that external tools may pass the mail they read to their own AI provider, so only connect tools you trust.
+They **cannot delete mail by default, and can never delete or empty any folder**; if you want an external tool to clear unwanted messages, you can separately confirm and turn on **Allow external agents to move mail to Trash** after enabling MCP (a reminder stays visible while on). Even when enabled, tools can only move messages outside Trash into each account’s Trash folder and **can never empty Trash or delete mail permanently**. Keep in mind that external tools may pass the mail they read to their own AI provider, so only connect tools you trust.
 :::
 
 ## How to turn it on and connect

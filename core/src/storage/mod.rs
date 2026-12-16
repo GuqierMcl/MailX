@@ -28,7 +28,7 @@ pub(crate) mod e2ee_sync;
 pub(crate) mod ews;
 mod flag_changes;
 pub(crate) mod folder_seq;
-mod folders;
+pub(crate) mod folders;
 pub(crate) mod graph;
 pub(crate) mod identities;
 mod identity_suggestions;

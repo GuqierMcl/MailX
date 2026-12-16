@@ -105,6 +105,12 @@ const NOTES: &[(&str, &str)] = &[
          window. Messages already in Trash or accounts without a Trash folder are rejected instead of permanently deleting.",
     ),
     (
+        "mail_folder_create",
+        "Creates a new mail folder in a permitted account (IMAP, Exchange EWS, or local folders), optionally nested under \
+         parentId from mail_folders. Remote accounts execute synchronously against the mail server and return conflict if \
+         a sibling with the same name already exists. Folder deletion and emptying are intentionally never exposed to MCP.",
+    ),
+    (
         "draft_attachments",
         "Add appends one attachment via either local filePath (requires files:read) or base64 contentBase64 + fileName \
          (inline:true stores it as a picture the body shows through <img src=\"cid:…\">, returned with its contentId); \

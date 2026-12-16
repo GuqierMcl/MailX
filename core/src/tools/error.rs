@@ -117,7 +117,12 @@ impl From<AppError> for ToolError {
     /// carry text that is not meant for a model.
     fn from(error: AppError) -> Self {
         match error.code {
-            ErrorCode::Conflict => Self::new(ToolErrorCode::Conflict),
+            ErrorCode::Conflict | ErrorCode::FolderAlreadyExists => {
+                Self::new(ToolErrorCode::Conflict)
+            }
+            ErrorCode::Unsupported | ErrorCode::FolderRejected => {
+                Self::new(ToolErrorCode::InvalidInput)
+            }
             ErrorCode::DraftLocked => Self::new(ToolErrorCode::DraftLocked),
             ErrorCode::SenderUnavailable => Self::invalid(
                 "senderAddress",
@@ -144,7 +149,19 @@ impl From<AppError> for ToolError {
             | ErrorCode::CoreNotReady
             | ErrorCode::AlreadyOpen
             | ErrorCode::SecretStoreLocked
-            | ErrorCode::SecretStoreUnavailable => Self::new(ToolErrorCode::Unavailable),
+            | ErrorCode::SecretStoreUnavailable
+            | ErrorCode::Network
+            | ErrorCode::Proxy
+            | ErrorCode::Tls
+            | ErrorCode::Certificate
+            | ErrorCode::Timeout
+            | ErrorCode::Authentication
+            | ErrorCode::SignInRequired
+            | ErrorCode::ProviderPolicy
+            | ErrorCode::CredentialUntrusted
+            | ErrorCode::CredentialMissing
+            | ErrorCode::Protocol
+            | ErrorCode::FolderUnavailable => Self::new(ToolErrorCode::Unavailable),
             _ => Self::new(ToolErrorCode::Internal),
         }
     }

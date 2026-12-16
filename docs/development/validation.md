@@ -525,6 +525,15 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - “已删除”中的移回收件箱；多选跨账号时按钮不可用；Exchange 账号不显示移动入口。
 - Gmail：从收件箱移到标签与移入 `[Gmail]/Trash` 的实际效果，按[服务商兼容层](../architecture/provider-compatibility.md)记录差异。
 
+### 文件夹管理与清空废纸篓 / 垃圾邮件
+
+自动化测试覆盖：RFC 3501 modified UTF-7 编码与往返（含中文、字面 `&`、表情代理对）、IMAP 协议层 `hierarchy_delimiter` / `CREATE` / `[ALREADYEXISTS]` / `RENAME` / `SELECT` / `UID SEARCH ALL` / `UNSELECT`（及无 `UNSELECT` 时回退 `EXAMINE "INBOX"`）/ `DELETE` / `uid_chunks`、EWS SOAP `CreateFolder` / `UpdateFolder` / `DeleteFolder`（`MoveToDeletedItems` 与 `HardDelete`）/ `EmptyFolder` / `ErrorFolderExists` / `ErrorDeleteDistinguishedFolder`、Gmail 兼容层（`[Gmail]` 命名空间保护与删除标签不要求先移入废纸篓）、本机与远端子树就地重命名（保留 `folders.id` 并改写子节点 `remote_name`）、本机文件夹删除策略（移入废纸篓 / 永久删除）与离线清空本机废纸篓、MCP `mailx_mail_folder_create` 授权范围与不暴露删除/清空、桌面四处命令白名单一致性以及前端右键菜单（含 `\Noselect` 容器与 `[Gmail]` 保护）、删除策略对话框、清空废纸篓/垃圾邮件入口与“移动到”内建新文件夹。真机检查：
+
+- 标准 IMAP（如 QQ、网易 163、iCloud、Dovecot / Fastmail）、带 `INBOX.` 个人前缀的 IMAP（如 Cyrus / Courier）、Gmail 与 Exchange EWS 账号：创建含中文与 `&` 名称的顶层与嵌套文件夹，验证网页版同步显示且就地重命名后本机已缓存正文、标签与翻译无需重下。
+- 删除含超过 30 天未缓存历史邮件的普通 IMAP 文件夹（选“先移到已删除”）：在网页版核对全部历史邮件均移入废纸篓、无丢失；Gmail 删除用户标签时确认邮件保留在“所有邮件”中，且 `[Gmail]` 节点不提供新建/重命名/删除。
+- 清空废纸篓 / 垃圾邮件：在支持 `UIDPLUS` 的 IMAP、Exchange EWS、本机文件夹与 POP3 本机废纸篓中分别验证永久清空，在无 `UIDPLUS` 的 IMAP 服务器上确认安全拒绝而不发送裸 `EXPUNGE` 或 `CLOSE`。
+- 离线状态下本机文件夹新建、嵌套子文件夹、重命名、删除与清空废纸篓均可完成，远端账号操作给出明确网络错误提示而不损坏本机缓存。
+
 ## 16. 搜索与验证码
 
 <a id="verification-code-validation"></a>
