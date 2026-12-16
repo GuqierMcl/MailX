@@ -80,6 +80,8 @@ export type MailReaderPaneProps = {
   aiSummary?: EmailSummaryState
   verification?: VerificationCodes
   onAskAi?: () => void
+  onAskAiSelection?: (selection: string, targetEmail?: EmailSummary) => void
+  onSearchSelection?: (query: string) => void
   onOpenAiSettings?: () => void
   addressActions?: AddressActions
   onMailto?: (mailtoUrl: string, accountId?: string) => void
@@ -138,6 +140,8 @@ export function MailReaderPane({
   aiSummary,
   verification,
   onAskAi,
+  onAskAiSelection,
+  onSearchSelection,
   onOpenAiSettings,
   addressActions,
   onMailto,
@@ -325,6 +329,8 @@ export function MailReaderPane({
                 aiSummary={aiSummary}
                 verification={verification}
                 onAskAi={onAskAi}
+                onAskAiSelection={onAskAiSelection}
+                onSearchSelection={onSearchSelection}
                 onOpenAiSettings={onOpenAiSettings}
                 addressActions={addressActions}
                 onMailto={onMailto}
@@ -386,6 +392,8 @@ export function MailReaderPane({
                 translation={translation}
                 aiSummary={aiSummary}
                 onAskAi={onAskAi}
+                onAskAiSelection={onAskAiSelection ? (sel) => onAskAiSelection(sel, activeSummary ?? undefined) : undefined}
+                onSearchSelection={onSearchSelection}
                 onOpenAiSettings={onOpenAiSettings}
                 onDelete={onDelete}
                 moving={moving}

@@ -97,6 +97,16 @@ pub(crate) fn write_clipboard(app: &AppHandle, code: &str) -> Result<(), AppErro
     state.write(code)
 }
 
+pub(crate) fn write_clipboard_image(
+    app: &AppHandle,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), AppError> {
+    let state = app.state::<VerificationCodes>();
+    state.write_image(width, height, rgba)
+}
+
 impl VerificationCodes {
     fn write(&self, code: &str) -> Result<(), AppError> {
         let mut clipboard = self.clipboard.lock().map_err(|_| internal())?;
@@ -107,6 +117,22 @@ impl VerificationCodes {
             .as_mut()
             .ok_or_else(internal)?
             .set_text(code.to_owned())
+            .map_err(|_| internal())
+    }
+
+    fn write_image(&self, width: u32, height: u32, rgba: &[u8]) -> Result<(), AppError> {
+        let mut clipboard = self.clipboard.lock().map_err(|_| internal())?;
+        if clipboard.is_none() {
+            *clipboard = Some(arboard::Clipboard::new().map_err(|_| internal())?);
+        }
+        clipboard
+            .as_mut()
+            .ok_or_else(internal)?
+            .set_image(arboard::ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: std::borrow::Cow::Borrowed(rgba),
+            })
             .map_err(|_| internal())
     }
 }

@@ -673,6 +673,7 @@ fn draft_reply(
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             signature,
             template,
+            quoted_text: None,
         },
         call.locale(),
         origin_of(&call.ctx.principal),

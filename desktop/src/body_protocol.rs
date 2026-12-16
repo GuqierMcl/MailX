@@ -322,15 +322,16 @@ pub(crate) fn autosize_script_hash() -> &'static str {
     HASH.get_or_init(|| render::csp_sha256_hash(AUTOSIZE_SCRIPT))
 }
 
-/// Static host-only link context-menu & inline image lightbox interceptor
+/// Static host-only body context-menu & inline image lightbox interceptor
 /// placed in `<head>` before any untrusted HTML parses. Caches native prototype
 /// getters/methods up front to resist DOM clobbering, never reads or sends the
-/// document token or email ID, intercepts `contextmenu` on bound `mailx-body`
-/// `/link/` and `/action/` anchors so right-clicking a link opens MailX's own
-/// menu, intercepts primary clicks on non-link `>= 64x64` bound body images to
-/// open the host lightbox, and notifies the parent to dismiss an open menu on
-/// non-secondary pointerdown, Escape, or scroll.
-pub(crate) const LINK_MENU_SCRIPT: &str = "(function(){var doc=document;var win=window;var parentWin=win.parent;var post=parentWin&&typeof parentWin.postMessage==='function'?parentWin.postMessage.bind(parentWin):null;var addEvt=EventTarget.prototype.addEventListener;var prevent=Event.prototype.preventDefault;var closest=Element.prototype.closest;var getAttr=Element.prototype.getAttribute;var getRect=Element.prototype.getBoundingClientRect;var qsa=Document.prototype.querySelectorAll;var clsAdd=DOMTokenList.prototype.add;var clsRm=DOMTokenList.prototype.remove;var getSel=typeof win.getSelection==='function'?win.getSelection.bind(win):null;var selToStr=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.toString==='function'?Selection.prototype.toString:null;var URLCtor=win.URL;var targetDesc=Object.getOwnPropertyDescriptor(Event.prototype,'target');var nodeTypeDesc=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType');var parentElDesc=Object.getOwnPropertyDescriptor(Node.prototype,'parentElement');var tagDesc=Object.getOwnPropertyDescriptor(Element.prototype,'tagName');var clientXDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientX');var clientYDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientY');var buttonDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'button');var metaDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'metaKey');var ctrlDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'ctrlKey');var shiftDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'shiftKey');var altDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'altKey');var keyDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'key');var imgCompDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'complete'):null;var imgNatWDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalWidth'):null;var imgNatHDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalHeight'):null;if(!post||!addEvt||!prevent||!closest||!getAttr||!getRect||!URLCtor||!targetDesc||!targetDesc.get||!nodeTypeDesc||!nodeTypeDesc.get||!parentElDesc||!parentElDesc.get)return;function dismiss(){try{post({type:'mailx:body-dismiss-menu'},'*');}catch(_){}}function parseBodyOrigin(u){return (u.protocol==='mailx-body:'&&u.hostname==='localhost')||(u.protocol==='http:'&&u.hostname==='mailx-body.localhost');}function parseImgSource(img){if(!img)return null;if(closest.call(img,'a[href],summary'))return null;var src=getAttr.call(img,'src');if(!src)return null;var comp=imgCompDesc&&imgCompDesc.get?imgCompDesc.get.call(img):true;var nw=imgNatWDesc&&imgNatWDesc.get?imgNatWDesc.get.call(img):0;var nh=imgNatHDesc&&imgNatHDesc.get?imgNatHDesc.get.call(img):0;if(!comp||nw<64||nh<64)return null;var r=getRect.call(img);if(r.width<48||r.height<48)return null;var u;try{u=new URLCtor(src);}catch(_){return null;}if(!parseBodyOrigin(u))return null;var parts=u.pathname.split('/');if(parts.length!==4)return null;var alt=(getAttr.call(img,'alt')||'').slice(0,200);if(parts[1]==='part'){if(!parts[3])return null;try{return {kind:'part',cid:decodeURIComponent(parts[3]),alt:alt};}catch(_){return null;}}if(parts[1]==='partindex'||parts[1]==='remote'){if(!/^(0|[1-9]\\d*)$/.test(parts[3]))return null;var idx=Number(parts[3]);if(!Number.isSafeInteger(idx)||idx<0)return null;return {kind:parts[1]==='partindex'?'partIndex':'remote',index:idx,alt:alt};}return null;}function markZoomable(img){if(!img||!img.classList)return;if(parseImgSource(img))clsAdd.call(img.classList,'mailx-zoomable');else clsRm.call(img.classList,'mailx-zoomable');}function scanImages(){try{if(!qsa)return;var list=qsa.call(doc,'img[src]');for(var i=0;i<list.length;i++)markZoomable(list[i]);}catch(_){}}function onClick(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==0)return;if((metaDesc&&metaDesc.get&&metaDesc.get.call(ev))||(ctrlDesc&&ctrlDesc.get&&ctrlDesc.get.call(ev))||(shiftDesc&&shiftDesc.get&&shiftDesc.get.call(ev))||(altDesc&&altDesc.get&&altDesc.get.call(ev)))return;var t=targetDesc.get.call(ev);if(!t||nodeTypeDesc.get.call(t)!==1)return;var tag=tagDesc&&tagDesc.get?tagDesc.get.call(t):'';if(tag!=='IMG')return;var clicked=parseImgSource(t);if(!clicked)return;prevent.call(ev);var items=[];var activeIndex=0;var found=false;var list=qsa?qsa.call(doc,'img[src]'):[t];for(var i=0;i<list.length&&items.length<50;i++){var item=list[i]===t?clicked:parseImgSource(list[i]);if(!item)continue;if(list[i]===t){activeIndex=items.length;found=true;}items.push(item);}if(!found){if(items.length>=50)items[49]=clicked;else items.push(clicked);activeIndex=items.length-1;}post({type:'mailx:body-image-open',activeIndex:activeIndex,items:items},'*');}catch(_){}}function onContext(ev){try{var t=targetDesc.get.call(ev);if(!t){dismiss();return;}var el=nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t);var a=el?closest.call(el,'a[href]'):null;if(!a){dismiss();return;}var href=getAttr.call(a,'href');if(!href){dismiss();return;}var u=new URLCtor(href);if(!parseBodyOrigin(u)){dismiss();return;}var parts=u.pathname.split('/');if(parts.length!==4||(parts[1]!=='link'&&parts[1]!=='action')||!/^(0|[1-9]\\d*)$/.test(parts[3])){dismiss();return;}var idx=Number(parts[3]);if(!Number.isSafeInteger(idx)||idx<0){dismiss();return;}prevent.call(ev);var x=clientXDesc&&clientXDesc.get?clientXDesc.get.call(ev):0;var y=clientYDesc&&clientYDesc.get?clientYDesc.get.call(ev):0;if(!Number.isFinite(x)||!Number.isFinite(y)||(x<=0&&y<=0)){var r=getRect.call(a);if(!r.width&&!r.height&&el&&el!==a)r=getRect.call(el);x=r.left+Math.min(16,(r.width||0)/2);y=r.top+(r.height||0)/2;}var sel='';if(getSel){var s=getSel();if(s){sel=(selToStr?selToStr.call(s):String(s)).slice(0,1000000);}}post({type:'mailx:body-link-menu',kind:parts[1],index:idx,x:x,y:y,selection:sel},'*');}catch(_){dismiss();}}function onPointer(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==2)dismiss();}catch(_){}}function onKey(ev){try{var k=keyDesc&&keyDesc.get?keyDesc.get.call(ev):'';if(k==='Escape')dismiss();}catch(_){}}function onLoadImg(ev){try{var t=targetDesc.get.call(ev);if(t&&nodeTypeDesc.get.call(t)===1&&tagDesc&&tagDesc.get&&tagDesc.get.call(t)==='IMG')markZoomable(t);}catch(_){}}addEvt.call(doc,'click',onClick,true);addEvt.call(doc,'contextmenu',onContext,true);addEvt.call(doc,'pointerdown',onPointer,true);addEvt.call(doc,'keydown',onKey,true);addEvt.call(doc,'scroll',dismiss,true);addEvt.call(win,'scroll',dismiss,true);addEvt.call(doc,'load',onLoadImg,true);addEvt.call(win,'load',scanImages);if(doc.readyState!=='loading')scanImages();else addEvt.call(doc,'DOMContentLoaded',scanImages,{once:true});})();";
+/// document token, email ID, or external image URLs, intercepts `contextmenu`
+/// across the entire body frame so MailX renders its unified menu, intercepts
+/// primary clicks on non-link `>= 64x64` bound or inline `data:` body images to
+/// open the host lightbox, handles `mailx:body-select-all` from the trusted
+/// parent, and notifies the parent to dismiss an open menu on non-secondary
+/// pointerdown, Escape, or scroll.
+pub(crate) const LINK_MENU_SCRIPT: &str = "(function(){var doc=document;var win=window;var parentWin=win.parent;var post=parentWin&&typeof parentWin.postMessage==='function'?parentWin.postMessage.bind(parentWin):null;var addEvt=EventTarget.prototype.addEventListener;var prevent=Event.prototype.preventDefault;var closest=Element.prototype.closest;var getAttr=Element.prototype.getAttribute;var getRect=Element.prototype.getBoundingClientRect;var qsa=Document.prototype.querySelectorAll;var qs=Document.prototype.querySelector;var clsAdd=DOMTokenList.prototype.add;var clsRm=DOMTokenList.prototype.remove;var getSel=typeof win.getSelection==='function'?win.getSelection.bind(win):null;var selToStr=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.toString==='function'?Selection.prototype.toString:null;var selRmAll=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.removeAllRanges==='function'?Selection.prototype.removeAllRanges:null;var selAllCh=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.selectAllChildren==='function'?Selection.prototype.selectAllChildren:null;var URLCtor=win.URL;var bodyDesc=Object.getOwnPropertyDescriptor(Document.prototype,'body')||(typeof HTMLDocument!=='undefined'?Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'body'):null);var targetDesc=Object.getOwnPropertyDescriptor(Event.prototype,'target');var nodeTypeDesc=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType');var parentElDesc=Object.getOwnPropertyDescriptor(Node.prototype,'parentElement');var tagDesc=Object.getOwnPropertyDescriptor(Element.prototype,'tagName');var clientXDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientX');var clientYDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientY');var buttonDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'button');var metaDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'metaKey');var ctrlDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'ctrlKey');var shiftDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'shiftKey');var altDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'altKey');var keyDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'key');var imgCompDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'complete'):null;var imgNatWDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalWidth'):null;var imgNatHDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalHeight'):null;if(!post||!addEvt||!prevent||!closest||!getAttr||!getRect||!URLCtor||!targetDesc||!targetDesc.get||!nodeTypeDesc||!nodeTypeDesc.get||!parentElDesc||!parentElDesc.get)return;function dismiss(){try{post({type:'mailx:body-dismiss-menu'},'*');}catch(_){}}function parseBodyOrigin(u){return (u.protocol==='mailx-body:'&&u.hostname==='localhost')||(u.protocol==='http:'&&u.hostname==='mailx-body.localhost');}function parseNonNegInt(raw){if(!raw||!/^(0|[1-9]\\d*)$/.test(raw))return null;var n=Number(raw);return Number.isSafeInteger(n)&&n>=0?n:null;}function parseImgDesc(img){if(!img)return null;var src=getAttr.call(img,'src');if(!src)return null;var comp=imgCompDesc&&imgCompDesc.get?imgCompDesc.get.call(img):true;var nw=imgNatWDesc&&imgNatWDesc.get?imgNatWDesc.get.call(img):0;var nh=imgNatHDesc&&imgNatHDesc.get?imgNatHDesc.get.call(img):0;var loaded=Boolean(comp&&nw>0&&nh>0);var alt=(getAttr.call(img,'alt')||'').slice(0,200);if(src.indexOf('data:image/')===0){var di=parseNonNegInt(getAttr.call(img,'data-inline-image'));if(di===null)return null;return {kind:'data',index:di,alt:alt,loaded:loaded,nw:nw,nh:nh};}var u;try{u=new URLCtor(src);}catch(_){return null;}if(!parseBodyOrigin(u))return null;var parts=u.pathname.split('/');if(parts.length!==4)return null;if(parts[1]==='part'){if(!parts[3])return null;try{return {kind:'part',cid:decodeURIComponent(parts[3]),alt:alt,loaded:loaded,nw:nw,nh:nh};}catch(_){return null;}}if(parts[1]==='partindex'||parts[1]==='remote'){var idx=parseNonNegInt(parts[3]);if(idx===null)return null;return {kind:parts[1]==='partindex'?'partIndex':'remote',index:idx,alt:alt,loaded:loaded,nw:nw,nh:nh};}return null;}function toGalleryItem(d){return d.kind==='part'?{kind:'part',cid:d.cid,alt:d.alt}:{kind:d.kind,index:d.index,alt:d.alt};}function parseZoomable(img){if(!img)return null;if(closest.call(img,'a[href],summary'))return null;var d=parseImgDesc(img);if(!d||!d.loaded||d.nw<64||d.nh<64)return null;var r=getRect.call(img);if(r.width<48||r.height<48)return null;return toGalleryItem(d);}function buildGallery(targetImg,targetItem){var items=[];var activeIndex=0;var found=false;var list=qsa?qsa.call(doc,'img[src]'):[targetImg];for(var i=0;i<list.length&&items.length<50;i++){var item=list[i]===targetImg?targetItem:parseZoomable(list[i]);if(!item)continue;if(list[i]===targetImg){activeIndex=items.length;found=true;}items.push(item);}if(!found){if(items.length>=50)items[49]=targetItem;else items.push(targetItem);activeIndex=items.length-1;}return {items:items,activeIndex:activeIndex};}function parseLink(a){if(!a)return null;var href=getAttr.call(a,'href');if(!href)return null;var u;try{u=new URLCtor(href);}catch(_){return null;}if(!parseBodyOrigin(u))return null;var parts=u.pathname.split('/');if(parts.length!==4||(parts[1]!=='link'&&parts[1]!=='action'))return null;var idx=parseNonNegInt(parts[3]);if(idx===null)return null;return {kind:parts[1],index:idx};}function markZoomable(img){if(!img||!img.classList)return;if(parseZoomable(img))clsAdd.call(img.classList,'mailx-zoomable');else clsRm.call(img.classList,'mailx-zoomable');}function scanImages(){try{if(!qsa)return;var list=qsa.call(doc,'img[src]');for(var i=0;i<list.length;i++)markZoomable(list[i]);}catch(_){}}function onClick(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==0)return;if((metaDesc&&metaDesc.get&&metaDesc.get.call(ev))||(ctrlDesc&&ctrlDesc.get&&ctrlDesc.get.call(ev))||(shiftDesc&&shiftDesc.get&&shiftDesc.get.call(ev))||(altDesc&&altDesc.get&&altDesc.get.call(ev)))return;var t=targetDesc.get.call(ev);if(!t||nodeTypeDesc.get.call(t)!==1)return;var tag=tagDesc&&tagDesc.get?tagDesc.get.call(t):'';if(tag!=='IMG')return;var clicked=parseZoomable(t);if(!clicked)return;prevent.call(ev);var g=buildGallery(t,clicked);post({type:'mailx:body-image-open',activeIndex:g.activeIndex,items:g.items},'*');}catch(_){}}function onContext(ev){try{prevent.call(ev);var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;var a=el?closest.call(el,'a[href]'):null;var link=parseLink(a);var tag=el&&tagDesc&&tagDesc.get?tagDesc.get.call(el):'';var imgEl=el?(tag==='IMG'?el:closest.call(el,'img')):null;var imgDesc=imgEl?parseImgDesc(imgEl):null;var image=null;if(imgDesc){var item=toGalleryItem(imgDesc);var g=imgDesc.loaded?buildGallery(imgEl,item):null;image=imgDesc.kind==='part'?{kind:'part',cid:imgDesc.cid,alt:imgDesc.alt,loaded:imgDesc.loaded,gallery:g?g.items:null,activeIndex:g?g.activeIndex:0}:{kind:imgDesc.kind,index:imgDesc.index,alt:imgDesc.alt,loaded:imgDesc.loaded,gallery:g?g.items:null,activeIndex:g?g.activeIndex:0};}var blockedEl=!imgDesc&&el?closest.call(el,'[data-blocked-remote]'):null;var blockedRemoteIndex=blockedEl?parseNonNegInt(getAttr.call(blockedEl,'data-blocked-remote')):null;var x=clientXDesc&&clientXDesc.get?clientXDesc.get.call(ev):0;var y=clientYDesc&&clientYDesc.get?clientYDesc.get.call(ev):0;if(!Number.isFinite(x)||!Number.isFinite(y)||(x<=0&&y<=0)){var anchorEl=imgEl||blockedEl||a||el||(bodyDesc&&bodyDesc.get?bodyDesc.get.call(doc):null);if(anchorEl){var r=getRect.call(anchorEl);if(!r.width&&!r.height&&el&&el!==anchorEl)r=getRect.call(el);x=r.left+Math.min(16,(r.width||0)/2);y=r.top+(r.height||0)/2;}else{x=16;y=16;}}var sel='';if(getSel){var s=getSel();if(s){sel=(selToStr?selToStr.call(s):String(s)).slice(0,1000000);}}post({type:'mailx:body-context-menu',x:x,y:y,selection:sel,link:link,image:image,blockedRemoteIndex:blockedRemoteIndex},'*');}catch(_){dismiss();}}function onMsg(ev){try{if(!ev||ev.source!==parentWin||!ev.data||typeof ev.data!=='object')return;if(ev.data.type==='mailx:body-select-all'){var root=(qs&&qs.call(doc,'.mailx-page'))||(bodyDesc&&bodyDesc.get?bodyDesc.get.call(doc):null);var s=getSel&&getSel();if(root&&s&&selRmAll&&selAllCh){selRmAll.call(s);selAllCh.call(s,root);}}}catch(_){}}function onPointer(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==2)dismiss();}catch(_){}}function onKey(ev){try{var k=keyDesc&&keyDesc.get?keyDesc.get.call(ev):'';if(k==='Escape')dismiss();}catch(_){}}function onLoadImg(ev){try{var t=targetDesc.get.call(ev);if(t&&nodeTypeDesc.get.call(t)===1&&tagDesc&&tagDesc.get&&tagDesc.get.call(t)==='IMG')markZoomable(t);}catch(_){}}addEvt.call(win,'message',onMsg);addEvt.call(doc,'click',onClick,true);addEvt.call(doc,'contextmenu',onContext,true);addEvt.call(doc,'pointerdown',onPointer,true);addEvt.call(doc,'keydown',onKey,true);addEvt.call(doc,'scroll',dismiss,true);addEvt.call(win,'scroll',dismiss,true);addEvt.call(doc,'load',onLoadImg,true);addEvt.call(win,'load',scanImages);if(doc.readyState!=='loading')scanImages();else addEvt.call(doc,'DOMContentLoaded',scanImages,{once:true});})();";
 
 pub(crate) fn link_menu_script_hash() -> &'static str {
     static HASH: OnceLock<String> = OnceLock::new();
@@ -1360,9 +1361,9 @@ impl BodyProtocol {
     }
 
     /// Resolves a validated raster image bound to an active document token for
-    /// the main-window in-app image lightbox. Remote images require the exact
-    /// same explicit grant, security policy, and non-blocked-sender checks as
-    /// `Route::Remote`.
+    /// the main-window in-app image lightbox, clipboard copy, or save-as.
+    /// Remote images require the exact same explicit grant, security policy,
+    /// and non-blocked-sender checks as `Route::Remote`.
     pub(crate) async fn preview_image(
         &self,
         core: &MailxCore,
@@ -1381,6 +1382,11 @@ impl BodyProtocol {
             }
             BodyImageSource::PartIndex { index } => {
                 document.binding.part_index(core, index).await?
+            }
+            BodyImageSource::Data { index } => {
+                let html = document.binding.document(core).await?;
+                self.resolve(id, token)?;
+                render::data_image_at(&html, index).map_err(|_| missing())?
             }
             BodyImageSource::Remote { index } => {
                 if !document.remote_images
@@ -1412,6 +1418,146 @@ impl BodyProtocol {
         self.resolve(id, token)?;
         Ok(image)
     }
+
+    /// Resolves the original `http(s)` URL for a remote image slot bound to an
+    /// active document token without making any network request. Works even
+    /// while remote images are blocked.
+    pub(crate) async fn resolve_remote_image_url(
+        &self,
+        core: &MailxCore,
+        id: &str,
+        index: usize,
+        token: &str,
+    ) -> Result<String, AppError> {
+        let document = self.resolve(id, token)?;
+        let url = core
+            .body_remote_image_url(document.binding.email()?, index)
+            .await?;
+        self.resolve(id, token)?;
+        if crate::commands::web_link(&url).is_none() {
+            return Err(missing());
+        }
+        Ok(url)
+    }
+
+    /// Suggests a clean local filename (and canonical extension from the
+    /// validated MIME type) for saving a body image.
+    pub(crate) async fn suggested_image_filename(
+        &self,
+        core: &MailxCore,
+        id: &str,
+        token: &str,
+        source: &BodyImageSource,
+        mime_type: &str,
+    ) -> (String, &'static str) {
+        let ext = image_extension_for_mime(mime_type);
+        let raw_name = match self.resolve(id, token).ok() {
+            Some(document) => match source {
+                BodyImageSource::Part { cid } => match document.binding.email().ok() {
+                    Some(binding) => core
+                        .body_part_filename(binding, Some(cid.clone()), None)
+                        .await
+                        .or_else(|| cid.split('@').next().map(str::to_owned)),
+                    None => cid.split('@').next().map(str::to_owned),
+                },
+                BodyImageSource::PartIndex { index } => match document.binding.email().ok() {
+                    Some(binding) => core.body_part_filename(binding, None, Some(*index)).await,
+                    None => None,
+                },
+                BodyImageSource::Remote { index } => match document.binding.email().ok() {
+                    Some(binding) => core
+                        .body_remote_image_url(binding, *index)
+                        .await
+                        .ok()
+                        .and_then(|url| filename_from_url(&url)),
+                    None => None,
+                },
+                BodyImageSource::Data { .. } => None,
+            },
+            None => None,
+        };
+        let stem = raw_name
+            .as_deref()
+            .and_then(sanitize_image_stem)
+            .unwrap_or_else(|| "image".to_owned());
+        (format!("{stem}.{ext}"), ext)
+    }
+}
+
+fn image_extension_for_mime(mime_type: &str) -> &'static str {
+    match mime_type {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/avif" => "avif",
+        "image/bmp" => "bmp",
+        "image/x-icon" => "ico",
+        _ => "png",
+    }
+}
+
+fn filename_from_url(raw_url: &str) -> Option<String> {
+    let url = Url::parse(raw_url).ok()?;
+    let segment = url.path_segments()?.next_back()?;
+    if segment.is_empty() {
+        return None;
+    }
+    percent_encoding::percent_decode_str(segment)
+        .decode_utf8()
+        .ok()
+        .map(|s| s.into_owned())
+}
+
+fn sanitize_image_stem(raw: &str) -> Option<String> {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let stem = match base.rfind('.') {
+        Some(index) if index > 0 => &base[..index],
+        _ => base,
+    };
+    let cleaned: String = stem
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    let truncated: String = trimmed.chars().take(120).collect();
+    let truncated = truncated.trim().trim_matches('.');
+    if truncated.is_empty() || is_windows_reserved_stem(truncated) {
+        return None;
+    }
+    Some(truncated.to_owned())
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -1420,6 +1566,7 @@ pub(crate) enum BodyImageSource {
     Part { cid: String },
     PartIndex { index: usize },
     Remote { index: usize },
+    Data { index: usize },
 }
 
 /// Only the real app origin is allowed as frame ancestor; URL text from an

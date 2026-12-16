@@ -313,9 +313,13 @@ type IslandProps = {
   focusToken: number
   /** A request to send now (a capsule suggestion); `key` changes for each one. */
   ask?: { message: string; key: number } | null
+  /** Prefills the composer input (e.g. a quoted excerpt from the mail body) without auto-sending. */
+  prefill?: { text: string; key: number } | null
+  /** Called once a `prefill` request has been loaded into the composer input so closing and reopening never re-injects it. */
+  onPrefillConsumed?: (key: number) => void
 }
 
-function AssistantIslandView({ client, chat, service, view, width, overlay, onWidthCommit, onClose, onOpenEmail, onOpenDraft, allAccountScope, accounts, folders, onSelectMailbox, focusToken, ask }: IslandProps) {
+function AssistantIslandView({ client, chat, service, view, width, overlay, onWidthCommit, onClose, onOpenEmail, onOpenDraft, allAccountScope, accounts, folders, onSelectMailbox, focusToken, ask, prefill, onPrefillConsumed }: IslandProps) {
   useTranslation()
   const reduced = usePrefersReducedMotion()
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
@@ -381,6 +385,27 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
   }, [chat, editContext])
 
   const newChat = useCallback(() => { chat.reset(); focusInput() }, [chat, focusInput])
+
+  // A prefill from the reading pane populates the input field, ensures the view chip is attached, and moves the caret to the end.
+  const [seenPrefillKey, setSeenPrefillKey] = useState<number | null>(null)
+  const prefillKey = prefill?.key ?? null
+  if (prefill && prefillKey !== null && prefillKey !== seenPrefillKey) {
+    setSeenPrefillKey(prefillKey)
+    setDismissed(null)
+    setRestore({ text: prefill.text, key: prefill.key })
+  }
+  useEffect(() => {
+    if (prefillKey !== null) onPrefillConsumed?.(prefillKey)
+  }, [onPrefillConsumed, prefillKey])
+  useEffect(() => {
+    if (!input || prefillKey === null) return
+    const frame = requestAnimationFrame(() => {
+      input.focus({ preventScroll: true })
+      const end = input.value.length
+      input.setSelectionRange?.(end, end)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [input, prefillKey])
 
   // A suggestion chosen on the capsule is sent once, about what is on screen, like a typed message.
   const asked = useRef<number | null>(null)

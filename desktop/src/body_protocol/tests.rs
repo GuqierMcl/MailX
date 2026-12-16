@@ -1605,3 +1605,118 @@ async fn preview_image_resolves_bound_parts_and_enforces_token_and_remote_policy
         .expect("released token rejected");
     assert_eq!(err.code, ErrorCode::NotFound);
 }
+
+#[tokio::test]
+async fn resolve_remote_image_url_and_data_image_preview_respect_document_tokens() {
+    let raw = format!(
+        "MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>Images</p>\
+         <img src=\"https://cdn.example.test/path/photo.jpg?sig=1\" width=\"320\" height=\"200\">\
+         <img src=\"data:image/png;base64,{PNG}\" alt=\"Stamp\">"
+    )
+    .into_bytes();
+    let directory = TempDir::new().unwrap();
+    let (core, ids) = MailxCore::body_test_fixture(
+        directory.path(),
+        tokio::runtime::Handle::current(),
+        &[&raw, &raw],
+    )
+    .unwrap();
+    let protocol = BodyProtocol::default();
+    // Do NOT call allow_remote_images — remote URL copy must still work strictly from local cache.
+    let token = protocol
+        .prepare(&core, ids[0].clone())
+        .await
+        .unwrap()
+        .document_token;
+
+    let url = protocol
+        .resolve_remote_image_url(&core, &ids[0], 0, &token)
+        .await
+        .expect("cached remote image URL resolves while remote images are blocked");
+    assert_eq!(url, "https://cdn.example.test/path/photo.jpg?sig=1");
+
+    let data_image = protocol
+        .preview_image(
+            &core,
+            &ids[0],
+            &token,
+            BodyImageSource::Data { index: 0 },
+            mailx_core::RemoteImagePolicy::Never,
+        )
+        .await
+        .expect("inline data image decodes under active document token");
+    assert_eq!(data_image.mime_type, "image/png");
+    assert!(data_image.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    assert_eq!(
+        protocol
+            .suggested_image_filename(
+                &core,
+                &ids[0],
+                &token,
+                &BodyImageSource::Remote { index: 0 },
+                "image/jpeg",
+            )
+            .await,
+        ("photo.jpg".to_owned(), "jpg")
+    );
+    assert_eq!(
+        protocol
+            .suggested_image_filename(
+                &core,
+                &ids[0],
+                &token,
+                &BodyImageSource::Data { index: 0 },
+                "image/png",
+            )
+            .await,
+        ("image.png".to_owned(), "png")
+    );
+    assert_eq!(sanitize_image_stem("CON.png"), None);
+    assert_eq!(sanitize_image_stem("nul.jpg"), None);
+    assert_eq!(sanitize_image_stem("COM1.webp"), None);
+    assert_eq!(sanitize_image_stem("photo.png"), Some("photo".to_owned()));
+
+    // Cross-email, out-of-bounds, and unknown token fail closed.
+    for (id, index, tok) in [
+        (ids[1].as_str(), 0, token.as_str()),
+        (ids[0].as_str(), 1, token.as_str()),
+        (ids[0].as_str(), 0, "00000000-0000-4000-8000-000000000000"),
+    ] {
+        assert_eq!(
+            protocol
+                .resolve_remote_image_url(&core, id, index, tok)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+    }
+
+    // Releasing the token immediately invalidates remote URL resolution and data image preview.
+    protocol.release(&ids[0], &token).unwrap();
+    assert_eq!(
+        protocol
+            .resolve_remote_image_url(&core, &ids[0], 0, &token)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        protocol
+            .preview_image(
+                &core,
+                &ids[0],
+                &token,
+                BodyImageSource::Data { index: 0 },
+                mailx_core::RemoteImagePolicy::Automatic,
+            )
+            .await
+            .err()
+            .expect("released token rejected")
+            .code,
+        ErrorCode::NotFound
+    );
+}

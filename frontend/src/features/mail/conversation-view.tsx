@@ -55,6 +55,8 @@ import { ActionItemDialog } from './action-items/action-item-dialog'
 import { ActionItemsBar, ActionItemsPromptBanner } from './action-items/action-items-bar'
 import { useEmailActionItems, type EmailActionItemsState } from './action-items/use-email-action-items'
 import { AttachmentList } from './attachment-list'
+import { PlainBodySurface } from './body-context-menu'
+import { BodyMenuActionsContext, type BodyMenuActions } from './body-context-menu-context'
 import { BodyDocument, BodySkeleton } from './body-document'
 import { bodyHeightCacheKey, getCachedBodyHeight } from './body-height'
 import type { BodyDownloadQueue } from './body-download-queue'
@@ -75,13 +77,15 @@ import { isSenderBlockedSafe } from './use-sender-rules'
 import { displayName, formatListTime, formatScheduledTime, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
-import { SnoozePopover } from './snooze-picker'
+import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
+import { TagPickerDialog } from './tag-picker'
 import { SenderAvatar } from './sender-avatar'
 import { SummaryCard } from './summary/summary-panel'
 import type { EmailSummaryState } from './summary/use-email-summary'
 import { TranslationBar } from './translation/translation-bar'
 import type { EmailTranslation } from './translation/use-email-translation'
 import { canArchive } from './use-archive-email'
+import { canSnoozeEmail } from './use-snooze-email'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { bodyFailureMessage, canRefetchEmailBody, useConversationCardBody } from './use-email-body'
 import { readyVerificationCode, type VerificationCodes } from './use-verification-codes'
@@ -153,6 +157,8 @@ export type ConversationViewProps = {
   aiSummary?: EmailSummaryState
   verification?: VerificationCodes
   onAskAi?: () => void
+  onAskAiSelection?: (selection: string, message: EmailSummary) => void
+  onSearchSelection?: (query: string) => void
   onOpenAiSettings?: () => void
   addressActions?: AddressActions
   onMailto?: (mailtoUrl: string, accountId: string) => void
@@ -207,6 +213,8 @@ export function ConversationView({
   aiSummary,
   verification,
   onAskAi,
+  onAskAiSelection,
+  onSearchSelection,
   onOpenAiSettings,
   addressActions,
   onMailto,
@@ -227,6 +235,8 @@ export function ConversationView({
   const localActionItems = useEmailActionItems(client, externalActionItems !== undefined ? null : activeEmail, aiSummary?.phase === 'working')
   const actionItems = externalActionItems !== undefined ? externalActionItems : localActionItems
   const [confirmRemoveLocal, setConfirmRemoveLocal] = useState<EmailSummary | null>(null)
+  const [customSnoozeTarget, setCustomSnoozeTarget] = useState<EmailSummary | null>(null)
+  const [tagDialogTarget, setTagDialogTarget] = useState<EmailSummary | null>(null)
   const [localLightIds, setLocalLightIds] = useState<ReadonlySet<string>>(() => new Set())
   const effectiveForceLightIds = forceLightIds ?? localLightIds
   const [expandedOrder, setExpandedOrder] = useState<string[]>(() => {
@@ -747,17 +757,34 @@ export function ConversationView({
                     scrollContainerRef={scrollRef}
                     hidden={hidden}
                     forceLight={effectiveForceLightIds.has(message.id)}
+                    bodyDark={bodyDark}
+                    onToggleForceLight={() => {
+                      if (onToggleForceLight) {
+                        onToggleForceLight(message.id)
+                      } else {
+                        setLocalLightIds((curr) => {
+                          const next = new Set(curr)
+                          if (next.has(message.id)) next.delete(message.id)
+                          else next.add(message.id)
+                          return next
+                        })
+                      }
+                    }}
                     translation={isActive ? translation : undefined}
                     aiSummary={isActive ? aiSummary : undefined}
                     actionItems={isActive ? (actionItems ?? undefined) : undefined}
                     verification={verification}
                     onAskAi={onAskAi}
+                    onAskAiSelection={onAskAiSelection ? (sel) => onAskAiSelection(sel, message) : undefined}
+                    onSearchSelection={onSearchSelection}
                     onOpenAiSettings={onOpenAiSettings}
                     addressActions={addressActions}
                     onMailto={onMailto}
+                    tags={tags}
                     tagsById={tagsById}
                     tagBusy={tagBusy}
                     onToggleTag={onToggleTag}
+                    onOpenTagPicker={tags && onToggleTag && onCreateAndApplyTag ? () => setTagDialogTarget(message) : undefined}
                     onSelectTag={onSelectTag}
                     onActivate={() => onActivate(message)}
                     onCollapse={() => collapseCard(message)}
@@ -768,6 +795,10 @@ export function ConversationView({
                     onDelete={onDelete}
                     onRequestRemoveLocal={onRemoveLocal ? () => setConfirmRemoveLocal(message) : undefined}
                     onArchive={onArchive}
+                    onSnooze={onSnooze}
+                    onUnsnooze={onUnsnooze}
+                    onOpenCustomSnooze={onSnooze ? () => setCustomSnoozeTarget(message) : undefined}
+                    moving={moving}
                     onActionItemClick={(detected) => handleActionClickFromCard(message, detected)}
                     onHeightDelta={(delta) => handleCardHeightDelta(message.id, delta)}
                     registerElement={(el) => {
@@ -802,6 +833,28 @@ export function ConversationView({
             setConfirmRemoveLocal(null)
             onRemoveLocal(target)
           }}
+        />
+      )}
+      {customSnoozeTarget && onSnooze && (
+        <SnoozePickerDialog
+          open
+          initialMode="custom"
+          currentUntil={customSnoozeTarget.snoozedUntil ?? null}
+          weekStartsOn={weekStartsOn}
+          onOpenChange={(open) => { if (!open) setCustomSnoozeTarget(null) }}
+          onPick={(date) => onSnooze(customSnoozeTarget, date)}
+          onUnsnooze={customSnoozeTarget.snoozedUntil && onUnsnooze ? () => onUnsnooze(customSnoozeTarget) : undefined}
+        />
+      )}
+      {tagDialogTarget && tags && onToggleTag && onCreateAndApplyTag && (
+        <TagPickerDialog
+          open
+          onOpenChange={(open) => { if (!open) setTagDialogTarget(null) }}
+          tags={tags}
+          targets={[tagDialogTarget]}
+          busy={tagBusy}
+          onToggleTag={(tagId, attach) => onToggleTag(tagDialogTarget, tagId, attach)}
+          onCreateAndApply={(name, color) => onCreateAndApplyTag(tagDialogTarget, name, color)}
         />
       )}
     </div>
@@ -870,11 +923,15 @@ function ExpandedCard({
   scrollContainerRef,
   hidden,
   forceLight,
+  bodyDark,
+  onToggleForceLight,
   translation,
   aiSummary,
   actionItems,
   verification,
   onAskAi,
+  onAskAiSelection,
+  onSearchSelection,
   onOpenAiSettings,
   onActivate,
   onCollapse,
@@ -885,14 +942,20 @@ function ExpandedCard({
   onDelete,
   onRequestRemoveLocal,
   onArchive,
+  onSnooze,
+  onUnsnooze,
+  onOpenCustomSnooze,
+  moving,
   onActionItemClick,
   onHeightDelta,
   registerElement,
   addressActions,
   onMailto,
+  tags,
   tagsById,
   tagBusy,
   onToggleTag,
+  onOpenTagPicker,
   onSelectTag,
 }: {
   message: EmailSummary
@@ -910,11 +973,15 @@ function ExpandedCard({
   scrollContainerRef: React.RefObject<HTMLDivElement | null>
   hidden: boolean
   forceLight: boolean
+  bodyDark: boolean
+  onToggleForceLight: () => void
   translation?: EmailTranslation
   aiSummary?: EmailSummaryState
   actionItems?: EmailActionItemsState
   verification?: VerificationCodes
   onAskAi?: () => void
+  onAskAiSelection?: (selection: string) => void
+  onSearchSelection?: (query: string) => void
   onOpenAiSettings?: () => void
   onActivate: () => void
   onCollapse: () => void
@@ -925,14 +992,20 @@ function ExpandedCard({
   onDelete?: (email: EmailSummary) => void
   onRequestRemoveLocal?: () => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  onSnooze?: (email: EmailSummary, until: Date) => void
+  onUnsnooze?: (email: EmailSummary) => void
+  onOpenCustomSnooze?: () => void
+  moving?: MoveMenu
   onActionItemClick: (item: DetectedActionItem) => void
   onHeightDelta: (delta: number) => void
   registerElement: (el: HTMLElement | null) => void
   addressActions?: AddressActions
   onMailto?: (mailtoUrl: string, accountId: string) => void
+  tags?: MailTag[]
   tagsById?: ReadonlyMap<string, MailTag>
   tagBusy?: boolean
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
+  onOpenTagPicker?: () => void
   onSelectTag?: (tagId: string) => void
 }) {
   useTranslation()
@@ -1001,6 +1074,59 @@ function ExpandedCard({
   const canRefetch = !localOnly && (!accounts || canRefetchEmailBody(summary, accounts, folders))
   const senderBlocked = isSenderBlockedSafe(summary, addressActions)
   const archivable = !localOnly && Boolean(onArchive) && canArchive(summary, folders)
+  const snoozable = !localOnly && Boolean(onSnooze) && canSnoozeEmail(summary, folders)
+  const cardLightPreview = useMemo(() => (
+    bodyDark && email?.body?.hasHtml
+      ? { active: forceLight, onToggle: onToggleForceLight }
+      : undefined
+  ), [bodyDark, email?.body?.hasHtml, forceLight, onToggleForceLight])
+  const cardBodyMenuActions = useMemo<BodyMenuActions>(() => ({
+    summary,
+    onRespond,
+    onFlag,
+    onArchive,
+    canArchive: archivable,
+    onSnooze,
+    onUnsnooze,
+    onOpenCustomSnooze,
+    canSnooze: snoozable,
+    moving,
+    tags,
+    onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
+    onOpenTagPicker,
+    onDelete,
+    onRemoveLocal: onRequestRemoveLocal,
+    translation: isActive ? translation : undefined,
+    lightPreview: cardLightPreview,
+    onRefetchBody: canRefetch ? onRefetch : undefined,
+    refetchingBody: bodyRefetching,
+    onSearchSelection,
+    onAskAiSelection,
+  }), [
+    summary,
+    onRespond,
+    onFlag,
+    onArchive,
+    archivable,
+    onSnooze,
+    onUnsnooze,
+    onOpenCustomSnooze,
+    snoozable,
+    moving,
+    tags,
+    onToggleTag,
+    onOpenTagPicker,
+    onDelete,
+    onRequestRemoveLocal,
+    isActive,
+    translation,
+    cardLightPreview,
+    canRefetch,
+    onRefetch,
+    bodyRefetching,
+    onSearchSelection,
+    onAskAiSelection,
+  ])
 
   // Auto-mark unread expanded cards as read once loaded and visible in viewport.
   useEffect(() => {
@@ -1238,22 +1364,24 @@ function ExpandedCard({
               />
             </div>
           ) : email ? (
-            <CardBodyContent
-              email={email}
-              providerId={providerId}
-              client={client}
-              downloading={bodyDownloading}
-              onDownload={onDownload}
-              reloadVersion={bodyReloadVersion}
-              forceBlockRemoteImages={senderBlocked}
-              forceLight={forceLight}
-              translation={isActive ? translation : undefined}
-              actionItems={isActive ? actionItems : undefined}
-              onActionItemClick={onActionItemClick}
-              onHeightChange={handleHeightChange}
-              onFocus={() => { if (!isActive) onActivate() }}
-              onMailto={onMailto ? (url) => onMailto(url, summary.accountId) : undefined}
-            />
+            <BodyMenuActionsContext.Provider value={cardBodyMenuActions}>
+              <CardBodyContent
+                email={email}
+                providerId={providerId}
+                client={client}
+                downloading={bodyDownloading}
+                onDownload={onDownload}
+                reloadVersion={bodyReloadVersion}
+                forceBlockRemoteImages={senderBlocked}
+                forceLight={forceLight}
+                translation={isActive ? translation : undefined}
+                actionItems={isActive ? actionItems : undefined}
+                onActionItemClick={onActionItemClick}
+                onHeightChange={handleHeightChange}
+                onFocus={() => { if (!isActive) onActivate() }}
+                onMailto={onMailto ? (url) => onMailto(url, summary.accountId) : undefined}
+              />
+            </BodyMenuActionsContext.Provider>
           ) : null}
         </ImageDetailsSlot.Provider>
       </div>
@@ -1365,7 +1493,9 @@ function CardBodyContent({
           } : null}
         />
       ) : (
-        <div className={cn('px-4 py-2 leading-relaxed whitespace-pre-wrap break-words', body.text && 'select-text')}>{body.text || t('mail:bodyEmpty')}</div>
+        <PlainBodySurface client={client} resetKey={summary.id} className={cn('px-4 py-2 leading-relaxed whitespace-pre-wrap break-words', body.text && 'select-text')}>
+          {body.text || t('mail:bodyEmpty')}
+        </PlainBodySurface>
       )}
     </div>
   )

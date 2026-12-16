@@ -241,6 +241,11 @@ pub struct CreateDraftFromRequest {
     #[serde(default)]
     #[ts(optional)]
     pub template: Option<DraftTemplateSelection>,
+    /// Optional plain-text excerpt selected by the user; when present on a
+    /// `reply` or `replyAll`, quotes only this excerpt instead of the full body.
+    #[serde(default)]
+    #[ts(optional)]
+    pub quoted_text: Option<String>,
 }
 
 /// Replaces the draft's content. Fails with `conflict` unless

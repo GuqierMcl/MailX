@@ -34,6 +34,76 @@ pub struct InlineImage {
     pub mime_type: String,
 }
 
+/// Decoded RGBA8 bitmap ready to write to the native OS clipboard.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DecodedRgbaImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Decodes a validated passive image into bounded RGBA8 pixels for clipboard copy.
+pub fn decode_rgba(image: &InlineImage) -> Result<DecodedRgbaImage, RenderError> {
+    if image.bytes.len() > MAX_INLINE_IMAGE_BYTES {
+        return Err(RenderError::TooLarge);
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODED_IMAGE_BYTES);
+    let mut reader = ImageReader::new(Cursor::new(&image.bytes))
+        .with_guessed_format()
+        .map_err(|_| RenderError::InvalidImage)?;
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().map_err(image_error)?;
+    let (width, height) = decoder.dimensions();
+    check_dimensions(width, height)?;
+    if u64::from(width) * u64::from(height) > MAX_FALLBACK_PIXELS {
+        return Err(RenderError::TooLarge);
+    }
+    limits.reserve(decoder.total_bytes()).map_err(image_error)?;
+    decoder.set_limits(limits).map_err(image_error)?;
+    let decoded = image::DynamicImage::from_decoder(decoder).map_err(image_error)?;
+    let rgba = decoded.into_rgba8();
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(RenderError::TooLarge)?;
+    let raw = rgba.into_raw();
+    if raw.len() != expected {
+        return Err(RenderError::InvalidImage);
+    }
+    Ok(DecodedRgbaImage {
+        width,
+        height,
+        rgba: raw,
+    })
+}
+
+/// Decodes a canonical `data:image/...;base64,...` URL produced by sanitization
+/// and validates its payload into an [`InlineImage`].
+pub(super) fn decode_data_url_image(value: &str) -> Result<InlineImage, RenderError> {
+    if value.len() > MAX_DATA_IMAGE_URL_BYTES {
+        return Err(RenderError::TooLarge);
+    }
+    let rest = value
+        .strip_prefix("data:")
+        .ok_or(RenderError::InvalidImage)?;
+    let (metadata, data) = rest.split_once(',').ok_or(RenderError::InvalidImage)?;
+    let mut fields = metadata.split(';');
+    let mime = fields.next().ok_or(RenderError::InvalidImage)?.trim();
+    let is_base64 = fields
+        .next_back()
+        .is_some_and(|param| param.trim().eq_ignore_ascii_case("base64"));
+    if !is_base64 {
+        return Err(RenderError::InvalidImage);
+    }
+    let bytes = STANDARD
+        .decode(data)
+        .map_err(|_| RenderError::InvalidImage)?;
+    validate(&bytes, mime)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RemoteDecodeError {
     UnsupportedType,

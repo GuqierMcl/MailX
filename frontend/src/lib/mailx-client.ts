@@ -242,6 +242,7 @@ export type BodyImageSource =
   | { kind: 'part'; cid: string }
   | { kind: 'partIndex'; index: number }
   | { kind: 'remote'; index: number }
+  | { kind: 'data'; index: number }
 
 export type AttachmentSaveOutcome =
   | {
@@ -475,6 +476,14 @@ export interface MailxClient {
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
   bodyImagePreview?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<ArrayBuffer>
+  /** Main window. Copies a validated body image (decoded RGBA bitmap) to the OS clipboard. */
+  copyBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<void>
+  /** Main window. Always prompts with the native Save As dialog to save a validated body image. */
+  saveBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<AttachmentSaveOutcome>
+  /** Main window. Copies the original http(s) URL of a remote image slot strictly from local cache. */
+  copyBodyImageUrl?(request: { emailId: string; documentToken: string; index: number }): Promise<void>
+  /** Main window. Copies plain text to the native OS clipboard. */
+  copyText?(text: string): Promise<void>
   /** Deletes cached avatars, site icons and downloaded message images. */
   clearImageCache(): Promise<void>
   /** Local only: detected language and any cached translation, never the network. */
@@ -1019,6 +1028,10 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
+    copyBodyImage: ({ emailId, documentToken, source }) => call<void>('emails_copy_body_image', { emailId, documentToken, source }),
+    saveBodyImage: ({ emailId, documentToken, source }) => call<AttachmentSaveOutcome>('emails_save_body_image', { emailId, documentToken, source }),
+    copyBodyImageUrl: ({ emailId, documentToken, index }) => call<void>('emails_copy_body_image_url', { emailId, documentToken, index }),
+    copyText: (text) => call<void>('clipboard_write_text', { text }),
 
     // --- Desktop Event Transport & Body Sandbox ---
     // The desktop host delivers events over IPC with no resumable stream.

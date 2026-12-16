@@ -1148,3 +1148,46 @@ async fn partial_to_full_upgrade_preserves_live_bindings_and_cached_translations
             .await,
     );
 }
+
+#[tokio::test]
+async fn body_remote_image_url_reads_cached_slot_without_network_and_checks_bounds() {
+    let raw_a = concat!(
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        "<p>Promo A</p><img src=\"https://cdn.example.test/promo/hero.png\" width=\"300\" height=\"200\">",
+    )
+    .as_bytes()
+    .to_vec();
+    let raw_b = concat!(
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        "<p>Promo B</p><img src=\"https://cdn.example.test/promo/other.png\" width=\"300\" height=\"200\">",
+    )
+    .as_bytes()
+    .to_vec();
+    let (_directory, core, ids, db) = fixture(&[&raw_a, &raw_b]);
+    let document = core.body_document(ids[0].clone()).await.unwrap();
+    let second = core.body_document(ids[1].clone()).await.unwrap();
+
+    assert_eq!(
+        core.body_remote_image_url(document.binding.clone(), 0)
+            .await
+            .unwrap(),
+        "https://cdn.example.test/promo/hero.png"
+    );
+    assert_missing(
+        core.body_remote_image_url(document.binding.clone(), 1)
+            .await,
+    );
+
+    let mut forged = document.binding.clone();
+    forged.identity = second.binding.identity;
+    assert_missing(core.body_remote_image_url(forged, 0).await);
+
+    db.execute(
+        "UPDATE messages SET remote_state = 'deleted' WHERE id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    assert_missing(core.body_remote_image_url(document.binding, 0).await);
+}

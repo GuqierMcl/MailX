@@ -58,6 +58,7 @@ fn derive_with(f: &Fixture, kind: DraftKind, template: Option<DraftTemplateSelec
             client_mutation_id: id(),
             signature: None,
             template,
+            quoted_text: None,
         })
         .unwrap()
 }
@@ -702,6 +703,7 @@ async fn reply_all_uses_the_addresses_reply_template() {
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         })
         .unwrap();
     assert!(

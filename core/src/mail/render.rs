@@ -22,7 +22,7 @@ pub use quotes::fold_quotes;
 
 pub use html::{
     ResourceBinding, bind_numbered_resources, bind_resources, bind_resources_with_prefix,
-    is_allowed_link, prepare_autosize_html, remote_images,
+    data_image_at, is_allowed_link, prepare_autosize_html, remote_images,
 };
 
 /// Compute the CSP `'sha256-...'` source expression for a static host script.
@@ -38,8 +38,8 @@ pub fn csp_sha256_hash(script: &str) -> String {
 pub use image_layout::RemoteImageRole;
 pub(crate) use image_layout::{RemoteImageSlot, remote_image_slots};
 pub use images::{
-    InlineImage, MAX_REMOTE_IMAGE_OUTPUT_BYTES, decode_remote_raster, validate as validate_image,
-    validate_upload,
+    DecodedRgbaImage, InlineImage, MAX_REMOTE_IMAGE_OUTPUT_BYTES, decode_remote_raster,
+    decode_rgba, validate as validate_image, validate_upload,
 };
 pub(crate) use images::{
     RemoteDecodeError, decode_remote_image, sniff_attachment_image_mime, sniff_upload_image_mime,

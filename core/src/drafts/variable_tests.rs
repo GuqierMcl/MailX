@@ -164,6 +164,7 @@ async fn replies_fill_the_original_message() {
             template: Some(DraftTemplateSelection::Specific {
                 template_id: state.templates[0].id.clone(),
             }),
+            quoted_text: None,
         })
         .unwrap();
     assert!(
@@ -335,6 +336,7 @@ async fn a_forwards_originals_stay_out_of_a_template() {
             signature: None,
             template: None,
             sender_address: None,
+            quoted_text: None,
         })
         .unwrap();
     let forward = add(&f, &forward, "mine.txt", b"mine").unwrap();
