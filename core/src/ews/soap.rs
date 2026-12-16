@@ -466,7 +466,7 @@ pub(super) fn parse_recipients(
 
 fn server_error(code: &str) -> EwsError {
     match code {
-        "ErrorItemNotFound" | "ErrorFolderNotFound" => EwsError::NotFound,
+        "ErrorItemNotFound" => EwsError::NotFound,
         "ErrorAccessDenied" | "ErrorInvalidClientAccessTokenRequest" | "ErrorInvalidUserInfo" => {
             EwsError::Authentication
         }
@@ -487,6 +487,7 @@ fn server_error(code: &str) -> EwsError {
         | "ErrorRecipientNotFound"
         | "ErrorOperationNotAllowedWithPublicFolderRoot"
         | "ErrorInvalidFolderTypeForOperation"
+        | "ErrorFolderNotFound"
         | "ErrorFolderExists"
         | "ErrorDeleteDistinguishedFolder"
         | "ErrorMoveCopyFailed"
@@ -680,7 +681,8 @@ pub(super) fn archive_entries(
             Err(EwsError::Server { code })
                 if matches!(
                     code.as_str(),
-                    "ErrorInvalidExtendedProperty"
+                    "ErrorFolderNotFound"
+                        | "ErrorInvalidExtendedProperty"
                         | "ErrorInvalidPropertyRequest"
                         | "ErrorInvalidPropertyForOperation"
                         | "ErrorInvalidRequest"

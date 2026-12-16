@@ -208,6 +208,18 @@ async fn push(
                     report.waiting += 1;
                 }
             }
+            Err(EwsError::Server { code })
+                if matches!(
+                    code.as_str(),
+                    "ErrorFolderNotFound" | "ErrorInvalidFolderId"
+                ) =>
+            {
+                if let Ok(count) = MoveQueue::impossible(service.as_ref(), &ids) {
+                    report.moves_given_back += count as usize;
+                } else {
+                    report.waiting += 1;
+                }
+            }
             Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
                 return RoundEnd::Blocked;
             }

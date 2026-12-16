@@ -1420,8 +1420,9 @@ function FolderItem({ node, account, selectedId, collapsed, onToggle, onSelect, 
       && canManage
       && folder.selectable
       && folder.role !== 'inbox'
-      && folder.name.toUpperCase() !== 'INBOX'
+      && !(folder.parentId === null && folder.name.toUpperCase() === 'INBOX')
       && !folder.onDemandSync
+      && !folder.virtualSummary
       && (!folder.systemProtected || folder.roleOverridden),
     )
     if (!canSub && !canEdit && !canEmpty && !canAssignRole) return undefined

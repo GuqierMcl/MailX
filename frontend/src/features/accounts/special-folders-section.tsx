@@ -82,8 +82,10 @@ export function SpecialFoldersDisclosure({
         && folder.origin === 'remote'
         && folder.selectable
         && folder.role !== 'inbox'
-        && folder.name.toUpperCase() !== 'INBOX'
-        && !folder.onDemandSync,
+        && !(folder.parentId === null && folder.name.toUpperCase() === 'INBOX')
+        && !folder.onDemandSync
+        && !folder.virtualSummary
+        && !folder.systemProtected,
     )
     return list.sort((a, b) => folderPathLabel(a, byId).localeCompare(folderPathLabel(b, byId)))
   }, [account.id, allFolders, byId])

@@ -374,26 +374,22 @@ impl MailxCore {
                     .map(|node| node.remote_name.as_str())
                     .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
                 let client = GraphClient::from_plan(&graph_plan);
-                let mut moved_messages = 0u32;
-                if plan.strategy == DeleteFolderStrategy::MoveToTrash {
+                let moved_messages = if plan.strategy == DeleteFolderStrategy::MoveToTrash {
                     let trash_remote = plan
                         .trash_remote_name
                         .as_deref()
-                        .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
-                    for node in &plan.subtree {
-                        if node.selectable {
-                            let moved = client
-                                .rescue_folder_messages_to_trash(&node.remote_name, trash_remote)
-                                .await
-                                .map_err(map_graph_error)?;
-                            moved_messages = moved_messages.saturating_add(moved);
-                        }
-                    }
-                }
-                client
-                    .delete_folder_permanent(root_remote_name)
-                    .await
-                    .map_err(map_graph_error)?;
+                        .ok_or_else(|| AppError::new(ErrorCode::FolderUnavailable))?;
+                    client
+                        .delete_folder_tree_to_trash(root_remote_name, trash_remote)
+                        .await
+                        .map_err(map_graph_error)?
+                } else {
+                    client
+                        .delete_folder_permanent(root_remote_name)
+                        .await
+                        .map_err(map_graph_error)?;
+                    0
+                };
                 let outcome = self
                     .accounts()?
                     .commit_deleted_remote_folder_subtree(&plan, moved_messages)?;
@@ -798,6 +794,7 @@ fn map_ews_error(error: EwsError) -> AppError {
         EwsError::AuthUnsupported => AppError::new(ErrorCode::Unsupported),
         EwsError::NotFound => AppError::new(ErrorCode::FolderUnavailable),
         EwsError::Server { code } => match code.as_str() {
+            "ErrorFolderNotFound" => AppError::new(ErrorCode::FolderUnavailable),
             "ErrorFolderExists" => AppError::new(ErrorCode::FolderAlreadyExists),
             "ErrorDeleteDistinguishedFolder" => AppError::new(ErrorCode::Unsupported),
             _ => AppError::new(ErrorCode::FolderRejected),

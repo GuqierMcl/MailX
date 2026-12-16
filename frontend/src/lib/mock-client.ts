@@ -1681,7 +1681,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         const target = folders.find((row) => row.id === folderId && row.accountId === accountId && row.origin === 'remote')
         if (!target) throw notFound()
         const detected = detectedFolderRoles.get(target.id) ?? target.role
-        if (!target.selectable || detected === 'inbox' || target.name.toUpperCase() === 'INBOX' || target.onDemandSync) {
+        if (
+          !target.selectable
+          || detected === 'inbox'
+          || (target.parentId === null && target.name.toUpperCase() === 'INBOX')
+          || target.onDemandSync
+          || target.virtualSummary
+          || target.systemProtected
+        ) {
           throw new MailxClientError({ code: 'unsupported', message: '此文件夹不能作为特殊文件夹目标。', field: null })
         }
         for (const key of overridableFolderRoles) {

@@ -1174,3 +1174,107 @@ async fn folder_crud_rescue_and_batch_empty_work_end_to_end() {
             .any(|r| r.method == "DELETE" && r.path == "/v1.0/me/mailFolders/f-created")
     );
 }
+
+#[tokio::test]
+async fn delete_folder_tree_to_trash_rescues_unsynced_server_children_and_retries_batch_429() {
+    let root_msgs = Arc::new(Mutex::new(vec!["m-root".to_owned()]));
+    let child_msgs = Arc::new(Mutex::new(vec!["m-unsynced-child".to_owned()]));
+    let batch_attempts = Arc::new(Mutex::new(0usize));
+    let deleted_order = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let root_ref = root_msgs.clone();
+    let child_ref = child_msgs.clone();
+    let attempts_ref = batch_attempts.clone();
+    let deleted_ref = deleted_order.clone();
+
+    let (base, _) = spawn_mock_graph(move |req, _| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-root/childFolders") => {
+            MockReply::json(
+                200,
+                json!({
+                    "value": [
+                        {
+                            "id": "f-unsynced-child",
+                            "displayName": "UnsyncedChild",
+                            "parentFolderId": "f-root",
+                            "childFolderCount": 0,
+                            "unreadItemCount": 1,
+                            "totalItemCount": 1
+                        }
+                    ]
+                }),
+            )
+        }
+        ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-unsynced-child/messages") => {
+            let list: Vec<_> = child_ref
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|id| json!({ "id": id }))
+                .collect();
+            MockReply::json(200, json!({ "value": list }))
+        }
+        ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-root/messages") => {
+            let list: Vec<_> = root_ref
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|id| json!({ "id": id }))
+                .collect();
+            MockReply::json(200, json!({ "value": list }))
+        }
+        ("POST", "/v1.0/$batch") => {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let requests = body["requests"].as_array().unwrap();
+            let mut n = attempts_ref.lock().unwrap();
+            *n += 1;
+            let attempt = *n;
+            let mut responses = Vec::new();
+            for sub in requests {
+                let id = sub["id"].as_str().unwrap();
+                let url = sub["url"].as_str().unwrap();
+                if attempt == 1 && url.contains("m-unsynced-child") {
+                    responses.push(json!({
+                        "id": id,
+                        "status": 429,
+                        "headers": { "Retry-After": "0" }
+                    }));
+                } else {
+                    if url.contains("m-unsynced-child") {
+                        child_ref.lock().unwrap().clear();
+                    }
+                    if url.contains("m-root") {
+                        root_ref.lock().unwrap().clear();
+                    }
+                    responses.push(json!({ "id": id, "status": 201, "body": { "id": format!("moved-{id}") } }));
+                }
+            }
+            MockReply::json(200, json!({ "responses": responses }))
+        }
+        ("DELETE", "/v1.0/me/mailFolders/f-unsynced-child") => {
+            deleted_ref.lock().unwrap().push("f-unsynced-child".to_owned());
+            MockReply::empty(204)
+        }
+        ("DELETE", "/v1.0/me/mailFolders/f-root") => {
+            deleted_ref.lock().unwrap().push("f-root".to_owned());
+            MockReply::empty(204)
+        }
+        _ => MockReply::empty(404),
+    })
+    .await;
+
+    let client = GraphClient::from_plan(&test_plan(base));
+    // Local SQLite only knew about `f-root`; `f-unsynced-child` exists only on the server.
+    let moved = client
+        .delete_folder_tree_to_trash("f-root", "f-trash")
+        .await
+        .unwrap();
+    assert_eq!(moved, 2);
+    assert!(child_msgs.lock().unwrap().is_empty());
+    assert!(root_msgs.lock().unwrap().is_empty());
+    assert_eq!(
+        *deleted_order.lock().unwrap(),
+        vec!["f-unsynced-child".to_owned(), "f-root".to_owned()]
+    );
+    assert!(*batch_attempts.lock().unwrap() >= 3);
+}

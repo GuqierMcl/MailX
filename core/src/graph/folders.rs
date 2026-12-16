@@ -301,6 +301,82 @@ impl GraphClient {
         check_status(&reply, false)
     }
 
+    /// Discovers the live server subtree rooted at `root_folder_id`, rescues
+    /// every message in every discovered folder deepest-first into
+    /// `trash_folder_id`, and deletes each folder deepest-first so unsynced
+    /// server child folders are never lost to cascading folder deletion.
+    pub(crate) async fn delete_folder_tree_to_trash(
+        &self,
+        root_folder_id: &str,
+        trash_folder_id: &str,
+    ) -> Result<u32, GraphError> {
+        if root_folder_id == trash_folder_id {
+            return Err(GraphError::FolderRejected);
+        }
+        let mut discovered: Vec<String> = vec![root_folder_id.to_owned()];
+        let mut seen: HashSet<String> = HashSet::from([root_folder_id.to_owned()]);
+        let mut queue: VecDeque<String> = VecDeque::from([root_folder_id.to_owned()]);
+        let mut pages = 0usize;
+
+        while let Some(parent_id) = queue.pop_front() {
+            let encoded = encode_path_segment(&parent_id);
+            let mut next = Some(self.endpoint(&format!(
+                "/me/mailFolders/{encoded}/childFolders?$select={FOLDER_SELECT}&$top=100"
+            ))?);
+            while let Some(url) = next {
+                if pages >= MAX_FOLDER_PAGES {
+                    return Err(GraphError::TooLarge);
+                }
+                pages += 1;
+                let page: FolderListPage = match self.get_json(&url).await {
+                    Ok(page) => page,
+                    Err(GraphError::NotFound) if parent_id != root_folder_id => break,
+                    Err(error) => return Err(error),
+                };
+                for child in page.value {
+                    if child.id == trash_folder_id {
+                        return Err(GraphError::FolderRejected);
+                    }
+                    if seen.insert(child.id.clone()) {
+                        if discovered.len() >= MAX_FOLDERS {
+                            return Err(GraphError::TooLarge);
+                        }
+                        if child.child_folder_count > 0 {
+                            queue.push_back(child.id.clone());
+                        }
+                        discovered.push(child.id);
+                    }
+                }
+                next = match page.next_link {
+                    Some(raw_next) => {
+                        let parsed = Url::parse(&raw_next).map_err(|_| GraphError::Protocol)?;
+                        self.verify_origin(&parsed)?;
+                        Some(parsed)
+                    }
+                    None => None,
+                };
+            }
+        }
+
+        let mut total_moved = 0u32;
+        for folder_id in discovered.iter().rev() {
+            match self
+                .rescue_folder_messages_to_trash(folder_id, trash_folder_id)
+                .await
+            {
+                Ok(moved) => total_moved = total_moved.saturating_add(moved),
+                Err(GraphError::NotFound) if folder_id != root_folder_id => continue,
+                Err(error) => return Err(error),
+            }
+            match self.delete_folder_permanent(folder_id).await {
+                Ok(()) => {}
+                Err(GraphError::NotFound) if folder_id != root_folder_id => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(total_moved)
+    }
+
     /// Moves every message currently in `folder_id` into `trash_folder_id`
     /// using chunked `/$batch` moves (falling back to individual moves when
     /// `/$batch` is unavailable).
@@ -407,14 +483,17 @@ impl GraphClient {
                         .collect();
                     let mut seen_responses = HashSet::new();
                     for sub in batch.responses {
-                        seen_responses.insert(sub.id.clone());
+                        let Some(&item_id) = id_by_req.get(sub.id.as_str()) else {
+                            return Err(GraphError::Protocol);
+                        };
+                        if !seen_responses.insert(sub.id.clone()) {
+                            return Err(GraphError::Protocol);
+                        }
                         match sub.status {
                             200..=299 => moved = moved.saturating_add(1),
                             404 => {}
                             429 | 503 if attempt < 2 => {
-                                if let Some(item_id) = id_by_req.get(sub.id.as_str()) {
-                                    retry_ids.push((sub.id.clone(), (*item_id).to_owned()));
-                                }
+                                retry_ids.push((sub.id.clone(), item_id.to_owned()));
                                 retry_delay = retry_delay.max(batch_retry_delay(&sub, attempt));
                             }
                             other => {
@@ -431,6 +510,9 @@ impl GraphClient {
                     }
                     pending = retry_ids;
                     tokio::time::sleep(retry_delay).await;
+                }
+                Err(GraphError::RateLimited | GraphError::Server(503)) if attempt < 2 => {
+                    tokio::time::sleep(outer_batch_retry_delay(attempt)).await;
                 }
                 Err(GraphError::NotFound | GraphError::BadRequest | GraphError::Server(501)) => {
                     for (_, item_id) in pending {
@@ -480,14 +562,17 @@ impl GraphClient {
                         .collect();
                     let mut seen_responses = HashSet::new();
                     for sub in batch.responses {
-                        seen_responses.insert(sub.id.clone());
+                        let Some(&item_id) = id_by_req.get(sub.id.as_str()) else {
+                            return Err(GraphError::Protocol);
+                        };
+                        if !seen_responses.insert(sub.id.clone()) {
+                            return Err(GraphError::Protocol);
+                        }
                         match sub.status {
                             200..=299 => deleted = deleted.saturating_add(1),
                             404 => {}
                             429 | 503 if attempt < 2 => {
-                                if let Some(item_id) = id_by_req.get(sub.id.as_str()) {
-                                    retry_ids.push((sub.id.clone(), (*item_id).to_owned()));
-                                }
+                                retry_ids.push((sub.id.clone(), item_id.to_owned()));
                                 retry_delay = retry_delay.max(batch_retry_delay(&sub, attempt));
                             }
                             other => {
@@ -504,6 +589,9 @@ impl GraphClient {
                     }
                     pending = retry_ids;
                     tokio::time::sleep(retry_delay).await;
+                }
+                Err(GraphError::RateLimited | GraphError::Server(503)) if attempt < 2 => {
+                    tokio::time::sleep(outer_batch_retry_delay(attempt)).await;
                 }
                 Err(GraphError::NotFound | GraphError::BadRequest | GraphError::Server(501)) => {
                     for (_, item_id) in pending {
@@ -528,6 +616,18 @@ fn batch_error_code(sub: &BatchSubResponse) -> Option<&str> {
         .and_then(|body| body.get("error"))
         .and_then(|error| error.get("code"))
         .and_then(|code| code.as_str())
+}
+
+fn outer_batch_retry_delay(attempt: usize) -> Duration {
+    #[cfg(test)]
+    {
+        let _ = attempt;
+        Duration::from_millis(20)
+    }
+    #[cfg(not(test))]
+    {
+        Duration::from_millis(200 * (1u64 << attempt.min(3)))
+    }
 }
 
 fn batch_retry_delay(sub: &BatchSubResponse, attempt: usize) -> Duration {

@@ -29,6 +29,8 @@ describe('SpecialFoldersDisclosure', () => {
       makeFolder({ id: 'f-sent-cn', accountId: account.id, name: '已发送', role: 'other' }),
       makeFolder({ id: 'f-parent', accountId: account.id, name: 'Work', role: 'other' }),
       makeFolder({ id: 'f-child', accountId: account.id, parentId: 'f-parent', name: 'Archive2026', role: 'other' }),
+      makeFolder({ id: 'f-nested-inbox', accountId: account.id, parentId: 'f-parent', name: 'Inbox', role: 'other' }),
+      makeFolder({ id: 'f-all-mail', accountId: account.id, name: 'All Mail', role: 'other', virtualSummary: true, systemProtected: true }),
       makeFolder({ id: 'f-starred', accountId: account.id, name: 'Starred', role: 'other', onDemandSync: true }),
     ]
     const client = testClient([account])
@@ -66,9 +68,12 @@ describe('SpecialFoldersDisclosure', () => {
     await waitFor(() => expect(client.getFolderRoleOverrides).toHaveBeenCalledWith(account.id))
     expect(await screen.findByText('自动识别（Sent）')).toBeInTheDocument()
 
-    // Open Archive selector, verify hierarchical path and that virtual mirror (Starred) is excluded.
+    // Open Archive selector, verify hierarchical path, nested "Work / Inbox" is included,
+    // and virtual summary/mirror/protected/root INBOX folders are excluded.
     await userEvent.click(screen.getByLabelText('归档'))
     expect(await screen.findByRole('option', { name: 'Work / Archive2026' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Work / Inbox' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'All Mail' })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'Starred' })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'INBOX' })).not.toBeInTheDocument()
 
