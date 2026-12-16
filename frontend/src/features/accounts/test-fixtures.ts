@@ -637,6 +637,11 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     }),
     diagnoseMcp: vi.fn<MailxClient['diagnoseMcp']>().mockResolvedValue({ ok: true, code: 'ready', toolCount: 25 }),
     reportUiFailure: vi.fn<MailxClient['reportUiFailure']>().mockResolvedValue(undefined),
+    getDiagnosticsOverview: vi.fn<MailxClient['getDiagnosticsOverview']>().mockResolvedValue({
+      fileCount: 0, totalBytes: 0, entryCount: 0, errorCount: 0,
+      lastRecordedAt: null, lastErrorAt: null, recentErrors: [],
+    }),
+    exportDiagnostics: vi.fn<MailxClient['exportDiagnostics']>().mockResolvedValue('saved'),
     onMcpStatus: vi.fn<MailxClient['onMcpStatus']>().mockReturnValue(() => undefined),
     assistantStart: vi.fn<MailxClient['assistantStart']>(),
     assistantCancel: vi.fn<MailxClient['assistantCancel']>().mockResolvedValue(undefined),

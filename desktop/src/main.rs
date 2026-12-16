@@ -572,6 +572,8 @@ fn main() {
             action_items::mail_list_document_actions,
             action_items::mail_set_action_item_status,
             diagnostics::diagnostics_report_ui_failure,
+            diagnostics::diagnostics_overview,
+            diagnostics::diagnostics_export,
             action_items::mail_open_action_item_calendar,
             action_items::mail_save_action_item_ics,
             action_items::mail_copy_action_item_text,

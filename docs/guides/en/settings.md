@@ -111,6 +111,14 @@ Signed messages that are not encrypted show the same signature line above the me
 
 To send encrypted or signed mail, see [Writing mail](writing.md#encrypting-and-signing).
 
+## Diagnostic logs
+
+Under **Settings → Diagnostic logs**, MailX summarizes the errors it records automatically so you can attach diagnostics to a report:
+
+- **Recorded logs and recent errors**: the page shows the number of recorded events, how many are errors, space used, the time of the latest error, and the 10 most recent errors (such as sync failures, message body load failures, interface render failures or internal errors). The exported file holds every record.
+- **Export diagnostic logs**: click **Export diagnostic logs** and choose where to save the `mailx-diagnostics-<date>-<time>.jsonl` file. It contains the current and older diagnostic records in time order and can be attached to a report; cancelling the save dialog writes nothing.
+- **Fields included and excluded**: the export contains only time, app version, a random session ID, event type and fixed error codes, an anonymous numeric account ID and backend type (IMAP / Exchange / POP3), timings and byte/retry counts, source error locations and interface area names. It never contains email addresses, account display names, passwords, authorization codes, sync passphrases, AI keys, message subjects or bodies, attachments, verification codes, folder names, raw server replies, or model input and output. Logs stay on this device and are never uploaded automatically.
+
 ## Keyboard shortcuts
 
 When you are not typing in a text box in the main window, press `?` anytime to see every shortcut:

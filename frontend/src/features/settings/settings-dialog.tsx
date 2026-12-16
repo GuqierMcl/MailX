@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, FilterHorizontalIcon, GlobalIcon, HardDriveDownloadIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowRight01Icon, Bug01Icon, CloudSyncIcon, ComputerIcon, FilterHorizontalIcon, GlobalIcon, HardDriveDownloadIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -15,7 +15,9 @@ import {
   SidebarMenuItem,
   SidebarProvider,
 } from '@/components/ui/sidebar'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
+import { DiagnosticsPane } from './diagnostics-pane'
 import { SecurityPane } from './security-pane'
 import { EncryptionPane } from './encryption-pane'
 import { AiPane } from './ai-pane'
@@ -39,7 +41,7 @@ import { ShortcutsPane } from './shortcuts-pane'
 import { cn } from '@/lib/utils'
 
 /** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
-export type SettingsSection = 'general' | 'network' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'offlineStorage' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
+export type SettingsSection = 'general' | 'network' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'diagnostics' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'offlineStorage' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
 /** Where the dialog opens. */
 export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab }
 
@@ -69,6 +71,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
         { id: 'now', name: t('settings:now'), icon: SunriseIcon },
         { id: 'shortcuts', name: t('settings:shortcuts'), icon: KeyboardIcon },
         { id: 'notifications', name: t('settings:notifications'), icon: Notification03Icon },
+        ...supports('diagnosticLogs') ? [{ id: 'diagnostics' as const, name: t('settings:diagnosticLogs'), icon: Bug01Icon }] : [],
       ],
     },
     {
@@ -185,6 +188,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                   }}
                 />
               )}
+              {section === 'diagnostics' && supports('diagnosticLogs') && <DiagnosticsPane client={client} />}
               {section === 'receiving' && <ReceivingPane client={client} />}
               {section === 'compose' && <ComposePane client={client} />}
               {section === 'contacts' && <ContactsPane client={client} initialTabRequest={contactsTabRequest} onViewContact={onViewContact} />}

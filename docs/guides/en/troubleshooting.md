@@ -63,7 +63,7 @@ Open **Settings → About** for direct links to [GitHub Issues](https://github.c
 - which mail or AI provider you are using;
 - what you did and what happened.
 
-If diagnostic logs are helpful, look in the `logs/` subfolder of your data directory (`diagnostics.jsonl`). Logs only record startup, sync status and where in the program an error happened — no passwords, email addresses or message contents — and a short excerpt around the issue is plenty.
+If diagnostic logs are helpful, open **Settings → Diagnostic logs** to see the latest errors, then click **Export diagnostic logs**, choose a location and attach the resulting file to your report. The file is named like `mailx-diagnostics-20261216-211500.jsonl` and contains only diagnostic fields such as time, version, fixed error codes, an anonymous account ID and where an error happened — no passwords, email addresses or message contents. You can also inspect `diagnostics.jsonl` in the `logs/` subfolder of your data directory directly.
 
 :::caution
 Never post passwords, authorization codes, real mail content or personal email addresses in public issues. To report a security vulnerability, use the repository's private security channel.

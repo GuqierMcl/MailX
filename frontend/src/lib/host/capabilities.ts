@@ -24,6 +24,7 @@ export type Capability =
   | 'localFolders'
   | 'nativeMcpAgentSetup'
   | 'githubCliAuth'
+  | 'diagnosticLogs'
 
 export type CapabilityState = 'full' | 'partial' | 'none'
 
@@ -51,6 +52,7 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   localFolders: 'full',
   nativeMcpAgentSetup: 'full',
   githubCliAuth: 'full',
+  diagnosticLogs: 'full',
 }
 
 /** A browser has no shell to talk to; only what a page can do itself remains. */
@@ -74,6 +76,7 @@ const BROWSER: Record<Capability, CapabilityState> = {
   localFolders: 'full',
   nativeMcpAgentSetup: 'none',
   githubCliAuth: 'none',
+  diagnosticLogs: 'none',
 }
 
 /**

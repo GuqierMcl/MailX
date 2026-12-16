@@ -1222,8 +1222,12 @@ Linux 使用 Tauri / tao 的 Unity LauncherEntry 实现：需要系统能加载 
 | 方法 | 命令与参数 | 返回 |
 | --- | --- | --- |
 | `reportUiFailure(area)` | `diagnostics_report_ui_failure`，`{ area: UiArea }` | `null` |
+| `getDiagnosticsOverview()` | `diagnostics_overview`，`{}` | `DiagnosticsOverview` |
+| `exportDiagnostics()` | `diagnostics_export`，`{}` | `LocalSaveOutcome`（`saved` / `cancelled`） |
 
 界面的某个区域渲染失败、换成兜底内容时调用，宿主写入一条 `ui_failure` 诊断事件。只接受固定的区域名（`UiArea`），不接受错误消息或调用栈，因为它们可能带出邮件内容。前端用 `reportFailureTo(client)` 调用，失败时忽略，不影响界面。
+
+桌面主窗口的**设置 → 诊断日志**使用后两条命令，均只向主窗口开放，并要求宿主能力 `diagnosticLogs`（Web 宿主不可用，返回 `unsupported`）。`DiagnosticsOverview` 含 `{ fileCount, totalBytes, entryCount, errorCount, lastRecordedAt, lastErrorAt, recentErrors }`；`recentErrors` 最多 10 条、最新的在前，每项只含 `{ timestamp, event, detail }`，`detail` 是固定错误码、界面区域名、surface 或源码位置，不含错误消息或服务器文本。`exportDiagnostics` 先由宿主读取数据目录 `logs/` 中已有的当前文件与最多四份历史记录（按时间先后、只取已换行的完整行），再打开系统保存对话框，默认文件名 `mailx-diagnostics-YYYYMMDD-HHMMSS.jsonl`，用户取消返回 `cancelled`；不接受调用方提供的路径、内容或筛选条件。字段范围与隐私边界见[网络与安全](../architecture/network-security.md#8-日志和诊断)。
 
 ### 收发连接诊断与服务商帮助
 

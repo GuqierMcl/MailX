@@ -325,6 +325,8 @@ fn main() {
             "mcp_agent_remove",
             "mcp_diagnose",
             "diagnostics_report_ui_failure",
+            "diagnostics_overview",
+            "diagnostics_export",
             "e2ee_sync_status",
             "e2ee_sync_save_config",
             "e2ee_sync_test_connection",

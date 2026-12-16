@@ -75,6 +75,30 @@ impl LogFiles {
     }
 }
 
+/// Reads the diagnostic log files that exist, oldest archive first and complete
+/// lines only. A writer may be appending to the active file, so an unfinished
+/// trailing line is left out instead of being exported part-way.
+pub(super) fn read_all(data_dir: &Path) -> io::Result<Vec<Vec<u8>>> {
+    let logs = data_dir.join("logs");
+    match fs::symlink_metadata(&logs) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    }
+    let directory = Directory::open(data_dir)?;
+    let mut files = Vec::new();
+    for name in FILES.iter().rev() {
+        let Some(bytes) = directory.read(name)? else {
+            continue;
+        };
+        let Some(last_newline) = bytes.iter().rposition(|&byte| byte == b'\n') else {
+            continue;
+        };
+        files.push(bytes[..=last_newline].to_vec());
+    }
+    Ok(files)
+}
+
 fn optional(result: io::Result<()>) -> io::Result<()> {
     match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -237,4 +261,17 @@ fn is_reparse(file: &File) -> io::Result<bool> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     Ok(file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+impl Directory {
+    fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let mut file = match self.file(name, false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
 }

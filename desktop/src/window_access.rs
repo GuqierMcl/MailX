@@ -373,6 +373,8 @@ const MAIN_ONLY: &[&str] = &[
     "e2ee_backup_pick",
     "e2ee_backup_preview",
     "e2ee_backup_import",
+    "diagnostics_overview",
+    "diagnostics_export",
 ];
 
 /// Commands both kinds may call.
@@ -978,6 +980,8 @@ mod tests {
             ("updater_restart", true, false),
             ("links_open_external", true, true),
             ("diagnostics_report_ui_failure", true, true),
+            ("diagnostics_overview", true, false),
+            ("diagnostics_export", true, false),
             ("e2ee_sync_status", true, false),
             ("e2ee_sync_save_config", true, false),
             ("e2ee_sync_test_connection", true, false),

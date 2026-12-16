@@ -275,3 +275,166 @@ fn rejects_symlinks_and_uses_private_permissions() {
     assert!(LogFiles::open(profile.path()).is_err());
     assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
 }
+
+#[test]
+fn overview_and_export_read_archives_oldest_first_and_drop_partial_lines() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir(&logs).unwrap();
+    let older = r#"{"timestamp":"2026-12-16T10:00:00.000Z","event":"sync_failure","context":{"account":1,"round":1,"backend":"imap"},"code":"network","will_retry":true}"#;
+    let newest = r#"{"timestamp":"2026-12-16T10:03:00.000Z","event":"panic","location":"core/src/mail/calendar.rs:1:2"}"#;
+    let current = [
+        r#"{"timestamp":"2026-12-16T10:01:00.000Z","event":"body_fetch","account":1,"backend":"imap","mode":"foreground","outcome":"downloaded","elapsed_ms":5,"queue_wait_ms":0,"connect_ms":0,"transfer_ms":0,"process_ms":0,"bytes_received":10,"session_reused":false,"attempts":1,"failure":null}"#,
+        r#"{"timestamp":"2026-12-16T10:02:00.000Z","event":"body_fetch","account":1,"backend":"imap","mode":"foreground","outcome":"failed","elapsed_ms":5,"queue_wait_ms":0,"connect_ms":0,"transfer_ms":0,"process_ms":0,"bytes_received":10,"session_reused":false,"attempts":1,"failure":"network"}"#,
+        r#"{"timestamp":"2026-12-16T10:02:30.000Z","event":"ui_failure","area":"readingPane"}"#,
+    ];
+    fs::write(logs.join("diagnostics.1.jsonl"), format!("{older}\n")).unwrap();
+    let mut active = current.join("\n");
+    active.push('\n');
+    active.push_str(newest);
+    active.push('\n');
+    // A writer may be mid-append; the unfinished line must not be exported or counted.
+    active.push_str(r#"{"timestamp":"2026-12-16T10:04:00.000Z","event":"startup"#);
+    fs::write(logs.join("diagnostics.jsonl"), &active).unwrap();
+
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(summary.file_count, 2);
+    assert_eq!(summary.entry_count, 5);
+    assert_eq!(summary.error_count, 4);
+    assert_eq!(
+        summary.last_recorded_at.as_deref(),
+        Some("2026-12-16T10:03:00.000Z")
+    );
+    assert_eq!(
+        summary.last_error_at.as_deref(),
+        Some("2026-12-16T10:03:00.000Z")
+    );
+    assert_eq!(summary.recent_errors.len(), 4);
+    assert_eq!(summary.recent_errors[0].event, "panic");
+    assert_eq!(
+        summary.recent_errors[0].detail.as_deref(),
+        Some("core/src/mail/calendar.rs:1:2")
+    );
+    assert_eq!(summary.recent_errors[1].event, "ui_failure");
+    assert_eq!(
+        summary.recent_errors[1].detail.as_deref(),
+        Some("readingPane")
+    );
+    assert_eq!(summary.recent_errors[2].event, "body_fetch");
+    assert_eq!(summary.recent_errors[2].detail.as_deref(), Some("network"));
+    assert_eq!(summary.recent_errors[3].event, "sync_failure");
+    assert_eq!(summary.recent_errors[3].detail.as_deref(), Some("network"));
+
+    let exported = String::from_utf8(export_bytes(profile.path()).unwrap()).unwrap();
+    let expected = format!("{older}\n{}\n{newest}\n", current.join("\n"));
+    assert_eq!(exported, expected);
+    assert!(!exported.contains("10:04:00"));
+    assert_eq!(summary.total_bytes, expected.len() as u64);
+}
+
+#[test]
+fn missing_logs_directory_is_reported_empty_without_creating_it() {
+    let profile = tempfile::tempdir().unwrap();
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(
+        summary,
+        DiagnosticsOverview {
+            file_count: 0,
+            total_bytes: 0,
+            entry_count: 0,
+            error_count: 0,
+            last_recorded_at: None,
+            last_error_at: None,
+            recent_errors: Vec::new(),
+        }
+    );
+    assert!(export_bytes(profile.path()).unwrap().is_empty());
+    assert!(!profile.path().join("logs").exists());
+}
+
+#[test]
+fn recent_errors_keep_only_the_newest_ten_newest_first() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let mut lines = String::new();
+    for minute in 0..12 {
+        lines.push_str(&format!(
+            "{}\n",
+            serde_json::json!({
+                "timestamp": format!("2026-12-16T10:{minute:02}:00.000Z"),
+                "event": "ui_failure",
+                "area": "summary",
+            })
+        ));
+    }
+    fs::write(logs.join("diagnostics.jsonl"), lines).unwrap();
+
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(summary.error_count, 12);
+    assert_eq!(summary.recent_errors.len(), RECENT_ERROR_LIMIT);
+    assert_eq!(
+        summary.recent_errors[0].timestamp,
+        "2026-12-16T10:11:00.000Z"
+    );
+    assert_eq!(
+        summary.recent_errors[9].timestamp,
+        "2026-12-16T10:02:00.000Z"
+    );
+}
+
+#[test]
+fn all_error_events_report_fixed_details_and_informational_events_do_not() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let events = [
+        serde_json::json!({"event":"startup","timestamp":"2026-12-16T10:00:00.000Z"}),
+        serde_json::json!({"event":"startup_ready","timestamp":"2026-12-16T10:00:01.000Z"}),
+        serde_json::json!({"event":"sync_retry","timestamp":"2026-12-16T10:00:02.000Z","delay_ms":1000}),
+        serde_json::json!({"event":"sync_recovery","timestamp":"2026-12-16T10:00:03.000Z"}),
+        serde_json::json!({"event":"sync_folder_failure","timestamp":"2026-12-16T10:00:04.000Z","code":"protocol"}),
+        serde_json::json!({"event":"startup_failure","timestamp":"2026-12-16T10:00:05.000Z","code":"storageUnavailable"}),
+        serde_json::json!({"event":"oauth_sign_in_failure","timestamp":"2026-12-16T10:00:06.000Z","stage":"begin","code":"oauthNetwork"}),
+        serde_json::json!({"event":"unread_indicator_failed","timestamp":"2026-12-16T10:00:07.000Z","surface":"tray"}),
+        serde_json::json!({"event":"authoritative_body_corrupt","timestamp":"2026-12-16T10:00:08.000Z"}),
+    ];
+    let lines = events
+        .iter()
+        .map(|event| event.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(logs.join("diagnostics.jsonl"), format!("{lines}\n")).unwrap();
+
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(summary.entry_count, events.len());
+    assert_eq!(summary.error_count, 5);
+    let details: Vec<_> = summary
+        .recent_errors
+        .iter()
+        .map(|entry| (entry.event.as_str(), entry.detail.as_deref()))
+        .collect();
+    assert_eq!(
+        details,
+        vec![
+            ("authoritative_body_corrupt", None),
+            ("unread_indicator_failed", Some("tray")),
+            ("oauth_sign_in_failure", Some("oauthNetwork")),
+            ("startup_failure", Some("storageUnavailable")),
+            ("sync_folder_failure", Some("protocol")),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn reading_logs_rejects_a_symlinked_log_directory() {
+    use std::os::unix::fs::symlink;
+
+    let profile = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), profile.path().join("logs")).unwrap();
+    assert!(overview(profile.path()).is_err());
+    assert!(export_bytes(profile.path()).is_err());
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}

@@ -16,6 +16,7 @@ use self::files::LogFiles;
 
 const QUEUE_CAPACITY: usize = 256;
 const LINE_LIMIT: usize = 2048;
+const RECENT_ERROR_LIMIT: usize = 10;
 const REPEAT_CAPACITY: usize = 64;
 const REPEAT_INTERVAL: Duration = Duration::from_secs(30);
 const DISK_RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -102,6 +103,210 @@ pub(crate) fn record(app: &tauri::AppHandle, event: DiagnosticEvent) {
     if let Some(logs) = app.try_state::<Diagnostics>() {
         (logs.sink())(event);
     }
+}
+
+/// One error record from the diagnostic log, newest first in
+/// [`DiagnosticsOverview::recent_errors`]. Only fixed event names, timestamps
+/// and a fixed detail code/area/location are returned; never mail or credentials.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DiagnosticsErrorSummary {
+    timestamp: String,
+    event: String,
+    detail: Option<String>,
+}
+
+/// What the settings page shows about the local diagnostic logs.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DiagnosticsOverview {
+    file_count: usize,
+    total_bytes: u64,
+    entry_count: usize,
+    error_count: usize,
+    last_recorded_at: Option<String>,
+    last_error_at: Option<String>,
+    recent_errors: Vec<DiagnosticsErrorSummary>,
+}
+
+/// Summarizes the diagnostic log files the user can export. Only typed records
+/// already written under `logs/` are read; no mail content or credential is
+/// stored there by construction.
+pub(crate) fn overview(data_dir: &Path) -> std::io::Result<DiagnosticsOverview> {
+    let files = files::read_all(data_dir)?;
+    let mut summary = DiagnosticsOverview {
+        file_count: files.len(),
+        total_bytes: files.iter().map(|file| file.len() as u64).sum(),
+        entry_count: 0,
+        error_count: 0,
+        last_recorded_at: None,
+        last_error_at: None,
+        recent_errors: Vec::new(),
+    };
+    for file in &files {
+        for line in file
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
+                continue;
+            };
+            summary.entry_count += 1;
+            let timestamp = record.get("timestamp").and_then(|value| value.as_str());
+            if let Some(timestamp) = timestamp {
+                summary.last_recorded_at = Some(timestamp.to_owned());
+            }
+            let Some(event) = record.get("event").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let Some(detail) = error_detail(event, &record) else {
+                continue;
+            };
+            summary.error_count += 1;
+            if let Some(timestamp) = timestamp {
+                summary.last_error_at = Some(timestamp.to_owned());
+            }
+            summary.recent_errors.insert(
+                0,
+                DiagnosticsErrorSummary {
+                    timestamp: timestamp.unwrap_or_default().to_owned(),
+                    event: event.to_owned(),
+                    detail,
+                },
+            );
+            summary.recent_errors.truncate(RECENT_ERROR_LIMIT);
+        }
+    }
+    Ok(summary)
+}
+
+/// Concatenates the existing log files (oldest first, complete lines only) into
+/// the bytes the user exports. The content is exactly what is already on disk.
+pub(crate) fn export_bytes(data_dir: &Path) -> std::io::Result<Vec<u8>> {
+    Ok(files::read_all(data_dir)?.concat())
+}
+
+/// Classifies one record. `None` means the event is informational; `Some(detail)`
+/// is an error with its fixed detail (code, area, surface, location), if any.
+fn error_detail(event: &str, record: &serde_json::Value) -> Option<Option<String>> {
+    let field = |name: &str| {
+        record
+            .get(name)
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+    };
+    let detail = match event {
+        "startup_failure"
+        | "window_build_failed"
+        | "sync_failure"
+        | "sync_folder_failure"
+        | "verification_code_copy_failure"
+        | "inbox_prefetch_failure"
+        | "received_as_failure"
+        | "oauth_sign_in_failure" => field("code"),
+        "panic" => field("location"),
+        "ui_failure" => field("area"),
+        "unread_indicator_failed" => field("surface"),
+        "window_load_stalled"
+        | "window_load_failed"
+        | "close_without_ui"
+        | "local_body_unavailable"
+        | "authoritative_body_corrupt" => None,
+        "body_fetch" => {
+            let failed = record.get("outcome").and_then(|value| value.as_str()) == Some("failed")
+                || record
+                    .get("failure")
+                    .is_some_and(|failure| !failure.is_null());
+            if !failed {
+                return None;
+            }
+            field("failure")
+        }
+        _ => return None,
+    };
+    Some(detail)
+}
+
+fn storage_failure() -> mailx_core::AppError {
+    mailx_core::AppError::new(mailx_core::ErrorCode::StorageUnavailable)
+}
+
+/// Summarizes the local diagnostic logs for the settings page.
+#[tauri::command]
+pub(crate) async fn diagnostics_overview(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::state::DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<mailx_core::ApiResult<DiagnosticsOverview>, ()> {
+    let args = crate::commands::authorize(&window, "diagnostics_overview")
+        .and_then(|_| crate::commands::parse::<crate::commands::EmptyArgs>(request.body()));
+    let result = match args {
+        Err(error) => Err(error),
+        Ok(_) => match state.data_dir() {
+            Err(error) => Err(error),
+            Ok(data_dir) => tauri::async_runtime::spawn_blocking(move || overview(&data_dir))
+                .await
+                .map_err(|_| mailx_core::AppError::new(mailx_core::ErrorCode::Internal))
+                .and_then(|result| result.map_err(|_| storage_failure())),
+        },
+    };
+    Ok(crate::commands::respond(result))
+}
+
+/// Exports the local diagnostic logs through the native save dialog. The
+/// webview passes no path and cannot choose what is written: the bytes are the
+/// complete typed records already stored under `logs/`.
+#[tauri::command]
+pub(crate) async fn diagnostics_export(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::state::DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<mailx_core::ApiResult<crate::attachment_save::SaveOutcome>, ()> {
+    use crate::attachment_save::{SaveOutcome, with_extension_if_missing, write_atomically};
+    use mailx_core::{AppError, ErrorCode};
+    use tauri_plugin_dialog::DialogExt;
+
+    let args = crate::commands::authorize(&window, "diagnostics_export")
+        .and_then(|_| crate::commands::parse::<crate::commands::EmptyArgs>(request.body()));
+    let result = async {
+        args?;
+        let data_dir = state.data_dir()?;
+        let bytes = tauri::async_runtime::spawn_blocking(move || export_bytes(&data_dir))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?
+            .map_err(|_| storage_failure())?;
+        let default_name = format!(
+            "mailx-diagnostics-{}.jsonl",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        );
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("MailX Diagnostics", &["jsonl"])
+            .set_file_name(default_name)
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(SaveOutcome::Cancelled);
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination = with_extension_if_missing(destination, "jsonl");
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(SaveOutcome::Saved)
+    }
+    .await;
+    Ok(crate::commands::respond(result))
 }
 
 #[derive(serde::Deserialize)]
