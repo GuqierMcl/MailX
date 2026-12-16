@@ -155,4 +155,31 @@ describe('uncounted system roles (trash, drafts, sent, junk)', () => {
       expect(parent.countsKnown).toBe(false)
     }
   })
+
+  it('excludes virtualSummary folders from countsUnread, account totals, and child mark-all-read stats', async () => {
+    const { folderMarkReadStats } = await import('./folder-tree')
+    const tree = buildFolderTree([
+      folder('inbox', { role: 'inbox', unreadCount: 3 }),
+      folder('work', { role: 'other', unreadCount: 2 }),
+      folder('gmail-root', { role: 'other', selectable: false, countsKnown: false, unreadCount: 0 }),
+      folder('all-mail', { parentId: 'gmail-root', role: 'other', unreadCount: 15, virtualSummary: true }),
+      folder('starred', { parentId: 'gmail-root', role: 'other', unreadCount: 4, countsKnown: false, virtualSummary: true }),
+      folder('important', { parentId: 'gmail-root', role: 'other', unreadCount: 9, countsKnown: false, virtualSummary: true }),
+    ])
+    const byId = Object.fromEntries(tree.map((node) => [node.folder.id, node]))
+    const gmailRoot = byId['gmail-root']
+    const allMail = gmailRoot.children.find((node) => node.folder.id === 'all-mail')!
+    const starred = gmailRoot.children.find((node) => node.folder.id === 'starred')!
+
+    expect(countsUnread(allMail.folder)).toBe(false)
+    expect(countedUnread(allMail.folder)).toBe(0)
+    expect(countsUnread(starred.folder)).toBe(false)
+    expect(countedUnread(starred.folder)).toBe(0)
+    expect(gmailRoot.unreadWithChildren).toBe(0)
+    expect(gmailRoot.countsKnown).toBe(true)
+    expect(tree.reduce((total, node) => total + node.unreadWithChildren, 0)).toBe(5)
+    // Right-clicking the [Gmail] container skips virtualSummary children; right-clicking All Mail directly still targets it.
+    expect(folderMarkReadStats(gmailRoot)).toBeNull()
+    expect(folderMarkReadStats(allMail)).toEqual({ unreadCount: 15, countsKnown: true })
+  })
 })

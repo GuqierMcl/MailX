@@ -320,6 +320,31 @@ impl AccountService {
         self.storage.sync_folders(account_id, source)
     }
 
+    pub(crate) fn sync_folders_with_requested(
+        &self,
+        account_id: &str,
+        source: &str,
+        requested_ids: &std::collections::HashSet<String>,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        self.storage
+            .sync_folders_with_requested(account_id, source, requested_ids)
+    }
+
+    pub(crate) fn on_demand_mirror_folder_account(
+        &self,
+        folder_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        self.storage.on_demand_mirror_folder_account(folder_id)
+    }
+
+    pub(crate) fn on_demand_mirror_folder_ids(
+        &self,
+        account_id: &str,
+        source: &str,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        self.storage.on_demand_mirror_folder_ids(account_id, source)
+    }
+
     pub(crate) fn folder_role(
         &self,
         account_id: &str,

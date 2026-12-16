@@ -102,6 +102,7 @@ pub(crate) struct BatchFlagOutcome {
 #[allow(clippy::too_many_arguments)]
 fn apply_flag_in_tx(
     tx: &Transaction<'_>,
+    account_id: &str,
     message_id: &str,
     flag: Flag,
     current: bool,
@@ -158,11 +159,115 @@ fn apply_flag_in_tx(
         if local_only { "local" } else { "pending" },
         timestamp
     ])?;
+    if !local_only && super::folders::account_uses_overlapping_label_folders(tx, account_id)? {
+        propagate_overlapping_label_flag_in_tx(
+            tx, account_id, message_id, flag, wanted, owns_count, timestamp,
+        )?;
+    }
     Ok(if local_only {
         LocalChange::LocalOnly
     } else {
         LocalChange::Queued
     })
+}
+
+/// Optimistically mirrors a local `\Seen` / `\Flagged` change across sibling
+/// label copies of the same `(account_id, mailbox_source_id, message_id_header)`
+/// without queueing redundant server writebacks.
+fn propagate_overlapping_label_flag_in_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    message_id: &str,
+    flag: Flag,
+    wanted: bool,
+    owns_count: bool,
+    timestamp: &str,
+) -> Result<(), AppError> {
+    let identity: Option<(String, Option<String>)> = tx
+        .prepare_cached("SELECT mailbox_source_id, message_id_header FROM messages WHERE id = ?1")?
+        .query_row([message_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let Some((source_id, Some(header))) = identity else {
+        return Ok(());
+    };
+    if header.is_empty() {
+        return Ok(());
+    }
+    let siblings: Vec<(String, String)> = {
+        let query = match flag {
+            Flag::Seen => {
+                "SELECT m.id,
+                        COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                 FROM messages m
+                 WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                   AND m.message_id_header = ?3 AND m.id <> ?4
+                   AND m.remote_state = 'present' AND m.is_read <> ?5
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag = 'seen' AND c.state = 'local')"
+            }
+            Flag::Flagged => {
+                "SELECT m.id,
+                        COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                 FROM messages m
+                 WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                   AND m.message_id_header = ?3 AND m.id <> ?4
+                   AND m.remote_state = 'present' AND m.is_flagged <> ?5
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag = 'flagged' AND c.state = 'local')"
+            }
+        };
+        let mut stmt = tx.prepare_cached(query)?;
+        stmt.query_map(
+            params![account_id, source_id, header, message_id, wanted],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    // Any pending server writeback on a sibling copy for the same flag is now
+    // superseded by the user's newer intent on `message_id`.
+    tx.prepare_cached(
+        "DELETE FROM flag_changes
+         WHERE flag = ?5 AND state = 'pending' AND message_id <> ?4
+           AND message_id IN (
+               SELECT id FROM messages
+               WHERE account_id = ?1 AND mailbox_source_id = ?2
+                 AND message_id_header = ?3
+           )",
+    )?
+    .execute(params![
+        account_id,
+        source_id,
+        header,
+        message_id,
+        flag.name()
+    ])?;
+    if siblings.is_empty() {
+        return Ok(());
+    }
+    let update_sql = match flag {
+        Flag::Seen => "UPDATE messages SET is_read = ?2, updated_at = ?3 WHERE id = ?1",
+        Flag::Flagged => "UPDATE messages SET is_flagged = ?2, updated_at = ?3 WHERE id = ?1",
+    };
+    let mut update_stmt = tx.prepare_cached(update_sql)?;
+    let mut count_stmt = if flag == Flag::Seen {
+        Some(tx.prepare_cached(
+            "UPDATE folders SET unread_count = MAX(0, unread_count + ?2)
+             WHERE id = ?1 AND (?3 OR synced_at <> '')",
+        )?)
+    } else {
+        None
+    };
+    for (sibling_id, sibling_folder_id) in siblings {
+        update_stmt.execute(params![sibling_id, wanted, timestamp])?;
+        if let Some(stmt) = count_stmt.as_mut() {
+            stmt.execute(params![
+                sibling_folder_id,
+                if wanted { -1 } else { 1 },
+                owns_count
+            ])?;
+        }
+    }
+    Ok(())
 }
 
 /// Marks a single visible unread message read inside an existing transaction,
@@ -204,6 +309,7 @@ pub(super) fn mark_unread_message_in_tx(
         folder_origin == crate::mail::FolderOrigin::Local || !capabilities.supports_flag_writeback;
     let change = apply_flag_in_tx(
         tx,
+        &account_id,
         message_id,
         Flag::Seen,
         cur_read,
@@ -301,6 +407,7 @@ impl Storage {
         let timestamp = now();
         let outcome = apply_flag_in_tx(
             &tx,
+            &account_id,
             message_id,
             flag,
             current,
@@ -404,6 +511,7 @@ impl Storage {
                 let outcome = match &resolved {
                     Ok((supports_writeback, owns_count)) => apply_flag_in_tx(
                         &tx,
+                        &account_id,
                         id,
                         flag,
                         current,
@@ -483,6 +591,7 @@ impl Storage {
                     _ => "c.role NOT IN ('junk', 'trash', 'drafts', 'sent')",
                 };
                 let folder_ids: Vec<String> = {
+                    let virtual_summary_c = super::folders::virtual_summary_folder_sql!("c");
                     let sql = format!(
                         "WITH RECURSIVE subtree(id, role, selectable, depth) AS (
                             SELECT id, role, selectable, 0
@@ -494,6 +603,7 @@ impl Storage {
                             JOIN subtree s ON c.parent_id = s.id
                             WHERE c.account_id = ?2 AND c.mailbox_source_id = ?3
                               AND s.depth < 32 AND {child_guard}
+                              AND NOT {virtual_summary_c}
                          )
                          SELECT DISTINCT s.id FROM subtree s
                          WHERE s.selectable = 1"
@@ -539,6 +649,7 @@ impl Storage {
                 let Some(source_id) = source_id else {
                     return Err(AppError::new(ErrorCode::NotFound));
                 };
+                let virtual_summary_f = super::folders::virtual_summary_folder_sql!("f");
                 let sql = format!(
                     "SELECT m.id
                      FROM messages m
@@ -548,6 +659,7 @@ impl Storage {
                      WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
                        AND m.remote_state = 'present' AND m.is_read = 0 AND f.selectable = 1
                        AND f.role NOT IN ('junk', 'trash', 'drafts', 'sent')
+                       AND NOT {virtual_summary_f}
                        AND (?3 IS NULL OR m.account_id IN (SELECT value FROM json_each(?3)))
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT {}
@@ -678,6 +790,7 @@ impl Storage {
                 if !exists {
                     return Err(AppError::new(ErrorCode::NotFound));
                 }
+                let mirror_f = super::folders::virtual_mirror_folder_sql!("f");
                 let sql = format!(
                     "SELECT m.id
                      FROM messages m
@@ -686,6 +799,7 @@ impl Storage {
                           AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
                      WHERE m.remote_state = 'present' AND m.is_read = 0
                        AND f.selectable = 1 AND f.role NOT IN ('junk', 'trash')
+                       AND NOT {mirror_f}
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT {}
                        AND EXISTS (

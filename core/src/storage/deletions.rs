@@ -725,6 +725,17 @@ impl Storage {
         let tx = self.db.transaction()?;
         let stamp = timestamp(Utc::now());
         for id in message_ids {
+            let meta: Option<(String, String, Option<String>, Option<String>)> = tx
+                .prepare_cached(
+                    "SELECT m.account_id, m.mailbox_source_id, m.message_id_header, f.role
+                     FROM messages m
+                     LEFT JOIN folders f ON f.id = m.folder_id
+                     WHERE m.id = ?1",
+                )?
+                .query_row([id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .optional()?;
             tx.prepare_cached(
                 "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
                  WHERE id = ?1 AND remote_state = 'present'",
@@ -735,6 +746,50 @@ impl Storage {
                 .execute([id])?;
             tx.prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
                 .execute([id])?;
+
+            if let Some((account_id, source_id, Some(header), source_role)) = meta
+                && !header.is_empty()
+                && super::folders::account_uses_overlapping_label_folders(&tx, &account_id)?
+            {
+                let permanent_from_trash = source_role.as_deref() == Some("trash");
+                let siblings: Vec<(String, bool)> = {
+                    let query = if permanent_from_trash {
+                        "SELECT m.id, EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                         FROM messages m
+                         WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                           AND m.message_id_header = ?3 AND m.id <> ?4
+                           AND m.remote_state = 'present'"
+                    } else {
+                        "SELECT m.id, EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                         FROM messages m
+                         LEFT JOIN folders f ON f.id = m.folder_id
+                         WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                           AND m.message_id_header = ?3 AND m.id <> ?4
+                           AND m.remote_state = 'present'
+                           AND COALESCE(f.role, '') <> 'trash'"
+                    };
+                    let mut stmt = tx.prepare_cached(query)?;
+                    stmt.query_map(params![account_id, source_id, header, id], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?
+                };
+                for (sibling_id, already_deleting) in siblings {
+                    if !already_deleting {
+                        adjust_unread(&tx, &sibling_id, -1, false)?;
+                    }
+                    tx.prepare_cached(
+                        "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
+                         WHERE id = ?1 AND remote_state = 'present'",
+                    )?
+                    .execute(params![sibling_id, stamp])?;
+                    search_index::refresh_message(&tx, &sibling_id)?;
+                    tx.prepare_cached("DELETE FROM flag_changes WHERE message_id = ?1")?
+                        .execute([&sibling_id])?;
+                    tx.prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
+                        .execute([&sibling_id])?;
+                }
+            }
             super::snoozes::clear_orphaned_for_message(&tx, id)?;
         }
         tx.commit()?;

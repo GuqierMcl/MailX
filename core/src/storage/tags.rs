@@ -141,10 +141,72 @@ fn tag_counts_in(
         }
         None => None,
     };
+    let candidate_accounts: Vec<String> = match account_ids {
+        Some(ids) => ids.to_vec(),
+        None => {
+            let mut stmt = tx.prepare_cached("SELECT id FROM accounts")?;
+            stmt.query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        }
+    };
+    let mut overlapping_accounts = Vec::new();
+    for aid in candidate_accounts {
+        if super::folders::account_uses_overlapping_label_folders(tx, &aid)? {
+            overlapping_accounts.push(aid);
+        }
+    }
+    let overlapping_json = (!overlapping_accounts.is_empty())
+        .then(|| {
+            serde_json::to_string(&overlapping_accounts)
+                .map_err(|_| AppError::new(ErrorCode::Internal))
+        })
+        .transpose()?;
     let account_filter = if account_json.is_some() {
         " AND mt.account_id IN (SELECT value FROM json_each(?1))"
     } else {
         ""
+    };
+    let mirror_f = super::folders::virtual_mirror_folder_sql!("f");
+    let mirror_cf = super::folders::virtual_mirror_folder_sql!("cf");
+    let all_mail_cf = super::folders::all_mail_folder_sql!("cf");
+    let overlapping_clause = if overlapping_json.is_some() {
+        let param = if account_json.is_some() { "?2" } else { "?1" };
+        format!(
+            " AND (m.account_id NOT IN (SELECT value FROM json_each({param})) OR (
+                NOT EXISTS (
+                    SELECT 1 FROM message_deletions d
+                    JOIN messages dm ON dm.id = d.message_id
+                    LEFT JOIN folders df ON df.id = d.folder_id
+                    WHERE dm.account_id = m.account_id
+                      AND dm.mailbox_source_id = m.mailbox_source_id
+                      AND dm.message_id_header = m.message_id_header
+                      AND COALESCE(df.role, '') <> 'trash'
+                )
+                AND f.id = (
+                    SELECT cf.id
+                    FROM messages cm
+                    JOIN accounts ca ON ca.id = cm.account_id AND ca.mailbox_source_id = cm.mailbox_source_id
+                    JOIN folders cf ON cf.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = cm.id), cm.folder_id)
+                         AND cf.account_id = cm.account_id AND cf.mailbox_source_id = cm.mailbox_source_id
+                    WHERE cm.account_id = m.account_id
+                      AND cm.message_id_header = m.message_id_header
+                      AND cm.remote_state = 'present'
+                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = cm.id)
+                      AND cf.selectable = 1
+                      AND cf.role NOT IN ('junk', 'trash')
+                      AND NOT {mirror_cf}
+                    ORDER BY CASE
+                        WHEN cf.role = 'inbox' THEN 0
+                        WHEN cf.role = 'sent' THEN 3
+                        WHEN {all_mail_cf} THEN 2
+                        ELSE 1
+                    END, cf.id
+                    LIMIT 1
+                )
+            ))"
+        )
+    } else {
+        String::new()
     };
     let msg_sql = format!(
         "SELECT tag_id, COUNT(*), SUM(unread_flag) FROM (
@@ -164,8 +226,10 @@ fn tag_counts_in(
               AND m.remote_state = 'present'
               AND f.selectable = 1
               AND f.role NOT IN ('junk', 'trash')
+              AND NOT {mirror_f}
               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-              AND NOT {}
+              AND NOT {blocked}
+              {overlapping_clause}
             UNION ALL
             SELECT mt.tag_id AS tag_id, CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END AS unread_flag
             FROM message_tags mt
@@ -184,31 +248,33 @@ fn tag_counts_in(
               AND m.remote_state = 'present'
               AND f.selectable = 1
               AND f.role NOT IN ('junk', 'trash')
+              AND NOT {mirror_f}
               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-              AND NOT {}
+              AND NOT {blocked}
          ) GROUP BY tag_id",
-        blocked_sql!(),
-        blocked_sql!()
+        blocked = blocked_sql!(),
     );
     let mut stmt = tx.prepare_cached(&msg_sql)?;
-    let rows = if let Some(ref json) = account_json {
-        stmt.query_map([json], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-    } else {
-        stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
+    let map_row = |row: &rusqlite::Row<'_>| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    };
+    let rows = match (account_json.as_deref(), overlapping_json.as_deref()) {
+        (Some(acc), Some(ov)) => stmt
+            .query_map(params![acc, ov], map_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?,
+        (Some(acc), None) => stmt
+            .query_map([acc], map_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?,
+        (None, Some(ov)) => stmt
+            .query_map([ov], map_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?,
+        (None, None) => stmt
+            .query_map([], map_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?,
     };
     for (tag_id, total, unread) in rows {
         counts.insert(

@@ -1,6 +1,7 @@
 mod categories;
 mod contacts;
 mod identity_suggestions;
+mod overlapping_labels;
 mod sent_identity;
 mod threading;
 use std::sync::Arc;

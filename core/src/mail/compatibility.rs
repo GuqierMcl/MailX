@@ -28,6 +28,13 @@ pub(crate) trait ProviderCompatibility: Send + Sync {
     fn is_protected_namespace_folder(&self, _remote_name: &str) -> bool {
         false
     }
+
+    /// Whether folders on this server represent overlapping labels over a
+    /// single underlying message store (where `\Seen`, `\Flagged`, and moving
+    /// to Trash apply to the message across all label folders).
+    fn uses_overlapping_label_folders(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) struct StandardCompatibility;

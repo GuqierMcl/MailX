@@ -18,7 +18,7 @@ export const UNCOUNTED_ROLES: ReadonlySet<FolderRole> = new Set(['junk', 'trash'
 
 /** Whether a folder displays its own unread count and contributes to totals above it. */
 export function countsUnread(folder: Folder): boolean {
-  return folder.selectable && !UNCOUNTED_ROLES.has(folder.role)
+  return folder.selectable && !UNCOUNTED_ROLES.has(folder.role) && !folder.virtualSummary
 }
 
 /** The unread number a folder contributes to totals above it. */
@@ -46,7 +46,7 @@ export function folderMarkReadStats(node: FolderNode): { unreadCount: number; co
   let countsKnown = true
   const visit = (current: FolderNode, isRoot: boolean) => {
     const { folder } = current
-    if (!isRoot && !isChildAllowed(folder.role)) return
+    if (!isRoot && (!isChildAllowed(folder.role) || folder.virtualSummary)) return
     if (folder.selectable) {
       hasEligible = true
       unreadCount += folder.unreadCount

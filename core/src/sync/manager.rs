@@ -32,6 +32,9 @@ use crate::net::NetError;
 use crate::settings::SyncWindow;
 
 const FOLDER_REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Per-folder cooldown for on-demand virtual mirror folder sync requests so
+/// UI refetches after a completed sync do not loop immediately.
+const ON_DEMAND_FOLDER_COOLDOWN: Duration = Duration::from_secs(15);
 /// Bounded retry attempts when IMAP refuses an OAuth login while the grant
 /// itself is still valid (enough rounds to span multiple refresh cooldowns).
 pub(super) const MAX_OAUTH_REJECTION_RETRIES: u32 = 8;
@@ -382,6 +385,16 @@ impl Shared {
         targets: &[(String, String)],
         listed: bool,
     ) {
+        self.reconcile_targets_with_preserved(token, targets, &HashSet::new(), listed);
+    }
+
+    pub(super) fn reconcile_targets_with_preserved(
+        &self,
+        token: &WorkerToken,
+        targets: &[(String, String)],
+        preserved_ids: &HashSet<String>,
+        listed: bool,
+    ) {
         self.update(token, |state| {
             let mut old: HashMap<_, _> = state
                 .folders
@@ -401,6 +414,20 @@ impl Shared {
                     })
                 })
                 .collect();
+            if !preserved_ids.is_empty() {
+                let mut retained: Vec<FolderSyncState> = old
+                    .into_iter()
+                    .filter(|(id, _)| preserved_ids.contains(id))
+                    .map(|(_, mut folder)| {
+                        if folder.phase == FolderSyncPhase::Waiting {
+                            folder.phase = FolderSyncPhase::Idle;
+                        }
+                        folder
+                    })
+                    .collect();
+                retained.sort_by(|a, b| a.folder_id.cmp(&b.folder_id));
+                state.folders.extend(retained);
+            }
             if listed {
                 state.folder_revision = state.folder_revision.saturating_add(1);
             }
@@ -424,6 +451,8 @@ pub(super) struct SyncWake {
     reconcile_all: AtomicBool,
     reconcile_inbox: AtomicBool,
     pending_hot_wake: AtomicBool,
+    requested_folders: Mutex<HashSet<String>>,
+    last_requested_at: Mutex<HashMap<String, Instant>>,
 }
 
 impl SyncWake {
@@ -433,6 +462,9 @@ impl SyncWake {
     }
 
     pub(super) fn notify_reconcile_all(&self) {
+        if let Ok(mut last) = self.last_requested_at.lock() {
+            last.clear();
+        }
         self.reconcile_all.store(true, Ordering::Release);
         self.pending_hot_wake.store(true, Ordering::Release);
         self.notify.notify_one();
@@ -442,6 +474,34 @@ impl SyncWake {
         self.reconcile_inbox.store(true, Ordering::Release);
         self.pending_hot_wake.store(true, Ordering::Release);
         self.notify.notify_one();
+    }
+
+    pub(super) fn request_folder(&self, folder_id: &str) -> bool {
+        let now = Instant::now();
+        {
+            let Ok(mut last) = self.last_requested_at.lock() else {
+                return false;
+            };
+            if let Some(previous) = last.get(folder_id)
+                && now.saturating_duration_since(*previous) < ON_DEMAND_FOLDER_COOLDOWN
+            {
+                return false;
+            }
+            last.insert(folder_id.to_owned(), now);
+        }
+        if let Ok(mut requested) = self.requested_folders.lock() {
+            requested.insert(folder_id.to_owned());
+        }
+        self.pending_hot_wake.store(true, Ordering::Release);
+        self.notify.notify_one();
+        true
+    }
+
+    pub(super) fn take_requested_folders(&self) -> HashSet<String> {
+        self.requested_folders
+            .lock()
+            .map(|mut requested| std::mem::take(&mut *requested))
+            .unwrap_or_default()
     }
 
     pub(super) fn notify_backfill(&self) {
@@ -888,6 +948,28 @@ impl SyncManager {
         }
     }
 
+    /// Requests an on-demand sync of a virtual mirror folder (`\Flagged`,
+    /// `\Important`) when the user opens it directly, throttled per folder.
+    pub(crate) fn request_folder(&self, account_id: &str, folder_id: &str) -> bool {
+        let running = self.workers.lock().is_ok_and(|workers| {
+            workers
+                .get(account_id)
+                .is_some_and(|worker| !worker.is_finished())
+        });
+        if !running {
+            return false;
+        }
+        let Some(wake) = self
+            .wakers
+            .lock()
+            .ok()
+            .and_then(|wakers| wakers.get(account_id).cloned())
+        else {
+            return false;
+        };
+        wake.request_folder(folder_id)
+    }
+
     pub(crate) fn set_global_sync_window(&self, window: SyncWindow) {
         self.shared.set_global_sync_window(window);
     }
@@ -1265,8 +1347,12 @@ async fn run(
             return;
         }
         let reconcile = wake.take_reconcile();
+        let requested_folders = wake.take_requested_folders();
         if reconcile.all {
             memory.clear();
+        }
+        for folder_id in &requested_folders {
+            memory.remove(folder_id);
         }
         shared.begin_round(&token);
         let before = revision_total(&shared, &token);
@@ -1283,6 +1369,7 @@ async fn run(
                 &mut last_folder_refresh,
                 &mut memory,
                 reconcile,
+                &requested_folders,
                 diagnostics.as_ref(),
             )
             .await,
@@ -1507,6 +1594,7 @@ async fn sync_once(
     last_folder_refresh: &mut Option<Instant>,
     memory: &mut messages::FolderMemory,
     reconcile: Reconcile,
+    requested_folders: &HashSet<String>,
     diagnostics: Option<&RoundDiagnostics>,
 ) -> Outcome {
     if token.is_ews() {
@@ -1535,16 +1623,20 @@ async fn sync_once(
     }
     let id = token.account_id.clone();
     let source = token.source.clone();
-    let cached = match with_store(shared, token, move |service| {
-        service.sync_folders(&id, &source)
+    let requested = requested_folders.clone();
+    let (cached, preserved_cached) = match with_store(shared, token, move |service| {
+        Ok((
+            service.sync_folders_with_requested(&id, &source, &requested)?,
+            service.on_demand_mirror_folder_ids(&id, &source)?,
+        ))
     })
     .await
     {
-        Ok(targets) => targets,
+        Ok(pair) => pair,
         Err(error) => return from_sync_error(error),
     };
     apply_reconcile(memory, &cached, reconcile);
-    shared.reconcile_targets(token, &cached, false);
+    shared.reconcile_targets_with_preserved(token, &cached, &preserved_cached, false);
     if shared.policy_blocked(token) {
         return classify(ImapError::ProviderPolicy);
     }
@@ -1577,16 +1669,20 @@ async fn sync_once(
     }
     let id = token.account_id.clone();
     let source = token.source.clone();
-    let targets = match with_store(shared, token, move |service| {
-        service.sync_folders(&id, &source)
+    let requested = requested_folders.clone();
+    let (targets, preserved) = match with_store(shared, token, move |service| {
+        Ok((
+            service.sync_folders_with_requested(&id, &source, &requested)?,
+            service.on_demand_mirror_folder_ids(&id, &source)?,
+        ))
     })
     .await
     {
-        Ok(targets) => targets,
+        Ok(pair) => pair,
         Err(error) => return from_sync_error(error),
     };
     memory.retain_targets(&targets);
-    shared.reconcile_targets(token, &targets, listed);
+    shared.reconcile_targets_with_preserved(token, &targets, &preserved, listed);
     sync_targets(shared, token, targets, session, memory, diagnostics, || {
         imap::open_session(&plan.route, &plan.login)
     })
@@ -2808,5 +2904,105 @@ mod tests {
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
             ));
         }
+    }
+
+    #[test]
+    fn on_demand_folder_request_throttles_duplicates_until_manual_refresh() {
+        let wake = SyncWake::default();
+        assert!(wake.request_folder("folder-starred"));
+        assert!(!wake.request_folder("folder-starred"));
+        assert!(wake.request_folder("folder-important"));
+        let taken = wake.take_requested_folders();
+        assert_eq!(
+            taken,
+            HashSet::from(["folder-starred".to_owned(), "folder-important".to_owned()])
+        );
+        assert!(wake.take_requested_folders().is_empty());
+        // Still within cooldown after draining.
+        assert!(!wake.request_folder("folder-starred"));
+        // Explicit full refresh clears the per-folder cooldown.
+        wake.notify_reconcile_all();
+        assert!(wake.request_folder("folder-starred"));
+    }
+
+    #[test]
+    fn reconcile_targets_preserves_synced_on_demand_mirror_across_quiet_rounds() {
+        let shared = Shared {
+            service: Weak::new(),
+            states: Mutex::new(HashMap::new()),
+            global_sync_window: Mutex::new(SyncWindow::Days30),
+            events: Arc::new(|_: &CoreEvent| {}),
+        };
+        let token = WorkerToken {
+            account_id: "acc-1".into(),
+            source: "src-1".into(),
+            backend: crate::accounts::backend::MailBackend::ImapSmtp,
+            revision: 1,
+            generation: 1,
+        };
+        shared.states.lock().unwrap().insert(
+            "acc-1".into(),
+            AccountSyncState {
+                account_id: "acc-1".into(),
+                mailbox_source_id: Some("src-1".into()),
+                generation: 1,
+                sequence: 0,
+                folder_revision: 0,
+                folders: vec![
+                    FolderSyncState {
+                        folder_id: "inbox".into(),
+                        phase: FolderSyncPhase::Idle,
+                        last_synced_at: Some("2026-10-19T00:00:00Z".into()),
+                        failure: None,
+                        failure_since: None,
+                        data_revision: 2,
+                    },
+                    FolderSyncState {
+                        folder_id: "mirror-starred".into(),
+                        phase: FolderSyncPhase::Waiting,
+                        last_synced_at: Some("2026-10-19T00:00:00Z".into()),
+                        failure: None,
+                        failure_since: None,
+                        data_revision: 1,
+                    },
+                ],
+                phase: SyncPhase::Syncing,
+                last_synced_at: None,
+                failure: None,
+                failure_since: None,
+            },
+        );
+
+        let preserved = HashSet::from(["mirror-starred".to_owned()]);
+        shared.reconcile_targets_with_preserved(
+            &token,
+            &[("inbox".into(), "INBOX".into())],
+            &preserved,
+            false,
+        );
+        let states = shared.states.lock().unwrap();
+        let mirror = states["acc-1"]
+            .folders
+            .iter()
+            .find(|f| f.folder_id == "mirror-starred")
+            .expect("on-demand mirror folder state should be retained");
+        assert_eq!(mirror.data_revision, 1);
+        assert_eq!(mirror.phase, FolderSyncPhase::Idle);
+        drop(states);
+
+        // Once the folder disappears on the server (no longer in preserved), it is pruned.
+        shared.reconcile_targets_with_preserved(
+            &token,
+            &[("inbox".into(), "INBOX".into())],
+            &HashSet::new(),
+            true,
+        );
+        let states = shared.states.lock().unwrap();
+        assert!(
+            !states["acc-1"]
+                .folders
+                .iter()
+                .any(|f| f.folder_id == "mirror-starred")
+        );
     }
 }

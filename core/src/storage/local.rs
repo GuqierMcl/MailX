@@ -61,6 +61,8 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         snoozed_unread_count: None,
         no_inferiors: role == FolderRole::Trash,
         system_protected: false,
+        virtual_summary: false,
+        on_demand_sync: false,
     })
 }
 
