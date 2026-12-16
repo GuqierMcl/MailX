@@ -174,6 +174,8 @@ type EmailListProps = Pick<
   onDateGroup?: (group: SearchableDateGroup) => void
   /** Messages in scope whose body is in the local search index; shown as a hint while searching. */
   indexedBodies?: number
+  /** One-click action to expand or narrow the active search scope. */
+  searchScopeSwitch?: { label: string; onSwitch: () => void }
   selectedId: string | null
   /** Row vertical spacing and padding, from the appearance settings. */
   listDensity?: ListDensity
@@ -614,7 +616,7 @@ function useSelectionKeys(
   }, [enabled])
 }
 
-function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const highlightTerms = useMemo(() => parseHighlightTerms(search), [search])
   const metrics = DENSITY_METRICS[listDensity]
@@ -695,6 +697,11 @@ function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tag
           {!localEmpty && syncStatus.phase !== 'idle' && <EmptyDescription>{syncTitle} {syncDescription}</EmptyDescription>}
           {!localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
         </EmptyHeader>
+        {searching && searchScopeSwitch && (
+          <Button variant="outline" size="sm" onClick={searchScopeSwitch.onSwitch}>
+            {searchScopeSwitch.label}
+          </Button>
+        )}
         {hasDateFilter && historyCoverage && <HistoryCoveragePrompt {...historyCoverage} dateSearch />}
       </Empty>
     )
@@ -706,7 +713,7 @@ function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tag
       onFlag={onFlag} onArchive={onArchive} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onOpenCustomSnooze={onOpenCustomSnooze} canSnooze={canSnooze} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
       swipe={swipe} moving={moving}
       hasMore={hasMore} loadingMore={loadingMore} refreshing={refreshing} loadMoreError={loadMoreError}
-      windowCapped={syncStatus.windowCapped} searchHint={search ? t('mail:searchedBodies', { count: indexedBodies }) : null} highlightTerms={highlightTerms} onSelect={onSelect} onLoadMore={onLoadMore}
+      windowCapped={syncStatus.windowCapped} searchHint={search ? t('mail:searchedBodies', { count: indexedBodies }) : null} searchScopeSwitch={searchScopeSwitch} highlightTerms={highlightTerms} onSelect={onSelect} onLoadMore={onLoadMore}
       selection={selection}
       verification={verification}
       viewingContact={contact ? { address: contact.address, senderName: contact.senderName ?? null } : null} onViewContact={onViewContact} onAggregate={onAggregate} onRenameAggregation={onRenameAggregation} isAggregated={isAggregated}
@@ -796,6 +803,8 @@ type VirtualRowsProps = {
   windowCapped: boolean
   /** What a search covered, muted at the top of the results; null when not searching. */
   searchHint: string | null
+  /** One-click action to expand or narrow the active search scope. */
+  searchScopeSwitch?: { label: string; onSwitch: () => void }
   /** Pre-parsed search terms highlighted in-place on visible email cards. */
   highlightTerms?: readonly HighlightTerm[]
   onSelect: (email: EmailSummary) => void
@@ -836,7 +845,7 @@ type VirtualRowsProps = {
   tagsById?: ReadonlyMap<string, MailTag>
 }
 
-function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, highlightTerms, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightTerms, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -859,7 +868,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   const now = useMemo(() => new Date(minuteNow), [minuteNow])
   const viewportRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
-  const searchHintRef = useRef<HTMLParagraphElement>(null)
+  const searchHintRef = useRef<HTMLDivElement>(null)
   const hoveredRowRef = useRef<string | null>(null)
   const pointerRef = useRef<{ x: number; y: number } | null>(null)
   const hoverControllers = useRef<Map<string, RowHoverController>>(new Map())
@@ -1107,10 +1116,19 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
       viewportRef={viewportRef}
       className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&_[data-slot=scroll-area-viewport]]:overscroll-x-contain [&_[data-slot=scroll-area-viewport]>div]:!block"
     >
-      {searchHint && (
-        <p ref={searchHintRef} className="px-4 pt-3 text-xs text-muted-foreground">
-          {windowCapped ? `${searchHint} ${t('mail:syncCoverageLimited')}` : searchHint}
-        </p>
+      {(searchHint || searchScopeSwitch) && (
+        <div ref={searchHintRef} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 pt-3 text-xs text-muted-foreground">
+          {searchHint && <p>{windowCapped ? `${searchHint} ${t('mail:syncCoverageLimited')}` : searchHint}</p>}
+          {searchScopeSwitch && (
+            <button
+              type="button"
+              className={cn('shrink-0 font-medium text-primary hover:underline', !searchHint && 'ml-auto')}
+              onClick={searchScopeSwitch.onSwitch}
+            >
+              {searchScopeSwitch.label}
+            </button>
+          )}
+        </div>
       )}
       <ContextMenuPrimitive.Root
         disabled={menuDisabled}
