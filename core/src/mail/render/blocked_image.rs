@@ -110,7 +110,11 @@ impl StyleDecls {
 /// Replace an unresolved remote `<img>` node in-place under a Reading-First
 /// panic boundary. If anything unexpectedly fails, falls back to stripping
 /// `data-mailx-*` attributes from the original element so the body stays readable.
-pub(super) fn replace_unresolved_remote_img(tree: &mut Tree<Node>, id: NodeId) {
+pub(super) fn replace_unresolved_remote_img(
+    tree: &mut Tree<Node>,
+    id: NodeId,
+    remote_index: usize,
+) {
     let ok = crate::diagnostics::addon(
         || {
             let placeholder = {
@@ -120,7 +124,7 @@ pub(super) fn replace_unresolved_remote_img(tree: &mut Tree<Node>, id: NodeId) {
                 };
                 Placeholder::from_img(element)
             };
-            placeholder.apply(tree, id);
+            placeholder.apply(tree, id, remote_index);
             Some(())
         },
         || None,
@@ -357,9 +361,12 @@ impl Placeholder {
         }
     }
 
-    pub(super) fn apply(self, tree: &mut Tree<Node>, id: NodeId) {
+    pub(super) fn apply(self, tree: &mut Tree<Node>, id: NodeId, remote_index: usize) {
         let mut outer = Element::new(html_qual("span"), Vec::new());
         push_attr(&mut outer, "class", &self.classes);
+        if self.classes.starts_with("mailx-blocked-image") {
+            push_attr(&mut outer, "data-blocked-remote", &remote_index.to_string());
+        }
         if let Some(role) = self.role {
             push_attr(&mut outer, "role", role);
         }
@@ -698,7 +705,7 @@ mod tests {
             .find(|node| matches!(node.value(), Node::Element(el) if el.name() == "img"))
             .expect("img node")
             .id();
-        replace_unresolved_remote_img(&mut doc.tree, id);
+        replace_unresolved_remote_img(&mut doc.tree, id, 0);
         doc.root_element().inner_html()
     }
 

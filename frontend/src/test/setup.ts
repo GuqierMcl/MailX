@@ -11,6 +11,7 @@ configure({ asyncUtilTimeout: 5000 })
 
 afterEach(async () => {
   cleanup()
+  document.querySelectorAll('[id^="dnd-kit-"]').forEach((node) => node.remove())
   resetGaveUp()
   localStorage.clear()
   sessionStorage.clear()

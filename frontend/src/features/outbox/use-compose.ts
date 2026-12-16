@@ -24,8 +24,8 @@ export function useOutbox(client: MailxClient) {
   })
 }
 
-/** How one open was asked for. `flip`: Shift-click, so this once the other place than the setting. `accountId`: override the sender account. `externalSender`: external OS `mailto:` launch that resolves sender globally rather than from the current folder/profile. */
-export type OpenIntent = { flip?: boolean; accountId?: string; prefill?: Partial<ComposePrefill>; externalSender?: boolean }
+/** How one open was asked for. `flip`: Shift-click, so this once the other place than the setting. `accountId`: override the sender account. `externalSender`: external OS `mailto:` launch that resolves sender globally rather than from the current folder/profile. `quotedText`: reply quoting only this selected excerpt. */
+export type OpenIntent = { flip?: boolean; accountId?: string; prefill?: Partial<ComposePrefill>; externalSender?: boolean; quotedText?: string }
 
 /**
  * The intent of a click: Shift with the mouse flips the open mode (sending.md
@@ -126,7 +126,12 @@ export function useComposeActions(
   }, [accounts, client, contextAccountId, run, onChooseSender])
 
   const respond = useCallback((emailId: string, kind: Exclude<DraftKind, 'new'>, intent?: OpenIntent) => run(async () => {
-    const request = { emailId, kind, clientMutationId: crypto.randomUUID() }
+    const request = {
+      emailId,
+      kind,
+      clientMutationId: crypto.randomUUID(),
+      ...(intent?.quotedText ? { quotedText: intent.quotedText } : {}),
+    }
     try {
       return (await client.createDraftFrom(request)).id
     } catch (cause) {

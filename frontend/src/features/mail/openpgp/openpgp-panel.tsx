@@ -11,6 +11,7 @@ import type { AttachmentDisplay, OpenPgpDecryptedMessage, OpenPgpSignatureStatus
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { AttachmentList } from '../attachment-list'
+import { PlainBodySurface } from '../body-context-menu'
 import { BodySession, BodySkeleton } from '../body-document'
 import { useBodyEnvironment } from '../use-body-environment'
 import { toOpenPgpAttachmentSummaries, type OpenPgpMessageQuery } from './use-openpgp-message'
@@ -132,7 +133,7 @@ export function DecryptedBody({ client, emailId, sender, message, attachmentDisp
         {message.truncated && <Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert>}
         {message.hasUnencryptedText && <Alert><AlertDescription>{t('mail:openpgpUnencryptedText')}</AlertDescription></Alert>}
       </div>
-      {message.hasHtml ? <DecryptedHtml client={client} emailId={emailId} text={message.text} forceLight={forceLight} /> : <DecryptedText text={message.text} />}
+      {message.hasHtml ? <DecryptedHtml client={client} emailId={emailId} text={message.text} forceLight={forceLight} /> : <DecryptedText client={client} emailId={emailId} text={message.text} />}
       {attachments.length > 0 && (
         <AttachmentList client={client} emailId={emailId} attachments={attachments} mode={attachmentDisplay}
           saveOne={(attachment, options) => client.saveOpenPgpAttachment(emailId, Number(attachment.id), options)} />
@@ -141,10 +142,12 @@ export function DecryptedBody({ client, emailId, sender, message, attachmentDisp
   )
 }
 
-function DecryptedText({ text }: { text: string }) {
+function DecryptedText({ client, emailId, text }: { client: MailxClient; emailId: string; text: string }) {
   useTranslation()
   return (
-    <div className={cn('px-4 py-2 leading-relaxed whitespace-pre-wrap break-words', text && 'select-text')}>{text || t('mail:bodyEmpty')}</div>
+    <PlainBodySurface client={client} resetKey={emailId} className={cn('px-4 py-2 leading-relaxed whitespace-pre-wrap break-words', text && 'select-text')}>
+      {text || t('mail:bodyEmpty')}
+    </PlainBodySurface>
   )
 }
 
@@ -153,7 +156,7 @@ function DecryptedHtml({ client, emailId, text, forceLight }: { client: MailxCli
   const { visible, settings, dark } = useBodyEnvironment(client)
   const [version, setVersion] = useState(0)
   const [failed, setFailed] = useState(false)
-  if (failed) return <DecryptedText text={text} />
+  if (failed) return <DecryptedText client={client} emailId={emailId} text={text} />
   if (!visible) return null
   if (settings.isPending) return <BodySkeleton />
   // Sized to its content inside the reading card's single scroll, like other mail.

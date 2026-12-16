@@ -1338,13 +1338,13 @@ fn blocked_remote_images_render_layout_preserving_placeholders_and_hide_pixels()
     // Compact social icon and circular avatar use compact placeholder with accessible label and no overflowing caption text.
     assert!(
         blocked.contains(
-            r#"<span class="mailx-blocked-image mailx-blocked-image--compact" role="img" aria-label="GitHub" title="GitHub" style="width:24px;height:24px"><span class="mailx-blocked-image__icon" aria-hidden="true"></span></span>"#
+            r#"<span class="mailx-blocked-image mailx-blocked-image--compact" data-blocked-remote="6" role="img" aria-label="GitHub" title="GitHub" style="width:24px;height:24px"><span class="mailx-blocked-image__icon" aria-hidden="true"></span></span>"#
         ),
         "{blocked}"
     );
     assert!(
         blocked.contains(
-            r#"<span class="mailx-blocked-image mailx-blocked-image--compact" role="img" aria-label="Alice" title="Alice" style="width:48px;height:48px;border-radius:50%"><span class="mailx-blocked-image__icon" aria-hidden="true"></span></span>"#
+            r#"<span class="mailx-blocked-image mailx-blocked-image--compact" data-blocked-remote="7" role="img" aria-label="Alice" title="Alice" style="width:48px;height:48px;border-radius:50%"><span class="mailx-blocked-image__icon" aria-hidden="true"></span></span>"#
         ),
         "{blocked}"
     );
@@ -1352,7 +1352,7 @@ fn blocked_remote_images_render_layout_preserving_placeholders_and_hide_pixels()
     // Hero banner maps `display:block` to `--block`, stacks via `--tall`, preserves responsive `aspect-ratio` & `margin`, and drops `border:0`/`font-size:0`/`color:transparent`.
     assert!(
         blocked.contains(
-            r#"<span class="mailx-blocked-image mailx-blocked-image--block mailx-blocked-image--tall" role="img" aria-label="Summer Sale" title="Summer Sale" style="width:600px;aspect-ratio:600/240;margin:0 auto"><span class="mailx-blocked-image__icon" aria-hidden="true"></span><span class="mailx-blocked-image__alt">Summer Sale</span></span>"#
+            r#"<span class="mailx-blocked-image mailx-blocked-image--block mailx-blocked-image--tall" data-blocked-remote="8" role="img" aria-label="Summer Sale" title="Summer Sale" style="width:600px;aspect-ratio:600/240;margin:0 auto"><span class="mailx-blocked-image__icon" aria-hidden="true"></span><span class="mailx-blocked-image__alt">Summer Sale</span></span>"#
         ),
         "{blocked}"
     );
@@ -1363,7 +1363,7 @@ fn blocked_remote_images_render_layout_preserving_placeholders_and_hide_pixels()
     // Medium horizontal logo stays horizontal (no `--tall`) with caption.
     assert!(
         blocked.contains(
-            r#"<span class="mailx-blocked-image" role="img" aria-label="Stripe" title="Stripe" style="width:120px;aspect-ratio:120/32"><span class="mailx-blocked-image__icon" aria-hidden="true"></span><span class="mailx-blocked-image__alt">Stripe</span></span>"#
+            r#"<span class="mailx-blocked-image" data-blocked-remote="9" role="img" aria-label="Stripe" title="Stripe" style="width:120px;aspect-ratio:120/32"><span class="mailx-blocked-image__icon" aria-hidden="true"></span><span class="mailx-blocked-image__alt">Stripe</span></span>"#
         ),
         "{blocked}"
     );
@@ -1371,7 +1371,7 @@ fn blocked_remote_images_render_layout_preserving_placeholders_and_hide_pixels()
     // Unsized image with alt renders standard unsized placeholder with caption.
     assert!(
         blocked.contains(
-            r#"<span class="mailx-blocked-image mailx-blocked-image--unsized" role="img" aria-label="Diagram" title="Diagram"><span class="mailx-blocked-image__icon" aria-hidden="true"></span><span class="mailx-blocked-image__alt">Diagram</span></span>"#
+            r#"<span class="mailx-blocked-image mailx-blocked-image--unsized" data-blocked-remote="10" role="img" aria-label="Diagram" title="Diagram"><span class="mailx-blocked-image__icon" aria-hidden="true"></span><span class="mailx-blocked-image__alt">Diagram</span></span>"#
         ),
         "{blocked}"
     );
@@ -1409,4 +1409,62 @@ fn blocked_remote_image_placeholders_escape_hostile_alt_and_title_attributes() {
         blocked.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
         "{blocked}"
     );
+}
+
+#[test]
+fn bind_stamps_blocked_remote_and_inline_data_image_indices_and_strips_forged_attrs() {
+    let input = format!(
+        concat!(
+            r#"<img src="https://example.com/pixel.gif" width="1" height="1">"#,
+            r#"<img src="https://example.com/banner.png" width="320" height="180" alt="Banner">"#,
+            r#"<img src="https://example.com/spacer.gif" width="8" height="8">"#,
+            r#"<img src="data:image/png;base64,{png}" alt="Inline">"#,
+            r#"<div data-blocked-remote="0" data-inline-image="0">x</div>"#,
+            r#"<img src="data:image/png;base64,{png}" data-inline-image="99" data-blocked-remote="99" alt="Second">"#,
+        ),
+        png = PNG,
+    );
+    let sanitized = rendered_html(&input).sanitized_html.unwrap();
+    let blocked = bind_resources(&sanitized, |_| None);
+
+    // Visible blocked image gets its remote slot index (1); pixel and spacer do not.
+    assert!(
+        blocked.contains(
+            r#"<span class="mailx-blocked-image mailx-blocked-image--tall" data-blocked-remote="1""#
+        ),
+        "{blocked}"
+    );
+    assert!(
+        blocked.contains(r#"<span class="mailx-blocked-pixel" aria-hidden="true"></span>"#),
+        "{blocked}"
+    );
+    assert!(
+        blocked.contains(r#"<span class="mailx-blocked-spacer" aria-hidden="true" style="width:8px;height:8px"></span>"#),
+        "{blocked}"
+    );
+    assert!(!blocked.contains(r#"data-blocked-remote="0""#), "{blocked}");
+    assert!(!blocked.contains(r#"data-blocked-remote="2""#), "{blocked}");
+    assert!(
+        !blocked.contains(r#"data-blocked-remote="99""#),
+        "{blocked}"
+    );
+    assert!(!blocked.contains(r#"data-inline-image="99""#), "{blocked}");
+    assert!(
+        blocked.contains(r#"<div>x</div>"#),
+        "forged data-* attributes on non-image elements are stripped: {blocked}"
+    );
+    assert!(blocked.contains(r#"data-inline-image="0""#), "{blocked}");
+    assert!(blocked.contains(r#"data-inline-image="1""#), "{blocked}");
+
+    // `data_image_at` decodes valid inline data images and rejects out-of-range indices.
+    let decoded_inline = html::data_image_at(&sanitized, 0).expect("first inline data image");
+    assert_eq!(decoded_inline.mime_type, "image/png");
+    assert_eq!(
+        html::data_image_at(&sanitized, 2).err(),
+        Some(RenderError::MissingPart)
+    );
+
+    let rgba = decode_rgba(&decoded_inline).expect("decode RGBA");
+    assert_eq!((rgba.width, rgba.height), (1, 1));
+    assert_eq!(rgba.rgba.len(), 4);
 }

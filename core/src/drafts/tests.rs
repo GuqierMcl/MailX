@@ -129,6 +129,7 @@ impl Fixture {
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         })
     }
 }
@@ -867,6 +868,7 @@ async fn from_requests_are_idempotent_and_reject_new() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     };
     let first = f.core.create_draft_from(request.clone()).unwrap();
     assert_eq!(
@@ -880,6 +882,7 @@ async fn from_requests_are_idempotent_and_reject_new() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     };
     let forward = f.core.create_draft_from(forward_request.clone()).unwrap();
     assert_eq!(
@@ -931,6 +934,7 @@ async fn localized_quotes_escape_values_and_replay_the_original_language() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     };
     let english = f
         .core
@@ -961,6 +965,7 @@ async fn localized_quotes_escape_values_and_replay_the_original_language() {
                 client_mutation_id: id(),
                 signature: None,
                 template: None,
+                quoted_text: None,
             },
             crate::SupportedLocale::En,
         )
@@ -1015,6 +1020,7 @@ async fn uncached_bodies_and_invisible_messages_are_distinct_errors() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     });
     assert_eq!(code(unknown).0, ErrorCode::NotFound);
     let malformed = f.core.create_draft_from(CreateDraftFromRequest {
@@ -1024,6 +1030,7 @@ async fn uncached_bodies_and_invisible_messages_are_distinct_errors() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     });
     assert_eq!(
         code(malformed),
@@ -1327,6 +1334,7 @@ async fn localized_image_labels_follow_creation_language_and_replay_unchanged() 
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         };
         let english = f
             .core
@@ -1613,6 +1621,7 @@ async fn forward_carries_non_inline_attachments_only_and_replays_add_nothing() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     };
     let draft = f.core.create_draft_from(request.clone()).unwrap();
     let [file] = &draft.attachments[..] else {
@@ -2224,6 +2233,7 @@ async fn local_sent_copy_can_be_replied_to_and_forwarded() {
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         })
     };
     let reply = derive(DraftKind::Reply).unwrap();
@@ -2342,6 +2352,7 @@ async fn local_sent_copy_with_a_missing_or_corrupt_snapshot_is_a_clean_error() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     });
     assert!(reply.is_err());
 }
@@ -2389,6 +2400,7 @@ async fn a_forward_carries_the_originals_inline_images_under_its_own_content_ids
                 client_mutation_id: id(),
                 signature: None,
                 template: None,
+                quoted_text: None,
             },
             crate::SupportedLocale::En,
         )
@@ -2436,6 +2448,7 @@ async fn a_forward_carries_the_originals_inline_images_under_its_own_content_ids
                 client_mutation_id: id(),
                 signature: None,
                 template: None,
+                quoted_text: None,
             },
             crate::SupportedLocale::En,
         )
@@ -2557,6 +2570,7 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         })
         .unwrap();
     let sig_pos = reply
@@ -3576,6 +3590,7 @@ async fn replies_answer_from_the_alias_the_message_reached() {
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         })
         .unwrap();
     assert_eq!(
@@ -3855,6 +3870,127 @@ X-MailX-Deferred-Attachment: 25000\r\n\r\n\
     // Exporting as .eml via MailxCore::export_local_message must likewise fail cleanly.
     let export_err = f.core.export_local_message(&f.emails[0]).unwrap_err();
     assert_eq!(export_err.code, ErrorCode::BodyNotCached);
+}
+
+#[tokio::test]
+async fn create_draft_from_with_quoted_text_quotes_excerpt_and_validates_bounds() {
+    let f = fixture(&[plain("第一段完整原文\n第二段不应出现")]);
+    let mutation_id = id();
+    let request = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[0].clone(),
+        kind: DraftKind::Reply,
+        client_mutation_id: mutation_id.clone(),
+        signature: None,
+        template: None,
+        quoted_text: Some("第一段精选摘要\n<script>alert(1)</script>".into()),
+    };
+    let draft = f
+        .core
+        .create_draft_from_localized(request.clone(), crate::SupportedLocale::ZhCn)
+        .unwrap();
+    assert!(draft.body_text.contains("写道："), "{}", draft.body_text);
+    assert!(
+        draft.body_text.contains("> 第一段精选摘要"),
+        "{}",
+        draft.body_text
+    );
+    assert!(
+        !draft.body_text.contains("第二段不应出现"),
+        "{}",
+        draft.body_text
+    );
+    assert!(
+        draft.body_html.contains("<blockquote>")
+            && draft
+                .body_html
+                .contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{}",
+        draft.body_html
+    );
+    assert!(!draft.body_html.contains("<script>"), "{}", draft.body_html);
+
+    // Exact idempotency replay returns the identical draft.
+    let replay = f
+        .core
+        .create_draft_from_localized(request.clone(), crate::SupportedLocale::En)
+        .unwrap();
+    assert_eq!(replay, draft);
+
+    // Same client_mutation_id with different quoted_text or None conflicts.
+    let mut different_quote = request.clone();
+    different_quote.quoted_text = Some("另一段摘要".into());
+    assert_eq!(
+        code(f.core.create_draft_from(different_quote)).0,
+        ErrorCode::IdempotencyConflict
+    );
+    let mut no_quote = request;
+    no_quote.quoted_text = None;
+    assert_eq!(
+        code(f.core.create_draft_from(no_quote)).0,
+        ErrorCode::IdempotencyConflict
+    );
+
+    // Forward rejects quoted_text.
+    let forward_with_quote = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[0].clone(),
+        kind: DraftKind::Forward,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+        quoted_text: Some("excerpt".into()),
+    };
+    assert_eq!(
+        code(f.core.create_draft_from(forward_with_quote)),
+        (ErrorCode::Validation, Some("quotedText".into()))
+    );
+
+    // Blank quoted_text fails validation.
+    let blank_quote = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[0].clone(),
+        kind: DraftKind::Reply,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+        quoted_text: Some("   \n\t ".into()),
+    };
+    assert_eq!(
+        code(f.core.create_draft_from(blank_quote)),
+        (ErrorCode::Validation, Some("quotedText".into()))
+    );
+
+    // ReplyAll also supports quoted_text, and oversized excerpts (> 1_000_000 bytes) fail validation.
+    let reply_all_quote = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[0].clone(),
+        kind: DraftKind::ReplyAll,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+        quoted_text: Some("仅引用这段".into()),
+    };
+    let reply_all = f
+        .core
+        .create_draft_from_localized(reply_all_quote, crate::SupportedLocale::ZhCn)
+        .unwrap();
+    assert!(reply_all.body_text.contains("> 仅引用这段"));
+    assert!(!reply_all.body_text.contains("第二段不应出现"));
+
+    let oversized_quote = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[0].clone(),
+        kind: DraftKind::Reply,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+        quoted_text: Some("a".repeat(1_000_001)),
+    };
+    assert_eq!(
+        code(f.core.create_draft_from(oversized_quote)),
+        (ErrorCode::Validation, Some("quotedText".into()))
+    );
 }
 
 #[path = "variable_tests.rs"]

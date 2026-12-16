@@ -189,6 +189,10 @@ describe('desktop client boundary', () => {
     await client.copyLink?.(request)
     await client.openContextLink?.(request)
     await client.linkKind?.(request)
+    await client.copyBodyImage?.({ emailId: 'email', documentToken: 'document', source: { kind: 'data', index: 1 } })
+    await client.saveBodyImage?.({ emailId: 'email', documentToken: 'document', source: { kind: 'remote', index: 2 } })
+    await client.copyBodyImageUrl?.({ emailId: 'email', documentToken: 'document', index: 2 })
+    await client.copyText?.('selected')
     expect(vi.mocked(invoke).mock.calls).toEqual([
       ['emails_fetch_body', { emailId: 'email' }],
       ['emails_fetch_body', { emailId: 'email', force: true }],
@@ -203,6 +207,10 @@ describe('desktop client boundary', () => {
       ['links_copy', { emailId: 'email', index: 3, documentToken: 'document' }],
       ['links_open_context', { emailId: 'email', index: 3, documentToken: 'document' }],
       ['links_kind', { emailId: 'email', index: 3, documentToken: 'document' }],
+      ['emails_copy_body_image', { emailId: 'email', documentToken: 'document', source: { kind: 'data', index: 1 } }],
+      ['emails_save_body_image', { emailId: 'email', documentToken: 'document', source: { kind: 'remote', index: 2 } }],
+      ['emails_copy_body_image_url', { emailId: 'email', documentToken: 'document', index: 2 }],
+      ['clipboard_write_text', { text: 'selected' }],
     ])
   })
 })

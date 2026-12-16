@@ -1588,7 +1588,12 @@ signature?: DraftSignatureSelection,
  * Optional template override; omitted uses the sending account's default
  * for this kind of draft.
  */
-template?: DraftTemplateSelection, };
+template?: DraftTemplateSelection,
+/**
+ * Optional plain-text excerpt selected by the user; when present on a
+ * `reply` or `replyAll`, quotes only this excerpt instead of the full body.
+ */
+quotedText?: string, };
 
 export type UpdateDraftRequest = { id: string, expectedRevision: number,
 /**

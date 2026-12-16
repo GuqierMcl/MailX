@@ -767,7 +767,7 @@ describe('auto-height body document and feedback guard', () => {
         data: { type: 'mailx:body-link-menu', kind: 'link', index: -1, x: 40, y: 20, selection: '' },
       }))
     })
-    expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument()
 
     // Valid opaque-sandbox message opens the menu with Open link and Copy link.
     act(() => {
@@ -787,7 +787,7 @@ describe('auto-height body document and feedback guard', () => {
       index: 2,
       documentToken: 'token-1',
     }))
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
 
     // Opening from the menu invokes openContextLink with the active document token.
     act(() => {
@@ -804,9 +804,9 @@ describe('auto-height body document and feedback guard', () => {
       index: 1,
       documentToken: 'token-1',
     }))
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
 
-    // Detected action links never offer Copy link or Open link; empty selection stays closed.
+    // Detected action links never offer Copy link or Open link; empty selection still offers Select all.
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
         origin: 'null',
@@ -814,7 +814,9 @@ describe('auto-height body document and feedback guard', () => {
         data: { type: 'mailx:body-link-menu', kind: 'action', index: 0, x: 10, y: 10, selection: '' },
       }))
     })
-    expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: '全选' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '复制链接' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '打开链接' })).not.toBeInTheDocument()
 
     // Detected action links with selection only offer Copy, and iframe dismiss closes it.
     act(() => {
@@ -835,7 +837,7 @@ describe('auto-height body document and feedback guard', () => {
         data: { type: 'mailx:body-dismiss-menu' },
       }))
     })
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
   })
 
   it('routes confirmed mailto body links to onMailto instead of leaving the app', async () => {
@@ -969,7 +971,7 @@ describe('auto-height body document and feedback guard', () => {
       })
       await screen.findByRole('menuitem', { name: '复制链接' })
       act(() => { window.dispatchEvent(new Event('scroll')) })
-      await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
     } finally {
       if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
       else Reflect.deleteProperty(navigator, 'clipboard')
@@ -1009,7 +1011,7 @@ describe('auto-height body document and feedback guard', () => {
         data: { type: 'mailx:body-dismiss-menu' },
       }))
     })
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
 
     // Reopen in first iframe, toggle showing false -> true: menu must NOT resurrect.
     act(() => {
@@ -1031,7 +1033,7 @@ describe('auto-height body document and feedback guard', () => {
         <BodyDocument client={client} emailId="two" />
       </>,
     )
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
 
     rerender(
       <>
@@ -1043,7 +1045,7 @@ describe('auto-height body document and feedback guard', () => {
         <BodyDocument client={client} emailId="two" />
       </>,
     )
-    expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument()
   })
 
   it('reports the combined comparison height, then restores single-document measurements', async () => {

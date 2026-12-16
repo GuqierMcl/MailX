@@ -179,6 +179,7 @@ fn bind(
         .map(|node| node.id())
         .collect();
     let mut remote_index = 0;
+    let mut data_index = 0;
     for id in ids {
         let blocked_remote = {
             let mut node = document.tree.get_mut(id).unwrap();
@@ -187,22 +188,27 @@ fn bind(
             };
             let remote = element.name() == "img" && element.attr(REMOTE_SLOT).is_some();
             if remote {
+                let current_index = remote_index;
                 let resolved = resolve(ResourceBinding::Remote {
-                    index: remote_index,
+                    index: current_index,
                 });
                 remote_index += 1;
                 if let Some(url) = resolved {
                     set_attr(element, "src", &url);
-                    false
+                    None
                 } else {
-                    true
+                    Some(current_index)
                 }
             } else {
-                false
+                None
             }
         };
-        if blocked_remote {
-            super::blocked_image::replace_unresolved_remote_img(&mut document.tree, id);
+        if let Some(current_index) = blocked_remote {
+            super::blocked_image::replace_unresolved_remote_img(
+                &mut document.tree,
+                id,
+                current_index,
+            );
             continue;
         }
         let mut node = document.tree.get_mut(id).unwrap();
@@ -242,9 +248,22 @@ fn bind(
                     .map(str::to_owned)
                     .map(|index| (index, SlotKind::PartIndex))
             });
-        element
-            .attrs
-            .retain(|(name, _)| !name.local.starts_with("data-mailx-"));
+        element.attrs.retain(|(name, _)| {
+            !name.local.starts_with("data-mailx-")
+                && !matches!(
+                    name.local.as_ref(),
+                    "data-inline-image" | "data-blocked-remote"
+                )
+        });
+        if element.name() == "img"
+            && slot.is_none()
+            && element
+                .attr("src")
+                .is_some_and(|src| src.starts_with("data:image/"))
+        {
+            set_attr(element, "data-inline-image", &data_index.to_string());
+            data_index += 1;
+        }
         if numbered_links && element.name() == "a" {
             element
                 .attrs
@@ -370,6 +389,35 @@ fn valid_resource_url(value: &str, part: bool) -> bool {
 
 pub fn is_allowed_link(value: &str) -> bool {
     canonical_link(value).is_some()
+}
+
+/// Extracts and validates the `index`-th inline `data:image/...` `<img>` from a
+/// sanitized body document in pre-order (matching `data-inline-image="{index}"`).
+pub fn data_image_at(
+    sanitized_html: &str,
+    index: usize,
+) -> Result<images::InlineImage, super::RenderError> {
+    let document = Html::parse_fragment(sanitized_html);
+    let mut seen = 0usize;
+    for node in document.tree.root().descendants() {
+        let Node::Element(element) = node.value() else {
+            continue;
+        };
+        if element.name() != "img" {
+            continue;
+        }
+        let Some(src) = element.attr("src") else {
+            continue;
+        };
+        if !src.starts_with("data:image/") {
+            continue;
+        }
+        if seen == index {
+            return images::decode_data_url_image(src);
+        }
+        seen += 1;
+    }
+    Err(super::RenderError::MissingPart)
 }
 
 fn canonical_link(value: &str) -> Option<String> {

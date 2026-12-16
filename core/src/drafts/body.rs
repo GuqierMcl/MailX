@@ -914,6 +914,16 @@ pub(crate) fn quote_cached_source_for_forward(
     quote(html, Some(links), text, locale, true, Some(images))
 }
 
+/// Quotes a user-selected plain-text excerpt from the original message.
+pub(crate) fn quote_selected_text(text: &str) -> Quoted {
+    let trimmed = text.trim();
+    let cut = trimmed.len() > MAX_QUOTE_BYTES;
+    Quoted {
+        html: bounded_plain_text_to_html(truncate(trimmed, MAX_QUOTE_BYTES), MAX_QUOTE_BYTES),
+        truncated: cut,
+    }
+}
+
 #[cfg(test)]
 fn quote_source(html: Option<&str>, text: &str) -> String {
     quote(html, None, text, SupportedLocale::ZhCn, false, None).html

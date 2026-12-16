@@ -41,7 +41,7 @@ export function ChatInput({ working, onSend, onStop, onEscape, inputRef, placeho
   useTranslation()
   const reduced = usePrefersReducedMotion()
   const visible = useDocumentVisible()
-  const [text, setText] = useState('')
+  const [text, setText] = useState(() => restore?.text ?? '')
   const field = useRef<HTMLTextAreaElement | null>(null)
   const canSend = !working && text.trim() !== ''
 

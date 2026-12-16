@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -28,6 +28,8 @@ import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { AttachmentList } from './attachment-list'
+import { PlainBodySurface } from './body-context-menu'
+import { BodyMenuActionsContext, type BodyMenuActions } from './body-context-menu-context'
 import { BodyDocument, BodySkeleton } from './body-document'
 import { DecryptedBody, OpenPgpNotice } from './openpgp/openpgp-panel'
 import { looksOpenPgp, toOpenPgpAttachmentSummaries, useOpenPgpMessage } from './openpgp/use-openpgp-message'
@@ -37,9 +39,12 @@ import type { AddressActions } from './address-popover'
 import { BlockedBannerSlot } from './blocked-sender-banner'
 import { isSenderBlockedSafe } from './use-sender-rules'
 import { ReaderToolbar } from './reader-toolbar'
-import { SnoozePopover } from './snooze-picker'
+import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
 import { ReaderTagChips } from './tag-badge'
+import { TagPickerDialog } from './tag-picker'
 import type { MoveMenu } from './email-menu-actions'
+import { canArchive } from './use-archive-email'
+import { canSnoozeEmail } from './use-snooze-email'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { bodyFailureMessage, canRefetchEmailBody } from './use-email-body'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
@@ -132,6 +137,10 @@ export type EmailViewProps = {
   aiSummary?: EmailSummaryState
   /** Opens the assistant's island about the open message ("继续问" on the summary). */
   onAskAi?: () => void
+  /** Opens the assistant's island prefilled with a selected excerpt from the body. */
+  onAskAiSelection?: (selection: string) => void
+  /** Applies a selected excerpt from the body to the main mail search box. */
+  onSearchSelection?: (query: string) => void
   /** Opens the AI settings, from a summary that cannot run. */
   onOpenAiSettings?: () => void
   verification?: VerificationCodes
@@ -193,6 +202,8 @@ export function EmailView({
   verification,
   aiSummary,
   onAskAi,
+  onAskAiSelection,
+  onSearchSelection,
   onOpenAiSettings,
   addressActions,
   onMailto,
@@ -204,7 +215,9 @@ export function EmailView({
   onSelectTag,
 }: EmailViewProps) {
   useTranslation()
-  const [confirmingRemove, setConfirmingRemove] = useState(false)
+  const [confirmingRemoveTarget, setConfirmingRemoveTarget] = useState<EmailSummary | null>(null)
+  const [customSnoozeTarget, setCustomSnoozeTarget] = useState<EmailSummary | null>(null)
+  const [tagDialogTarget, setTagDialogTarget] = useState<EmailSummary | null>(null)
   const [localLightId, setLocalLightId] = useState<string | null>(null)
   const showSkeleton = useDelayedFlag(loading && !fallbackSummary)
   const actionSlot = useAddonSlot<EmailActionItemsState>()
@@ -218,15 +231,70 @@ export function EmailView({
     ? externalForceLight
     : Boolean(displaySummary && localLightId === displaySummary.id)
 
-  const lightPreview = bodyDark && email?.body?.hasHtml
-    ? {
-        active: effectiveForceLight,
-        onToggle: onToggleForceLight ?? (() => {
-          if (!displaySummary) return
-          setLocalLightId((curr) => (curr === displaySummary.id ? null : displaySummary.id))
-        }),
-      }
+  const lightPreview = useMemo(() => (
+    bodyDark && email?.body?.hasHtml
+      ? {
+          active: effectiveForceLight,
+          onToggle: onToggleForceLight ?? (() => {
+            if (!displaySummary) return
+            setLocalLightId((curr) => (curr === displaySummary.id ? null : displaySummary.id))
+          }),
+        }
+      : undefined
+  ), [bodyDark, displaySummary, effectiveForceLight, email?.body?.hasHtml, onToggleForceLight])
+
+  const refetchBodyAction = onRefetchBody && displaySummary && !displaySummary.localOnly &&
+    (!accounts || canRefetchEmailBody(displaySummary, accounts, folders ?? []))
+    ? onRefetchBody
     : undefined
+
+  const bodyMenuActions = useMemo<BodyMenuActions | null>(() => {
+    if (!displaySummary) return null
+    const localOnly = displaySummary.localOnly === true
+    return {
+      summary: displaySummary,
+      onRespond,
+      onFlag,
+      onArchive,
+      canArchive: Boolean(onArchive && !localOnly && (!folders || canArchive(displaySummary, folders))),
+      onSnooze,
+      onUnsnooze,
+      onOpenCustomSnooze: onSnooze ? () => setCustomSnoozeTarget(displaySummary) : undefined,
+      canSnooze: Boolean(onSnooze && !localOnly && (!folders || canSnoozeEmail(displaySummary, folders))),
+      moving,
+      tags,
+      onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
+      onOpenTagPicker: tags && onToggleTag && onCreateAndApplyTag ? () => setTagDialogTarget(displaySummary) : undefined,
+      onDelete,
+      onRemoveLocal: onRemoveLocal ? () => setConfirmingRemoveTarget(displaySummary) : undefined,
+      translation,
+      lightPreview,
+      onRefetchBody: refetchBodyAction,
+      refetchingBody,
+      onSearchSelection,
+      onAskAiSelection,
+    }
+  }, [
+    displaySummary,
+    onRespond,
+    onFlag,
+    onArchive,
+    folders,
+    onSnooze,
+    onUnsnooze,
+    moving,
+    tags,
+    onToggleTag,
+    onCreateAndApplyTag,
+    onDelete,
+    onRemoveLocal,
+    translation,
+    lightPreview,
+    refetchBodyAction,
+    refetchingBody,
+    onSearchSelection,
+    onAskAiSelection,
+  ])
 
   const renderBody = (actionItems: EmailActionItemsState | null) => {
     if (error && !email) {
@@ -241,37 +309,39 @@ export function EmailView({
     }
     if (displaySummary) {
       return (
-        <EmailCardContent
-          attachmentDisplay={attachmentDisplay}
-          summary={displaySummary}
-          email={email}
-          loading={loading}
-          error={error}
-          accounts={accounts}
-          folders={folders}
-          providerId={providerId}
-          client={client}
-          downloading={downloading}
-          onDownload={onDownload}
-          bodyReloadVersion={bodyReloadVersion}
-          forceLight={effectiveForceLight}
-          translation={translation}
-          verification={verification}
-          aiSummary={aiSummary}
-          actionItems={actionItems}
-          onAskAi={onAskAi}
-          onOpenAiSettings={onOpenAiSettings}
-          onRespond={onRespond}
-          onSnooze={onSnooze}
-          onUnsnooze={onUnsnooze}
-          weekStartsOn={weekStartsOn}
-          addressActions={addressActions}
-          onMailto={onMailto}
-          tagsById={tagsById}
-          tagBusy={tagBusy}
-          onToggleTag={onToggleTag}
-          onSelectTag={onSelectTag}
-        />
+        <BodyMenuActionsContext.Provider value={bodyMenuActions}>
+          <EmailCardContent
+            attachmentDisplay={attachmentDisplay}
+            summary={displaySummary}
+            email={email}
+            loading={loading}
+            error={error}
+            accounts={accounts}
+            folders={folders}
+            providerId={providerId}
+            client={client}
+            downloading={downloading}
+            onDownload={onDownload}
+            bodyReloadVersion={bodyReloadVersion}
+            forceLight={effectiveForceLight}
+            translation={translation}
+            verification={verification}
+            aiSummary={aiSummary}
+            actionItems={actionItems}
+            onAskAi={onAskAi}
+            onOpenAiSettings={onOpenAiSettings}
+            onRespond={onRespond}
+            onSnooze={onSnooze}
+            onUnsnooze={onUnsnooze}
+            weekStartsOn={weekStartsOn}
+            addressActions={addressActions}
+            onMailto={onMailto}
+            tagsById={tagsById}
+            tagBusy={tagBusy}
+            onToggleTag={onToggleTag}
+            onSelectTag={onSelectTag}
+          />
+        </BodyMenuActionsContext.Provider>
       )
     }
     if (loading) {
@@ -315,7 +385,7 @@ export function EmailView({
             onClose={onClose}
             backButton={backButton}
             onRespond={onRespond}
-            onRemoveLocal={onRemoveLocal ? () => setConfirmingRemove(true) : undefined}
+            onRemoveLocal={onRemoveLocal && displaySummary ? () => setConfirmingRemoveTarget(displaySummary) : undefined}
             onDelete={onDelete}
             onArchive={onArchive}
             onSnooze={onSnooze}
@@ -330,23 +400,52 @@ export function EmailView({
             aiSummary={aiSummary}
             actionItems={externalActionItems !== undefined ? (externalActionItems ?? undefined) : (actionItems ?? undefined)}
             lightPreview={lightPreview}
-            onRefetchBody={
-              onRefetchBody && displaySummary && !displaySummary.localOnly &&
-              (!accounts || canRefetchEmailBody(displaySummary, accounts, folders ?? []))
-                ? onRefetchBody
-                : undefined
-            }
+            onRefetchBody={refetchBodyAction}
             refetchingBody={refetchingBody}
             pinnedRight={toolbarPinnedRight}
             report={reportFailureTo(client)}
           />
         )}</AddonValue>
       )}
-      {!hideToolbar && displaySummary && onRemoveLocal && (
+      {confirmingRemoveTarget && onRemoveLocal && (
         <RemoveLocalCopyDialog
-          open={confirmingRemove}
-          onOpenChange={setConfirmingRemove}
-          onConfirm={() => onRemoveLocal(displaySummary)}
+          open
+          onOpenChange={(next) => { if (!next) setConfirmingRemoveTarget(null) }}
+          onConfirm={() => {
+            const target = confirmingRemoveTarget
+            setConfirmingRemoveTarget(null)
+            return onRemoveLocal(target)
+          }}
+        />
+      )}
+      {customSnoozeTarget && onSnooze && (
+        <SnoozePickerDialog
+          open
+          initialMode="custom"
+          currentUntil={customSnoozeTarget.snoozedUntil ?? null}
+          weekStartsOn={weekStartsOn}
+          onOpenChange={(next) => { if (!next) setCustomSnoozeTarget(null) }}
+          onPick={(date) => {
+            const target = customSnoozeTarget
+            setCustomSnoozeTarget(null)
+            onSnooze(target, date)
+          }}
+          onUnsnooze={customSnoozeTarget.snoozedUntil && onUnsnooze ? () => {
+            const target = customSnoozeTarget
+            setCustomSnoozeTarget(null)
+            onUnsnooze(target)
+          } : undefined}
+        />
+      )}
+      {tagDialogTarget && tags && onToggleTag && onCreateAndApplyTag && (
+        <TagPickerDialog
+          open
+          onOpenChange={(next) => { if (!next) setTagDialogTarget(null) }}
+          tags={tags}
+          targets={[tagDialogTarget]}
+          busy={tagBusy}
+          onToggleTag={(tagId, attach) => onToggleTag(tagDialogTarget, tagId, attach)}
+          onCreateAndApply={(name, color) => onCreateAndApplyTag(tagDialogTarget, name, color)}
         />
       )}
       {frame ? frame(content) : content}
@@ -677,7 +776,9 @@ function Body({
           } : null}
         />
       ) : (
-        <div className={cn('px-4 py-2 leading-relaxed whitespace-pre-wrap break-words', body.text && 'select-text')}>{body.text || t('mail:bodyEmpty')}</div>
+        <PlainBodySurface client={client} resetKey={summary.id} className={cn('px-4 py-2 leading-relaxed whitespace-pre-wrap break-words', body.text && 'select-text')}>
+          {body.text || t('mail:bodyEmpty')}
+        </PlainBodySurface>
       )}
     </div>
   )

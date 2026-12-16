@@ -35,7 +35,7 @@ tauri-plugin-notification = "2"
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 tauri-plugin-updater = "2"
 tokio = { version = "1", default-features = false, features = ["time", "sync", "process", "io-util"] }
-arboard = { version = "3.6", default-features = false }
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 toml_edit = "0.25.17"
 jsonc-parser = { version = "0.34.0", features = ["cst", "serde", "serde_json"] }

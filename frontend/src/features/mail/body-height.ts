@@ -83,9 +83,31 @@ export type BodyLinkMenuPayload = {
   selection: string
 }
 
+export type BodyContextMenuLink = {
+  kind: 'link' | 'action'
+  index: number
+}
+
 export type BodyImageGalleryItem = {
   source: BodyImageSource
   alt: string
+}
+
+export type BodyContextMenuImage = {
+  source: BodyImageSource
+  alt: string
+  loaded: boolean
+  gallery?: BodyImageGalleryItem[]
+  activeIndex?: number
+}
+
+export type BodyContextMenuPayload = {
+  x: number
+  y: number
+  selection: string
+  link: BodyContextMenuLink | null
+  image: BodyContextMenuImage | null
+  blockedRemoteIndex: number | null
 }
 
 export type BodyImageOpenPayload = {
@@ -97,6 +119,7 @@ export type BodyFrameHandlers = {
   onHeight?: (payload: BodyHeightPayload) => void
   onFocus?: () => void
   onLinkMenu?: (payload: BodyLinkMenuPayload) => void
+  onContextMenu?: (payload: BodyContextMenuPayload) => void
   onDismissMenu?: () => void
   onImageOpen?: (payload: BodyImageOpenPayload) => void
 }
@@ -117,8 +140,90 @@ export function postBodyHeightProbe(target: Window | null | undefined) {
   }
 }
 
+export function postBodySelectAll(target: Window | null | undefined) {
+  try {
+    target?.postMessage({ type: 'mailx:body-select-all' }, '*')
+  } catch {
+    // Frame may already be detached.
+  }
+}
+
 const handlers = new WeakMap<MessageEventSource, BodyFrameHandlers>()
 const registeredEntries = new Set<BodyFrameHandlers>()
+const extraMenuDismissers = new Set<() => void>()
+
+export function registerBodyMenuDismisser(dismiss: () => void): () => void {
+  extraMenuDismissers.add(dismiss)
+  return () => {
+    extraMenuDismissers.delete(dismiss)
+  }
+}
+
+export function dismissAllBodyMenus(except?: (() => void) | BodyFrameHandlers) {
+  for (const candidate of registeredEntries) {
+    if (candidate !== except) candidate.onDismissMenu?.()
+  }
+  for (const dismiss of extraMenuDismissers) {
+    if (dismiss !== except) dismiss()
+  }
+}
+
+function parseImageGalleryItem(candidate: unknown): BodyImageGalleryItem | null {
+  if (!candidate || typeof candidate !== 'object') return null
+  const record = candidate as Record<string, unknown>
+  const alt = typeof record.alt === 'string' ? record.alt.slice(0, MAX_IMAGE_ALT_CHARS) : ''
+  if (record.kind === 'part' && typeof record.cid === 'string' && record.cid.length > 0 && !hasControlChar(record.cid)) {
+    return { source: { kind: 'part', cid: record.cid }, alt }
+  }
+  if (
+    (record.kind === 'partIndex' || record.kind === 'remote' || record.kind === 'data')
+    && typeof record.index === 'number'
+    && Number.isSafeInteger(record.index)
+    && record.index >= 0
+  ) {
+    return { source: { kind: record.kind, index: record.index }, alt }
+  }
+  return null
+}
+
+function parseImageGallery(rawItems: unknown): BodyImageGalleryItem[] {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return []
+  const items: BodyImageGalleryItem[] = []
+  for (const candidate of rawItems.slice(0, MAX_GALLERY_IMAGES)) {
+    const parsed = parseImageGalleryItem(candidate)
+    if (parsed) items.push(parsed)
+  }
+  return items
+}
+
+function parseContextMenuLink(raw: unknown): BodyContextMenuLink | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  if (
+    (record.kind === 'link' || record.kind === 'action')
+    && typeof record.index === 'number'
+    && Number.isSafeInteger(record.index)
+    && record.index >= 0
+  ) {
+    return { kind: record.kind, index: record.index }
+  }
+  return null
+}
+
+function parseContextMenuImage(raw: unknown): BodyContextMenuImage | null {
+  const base = parseImageGalleryItem(raw)
+  if (!base) return null
+  const record = raw as Record<string, unknown>
+  const loaded = record.loaded !== false
+  const gallery = parseImageGallery(record.gallery)
+  const rawIndex = typeof record.activeIndex === 'number' && Number.isSafeInteger(record.activeIndex) ? record.activeIndex : 0
+  return {
+    source: base.source,
+    alt: base.alt,
+    loaded,
+    ...(gallery.length > 0 ? { gallery, activeIndex: Math.min(Math.max(rawIndex, 0), gallery.length - 1) } : {}),
+  }
+}
 
 function onWindowMessage(event: MessageEvent) {
   // Desktop body frames have opaque origins. The registered source identifies the iframe.
@@ -132,9 +237,22 @@ function onWindowMessage(event: MessageEvent) {
     return
   }
   if (data.type === 'mailx:body-dismiss-menu') {
-    for (const candidate of registeredEntries) {
-      candidate.onDismissMenu?.()
-    }
+    dismissAllBodyMenus()
+    return
+  }
+  if (data.type === 'mailx:body-context-menu') {
+    const x = data.x
+    const y = data.y
+    if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) return
+    const selection = typeof data.selection === 'string' ? data.selection.slice(0, MAX_MENU_SELECTION_CHARS) : ''
+    const link = parseContextMenuLink(data.link)
+    const image = parseContextMenuImage(data.image)
+    const rawBlocked = data.blockedRemoteIndex
+    const blockedRemoteIndex = typeof rawBlocked === 'number' && Number.isSafeInteger(rawBlocked) && rawBlocked >= 0
+      ? rawBlocked
+      : null
+    dismissAllBodyMenus(entry)
+    entry.onContextMenu?.({ x, y, selection, link, image, blockedRemoteIndex })
     return
   }
   if (data.type === 'mailx:body-link-menu') {
@@ -145,31 +263,16 @@ function onWindowMessage(event: MessageEvent) {
     if ((kind !== 'link' && kind !== 'action') || typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return
     if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) return
     const selection = typeof data.selection === 'string' ? data.selection.slice(0, MAX_MENU_SELECTION_CHARS) : ''
-    for (const candidate of registeredEntries) {
-      if (candidate !== entry) candidate.onDismissMenu?.()
+    dismissAllBodyMenus(entry)
+    if (entry.onLinkMenu) {
+      entry.onLinkMenu({ kind, index, x, y, selection })
+    } else {
+      entry.onContextMenu?.({ x, y, selection, link: { kind, index }, image: null, blockedRemoteIndex: null })
     }
-    entry.onLinkMenu?.({ kind, index, x, y, selection })
     return
   }
   if (data.type === 'mailx:body-image-open') {
-    const rawItems = data.items
-    if (!Array.isArray(rawItems) || rawItems.length === 0) return
-    const items: BodyImageGalleryItem[] = []
-    for (const candidate of rawItems.slice(0, MAX_GALLERY_IMAGES)) {
-      if (!candidate || typeof candidate !== 'object') continue
-      const record = candidate as Record<string, unknown>
-      const alt = typeof record.alt === 'string' ? record.alt.slice(0, MAX_IMAGE_ALT_CHARS) : ''
-      if (record.kind === 'part' && typeof record.cid === 'string' && record.cid.length > 0 && !hasControlChar(record.cid)) {
-        items.push({ source: { kind: 'part', cid: record.cid }, alt })
-      } else if (
-        (record.kind === 'partIndex' || record.kind === 'remote')
-        && typeof record.index === 'number'
-        && Number.isSafeInteger(record.index)
-        && record.index >= 0
-      ) {
-        items.push({ source: { kind: record.kind, index: record.index }, alt })
-      }
-    }
+    const items = parseImageGallery(data.items)
     if (items.length === 0) return
     const rawIndex = typeof data.activeIndex === 'number' && Number.isSafeInteger(data.activeIndex) ? data.activeIndex : 0
     const activeIndex = Math.min(Math.max(rawIndex, 0), items.length - 1)

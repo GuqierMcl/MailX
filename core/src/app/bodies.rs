@@ -388,6 +388,62 @@ impl MailxCore {
         .map_err(|_| internal())?
     }
 
+    /// Returns the original `http(s)` URL for a remote image slot strictly from
+    /// the local sanitized cache without making any network request.
+    pub async fn body_remote_image_url(
+        &self,
+        binding: BodyBinding,
+        index: usize,
+    ) -> Result<String, AppError> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let slots = binding.remote_slots(&core)?;
+            let url = slots
+                .get(index)
+                .map(|slot| slot.url.clone())
+                .ok_or_else(missing)?;
+            let parsed = url::Url::parse(&url).map_err(|_| missing())?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || url.chars().any(char::is_control)
+            {
+                return Err(missing());
+            }
+            Ok(url)
+        })
+        .await
+        .map_err(|_| internal())?
+    }
+
+    /// Best-effort original filename for a MIME inline part, used to suggest a
+    /// save-as filename for body images.
+    pub async fn body_part_filename(
+        &self,
+        binding: BodyBinding,
+        cid: Option<String>,
+        part_index: Option<usize>,
+    ) -> Option<String> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let service = core.read_accounts().ok()?;
+            check(&service, &binding).ok()?;
+            if let Some(cid) = cid {
+                let (_, part) = service.body_part(&binding.identity, &cid).ok()??;
+                return part.filename;
+            }
+            if let Some(index) = part_index {
+                let (_, part) = service.body_attachment(&binding.identity, index).ok()??;
+                return part.filename;
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     pub async fn body_remote_image(
         &self,
         binding: BodyBinding,

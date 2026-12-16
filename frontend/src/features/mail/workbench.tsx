@@ -175,6 +175,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [assistantOpen, setAssistantOpen] = useState(false)
   /** A capsule suggestion for the island to send as it opens. */
   const [assistantAsk, setAssistantAsk] = useState<{ message: string; key: number } | null>(null)
+  /** A body selection excerpt prefilled into the island input without auto-sending. */
+  const [assistantPrefill, setAssistantPrefill] = useState<{ text: string; key: number } | null>(null)
   const [assistantFocus, setAssistantFocus] = useState(0)
   // Set when the island gave its conversation to the Now page, so that page opens on it.
   const [nowHandoff, setNowHandoff] = useState(false)
@@ -270,6 +272,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // Going to the Now page takes the conversation along: the island closes and the page shows it.
   if (mailbox.kind === 'now' && assistantOpen) {
     setAssistantOpen(false)
+    setAssistantPrefill(null)
     setNowHandoff(true)
   } else if (mailbox.kind !== 'now' && nowHandoff) {
     setNowHandoff(false)
@@ -1469,7 +1472,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (!aiSetupOpen && !settings && !accountsTarget && !addingAccount && !paletteOpen) setAiSetupOpen(true)
       return
     }
-    if (assistantShown) setAssistantOpen(false)
+    if (assistantShown) { setAssistantOpen(false); setAssistantPrefill(null) }
     else openAssistant()
   })
   useLayoutEffect(() => {
@@ -1819,7 +1822,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     toggleAssistant: {
       run: () => {
         if (!assistantUsable) { setAiSetupOpen(true); return }
-        if (assistantShown) setAssistantOpen(false)
+        if (assistantShown) { setAssistantOpen(false); setAssistantPrefill(null) }
         else openAssistant()
       },
       enabled: !menuBlocked && (assistantUsable || assistantEnabled) && accounts.length > 0,
@@ -2183,6 +2186,24 @@ export function Workbench({ client }: { client: MailxClient }) {
     setAssistantAsk((current) => ({ message, key: (current?.key ?? 0) + 1 }))
     openAssistant()
   }
+  const askAssistantSelection = (selection: string, targetEmail?: EmailSummary) => {
+    const trimmed = selection.trim()
+    if (!trimmed) return
+    if (targetEmail && opened?.id !== targetEmail.id) {
+      activateInThread(targetEmail)
+    }
+    const quoted = `${trimmed.split(/\r?\n/).map((line) => `> ${line}`).join('\n')}\n\n`
+    setAssistantPrefill((current) => ({ text: quoted, key: (current?.key ?? 0) + 1 }))
+    openAssistant()
+  }
+  const searchBodySelection = (query: string) => {
+    const trimmed = query.trim()
+    if (!trimmed) return
+    leaveLocalView()
+    setCategoryView(null)
+    if (oneAtATime) setOpened(null)
+    setSearch({ text: trimmed, date: null })
+  }
 
   const toggleReader = () => setReaderCollapsed(!readerCollapsed)
   // Only the user's own drags are saved, and not while the reader is folded away
@@ -2269,7 +2290,10 @@ export function Workbench({ client }: { client: MailxClient }) {
             width={assistantWidth}
             overlay={overlay}
             onWidthCommit={(width) => saveLayout({ assistantWidth: width })}
-            onClose={() => setAssistantOpen(false)}
+            onClose={() => {
+              setAssistantOpen(false)
+              setAssistantPrefill(null)
+            }}
             onOpenEmail={(email) => openOutsideProfile(email.accountId, () => openEmail(email))}
             onOpenDraft={openAssistantDraft}
             allAccountScope={activeProfileId !== null}
@@ -2282,6 +2306,10 @@ export function Workbench({ client }: { client: MailxClient }) {
             }}
             focusToken={assistantFocus}
             ask={assistantAsk}
+            prefill={assistantPrefill}
+            onPrefillConsumed={(key) => {
+              setAssistantPrefill((current) => (current?.key === key ? null : current))
+            }}
           />
           </FailureBoundary>
         ) : undefined}
@@ -2744,6 +2772,8 @@ export function Workbench({ client }: { client: MailxClient }) {
               aiSummary={summary ?? undefined}
               verification={verification ?? undefined}
               onAskAi={openAssistant}
+              onAskAiSelection={assistant.usable ? askAssistantSelection : undefined}
+              onSearchSelection={searchBodySelection}
               onOpenAiSettings={() => setSettings({ section: 'ai' })}
               addressActions={addressActions}
               onMailto={handleMailto}

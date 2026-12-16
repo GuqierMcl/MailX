@@ -1951,6 +1951,7 @@ async fn reply_draft_origin_follows_the_principal_and_the_text_goes_above_the_qu
                 client_mutation_id: Uuid::new_v4().to_string(),
                 signature: None,
                 template: None,
+                quoted_text: None,
             },
             crate::SupportedLocale::default(),
         )

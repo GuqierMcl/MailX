@@ -251,6 +251,19 @@ impl AccountService {
         )
     }
 
+    fn validate_quoted_text(request: &CreateDraftFromRequest) -> Result<(), AppError> {
+        let Some(raw) = request.quoted_text.as_deref() else {
+            return Ok(());
+        };
+        if !matches!(request.kind, DraftKind::Reply | DraftKind::ReplyAll)
+            || raw.trim().is_empty()
+            || raw.len() > 1_000_000
+        {
+            return Err(AppError::validation("quotedText"));
+        }
+        Ok(())
+    }
+
     fn from_canonical(request: &CreateDraftFromRequest) -> Result<String, AppError> {
         let mut value = serde_json::json!({
             "op": "createFrom", "emailId": request.email_id, "kind": request.kind.as_str(),
@@ -258,6 +271,9 @@ impl AccountService {
         });
         if let Some(sender) = &request.sender_address {
             value["senderAddress"] = serde_json::json!(canonical_address(sender));
+        }
+        if let Some(quoted) = &request.quoted_text {
+            value["quotedText"] = serde_json::json!(quoted);
         }
         canonical(value)
     }
@@ -305,6 +321,7 @@ impl AccountService {
         if request.kind == DraftKind::New {
             return Err(AppError::validation("kind"));
         }
+        Self::validate_quoted_text(request)?;
         if let Some(draft) =
             self.replay(&request.client_mutation_id, &Self::from_canonical(request)?)?
         {
@@ -360,7 +377,9 @@ impl AccountService {
             .iter()
             .filter_map(|file| file.content_id.clone())
             .collect();
-        let original = if request.kind == crate::DraftKind::Forward {
+        let original = if let Some(selected) = request.quoted_text.as_deref() {
+            crate::drafts::body::quote_selected_text(selected)
+        } else if request.kind == crate::DraftKind::Forward {
             crate::drafts::body::quote_cached_source_for_forward(
                 cached
                     .as_ref()

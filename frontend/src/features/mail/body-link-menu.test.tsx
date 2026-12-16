@@ -6,18 +6,20 @@ import { testClient } from '@/features/accounts/test-fixtures'
 let throwMenu = false
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, convertFileSrc: () => 'mailx-body://localhost/' }))
-vi.mock('./body-link-menu', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./body-link-menu')>()
+vi.mock('./body-context-menu', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./body-context-menu')>()
   return {
     ...actual,
-    BodyLinkMenu(props: Parameters<typeof actual.BodyLinkMenu>[0]) {
-      if (throwMenu) throw new Error('synthetic link menu render failure')
-      return actual.BodyLinkMenu(props)
+    BodyContextMenu(props: Parameters<typeof actual.BodyContextMenu>[0]) {
+      if (throwMenu) throw new Error('synthetic body context menu render failure')
+      return actual.BodyContextMenu(props)
     },
   }
 })
 
 import { BodyDocument } from './body-document'
+import { PlainBodySurface } from './body-context-menu'
+import { BodyMenuActionsContext, type BodyMenuActions } from './body-context-menu-context'
 
 function loadLinkMenuScript(): string {
   const match = bodyProtocolRs.match(/pub\(crate\) const LINK_MENU_SCRIPT: &str = "((?:[^"\\]|\\.)*)";/)
@@ -31,7 +33,7 @@ afterEach(() => {
 })
 
 describe('body link menu resilience and host script behavior', () => {
-  it('keeps the email body readable and reports ui failure when BodyLinkMenu throws', async () => {
+  it('keeps the email body readable and reports ui failure when BodyContextMenu throws', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     throwMenu = true
     const client = testClient()
@@ -45,7 +47,30 @@ describe('body link menu resilience and host script behavior', () => {
     errorSpy.mockRestore()
   })
 
-  it('intercepts bound mailx-body links, resists DOM clobbering, and dismisses on non-link right-clicks', () => {
+  it('keeps plain-text email readable and reports ui failure when BodyContextMenu throws inside PlainBodySurface', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const client = testClient()
+    const throwingActions = {} as BodyMenuActions
+    Object.defineProperty(throwingActions, 'summary', {
+      get() {
+        throw new Error('synthetic plain body menu failure')
+      },
+    })
+
+    render(
+      <BodyMenuActionsContext value={throwingActions}>
+        <PlainBodySurface client={client} resetKey="plain-1">
+          <pre>Hello plain world</pre>
+        </PlainBodySurface>
+      </BodyMenuActionsContext>,
+    )
+
+    expect(screen.getByText('Hello plain world')).toBeInTheDocument()
+    await waitFor(() => expect(client.reportUiFailure).toHaveBeenCalledWith('readingPane'))
+    errorSpy.mockRestore()
+  })
+
+  it('intercepts contextmenu across the body, handles composite link/image/data/blocked hits, select-all, and resists DOM clobbering', () => {
     const script = loadLinkMenuScript()
     const posted: { msg: Record<string, unknown>; target: string }[] = []
     const iframe = document.createElement('iframe')
@@ -74,20 +99,27 @@ describe('body link menu resilience and host script behavior', () => {
       win.eval(script)
 
       doc.body.innerHTML = `
-        <form name="parent"><input name="postMessage"></form>
-        <a id="URL" name="URL">clobber</a>
-        <p id="plain">Plain text</p>
-        <a id="win-link" href="http://mailx-body.localhost/link/email-secret-id/2?token=secret-token-123"><span>Win Link</span></a>
-        <a id="banner-link" href="mailx-body://localhost/link/email-secret-id/5?token=secret-token-123"><img id="banner" alt="Banner"></a>
-        <a id="mac-action" href="mailx-body://localhost/action/email-secret-id/0?token=secret-token-123">Tomorrow 3pm</a>
-        <a id="external" href="https://evil.example/link/email-secret-id/0?token=secret">External</a>
+        <div class="mailx-page">
+          <form name="parent"><input name="postMessage"></form>
+          <a id="URL" name="URL">clobber</a>
+          <p id="plain">Plain text</p>
+          <a id="win-link" href="http://mailx-body.localhost/link/email-secret-id/2?token=secret-token-123"><span>Win Link</span></a>
+          <a id="banner-link" href="mailx-body://localhost/link/email-secret-id/5?token=secret-token-123"><img id="banner" src="mailx-body://localhost/remote/email-secret-id/3?token=secret-token-123" alt="Banner"></a>
+          <a id="mac-action" href="mailx-body://localhost/action/email-secret-id/0?token=secret-token-123">Tomorrow 3pm</a>
+          <a id="external" href="https://evil.example/link/email-secret-id/0?token=secret">External</a>
+          <img id="inline-data" src="data:image/png;base64,iVBORw0KGgo=" data-inline-image="1" alt="Inline">
+          <span id="blocked-card" class="mailx-blocked-image" data-blocked-remote="4"><span id="blocked-label" class="mailx-blocked-image__label">Promo</span></span>
+        </div>
       `
 
-      // 1. Plain text right-click is NOT prevented, and dismisses any open MailX link menu.
+      // 1. Plain text right-click IS prevented and posts unified mailx:body-context-menu with null object hits.
       const plainEv = new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })
       doc.getElementById('plain')!.dispatchEvent(plainEv)
-      expect(plainEv.defaultPrevented).toBe(false)
-      expect(posted).toEqual([{ msg: { type: 'mailx:body-dismiss-menu' }, target: '*' }])
+      expect(plainEv.defaultPrevented).toBe(true)
+      expect(posted[0]).toEqual({
+        msg: { type: 'mailx:body-context-menu', x: 5, y: 5, selection: '', link: null, image: null, blockedRemoteIndex: null },
+        target: '*',
+      })
 
       // 2. Right-clicking a nested text node inside a Windows /link/ anchor prevents native menu
       //    and posts only kind/index/coords/selection — never token or emailId.
@@ -96,16 +128,24 @@ describe('body link menu resilience and host script behavior', () => {
       spanText.dispatchEvent(winEv)
       expect(winEv.defaultPrevented).toBe(true)
       expect(posted[1]).toEqual({
-        msg: { type: 'mailx:body-link-menu', kind: 'link', index: 2, x: 35, y: 28, selection: '' },
+        msg: { type: 'mailx:body-context-menu', x: 35, y: 28, selection: '', link: { kind: 'link', index: 2 }, image: null, blockedRemoteIndex: null },
         target: '*',
       })
 
-      // 3. Right-clicking an <img> inside a narrow inline <a> preserves cursor coordinates (macOS origin).
+      // 3. Right-clicking an <img> inside <a> reports BOTH link and image while preserving cursor coordinates.
       const bannerEv = new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 260 })
       doc.getElementById('banner')!.dispatchEvent(bannerEv)
       expect(bannerEv.defaultPrevented).toBe(true)
       expect(posted[2]).toEqual({
-        msg: { type: 'mailx:body-link-menu', kind: 'link', index: 5, x: 200, y: 260, selection: '' },
+        msg: {
+          type: 'mailx:body-context-menu',
+          x: 200,
+          y: 260,
+          selection: '',
+          link: { kind: 'link', index: 5 },
+          image: { kind: 'remote', index: 3, alt: 'Banner', loaded: false, gallery: null, activeIndex: 0 },
+          blockedRemoteIndex: null,
+        },
         target: '*',
       })
 
@@ -114,32 +154,76 @@ describe('body link menu resilience and host script behavior', () => {
       doc.getElementById('mac-action')!.dispatchEvent(kbEv)
       expect(kbEv.defaultPrevented).toBe(true)
       expect(posted[3]).toEqual({
-        msg: { type: 'mailx:body-link-menu', kind: 'action', index: 0, x: 66, y: 90, selection: '' },
+        msg: { type: 'mailx:body-context-menu', x: 66, y: 90, selection: '', link: { kind: 'action', index: 0 }, image: null, blockedRemoteIndex: null },
         target: '*',
       })
 
-      // 5. Non-mailx-body link is not prevented and dismisses any open MailX menu.
+      // 5. Non-mailx-body link is prevented and reports link: null.
       const extEv = new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 12, clientY: 12 })
       doc.getElementById('external')!.dispatchEvent(extEv)
-      expect(extEv.defaultPrevented).toBe(false)
-      expect(posted[4]).toEqual({ msg: { type: 'mailx:body-dismiss-menu' }, target: '*' })
+      expect(extEv.defaultPrevented).toBe(true)
+      expect(posted[4]).toEqual({
+        msg: { type: 'mailx:body-context-menu', x: 12, y: 12, selection: '', link: null, image: null, blockedRemoteIndex: null },
+        target: '*',
+      })
 
-      // 6. Right-click pointerdown does not dismiss; left-click pointerdown, Escape, and scroll dismiss.
+      // 6. Inline data:image/* with data-inline-image reports { kind: 'data', index } without leaking the data URI.
+      const dataEv = new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 44, clientY: 55 })
+      doc.getElementById('inline-data')!.dispatchEvent(dataEv)
+      expect(dataEv.defaultPrevented).toBe(true)
+      expect(posted[5]).toEqual({
+        msg: {
+          type: 'mailx:body-context-menu',
+          x: 44,
+          y: 55,
+          selection: '',
+          link: null,
+          image: { kind: 'data', index: 1, alt: 'Inline', loaded: false, gallery: null, activeIndex: 0 },
+          blockedRemoteIndex: null,
+        },
+        target: '*',
+      })
+
+      // 7. Blocked remote image placeholder reports blockedRemoteIndex.
+      const blockedEv = new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 88, clientY: 99 })
+      doc.getElementById('blocked-label')!.dispatchEvent(blockedEv)
+      expect(blockedEv.defaultPrevented).toBe(true)
+      expect(posted[6]).toEqual({
+        msg: {
+          type: 'mailx:body-context-menu',
+          x: 88,
+          y: 99,
+          selection: '',
+          link: null,
+          image: null,
+          blockedRemoteIndex: 4,
+        },
+        target: '*',
+      })
+
+      // 8. mailx:body-select-all selects the contents of .mailx-page when posted by parentWin.
+      win.dispatchEvent(new win.MessageEvent('message', { source: win.parent as unknown as Window, data: { type: 'mailx:body-select-all' } }))
+      const selected = win.getSelection?.()?.toString() ?? ''
+      expect(selected).toContain('Plain text')
+      expect(selected).toContain('Win Link')
+
+      // 9. Right-click pointerdown does not dismiss; left-click pointerdown, Escape, and scroll dismiss.
       doc.dispatchEvent(new win.MouseEvent('pointerdown', { button: 2 }))
-      expect(posted).toHaveLength(5)
+      expect(posted).toHaveLength(7)
       doc.dispatchEvent(new win.MouseEvent('pointerdown', { button: 0 }))
       doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape' }))
       win.dispatchEvent(new win.Event('scroll'))
-      expect(posted.slice(5)).toEqual([
+      expect(posted.slice(7)).toEqual([
         { msg: { type: 'mailx:body-dismiss-menu' }, target: '*' },
         { msg: { type: 'mailx:body-dismiss-menu' }, target: '*' },
         { msg: { type: 'mailx:body-dismiss-menu' }, target: '*' },
       ])
 
-      // 7. No posted message ever leaks documentToken or emailId.
+      // 10. No posted message ever leaks documentToken, emailId, or raw data:image URIs.
       const serialized = JSON.stringify(posted)
       expect(serialized).not.toContain('secret-token-123')
       expect(serialized).not.toContain('email-secret-id')
+      expect(serialized).not.toContain('data:image/png')
     } finally {
       iframe.remove()
     }
@@ -213,6 +297,7 @@ describe('body link menu resilience and host script behavior', () => {
         </a>
         <img id="pixel" data-w="1" data-h="1" src="mailx-body://localhost/remote/secret-mail/1?token=secret-tok" alt="Tracker">
         <img id="remote-ok" data-w="400" data-h="300" src="http://mailx-body.localhost/remote/secret-mail/2?token=secret-tok" alt="Photo">
+        <img id="data-ok" data-w="240" data-h="180" data-inline-image="0" src="data:image/png;base64,AAAA" alt="Chart">
       `
 
       // 1. Standalone >= 64x64 image posts mailx:body-image-open with full gallery, zero token/emailId.
@@ -226,6 +311,7 @@ describe('body link menu resilience and host script behavior', () => {
           items: [
             { kind: 'part', cid: 'cid-hero', alt: 'Hero' },
             { kind: 'remote', index: 2, alt: 'Photo' },
+            { kind: 'data', index: 0, alt: 'Chart' },
           ],
         },
         target: '*',
