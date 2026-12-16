@@ -61,7 +61,7 @@ const MOBILE_TS =
 
 /** Backend/host-only code paths that cannot affect the `frontend/` UI check suite. */
 const NON_FRONTEND_CODE =
-  /^(core\/|host-rpc\/|desktop\/|mcp-server\/|mcp-bridge\/|server\/|mobile-ffi\/|mobile\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/(mcp-sidecar|install-linux-build-deps|smoke-linux-appimage|test-windows-touchpad))/;
+  /^(core\/|host-rpc\/|desktop\/|mcp-server\/|mcp-bridge\/|server\/|mobile-ffi\/|mobile\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/lib\/(linux-builder\.Dockerfile|check-linux-elf\.py)$|scripts\/(mcp-sidecar|build-linux-installers|install-linux-build-deps|prepare-linux-appimage|check-linux-installers|check-linux-appimage|smoke-linux-appimage|test-windows-touchpad))/;
 
 function isNonCode(file) {
   return SITE.test(file) || DOCS.test(file);

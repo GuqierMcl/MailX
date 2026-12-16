@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Build a clean Ubuntu 24.04 runtime, then check the AppImage with and without
-# its bundled AppIndicator. Neither scenario has host tray packages or network.
+# Build clean Ubuntu 22.04 and Ubuntu 24.04 runtimes, then check the AppImage
+# with and without its bundled AppIndicator. Neither scenario has host tray
+# packages or network.
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 fail() {
+  if [[ -n ${GITHUB_ACTIONS:-} ]]; then
+    echo "::error::$*"
+  fi
   echo "$*" >&2
   exit 1
 }
@@ -157,31 +161,45 @@ appimage=$(realpath "$1")
 [[ -x $appimage ]] || fail "AppImage must exist and be executable: $appimage"
 mkdir -p "${2:-target/linux-appimage-evidence}"
 evidence=$(realpath "${2:-target/linux-appimage-evidence}")
-image_name="mailx-appimage-smoke:$(id -u)"
+run_distro_smoke() {
+  local distro=$1 ssl_pkg=$2 asound_pkg=$3
+  local distro_slug=${distro//:/-}
+  local distro_evidence="$evidence/$distro_slug"
+  local image_name="mailx-appimage-smoke-${distro_slug}:$(id -u)"
+  mkdir -p "$distro_evidence"
 
-cat > "$evidence/Dockerfile" <<'DOCKERFILE'
-FROM ubuntu:24.04
+  cat > "$distro_evidence/Dockerfile" <<DOCKERFILE
+FROM ${distro}
 ARG TEST_UID
 ARG TEST_GID
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      dbus-x11 xvfb xauth xdotool x11-utils binutils python3 procps util-linux \
-      libwebkit2gtk-4.1-0 libxdo3 libssl3t64 librsvg2-2 libasound2t64 fonts-dejavu-core \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid "$TEST_GID" mailx-smoke \
-    && useradd --uid "$TEST_UID" --gid "$TEST_GID" --create-home mailx-smoke
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \\
+      dbus-x11 xvfb xauth xdotool x11-utils binutils python3 procps util-linux \\
+      libwebkit2gtk-4.1-0 libxdo3 ${ssl_pkg} librsvg2-2 ${asound_pkg} fonts-dejavu-core \\
+    && rm -rf /var/lib/apt/lists/* \\
+    && existing_user=\$(getent passwd "\$TEST_UID" | cut -d: -f1 || true) \\
+    && if [ -n "\$existing_user" ]; then userdel -r "\$existing_user" 2>/dev/null || userdel "\$existing_user"; fi \\
+    && existing_group=\$(getent group "\$TEST_GID" | cut -d: -f1 || true) \\
+    && if [ -n "\$existing_group" ]; then groupdel "\$existing_group"; fi \\
+    && groupadd --gid "\$TEST_GID" mailx-smoke \\
+    && useradd --uid "\$TEST_UID" --gid "\$TEST_GID" --create-home mailx-smoke
 USER mailx-smoke
 WORKDIR /tmp
 DOCKERFILE
-docker build --build-arg "TEST_UID=$(id -u)" --build-arg "TEST_GID=$(id -g)" \
-  --tag "$image_name" - < "$evidence/Dockerfile" 2>&1 | tee "$evidence/container-build.log"
-docker image inspect "$image_name" > "$evidence/container-image.json"
-# WebKit's own bubblewrap sandbox needs user/mount namespaces that Docker's
-# default seccomp and AppArmor profiles block. Relax those outer profiles only;
-# keep WebKit's sandbox enabled, drop capabilities, and provide no network.
-docker run --rm --network none --cap-drop ALL \
-  --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-  --mount "type=bind,src=$appimage,dst=/input/MailX.AppImage,readonly" \
-  --mount "type=bind,src=$script_dir,dst=/checks,readonly" \
-  --mount "type=bind,src=$evidence,dst=/evidence" \
-  "$image_name" bash /checks/smoke-linux-appimage.sh --container /input/MailX.AppImage /evidence \
-  2>&1 | tee "$evidence/runtime.log"
+  docker build --build-arg "TEST_UID=$(id -u)" --build-arg "TEST_GID=$(id -g)" \
+    --tag "$image_name" - < "$distro_evidence/Dockerfile" 2>&1 | tee "$distro_evidence/container-build.log"
+  docker image inspect "$image_name" > "$distro_evidence/container-image.json"
+  # WebKit's own bubblewrap sandbox needs user/mount namespaces that Docker's
+  # default seccomp and AppArmor profiles block. Relax those outer profiles only;
+  # keep WebKit's sandbox enabled, drop capabilities, and provide no network.
+  docker run --rm --network none --cap-drop ALL \
+    --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+    --mount "type=bind,src=$appimage,dst=/input/MailX.AppImage,readonly" \
+    --mount "type=bind,src=$script_dir,dst=/checks,readonly" \
+    --mount "type=bind,src=$distro_evidence,dst=/evidence" \
+    "$image_name" bash /checks/smoke-linux-appimage.sh --container /input/MailX.AppImage /evidence \
+    2>&1 | tee "$distro_evidence/runtime.log"
+}
+
+run_distro_smoke ubuntu:22.04 libssl3 libasound2
+run_distro_smoke ubuntu:24.04 libssl3t64 libasound2t64

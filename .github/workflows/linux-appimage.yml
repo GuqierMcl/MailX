@@ -26,29 +26,17 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - name: Install Linux build dependencies
-        timeout-minutes: 20
-        run: bash scripts/install-linux-build-deps.sh --packaging
+      # Keep rustup active on the host so Swatinem/rust-cache computes a
+      # deterministic rustc -vV key matching rust-toolchain.toml.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.os }}
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - run: bun install --frozen-lockfile
-      - name: Prepare Linux tray dependencies
-        run: bun scripts/prepare-linux-appimage.mjs --out "$RUNNER_TEMP/tauri-linux-appimage.json"
-      # Manual checks never use the release environment or signing credentials.
-      - name: Build unsigned Linux installers
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: |
-          bun run tauri build \
-            --config "$RUNNER_TEMP/tauri-linux-appimage.json" \
-            --bundles deb,rpm,appimage \
-            --config '{"bundle":{"createUpdaterArtifacts":false}}'
-      - name: Check installer architectures
+          key: ${{ matrix.os }}-ubuntu-22.04
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Manual and CI checks never use the release environment or signing credentials.
+      - name: Build unsigned Linux installers in Ubuntu 22.04 container
+        run: bash scripts/build-linux-installers.sh --unsigned
+      - name: Check installer architectures, metadata and GLIBC baseline
         id: installers
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -61,22 +49,47 @@ jobs:
             echo 'Expected exactly one DEB, RPM and AppImage.' >&2
             exit 1
           fi
-          bash scripts/check-linux-installers.sh "$PLATFORM" "${debs[0]}" "${rpms[0]}" "${appimages[0]}"
-          printf 'deb=%s\nappimage=%s\n' "${debs[0]}" "${appimages[0]}" >> "$GITHUB_OUTPUT"
+          bash scripts/build-linux-installers.sh --check "$PLATFORM" "${debs[0]}" "${rpms[0]}" "${appimages[0]}"
+          printf 'deb=%s\nrpm=%s\nappimage=%s\n' "${debs[0]}" "${rpms[0]}" "${appimages[0]}" >> "$GITHUB_OUTPUT"
       - name: Check AppImage startup and missing-tray fallback
         env:
           APPIMAGE: ${{ steps.installers.outputs.appimage }}
         run: bash scripts/smoke-linux-appimage.sh "$APPIMAGE"
-      - name: Install the DEB on clean Ubuntu 24.04
+      - name: Install the DEB on clean Ubuntu 22.04, Debian 12 and Ubuntu 24.04
         if: ${{ !cancelled() && steps.installers.outcome == 'success' }}
         env:
           DEB: ${{ steps.installers.outputs.deb }}
         run: |
-          docker run --rm --env DEBIAN_FRONTEND=noninteractive \
-            --mount "type=bind,src=$(realpath "$DEB"),dst=/tmp/MailX.deb,readonly" \
-            ubuntu:24.04 bash -ec '
-              apt-get -o Acquire::Retries=3 update --error-on=any
-              apt-get -o Acquire::Retries=3 install -y --no-install-recommends /tmp/MailX.deb
+          for image in ubuntu:22.04 debian:12 ubuntu:24.04; do
+            echo "::group::DEB install check on $image"
+            docker run --rm --env DEBIAN_FRONTEND=noninteractive \
+              --mount "type=bind,src=$(realpath "$DEB"),dst=/tmp/MailX.deb,readonly" \
+              "$image" bash -ec '
+                apt-get -o Acquire::Retries=3 update --error-on=any
+                apt-get -o Acquire::Retries=3 install -y --no-install-recommends /tmp/MailX.deb
+                pkg_name=$(dpkg-deb -f /tmp/MailX.deb Package)
+                test "$(dpkg-query -W -f="\${db:Status-Status}\n" "$pkg_name")" = "installed"
+                test -x /usr/bin/mailx-desktop
+                test -x /usr/bin/mailx-mcp
+                dependencies=$(ldd /usr/bin/mailx-desktop /usr/bin/mailx-mcp)
+                printf "%s\n" "$dependencies"
+                if grep -q "not found" <<< "$dependencies"; then
+                  exit 1
+                fi
+              '
+            echo "::endgroup::"
+          done
+      - name: Install the RPM on clean Fedora 41
+        if: ${{ !cancelled() && steps.installers.outcome == 'success' }}
+        env:
+          RPM: ${{ steps.installers.outputs.rpm }}
+        run: |
+          docker run --rm \
+            --mount "type=bind,src=$(realpath "$RPM"),dst=/tmp/MailX.rpm,readonly" \
+            fedora:41 bash -ec '
+              dnf -y --setopt=retries=3 install /tmp/MailX.rpm || dnf -y install /tmp/MailX.rpm
+              pkg_name=$(rpm -qp --qf "%{NAME}" /tmp/MailX.rpm)
+              rpm -q "$pkg_name"
               test -x /usr/bin/mailx-desktop
               test -x /usr/bin/mailx-mcp
               dependencies=$(ldd /usr/bin/mailx-desktop /usr/bin/mailx-mcp)

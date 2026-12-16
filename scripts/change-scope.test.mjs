@@ -89,6 +89,11 @@ describe("hostScopes", () => {
       { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false },
     ],
     [
+      "Linux installer builder script and Dockerfile",
+      ["scripts/build-linux-installers.sh", "scripts/lib/linux-builder.Dockerfile"],
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false },
+    ],
+    [
       "mcp-server and mcp-bridge",
       ["mcp-server/src/handler.rs", "mcp-bridge/src/main.rs"],
       { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false },

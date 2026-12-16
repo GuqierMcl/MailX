@@ -115,7 +115,7 @@ jobs:
           - { name: windows-x64, os: windows-2025 }
           # A Windows 11 client on ARM64; builds natively for aarch64-pc-windows-msvc.
           - { name: windows-arm64, os: windows-11-arm }
-          # Both Linux runners build natively on the supported Ubuntu baseline.
+          # Both Linux runners build natively inside an Ubuntu 22.04 (glibc 2.35) container.
           - { name: linux-x64, os: ubuntu-24.04 }
           - { name: linux-arm64, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
@@ -133,16 +133,13 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v7
-      - name: Install Linux desktop dependencies
-        if: runner.os == 'Linux'
-        timeout-minutes: 20
-        run: bash scripts/install-linux-build-deps.sh --packaging
       # rustup reads rust-toolchain.toml and installs the pinned toolchain.
+      # Keep this on Linux too so Swatinem/rust-cache keys on a deterministic rustc -vV.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          # The default cache key does not distinguish Ubuntu releases.
-          key: ${{ matrix.os }}
+          # Separate Ubuntu 22.04 container builds from host Ubuntu 24.04 caches.
+          key: ${{ runner.os == 'Linux' && format('{0}-ubuntu-22.04', matrix.os) || matrix.os }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
@@ -151,13 +148,12 @@ jobs:
           # restores Bun to the other and setup-bun cannot find bun.exe.
           no-cache: ${{ runner.os == 'Windows' }}
       - run: bun install --frozen-lockfile
+        if: runner.os != 'Linux'
       # bundle.targets in desktop/tauri.conf.json lists every format; each runner
       # builds the ones it supports (dmg, nsis, deb + rpm + appimage).
       - name: Build Linux installers
         if: runner.os == 'Linux'
-        run: |
-          bun scripts/prepare-linux-appimage.mjs --out "$RUNNER_TEMP/tauri-linux-appimage.json"
-          bun run tauri build --config "$RUNNER_TEMP/tauri-linux-appimage.json"
+        run: bash scripts/build-linux-installers.sh --release
       # Developer ID signing and notarization credentials. They live in the
       # release environment and are handed to the macOS build alone; the
       # certificate, its password and the App Store Connect key never reach
@@ -274,14 +270,14 @@ jobs:
             --platform "${{ matrix.name }}"
           ls -l dist-release
           test -n "$(ls dist-release)"
-      - name: Verify Linux installer architectures
+      - name: Verify Linux installer architectures and GLIBC baseline
         if: runner.os == 'Linux'
         env:
           PLATFORM: ${{ matrix.name }}
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           asset="dist-release/MailX_${VERSION}_${PLATFORM}"
-          bash scripts/check-linux-installers.sh "$PLATFORM" "$asset.deb" "$asset.rpm" "$asset.AppImage"
+          bash scripts/build-linux-installers.sh --check "$PLATFORM" "$asset.deb" "$asset.rpm" "$asset.AppImage"
           test -s "$asset.AppImage.sig"
 
       - uses: actions/upload-artifact@v4
