@@ -426,6 +426,32 @@ fn all_error_events_report_fixed_details_and_informational_events_do_not() {
     );
 }
 
+#[test]
+fn a_folder_failure_names_the_command_that_broke() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let events = [
+        serde_json::json!({"event":"sync_folder_failure","timestamp":"2026-12-16T10:00:00.000Z","code":"protocol","command":"STATUS"}),
+        // Only the verbs the client itself builds are shown.
+        serde_json::json!({"event":"sync_folder_failure","timestamp":"2026-12-16T10:00:01.000Z","code":"protocol","command":"rm -rf /"}),
+    ];
+    let lines = events
+        .iter()
+        .map(|event| event.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(logs.join("diagnostics.jsonl"), format!("{lines}\n")).unwrap();
+
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(summary.error_count, 2);
+    assert_eq!(summary.recent_errors[0].detail.as_deref(), Some("protocol"));
+    assert_eq!(
+        summary.recent_errors[1].detail.as_deref(),
+        Some("protocol · STATUS")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn reading_logs_rejects_a_symlinked_log_directory() {

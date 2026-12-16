@@ -199,11 +199,39 @@ fn error_detail(event: &str, record: &serde_json::Value) -> Option<Option<String
         "startup_failure"
         | "window_build_failed"
         | "sync_failure"
-        | "sync_folder_failure"
         | "verification_code_copy_failure"
         | "inbox_prefetch_failure"
         | "received_as_failure"
         | "oauth_sign_in_failure" => field("code"),
+        // A folder failure also names the operation that broke, so the report
+        // says where to look. The verb is built by the client; only the known
+        // ones are shown.
+        "sync_folder_failure" => {
+            let command = field("command").filter(|verb| {
+                matches!(
+                    verb.as_str(),
+                    "STATUS"
+                        | "EXAMINE"
+                        | "SELECT"
+                        | "LIST"
+                        | "UID SEARCH"
+                        | "UID FETCH"
+                        | "UID STORE"
+                        | "UID COPY"
+                        | "UID MOVE"
+                        | "APPEND"
+                        | "CAPABILITY"
+                        | "NOOP"
+                        | "IDLE"
+                        | "LOGIN"
+                        | "LOGOUT"
+                )
+            });
+            match (field("code"), command) {
+                (Some(code), Some(command)) => Some(format!("{code} · {command}")),
+                (code, _) => code,
+            }
+        }
         "panic" => field("location"),
         "ui_failure" => field("area"),
         "unread_indicator_failed" => field("surface"),
