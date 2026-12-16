@@ -116,9 +116,15 @@ fn blobs_are_hashed_reused_bounded_and_not_referenced_by_partial_writes() {
         .root
         .join(&reference.sha256[..2])
         .join(&reference.sha256);
-    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let modified = SystemTime::now() - std::time::Duration::from_secs(600);
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
     assert_eq!(blobs.clone().put(raw).unwrap(), reference);
-    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    assert!(fs::metadata(&path).unwrap().modified().unwrap() > modified);
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
 
     fs::write(&path, b"changed").unwrap();

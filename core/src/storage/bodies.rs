@@ -10,8 +10,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
+use chrono::{SecondsFormat, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -86,7 +88,7 @@ pub(crate) const ORPHAN_QUARANTINE_RETENTION_DAYS: i64 = 30;
 pub(crate) struct BlobStore {
     root: Arc<PathBuf>,
     // A clone shares this lock. It serializes short atomic file operations, not
-    // network requests or MIME parsing, and is never acquired under service.
+    // network requests or MIME parsing. Never acquire the service lock while holding it.
     files: Arc<Mutex<()>>,
 }
 
@@ -188,7 +190,7 @@ impl BlobStore {
         match fs::symlink_metadata(&destination) {
             Ok(_) => {
                 // Never reuse a corrupt or redirected file as a ready cache.
-                self.read_checked(&reference, MAX_MESSAGE_BYTES)?;
+                self.read_checked(&reference, MAX_MESSAGE_BYTES, true)?;
                 return Ok(reference);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -226,7 +228,7 @@ impl BlobStore {
         limit: usize,
     ) -> Result<Vec<u8>, AppError> {
         let _files = self.files.lock().map_err(|_| storage_error())?;
-        self.read_checked(reference, limit.min(MAX_MESSAGE_BYTES))
+        self.read_checked(reference, limit.min(MAX_MESSAGE_BYTES), false)
     }
 
     /// Best-effort bounded read of a blob's leading bytes (for lazy header inspection
@@ -261,7 +263,12 @@ impl BlobStore {
         Some(prefix)
     }
 
-    fn read_checked(&self, reference: &StoredBlob, limit: usize) -> Result<Vec<u8>, AppError> {
+    fn read_checked(
+        &self,
+        reference: &StoredBlob,
+        limit: usize,
+        reuse: bool,
+    ) -> Result<Vec<u8>, AppError> {
         if !valid_hash(&reference.sha256) || reference.size > limit as u64 {
             return Err(storage_error());
         }
@@ -276,9 +283,13 @@ impl BlobStore {
         {
             return Err(storage_error());
         }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(reuse)
+            .open(&path)
+            .map_err(|_| storage_error())?;
         let mut raw = Vec::new();
-        File::open(&path)
-            .map_err(|_| storage_error())?
+        (&file)
             .take(limit as u64 + 1)
             .read_to_end(&mut raw)
             .map_err(|_| storage_error())?;
@@ -287,7 +298,40 @@ impl BlobStore {
         {
             return Err(storage_error());
         }
+        if reuse {
+            // A writer can reuse a retired hash before it publishes a DB reference.
+            file.set_modified(SystemTime::now())
+                .map_err(|_| storage_error())?;
+        }
         Ok(raw)
+    }
+
+    /// Called with the service lock held, after checking the hash and its DB references.
+    fn remove_retired(&self, hash: &str, cutoff: SystemTime) -> Result<bool, AppError> {
+        let _files = self.files.lock().map_err(|_| storage_error())?;
+        check_directory(&self.root)?;
+        let shard = self.root.join(&hash[..2]);
+        let path = shard.join(hash);
+        match fs::symlink_metadata(&shard) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            _ => return Err(storage_error()),
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                if meta.modified().map_err(|_| storage_error())? > cutoff {
+                    return Ok(false);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            _ => return Err(storage_error()),
+        }
+        match fs::remove_file(path) {
+            Ok(()) => sync_directory(&shard)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(storage_error()),
+        }
+        Ok(true)
     }
 
     /// Startup only, while Storage owns the data-directory instance lock and
@@ -1383,6 +1427,47 @@ impl Storage {
         Ok(true)
     }
 
+    /// Prunes a bounded batch while the service lock serializes DB publication.
+    /// A recent file write or reuse gets the same grace period as a retirement.
+    pub fn prune_retired_blobs(&self, min_age_secs: i64, limit: usize) -> Result<usize, AppError> {
+        let Some(cutoff) = TimeDelta::try_seconds(min_age_secs.max(0))
+            .and_then(|age| Utc::now().checked_sub_signed(age))
+        else {
+            return Ok(0);
+        };
+        let cutoff_rfc3339 = cutoff.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let mut candidates = self.db.prepare_cached(
+            "SELECT DISTINCT r.raw_sha256 FROM blob_retirements r
+             WHERE r.retired_at <= ?1
+               AND length(r.raw_sha256) = 64 AND r.raw_sha256 NOT GLOB '*[^0-9a-f]*'
+               AND NOT EXISTS (SELECT 1 FROM blob_retirements newer
+                   WHERE newer.raw_sha256 = r.raw_sha256 AND newer.retired_at > ?1)
+               AND NOT EXISTS (SELECT 1 FROM message_bodies b WHERE b.raw_sha256 = r.raw_sha256)
+               AND NOT EXISTS (SELECT 1 FROM draft_attachments a WHERE a.blob_hash = r.raw_sha256)
+               AND NOT EXISTS (SELECT 1 FROM signature_images i WHERE i.blob_hash = r.raw_sha256)
+               AND NOT EXISTS (SELECT 1 FROM template_files t WHERE t.blob_hash = r.raw_sha256)
+               AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.snapshot_hash = r.raw_sha256)
+             LIMIT ?2",
+        )?;
+        let hashes = candidates
+            .query_map(
+                params![cutoff_rfc3339, i64::try_from(limit).unwrap_or(i64::MAX)],
+                |row| row.get::<_, String>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut delete = self.db.prepare_cached(
+            "DELETE FROM blob_retirements WHERE raw_sha256 = ?1 AND retired_at <= ?2",
+        )?;
+        let mut pruned = 0;
+        for hash in hashes {
+            if valid_hash(&hash) && self.blobs.remove_retired(&hash, cutoff.into())? {
+                delete.execute(params![hash, cutoff_rfc3339])?;
+                pruned += 1;
+            }
+        }
+        Ok(pruned)
+    }
+
     /// Called exactly once by open(), before any service/worker exists.
     pub(crate) fn recover_bodies(&mut self) -> Result<(), AppError> {
         let _ = self.recover_bodies_at(chrono::Utc::now())?;
@@ -1494,3 +1579,73 @@ impl Storage {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_prune_respects_retirement_age_file_reuse_and_live_references() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Storage::open(directory.path()).unwrap();
+        let account = store.ensure_local_account().unwrap();
+        let now = Utc::now();
+        let old = now - TimeDelta::minutes(10);
+        let retired = store.blobs.put(b"old orphan").unwrap();
+        let fresh = store.blobs.put(b"newly retired").unwrap();
+        let reused = store.blobs.put(b"recently reused").unwrap();
+        let live = store.blobs.put(b"outbox snapshot").unwrap();
+        let missing = "f".repeat(64);
+        for (hash, retired_at) in [
+            (&retired.sha256, old),
+            (&fresh.sha256, now),
+            (&reused.sha256, old),
+            (&live.sha256, old),
+            (&missing, old),
+        ] {
+            store.db.execute(
+                "INSERT INTO blob_retirements (raw_sha256, reason, retired_at) VALUES (?1, 'test', ?2)",
+                params![hash, retired_at.to_rfc3339_opts(SecondsFormat::Millis, true)],
+            ).unwrap();
+        }
+        let path = |blob: &StoredBlob| store.blobs.root.join(&blob.sha256[..2]).join(&blob.sha256);
+        for blob in [&retired, &fresh, &reused, &live] {
+            OpenOptions::new()
+                .write(true)
+                .open(path(blob))
+                .unwrap()
+                .set_modified(old.into())
+                .unwrap();
+        }
+        assert_eq!(store.blobs.put(b"recently reused").unwrap(), reused);
+        store.db.execute(
+            "INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
+                 snapshot_hash, snapshot_size, envelope, subject, recipients_preview, recipient_count,
+                 state, not_before, first_queued_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, '{}', '<a@example.invalid>', ?4, ?5, '{}', 'hi',
+                     '[]', 1, 'queued', 't', 't', 't', 't')",
+            params![Uuid::new_v4().to_string(), account, Uuid::new_v4().to_string(),
+                    live.sha256, i64::try_from(live.size).unwrap()],
+        ).unwrap();
+
+        assert_eq!(store.prune_retired_blobs(300, 100).unwrap(), 2);
+        assert_eq!(store.prune_retired_blobs(300, 100).unwrap(), 0);
+        assert!(!path(&retired).exists());
+        let has_ticket = |hash: &str| {
+            store
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM blob_retirements WHERE raw_sha256 = ?1)",
+                    [hash],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+        };
+        assert!(!has_ticket(&retired.sha256));
+        assert!(!has_ticket(&missing));
+        for blob in [&fresh, &reused, &live] {
+            assert!(path(blob).is_file());
+            assert!(has_ticket(&blob.sha256));
+        }
+    }
+}

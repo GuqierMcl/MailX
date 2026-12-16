@@ -164,6 +164,7 @@ struct Closing {
     service: std::sync::Weak<Mutex<AccountService>>,
     search_backfill: tokio::task::AbortHandle,
     rethread_backfill: tokio::task::AbortHandle,
+    retired_blob_pruner: tokio::task::AbortHandle,
     sync: Arc<SyncManager>,
     pop3: Arc<crate::sync::pop3::Pop3Manager>,
     outbox: Arc<OutboxManager>,
@@ -191,9 +192,14 @@ impl Closing {
 
 impl Drop for Closing {
     fn drop(&mut self) {
-        let mut stopped = vec![self.search_backfill.clone(), self.rethread_backfill.clone()];
+        let mut stopped = vec![
+            self.search_backfill.clone(),
+            self.rethread_backfill.clone(),
+            self.retired_blob_pruner.clone(),
+        ];
         self.search_backfill.abort();
         self.rethread_backfill.abort();
+        self.retired_blob_pruner.abort();
         stopped.extend(self.sync.shutdown());
         stopped.extend(self.pop3.shutdown());
         stopped.extend(self.outbox.shutdown());
@@ -266,6 +272,7 @@ impl MailxCore {
         let search_backfill = crate::accounts::messages::spawn_search_backfill(&service, &runtime);
         let rethread_backfill =
             crate::accounts::messages::spawn_rethread_backfill(&service, &runtime);
+        let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
         let bodies = Arc::new(
             BodyManager::new(&service, runtime.clone(), events.diagnostics())
                 .with_events(events.clone()),
@@ -369,6 +376,7 @@ impl MailxCore {
                 readers: Arc::downgrade(&readers),
                 search_backfill,
                 rethread_backfill,
+                retired_blob_pruner,
                 sync: sync.clone(),
                 pop3: pop3.clone(),
                 outbox: outbox.clone(),
@@ -2495,6 +2503,11 @@ impl MailxCore {
 
     pub fn shutdown_idle(&self) -> bool {
         self.outbox.shutdown_idle()
+    }
+
+    /// Removes retired, unused blobs without running startup recovery.
+    pub fn prune_retired_blobs(&self, min_age_secs: i64, limit: usize) -> Result<usize, AppError> {
+        self.accounts()?.prune_retired_blobs(min_age_secs, limit)
     }
 
     pub fn cancel_shutdown(&self) {
