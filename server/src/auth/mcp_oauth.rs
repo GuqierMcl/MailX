@@ -20,7 +20,9 @@ use url::Url;
 use uuid::Uuid;
 
 use super::oidc::pkce_s256_challenge;
-use super::{AuthError, AuthStore, random_url_token, record_audit_tx, sha256_hex};
+use super::{
+    AuthError, AuthStore, auth_activity_write_due, random_url_token, record_audit_tx, sha256_hex,
+};
 
 pub const MCP_OAUTH_ACCESS_TOKEN_PREFIX: &str = "mxoat_";
 const MCP_OAUTH_CLIENT_ID_PREFIX: &str = "mxoc_";
@@ -985,6 +987,8 @@ impl AuthStore {
             token_revoked: Option<i64>,
             client_revoked: Option<i64>,
             user_status: String,
+            token_last_used_at: Option<i64>,
+            client_last_used_at: Option<i64>,
         }
 
         let trimmed = raw_bearer.trim();
@@ -996,7 +1000,8 @@ impl AuthStore {
         let conn = self.lock_conn()?;
         let row: Option<VerifiedTokenRow> = conn
             .query_row(
-                "SELECT a.id, a.user_id, a.client_id, a.scope, a.revoked_at, c.revoked_at, u.status
+                "SELECT a.id, a.user_id, a.client_id, a.scope, a.revoked_at, c.revoked_at, u.status,
+                        a.last_used_at, c.last_used_at
                  FROM mcp_oauth_access_tokens a
                  JOIN mcp_oauth_clients c ON c.client_id = a.client_id
                  JOIN users u ON u.id = a.user_id
@@ -1011,6 +1016,8 @@ impl AuthStore {
                         token_revoked: r.get(4)?,
                         client_revoked: r.get(5)?,
                         user_status: r.get(6)?,
+                        token_last_used_at: r.get(7)?,
+                        client_last_used_at: r.get(8)?,
                     })
                 },
             )
@@ -1027,14 +1034,18 @@ impl AuthStore {
             return Ok(VerifyMcpOAuthTokenOutcome::AccountDisabled);
         }
 
-        let _ = conn.execute(
-            "UPDATE mcp_oauth_access_tokens SET last_used_at = ?1 WHERE id = ?2",
-            params![now, row.token_id],
-        );
-        let _ = conn.execute(
-            "UPDATE mcp_oauth_clients SET last_used_at = ?1 WHERE client_id = ?2",
-            params![now, row.client_id],
-        );
+        if auth_activity_write_due(now, row.token_last_used_at) {
+            let _ = conn.execute(
+                "UPDATE mcp_oauth_access_tokens SET last_used_at = ?1 WHERE id = ?2",
+                params![now, row.token_id],
+            );
+        }
+        if auth_activity_write_due(now, row.client_last_used_at) {
+            let _ = conn.execute(
+                "UPDATE mcp_oauth_clients SET last_used_at = ?1 WHERE client_id = ?2",
+                params![now, row.client_id],
+            );
+        }
         Ok(VerifyMcpOAuthTokenOutcome::Valid {
             token_id: row.token_id,
             user_id: row.user_id,
@@ -1394,10 +1405,37 @@ mod tests {
             OAuthTokenError::InvalidGrant
         );
 
+        let changes = || store.lock_conn().unwrap().total_changes();
+        let before = changes();
         assert!(matches!(
             store.verify_mcp_oauth_access_token(&issued.access_token).unwrap(),
             VerifyMcpOAuthTokenOutcome::Valid { user_id, .. } if user_id == uid
         ));
+        // A newly issued access token is untouched, while its client was just updated.
+        assert_eq!(changes(), before + 1);
+        assert!(matches!(
+            store
+                .verify_mcp_oauth_access_token(&issued.access_token)
+                .unwrap(),
+            VerifyMcpOAuthTokenOutcome::Valid { .. }
+        ));
+        assert_eq!(changes(), before + 1);
+        {
+            let conn = store.lock_conn().unwrap();
+            conn.execute(
+                "UPDATE mcp_oauth_clients SET last_used_at = ?1 WHERE client_id = ?2",
+                params![Utc::now().timestamp() - 60, reg.client_id],
+            )
+            .unwrap();
+        }
+        let before = changes();
+        assert!(matches!(
+            store
+                .verify_mcp_oauth_access_token(&issued.access_token)
+                .unwrap(),
+            VerifyMcpOAuthTokenOutcome::Valid { .. }
+        ));
+        assert_eq!(changes(), before + 1);
 
         // Scope-narrowed refresh rotation succeeds. The narrowed grant keeps
         // offline_access, so a rotated refresh token is still issued.
