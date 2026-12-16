@@ -10,6 +10,8 @@ import {
   PencilEdit02Icon,
   RefreshIcon,
   Settings01Icon,
+  ViewIcon,
+  ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Account, AccountSyncState } from '@/generated/accounts'
@@ -40,6 +42,11 @@ type AccountContextMenuProps = {
   onOpenAccounts: (accountId?: string) => void
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
   onCreateFolder?: (account: Account) => void
+  hiddenFolderCount?: number
+  showingHiddenFolders?: boolean
+  onToggleHiddenFolders?: () => void
+  hasCustomFolderOrder?: boolean
+  onResetFolderOrder?: (account: Account) => void
   markAllRead?: MarkAllReadMenuAction
   children: ReactElement
 }
@@ -53,6 +60,11 @@ export function AccountContextMenu({
   onOpenAccounts,
   onChangeAccountColor,
   onCreateFolder,
+  hiddenFolderCount = 0,
+  showingHiddenFolders = false,
+  onToggleHiddenFolders,
+  hasCustomFolderOrder = false,
+  onResetFolderOrder,
   markAllRead,
   children,
 }: AccountContextMenuProps) {
@@ -96,6 +108,20 @@ export function AccountContextMenu({
           <ContextMenuItem onClick={() => onCreateFolder(account)}>
             <HugeiconsIcon icon={Add01Icon} />
             {t('mail:accountMenu.newFolder')}
+          </ContextMenuItem>
+        )}
+        {hiddenFolderCount > 0 && onToggleHiddenFolders && (
+          <ContextMenuItem onClick={onToggleHiddenFolders}>
+            <HugeiconsIcon icon={showingHiddenFolders ? ViewOffSlashIcon : ViewIcon} />
+            {showingHiddenFolders
+              ? t('mail:folderMenu.hideHiddenFolders', { count: hiddenFolderCount })
+              : t('mail:folderMenu.showHiddenFolders', { count: hiddenFolderCount })}
+          </ContextMenuItem>
+        )}
+        {hasCustomFolderOrder && onResetFolderOrder && (
+          <ContextMenuItem onClick={() => onResetFolderOrder(account)}>
+            <HugeiconsIcon icon={RefreshIcon} />
+            {t('mail:accountMenu.resetFolderOrder')}
           </ContextMenuItem>
         )}
         <ContextMenuSeparator />

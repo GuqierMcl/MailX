@@ -25,6 +25,11 @@ fn folder(account: &str, role: FolderRole, unread: u32, known: bool) -> Folder {
         virtual_summary: false,
         on_demand_sync: false,
         role_overridden: false,
+        pinned_position: None,
+        pinned_alias: None,
+        hidden: false,
+        sync_paused: false,
+        sort_order: None,
     }
 }
 

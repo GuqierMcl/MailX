@@ -2,6 +2,7 @@ import type { SwipeActions } from './inbox-swipe'
 import { previewText } from './preview-text'
 import { t } from '@/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useDraggable } from '@dnd-kit/react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, News01Icon, Notification03Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
@@ -19,6 +20,7 @@ import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { readyVerificationCode, type ReadyVerificationCode, type VerificationCodes } from './use-verification-codes'
 import type { HighlightTerm } from './search-highlight'
 import { HighlightText, SnippetText } from './search-highlight-text'
+import { MAIL_DRAG_TYPE, type MailDragData } from './folder-dnd'
 
 const PREVIEW_CLAMP: Record<Exclude<PreviewLines, 'none'>, string> = {
   one: 'line-clamp-1',
@@ -137,13 +139,15 @@ type EmailCardProps = {
   /** Pre-parsed search terms to highlight in-place on sender/recipient, subject, and preview. */
   highlightTerms?: readonly HighlightTerm[]
   /** A click on the row; Cmd/Ctrl asks to toggle it, Shift to pick the range up to it. */
+  /** Optional drag payload for dragging this email (or the active multi-selection) onto sidebar folders. */
+  dragData?: MailDragData | null
   onSelect: (intent: RowClick) => void
 }
 
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, highlightTerms, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, highlightTerms, dragData = null, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // While picking messages the opened-message highlight and the quick actions step aside.
@@ -186,8 +190,15 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const rowRef = useRef<HTMLDivElement | null>(null)
   const hideTimer = useRef<number | null>(null)
   const armTimer = useRef<number | null>(null)
+  const { ref: dragRef, isDragging } = useDraggable<MailDragData>({
+    id: `mail-drag:${email.id}`,
+    type: MAIL_DRAG_TYPE,
+    data: dragData ?? undefined,
+    disabled: !dragData,
+  })
   const setRowNode = (node: HTMLDivElement | null) => {
     rowRef.current = node
+    dragRef(node)
     if (typeof ref === 'function') ref(node)
     else if (ref) ref.current = node
   }
@@ -414,6 +425,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         onSelect({ toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
       }}
       data-picked={selectionMode && !isGroup && picked ? '' : undefined}
+      data-dragging={isDragging ? '' : undefined}
       data-menu-open={menuOpen ? '' : undefined}
       data-sender-group={group ? '' : undefined}
       data-category-group={categoryGroup ? categoryGroup.category : undefined}
@@ -425,6 +437,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
           : 'hover:bg-foreground/5',
         menuOpen && 'bg-foreground/5',
         selected && 'mail-selected',
+        isDragging && 'opacity-55',
       )}
     >
       {swipes && (['left', 'right'] as const).map((side) => {

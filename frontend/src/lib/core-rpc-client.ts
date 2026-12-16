@@ -71,6 +71,7 @@ import type {
   Folder,
   FolderDeletion,
   FolderEmptyOutcome,
+  FolderPreferencePatch,
   FolderRole,
   IdentitySmtpTarget,
   IdentitySuggestion,
@@ -336,6 +337,14 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       call<AccountFolderRoles>('folders_role_overrides_get', { accountId }),
     setFolderRoleOverride: (accountId: string, role: FolderRole, folderId: string | null = null) =>
       call<AccountFolderRoles>('folders_role_overrides_set', { accountId, role, folderId }),
+    setFolderPreferences: (patch: FolderPreferencePatch) =>
+      call<Folder>('folders_preferences_set', patch),
+    reorderPinnedFolders: (folderIds: string[]) =>
+      call<void>('folders_pinned_reorder', { folderIds }),
+    reorderFolders: (accountId: string, parentId: string | null, folderIds: string[]) =>
+      call<void>('folders_reorder', { accountId, parentId, folderIds }),
+    resetFolderOrder: (accountId: string, parentId: string | null = null) =>
+      call<void>('folders_order_reset', { accountId, parentId }),
     createLocalFolder: (name: string, parentId: string | null = null) =>
       call<Folder>('folders_create_local', { name, parentId }),
     renameLocalFolder: (folderId: string, name: string) =>

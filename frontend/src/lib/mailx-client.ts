@@ -130,6 +130,7 @@ import type {
   Folder,
   FolderDeletion,
   FolderEmptyOutcome,
+  FolderPreferencePatch,
   FolderRole,
   LocalFolderDeletion,
   LocalFolderSave,
@@ -335,6 +336,14 @@ export interface MailxClient {
   getFolderRoleOverrides(accountId: string): Promise<AccountFolderRoles>
   /** Sets or clears (`folderId = null`) a manual special folder role override offline. */
   setFolderRoleOverride(accountId: string, role: FolderRole, folderId?: string | null): Promise<AccountFolderRoles>
+  /** Updates local sidebar preferences (pin, alias, hide, pause background sync) for a folder offline. */
+  setFolderPreferences(patch: FolderPreferencePatch): Promise<Folder>
+  /** Reorders pinned folders while keeping out-of-scope pinned slots intact. */
+  reorderPinnedFolders(folderIds: string[]): Promise<void>
+  /** Reorders sibling folders under `parentId` (`null` = top level) locally without changing server paths. */
+  reorderFolders(accountId: string, parentId: string | null, folderIds: string[]): Promise<void>
+  /** Resets local sibling folder sort order for an account (or one parent folder). */
+  resetFolderOrder(accountId: string, parentId?: string | null): Promise<void>
   /** Creates a folder in the local container; the container appears on first use. */
   createLocalFolder(name: string, parentId?: string | null): Promise<Folder>
   /** Renames a user-created local folder. */

@@ -385,7 +385,27 @@ onDemandSync?: boolean,
  * `true` when this folder's effective `role` comes from a user-configured
  * special-folder override rather than server auto-detection.
  */
-roleOverridden?: boolean, };
+roleOverridden?: boolean,
+/**
+ * Zero-based position in the sidebar's Pinned section (`None` when not pinned).
+ */
+pinnedPosition?: number,
+/**
+ * Optional custom display label in the sidebar's Pinned section.
+ */
+pinnedAlias?: string,
+/**
+ * `true` when hidden from the sidebar's default folder tree.
+ */
+hidden?: boolean,
+/**
+ * `true` when automatic background sync is paused by the user (still syncs on demand when opened).
+ */
+syncPaused?: boolean,
+/**
+ * Optional zero-based local display order among siblings under the same parent.
+ */
+sortOrder?: number, };
 
 export type MailAddress = { name: string | null, address: string, };
 
@@ -1442,6 +1462,12 @@ export type FolderEmptyOutcome = { folderId: string, deletedCount: number, };
 export type FolderRoleEntry = { role: FolderRole, overrideFolderId: string | null, detectedFolderId: string | null, effectiveFolderId: string | null, };
 
 export type AccountFolderRoles = { accountId: string, roles: Array<FolderRoleEntry>, };
+
+export type FolderPreferencePatch = { folderId: string, pinned?: boolean,
+/**
+ * `Some("")` (or whitespace) clears the alias; non-empty sets a trimmed 1..=120 char alias.
+ */
+pinnedAlias?: string, hidden?: boolean, syncPaused?: boolean, };
 
 export type LocalFolderSave = {
 /**

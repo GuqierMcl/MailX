@@ -21,7 +21,7 @@ use crate::graph::{GraphClient, GraphError};
 use crate::imap::{self, ImapError, utf7};
 use crate::mail::{
     AccountFolderRoles, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
-    FolderOrigin, FolderRole,
+    FolderOrigin, FolderPreferencePatch, FolderRole,
 };
 use crate::net::NetError;
 use crate::providers;
@@ -514,6 +514,62 @@ impl MailxCore {
         self.sync.notify_folders_changed(account_id, false);
         self.emit_folder_mail_state(account_id);
         Ok(updated)
+    }
+
+    /// Updates local sidebar preferences (pinning, optional alias, hiding,
+    /// background-sync pause) for one folder. Works offline immediately; when
+    /// background sync is resumed on a remote folder, wakes the account worker.
+    pub fn set_folder_preferences(
+        &self,
+        patch: &FolderPreferencePatch,
+    ) -> Result<Folder, AppError> {
+        let (folder, resumed_sync, compacted_accounts) =
+            self.accounts()?.set_folder_preferences(patch)?;
+        self.sync.notify_folders_changed(&folder.account_id, false);
+        for account_id in compacted_accounts {
+            if account_id != folder.account_id {
+                self.sync.notify_folders_changed(&account_id, false);
+            }
+        }
+        if resumed_sync {
+            self.sync.refresh(&folder.account_id);
+        }
+        Ok(folder)
+    }
+
+    /// Reorders pinned folders while preserving positions of any pinned folders
+    /// outside the caller's visible scope (such as another profile).
+    pub fn reorder_pinned_folders(&self, folder_ids: &[String]) -> Result<(), AppError> {
+        let affected = self.accounts()?.reorder_pinned_folders(folder_ids)?;
+        for account_id in affected {
+            self.sync.notify_folders_changed(&account_id, false);
+        }
+        Ok(())
+    }
+
+    /// Reorders sibling folders under `parent_id` (`None` = top level) in the
+    /// sidebar without changing server paths.
+    pub fn reorder_folders(
+        &self,
+        account_id: &str,
+        parent_id: Option<&str>,
+        folder_ids: &[String],
+    ) -> Result<(), AppError> {
+        self.accounts()?
+            .reorder_folders(account_id, parent_id, folder_ids)?;
+        self.sync.notify_folders_changed(account_id, false);
+        Ok(())
+    }
+
+    /// Clears custom local folder ordering for an account (or one parent folder).
+    pub fn reset_folder_order(
+        &self,
+        account_id: &str,
+        parent_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        self.accounts()?.reset_folder_order(account_id, parent_id)?;
+        self.sync.notify_folders_changed(account_id, false);
+        Ok(())
     }
 
     fn emit_folder_mail_state(&self, account_id: &str) {

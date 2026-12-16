@@ -15,7 +15,7 @@ use crate::accounts::backend::MailBackend;
 use crate::error::{AppError, ErrorCode};
 use crate::mail::{
     AccountFolderRoles, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
-    FolderOrigin, FolderRole, FolderRoleEntry, PROXY_GENERATION,
+    FolderOrigin, FolderPreferencePatch, FolderRole, FolderRoleEntry, PROXY_GENERATION,
 };
 use crate::providers;
 use crate::sync::folders::FolderRecord;
@@ -53,6 +53,38 @@ macro_rules! virtual_mirror_folder_sql {
     };
 }
 pub(super) use virtual_mirror_folder_sql;
+
+/// SQL predicate matching remote folders whose automatic background polling
+/// and history backfill were paused by the user (`folder_preferences.sync_paused = 1`).
+/// `inbox` is never paused.
+macro_rules! user_paused_sync_folder_sql {
+    ($alias:expr) => {
+        concat!(
+            "(",
+            $alias,
+            ".role <> 'inbox' AND EXISTS (SELECT 1 FROM folder_preferences fp WHERE fp.folder_id = ",
+            $alias,
+            ".id AND fp.sync_paused = 1))"
+        )
+    };
+}
+pub(super) use user_paused_sync_folder_sql;
+
+/// SQL predicate matching all remote folders skipped by automatic background
+/// polling and history backfill, and synced on demand when opened directly:
+/// server virtual mirrors (`\Flagged`, `\Starred`, `\Important`) plus user-paused folders.
+macro_rules! on_demand_sync_folder_sql {
+    ($alias:expr) => {
+        concat!(
+            "(",
+            crate::storage::folders::virtual_mirror_folder_sql!($alias),
+            " OR ",
+            crate::storage::folders::user_paused_sync_folder_sql!($alias),
+            ")"
+        )
+    };
+}
+pub(super) use on_demand_sync_folder_sql;
 
 /// SQL predicate matching folders tagged as `\All` / `\AllMail`.
 macro_rules! all_mail_folder_sql {
@@ -499,13 +531,21 @@ impl Storage {
                  AND o.mailbox_source_id = f.mailbox_source_id
                  AND o.folder_id = f.id
              ),
-             COALESCE(f.detected_role, f.role)
-             FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             COALESCE(f.detected_role, f.role),
+             fp.pinned_position,
+             fp.pinned_alias,
+             COALESCE(fp.hidden, 0),
+             COALESCE(fp.sync_paused, 0),
+             fp.sort_order
+             FROM folders f
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
              WHERE f.account_id = ?1",
         )?;
         let rows: Vec<(Folder, String)> = query
             .query_map([account_id], |row| {
                 let role = role_from_text(&row.get::<_, String>(3)?);
+                let selectable: bool = row.get(4)?;
                 let origin = FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
                     .unwrap_or(FolderOrigin::Remote);
                 let remote_name: String = row.get(10)?;
@@ -513,6 +553,11 @@ impl Storage {
                 let attributes_json: String = row.get(12)?;
                 let role_overridden: bool = row.get(13)?;
                 let detected_role = role_from_text(&row.get::<_, String>(14)?);
+                let raw_pinned_position: Option<u32> = row.get(15)?;
+                let raw_pinned_alias: Option<String> = row.get(16)?;
+                let raw_hidden: bool = row.get(17)?;
+                let raw_sync_paused: bool = row.get(18)?;
+                let sort_order: Option<u32> = row.get(19)?;
                 let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
                     compute_folder_flags(
                         backend,
@@ -524,6 +569,22 @@ impl Storage {
                         &attributes_json,
                         imap_host.as_deref(),
                     );
+                let pinned_position = if selectable {
+                    raw_pinned_position
+                } else {
+                    None
+                };
+                let pinned_alias = if pinned_position.is_some() {
+                    raw_pinned_alias
+                } else {
+                    None
+                };
+                let hidden = role != FolderRole::Inbox && raw_hidden;
+                let sync_paused = origin == FolderOrigin::Remote
+                    && selectable
+                    && role != FolderRole::Inbox
+                    && !on_demand_sync
+                    && raw_sync_paused;
                 Ok((
                     Folder {
                         id: row.get(0)?,
@@ -531,7 +592,7 @@ impl Storage {
                         parent_id: row.get(1)?,
                         name: row.get(2)?,
                         role,
-                        selectable: row.get(4)?,
+                        selectable,
                         unread_count: row.get(5)?,
                         total_count: row.get(6)?,
                         counts_known: row.get(7)?,
@@ -545,6 +606,11 @@ impl Storage {
                         virtual_summary,
                         on_demand_sync,
                         role_overridden,
+                        pinned_position,
+                        pinned_alias,
+                        hidden,
+                        sync_paused,
+                        sort_order,
                     },
                     row.get(8)?,
                 ))
@@ -1820,6 +1886,546 @@ impl Storage {
         tx.commit()?;
         Ok(roles)
     }
+
+    /// Updates local sidebar preferences (`pinned`, `pinned_alias`, `hidden`,
+    /// `sync_paused`) for one folder on its account's active mailbox source.
+    /// Returns the updated [`Folder`], `true` when `sync_paused` transitioned
+    /// from `true` to `false` so the caller can wake background sync, and any
+    /// account IDs whose pinned positions shifted due to unpin compaction.
+    pub(crate) fn set_folder_preferences(
+        &mut self,
+        patch: &FolderPreferencePatch,
+    ) -> Result<(Folder, bool, Vec<String>), AppError> {
+        let target: Option<(String, String, String, String, bool, String)> = self
+            .db
+            .query_row(
+                "SELECT f.account_id, f.mailbox_source_id, f.origin, f.role, f.selectable, f.attributes
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1",
+                [&patch.folder_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            account_id,
+            mailbox_source_id,
+            origin_str,
+            role_str,
+            selectable,
+            attributes_json,
+        )) = target
+        else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        let origin = FolderOrigin::from_db_str(&origin_str).unwrap_or(FolderOrigin::Remote);
+        let role = role_from_text(&role_str);
+        let backend_row = self.account_backend(&account_id)?;
+        let backend = backend_row.backend;
+        let capabilities = backend_row.capabilities;
+        let imap_host = if backend == MailBackend::ImapSmtp {
+            imap_host_for_account(&self.db, &account_id)?
+        } else {
+            None
+        };
+
+        struct FolderPreferenceRow {
+            pinned_position: Option<i64>,
+            pinned_alias: Option<String>,
+            hidden: bool,
+            sync_paused: bool,
+            sort_order: Option<i64>,
+        }
+
+        let tx = self.db.transaction()?;
+        let existing = tx
+            .query_row(
+                "SELECT pinned_position, pinned_alias, hidden, sync_paused, sort_order
+                 FROM folder_preferences
+                 WHERE folder_id = ?1",
+                [&patch.folder_id],
+                |row| {
+                    Ok(FolderPreferenceRow {
+                        pinned_position: row.get(0)?,
+                        pinned_alias: row.get(1)?,
+                        hidden: row.get(2)?,
+                        sync_paused: row.get(3)?,
+                        sort_order: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        let FolderPreferenceRow {
+            mut pinned_position,
+            mut pinned_alias,
+            mut hidden,
+            mut sync_paused,
+            sort_order,
+        } = existing.unwrap_or(FolderPreferenceRow {
+            pinned_position: None,
+            pinned_alias: None,
+            hidden: false,
+            sync_paused: false,
+            sort_order: None,
+        });
+        let was_sync_paused = sync_paused;
+        let mut unpinned = false;
+
+        if let Some(wanted_pinned) = patch.pinned {
+            if wanted_pinned {
+                if !selectable {
+                    return Err(AppError::new(ErrorCode::Unsupported));
+                }
+                if pinned_position.is_none() {
+                    let next_pos: i64 = tx.query_row(
+                        "SELECT COALESCE(MAX(fp.pinned_position) + 1, 0)
+                         FROM folder_preferences fp
+                         JOIN folders f ON f.id = fp.folder_id
+                         JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                         WHERE fp.pinned_position IS NOT NULL",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    pinned_position = Some(next_pos);
+                }
+            } else if pinned_position.is_some() || pinned_alias.is_some() {
+                pinned_position = None;
+                pinned_alias = None;
+                unpinned = true;
+            }
+        }
+
+        if let Some(raw_alias) = &patch.pinned_alias {
+            let trimmed = raw_alias.trim();
+            if trimmed.is_empty() {
+                pinned_alias = None;
+            } else {
+                if trimmed.chars().count() > MAX_REMOTE_FOLDER_NAME_CHARS
+                    || trimmed.chars().any(char::is_control)
+                {
+                    return Err(AppError::validation("folder.name"));
+                }
+                if !selectable {
+                    return Err(AppError::new(ErrorCode::Unsupported));
+                }
+                if pinned_position.is_none() {
+                    return Err(AppError::validation("folder.pinned"));
+                }
+                pinned_alias = Some(trimmed.to_owned());
+            }
+        }
+
+        if let Some(wanted_hidden) = patch.hidden {
+            if wanted_hidden {
+                if role == FolderRole::Inbox
+                    || subtree_contains_inbox(
+                        &tx,
+                        &patch.folder_id,
+                        &account_id,
+                        &mailbox_source_id,
+                    )?
+                {
+                    return Err(AppError::new(ErrorCode::Unsupported));
+                }
+                hidden = true;
+            } else {
+                hidden = false;
+            }
+        }
+
+        if let Some(wanted_paused) = patch.sync_paused {
+            if wanted_paused {
+                if origin != FolderOrigin::Remote
+                    || !selectable
+                    || role == FolderRole::Inbox
+                    || has_virtual_mirror_attr(&attributes_json)
+                    || !capabilities.supports_sync
+                {
+                    return Err(AppError::new(ErrorCode::Unsupported));
+                }
+                sync_paused = true;
+            } else {
+                sync_paused = false;
+            }
+        }
+
+        let timestamp = now();
+        if pinned_position.is_none()
+            && pinned_alias.is_none()
+            && !hidden
+            && !sync_paused
+            && sort_order.is_none()
+        {
+            tx.execute(
+                "DELETE FROM folder_preferences WHERE folder_id = ?1",
+                [&patch.folder_id],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO folder_preferences(
+                    folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(folder_id) DO UPDATE SET
+                   pinned_position = excluded.pinned_position,
+                   pinned_alias = excluded.pinned_alias,
+                   hidden = excluded.hidden,
+                   sync_paused = excluded.sync_paused,
+                   sort_order = excluded.sort_order,
+                   updated_at = excluded.updated_at",
+                params![
+                    patch.folder_id,
+                    pinned_position,
+                    pinned_alias,
+                    hidden,
+                    sync_paused,
+                    sort_order,
+                    timestamp,
+                ],
+            )?;
+        }
+
+        let compacted_accounts = if unpinned {
+            compact_pinned_positions(&tx, &timestamp)?
+        } else {
+            Vec::new()
+        };
+
+        let folder = match origin {
+            FolderOrigin::Remote => {
+                read_remote_folder(&tx, &patch.folder_id, backend, imap_host.as_deref())?
+            }
+            FolderOrigin::Local => super::local::read_local_folder(&tx, &patch.folder_id)?,
+        };
+        tx.commit()?;
+        Ok((folder, was_sync_paused && !sync_paused, compacted_accounts))
+    }
+
+    /// Reorders pinned folders in place while preserving the slots of any
+    /// pinned folders omitted from `folder_ids` (such as folders outside the
+    /// active account profile). Returns the affected account ids.
+    pub(crate) fn reorder_pinned_folders(
+        &mut self,
+        folder_ids: &[String],
+    ) -> Result<Vec<String>, AppError> {
+        let mut seen = HashSet::with_capacity(folder_ids.len());
+        for id in folder_ids {
+            if !seen.insert(id.as_str()) {
+                return Err(AppError::validation("folderIds"));
+            }
+        }
+        if folder_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = self.db.transaction()?;
+        let all_pinned: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT f.id, f.account_id
+                 FROM folder_preferences fp
+                 JOIN folders f ON f.id = fp.folder_id
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE fp.pinned_position IS NOT NULL AND f.selectable = 1
+                 ORDER BY fp.pinned_position ASC, f.id ASC",
+            )?;
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let pinned_accounts: HashMap<&str, &str> = all_pinned
+            .iter()
+            .map(|(id, acct)| (id.as_str(), acct.as_str()))
+            .collect();
+        for id in folder_ids {
+            if !pinned_accounts.contains_key(id.as_str()) {
+                return Err(AppError::validation("folderIds"));
+            }
+        }
+        let mut reordered: Vec<String> = all_pinned.iter().map(|(id, _)| id.clone()).collect();
+        let mut iter = folder_ids.iter();
+        for slot in &mut reordered {
+            if seen.contains(slot.as_str())
+                && let Some(next_id) = iter.next()
+            {
+                *slot = next_id.clone();
+            }
+        }
+        let timestamp = now();
+        for (idx, folder_id) in reordered.iter().enumerate() {
+            tx.execute(
+                "UPDATE folder_preferences
+                 SET pinned_position = ?2, updated_at = ?3
+                 WHERE folder_id = ?1",
+                params![folder_id, idx as i64, timestamp],
+            )?;
+        }
+        let mut affected: Vec<String> = folder_ids
+            .iter()
+            .filter_map(|id| pinned_accounts.get(id.as_str()).map(|s| (*s).to_owned()))
+            .collect();
+        affected.sort();
+        affected.dedup();
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    /// Reorders sibling folders under `parent_id` (`None` = top level) on an
+    /// account's active mailbox source. Siblings omitted from `folder_ids`
+    /// (such as hidden siblings) keep their relative slots.
+    pub(crate) fn reorder_folders(
+        &mut self,
+        account_id: &str,
+        parent_id: Option<&str>,
+        folder_ids: &[String],
+    ) -> Result<(), AppError> {
+        let mut seen = HashSet::with_capacity(folder_ids.len());
+        for id in folder_ids {
+            if !seen.insert(id.as_str()) {
+                return Err(AppError::validation("folderIds"));
+            }
+        }
+        let tx = self.db.transaction()?;
+        let mailbox_source_id: String = tx
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        struct SiblingFolderRow {
+            id: String,
+            parent_id: Option<String>,
+            name: String,
+            role_str: String,
+            sort_order: Option<i64>,
+        }
+
+        let rows: Vec<SiblingFolderRow> = {
+            let mut stmt = tx.prepare(
+                "SELECT f.id, f.parent_id, f.name, f.role, fp.sort_order
+                 FROM folders f
+                 LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
+                 WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2",
+            )?;
+            stmt.query_map(params![account_id, mailbox_source_id], |row| {
+                Ok(SiblingFolderRow {
+                    id: row.get(0)?,
+                    parent_id: row.get(1)?,
+                    name: row.get(2)?,
+                    role_str: row.get(3)?,
+                    sort_order: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let all_ids: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        if let Some(pid) = parent_id
+            && !all_ids.contains(pid)
+        {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        if folder_ids.is_empty() {
+            return Ok(());
+        }
+        let mut siblings: Vec<(String, String, FolderRole, Option<i64>)> = rows
+            .iter()
+            .filter_map(|row| {
+                let effective_parent = row
+                    .parent_id
+                    .as_deref()
+                    .filter(|parent| all_ids.contains(*parent));
+                if effective_parent == parent_id {
+                    Some((
+                        row.id.clone(),
+                        row.name.clone(),
+                        role_from_text(&row.role_str),
+                        row.sort_order,
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let sibling_set: HashSet<&str> = siblings.iter().map(|(id, ..)| id.as_str()).collect();
+        for id in folder_ids {
+            if !sibling_set.contains(id.as_str()) {
+                return Err(AppError::validation("folderIds"));
+            }
+        }
+        siblings.sort_by(|a, b| match (a.3, b.3) {
+            (Some(sa), Some(sb)) if sa != sb => sa.cmp(&sb),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            _ => default_role_rank(a.2)
+                .cmp(&default_role_rank(b.2))
+                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.0.cmp(&b.0)),
+        });
+        let mut reordered: Vec<String> = siblings.into_iter().map(|(id, ..)| id).collect();
+        let mut iter = folder_ids.iter();
+        for slot in &mut reordered {
+            if seen.contains(slot.as_str())
+                && let Some(next_id) = iter.next()
+            {
+                *slot = next_id.clone();
+            }
+        }
+        let timestamp = now();
+        for (idx, folder_id) in reordered.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO folder_preferences(folder_id, sort_order, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(folder_id) DO UPDATE SET
+                   sort_order = excluded.sort_order,
+                   updated_at = excluded.updated_at",
+                params![folder_id, idx as i64, timestamp],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Clears custom local sibling sort order for an account (or for one parent
+    /// folder's children when `parent_id` is `Some`).
+    pub(crate) fn reset_folder_order(
+        &mut self,
+        account_id: &str,
+        parent_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        let tx = self.db.transaction()?;
+        let mailbox_source_id: String = tx
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let timestamp = now();
+        if let Some(pid) = parent_id {
+            let rows: Vec<(String, Option<String>)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, parent_id FROM folders
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2",
+                )?;
+                stmt.query_map(params![account_id, mailbox_source_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            };
+            let all_ids: HashSet<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+            if !all_ids.contains(pid) {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+            for (id, row_parent) in &rows {
+                let effective = row_parent.as_deref().filter(|p| all_ids.contains(*p));
+                if effective == Some(pid) {
+                    tx.execute(
+                        "UPDATE folder_preferences SET sort_order = NULL, updated_at = ?2
+                         WHERE folder_id = ?1 AND sort_order IS NOT NULL",
+                        params![id, timestamp],
+                    )?;
+                }
+            }
+        } else {
+            tx.execute(
+                "UPDATE folder_preferences
+                 SET sort_order = NULL, updated_at = ?2
+                 WHERE folder_id IN (
+                   SELECT id FROM folders
+                   WHERE account_id = ?1 AND mailbox_source_id = ?3
+                 )
+                 AND sort_order IS NOT NULL",
+                params![account_id, timestamp, mailbox_source_id],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM folder_preferences
+             WHERE pinned_position IS NULL
+               AND pinned_alias IS NULL
+               AND hidden = 0
+               AND sync_paused = 0
+               AND sort_order IS NULL",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn default_role_rank(role: FolderRole) -> u8 {
+    match role {
+        FolderRole::Inbox => 0,
+        FolderRole::Drafts => 1,
+        FolderRole::Sent => 2,
+        FolderRole::Archive => 3,
+        FolderRole::Junk => 4,
+        FolderRole::Trash => 5,
+        FolderRole::Other => 6,
+    }
+}
+
+fn subtree_contains_inbox(
+    conn: &Connection,
+    folder_id: &str,
+    account_id: &str,
+    mailbox_source_id: &str,
+) -> Result<bool, AppError> {
+    let found: bool = conn.query_row(
+        "WITH RECURSIVE sub(id, role, depth) AS (
+            SELECT id, role, 0 FROM folders
+            WHERE id = ?1 AND account_id = ?2 AND mailbox_source_id = ?3
+            UNION ALL
+            SELECT f.id, f.role, sub.depth + 1
+            FROM folders f JOIN sub ON f.parent_id = sub.id
+            WHERE f.account_id = ?2 AND f.mailbox_source_id = ?3 AND sub.depth < 64
+         )
+         SELECT EXISTS (SELECT 1 FROM sub WHERE role = 'inbox')",
+        params![folder_id, account_id, mailbox_source_id],
+        |row| row.get(0),
+    )?;
+    Ok(found)
+}
+
+fn compact_pinned_positions(
+    tx: &Transaction<'_>,
+    timestamp: &str,
+) -> Result<Vec<String>, AppError> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT fp.folder_id, f.account_id
+             FROM folder_preferences fp
+             JOIN folders f ON f.id = fp.folder_id
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             WHERE fp.pinned_position IS NOT NULL AND f.selectable = 1
+             ORDER BY fp.pinned_position ASC, f.id ASC",
+        )?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut affected = Vec::new();
+    let mut seen = HashSet::new();
+    for (idx, (folder_id, account_id)) in rows.iter().enumerate() {
+        let changed = tx.execute(
+            "UPDATE folder_preferences
+             SET pinned_position = ?2, updated_at = ?3
+             WHERE folder_id = ?1 AND pinned_position <> ?2",
+            params![folder_id, idx as i64, timestamp],
+        )?;
+        if changed > 0 && seen.insert(account_id.clone()) {
+            affected.push(account_id.clone());
+        }
+    }
+    Ok(affected)
 }
 
 fn folder_depth(conn: &Connection, folder_id: &str) -> Result<i64, AppError> {
@@ -2071,16 +2677,29 @@ fn read_remote_folder(
                     AND o.mailbox_source_id = f.mailbox_source_id
                     AND o.folder_id = f.id
                 ),
-                COALESCE(f.detected_role, f.role)
-         FROM folders f WHERE f.id = ?1 AND f.origin = 'remote'",
+                COALESCE(f.detected_role, f.role),
+                fp.pinned_position,
+                fp.pinned_alias,
+                COALESCE(fp.hidden, 0),
+                COALESCE(fp.sync_paused, 0),
+                fp.sort_order
+         FROM folders f
+         LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
+         WHERE f.id = ?1 AND f.origin = 'remote'",
         [folder_id],
         |row| {
             let role = role_from_text(&row.get::<_, String>(4)?);
+            let selectable: bool = row.get(5)?;
             let remote_name: String = row.get(9)?;
             let delimiter: Option<String> = row.get(10)?;
             let attributes_json: String = row.get(11)?;
             let role_overridden: bool = row.get(12)?;
             let detected_role = role_from_text(&row.get::<_, String>(13)?);
+            let raw_pinned_position: Option<u32> = row.get(14)?;
+            let raw_pinned_alias: Option<String> = row.get(15)?;
+            let raw_hidden: bool = row.get(16)?;
+            let raw_sync_paused: bool = row.get(17)?;
+            let sort_order: Option<u32> = row.get(18)?;
             let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
                 compute_folder_flags(
                     Some(backend),
@@ -2092,6 +2711,19 @@ fn read_remote_folder(
                     &attributes_json,
                     imap_host,
                 );
+            let pinned_position = if selectable {
+                raw_pinned_position
+            } else {
+                None
+            };
+            let pinned_alias = if pinned_position.is_some() {
+                raw_pinned_alias
+            } else {
+                None
+            };
+            let hidden = role != FolderRole::Inbox && raw_hidden;
+            let sync_paused =
+                selectable && role != FolderRole::Inbox && !on_demand_sync && raw_sync_paused;
             Ok(Folder {
                 id: row.get(0)?,
                 account_id: row.get(1)?,
@@ -2099,7 +2731,7 @@ fn read_remote_folder(
                 name: row.get(3)?,
                 role,
                 origin: FolderOrigin::Remote,
-                selectable: row.get(5)?,
+                selectable,
                 counts_known: row.get(8)?,
                 unread_count: row.get(6)?,
                 total_count: row.get(7)?,
@@ -2112,6 +2744,11 @@ fn read_remote_folder(
                 virtual_summary,
                 on_demand_sync,
                 role_overridden,
+                pinned_position,
+                pinned_alias,
+                hidden,
+                sync_paused,
+                sort_order,
             })
         },
     )
@@ -2663,5 +3300,329 @@ mod tests {
                 .code,
             ErrorCode::Unsupported
         );
+    }
+
+    #[test]
+    fn folder_preferences_pin_hide_pause_sync_and_reorder_preserve_invariants() {
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
+                .unwrap();
+        let work = service
+            .create(imap_account_request("imap.work.example"))
+            .unwrap();
+        let personal = service
+            .create(imap_account_request("imap.personal.example"))
+            .unwrap();
+
+        service
+            .store_folders(
+                &work.id,
+                &work.mailbox_source_id,
+                &[
+                    record(
+                        "INBOX",
+                        None,
+                        "INBOX",
+                        Some("/"),
+                        FolderRole::Inbox,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Sent",
+                        None,
+                        "Sent",
+                        Some("/"),
+                        FolderRole::Sent,
+                        true,
+                        &["\\Sent"],
+                    ),
+                    record(
+                        "Projects",
+                        None,
+                        "Projects",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Projects/Alpha",
+                        Some("Projects"),
+                        "Alpha",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Projects/Beta",
+                        Some("Projects"),
+                        "Beta",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "ArchiveOld",
+                        None,
+                        "ArchiveOld",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Container",
+                        None,
+                        "Container",
+                        Some("/"),
+                        FolderRole::Other,
+                        false,
+                        &["\\Noselect"],
+                    ),
+                    record(
+                        "Starred",
+                        None,
+                        "Starred",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &["\\Flagged"],
+                    ),
+                ],
+            )
+            .unwrap();
+        service
+            .store_folders(
+                &personal.id,
+                &personal.mailbox_source_id,
+                &[
+                    record(
+                        "INBOX",
+                        None,
+                        "INBOX",
+                        Some("/"),
+                        FolderRole::Inbox,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Receipts",
+                        None,
+                        "Receipts",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &[],
+                    ),
+                ],
+            )
+            .unwrap();
+
+        let by_name = |folders: &[Folder], name: &str| {
+            folders.iter().find(|f| f.name == name).cloned().unwrap()
+        };
+        let work_folders = service.mail_folders(&work.id).unwrap();
+        let personal_folders = service.mail_folders(&personal.id).unwrap();
+        let inbox = by_name(&work_folders, "INBOX");
+        let projects = by_name(&work_folders, "Projects");
+        let alpha = by_name(&work_folders, "Alpha");
+        let beta = by_name(&work_folders, "Beta");
+        let archive_old = by_name(&work_folders, "ArchiveOld");
+        let container = by_name(&work_folders, "Container");
+        let starred = by_name(&work_folders, "Starred");
+        let receipts = by_name(&personal_folders, "Receipts");
+
+        // 1. \Noselect container cannot be pinned; Inbox cannot be hidden or sync-paused;
+        //    virtual mirror (\Flagged) cannot be user-paused (already on-demand).
+        assert_eq!(
+            service
+                .set_folder_preferences(&FolderPreferencePatch {
+                    folder_id: container.id.clone(),
+                    pinned: Some(true),
+                    ..Default::default()
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_preferences(&FolderPreferencePatch {
+                    folder_id: inbox.id.clone(),
+                    hidden: Some(true),
+                    ..Default::default()
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_preferences(&FolderPreferencePatch {
+                    folder_id: inbox.id.clone(),
+                    sync_paused: Some(true),
+                    ..Default::default()
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_preferences(&FolderPreferencePatch {
+                    folder_id: starred.id.clone(),
+                    sync_paused: Some(true),
+                    ..Default::default()
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+
+        // 2. Pinning across accounts + custom alias + profile-safe slot-preserving reorder.
+        let (f1, _, _) = service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: alpha.id.clone(),
+                pinned: Some(true),
+                pinned_alias: Some("  Alpha Short ".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(f1.pinned_position, Some(0));
+        assert_eq!(f1.pinned_alias.as_deref(), Some("Alpha Short"));
+
+        let (f2, _, _) = service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: receipts.id.clone(),
+                pinned: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(f2.pinned_position, Some(1));
+
+        let (f3, _, _) = service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: beta.id.clone(),
+                pinned: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(f3.pinned_position, Some(2));
+
+        // Reorder only the Work profile subset [Beta, Alpha] — Personal's Receipts must remain at slot 1!
+        let affected = service
+            .reorder_pinned_folders(&[beta.id.clone(), alpha.id.clone()])
+            .unwrap();
+        assert_eq!(affected, vec![work.id.clone()]);
+        let wf = service.mail_folders(&work.id).unwrap();
+        let pf = service.mail_folders(&personal.id).unwrap();
+        assert_eq!(by_name(&wf, "Beta").pinned_position, Some(0));
+        assert_eq!(by_name(&pf, "Receipts").pinned_position, Some(1));
+        assert_eq!(by_name(&wf, "Alpha").pinned_position, Some(2));
+
+        // Unpinning Beta (slot 0) shifts Receipts (slot 1 -> 0) and reports Personal as compacted.
+        let (unpinned_beta, _, compacted) = service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: beta.id.clone(),
+                pinned: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(unpinned_beta.pinned_position, None);
+        assert!(compacted.contains(&personal.id));
+        let pf_after = service.mail_folders(&personal.id).unwrap();
+        assert_eq!(by_name(&pf_after, "Receipts").pinned_position, Some(0));
+
+        // Unpinning Alpha clears pinned_alias and compacts remaining positions.
+        let (unpinned, _, _) = service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: alpha.id.clone(),
+                pinned: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(unpinned.pinned_position, None);
+        assert_eq!(unpinned.pinned_alias, None);
+
+        // 3. Pausing background sync skips folder in normal sync_folders, includes it when
+        //    requested on demand, and wakes sync when resumed.
+        let (paused, resumed, _) = service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: archive_old.id.clone(),
+                sync_paused: Some(true),
+                hidden: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(paused.sync_paused);
+        assert!(paused.hidden);
+        assert!(!resumed);
+
+        let bg_targets: Vec<String> = service
+            .sync_folders(&work.id, &work.mailbox_source_id)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert!(!bg_targets.contains(&archive_old.id));
+        assert!(bg_targets.contains(&inbox.id));
+
+        assert_eq!(
+            service
+                .on_demand_mirror_folder_account(&archive_old.id)
+                .unwrap(),
+            Some(work.id.clone())
+        );
+        let on_demand_ids = service
+            .on_demand_mirror_folder_ids(&work.id, &work.mailbox_source_id)
+            .unwrap();
+        assert!(on_demand_ids.contains(&archive_old.id));
+
+        let requested = HashSet::from([archive_old.id.clone()]);
+        let requested_targets: Vec<String> = service
+            .sync_folders_with_requested(&work.id, &work.mailbox_source_id, &requested)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert!(requested_targets.contains(&archive_old.id));
+
+        let (resumed_folder, did_resume, _) = service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: archive_old.id.clone(),
+                sync_paused: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!resumed_folder.sync_paused);
+        assert!(did_resume);
+
+        // 4. Sibling reordering preserves hidden siblings, rejects cross-parent IDs, and resets cleanly.
+        assert_eq!(
+            service
+                .reorder_folders(&work.id, None, &[alpha.id.clone(), projects.id.clone()])
+                .unwrap_err()
+                .code,
+            ErrorCode::Validation
+        );
+        service
+            .reorder_folders(
+                &work.id,
+                Some(&projects.id),
+                &[beta.id.clone(), alpha.id.clone()],
+            )
+            .unwrap();
+        let wf = service.mail_folders(&work.id).unwrap();
+        assert_eq!(by_name(&wf, "Beta").sort_order, Some(0));
+        assert_eq!(by_name(&wf, "Alpha").sort_order, Some(1));
+
+        service.reset_folder_order(&work.id, None).unwrap();
+        let wf = service.mail_folders(&work.id).unwrap();
+        assert_eq!(by_name(&wf, "Beta").sort_order, None);
+        assert_eq!(by_name(&wf, "Alpha").sort_order, None);
     }
 }

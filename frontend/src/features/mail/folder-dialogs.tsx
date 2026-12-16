@@ -243,3 +243,82 @@ export function EmptyFolderDialog({
     </Dialog>
   )
 }
+
+export function PinnedAliasDialog({
+  open,
+  folder,
+  onClose,
+  onSubmit,
+}: {
+  open: boolean
+  folder: Folder
+  onClose: () => void
+  onSubmit: (alias: string) => Promise<void>
+}) {
+  useTranslation()
+  const [alias, setAlias] = useState(folder.pinnedAlias ?? '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+
+  const submitValue = async (value: string) => {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await onSubmit(value)
+      onClose()
+    } catch (cause) {
+      setError(cause)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    void submitValue(alias.trim())
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onClose() }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t('mail:pinnedAliasDialogTitle')}</DialogTitle>
+          <DialogDescription>
+            {t('mail:pinnedAliasDialogDescription', { name: folderLabel(folder) })}
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="flex flex-col gap-4">
+          <Field>
+            <FieldLabel htmlFor="pinned-alias-input">{t('mail:pinnedAliasLabel')}</FieldLabel>
+            <Input
+              id="pinned-alias-input"
+              value={alias}
+              placeholder={folderLabel(folder)}
+              autoFocus
+              maxLength={120}
+              disabled={busy}
+              onChange={(event) => setAlias(event.target.value)}
+            />
+          </Field>
+          {error != null && <ErrorNotice message={t('mail:folderOperationFailed')} detail={errorText(error)} />}
+          <DialogFooter>
+            {folder.pinnedAlias && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                className="mr-auto"
+                onClick={() => void submitValue('')}
+              >
+                {t('mail:pinnedAliasReset')}
+              </Button>
+            )}
+            <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>{t('mail:cancel')}</Button>
+            <Button type="submit" disabled={busy}>{t('mail:save')}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}

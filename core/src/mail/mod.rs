@@ -150,6 +150,46 @@ pub struct Folder {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub role_overridden: bool,
+    /// Zero-based position in the sidebar's Pinned section (`None` when not pinned).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub pinned_position: Option<u32>,
+    /// Optional custom display label in the sidebar's Pinned section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_alias: Option<String>,
+    /// `true` when hidden from the sidebar's default folder tree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub hidden: bool,
+    /// `true` when automatic background sync is paused by the user (still syncs on demand when opened).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub sync_paused: bool,
+    /// Optional zero-based local display order among siblings under the same parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub sort_order: Option<u32>,
+}
+
+/// Partial update to a folder's local sidebar preferences.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FolderPreferencePatch {
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned: Option<bool>,
+    /// `Some("")` (or whitespace) clears the alias; non-empty sets a trimmed 1..=120 char alias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sync_paused: Option<bool>,
 }
 
 /// One overridable special folder role (`archive`, `sent`, `drafts`, `junk`,

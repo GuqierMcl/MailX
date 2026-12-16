@@ -263,13 +263,13 @@ impl Storage {
         if !capabilities.supports_sync {
             return Ok(Vec::new());
         }
-        let mirror_sql = super::folders::virtual_mirror_folder_sql!("f");
+        let on_demand_sql = super::folders::on_demand_sync_folder_sql!("f");
         if requested_ids.is_empty() {
             let mut statement = self.db.prepare(&format!(
                 "SELECT f.id, f.remote_name FROM folders f JOIN accounts a ON a.id = f.account_id
                  WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND a.mailbox_source_id = ?2
                  AND f.selectable = 1 AND f.origin = 'remote'
-                 AND NOT {mirror_sql}
+                 AND NOT {on_demand_sql}
                  ORDER BY (f.role = 'inbox') DESC, f.remote_name, f.id"
             ))?;
             Ok(statement
@@ -283,7 +283,7 @@ impl Storage {
                 "SELECT f.id, f.remote_name FROM folders f JOIN accounts a ON a.id = f.account_id
                  WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND a.mailbox_source_id = ?2
                  AND f.selectable = 1 AND f.origin = 'remote'
-                 AND (NOT {mirror_sql} OR f.id IN (SELECT value FROM json_each(?3)))
+                 AND (NOT {on_demand_sql} OR f.id IN (SELECT value FROM json_each(?3)))
                  ORDER BY (f.role = 'inbox') DESC, f.remote_name, f.id"
             ))?;
             Ok(statement
@@ -295,8 +295,8 @@ impl Storage {
     }
 
     /// Returns the owning account id when `folder_id` is a selectable remote
-    /// virtual mirror folder (`\Flagged`, `\Starred`, `\Important`) that syncs
-    /// on demand when opened directly.
+    /// folder synced on demand when opened directly (either a virtual mirror
+    /// folder `\Flagged`/`\Starred`/`\Important` or a user-paused folder).
     pub(crate) fn on_demand_mirror_folder_account(
         &self,
         folder_id: &str,
@@ -309,14 +309,15 @@ impl Storage {
                  JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
                  WHERE f.id = ?1 AND f.selectable = 1 AND f.origin = 'remote'
                    AND {}",
-                super::folders::virtual_mirror_folder_sql!("f")
+                super::folders::on_demand_sync_folder_sql!("f")
             ))?
             .query_row([folder_id], |row| row.get(0))
             .optional()?)
     }
 
-    /// All selectable remote virtual mirror folder ids on `(account_id, source)`
-    /// so `SyncManager` preserves their `FolderSyncState` across quiet rounds.
+    /// All selectable remote on-demand folder ids (virtual mirrors and
+    /// user-paused folders) on `(account_id, source)` so `SyncManager` preserves
+    /// their `FolderSyncState` across quiet rounds.
     pub(crate) fn on_demand_mirror_folder_ids(
         &self,
         account_id: &str,
@@ -329,7 +330,7 @@ impl Storage {
              WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2
                AND f.selectable = 1 AND f.origin = 'remote'
                AND {}",
-            super::folders::virtual_mirror_folder_sql!("f")
+            super::folders::on_demand_sync_folder_sql!("f")
         ))?;
         Ok(statement
             .query_map(params![account_id, source], |row| row.get(0))?
@@ -1839,7 +1840,7 @@ impl Storage {
                          AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
                          AND NOT {}
                          AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
-                    super::folders::virtual_mirror_folder_sql!("f")
+                    super::folders::on_demand_sync_folder_sql!("f")
                 ),
                 [&own.account_id],
                 |row| row.get(0),
@@ -1964,7 +1965,7 @@ impl Storage {
                          AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
                          AND NOT {}
                          AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
-                    super::folders::virtual_mirror_folder_sql!("f")
+                    super::folders::on_demand_sync_folder_sql!("f")
                 ),
                 [&own.account_id],
                 |row| row.get(0),

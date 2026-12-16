@@ -379,6 +379,7 @@ impl Shared {
         });
     }
 
+    #[cfg(test)]
     pub(super) fn reconcile_targets(
         &self,
         token: &WorkerToken,
@@ -1598,10 +1599,10 @@ async fn sync_once(
     diagnostics: Option<&RoundDiagnostics>,
 ) -> Outcome {
     if token.is_ews() {
-        return super::ews::sync_once(shared, token).await;
+        return super::ews::sync_once(shared, token, requested_folders).await;
     }
     if token.is_graph() {
-        return super::graph::sync_once(shared, token).await;
+        return super::graph::sync_once(shared, token, requested_folders).await;
     }
     let id = token.account_id.clone();
     let plan = match with_store(shared, token, move |service| Ok(service.sync_plan(&id))).await {
