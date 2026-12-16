@@ -965,12 +965,11 @@ async fn sse_events(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         };
 
     let reconnected = headers.contains_key("last-event-id");
-    let rt_owned = Arc::clone(&runtime);
-    let (rx, sse_guard) = rt_owned.subscribe_sse();
+    let (rx, sse_guard) = runtime.subscribe_sse();
 
     let initial_data = json!({
         "reconnected": reconnected,
-        "userId": rt_owned.user_id,
+        "userId": runtime.user_id,
     });
     let initial_event = futures_util::stream::once(async move {
         Ok::<Event, Infallible>(
@@ -981,7 +980,7 @@ async fn sse_events(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
     });
 
     let broadcast_events = BroadcastStream::new(rx).map(move |item| {
-        let _keep_alive = (&rt_owned, &sse_guard);
+        let _keep_alive = &sse_guard;
         match item {
             Ok(payload) => {
                 let envelope = json!({
