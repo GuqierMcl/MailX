@@ -53,7 +53,7 @@ import { RefreshAllButton } from './refresh-all-button'
 import { SyncTasksButton } from './sync-tasks-button'
 import { E2eeSyncTitleIcon } from '@/features/settings/e2ee-sync-title-icon'
 import { useBackfillTasks } from './use-backfill-tasks'
-import { countsUnread, UNCOUNTED_ROLES } from './folder-tree'
+import { UNCOUNTED_ROLES } from './folder-tree'
 import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
 import { useEmailBody, type OpenedEmail } from './use-email-body'
@@ -622,13 +622,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
     prevFocusedInboxRef.current = focusedInboxSetting
   }, [focusedInboxSetting])
-  const scopedFolders = serverArchive && !contactView ? serverFolders : (explicitLocalFolder ? folders : profileFolders).filter((folder) => folder.selectable && (contactView
+  const scopedFolders = serverArchive && !contactView ? serverFolders : (explicitLocalFolder ? folders : profileFolders).filter((folder) => folder.selectable && (folderId ? folder.id === folderId : !folder.onDemandSync && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
-    : unreadView ? countsUnread(folder) && (!selectedAccountId || folder.accountId === selectedAccountId)
-    : folderId ? folder.id === folderId
+    : unreadView ? !UNCOUNTED_ROLES.has(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
       : (starredView || blockedView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
         : tagView ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
-          : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId)))
+          : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId))))
   const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
     folder.id,
     accounts.find((account) => account.id === folder.accountId)?.mailboxSourceId,

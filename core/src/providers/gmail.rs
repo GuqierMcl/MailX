@@ -32,6 +32,10 @@ impl ProviderCompatibility for GmailCompatibility {
             .iter()
             .any(|root| lower == *root || lower.starts_with(&format!("{root}/")))
     }
+
+    fn uses_overlapping_label_folders(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -42,6 +46,7 @@ mod tests {
     fn identifies_protected_gmail_namespace_folders() {
         let compat = GmailCompatibility;
         assert!(compat.folder_delete_preserves_messages());
+        assert!(compat.uses_overlapping_label_folders());
         for protected in [
             "[Gmail]",
             "[gmail]",

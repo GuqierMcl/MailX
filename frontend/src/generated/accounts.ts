@@ -368,7 +368,19 @@ noInferiors?: boolean,
  * `true` when a `FolderRole::Other` folder is provider-managed and must
  * not be renamed or deleted (for example Gmail's `[Gmail]` container).
  */
-systemProtected?: boolean, };
+systemProtected?: boolean,
+/**
+ * `true` when the server marks this folder as a virtual summary view
+ * (`\All`, `\Flagged`, `\Important`), so its unread count must not be
+ * added to parent or account totals or shown as a folder unread badge.
+ */
+virtualSummary?: boolean,
+/**
+ * `true` when the folder is a virtual mirror (`\Flagged`, `\Important`)
+ * skipped during automatic background polling and synced on demand when
+ * opened directly.
+ */
+onDemandSync?: boolean, };
 
 export type MailAddress = { name: string | null, address: string, };
 

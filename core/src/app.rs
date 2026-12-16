@@ -1286,7 +1286,23 @@ impl MailxCore {
     }
 
     pub fn list_emails(&self, query: &EmailListQuery) -> Result<EmailPage, AppError> {
-        self.read_accounts()?.list_emails(query)
+        let (page, on_demand) = {
+            let service = self.read_accounts()?;
+            let page = service.list_emails(query)?;
+            let on_demand = match (query.folder_id.as_deref(), query.cursor.as_deref()) {
+                (Some(folder_id), None) => service
+                    .on_demand_mirror_folder_account(folder_id)
+                    .ok()
+                    .flatten()
+                    .map(|account_id| (account_id, folder_id.to_owned())),
+                _ => None,
+            };
+            (page, on_demand)
+        };
+        if let Some((account_id, folder_id)) = on_demand {
+            self.sync.request_folder(&account_id, &folder_id);
+        }
+        Ok(page)
     }
 
     /// "Select all": the first 500 emails `list_emails` would show for the

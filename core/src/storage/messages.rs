@@ -235,12 +235,25 @@ fn read_cursor(db: &Connection, folder_id: &str) -> Result<Option<FolderSyncCurs
 }
 
 impl Storage {
-    /// Every selectable folder on the current source, with a stable order so a
-    /// busy account still gives each folder one bounded attempt per round.
+    /// Every selectable folder on the current source that participates in
+    /// automatic background sync, with a stable order so a busy account still
+    /// gives each folder one bounded attempt per round.
     pub(crate) fn sync_folders(
         &self,
         account_id: &str,
         source: &str,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        self.sync_folders_with_requested(account_id, source, &std::collections::HashSet::new())
+    }
+
+    /// Like [`Self::sync_folders`], additionally including any virtual mirror
+    /// folder (`\Flagged`, `\Starred`, `\Important`) explicitly requested on
+    /// demand for this round.
+    pub(crate) fn sync_folders_with_requested(
+        &self,
+        account_id: &str,
+        source: &str,
+        requested_ids: &std::collections::HashSet<String>,
     ) -> Result<Vec<(String, String)>, AppError> {
         let capabilities = match self.account_capabilities(account_id) {
             Ok(capabilities) => capabilities,
@@ -250,16 +263,76 @@ impl Storage {
         if !capabilities.supports_sync {
             return Ok(Vec::new());
         }
-        let mut statement = self.db.prepare(
-            "SELECT f.id, f.remote_name FROM folders f JOIN accounts a ON a.id = f.account_id
-             WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND a.mailbox_source_id = ?2
-             AND f.selectable = 1 AND f.origin = 'remote'
-             ORDER BY (f.role = 'inbox') DESC, f.remote_name, f.id",
-        )?;
+        let mirror_sql = super::folders::virtual_mirror_folder_sql!("f");
+        if requested_ids.is_empty() {
+            let mut statement = self.db.prepare(&format!(
+                "SELECT f.id, f.remote_name FROM folders f JOIN accounts a ON a.id = f.account_id
+                 WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND a.mailbox_source_id = ?2
+                 AND f.selectable = 1 AND f.origin = 'remote'
+                 AND NOT {mirror_sql}
+                 ORDER BY (f.role = 'inbox') DESC, f.remote_name, f.id"
+            ))?;
+            Ok(statement
+                .query_map(params![account_id, source], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<Result<_, _>>()?)
+        } else {
+            let encoded = encode(&requested_ids.iter().collect::<Vec<_>>())?;
+            let mut statement = self.db.prepare(&format!(
+                "SELECT f.id, f.remote_name FROM folders f JOIN accounts a ON a.id = f.account_id
+                 WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND a.mailbox_source_id = ?2
+                 AND f.selectable = 1 AND f.origin = 'remote'
+                 AND (NOT {mirror_sql} OR f.id IN (SELECT value FROM json_each(?3)))
+                 ORDER BY (f.role = 'inbox') DESC, f.remote_name, f.id"
+            ))?;
+            Ok(statement
+                .query_map(params![account_id, source, encoded], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<Result<_, _>>()?)
+        }
+    }
+
+    /// Returns the owning account id when `folder_id` is a selectable remote
+    /// virtual mirror folder (`\Flagged`, `\Starred`, `\Important`) that syncs
+    /// on demand when opened directly.
+    pub(crate) fn on_demand_mirror_folder_account(
+        &self,
+        folder_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        Ok(self
+            .db
+            .prepare_cached(&format!(
+                "SELECT f.account_id
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1 AND f.selectable = 1 AND f.origin = 'remote'
+                   AND {}",
+                super::folders::virtual_mirror_folder_sql!("f")
+            ))?
+            .query_row([folder_id], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// All selectable remote virtual mirror folder ids on `(account_id, source)`
+    /// so `SyncManager` preserves their `FolderSyncState` across quiet rounds.
+    pub(crate) fn on_demand_mirror_folder_ids(
+        &self,
+        account_id: &str,
+        source: &str,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        let mut statement = self.db.prepare(&format!(
+            "SELECT f.id
+             FROM folders f
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2
+               AND f.selectable = 1 AND f.origin = 'remote'
+               AND {}",
+            super::folders::virtual_mirror_folder_sql!("f")
+        ))?;
         Ok(statement
-            .query_map(params![account_id, source], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
+            .query_map(params![account_id, source], |row| row.get(0))?
             .collect::<Result<_, _>>()?)
     }
 
@@ -301,14 +374,32 @@ impl Storage {
         // A change that will never be sent does not count: one given up after
         // too many failures, or one on a message the server no longer has.
         // Holding the number for those would freeze it for good.
+        let overlapping = super::folders::account_uses_overlapping_label_folders(&tx, account_id)?;
+        let sibling_pending = if overlapping {
+            " OR EXISTS (
+                 SELECT 1 FROM flag_changes c
+                 JOIN messages sm ON sm.id = c.message_id
+                 JOIN messages m ON m.account_id = sm.account_id
+                      AND m.mailbox_source_id = sm.mailbox_source_id
+                      AND m.message_id_header = sm.message_id_header
+                 WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending'
+                   AND c.attempts < ?2 AND m.remote_state = 'present'
+                   AND sm.remote_state = 'present'
+                   AND COALESCE(sm.message_id_header, '') <> ''
+             )"
+        } else {
+            ""
+        };
         let waiting: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM flag_changes c JOIN messages m ON m.id = c.message_id
-                           WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending'
-                             AND c.attempts < ?2 AND m.remote_state = 'present')
-                 OR EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
-                           WHERE d.folder_id = ?1 AND m.is_read = 0)
-                 OR EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
-                           WHERE (v.folder_id = ?1 OR v.target_folder_id = ?1) AND m.is_read = 0)",
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM flag_changes c JOIN messages m ON m.id = c.message_id
+                               WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending'
+                                 AND c.attempts < ?2 AND m.remote_state = 'present')
+                     OR EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
+                               WHERE d.folder_id = ?1 AND m.is_read = 0)
+                     OR EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
+                               WHERE (v.folder_id = ?1 OR v.target_folder_id = ?1) AND m.is_read = 0){sibling_pending}"
+            ),
             params![folder_id, crate::storage::MAX_FLAG_ATTEMPTS],
             |row| row.get(0),
         )?;
@@ -658,18 +749,54 @@ impl Storage {
         // A flag with a change still waiting (or kept only on this device) is the
         // user's latest word: the server's older value must not undo it. The raw
         // `flags` list always follows the server, so the two never get mixed up.
-        let mut statement = tx.prepare(
+        let overlapping =
+            super::folders::account_uses_overlapping_label_folders(&tx, &target.account_id)?;
+        let max_attempts = crate::storage::MAX_FLAG_ATTEMPTS;
+        let (seen_guard, flagged_guard) = if overlapping {
+            (
+                format!(
+                    "(EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = messages.id AND c.flag = 'seen')
+                      OR (COALESCE(messages.message_id_header, '') <> ''
+                          AND EXISTS (SELECT 1 FROM flag_changes c
+                                      JOIN messages sm ON sm.id = c.message_id
+                                      WHERE c.flag = 'seen' AND c.state = 'pending'
+                                        AND c.attempts < {max_attempts}
+                                        AND sm.remote_state = 'present'
+                                        AND sm.account_id = messages.account_id
+                                        AND sm.mailbox_source_id = messages.mailbox_source_id
+                                        AND sm.message_id_header = messages.message_id_header)))"
+                ),
+                format!(
+                    "(EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = messages.id AND c.flag = 'flagged')
+                      OR (COALESCE(messages.message_id_header, '') <> ''
+                          AND EXISTS (SELECT 1 FROM flag_changes c
+                                      JOIN messages sm ON sm.id = c.message_id
+                                      WHERE c.flag = 'flagged' AND c.state = 'pending'
+                                        AND c.attempts < {max_attempts}
+                                        AND sm.remote_state = 'present'
+                                        AND sm.account_id = messages.account_id
+                                        AND sm.mailbox_source_id = messages.mailbox_source_id
+                                        AND sm.message_id_header = messages.message_id_header)))"
+                ),
+            )
+        } else {
+            (
+                "EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = messages.id AND c.flag = 'seen')".into(),
+                "EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = messages.id AND c.flag = 'flagged')".into(),
+            )
+        };
+        let mut statement = tx.prepare(&format!(
             "UPDATE messages SET
-                is_read = CASE WHEN EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = messages.id AND c.flag = 'seen')
+                is_read = CASE WHEN {seen_guard}
                                THEN is_read ELSE ?1 END,
-                is_flagged = CASE WHEN EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = messages.id AND c.flag = 'flagged')
+                is_flagged = CASE WHEN {flagged_guard}
                                   THEN is_flagged ELSE ?2 END,
                 flags = ?3, updated_at = ?4
              WHERE folder_id = ?5 AND uid_validity = ?6 AND uid = ?7 AND remote_state = 'present'
                AND (flags <> ?3
-                    OR (is_read <> ?1 AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = messages.id AND c.flag = 'seen'))
-                    OR (is_flagged <> ?2 AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = messages.id AND c.flag = 'flagged')))",
-        )?;
+                    OR (is_read <> ?1 AND NOT {seen_guard})
+                    OR (is_flagged <> ?2 AND NOT {flagged_guard}))"
+        ))?;
         for (uid, values) in flags {
             changed += statement.execute(params![
                 values
@@ -766,15 +893,58 @@ impl Storage {
             .query_row([], |row| row.get(0))?)
     }
 
+    fn has_pending_deletions(&self) -> Result<bool, AppError> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM message_deletions)")?
+            .query_row([], |row| row.get(0))?)
+    }
+
+    /// Accounts in `scoped_folders` that span at least two folders and connect
+    /// to an overlapping-label IMAP server.
+    fn overlapping_label_accounts_in_scope(
+        &self,
+        scoped_folders: &[ScopedFolder],
+    ) -> Result<Vec<String>, AppError> {
+        let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for folder in scoped_folders {
+            *counts.entry(folder.account_id.as_str()).or_insert(0) += 1;
+        }
+        let mut result = Vec::new();
+        for (account_id, count) in counts {
+            if count >= 2
+                && super::folders::account_uses_overlapping_label_folders(&self.db, account_id)?
+            {
+                result.push(account_id.to_owned());
+            }
+        }
+        Ok(result)
+    }
+
     pub(crate) fn list_emails(
         &self,
         validated: &ValidatedEmailQuery,
     ) -> Result<EmailPage, AppError> {
         let query = &validated.query;
         let scoped_folders = self.scoped_folders(query)?;
+        let overlapping_accounts = if query.folder_id.is_none() && query.folder_role.is_none() {
+            self.overlapping_label_accounts_in_scope(&scoped_folders)?
+        } else {
+            Vec::new()
+        };
+        let has_deletions = if overlapping_accounts.is_empty() {
+            false
+        } else {
+            self.has_pending_deletions()?
+        };
         let code_cutoff = verification_code_cutoff();
-        let (base_content, local_content, terms, snooze_scope, blocked_scope) =
-            content_filters(query, &scoped_folders, &code_cutoff)?;
+        let (base_content, local_content, terms, snooze_scope, blocked_scope) = content_filters(
+            query,
+            &scoped_folders,
+            &code_cutoff,
+            &overlapping_accounts,
+            has_deletions,
+        )?;
         if scoped_folders.is_empty() {
             return Ok(EmailPage {
                 items: Vec::new(),
@@ -1290,9 +1460,24 @@ impl Storage {
         limit: u32,
     ) -> Result<EmailSelection, AppError> {
         let scoped_folders = self.scoped_folders(query)?;
+        let overlapping_accounts = if query.folder_id.is_none() && query.folder_role.is_none() {
+            self.overlapping_label_accounts_in_scope(&scoped_folders)?
+        } else {
+            Vec::new()
+        };
+        let has_deletions = if overlapping_accounts.is_empty() {
+            false
+        } else {
+            self.has_pending_deletions()?
+        };
         let code_cutoff = verification_code_cutoff();
-        let (base_content, local_content, _, snooze_scope, blocked_scope) =
-            content_filters(query, &scoped_folders, &code_cutoff)?;
+        let (base_content, local_content, _, snooze_scope, blocked_scope) = content_filters(
+            query,
+            &scoped_folders,
+            &code_cutoff,
+            &overlapping_accounts,
+            has_deletions,
+        )?;
         if scoped_folders.is_empty() {
             return Ok(EmailSelection {
                 items: Vec::new(),
@@ -1646,12 +1831,16 @@ impl Storage {
             false
         } else {
             self.db.query_row(
-                "SELECT EXISTS(
-                   SELECT 1 FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-                   LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
-                   WHERE f.account_id = ?1 AND f.selectable = 1 AND f.origin = 'remote'
-                     AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
-                     AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
+                &format!(
+                    "SELECT EXISTS(
+                       SELECT 1 FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                       LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
+                       WHERE f.account_id = ?1 AND f.selectable = 1 AND f.origin = 'remote'
+                         AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
+                         AND NOT {}
+                         AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
+                    super::folders::virtual_mirror_folder_sql!("f")
+                ),
                 [&own.account_id],
                 |row| row.get(0),
             )?
@@ -1767,13 +1956,19 @@ impl Storage {
             false
         } else {
             self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM folders f
-                   JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-                   LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
-                   WHERE f.account_id = ?1 AND f.selectable = 1 AND f.origin = 'remote'
-                     AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
-                     AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
-                [&own.account_id], |row| row.get(0))?
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM folders f
+                       JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                       LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
+                       WHERE f.account_id = ?1 AND f.selectable = 1 AND f.origin = 'remote'
+                         AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
+                         AND NOT {}
+                         AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
+                    super::folders::virtual_mirror_folder_sql!("f")
+                ),
+                [&own.account_id],
+                |row| row.get(0),
+            )?
         };
         Ok(ConversationPage {
             messages,
@@ -2468,6 +2663,8 @@ fn content_filters(
     query: &EmailListQuery,
     scoped_folders: &[ScopedFolder],
     code_cutoff: &str,
+    overlapping_accounts: &[String],
+    has_deletions: bool,
 ) -> Result<
     (
         ScopeFilter,
@@ -2634,7 +2831,88 @@ fn content_filters(
         filter.add("m.received_at < ?", before.clone());
         local.add("o.accepted_at < ?", before.clone());
     }
+    if query.folder_id.is_none()
+        && query.folder_role.is_none()
+        && !overlapping_accounts.is_empty()
+        && snooze_scope != SnoozeScope::Only
+    {
+        collapse_overlapping_label_copies(
+            query,
+            overlapping_accounts,
+            terms.as_ref(),
+            has_deletions,
+            &mut filter,
+        )?;
+    }
     Ok((filter, local, terms, snooze_scope, blocked_scope))
+}
+
+/// Picks one canonical folder per `(account_id, mailbox_source_id, message_id_header)`
+/// across overlapping-label folders before pagination, per-folder limits, and
+/// select-all. Mutable states (`is_read`, `is_flagged`, `archived`, `snoozed`)
+/// are deliberately excluded from winner selection so acting on the canonical
+/// copy never falls through to a stale sibling label copy; full-text `terms`
+/// are included so a body indexed on only one label copy still matches.
+fn collapse_overlapping_label_copies(
+    query: &EmailListQuery,
+    overlapping_accounts: &[String],
+    terms: Option<&super::search_index::SearchTerms>,
+    has_deletions: bool,
+    filter: &mut ScopeFilter,
+) -> Result<(), AppError> {
+    let cf_scope = ScopeFilter::new_aliased(query, "cf")?;
+    let account_marks = vec!["?"; overlapping_accounts.len()].join(",");
+    let (terms_clause, term_values) = match terms {
+        Some(terms) => {
+            let (subquery, values) = terms.email_ids_subquery();
+            (format!(" AND cm.id IN ({subquery})"), values)
+        }
+        None => (String::new(), Vec::new()),
+    };
+    let deletion_guard = if has_deletions {
+        "NOT EXISTS (
+             SELECT 1 FROM message_deletions d
+             JOIN messages dm ON dm.id = d.message_id
+             LEFT JOIN folders df ON df.id = d.folder_id
+             WHERE dm.account_id = m.account_id
+               AND dm.mailbox_source_id = m.mailbox_source_id
+               AND dm.message_id_header = m.message_id_header
+               AND COALESCE(df.role, '') <> 'trash'
+         ) AND "
+    } else {
+        ""
+    };
+    let all_mail_sql = super::folders::all_mail_folder_sql!("cf");
+    filter.clauses.push(format!(
+        "(COALESCE(m.message_id_header, '') = '' OR m.account_id NOT IN ({account_marks}) OR (
+             {deletion_guard}f.id = (
+                 SELECT cf.id
+                 FROM messages cm
+                 JOIN accounts ca ON ca.id = cm.account_id AND ca.mailbox_source_id = cm.mailbox_source_id
+                 JOIN folders cf ON cf.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = cm.id), cm.folder_id)
+                      AND cf.account_id = cm.account_id AND cf.mailbox_source_id = cm.mailbox_source_id
+                 WHERE cm.account_id = m.account_id
+                   AND cm.message_id_header = m.message_id_header
+                   AND cm.remote_state = 'present'
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = cm.id)
+                   AND {scope_sql}{terms_clause}
+                 ORDER BY CASE
+                     WHEN cf.role = 'inbox' THEN 0
+                     WHEN cf.role = 'sent' THEN 3
+                     WHEN {all_mail_sql} THEN 2
+                     ELSE 1
+                 END, cf.id
+                 LIMIT 1
+             )
+         ))",
+        scope_sql = cf_scope.sql(),
+    ));
+    filter
+        .values
+        .extend(overlapping_accounts.iter().cloned().map(Value::from));
+    filter.values.extend(cf_scope.values);
+    filter.values.extend(term_values);
+    Ok(())
 }
 
 fn is_focused_main(
@@ -2675,8 +2953,12 @@ impl ScopeFilter {
     }
 
     fn new(query: &EmailListQuery) -> Result<Self, AppError> {
+        Self::new_aliased(query, "f")
+    }
+
+    fn new_aliased(query: &EmailListQuery, alias: &str) -> Result<Self, AppError> {
         let mut result = Self {
-            clauses: vec!["f.selectable = 1".into()],
+            clauses: vec![format!("{alias}.selectable = 1")],
             values: vec![],
         };
         if let Some(accounts) = &query.account_ids {
@@ -2684,7 +2966,7 @@ impl ScopeFilter {
                 result.clauses.push("0 = 1".into());
             } else {
                 result.clauses.push(format!(
-                    "f.account_id IN ({})",
+                    "{alias}.account_id IN ({})",
                     vec!["?"; accounts.len()].join(",")
                 ));
                 result
@@ -2693,15 +2975,25 @@ impl ScopeFilter {
             }
         }
         if let Some(folder) = &query.folder_id {
-            result.add("f.id = ?", folder.clone());
+            result.add(&format!("{alias}.id = ?"), folder.clone());
+        } else {
+            result.clauses.push(format!(
+                "NOT EXISTS (SELECT 1 FROM json_each({alias}.attributes) WHERE lower(value) IN ('\\flagged', '\\starred', '\\important'))"
+            ));
         }
         if let Some(role) = query.folder_role {
             let role = encode(&role)?;
-            result.add("f.role = ?", role.trim_matches('"').to_owned());
+            result.add(
+                &format!("{alias}.role = ?"),
+                role.trim_matches('"').to_owned(),
+            );
         }
         for role in &query.exclude_folder_roles {
             let role = encode(role)?;
-            result.add("f.role <> ?", role.trim_matches('"').to_owned());
+            result.add(
+                &format!("{alias}.role <> ?"),
+                role.trim_matches('"').to_owned(),
+            );
         }
         Ok(result)
     }

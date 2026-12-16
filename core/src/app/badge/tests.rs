@@ -22,6 +22,8 @@ fn folder(account: &str, role: FolderRole, unread: u32, known: bool) -> Folder {
         origin: crate::mail::FolderOrigin::Remote,
         no_inferiors: false,
         system_protected: false,
+        virtual_summary: false,
+        on_demand_sync: false,
     }
 }
 

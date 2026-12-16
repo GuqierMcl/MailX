@@ -56,11 +56,13 @@ mod tests {
     fn registry_requires_the_exact_imap_endpoint() {
         let qq = for_imap_host("imap.qq.com");
         assert_eq!(for_imap_host("IMAP.QQ.COM").policy_key(), qq.policy_key());
+        assert!(!qq.uses_overlapping_label_folders());
         for host in ["imap.gmail.com", "IMAP.GMAIL.COM", "imap.googlemail.com"] {
             let gmail = for_imap_host(host);
             assert_eq!(gmail.policy_key(), STANDARD.policy_key(), "{host}");
             assert!(gmail.folder_delete_preserves_messages(), "{host}");
             assert!(gmail.is_protected_namespace_folder("[Gmail]"), "{host}");
+            assert!(gmail.uses_overlapping_label_folders(), "{host}");
         }
         for host in [
             "imap.example.com",
@@ -79,6 +81,7 @@ mod tests {
             assert!(policy.extra_header_fields().is_empty(), "{host}");
             assert!(!policy.folder_delete_preserves_messages(), "{host}");
             assert!(!policy.is_protected_namespace_folder("[Gmail]"), "{host}");
+            assert!(!policy.uses_overlapping_label_folders(), "{host}");
         }
     }
 

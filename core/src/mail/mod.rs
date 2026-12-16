@@ -133,6 +133,18 @@ pub struct Folder {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub system_protected: bool,
+    /// `true` when the server marks this folder as a virtual summary view
+    /// (`\All`, `\Flagged`, `\Important`), so its unread count must not be
+    /// added to parent or account totals or shown as a folder unread badge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub virtual_summary: bool,
+    /// `true` when the folder is a virtual mirror (`\Flagged`, `\Important`)
+    /// skipped during automatic background polling and synced on demand when
+    /// opened directly.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub on_demand_sync: bool,
 }
 
 /// How messages inside a deleted folder should be handled.

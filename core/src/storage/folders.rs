@@ -27,11 +27,76 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// SQL predicate matching folders tagged by IMAP SPECIAL-USE / XLIST as
+/// virtual mirror views (`\Flagged`, `\Starred`, `\Important`). These folders
+/// are skipped by automatic background polling and cross-folder queries, and
+/// synced on demand when opened directly.
+macro_rules! virtual_mirror_folder_sql {
+    ($alias:expr) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM json_each(",
+            $alias,
+            ".attributes) WHERE lower(value) IN ('\\flagged', '\\starred', '\\important'))"
+        )
+    };
+}
+pub(super) use virtual_mirror_folder_sql;
+
+/// SQL predicate matching folders tagged as `\All` / `\AllMail`.
+macro_rules! all_mail_folder_sql {
+    ($alias:expr) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM json_each(",
+            $alias,
+            ".attributes) WHERE lower(value) IN ('\\all', '\\allmail'))"
+        )
+    };
+}
+pub(super) use all_mail_folder_sql;
+
+/// SQL predicate matching all virtual summary folders (`\All`, `\AllMail`,
+/// `\Flagged`, `\Starred`, `\Important`) whose unread counts mirror other
+/// folders and must not inflate parent or account unread totals.
+macro_rules! virtual_summary_folder_sql {
+    ($alias:expr) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM json_each(",
+            $alias,
+            ".attributes) WHERE lower(value) IN ('\\all', '\\allmail', '\\flagged', '\\starred', '\\important'))"
+        )
+    };
+}
+pub(super) use virtual_summary_folder_sql;
+
 fn has_no_inferiors_attr(attributes_json: &str) -> bool {
     decode::<Vec<String>>(attributes_json)
         .unwrap_or_default()
         .iter()
         .any(|attr| attr.eq_ignore_ascii_case("\\Noinferiors"))
+}
+
+pub(super) fn has_virtual_mirror_attr(attributes_json: &str) -> bool {
+    decode::<Vec<String>>(attributes_json)
+        .unwrap_or_default()
+        .iter()
+        .any(|attr| {
+            attr.eq_ignore_ascii_case("\\Flagged")
+                || attr.eq_ignore_ascii_case("\\Starred")
+                || attr.eq_ignore_ascii_case("\\Important")
+        })
+}
+
+pub(super) fn has_virtual_summary_attr(attributes_json: &str) -> bool {
+    decode::<Vec<String>>(attributes_json)
+        .unwrap_or_default()
+        .iter()
+        .any(|attr| {
+            attr.eq_ignore_ascii_case("\\All")
+                || attr.eq_ignore_ascii_case("\\AllMail")
+                || attr.eq_ignore_ascii_case("\\Flagged")
+                || attr.eq_ignore_ascii_case("\\Starred")
+                || attr.eq_ignore_ascii_case("\\Important")
+        })
 }
 
 fn compute_folder_flags(
@@ -42,11 +107,14 @@ fn compute_folder_flags(
     delimiter: Option<&str>,
     attributes_json: &str,
     imap_host: Option<&str>,
-) -> (bool, bool) {
+) -> (bool, bool, bool, bool) {
     let protected_namespace = origin == FolderOrigin::Remote
         && backend == Some(MailBackend::ImapSmtp)
         && providers::for_imap_host(imap_host.unwrap_or(""))
             .is_protected_namespace_folder(remote_name);
+    let virtual_summary =
+        origin == FolderOrigin::Remote && has_virtual_summary_attr(attributes_json);
+    let on_demand_sync = origin == FolderOrigin::Remote && has_virtual_mirror_attr(attributes_json);
     let no_inferiors = match origin {
         FolderOrigin::Local => role == FolderRole::Trash || backend == Some(MailBackend::Pop3),
         FolderOrigin::Remote => match backend {
@@ -61,7 +129,12 @@ fn compute_folder_flags(
             Some(MailBackend::Local) | None => role == FolderRole::Trash,
         },
     };
-    (no_inferiors, protected_namespace)
+    (
+        no_inferiors,
+        protected_namespace,
+        virtual_summary,
+        on_demand_sync,
+    )
 }
 
 fn imap_host_for_account(conn: &Connection, account_id: &str) -> Result<Option<String>, AppError> {
@@ -71,6 +144,24 @@ fn imap_host_for_account(conn: &Connection, account_id: &str) -> Result<Option<S
         )?
         .query_row([account_id], |row| row.get(0))
         .optional()?)
+}
+
+/// Whether `account_id` connects to an IMAP server whose folders represent
+/// overlapping labels over a single underlying message store.
+pub(super) fn account_uses_overlapping_label_folders(
+    conn: &Connection,
+    account_id: &str,
+) -> Result<bool, AppError> {
+    let backend = match Storage::account_backend_in(conn, account_id) {
+        Ok(profile) => profile.backend,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if backend != MailBackend::ImapSmtp {
+        return Ok(false);
+    }
+    let host = imap_host_for_account(conn, account_id)?;
+    Ok(host.is_some_and(|h| providers::for_imap_host(&h).uses_overlapping_label_folders()))
 }
 
 /// Validates a single folder display name segment for remote folder creation
@@ -353,15 +444,16 @@ impl Storage {
                 let remote_name: String = row.get(10)?;
                 let delimiter: Option<String> = row.get(11)?;
                 let attributes_json: String = row.get(12)?;
-                let (no_inferiors, system_protected) = compute_folder_flags(
-                    backend,
-                    origin,
-                    role,
-                    &remote_name,
-                    delimiter.as_deref(),
-                    &attributes_json,
-                    imap_host.as_deref(),
-                );
+                let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
+                    compute_folder_flags(
+                        backend,
+                        origin,
+                        role,
+                        &remote_name,
+                        delimiter.as_deref(),
+                        &attributes_json,
+                        imap_host.as_deref(),
+                    );
                 Ok((
                     Folder {
                         id: row.get(0)?,
@@ -380,6 +472,8 @@ impl Storage {
                         origin,
                         no_inferiors,
                         system_protected,
+                        virtual_summary,
+                        on_demand_sync,
                     },
                     row.get(8)?,
                 ))
@@ -638,7 +732,7 @@ impl Storage {
                     return Err(AppError::validation("folder.name"));
                 }
                 let role = role_from_text(&role_str);
-                let (no_inferiors, _) = compute_folder_flags(
+                let (no_inferiors, _, _, _) = compute_folder_flags(
                     Some(backend),
                     FolderOrigin::Remote,
                     role,
@@ -1521,15 +1615,16 @@ fn read_remote_folder(
             let remote_name: String = row.get(9)?;
             let delimiter: Option<String> = row.get(10)?;
             let attributes_json: String = row.get(11)?;
-            let (no_inferiors, system_protected) = compute_folder_flags(
-                Some(backend),
-                FolderOrigin::Remote,
-                role,
-                &remote_name,
-                delimiter.as_deref(),
-                &attributes_json,
-                imap_host,
-            );
+            let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
+                compute_folder_flags(
+                    Some(backend),
+                    FolderOrigin::Remote,
+                    role,
+                    &remote_name,
+                    delimiter.as_deref(),
+                    &attributes_json,
+                    imap_host,
+                );
             Ok(Folder {
                 id: row.get(0)?,
                 account_id: row.get(1)?,
@@ -1547,6 +1642,8 @@ fn read_remote_folder(
                 snoozed_unread_count: None,
                 no_inferiors,
                 system_protected,
+                virtual_summary,
+                on_demand_sync,
             })
         },
     )
@@ -1645,6 +1742,24 @@ mod tests {
                         &["\\All"],
                     ),
                     record(
+                        "[Gmail]/Starred",
+                        Some("[Gmail]"),
+                        "Starred",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &["\\Flagged"],
+                    ),
+                    record(
+                        "[Gmail]/Important",
+                        Some("[Gmail]"),
+                        "Important",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &["\\Important"],
+                    ),
+                    record(
                         "Work",
                         None,
                         "Work",
@@ -1671,10 +1786,20 @@ mod tests {
         let gmail_root = by_name("[Gmail]");
         assert!(gmail_root.system_protected);
         assert!(gmail_root.no_inferiors);
+        assert!(!gmail_root.virtual_summary);
         assert!(by_name("All Mail").system_protected);
+        assert!(by_name("All Mail").virtual_summary);
+        assert!(!by_name("All Mail").on_demand_sync);
+        assert!(by_name("Starred").virtual_summary);
+        assert!(by_name("Starred").on_demand_sync);
+        assert!(by_name("Important").virtual_summary);
+        assert!(by_name("Important").on_demand_sync);
+        assert!(!by_name("INBOX").virtual_summary);
+        assert!(!by_name("INBOX").on_demand_sync);
         assert!(by_name("2026").no_inferiors);
         assert!(!by_name("Work").no_inferiors);
         assert!(!by_name("Work").system_protected);
+        assert!(!by_name("Work").virtual_summary);
 
         // Cannot create under [Gmail] or \Noinferiors, nor rename/delete [Gmail].
         assert_eq!(
