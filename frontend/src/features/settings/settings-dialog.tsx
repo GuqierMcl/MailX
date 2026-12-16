@@ -202,7 +202,13 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               {section === 'ai' && <AiPane client={client} assistantChat onNavigate={selectSection} />}
               {section === 'mcp' && <McpPane client={client} />}
               {section === 'syncBackup' && <SyncBackupPane client={client} />}
-              {section === 'about' && <AboutPane client={client} onReplayOnboarding={onReplayOnboarding} />}
+              {section === 'about' && (
+                <AboutPane
+                  client={client}
+                  onReplayOnboarding={onReplayOnboarding}
+                  onOpenDiagnostics={supports('diagnosticLogs') ? () => selectSection('diagnostics') : undefined}
+                />
+              )}
             </div>
           </main>
           <footer className="min-w-0 bg-sidebar px-2.5 pt-2 pb-3 md:col-start-1 md:row-start-2">

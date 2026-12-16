@@ -71,6 +71,10 @@
       "title": "Replay welcome guide",
       "description": "Open the first-run welcome and setup guide"
     },
+    "diagnostics": {
+      "title": "Diagnostic logs",
+      "description": "Review recorded errors and export them when reporting a problem"
+    },
     "external": "Opens in your system browser",
     "openFailed": "Could not open the link",
     "openFailedHint": "Copy the link and open it in your browser.",

@@ -15,7 +15,11 @@ const PROJECT_LINKS = [
   { key: 'releases', url: 'https://github.com/GuqierMcl/MailX/releases', icon: News01Icon },
 ] as const
 
-export function AboutPane({ client, onReplayOnboarding }: { client: MailxClient; onReplayOnboarding?: () => void }) {
+export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
+  client: MailxClient
+  onReplayOnboarding?: () => void
+  onOpenDiagnostics?: () => void
+}) {
   const { t } = useTranslation('settings')
   const id = useId()
 
@@ -48,6 +52,22 @@ export function AboutPane({ client, onReplayOnboarding }: { client: MailxClient;
         </div>
         <span id={`${id}-external`} className="sr-only">{t('aboutPage.external')}</span>
       </section>
+      {onOpenDiagnostics && (
+        <div className={`${SETTINGS_CARD_CLASS} px-2 py-1.5`}>
+          <button
+            type="button"
+            onClick={onOpenDiagnostics}
+            className="flex min-h-14 w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            <HugeiconsIcon icon={Bug01Icon} size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-sm font-medium">{t('aboutPage.diagnostics.title')}</span>
+              <span className="text-xs text-muted-foreground">{t('aboutPage.diagnostics.description')}</span>
+            </span>
+            <HugeiconsIcon icon={ArrowRight01Icon} size={16} className="shrink-0 text-muted-foreground/70" aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {onReplayOnboarding && (
         <div className={`${SETTINGS_CARD_CLASS} px-2 py-1.5`}>
           <button

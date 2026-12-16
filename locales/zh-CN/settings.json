@@ -70,6 +70,10 @@
       "title": "重新体验欢迎引导",
       "description": "打开首次使用时的欢迎与配置向导"
     },
+    "diagnostics": {
+      "title": "诊断日志",
+      "description": "查看运行中记录的报错并导出，方便反馈问题"
+    },
     "external": "在系统浏览器中打开",
     "openFailed": "无法打开链接",
     "openFailedHint": "可以复制链接，在浏览器中打开。",
