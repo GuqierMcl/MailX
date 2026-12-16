@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { matchShortcut, SHORTCUT_GROUPS, SHORTCUTS } from './shortcuts'
+import {
+  matchForwardedSingleKey,
+  matchNavigationKey,
+  matchShortcut,
+  navigationInputBlocked,
+  SHORTCUT_GROUPS,
+  SHORTCUTS,
+} from './shortcuts'
 
 /** A keydown sent from `target` (the body by default), as the window listener sees it. */
 function press(key: string, init: KeyboardEventInit = {}, target: Element = document.body) {
@@ -30,6 +37,8 @@ describe('shortcut definitions', () => {
     }
     const matched = SHORTCUTS.flatMap((item) => item.match ?? [])
     expect(new Set(matched).size).toBe(matched.length)
+    const ids = SHORTCUTS.map((item) => item.id)
+    expect(new Set(ids).size).toBe(ids.length)
   })
 })
 
@@ -123,5 +132,47 @@ describe('matchShortcut', () => {
     document.body.addEventListener('keydown', listener)
     expect(press('e')).toBeNull()
     document.body.removeEventListener('keydown', listener)
+  })
+})
+
+describe('navigation shortcuts and input guards', () => {
+  it('matches BrowserBack/Forward universally and platform-specific back/forward combos', () => {
+    const base = { altKey: false, metaKey: false, ctrlKey: false, shiftKey: false }
+    expect(matchNavigationKey({ ...base, key: 'BrowserBack' }, false)).toBe('back')
+    expect(matchNavigationKey({ ...base, key: 'BrowserForward' }, true)).toBe('forward')
+    expect(matchNavigationKey({ ...base, key: 'ArrowLeft', altKey: true }, false)).toBe('back')
+    expect(matchNavigationKey({ ...base, key: 'ArrowRight', altKey: true }, false)).toBe('forward')
+    expect(matchNavigationKey({ ...base, key: 'ArrowLeft', altKey: true }, true)).toBeNull()
+    expect(matchNavigationKey({ ...base, key: '[', metaKey: true }, true)).toBe('back')
+    expect(matchNavigationKey({ ...base, key: ']', metaKey: true }, true)).toBe('forward')
+    expect(matchNavigationKey({ ...base, key: '[', metaKey: true }, false)).toBeNull()
+    expect(matchNavigationKey({ ...base, key: '[', metaKey: true, shiftKey: true }, true)).toBeNull()
+  })
+
+  it('rejects modifiers and arrow/Enter keys in matchForwardedSingleKey', () => {
+    expect(matchForwardedSingleKey({ key: 'e', shiftKey: false })).toBe('archive')
+    expect(matchForwardedSingleKey({ key: 'e', shiftKey: false, ctrlKey: true })).toBeNull()
+    expect(matchForwardedSingleKey({ key: 'e', shiftKey: false, metaKey: true })).toBeNull()
+    expect(matchForwardedSingleKey({ key: 'e', shiftKey: false, altKey: true })).toBeNull()
+    expect(matchForwardedSingleKey({ key: 'Enter', shiftKey: false })).toBeNull()
+    expect(matchForwardedSingleKey({ key: 'ArrowDown', shiftKey: false })).toBeNull()
+    expect(matchForwardedSingleKey({ key: '#', shiftKey: true })).toBe('delete')
+    expect(matchForwardedSingleKey({ key: '?', shiftKey: true })).toBe('help')
+  })
+
+  it('blocks text fields, text nodes inside editable elements, IME composition, and open layers', () => {
+    const host = mount('<input id="i" /><div contenteditable="true"><span id="ce">hello</span></div>')
+    const input = host.querySelector('#i')!
+    const textNode = host.querySelector('#ce')!.firstChild!
+    expect(navigationInputBlocked({ target: input })).toBe(true)
+    expect(navigationInputBlocked({ target: textNode })).toBe(true)
+    expect(navigationInputBlocked({ isComposing: true })).toBe(true)
+    expect(navigationInputBlocked({ keyCode: 229 })).toBe(true)
+    expect(navigationInputBlocked({ defaultPrevented: true })).toBe(true)
+    expect(navigationInputBlocked({ defaultPrevented: true }, { ignoreDefaultPrevented: true })).toBe(false)
+    const menu = mount('<div role="menu"></div>')
+    expect(navigationInputBlocked({ target: document.body })).toBe(true)
+    menu.remove()
+    expect(navigationInputBlocked({ target: document.body })).toBe(false)
   })
 })

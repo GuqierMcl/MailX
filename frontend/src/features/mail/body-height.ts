@@ -115,6 +115,21 @@ export type BodyImageOpenPayload = {
   items: BodyImageGalleryItem[]
 }
 
+export type BodyNavigationDirection = 'back' | 'forward'
+
+export type BodyForwardedKeyPayload = {
+  key: string
+  shiftKey: boolean
+  altKey: boolean
+  metaKey: boolean
+  ctrlKey: boolean
+}
+
+export type BodyInputHandler = {
+  onNavigate?: (direction: BodyNavigationDirection) => void
+  onKey?: (payload: BodyForwardedKeyPayload) => void
+}
+
 export type BodyFrameHandlers = {
   onHeight?: (payload: BodyHeightPayload) => void
   onFocus?: () => void
@@ -151,6 +166,35 @@ export function postBodySelectAll(target: Window | null | undefined) {
 const handlers = new WeakMap<MessageEventSource, BodyFrameHandlers>()
 const registeredEntries = new Set<BodyFrameHandlers>()
 const extraMenuDismissers = new Set<() => void>()
+const bodyInputHandlers = new Set<BodyInputHandler>()
+
+const ALLOWED_UNMODIFIED_FORWARDED_KEYS = new Set([
+  'Escape', 'Delete', 'Backspace',
+  'j', 'k', 'o', 'e', 'b', 'l', 'v', 's', 'u', 'r', 'a', 'f',
+  'J', 'K', 'O', 'E', 'B', 'L', 'V', 'S', 'U', 'R', 'A', 'F',
+])
+const ALLOWED_SHIFT_OPTIONAL_FORWARDED_KEYS = new Set(['/', '?', '#'])
+
+function isAllowedForwardedKey(payload: BodyForwardedKeyPayload): boolean {
+  const { key, shiftKey, altKey, metaKey, ctrlKey } = payload
+  if (ctrlKey) return false
+  if (key === 'ArrowLeft' || key === 'ArrowRight') {
+    return altKey && !metaKey && !shiftKey
+  }
+  if (key === '[' || key === ']') {
+    return metaKey && !altKey && !shiftKey
+  }
+  if (altKey || metaKey) return false
+  if (ALLOWED_SHIFT_OPTIONAL_FORWARDED_KEYS.has(key)) return true
+  return !shiftKey && ALLOWED_UNMODIFIED_FORWARDED_KEYS.has(key)
+}
+
+export function registerBodyInputHandler(handler: BodyInputHandler): () => void {
+  bodyInputHandlers.add(handler)
+  return () => {
+    bodyInputHandlers.delete(handler)
+  }
+}
 
 export function registerBodyMenuDismisser(dismiss: () => void): () => void {
   extraMenuDismissers.add(dismiss)
@@ -238,6 +282,30 @@ function onWindowMessage(event: MessageEvent) {
   }
   if (data.type === 'mailx:body-dismiss-menu') {
     dismissAllBodyMenus()
+    return
+  }
+  if (data.type === 'mailx:body-navigate') {
+    const direction = data.direction
+    if (direction !== 'back' && direction !== 'forward') return
+    for (const inputHandler of bodyInputHandlers) {
+      inputHandler.onNavigate?.(direction)
+    }
+    return
+  }
+  if (data.type === 'mailx:body-key') {
+    const key = data.key
+    if (typeof key !== 'string') return
+    const payload: BodyForwardedKeyPayload = {
+      key,
+      shiftKey: data.shiftKey === true,
+      altKey: data.altKey === true,
+      metaKey: data.metaKey === true,
+      ctrlKey: data.ctrlKey === true,
+    }
+    if (!isAllowedForwardedKey(payload)) return
+    for (const inputHandler of bodyInputHandlers) {
+      inputHandler.onKey?.(payload)
+    }
     return
   }
   if (data.type === 'mailx:body-context-menu') {
