@@ -1,9 +1,11 @@
 //! Pure MIME decoding and HTML preparation. This module never fetches resources.
 //!
-//! The parser can materialize the complete (at most 100 MiB) MIME message and
+//! The parser can materialize the complete (at most 1 GiB) MIME message and
 //! decoded parts before we retain 20 MiB of each body representation. The latter
-//! is a retained-content limit, not a process-memory limit. HTML parsing likewise
-//! has an input-byte budget rather than a claimed parser node-allocation limit.
+//! is a retained-content limit, not a process-memory limit. The raw MIME ceiling
+//! is a protective ceiling only: a message near it can need several times its own
+//! size while it is parsed, decoded and written. HTML parsing likewise has an
+//! input-byte budget rather than a claimed parser node-allocation limit.
 use std::fmt;
 
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
@@ -48,7 +50,10 @@ pub(crate) use images::{
 };
 
 pub const SANITIZER_VERSION: u32 = 9;
-pub const MAX_MESSAGE_BYTES: usize = 100 * 1024 * 1024;
+/// Protective ceiling for one raw MIME message. It is high enough for mail
+/// carrying large attachments, not a product feature limit; see
+/// docs/architecture/storage-search.md.
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_MIME_DEPTH: usize = 30;
 pub const MAX_INLINE_IMAGE_BYTES: usize = 50 * 1024 * 1024;
@@ -390,8 +395,15 @@ fn part_filename(part: &mail_parser::MessagePart<'_>, mime_type: &str) -> Option
         .map(|name| crate::mail::filename::repair_folded_extension(name, mime_type))
 }
 
+/// Whether one raw MIME message fits the protective size ceiling. Kept separate
+/// from [`parse`] so rejection can be checked without materializing a slice of
+/// that size in tests.
+pub(crate) fn message_size_within_limit(len: usize) -> bool {
+    len <= MAX_MESSAGE_BYTES
+}
+
 pub(crate) fn parse(raw: &[u8]) -> Result<Message<'_>, RenderError> {
-    if raw.len() > MAX_MESSAGE_BYTES {
+    if !message_size_within_limit(raw.len()) {
         return Err(RenderError::TooLarge);
     }
     let message = MessageParser::default()

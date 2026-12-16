@@ -395,7 +395,7 @@ async fn rejects_repeated_bodies_and_extra_fetches_other_than_flag_updates() {
 async fn rejects_huge_literal_declarations_without_reading_the_payload() {
     for declaration in [
         (MAX_MESSAGE_BYTES + 1).to_string(),
-        "536870912".into(),
+        (MAX_MESSAGE_BYTES + 512 * 1024 * 1024).to_string(),
         "99999999999999999999999999999999999".into(),
     ] {
         let (mut client, server) = tokio::io::duplex(1024);
@@ -504,7 +504,7 @@ fn literals_inside_quotes_are_not_interpreted_as_lengths() {
 }
 
 #[test]
-fn timeout_budget_grows_from_thirty_seconds_to_ten_minutes() {
+fn timeout_budget_grows_from_thirty_seconds_to_thirty_minutes() {
     assert_eq!(COMMAND_TIMEOUT, Duration::from_secs(30));
     assert_eq!(body_timeout(Some(0)), COMMAND_TIMEOUT);
     assert_eq!(body_timeout(Some(30 * 64 * 1024)), COMMAND_TIMEOUT);
@@ -516,7 +516,10 @@ fn timeout_budget_grows_from_thirty_seconds_to_ten_minutes() {
         body_timeout(Some(120 * 64 * 1024)),
         Duration::from_secs(120)
     );
-    assert_eq!(body_timeout(Some(100 * 1024 * 1024)), MAX_BODY_TIMEOUT);
+    assert_eq!(
+        body_timeout(Some(MAX_MESSAGE_BYTES as u64)),
+        MAX_BODY_TIMEOUT
+    );
     assert_eq!(body_timeout(Some(u64::MAX)), MAX_BODY_TIMEOUT);
     assert_eq!(body_timeout(None), MAX_BODY_TIMEOUT);
 }
@@ -599,8 +602,11 @@ async fn malicious_literal_after_examine_is_not_lost_in_library_read_ahead() {
         server
             .get_mut()
             .write_all(
-                format!("* OK [UIDVALIDITY 123]\r\n{tag} OK [READ-ONLY]\r\n* 7 FETCH (UID 42 BODY[] {{536870912}}\r\n")
-                    .as_bytes(),
+                format!(
+                    "* OK [UIDVALIDITY 123]\r\n{tag} OK [READ-ONLY]\r\n* 7 FETCH (UID 42 BODY[] {{{}}}\r\n",
+                    MAX_MESSAGE_BYTES + 1
+                )
+                .as_bytes(),
             )
             .await
             .unwrap();
@@ -625,7 +631,9 @@ async fn malicious_literal_during_authentication_is_rejected_before_allocation()
         command(&mut server, "LOGIN").await;
         server
             .get_mut()
-            .write_all(b"* 7 FETCH (UID 42 BODY[] {536870912}\r\n")
+            .write_all(
+                format!("* 7 FETCH (UID 42 BODY[] {{{}}}\r\n", MAX_MESSAGE_BYTES + 1).as_bytes(),
+            )
             .await
             .unwrap();
         std::future::pending::<()>().await;
@@ -648,7 +656,9 @@ async fn malicious_literal_during_examine_retains_the_size_failure_code() {
         command(&mut server, "EXAMINE").await;
         server
             .get_mut()
-            .write_all(b"* 7 FETCH (UID 42 BODY[] {536870912}\r\n")
+            .write_all(
+                format!("* 7 FETCH (UID 42 BODY[] {{{}}}\r\n", MAX_MESSAGE_BYTES + 1).as_bytes(),
+            )
             .await
             .unwrap();
         std::future::pending::<()>().await;
@@ -707,7 +717,7 @@ async fn fetch_timeout_uses_the_extended_size_budget() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn unknown_size_has_a_ten_minute_hard_timeout() {
+async fn unknown_size_has_a_thirty_minute_hard_timeout() {
     let (client, server) = tokio::io::duplex(16 * 1024);
     let server = tokio::spawn(async move {
         let mut server = BufReader::new(server);

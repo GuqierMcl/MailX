@@ -245,13 +245,18 @@ impl AsyncWrite for ReceiveStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mail::render::MAX_MESSAGE_BYTES;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+
+    fn over_limit_literal() -> String {
+        format!("{{{}}}", MAX_MESSAGE_BYTES + 1)
+    }
 
     #[tokio::test]
     async fn gate_never_exposes_an_overlimit_literal_header() {
         let (client, mut server) = tokio::io::duplex(1024);
         server
-            .write_all(b"* 7 FETCH (UID 42 BODY[] {536870912}\r\n")
+            .write_all(format!("* 7 FETCH (UID 42 BODY[] {}\r\n", over_limit_literal()).as_bytes())
             .await
             .unwrap();
         let guard = ReceiveGuard::default();
@@ -266,7 +271,7 @@ mod tests {
     async fn unsolicited_literal_outside_parentheses_cannot_bypass_the_gate() {
         let (client, mut server) = tokio::io::duplex(1024);
         server
-            .write_all(b"* LIST () \"/\" {536870912}\r\n")
+            .write_all(format!("* LIST () \"/\" {}\r\n", over_limit_literal()).as_bytes())
             .await
             .unwrap();
         let guard = ReceiveGuard::default();

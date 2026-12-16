@@ -294,7 +294,7 @@ needs_server = capabilities.supports_server_delete
    - 本机容器固定 `mailbox_source_id = 'local'`、无凭据与网络连接、不建 `role = 'inbox'`（预置不可删的 `Trash`，可选 `Archive`/`Other`），天然不污染统一收件箱与未读角标；MCP 按 `AccountScope` 独立控制。
    - 在无发信能力账号中回复/转发时，草稿 `account_id` 按优先级路由：前端显式指定 > 源邮件 `To`/`Cc` 命中的本机发信身份 > 默认发信账号 > 首个可发信账号；无可用账号时明确报错。
 7. **导入批处理、超限保护与可自救备份**：
-   - **超限拒绝与先落盘顺序**：本地导入前先校验原始字节大小；超过 `MAX_MESSAGE_BYTES`（100 MiB）的单封邮件**整封拒绝**并计入 `import_batches.failed_count` 与诊断日志（源文件留存磁盘，绝不写入无正文的 `local_only` 行）。正常邮件严格遵循 **先写入并 fsync `BlobStore` -> MIME 渲染 -> 单 SQLite 事务插入 `messages`（`body_state = 'ready'`、`local_only`、`authoritative`）+ `message_bodies` + `message_parts` + `search_index`** 的崩溃安全顺序。
+   - **超限拒绝与先落盘顺序**：本地导入前先校验原始字节大小；超过 `MAX_MESSAGE_BYTES`（1 GiB）的单封邮件**整封拒绝**并计入 `import_batches.failed_count` 与诊断日志（源文件留存磁盘，绝不写入无正文的 `local_only` 行）。正常邮件严格遵循 **先写入并 fsync `BlobStore` -> MIME 渲染 -> 单 SQLite 事务插入 `messages`（`body_state = 'ready'`、`local_only`、`authoritative`）+ `message_bodies` + `message_parts` + `search_index`** 的崩溃安全顺序。
    - **附件与阅读兜底**：本机/导入邮件的附件读取直接走 `BlobStore` + `render::attachment_content`，永不触发网络拉取；导入解析、POP3 同步或附件解码异常遵循[阅读优先](reading-first.md)兜底并写入诊断日志。
    - **批处理与备份往返**：`.eml` / `.mbox`（按 mboxrd 规范流式逐封读取）按 500–2000 封分批提交事务、批量刷新 FTS 与会话聚合；日期优先级 `Date` > mbox `From ` 行 > 文件 mtime > 导入时刻（统一转为 UTC 毫秒文本）。`.eml` 导出直读 `BlobStore` 原文保证 SHA-256 往返一致；整文件夹 mboxrd 导出随 Phase 3 一并落地，以 mboxrd 自身往返测试（含 `From ` / `>From ` 行无损还原）为准，不以 Thunderbird 历史 mbox 实现为参照。
 

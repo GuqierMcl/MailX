@@ -304,6 +304,10 @@ frontend/src/features/startup/
 
 `0074_folder_offline.sql` 为 `folder_preferences` 增加 `keep_offline INTEGER NOT NULL DEFAULT 0 CHECK (keep_offline IN (0, 1))`，记录本机按文件夹的离线保存开关（不参与 E2EE 同步，仍随文件夹删除级联清理）。同时为 `messages` 增加可空列 `offline_failure TEXT CHECK (offline_failure IS NULL OR offline_failure IN ('tooLarge', 'corrupt', 'stale'))`：当 `is_partial = 1` 的可读局部缓存升级完整原文遇到永久失败、又必须保留局部缓存时，用它单独记录离线跳过原因，避免破坏 `body_state = 'ready'` 的阅读状态。完整原文下载成功、清除离线缓存或之后成功重试时清空该列。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 重新拉取超过旧上限的邮件
+
+`0075_retry_large_messages.sql` 不改变表结构，只修复受旧上限影响的已有数据。整封原始 MIME 的防护上限由 100 MiB 提升到 1 GiB 后，按三种情况清理旧状态：`pop3_uidl_state` 中仅因大小跳过正文的 `body_skipped` 记录（`state = 'body_skipped'`，且对应邮件为 `body_failure = 'tooLarge'`、`body_retention = 'authoritative'` 的信头占位行，或没有邮件可查、仅凭 `size > 104857600` 判定的账本行）直接删除，下一轮同步重新列出该邮件；对应的 POP3 仅信头占位邮件一并删除，避免重拉后留下重复项；IMAP 与 EWS 的按需正文若为 `body_state = 'failed'` 且 `body_failure = 'tooLarge'`，改回 `body_state = 'missing'` 并清空 `body_failure`，打开时按新上限重新下载。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式
