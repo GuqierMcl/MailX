@@ -1,6 +1,6 @@
 import { syncWindowTheme } from '@/features/window-chrome/window-host'
 import { os, type HostOs } from '@/lib/host'
-import type { AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+import type { AppearanceSettings, AttachmentPosition, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThreadExpand, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 
 export const INTERFACE_FONT_SIZE_MIN = 14
 export const INTERFACE_FONT_SIZE_MAX = 20
@@ -19,12 +19,14 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   interfaceFontSize: INTERFACE_FONT_SIZE_DEFAULT,
   mailFontSize: MAIL_FONT_SIZE_DEFAULT,
   attachmentDisplay: 'full',
+  attachmentPosition: 'bottom',
   listDensity: 'default',
   listDividers: false,
   showOfflineMarker: true,
   previewLines: 'one',
   mailboxLabel: 'name',
   threadOrder: 'oldestFirst',
+  threadExpand: 'all',
   groupByDate: true,
   weekStartsOn: 'monday',
 }
@@ -214,7 +216,9 @@ const THEMES: readonly string[] = ['system', 'light', 'dark'] satisfies ThemeMod
 const MAIL_THEMES: readonly string[] = ['follow', 'light'] satisfies MailTheme[]
 const LIST_DENSITIES: readonly string[] = ['compact', 'default', 'comfortable'] satisfies ListDensity[]
 const MAILBOX_LABELS: readonly string[] = ['name', 'bar', 'icon'] satisfies MailboxLabel[]
+const ATTACHMENT_POSITIONS: readonly string[] = ['bottom', 'top'] satisfies AttachmentPosition[]
 const THREAD_ORDERS: readonly string[] = ['oldestFirst', 'newestFirst'] satisfies ThreadOrder[]
+const THREAD_EXPANDS: readonly string[] = ['all', 'unreadAndLatest'] satisfies ThreadExpand[]
 const PREVIEW_LINES: readonly string[] = ['none', 'one', 'two', 'three'] satisfies PreviewLines[]
 const WEEK_STARTS: readonly string[] = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] satisfies WeekStartsOn[]
 
@@ -247,12 +251,14 @@ export function cachedAppearance(): AppearanceSettings {
         interfaceFontSize: cachedFontSize(cached.interfaceFontSize, INTERFACE_FONT_SIZE_MIN, INTERFACE_FONT_SIZE_MAX, legacy.ui),
         mailFontSize: cachedFontSize(cached.mailFontSize, MAIL_FONT_SIZE_MIN, MAIL_FONT_SIZE_MAX, legacy.mail),
         attachmentDisplay: cached.attachmentDisplay === 'compact' || cached.attachmentDisplay === 'hover' ? cached.attachmentDisplay : 'full',
+        attachmentPosition: ATTACHMENT_POSITIONS.includes(cached.attachmentPosition as string) ? (cached.attachmentPosition as AttachmentPosition) : DEFAULT_APPEARANCE.attachmentPosition,
         listDensity: LIST_DENSITIES.includes(cached.listDensity as string) ? (cached.listDensity as ListDensity) : 'default',
         listDividers: typeof cached.listDividers === 'boolean' ? cached.listDividers : DEFAULT_APPEARANCE.listDividers,
         showOfflineMarker: typeof cached.showOfflineMarker === 'boolean' ? cached.showOfflineMarker : DEFAULT_APPEARANCE.showOfflineMarker,
         previewLines: PREVIEW_LINES.includes(cached.previewLines as string) ? (cached.previewLines as PreviewLines) : 'one',
         mailboxLabel: MAILBOX_LABELS.includes(cached.mailboxLabel as string) ? (cached.mailboxLabel as MailboxLabel) : 'name',
         threadOrder: THREAD_ORDERS.includes(cached.threadOrder as string) ? (cached.threadOrder as ThreadOrder) : DEFAULT_APPEARANCE.threadOrder,
+        threadExpand: THREAD_EXPANDS.includes(cached.threadExpand as string) ? (cached.threadExpand as ThreadExpand) : DEFAULT_APPEARANCE.threadExpand,
         groupByDate: typeof cached.groupByDate === 'boolean' ? cached.groupByDate : DEFAULT_APPEARANCE.groupByDate,
         weekStartsOn: WEEK_STARTS.includes(cached.weekStartsOn as string) ? (cached.weekStartsOn as WeekStartsOn) : DEFAULT_APPEARANCE.weekStartsOn,
       }

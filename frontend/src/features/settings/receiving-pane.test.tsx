@@ -103,11 +103,25 @@ describe('receiving settings', () => {
       appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst' },
     }))
 
+    const expandGroup = screen.getByRole('radiogroup', { name: '默认展开邮件' })
+    expect(within(expandGroup).getByRole('radio', { name: '全部邮件' })).toBeChecked()
+    await userEvent.click(within(expandGroup).getByRole('radio', { name: '未读与最新' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst', threadExpand: 'unreadAndLatest' },
+    }))
+
+    const posGroup = screen.getByRole('radiogroup', { name: '附件位置' })
+    expect(within(posGroup).getByRole('radio', { name: '正文下方' })).toBeChecked()
+    await userEvent.click(within(posGroup).getByRole('radio', { name: '正文上方' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst', threadExpand: 'unreadAndLatest', attachmentPosition: 'top' },
+    }))
+
     const attachGroup = screen.getByRole('radiogroup', { name: '附件显示方式' })
     expect(within(attachGroup).getByRole('radio', { name: '完整列表' })).toBeChecked()
     await userEvent.click(within(attachGroup).getByRole('radio', { name: '紧凑' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst', attachmentDisplay: 'compact' },
+      appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst', threadExpand: 'unreadAndLatest', attachmentPosition: 'top', attachmentDisplay: 'compact' },
     }))
     expect(screen.getByRole('button', { name: '查看全部' })).toBeInTheDocument()
   })

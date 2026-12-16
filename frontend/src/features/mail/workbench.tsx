@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
 import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { cachedAppearance } from '@/lib/appearance'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys, identityKeys, mailKeys, tagKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
@@ -267,7 +268,9 @@ export function Workbench({ client }: { client: MailxClient }) {
   const showOfflineMarker = settingsQuery.data?.settings.appearance.showOfflineMarker ?? true
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
+  const [cachedThreadExpand] = useState(() => cachedAppearance().threadExpand)
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
+  const threadExpand = settingsQuery.data?.settings.appearance.threadExpand ?? cachedThreadExpand
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
   const autoMarkAsRead: boolean | null = settingsQuery.isPending
@@ -2839,12 +2842,14 @@ export function Workbench({ client }: { client: MailxClient }) {
               folders={folders}
               downloadQueue={bodyDownloadQueue}
               attachmentDisplay={settingsQuery.data?.settings.appearance.attachmentDisplay}
+              attachmentPosition={settingsQuery.data?.settings.appearance.attachmentPosition}
               threaded={threaded}
               conversationPending={conversationPending}
               threadPage={threadPage}
               threadSession={threadSession}
               threadMode={threadMode}
               threadOrder={threadOrder}
+              threadExpand={threadExpand}
               onThreadModeChange={setThreadMode}
               onThreadOrderChange={(nextOrder) => {
                 updateAppearance.mutate({ threadOrder: nextOrder }, {

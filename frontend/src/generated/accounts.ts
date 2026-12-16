@@ -983,6 +983,8 @@ export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thur
 
 export type ThreadOrder = "oldestFirst" | "newestFirst";
 
+export type ThreadExpand = "all" | "unreadAndLatest";
+
 export type AppearanceSettings = { theme: ThemeMode,
 /**
  * `""` or a lowercase `#rrggbb` color.
@@ -1003,7 +1005,11 @@ interfaceFontSize: number,
 /**
  * Base message body font size in CSS pixels, `12..=20`.
  */
-mailFontSize: number, attachmentDisplay: AttachmentDisplay, listDensity: ListDensity,
+mailFontSize: number, attachmentDisplay: AttachmentDisplay,
+/**
+ * Where the attachment list sits inside an open message card.
+ */
+attachmentPosition: AttachmentPosition, listDensity: ListDensity,
 /**
  * Draw subtle horizontal dividers between rows in message, draft and outbox lists.
  */
@@ -1015,7 +1021,11 @@ showOfflineMarker: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLab
 /**
  * Which end of a conversation shows the newest message.
  */
-threadOrder: ThreadOrder, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
+threadOrder: ThreadOrder,
+/**
+ * Which messages open expanded by default when entering a conversation.
+ */
+threadExpand: ThreadExpand, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
 
 export type SystemFont = { family: string, label: string, };
 
@@ -1087,6 +1097,8 @@ accountOrder: Array<string>, };
 export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, accountOrder?: Array<string>, };
 
 export type AttachmentDisplay = "full" | "compact" | "hover";
+
+export type AttachmentPosition = "bottom" | "top";
 
 export type ListDensity = "compact" | "default" | "comfortable";
 

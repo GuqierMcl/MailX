@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { AttachmentDisplay, SyncWindow, ThreadOrder } from '@/generated/accounts'
+import type { AttachmentDisplay, AttachmentPosition, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Image01Icon, Pdf01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
@@ -104,9 +104,19 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
     { value: 'oldestFirst', label: t('settings:threadOrderOldestFirst') },
     { value: 'newestFirst', label: t('settings:threadOrderNewestFirst') },
   ]
+  const threadExpandOptions: { value: ThreadExpand; label: string }[] = [
+    { value: 'all', label: t('settings:threadExpandAll') },
+    { value: 'unreadAndLatest', label: t('settings:threadExpandUnreadAndLatest') },
+  ]
+  const attachmentPositionOptions: { value: AttachmentPosition; label: string }[] = [
+    { value: 'bottom', label: t('settings:attachmentPositionBottom') },
+    { value: 'top', label: t('settings:attachmentPositionTop') },
+  ]
   const showOfflineMarker = settings.data?.settings.appearance.showOfflineMarker ?? true
   const threadOrder = settings.data?.settings.appearance.threadOrder ?? 'oldestFirst'
+  const threadExpand = settings.data?.settings.appearance.threadExpand ?? 'all'
   const attachmentDisplay = settings.data?.settings.appearance.attachmentDisplay ?? 'full'
+  const attachmentPosition = settings.data?.settings.appearance.attachmentPosition ?? 'bottom'
   const downloadDirectory = settings.data?.settings.general.downloadDirectory ?? null
   const askDownloadLocation = settings.data?.settings.general.askDownloadLocation ?? true
   const downloadDirBusy = !settings.data || pickDownloadDirectory.isPending || clearDownloadDirectory.isPending
@@ -206,11 +216,29 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
             onChange={(next) => updateAppearance.mutate({ threadOrder: next })}
           />
         </SettingsRow>
+        <SettingsRow label={t('settings:threadExpand')} description={t('settings:threadExpandHint')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:threadExpand')}
+            value={threadExpand}
+            options={threadExpandOptions}
+            disabled={!settings.data}
+            onChange={(next) => updateAppearance.mutate({ threadExpand: next })}
+          />
+        </SettingsRow>
         <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'markReadOnArchiveOrDelete']} />
-        <SettingsSaveError update={updateAppearance} fields={['threadOrder']} />
+        <SettingsSaveError update={updateAppearance} fields={['threadOrder', 'threadExpand']} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:attachmentsGroup')}>
+        <SettingsRow label={t('settings:attachmentPosition')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:attachmentPosition')}
+            value={attachmentPosition}
+            options={attachmentPositionOptions}
+            disabled={!settings.data}
+            onChange={(next) => updateAppearance.mutate({ attachmentPosition: next })}
+          />
+        </SettingsRow>
         <SettingsRow label={t('settings:attachmentDisplay')}>
           <SettingsSegmentedControl
             ariaLabel={t('settings:attachmentDisplay')}
@@ -221,7 +249,7 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
           />
         </SettingsRow>
         <AttachmentDisplayPreview key={attachmentDisplay} mode={attachmentDisplay} />
-        <SettingsSaveError update={updateAppearance} fields={['attachmentDisplay']} />
+        <SettingsSaveError update={updateAppearance} fields={['attachmentPosition', 'attachmentDisplay']} />
         {supports('downloadDirectory') && (
           <>
             <SettingsRow

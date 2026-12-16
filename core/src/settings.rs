@@ -78,6 +78,32 @@ pub enum AttachmentDisplay {
     Hover,
 }
 
+/// Where the attachment list sits inside an open message card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AttachmentPosition {
+    /// Below the message body.
+    #[default]
+    Bottom,
+    /// Directly below the card header, above the message body.
+    Top,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for AttachmentPosition {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "bottom" => Self::Bottom,
+            serde_json::Value::String(value) if value == "top" => Self::Top,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// How tightly rows are spaced in message, draft and outbox lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +188,32 @@ impl<'de> Deserialize<'de> for ThreadOrder {
     }
 }
 
+/// Which messages open expanded by default when entering a conversation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadExpand {
+    /// Expand every card in short (<= 10) threads; latest + unread in long threads.
+    #[default]
+    All,
+    /// Expand unread messages, or only the latest/entry message when all are read.
+    UnreadAndLatest,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for ThreadExpand {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "all" => Self::All,
+            serde_json::Value::String(value) if value == "unreadAndLatest" => Self::UnreadAndLatest,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// Empty strings mean "use the built-in default".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -179,6 +231,8 @@ pub struct AppearanceSettings {
     /// Base message body font size in CSS pixels, `12..=20`.
     pub mail_font_size: u32,
     pub attachment_display: AttachmentDisplay,
+    /// Where the attachment list sits inside an open message card.
+    pub attachment_position: AttachmentPosition,
     pub list_density: ListDensity,
     /// Draw subtle horizontal dividers between rows in message, draft and outbox lists.
     pub list_dividers: bool,
@@ -188,6 +242,8 @@ pub struct AppearanceSettings {
     pub mailbox_label: MailboxLabel,
     /// Which end of a conversation shows the newest message.
     pub thread_order: ThreadOrder,
+    /// Which messages open expanded by default when entering a conversation.
+    pub thread_expand: ThreadExpand,
     pub group_by_date: bool,
     pub week_starts_on: WeekStartsOn,
 }
@@ -203,12 +259,14 @@ impl Default for AppearanceSettings {
             interface_font_size: INTERFACE_FONT_SIZE_DEFAULT,
             mail_font_size: MAIL_FONT_SIZE_DEFAULT,
             attachment_display: AttachmentDisplay::default(),
+            attachment_position: AttachmentPosition::default(),
             list_density: ListDensity::default(),
             list_dividers: false,
             show_offline_marker: true,
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
             thread_order: ThreadOrder::default(),
+            thread_expand: ThreadExpand::default(),
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
         }
@@ -1759,8 +1817,14 @@ impl AppSettings {
         if !(MAIL_FONT_SIZE_MIN..=MAIL_FONT_SIZE_MAX).contains(&appearance.mail_font_size) {
             return Err(AppError::validation("appearance.mailFontSize"));
         }
+        if appearance.attachment_position == AttachmentPosition::Invalid {
+            return Err(AppError::validation("appearance.attachmentPosition"));
+        }
         if appearance.thread_order == ThreadOrder::Invalid {
             return Err(AppError::validation("appearance.threadOrder"));
+        }
+        if appearance.thread_expand == ThreadExpand::Invalid {
+            return Err(AppError::validation("appearance.threadExpand"));
         }
         if !(NAV_WIDTH_MIN..=NAV_WIDTH_MAX).contains(&self.layout.nav_width) {
             return Err(AppError::validation("layout.navWidth"));
@@ -1933,9 +1997,17 @@ impl AppSettings {
                 mail_font_size: appearance
                     .mail_font_size
                     .clamp(MAIL_FONT_SIZE_MIN, MAIL_FONT_SIZE_MAX),
+                attachment_position: match appearance.attachment_position {
+                    AttachmentPosition::Invalid => AttachmentPosition::default(),
+                    position => position,
+                },
                 thread_order: match appearance.thread_order {
                     ThreadOrder::Invalid => ThreadOrder::default(),
                     order => order,
+                },
+                thread_expand: match appearance.thread_expand {
+                    ThreadExpand::Invalid => ThreadExpand::default(),
+                    expand => expand,
                 },
                 ..appearance
             },

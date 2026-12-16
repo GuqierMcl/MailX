@@ -127,6 +127,7 @@ export function MessageCardHeader({
   setImageDetailsSlot,
   attachmentsOverride,
   saveOneAttachment,
+  hideAttachmentButton = false,
   trailingActions,
 }: {
   summary: EmailSummary
@@ -150,6 +151,7 @@ export function MessageCardHeader({
   setImageDetailsSlot: (el: HTMLSpanElement | null) => void
   attachmentsOverride?: AttachmentSummary[]
   saveOneAttachment?: SaveOneAttachment
+  hideAttachmentButton?: boolean
   trailingActions?: ReactNode
 }) {
   useTranslation()
@@ -243,7 +245,7 @@ export function MessageCardHeader({
           {showInlineStar && summary.isStarred && !localOnly && (
             <HugeiconsIcon icon={StarIcon} fill="currentColor" aria-hidden="true" className="mr-0.5 size-3.5 shrink-0 text-amber-500" />
           )}
-          {headerAttachments.some((attachment) => !attachment.isInline) && (
+          {!hideAttachmentButton && headerAttachments.some((attachment) => !attachment.isInline) && (
             <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
               <HeaderAttachmentButton
                 key={summary.id}

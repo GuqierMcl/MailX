@@ -27,6 +27,8 @@ import type {
   Folder,
   MailTag,
   AttachmentDisplay,
+  AttachmentPosition,
+  ThreadExpand,
   ThreadOrder,
   WeekStartsOn,
 } from '@/generated/accounts'
@@ -121,8 +123,11 @@ export type ConversationViewProps = {
   client: MailxClient
   downloadQueue: BodyDownloadQueue
   attachmentDisplay?: AttachmentDisplay
+  attachmentPosition?: AttachmentPosition
   /** Which end of the conversation shows the newest message. */
   threadOrder: ThreadOrder
+  /** Which messages expand automatically on initial open. */
+  threadExpand?: ThreadExpand
   onThreadOrderChange?: (order: ThreadOrder) => void
   hidden?: boolean
   /** Suppresses the internal toolbar when a persistent parent shell renders `ReaderToolbar`. */
@@ -183,7 +188,9 @@ export function ConversationView({
   client,
   downloadQueue,
   attachmentDisplay,
+  attachmentPosition = 'bottom',
   threadOrder,
+  threadExpand = 'all',
   onThreadOrderChange,
   hidden = false,
   hideToolbar = false,
@@ -244,7 +251,7 @@ export function ConversationView({
       const valid = savedState.expandedIds.filter((id) => messages.some((m) => m.id === id))
       if (valid.length > 0) return valid
     }
-    return initialExpandedIds(messages, entryId)
+    return initialExpandedIds(messages, entryId, threadExpand)
   })
   const [showAllMiddle, setShowAllMiddle] = useState<boolean>(() => savedState?.showAllMiddle ?? false)
   const messageIdKey = messages.map((m) => m.id).join('|')
@@ -743,6 +750,7 @@ export function ConversationView({
                 >
                   <ExpandedCard
                     attachmentDisplay={attachmentDisplay}
+                    attachmentPosition={attachmentPosition}
                     message={message}
                     mine={mine}
                     isActive={isActive}
@@ -909,6 +917,7 @@ function CollapsedRow({
 
 function ExpandedCard({
   attachmentDisplay,
+  attachmentPosition = 'bottom',
   message,
   mine,
   isActive,
@@ -964,6 +973,7 @@ function ExpandedCard({
   isLastExpanded: boolean
   activeBody: ActiveCardBody | null
   attachmentDisplay?: AttachmentDisplay
+  attachmentPosition?: AttachmentPosition
   identity: string
   providerId: string | null
   accounts?: Account[]
@@ -1233,6 +1243,7 @@ function ExpandedCard({
           else onCollapse()
         }}
         setImageDetailsSlot={setImageDetailsSlot}
+        hideAttachmentButton={attachmentPosition === 'top'}
         trailingActions={(
           <>
             <IconButton
@@ -1319,6 +1330,9 @@ function ExpandedCard({
       <div className="flex flex-col gap-2 pb-1 text-sm">
         <BlockedBannerSlot summary={summary} actions={addressActions} report={report} className="mt-0" />
         {detailError && email && <div className="px-4"><ErrorNotice message={detailError} /></div>}
+        {attachmentPosition === 'top' && email && email.attachments.some((attachment) => !attachment.isInline) && (
+          <AttachmentList mode={attachmentDisplay} position="top" client={client} emailId={summary.id} attachments={email.attachments} />
+        )}
         {isActive && aiSummary && (
           <div className="px-4 empty:hidden">
             <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}>
@@ -1386,8 +1400,8 @@ function ExpandedCard({
         </ImageDetailsSlot.Provider>
       </div>
 
-      {email && email.attachments.some((attachment) => !attachment.isInline) && (
-        <AttachmentList mode={attachmentDisplay} client={client} emailId={summary.id} attachments={email.attachments} />
+      {attachmentPosition !== 'top' && email && email.attachments.some((attachment) => !attachment.isInline) && (
+        <AttachmentList mode={attachmentDisplay} position="bottom" client={client} emailId={summary.id} attachments={email.attachments} />
       )}
 
       <CardQuickReplyBar
