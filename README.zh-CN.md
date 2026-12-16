@@ -190,6 +190,14 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 
 欢迎参与贡献。请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)（[简体中文](CONTRIBUTING.zh-CN.md)），并遵守[行为准则](CODE_OF_CONDUCT.md)（[简体中文](CODE_OF_CONDUCT.zh-CN.md)）。报告安全问题时请按 [SECURITY.md](SECURITY.md) 私下提交。
 
+## 贡献者
+
+感谢所有为 MailX 做出贡献的朋友！
+
+<a href="https://github.com/GuqierMcl/MailX/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=GuqierMcl/MailX" alt="MailX 贡献者" />
+</a>
+
 ## 许可证
 
 MailX 采用 [Apache License 2.0](LICENSE) 许可。
