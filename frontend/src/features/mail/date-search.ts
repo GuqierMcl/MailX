@@ -15,7 +15,28 @@ export type DateSearchFilter =
   | { kind: 'after'; startDay: string }
   | { kind: 'before'; endDay: string }
 
-export type MailSearchQuery = { text: string; date: DateSearchFilter | null }
+export type SearchScopeMode = 'current' | 'all'
+
+export type MailSearchQuery = { text: string; date: DateSearchFilter | null; scope?: SearchScopeMode }
+
+const SEARCH_SCOPE_KEY = 'mailx.search.scope'
+
+export function readSavedSearchScope(): SearchScopeMode {
+  try {
+    return globalThis.localStorage?.getItem(SEARCH_SCOPE_KEY) === 'all' ? 'all' : 'current'
+  } catch {
+    return 'current'
+  }
+}
+
+export function writeSavedSearchScope(mode: SearchScopeMode): void {
+  try {
+    if (mode === 'all') globalThis.localStorage?.setItem(SEARCH_SCOPE_KEY, 'all')
+    else globalThis.localStorage?.removeItem(SEARCH_SCOPE_KEY)
+  } catch {
+    // Ignore storage failures in restricted contexts.
+  }
+}
 
 function pad(value: number) {
   return String(value).padStart(2, '0')
