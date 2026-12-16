@@ -7,6 +7,9 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo_root=$(cd -- "$script_dir/.." && pwd -P)
 
 fail() {
+  if [[ -n ${GITHUB_ACTIONS:-} ]]; then
+    echo "::error::$*"
+  fi
   echo "$*" >&2
   exit 1
 }
@@ -73,6 +76,7 @@ if [[ $mode == --check ]]; then
     --mount "type=bind,src=$repo_root,dst=$repo_root" \
     --workdir "$repo_root" \
     --env APPIMAGE_EXTRACT_AND_RUN=1 \
+    --env "GITHUB_ACTIONS=${GITHUB_ACTIONS:-}" \
     "$image_tag" \
     bash scripts/check-linux-installers.sh "$check_platform" "$check_deb" "$check_rpm" "$check_appimage"
   exit 0

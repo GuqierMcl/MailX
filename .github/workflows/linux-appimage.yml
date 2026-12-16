@@ -88,7 +88,7 @@ jobs:
           docker run --rm \
             --mount "type=bind,src=$(realpath "$RPM"),dst=/tmp/MailX.rpm,readonly" \
             fedora:41 bash -ec '
-              dnf -y install /tmp/MailX.rpm
+              dnf -y --setopt=retries=3 install /tmp/MailX.rpm || dnf -y install /tmp/MailX.rpm
               pkg_name=$(rpm -qp --qf "%{NAME}" /tmp/MailX.rpm)
               rpm -q "$pkg_name"
               test -x /usr/bin/mailx-desktop

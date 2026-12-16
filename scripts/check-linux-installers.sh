@@ -6,6 +6,9 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 fail() {
+  if [[ -n ${GITHUB_ACTIONS:-} ]]; then
+    echo "::error::$*"
+  fi
   echo "$*" >&2
   exit 1
 }
@@ -47,13 +50,12 @@ check_elf() {
 require_arch "$deb" "$deb_arch" "$(dpkg-deb -f "$deb" Architecture)"
 require_arch "$rpm" "$rpm_arch" "$(rpm -qp --qf '%{ARCH}' "$rpm")"
 
-# Verify DEB runtime dependencies are explicitly declared.
+# Verify DEB runtime dependencies and tray recommendation are explicitly declared.
 deb_depends=$(dpkg-deb -f "$deb" Depends)
 for expected_dep in \
   'libc6 (>= 2.35)' \
   'libwebkit2gtk-4.1-0' \
   'libgtk-3-0' \
-  'libayatana-appindicator3-1' \
   'libasound2t64 | libasound2' \
   'libdbus-1-3' \
   'libssl3t64 | libssl3'
@@ -62,22 +64,24 @@ do
     || fail "$deb Depends is missing '$expected_dep' (got: $deb_depends)."
 done
 
-# Inspect structured RPM Requires headers so a literal mangled requirement such
-# as "glibc >= 2.35" inside REQUIRENAME cannot slip past rpm -qpR.
-rpm_requires=$(rpm -qp --qf '[%{REQUIRENAME}\t%{REQUIREFLAGS:depflags}\t%{REQUIREVERSION}\n]' "$rpm")
-while IFS=$'\t' read -r req_name _req_flags _req_ver; do
+deb_recommends=$(dpkg-deb -f "$deb" Recommends)
+grep -Fq 'libayatana-appindicator3-1 | libappindicator3-1' <<< "$deb_recommends" \
+  || fail "$deb Recommends is missing 'libayatana-appindicator3-1 | libappindicator3-1' (got: $deb_recommends)."
+
+# Inspect structured RPM Requires and Recommends headers so a literal mangled
+# requirement such as "glibc >= 2.35" inside REQUIRENAME cannot slip past rpm -qpR.
+rpm_req_names=$(rpm -qp --qf '[%{REQUIRENAME}\n]' "$rpm")
+while IFS= read -r req_name; do
   [[ -n $req_name ]] || continue
   if [[ $req_name == *[[:space:]]* ]]; then
     fail "$rpm contains whitespace inside REQUIRENAME '$req_name'; Tauri's RPM writer expects bare capability names."
   fi
-done <<< "$rpm_requires"
+done <<< "$rpm_req_names"
 
-rpm_req_names=$(cut -f1 <<< "$rpm_requires")
 for expected_req in \
   'libc.so.6(GLIBC_2.35)(64bit)' \
   'libwebkit2gtk-4.1.so.0()(64bit)' \
   'libgtk-3.so.0()(64bit)' \
-  'libayatana-appindicator3.so.1()(64bit)' \
   'libasound.so.2()(64bit)' \
   'libdbus-1.so.3()(64bit)' \
   'libssl.so.3()(64bit)'
@@ -85,6 +89,17 @@ do
   grep -Fxq "$expected_req" <<< "$rpm_req_names" \
     || fail "$rpm REQUIRENAME is missing '$expected_req'."
 done
+
+rpm_rec_names=$(rpm -qp --qf '[%{RECOMMENDNAME}\n]' "$rpm")
+while IFS= read -r rec_name; do
+  [[ -n $rec_name ]] || continue
+  if [[ $rec_name == *[[:space:]]* ]]; then
+    fail "$rpm contains whitespace inside RECOMMENDNAME '$rec_name'; Tauri's RPM writer expects bare capability names."
+  fi
+done <<< "$rpm_rec_names"
+
+grep -Fxq 'libayatana-appindicator3.so.1()(64bit)' <<< "$rpm_rec_names" \
+  || fail "$rpm RECOMMENDNAME is missing 'libayatana-appindicator3.so.1()(64bit)'."
 
 dpkg-deb -x "$deb" "$scratch/deb"
 mkdir "$scratch/rpm"

@@ -128,6 +128,8 @@ def main(argv: list[str]) -> int:
     report = inspect_tree(root, expected_machine, extra_elf)
     print(json.dumps(report, indent=2))
     if report["errors"]:
+        if os.environ.get("GITHUB_ACTIONS"):
+            print("::error::" + json.dumps(report["errors"]), file=sys.stderr)
         print(json.dumps(report["errors"], indent=2), file=sys.stderr)
         print("ELF architecture or glibc verification failed.", file=sys.stderr)
         return 1

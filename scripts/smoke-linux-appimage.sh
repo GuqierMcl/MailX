@@ -7,6 +7,9 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 fail() {
+  if [[ -n ${GITHUB_ACTIONS:-} ]]; then
+    echo "::error::$*"
+  fi
   echo "$*" >&2
   exit 1
 }
