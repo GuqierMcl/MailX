@@ -181,18 +181,18 @@ describe('global cross-folder mail search', () => {
     await renderWorkbench()
     const { palette } = await openPalette()
 
-    // Apply a date-only search ("今天") in Inbox: non-empty list still offers one-click expansion to All mail.
-    await userEvent.click(within(palette).getByRole('option', { name: '今天' }))
+    // Apply a date-only search ("最近 7 天") in Inbox: non-empty list still offers one-click expansion to All mail.
+    await userEvent.click(within(palette).getByRole('option', { name: '最近 7 天' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await userEvent.click(await screen.findByRole('button', { name: '在全部邮件中搜索' }))
     expect(await screen.findByRole('heading', { level: 1, name: '全部邮件' })).toBeInTheDocument()
 
-    // Right-click a result in All mail and open its sender's contact view: exits global search cleanly into the contact view.
+    // Right-click a custom-folder result ("旅行", hoursAgo: 2) in All mail and open its sender's contact view.
     const list = await screen.findByRole('list', { name: '邮件列表' })
-    const row = within(list).getByRole('button', { name: /赵敏/ })
+    const row = within(list).getByRole('button', { name: /中国国际航空/ })
     await userEvent.pointer({ keys: '[MouseRight]', target: row })
     await userEvent.click(await screen.findByRole('menuitem', { name: '查看此联系人的邮件' }))
-    expect(await screen.findByRole('heading', { level: 1, name: '赵敏' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: '中国国际航空' })).toBeInTheDocument()
   })
 
   it('offers one-click scope expansion from empty results and scope narrowing from the search hint bar', async () => {
