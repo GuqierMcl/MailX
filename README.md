@@ -190,6 +190,14 @@ Design and development documentation is written in Chinese; the user guide, cont
 
 Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first; all participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md). To report a security issue, follow [SECURITY.md](SECURITY.md) and report it privately.
 
+## Contributors
+
+Thanks to everyone who has contributed to MailX!
+
+<a href="https://github.com/GuqierMcl/MailX/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=GuqierMcl/MailX" alt="MailX contributors" />
+</a>
+
 ## License
 
 MailX is licensed under the [Apache License 2.0](LICENSE).
