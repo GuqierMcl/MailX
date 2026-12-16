@@ -82,6 +82,7 @@ export function RemoveLocalCopyDialog({ open, onOpenChange, onConfirm }: { open:
 
 export type EmailViewProps = {
   attachmentDisplay?: import('@/generated/accounts').AttachmentDisplay
+  attachmentPosition?: import('@/generated/accounts').AttachmentPosition
   client: MailxClient
   /** Marks the open message read or starred; the list shows it at once. */
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
@@ -167,6 +168,7 @@ export function ActionItemsSource({ slot, client, email, summaryWorking }: {
 
 export function EmailView({
   attachmentDisplay,
+  attachmentPosition = 'bottom',
   email,
   fallbackSummary = null,
   accounts,
@@ -312,6 +314,7 @@ export function EmailView({
         <BodyMenuActionsContext.Provider value={bodyMenuActions}>
           <EmailCardContent
             attachmentDisplay={attachmentDisplay}
+            attachmentPosition={attachmentPosition}
             summary={displaySummary}
             email={email}
             loading={loading}
@@ -469,6 +472,7 @@ export function EmailView({
 type CardContentProps = Pick<
   EmailViewProps,
   | 'attachmentDisplay'
+  | 'attachmentPosition'
   | 'accounts'
   | 'folders'
   | 'client'
@@ -603,7 +607,12 @@ function EmailCardContent({
               setImageDetailsSlot={setImageDetailsSlot}
               attachmentsOverride={decrypted ? toOpenPgpAttachmentSummaries(decrypted) : undefined}
               saveOneAttachment={decrypted ? (attachment, options) => props.client.saveOpenPgpAttachment(summary.id, Number(attachment.id), options) : undefined}
+              hideAttachmentButton={props.attachmentPosition === 'top'}
             />
+
+            {props.attachmentPosition === 'top' && !decrypted && attachments.some((attachment) => !attachment.isInline) && (
+              <AttachmentList key={summary.id} mode={props.attachmentDisplay} position="top" client={props.client} emailId={summary.id} attachments={attachments} />
+            )}
 
             <div className="flex flex-col gap-2 pb-1 text-sm">
               {aiSummary && (
@@ -656,7 +665,7 @@ function EmailCardContent({
                   if (decrypted) {
                     return (
                       <FailureBoundary area="openPgp" onFailure={report} resetKey={summary.id} fallback={() => body}>
-                        <DecryptedBody client={props.client} emailId={summary.id} sender={summary.from.address} message={decrypted} attachmentDisplay={props.attachmentDisplay} forceLight={forceLight} />
+                        <DecryptedBody client={props.client} emailId={summary.id} sender={summary.from.address} message={decrypted} attachmentDisplay={props.attachmentDisplay} attachmentPosition={props.attachmentPosition} forceLight={forceLight} />
                       </FailureBoundary>
                     )
                   }
@@ -674,8 +683,8 @@ function EmailCardContent({
               </ImageDetailsSlot.Provider>
             </div>
 
-            {!decrypted && attachments.some((attachment) => !attachment.isInline) && (
-              <AttachmentList key={summary.id} mode={props.attachmentDisplay} client={props.client} emailId={summary.id} attachments={attachments} />
+            {props.attachmentPosition !== 'top' && !decrypted && attachments.some((attachment) => !attachment.isInline) && (
+              <AttachmentList key={summary.id} mode={props.attachmentDisplay} position="bottom" client={props.client} emailId={summary.id} attachments={attachments} />
             )}
 
             <CardQuickReplyBar

@@ -3,11 +3,13 @@ import { useTranslation } from 'react-i18next'
 import type {
   Account,
   AttachmentDisplay,
+  AttachmentPosition,
   ConversationPage,
   EmailDetail,
   EmailSummary,
   Folder,
   MailTag,
+  ThreadExpand,
   ThreadOrder,
   WeekStartsOn,
 } from '@/generated/accounts'
@@ -50,12 +52,14 @@ export type MailReaderPaneProps = {
   folders: Folder[]
   downloadQueue: BodyDownloadQueue
   attachmentDisplay?: AttachmentDisplay
+  attachmentPosition?: AttachmentPosition
   threaded: boolean
   conversationPending?: boolean
   threadPage: ConversationPage | null
   threadSession: { sessionId: number; anchorId: string; entryId: string } | null
   threadMode: ThreadMode
   threadOrder: ThreadOrder
+  threadExpand?: ThreadExpand
   onThreadModeChange: (mode: ThreadMode) => void
   onThreadOrderChange: (order: ThreadOrder) => void
   savedThreadState?: SavedThreadUiState
@@ -110,12 +114,14 @@ export function MailReaderPane({
   folders,
   downloadQueue,
   attachmentDisplay,
+  attachmentPosition = 'bottom',
   threaded,
   conversationPending = false,
   threadPage,
   threadSession,
   threadMode,
   threadOrder,
+  threadExpand = 'all',
   onThreadModeChange,
   onThreadOrderChange,
   savedThreadState,
@@ -293,6 +299,7 @@ export function MailReaderPane({
                 forceLightIds={forceLightIds}
                 onToggleForceLight={toggleForceLight}
                 attachmentDisplay={attachmentDisplay}
+                attachmentPosition={attachmentPosition}
                 page={threadPage}
                 entryId={threadSession.entryId}
                 activeMessageId={opened.id}
@@ -305,6 +312,7 @@ export function MailReaderPane({
                 client={client}
                 downloadQueue={downloadQueue}
                 threadOrder={threadOrder}
+                threadExpand={threadExpand}
                 onThreadOrderChange={onThreadOrderChange}
                 hidden={hidden}
                 backButton={backButton}
@@ -365,6 +373,7 @@ export function MailReaderPane({
                 hideToolbar
                 externalActionItems={actionItems}
                 attachmentDisplay={attachmentDisplay}
+                attachmentPosition={attachmentPosition}
                 verification={verification}
                 hidden={hidden}
                 backButton={backButton}

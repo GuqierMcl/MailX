@@ -161,8 +161,8 @@ pub use providers::help_url as provider_help_url;
 pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
-    AssistantSendMode, AssistantSettings, AttachmentDisplay, BadgeSettings, CloseBehavior,
-    ComposeOpenMode, ComposeSettings, DefaultNetworkRoute, GeneralSettings,
+    AssistantSendMode, AssistantSettings, AttachmentDisplay, AttachmentPosition, BadgeSettings,
+    CloseBehavior, ComposeOpenMode, ComposeSettings, DefaultNetworkRoute, GeneralSettings,
     INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, LayoutSettings,
     LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,
     MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS, MailProfile, MailSettings, MailTheme, MailboxLabel,
@@ -170,7 +170,7 @@ pub use settings::{
     NotificationSettings, NotificationSound, NowArrangement, NowSettings, PreviewLines,
     ProfilesSettings, ProfilesSettingsPatch, ReadingMode, RemoteImagePolicy, SecuritySettings,
     ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
-    SwipeAction, SyncWindow, ThemeMode, ThreadOrder, TranslationComparisonLayout,
+    SwipeAction, SyncWindow, ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout,
     TranslationComparisonStyle, TranslationProviderId, TranslationSettings, UpdateSource,
     WeekStartsOn, mail_body_css,
 };

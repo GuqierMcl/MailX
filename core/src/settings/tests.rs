@@ -833,12 +833,14 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "interfaceFontSize": 16,
                     "mailFontSize": 14,
                     "attachmentDisplay": "full",
+                    "attachmentPosition": "bottom",
                     "listDensity": "default",
                     "listDividers": false,
                     "showOfflineMarker": true,
                     "previewLines": "one",
                     "mailboxLabel": "name",
                     "threadOrder": "oldestFirst",
+                    "threadExpand": "all",
                     "groupByDate": true,
                     "weekStartsOn": "monday"
                 },
@@ -1585,6 +1587,104 @@ fn invalid_thread_order_is_rejected_on_update_and_repaired_on_load() {
         let error = store.patch(patch).unwrap_err();
         assert_eq!(error.code, ErrorCode::Validation);
         assert_eq!(error.field.as_deref(), Some("appearance.threadOrder"));
+        assert_eq!(store.get().unwrap(), before);
+    }
+}
+
+#[test]
+fn thread_expand_and_attachment_position_persist_and_default_on_legacy_documents() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let initial = store.get().unwrap().settings.appearance;
+    assert_eq!(initial.thread_expand, ThreadExpand::All);
+    assert_eq!(initial.attachment_position, AttachmentPosition::Bottom);
+
+    store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                thread_expand: ThreadExpand::UnreadAndLatest,
+                attachment_position: AttachmentPosition::Top,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let text = file_text(&directory, SETTINGS_FILE_NAME);
+    assert!(text.contains("\"threadExpand\": \"unreadAndLatest\""));
+    assert!(text.contains("\"attachmentPosition\": \"top\""));
+
+    let restored = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        restored.settings.appearance.thread_expand,
+        ThreadExpand::UnreadAndLatest
+    );
+    assert_eq!(
+        restored.settings.appearance.attachment_position,
+        AttachmentPosition::Top
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(legacy.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(legacy.settings.appearance.thread_expand, ThreadExpand::All);
+    assert_eq!(
+        legacy.settings.appearance.attachment_position,
+        AttachmentPosition::Bottom
+    );
+}
+
+#[test]
+fn invalid_thread_expand_and_attachment_position_are_rejected_and_repaired() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join(SETTINGS_FILE_NAME);
+    fs::write(
+        &path,
+        r#"{"version":1,"settings":{"appearance":{"threadExpand":"latestOnly","attachmentPosition":"middle","theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let before = store.get().unwrap();
+    assert!(!before.recovered);
+    assert_eq!(before.settings.appearance.thread_expand, ThreadExpand::All);
+    assert_eq!(
+        before.settings.appearance.attachment_position,
+        AttachmentPosition::Bottom
+    );
+    assert_eq!(before.settings.appearance.theme, ThemeMode::Dark);
+
+    for value in [serde_json::json!("none"), serde_json::json!(null)] {
+        let patch = serde_json::from_value(serde_json::json!({
+            "appearance": { "threadExpand": value, "theme": "dark" }
+        }))
+        .unwrap();
+        let error = store.patch(patch).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Validation);
+        assert_eq!(error.field.as_deref(), Some("appearance.threadExpand"));
+        assert_eq!(store.get().unwrap(), before);
+    }
+
+    for value in [serde_json::json!("side"), serde_json::json!(null)] {
+        let patch = serde_json::from_value(serde_json::json!({
+            "appearance": { "attachmentPosition": value, "theme": "dark" }
+        }))
+        .unwrap();
+        let error = store.patch(patch).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Validation);
+        assert_eq!(
+            error.field.as_deref(),
+            Some("appearance.attachmentPosition")
+        );
         assert_eq!(store.get().unwrap(), before);
     }
 }

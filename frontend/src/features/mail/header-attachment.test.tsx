@@ -311,4 +311,137 @@ describe('header attachment button in EmailView and ConversationView', () => {
       expect(client.reportUiFailure).toHaveBeenCalledWith('readingPane')
     })
   })
+
+  it('places AttachmentList above the body and hides HeaderAttachmentButton when attachmentPosition is top in EmailView and ConversationView', async () => {
+    const client = testClient([exampleAccount()])
+    const first = sampleEmail()
+    const second = sampleEmail({
+      summary: {
+        ...sampleEmail().summary,
+        id: 'mail-2',
+        from: { name: 'Me', address: 'me@example.com' },
+        receivedAt: '2026-12-08T09:00:00Z',
+        hasAttachment: false,
+      },
+      attachments: [],
+      body: { text: '收到，谢谢！', hasHtml: false, truncated: false, remoteImagesBlocked: 0 },
+    })
+    client.getEmail.mockImplementation(async (id) => (id === 'mail-2' ? second : first))
+
+    const { unmount } = render(
+      <TooltipProvider>
+        <EmailView
+          client={client}
+          email={first}
+          attachmentPosition="top"
+          providerId={null}
+          loading={false}
+          error={null}
+          downloading={false}
+          onDownload={vi.fn()}
+          onFlag={vi.fn()}
+          onClose={vi.fn()}
+          onRespond={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+
+    // Header attachment popover button is suppressed because the attachment list sits right below the header.
+    expect(screen.queryByRole('button', { name: '2 个附件 · 共 1.2 MB' })).not.toBeInTheDocument()
+    const region = screen.getByRole('region', { name: '附件' })
+    const bodyText = screen.getByText('请查收附件中的报告和图片。')
+    expect(region.compareDocumentPosition(bodyText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    unmount()
+
+    render(
+      <ConversationView
+        page={{ messages: [first.summary, second.summary], possiblyIncomplete: false }}
+        entryId="mail-1"
+        activeMessageId="mail-1"
+        activeBody={{
+          email: first,
+          loading: false,
+          error: null,
+          downloading: false,
+          onDownload: vi.fn(),
+          onRetryDetail: vi.fn(),
+        }}
+        identity="acc-1:thread-top"
+        selfAddress="me@example.com"
+        providerId={null}
+        folders={[]}
+        client={client}
+        downloadQueue={createBodyDownloadQueue()}
+        attachmentPosition="top"
+        threadOrder="oldestFirst"
+        onModeChange={vi.fn()}
+        onActivate={vi.fn()}
+        onClose={vi.fn()}
+        onFlag={vi.fn()}
+        onMarkRead={vi.fn()}
+        onRespond={vi.fn()}
+        onRequestPreviews={vi.fn()}
+      />,
+    )
+
+    const threadBody = await screen.findByText('请查收附件中的报告和图片。')
+    const threadRegion = screen.getByRole('region', { name: '附件' })
+    expect(screen.queryByRole('button', { name: '2 个附件 · 共 1.2 MB' })).not.toBeInTheDocument()
+    expect(threadRegion.compareDocumentPosition(threadBody) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('places decrypted OpenPGP attachments above decrypted body and hides HeaderAttachmentButton when attachmentPosition is top', async () => {
+    const client = testClient([exampleAccount()])
+    const decrypted: OpenPgpDecryptedMessage = {
+      encryption: 'pgpMime',
+      decryptedWith: 'A'.repeat(40),
+      subject: '加密报告',
+      text: '机密正文内容',
+      hasHtml: false,
+      hasUnencryptedText: false,
+      truncated: false,
+      attachments: [{ index: 3, fileName: 'secret.txt', mimeType: 'text/plain', size: 15 }],
+      signature: {
+        kind: 'verified',
+        fingerprint: 'B'.repeat(40),
+        signer: 'Lin <lin@example.com>',
+        keyStatus: 'valid',
+        signerAddresses: ['lin@example.com'],
+        matchesSender: true,
+      },
+    }
+    client.decryptOpenPgpMessage.mockResolvedValue({ status: 'decrypted', message: decrypted })
+    const encrypted = sampleEmail({
+      attachments: [
+        { id: 'pgp:1', filename: '', mimeType: 'application/pgp-encrypted', size: 10, isInline: false },
+        { id: 'pgp:2', filename: 'encrypted.asc', mimeType: 'application/octet-stream', size: 900, isInline: true },
+      ],
+      body: { text: null, hasHtml: false, truncated: false, remoteImagesBlocked: 0 },
+    })
+
+    render(
+      <TooltipProvider>
+        <EmailView
+          client={client}
+          email={encrypted}
+          attachmentPosition="top"
+          providerId={null}
+          loading={false}
+          error={null}
+          downloading={false}
+          onDownload={vi.fn()}
+          onFlag={vi.fn()}
+          onClose={vi.fn()}
+          onRespond={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+
+    const decryptedText = await screen.findByText('机密正文内容')
+    const region = screen.getByRole('region', { name: '附件' })
+    expect(within(region).getByText('secret.txt')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /1 个附件/ })).not.toBeInTheDocument()
+    expect(region.compareDocumentPosition(decryptedText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
 })

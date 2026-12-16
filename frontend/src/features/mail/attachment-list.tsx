@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
-import type { AttachmentDisplay, AttachmentSummary } from '@/generated/accounts'
+import type { AttachmentDisplay, AttachmentPosition, AttachmentSummary } from '@/generated/accounts'
 import { Spinner } from '@/components/ui/spinner'
 import { clientFailure, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
@@ -169,10 +169,11 @@ function useAttachmentListActions({
   }
 }
 
-export function AttachmentList({ client, emailId, attachments, mode = 'full', className, saveOne }: {
+export function AttachmentList({ client, emailId, attachments, mode = 'full', position = 'bottom', className, saveOne }: {
   client: MailxClient
   emailId: string
   mode?: AttachmentDisplay
+  position?: AttachmentPosition
   /** Everything the message lists; inline images are shown in the body, not here. */
   attachments: AttachmentSummary[]
   className?: string
@@ -225,6 +226,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
     </ul>
   )
   const count = t('mail:attachmentCount', { count: listed.length })
+  const popoverSide = position === 'top' ? 'bottom' : 'top'
   return (
     <section className={cn('flex shrink-0 flex-col gap-2 px-4 py-2', className)} aria-label={t('mail:attachments')}>
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
@@ -243,7 +245,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
         )}
         {!saveOne && <Popover open={selecting} onOpenChange={setSelecting}>
           <PopoverTrigger render={<Button size="xs" variant="ghost" className="h-6 px-2 text-muted-foreground hover:text-foreground" />}>{t('mail:chooseAttachments')}</PopoverTrigger>
-          <PopoverContent side="top" align="end" aria-label={t('mail:chooseAttachments')}>
+          <PopoverContent side={popoverSide} align="end" aria-label={t('mail:chooseAttachments')}>
             <div className="max-h-48 overflow-auto">
               {listed.map((a) => (
                 <label key={a.id} className="flex items-center gap-2 py-1">
@@ -267,7 +269,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
         {mode === 'hover' && (
           <Popover>
             <PopoverTrigger openOnHover render={<Button size="xs" variant="ghost" className="h-6 px-2 text-muted-foreground hover:text-foreground" />}>{t('mail:showFiles')}</PopoverTrigger>
-            <PopoverContent side="top" align="end" className="max-h-60 w-80 max-w-(--available-width) overflow-auto" aria-label={count}>{items}</PopoverContent>
+            <PopoverContent side={popoverSide} align="end" className="max-h-60 w-80 max-w-(--available-width) overflow-auto" aria-label={count}>{items}</PopoverContent>
           </Popover>
         )}
       </div>

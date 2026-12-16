@@ -7,7 +7,7 @@ import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Spinner } from '@/components/ui/spinner'
-import type { AttachmentDisplay, OpenPgpDecryptedMessage, OpenPgpSignatureStatus } from '@/generated/accounts'
+import type { AttachmentDisplay, AttachmentPosition, OpenPgpDecryptedMessage, OpenPgpSignatureStatus } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { AttachmentList } from '../attachment-list'
@@ -108,18 +108,29 @@ const TONE_CLASS: Record<Tone, string> = {
  * messages, inline PGP, and any failure to prepare the HTML show the text,
  * rendered by React as a text node.
  */
-export function DecryptedBody({ client, emailId, sender, message, attachmentDisplay, forceLight = false }: {
+export function DecryptedBody({ client, emailId, sender, message, attachmentDisplay, attachmentPosition = 'bottom', forceLight = false }: {
   client: MailxClient
   emailId: string
   /** The message's From address, to say when a signature belongs to someone else. */
   sender: string
   message: OpenPgpDecryptedMessage
   attachmentDisplay?: AttachmentDisplay
+  attachmentPosition?: AttachmentPosition
   /** Render the decrypted HTML in its light palette even in dark mode, as for other mail. */
   forceLight?: boolean
 }) {
   useTranslation()
   const attachments = toOpenPgpAttachmentSummaries(message)
+  const attachmentSection = attachments.length > 0 ? (
+    <AttachmentList
+      client={client}
+      emailId={emailId}
+      attachments={attachments}
+      mode={attachmentDisplay}
+      position={attachmentPosition}
+      saveOne={(attachment, options) => client.saveOpenPgpAttachment(emailId, Number(attachment.id), options)}
+    />
+  ) : null
   return (
     <div className="flex flex-col gap-2" data-testid="openpgp-decrypted">
       <div className="flex flex-col gap-2 px-4">
@@ -133,11 +144,9 @@ export function DecryptedBody({ client, emailId, sender, message, attachmentDisp
         {message.truncated && <Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert>}
         {message.hasUnencryptedText && <Alert><AlertDescription>{t('mail:openpgpUnencryptedText')}</AlertDescription></Alert>}
       </div>
+      {attachmentPosition === 'top' && attachmentSection}
       {message.hasHtml ? <DecryptedHtml client={client} emailId={emailId} text={message.text} forceLight={forceLight} /> : <DecryptedText client={client} emailId={emailId} text={message.text} />}
-      {attachments.length > 0 && (
-        <AttachmentList client={client} emailId={emailId} attachments={attachments} mode={attachmentDisplay}
-          saveOne={(attachment, options) => client.saveOpenPgpAttachment(emailId, Number(attachment.id), options)} />
-      )}
+      {attachmentPosition !== 'top' && attachmentSection}
     </div>
   )
 }
