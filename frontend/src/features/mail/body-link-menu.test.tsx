@@ -337,4 +337,121 @@ describe('body link menu resilience and host script behavior', () => {
       iframe.remove()
     }
   })
+
+  it('forwards mouse Back/Forward, navigation keys, and empty-selection single-key shortcuts without hijacking selection or scrolling', () => {
+    const script = loadLinkMenuScript()
+    const posted: { msg: Record<string, unknown>; target: string }[] = []
+    const iframe = document.createElement('iframe')
+    document.body.appendChild(iframe)
+    try {
+      const win = iframe.contentWindow as (Window & typeof globalThis) | null
+      const doc = iframe.contentDocument
+      if (!win || !doc) throw new Error('iframe window/document unavailable')
+
+      Object.defineProperty(win, 'parent', {
+        configurable: true,
+        value: {
+          postMessage(msg: Record<string, unknown>, target: string) {
+            posted.push({ msg, target })
+          },
+        },
+      })
+
+      win.eval(script)
+      doc.body.innerHTML = '<div class="mailx-page"><p id="para">Body content</p><input id="field" value="abc"></div>'
+
+      // 1. Side buttons 3 & 4 do not dismiss on pointerdown, prevent default on mousedown/auxclick/mouseup, and post navigate on mouseup.
+      doc.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 3 }))
+      doc.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 4 }))
+      expect(posted).toHaveLength(0)
+
+      const backDown = new win.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 3 })
+      const backAux = new win.MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 3 })
+      const backUp = new win.MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 3 })
+      const fwdDown = new win.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 4 })
+      const fwdUp = new win.MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 4 })
+      doc.dispatchEvent(backDown)
+      doc.dispatchEvent(backAux)
+      doc.dispatchEvent(backUp)
+      doc.dispatchEvent(fwdDown)
+      doc.dispatchEvent(fwdUp)
+      expect(backDown.defaultPrevented).toBe(true)
+      expect(backAux.defaultPrevented).toBe(true)
+      expect(backUp.defaultPrevented).toBe(true)
+      expect(fwdDown.defaultPrevented).toBe(true)
+      expect(fwdUp.defaultPrevented).toBe(true)
+      expect(posted).toEqual([
+        { msg: { type: 'mailx:body-navigate', direction: 'back' }, target: '*' },
+        { msg: { type: 'mailx:body-navigate', direction: 'forward' }, target: '*' },
+      ])
+
+      // 2. BrowserBack / BrowserForward, Alt+ArrowLeft/Right, and Meta+[/] forward cleanly without premature menu dismissal or auto-repeat.
+      posted.length = 0
+      const browserBack = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'BrowserBack' })
+      const browserBackRepeat = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'BrowserBack', repeat: true })
+      const altLeft = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', altKey: true })
+      const metaBracket = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: ']', metaKey: true })
+      doc.dispatchEvent(browserBack)
+      doc.dispatchEvent(browserBackRepeat)
+      doc.dispatchEvent(altLeft)
+      doc.dispatchEvent(metaBracket)
+      expect(browserBack.defaultPrevented).toBe(true)
+      expect(browserBackRepeat.defaultPrevented).toBe(true)
+      expect(altLeft.defaultPrevented).toBe(true)
+      expect(metaBracket.defaultPrevented).toBe(true)
+      expect(posted).toEqual([
+        { msg: { type: 'mailx:body-navigate', direction: 'back' }, target: '*' },
+        { msg: { type: 'mailx:body-key', key: 'ArrowLeft', shiftKey: false, altKey: true, metaKey: false, ctrlKey: false }, target: '*' },
+        { msg: { type: 'mailx:body-key', key: ']', shiftKey: false, altKey: false, metaKey: true, ctrlKey: false }, target: '*' },
+      ])
+
+      // 3. Empty selection: Escape & whitelisted single-key shortcuts forward, while ArrowDown / Enter / Cmd+C stay native.
+      posted.length = 0
+      const esc = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' })
+      const escRepeat = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape', repeat: true })
+      const archive = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'e' })
+      const archiveRepeat = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'e', repeat: true })
+      const nextRepeat = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'j', repeat: true })
+      const arrowDown = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' })
+      const enter = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' })
+      const copy = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'c', ctrlKey: true })
+      doc.dispatchEvent(esc)
+      doc.dispatchEvent(escRepeat)
+      doc.dispatchEvent(archive)
+      doc.dispatchEvent(archiveRepeat)
+      doc.dispatchEvent(nextRepeat)
+      doc.dispatchEvent(arrowDown)
+      doc.dispatchEvent(enter)
+      doc.dispatchEvent(copy)
+      expect(archive.defaultPrevented).toBe(true)
+      expect(arrowDown.defaultPrevented).toBe(false)
+      expect(enter.defaultPrevented).toBe(false)
+      expect(copy.defaultPrevented).toBe(false)
+      expect(posted).toEqual([
+        { msg: { type: 'mailx:body-key', key: 'Escape', shiftKey: false, altKey: false, metaKey: false, ctrlKey: false }, target: '*' },
+        { msg: { type: 'mailx:body-key', key: 'e', shiftKey: false, altKey: false, metaKey: false, ctrlKey: false }, target: '*' },
+        { msg: { type: 'mailx:body-key', key: 'j', shiftKey: false, altKey: false, metaKey: false, ctrlKey: false }, target: '*' },
+      ])
+
+      // 4. Text input targets are never forwarded.
+      posted.length = 0
+      const inputArchive = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'e' })
+      doc.getElementById('field')!.dispatchEvent(inputArchive)
+      expect(inputArchive.defaultPrevented).toBe(false)
+      expect(posted).toHaveLength(0)
+
+      // 5. Non-empty selection suppresses Escape and single-key mailx:body-key (Escape still dismisses menu).
+      posted.length = 0
+      const sel = win.getSelection()!
+      sel.selectAllChildren(doc.getElementById('para')!)
+      const selectedArchive = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'e' })
+      const selectedEsc = new win.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' })
+      doc.dispatchEvent(selectedArchive)
+      doc.dispatchEvent(selectedEsc)
+      expect(selectedArchive.defaultPrevented).toBe(false)
+      expect(posted).toEqual([{ msg: { type: 'mailx:body-dismiss-menu' }, target: '*' }])
+    } finally {
+      iframe.remove()
+    }
+  })
 })

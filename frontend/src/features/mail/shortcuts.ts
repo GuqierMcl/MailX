@@ -19,7 +19,7 @@ export type SingleKeyShortcutId =
   | 'reply' | 'replyAll' | 'forward'
 
 /** Shortcuts with a modifier, or Esc: listed only, each is handled by its own component. */
-type FixedShortcutId = 'searchModifier' | 'switchProfile' | 'close' | 'sidebar' | 'assistant' | 'selectAll' | 'compose' | 'settings'
+type FixedShortcutId = 'navigateBack' | 'navigateForward' | 'searchModifier' | 'switchProfile' | 'close' | 'sidebar' | 'assistant' | 'selectAll' | 'compose' | 'settings'
 
 export type ShortcutDefinition = {
   id: SingleKeyShortcutId | FixedShortcutId
@@ -42,6 +42,8 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   { id: 'previous', keys: [['K'], ['↑']], group: 'browse', labelKey: 'mail:shortcutPrevious', singleKey: true, match: ['k', 'ArrowUp'] },
   { id: 'open', keys: [['Enter'], ['O']], group: 'browse', labelKey: 'mail:shortcutOpen', singleKey: true, match: ['Enter', 'o'] },
   { id: 'close', keys: [['Esc']], group: 'browse', labelKey: 'mail:shortcutClose', singleKey: false },
+  { id: 'navigateBack', keys: IS_MAC ? [['⌘', '[']] : [['Alt', '←']], group: 'browse', labelKey: 'mail:shortcutBack', singleKey: false },
+  { id: 'navigateForward', keys: IS_MAC ? [['⌘', ']']] : [['Alt', '→']], group: 'browse', labelKey: 'mail:shortcutForward', singleKey: false },
   { id: 'search', keys: [['/']], group: 'browse', labelKey: 'mail:shortcutSearch', singleKey: true, match: ['/'] },
   { id: 'searchModifier', keys: [[MOD_KEY, 'K']], group: 'browse', labelKey: 'mail:shortcutPalette', singleKey: false },
   ...(onDesktopShell() ? [{ id: 'switchProfile', keys: [[MOD_KEY, '1–6']], group: 'browse', labelKey: 'mail:shortcutProfile', singleKey: false } satisfies ShortcutDefinition] : []),
@@ -126,4 +128,80 @@ export function matchShortcut(event: KeyboardEvent): SingleKeyShortcutId | null 
   if (key === 'Enter' && target?.closest(ACTS_ON_ENTER)) return null
   if ((key === 'ArrowDown' || key === 'ArrowUp') && target?.closest(USES_ARROWS)) return null
   return shortcut.id as SingleKeyShortcutId
+}
+
+/**
+ * Whether mouse or keyboard Back/Forward navigation must step aside:
+ * already handled, IME composition, inside a text field, composer or assistant
+ * island, or while a dialog, menu, popover or listbox is open.
+ */
+export function navigationInputBlocked(
+  event?: {
+    defaultPrevented?: boolean
+    target?: EventTarget | null
+    isComposing?: boolean
+    keyCode?: number
+  },
+  options?: { ignoreDefaultPrevented?: boolean },
+): boolean {
+  if ((!options?.ignoreDefaultPrevented && event?.defaultPrevented) || event?.isComposing || event?.keyCode === 229) return true
+  const rawTarget = event !== undefined
+    ? event.target
+    : (typeof document !== 'undefined' ? document.activeElement : null)
+  const target = rawTarget instanceof Element
+    ? rawTarget
+    : rawTarget instanceof Node
+      ? rawTarget.parentElement
+      : null
+  if (target && (target.closest(TEXT_ENTRY) || target.closest(COMPOSER) || (target as HTMLElement).isContentEditable)) {
+    return true
+  }
+  return Boolean(document.querySelector(OPEN_LAYER))
+}
+
+/**
+ * Matches standard keyboard / mouse-driver navigation keys:
+ * `BrowserBack` / `BrowserForward` on every platform, `⌘[` / `⌘]` on macOS,
+ * and `Alt+←` / `Alt+→` on Windows & Linux.
+ */
+export function matchNavigationKey(
+  event: Pick<KeyboardEvent, 'key' | 'altKey' | 'metaKey' | 'ctrlKey' | 'shiftKey'>,
+  mac = IS_MAC,
+): 'back' | 'forward' | null {
+  if (!event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+    if (event.key === 'BrowserBack') return 'back'
+    if (event.key === 'BrowserForward') return 'forward'
+  }
+  if (mac) {
+    if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (event.key === '[') return 'back'
+      if (event.key === ']') return 'forward'
+    }
+    return null
+  }
+  if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+    if (event.key === 'ArrowLeft') return 'back'
+    if (event.key === 'ArrowRight') return 'forward'
+  }
+  return null
+}
+
+/**
+ * Matches a single-key shortcut forwarded from an isolated body iframe
+ * (excluding arrows and Enter, which stay native inside the body frame).
+ */
+export function matchForwardedSingleKey(payload: {
+  key: string
+  shiftKey: boolean
+  altKey?: boolean
+  metaKey?: boolean
+  ctrlKey?: boolean
+}): SingleKeyShortcutId | null {
+  if (payload.altKey || payload.metaKey || payload.ctrlKey) return null
+  const key = payload.key.length === 1 ? payload.key.toLowerCase() : payload.key
+  if (key === 'Enter' || key === 'ArrowDown' || key === 'ArrowUp') return null
+  const letter = /^[a-z]$/.test(key)
+  if (payload.shiftKey && (letter || key.length > 1)) return null
+  const shortcut = SHORTCUTS.find((item) => item.singleKey && item.match?.includes(key))
+  return shortcut ? (shortcut.id as SingleKeyShortcutId) : null
 }
