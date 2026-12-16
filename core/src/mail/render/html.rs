@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use html5ever::QualName;
@@ -597,6 +598,96 @@ pub(super) fn is_remote(value: &str) -> bool {
         .collect();
     normalized.starts_with("//")
         || Url::parse(&normalized).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
+/// True when text that arrived as `text/plain` is really a complete HTML
+/// document. Some senders put their markup into the plain part, and their
+/// HTML part may echo the same document inside a `<pre>`. Only a document
+/// root counts: prose that merely mentions `<b>` stays literal plain text.
+pub(crate) fn is_html_document(text: &str) -> bool {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
+    let head = text.as_bytes();
+    starts_with_ascii_ci(head, b"<!doctype html")
+        || (starts_with_ascii_ci(head, b"<html")
+            && matches!(
+                head.get(b"<html".len()),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+            ))
+}
+
+/// Some senders wrap their whole HTML document in `<pre>` (a template that
+/// nests one document inside another). Left as is, the reader lays the message
+/// out as preformatted text: preserved indentation between blocks, monospace
+/// fallbacks and a fixed-width page. Unwrap only when a `<pre>` holds one
+/// complete HTML document; ordinary preformatted text is kept unchanged.
+pub(crate) fn unwrap_pre_wrapped_document(value: &str) -> Cow<'_, str> {
+    let Some(pre) = find_ascii_ci(value.as_bytes(), 0, b"<pre") else {
+        return Cow::Borrowed(value);
+    };
+    let after_name = pre + b"<pre".len();
+    if !matches!(
+        value.as_bytes().get(after_name),
+        Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+    ) {
+        return Cow::Borrowed(value);
+    }
+    let Some(open_end) = tag_end(value.as_bytes(), after_name) else {
+        return Cow::Borrowed(value);
+    };
+    let inner_from = open_end + 1;
+    let rest = &value[inner_from..];
+    let trimmed = rest.trim_start();
+    if !is_html_document(trimmed) {
+        return Cow::Borrowed(value);
+    }
+    let inner_start = inner_from + (rest.len() - trimmed.len());
+    let Some(close) = find_ascii_ci(value.as_bytes(), inner_start, b"</pre") else {
+        return Cow::Borrowed(value);
+    };
+    let Some(close_end) = tag_end(value.as_bytes(), close + b"</pre".len()) else {
+        return Cow::Borrowed(value);
+    };
+    let inner = value[inner_start..close].trim_end();
+    if !ends_with_ascii_ci(inner.as_bytes(), b"</html>") {
+        return Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len());
+    out.push_str(&value[..pre]);
+    out.push_str(inner);
+    out.push_str(&value[close_end + 1..]);
+    Cow::Owned(out)
+}
+
+fn find_ascii_ci(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || from >= haystack.len() || haystack.len() - from < needle.len() {
+        return None;
+    }
+    (from..=haystack.len() - needle.len())
+        .find(|&index| haystack[index..index + needle.len()].eq_ignore_ascii_case(needle))
+}
+
+fn starts_with_ascii_ci(haystack: &[u8], prefix: &[u8]) -> bool {
+    haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+fn ends_with_ascii_ci(haystack: &[u8], suffix: &[u8]) -> bool {
+    haystack.len() >= suffix.len()
+        && haystack[haystack.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+/// Index of the `>` closing a tag whose name ends just before `from`,
+/// skipping quoted attribute values that may contain `>`.
+fn tag_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut quote = None;
+    for (offset, &byte) in bytes.iter().enumerate().skip(from) {
+        match (quote, byte) {
+            (Some(q), b) if b == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, b'>') => return Some(offset),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Fragment parsing discards `<body>`, and with it the page-level `style`,

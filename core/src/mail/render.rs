@@ -16,6 +16,7 @@ mod images;
 mod plain;
 mod quotes;
 
+pub(crate) use html::is_html_document;
 pub(crate) use html::plain_text as html_plain_text;
 pub(crate) use html::sanitize as sanitize_document;
 pub use quotes::fold_quotes;
@@ -46,7 +47,7 @@ pub(crate) use images::{
     validate_cached_image,
 };
 
-pub const SANITIZER_VERSION: u32 = 8;
+pub const SANITIZER_VERSION: u32 = 9;
 pub const MAX_MESSAGE_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_MIME_DEPTH: usize = 30;
@@ -119,19 +120,32 @@ pub(crate) fn render_stored(
     let entities = entities(&message)?;
     let mut truncated = false;
     let mut plain_text = collect_body(&message, false, &mut truncated);
+    // Some senders put a complete HTML document into the text/plain part, so
+    // that "plain text" is markup with no readable text of its own.
+    let plain_is_document = plain_text.as_deref().is_some_and(html::is_html_document);
     let mut raw_html = collect_body(&message, true, &mut truncated);
     if raw_html.is_none()
         && let Some(text) = plain_text.as_deref().filter(|text| !text.trim().is_empty())
     {
-        raw_html = Some(plain::to_html(text));
+        raw_html = Some(if plain_is_document {
+            text.to_owned()
+        } else {
+            plain::to_html(text)
+        });
     }
     let mut links = Vec::new();
     let mut remote_images_blocked = 0;
     let sanitized_html = raw_html.map(|body| {
+        // A document nested verbatim inside a `<pre>` (verification-code and
+        // notification templates often do this) reads as preformatted source;
+        // unwrap it so the real layout applies.
+        let body = html::unwrap_pre_wrapped_document(&body);
         let sanitized = html::sanitize(&body);
         links = sanitized.links;
         remote_images_blocked = sanitized.remote_images_blocked;
-        if plain_text.is_none() {
+        // Derive the readable text from the rendered document when there is no
+        // plain part, and when the plain part only carried HTML source.
+        if plain_text.is_none() || plain_is_document {
             let text = html::plain_text(&sanitized.html);
             plain_text = Some(truncate(text, &mut truncated));
         }
@@ -207,10 +221,17 @@ pub(crate) fn render_stored(
 pub fn partial_text(raw: &[u8]) -> Result<String, RenderError> {
     let message = parse(raw)?;
     let mut truncated = false;
-    let text = match collect_body(&message, false, &mut truncated) {
-        Some(text) if !text.trim().is_empty() => text,
-        _ => collect_body(&message, true, &mut truncated)
-            .map(|body| html::plain_text(&html::sanitize(&body).html))
+    let plain = collect_body(&message, false, &mut truncated);
+    let plain_is_document = plain.as_deref().is_some_and(html::is_html_document);
+    let html_body = collect_body(&message, true, &mut truncated)
+        .or_else(|| plain_is_document.then(|| plain.clone()).flatten());
+    let text = match plain {
+        Some(text) if !plain_is_document && !text.trim().is_empty() => text,
+        _ => html_body
+            .map(|body| {
+                let body = html::unwrap_pre_wrapped_document(&body);
+                html::plain_text(&html::sanitize(&body).html)
+            })
             .unwrap_or_default(),
     };
     Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))

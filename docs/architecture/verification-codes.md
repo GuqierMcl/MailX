@@ -41,7 +41,7 @@
 
 ## 4. MIME 与预算
 
-MIME 路径复用现有 `mail-parser` 解码、渲染模块的结构 / 编码检查、HTML 净化与文本转换。附件与内嵌的其他邮件不作为识别正文。非空 `text/plain` 优先；没有可用纯文本时才从 HTML 提取文本。因此相互不一致的纯文本 / HTML alternative 以纯文本为准，不声称两种表示一致。
+MIME 路径复用现有 `mail-parser` 解码、渲染模块的结构 / 编码检查、HTML 净化与文本转换。附件与内嵌的其他邮件不作为识别正文。非空 `text/plain` 优先；没有可用纯文本时从 HTML 提取文本。与阅读器一致，内容只是完整 HTML 文档（以 `<html` 或 `<!doctype html` 开头）的 `text/plain` 视为不可用纯文本，改从 HTML 提取，避免把标签、样式里的数字当作候选验证码。因此相互不一致的纯文本 / HTML alternative 以纯文本为准，不声称两种表示一致。
 
 HTML 提取前移除 `blockquote`、常见引用容器、脚本 / 样式 / 模板及明确隐藏内容（`hidden`、`aria-hidden`、内联 `display:none` / `visibility:hidden` / `mso-hide:all`）。移除时保留边界，避免把两段数字拼接成新码。HTML 实体、编码和正常行内文本拼接由现有解析流程处理。它不运行浏览器布局、不求值任意 CSS，也不加载远程图片或样式表，不能保证识别所有视觉隐藏内容。
 

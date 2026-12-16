@@ -38,6 +38,77 @@ fn plain_text_is_escaped_never_parsed_as_markup() {
 }
 
 #[test]
+fn plain_part_carrying_html_document_renders_as_html_with_readable_text() {
+    let raw = email(
+        "text/plain; charset=utf-8",
+        "<html>\r\n<body><div><p>您好，验证码：<b>968258</b></p></div></body>\r\n</html>",
+    );
+    let result = render(&raw, "owner").unwrap();
+    let html = result.sanitized_html.unwrap();
+    assert!(html.contains("<b>968258</b>"), "{html}");
+    assert!(
+        !html.contains("&lt;html") && !html.contains("&lt;body"),
+        "{html}"
+    );
+    assert_eq!(result.plain_text.as_deref(), Some("您好，验证码：968258"));
+    assert_eq!(
+        partial_text(&email(
+            "text/plain",
+            "<html><body><p>行一</p><p>行二</p></body></html>"
+        ))
+        .unwrap(),
+        "行一 行二"
+    );
+}
+
+#[test]
+fn pre_wrapped_html_document_is_unwrapped_without_touching_plain_text() {
+    // A verification-code template that puts the whole document into the plain
+    // part and echoes it inside `<pre>` in the HTML part.
+    let inner = "<html>\n    <div style=\"width:800px\">\n        <div style=\"padding:16px 0\">邮件验证码</div>\n        <div>验证码：<b>968258</b></div>\n    </div>\n</html>";
+    let body = format!("<html><body><pre>{inner}</pre></body></html>");
+    let raw = email(
+        "multipart/alternative; boundary=a",
+        &format!(
+            "--a\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{inner}\r\n\
+             --a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{body}\r\n--a--\r\n"
+        ),
+    );
+    let result = render(&raw, "owner").unwrap();
+    let html = result.sanitized_html.unwrap();
+    assert!(!html.contains("<pre"), "{html}");
+    assert!(!html.contains("style=\"white-space"), "{html}");
+    assert!(html.contains("<b>968258</b>"), "{html}");
+    assert!(html.contains("width:800px"), "{html}");
+    let text = result.plain_text.unwrap();
+    assert!(
+        text.contains("邮件验证码") && text.contains("968258"),
+        "{text:?}"
+    );
+    assert!(!text.contains('<') && !text.contains("style="), "{text:?}");
+    assert_eq!(partial_text(&raw).unwrap(), "邮件验证码 验证码：968258");
+}
+
+#[test]
+fn ordinary_pre_blocks_are_left_alone() {
+    let html = rendered_html("<p>Code:</p><pre>fn main() {\n    run();\n}</pre>")
+        .sanitized_html
+        .unwrap();
+    assert!(html.contains("<pre>fn main() {"), "{html}");
+    let escaped = rendered_html("<pre>&lt;html&gt;&lt;body&gt;x&lt;/body&gt;&lt;/html&gt;</pre>")
+        .sanitized_html
+        .unwrap();
+    assert!(escaped.contains("<pre>&lt;html&gt;"), "{escaped}");
+    let snippet = rendered_html("<pre><div>not a document</div></pre>")
+        .sanitized_html
+        .unwrap();
+    assert!(
+        snippet.contains("<pre><div>not a document</div></pre>"),
+        "{snippet}"
+    );
+}
+
+#[test]
 fn plain_text_links_are_clickable_and_stop_at_punctuation_and_cjk() {
     let result = render(
         &email(
@@ -1175,7 +1246,7 @@ fn blockquote_type_cite_survives_so_quotes_can_be_recognized() {
     assert!(html.contains(r#"<blockquote type="cite">"#), "{html}");
     assert!(!html.contains("onclick"));
     // Bumped together with the sanitizer change so cached bodies are rebuilt.
-    assert_eq!(SANITIZER_VERSION, 8);
+    assert_eq!(SANITIZER_VERSION, 9);
 }
 
 #[test]

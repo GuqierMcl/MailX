@@ -43,7 +43,9 @@ pub fn detect_eml(raw: &[u8]) -> Result<Detection, DetectionError> {
     // alternative could turn multiple candidates into a misleading unique code.
     let plain = body(&message, false)?;
     let html = body(&message, true)?;
-    let text = if !plain.trim().is_empty() {
+    // A text/plain part that carries an HTML document is markup, not readable
+    // text; the reader ignores it too. Judge candidates from the HTML part.
+    let text = if !plain.trim().is_empty() && !render::is_html_document(&plain) {
         plain
     } else if !html.is_empty() {
         visible_text(&html)
