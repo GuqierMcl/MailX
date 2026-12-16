@@ -59,10 +59,6 @@ const NON_MOBILE_IOS_CODE =
 const MOBILE_TS =
   /^(mobile\/|frontend\/src\/generated\/|frontend\/src\/lib\/core-rpc-client\.ts$|frontend\/src\/assets\/providers\/|locales\/|\.github\/workflows\/ci\.yml$|package\.json$)/;
 
-/** Files that affect Linux installer packaging, bundled libraries, or ABI baseline. */
-const LINUX_INSTALLERS =
-  /^(desktop\/tauri\.conf\.json$|desktop\/linux\/|desktop\/Cargo\.toml$|rust-toolchain\.toml$|\.github\/workflows\/(linux-appimage|ci)\.yml$|scripts\/lib\/(linux-builder\.Dockerfile|check-linux-elf\.py)$|scripts\/(build-linux-installers|install-linux-build-deps|prepare-linux-appimage|check-linux-installers|check-linux-appimage|smoke-linux-appimage)\.)/;
-
 /** Backend/host-only code paths that cannot affect the `frontend/` UI check suite. */
 const NON_FRONTEND_CODE =
   /^(core\/|host-rpc\/|desktop\/|mcp-server\/|mcp-bridge\/|server\/|mobile-ffi\/|mobile\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/lib\/(linux-builder\.Dockerfile|check-linux-elf\.py)$|scripts\/(mcp-sidecar|build-linux-installers|install-linux-build-deps|prepare-linux-appimage|check-linux-installers|check-linux-appimage|smoke-linux-appimage|test-windows-touchpad))/;
@@ -88,8 +84,6 @@ function isPureFrontend(file) {
  * - `mobileTs`: true when `mobile/`, shared TypeScript/provider/locale inputs, or CI manifests changed.
  * - `serverDocker`: true when server/Docker, shared Rust crates, or build
  *   manifests used by `Dockerfile` changed.
- * - `linuxInstallers`: true when Linux installer packaging scripts, Tauri Linux
- *   config, Rust toolchain, or installer workflows changed.
  */
 export function hostScopes(files) {
   if (files.length === 0) {
@@ -100,7 +94,6 @@ export function hostScopes(files) {
       mobileIos: true,
       mobileTs: true,
       serverDocker: true,
-      linuxInstallers: true,
     };
   }
   const codeFiles = files.filter((file) => !isNonCode(file));
@@ -112,7 +105,6 @@ export function hostScopes(files) {
       mobileIos: false,
       mobileTs: false,
       serverDocker: false,
-      linuxInstallers: false,
     };
   }
   const frontend = !codeFiles.every((file) => NON_FRONTEND_CODE.test(file));
@@ -127,8 +119,7 @@ export function hostScopes(files) {
   );
   const mobileTs = codeFiles.some((file) => MOBILE_TS.test(file));
   const serverDocker = codeFiles.some((file) => SERVER_DOCKER.test(file));
-  const linuxInstallers = codeFiles.some((file) => LINUX_INSTALLERS.test(file));
-  return { frontend, rust, desktopMatrix, mobileIos, mobileTs, serverDocker, linuxInstallers };
+  return { frontend, rust, desktopMatrix, mobileIos, mobileTs, serverDocker };
 }
 
 /**
