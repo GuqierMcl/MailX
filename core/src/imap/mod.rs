@@ -1138,6 +1138,15 @@ impl Session {
         &mut self,
         name: &str,
     ) -> Result<(FolderStatus, Option<ExaminedMailbox>), ImapError> {
+        // A server that echoes the requested name back without quoting it
+        // answers `* STATUS Deleted Messages (MESSAGES 0 ...)`, which no client
+        // can read back: the bare name and the attribute list cannot be told
+        // apart. Such a folder always looks like a broken reply, so it is never
+        // asked for its status and is opened instead.
+        if !atom_safe_mailbox(name) {
+            let (status, examined) = self.examine_status(name).await?;
+            return Ok((status, Some(examined)));
+        }
         match self.status(name).await {
             Ok(status) => return Ok((status, None)),
             // Only a completed OK with unusable data, or a completed NO/BAD, is
@@ -1147,6 +1156,16 @@ impl Session {
             Err(ImapError::Mailbox(_) | ImapError::Rejected) => {}
             Err(error) => return Err(error),
         }
+        let (status, examined) = self.examine_status(name).await?;
+        Ok((status, Some(examined)))
+    }
+
+    /// Reads one folder with EXAMINE: the message count comes from EXISTS, the
+    /// unread count from an explicit UNSEEN search.
+    async fn examine_status(
+        &mut self,
+        name: &str,
+    ) -> Result<(FolderStatus, ExaminedMailbox), ImapError> {
         let mut mailbox = self.examine(name).await?;
         let messages = mailbox
             .exists
@@ -1170,10 +1189,10 @@ impl Session {
                 uid_next: mailbox.uid_next,
                 uid_validity: Some(mailbox.uid_validity),
             },
-            Some(ExaminedMailbox {
+            ExaminedMailbox {
                 mailbox,
                 unseen_uids,
-            }),
+            },
         ))
     }
 
@@ -1894,6 +1913,17 @@ pub(crate) fn uid_chunks(uids: &[u32]) -> Vec<&[u32]> {
     chunks
 }
 
+/// Whether a mailbox name can travel as a single atom. A name with a space or
+/// another special character comes back either quoted (readable) or bare
+/// (unreadable, because the bare name and the attribute list that follows it
+/// cannot be told apart), and which one it is depends on the server.
+pub(crate) fn atom_safe_mailbox(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| !(byte <= 0x20 || byte == 0x7f) && !b"(){%*\"\\]".contains(&byte))
+}
+
 fn quoted_mailbox(name: &str) -> Result<String, ImapError> {
     if name.contains(['\r', '\n', '\0']) {
         return Err(ImapError::Protocol("invalid mailbox name".into()));
@@ -2049,6 +2079,30 @@ mod tests {
         uid_next: None,
         exists: None,
     };
+
+    #[test]
+    fn a_mailbox_name_is_atom_safe_only_without_spaces_or_specials() {
+        for name in [
+            "INBOX",
+            "Archive",
+            "&XfJT0ZAB-",
+            "&V4NXPnux-",
+            "Drafts",
+            "收件箱",
+        ] {
+            assert!(atom_safe_mailbox(name), "{name}");
+        }
+        for name in [
+            "Deleted Messages",
+            "East \"team\"",
+            "a(b)",
+            "a{b}",
+            "",
+            "a b",
+        ] {
+            assert!(!atom_safe_mailbox(name), "{name}");
+        }
+    }
 
     #[test]
     fn read_failures_name_the_command_and_cause_without_server_text() {
