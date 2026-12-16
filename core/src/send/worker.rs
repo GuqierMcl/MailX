@@ -645,9 +645,12 @@ async fn send_via_graph(
         Err(GraphError::InvalidRecipient) => {
             SubmitOutcome::Failed(OutboxError::reason("recipientRejected"))
         }
-        Err(GraphError::BadRequest | GraphError::NotFound) => {
-            SubmitOutcome::Failed(OutboxError::reason("rejectedAfterData"))
-        }
+        Err(
+            GraphError::BadRequest
+            | GraphError::NotFound
+            | GraphError::FolderAlreadyExists
+            | GraphError::FolderRejected,
+        ) => SubmitOutcome::Failed(OutboxError::reason("rejectedAfterData")),
         Err(GraphError::Proxy) => SubmitOutcome::Smtp(SmtpOutcome::Transient(PreDataFailure::new(
             FailureReason::Proxy,
         ))),

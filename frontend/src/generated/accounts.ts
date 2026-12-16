@@ -380,7 +380,12 @@ virtualSummary?: boolean,
  * skipped during automatic background polling and synced on demand when
  * opened directly.
  */
-onDemandSync?: boolean, };
+onDemandSync?: boolean,
+/**
+ * `true` when this folder's effective `role` comes from a user-configured
+ * special-folder override rather than server auto-detection.
+ */
+roleOverridden?: boolean, };
 
 export type MailAddress = { name: string | null, address: string, };
 
@@ -1421,6 +1426,10 @@ deletedFolderIds: Array<string>,
 movedMessages: number, trashFolderId: string | null, };
 
 export type FolderEmptyOutcome = { folderId: string, deletedCount: number, };
+
+export type FolderRoleEntry = { role: FolderRole, overrideFolderId: string | null, detectedFolderId: string | null, effectiveFolderId: string | null, };
+
+export type AccountFolderRoles = { accountId: string, roles: Array<FolderRoleEntry>, };
 
 export type LocalFolderSave = {
 /**

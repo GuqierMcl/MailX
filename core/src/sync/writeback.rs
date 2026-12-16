@@ -604,20 +604,7 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
     };
     let plan = match plan {
         WritePlan::Ews(plan) => {
-            // Exchange accounts cannot schedule moves; a row from before the
-            // account changed backend is given back.
-            if !moves.is_empty() {
-                let ids: Vec<String> = moves.iter().map(|m| m.message_id.clone()).collect();
-                let service_for_moves = service.clone();
-                if let Ok(Ok(count)) = tokio::task::spawn_blocking(move || {
-                    MoveQueue::impossible(service_for_moves.as_ref(), &ids)
-                })
-                .await
-                {
-                    report.moves_given_back += count as usize;
-                }
-            }
-            return ews::run(service, account_id, plan, changes, deletions, report).await;
+            return ews::run(service, account_id, plan, changes, moves, deletions, report).await;
         }
         WritePlan::Graph(plan) => {
             return graph::run(service, account_id, plan, changes, moves, deletions, report).await;

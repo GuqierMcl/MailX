@@ -8,6 +8,7 @@ import type {
   EmailListQuery,
   Account,
   AccountBackfillTask,
+  AccountFolderRoles,
   AccountRemoval,
   AccountConfigInput,
   OAuthSessionHandle,
@@ -281,6 +282,56 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   },
     defaultSentFolder, (accountId) => sentCopiesListeners.forEach((listener) => listener({ accountId })))
   const drafts = new Map<string, Draft>()
+  const overridableFolderRoles: readonly FolderRole[] = ['archive', 'sent', 'drafts', 'junk', 'trash']
+  const detectedFolderRoles = new Map<string, FolderRole>(
+    folders.filter((folder) => folder.origin === 'remote').map((folder) => [folder.id, folder.role]),
+  )
+  const folderRoleOverrides = new Map<string, Partial<Record<FolderRole, string>>>()
+  function recomputeMockFolderRoles(accountId: string): AccountFolderRoles {
+    const overrides = folderRoleOverrides.get(accountId) ?? {}
+    const accountFolders = folders.filter((folder) => folder.accountId === accountId && folder.origin === 'remote')
+    for (const folder of accountFolders) {
+      if (!detectedFolderRoles.has(folder.id)) detectedFolderRoles.set(folder.id, folder.role)
+    }
+    const overrideByFolder = new Map<string, FolderRole>()
+    const overriddenRoles = new Set<FolderRole>()
+    for (const role of overridableFolderRoles) {
+      const fid = overrides[role]
+      if (!fid) continue
+      const target = accountFolders.find((f) => f.id === fid && f.selectable && (detectedFolderRoles.get(f.id) ?? f.role) !== 'inbox')
+      if (!target) {
+        delete overrides[role]
+        continue
+      }
+      overriddenRoles.add(role)
+      overrideByFolder.set(fid, role)
+    }
+    for (const folder of accountFolders) {
+      const detected = detectedFolderRoles.get(folder.id) ?? folder.role
+      if (detected === 'inbox') {
+        folder.role = 'inbox'
+        folder.roleOverridden = false
+      } else if (overrideByFolder.has(folder.id)) {
+        folder.role = overrideByFolder.get(folder.id)!
+        folder.roleOverridden = true
+      } else if (overriddenRoles.has(detected)) {
+        folder.role = 'other'
+        folder.roleOverridden = false
+      } else {
+        folder.role = detected
+        folder.roleOverridden = false
+      }
+    }
+    return {
+      accountId,
+      roles: overridableFolderRoles.map((role) => ({
+        role,
+        overrideFolderId: overrides[role] ?? null,
+        detectedFolderId: accountFolders.find((f) => f.selectable && (detectedFolderRoles.get(f.id) ?? f.role) === role)?.id ?? null,
+        effectiveFolderId: accountFolders.find((f) => f.selectable && f.role === role)?.id ?? null,
+      })),
+    }
+  }
   // Aliases (identities.md); the primary address is each account's own.
   const aliases: SenderIdentity[] = []
   const primarySettings = new Map<string, Pick<SenderIdentity, 'bcc' | 'replyTo' | 'sentFolder'>>()
@@ -1610,6 +1661,45 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       folder.totalCount = 0
       folder.unreadCount = 0
       return { folderId, deletedCount }
+    },
+    async getFolderRoleOverrides(accountId) {
+      const account = accounts.find((row) => row.id === accountId)
+      if (!account) throw notFound()
+      if ('pop3' in account || account.authentication.kind === 'local') {
+        throw new MailxClientError({ code: 'unsupported', message: '此账号不支持特殊文件夹映射。', field: null })
+      }
+      return structuredClone(recomputeMockFolderRoles(accountId))
+    },
+    async setFolderRoleOverride(accountId, role, folderId = null) {
+      const account = accounts.find((row) => row.id === accountId)
+      if (!account) throw notFound()
+      if ('pop3' in account || account.authentication.kind === 'local' || !overridableFolderRoles.includes(role)) {
+        throw new MailxClientError({ code: 'unsupported', message: '无法更改此特殊文件夹映射。', field: null })
+      }
+      const current = folderRoleOverrides.get(accountId) ?? {}
+      if (folderId != null) {
+        const target = folders.find((row) => row.id === folderId && row.accountId === accountId && row.origin === 'remote')
+        if (!target) throw notFound()
+        const detected = detectedFolderRoles.get(target.id) ?? target.role
+        if (
+          !target.selectable
+          || detected === 'inbox'
+          || (target.parentId === null && target.name.toUpperCase() === 'INBOX')
+          || target.onDemandSync
+          || target.virtualSummary
+          || target.systemProtected
+        ) {
+          throw new MailxClientError({ code: 'unsupported', message: '此文件夹不能作为特殊文件夹目标。', field: null })
+        }
+        for (const key of overridableFolderRoles) {
+          if (current[key] === folderId && key !== role) delete current[key]
+        }
+        current[role] = folderId
+      } else {
+        delete current[role]
+      }
+      folderRoleOverrides.set(accountId, current)
+      return structuredClone(recomputeMockFolderRoles(accountId))
     },
     async createLocalFolder(name, parentId = null) {
       const clean = cleanLocalFolderName(name)

@@ -472,6 +472,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["message_bodies"],
         sql: include_str!("migrations/0070_partial_message_bodies.sql"),
     },
+    Migration {
+        version: 71,
+        description: "per-account special folder role overrides",
+        required_tables: &["folders", "account_folder_role_overrides"],
+        sql: include_str!("migrations/0071_folder_role_overrides.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1145,7 +1151,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -2061,7 +2067,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            70
+            71
         );
     }
 
@@ -2288,7 +2294,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2488,7 +2494,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(66)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         db.execute(
             "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
@@ -2533,7 +2539,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2602,7 +2608,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -2645,7 +2651,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -2669,7 +2675,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -2686,7 +2692,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(64)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
         for table in [
             "e2ee_sync_state",
             "e2ee_sync_records",
@@ -2716,7 +2722,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
         let preserved: (String, String, Option<String>, Option<String>, String) = db
             .query_row(
                 "SELECT address, sender_name_key, sender_name, custom_name, created_at
@@ -2803,7 +2809,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
 
         let direct_route: (u32, String) = db
             .query_row(
@@ -2906,7 +2912,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(69)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 70);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
         let (not_null, default): (bool, String) = db
             .query_row(
                 "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
@@ -2927,6 +2933,62 @@ mod tests {
                 .unwrap();
             assert!(exists, "expected column {column} on message_bodies");
         }
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn folder_role_overrides_migration_upgrades_v70_schema() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(70)).unwrap();
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        db.execute(
+            "INSERT INTO accounts(
+                id, revision, display_name, email_address, mailbox_source_id,
+                created_at, updated_at
+             ) VALUES (
+                'acct-71', 1, 'Work', 'a@example.test', 'src-71',
+                '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z'
+             )",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO folders(
+                id, account_id, mailbox_source_id, remote_name, name, role, selectable,
+                attributes, unread_count, total_count, synced_at, origin
+             ) VALUES (
+                'f-arch', 'acct-71', 'src-71', 'Archive', 'Archive', 'archive', 1,
+                '[\"\\\\Archive\"]', 0, 0, '2026-12-16T00:00:00.000Z', 'remote'
+             )",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 71);
+        let detected: Option<String> = db
+            .query_row(
+                "SELECT detected_role FROM folders WHERE id = 'f-arch'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(detected.as_deref(), Some("archive"));
+        db.execute(
+            "INSERT INTO account_folder_role_overrides(account_id, mailbox_source_id, role, folder_id, updated_at)
+             VALUES ('acct-71', 'src-71', 'archive', 'f-arch', '2026-12-16T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        db.execute("DELETE FROM folders WHERE id = 'f-arch'", [])
+            .unwrap();
+        let remaining: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM account_folder_role_overrides WHERE account_id = 'acct-71'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
         apply(&mut db, MIGRATIONS).unwrap();
     }
 

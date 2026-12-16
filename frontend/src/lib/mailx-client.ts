@@ -45,6 +45,7 @@ import type {
   SavedAiConnection,
   ServiceRoute,
   Account,
+  AccountFolderRoles,
   AccountRemoval,
   AccountConnectionVerification,
   BeginOAuthAccount,
@@ -129,6 +130,7 @@ import type {
   Folder,
   FolderDeletion,
   FolderEmptyOutcome,
+  FolderRole,
   LocalFolderDeletion,
   LocalFolderSave,
   LocalImportReport,
@@ -329,6 +331,10 @@ export interface MailxClient {
   deleteFolder(folderId: string, strategy: DeleteFolderStrategy): Promise<FolderDeletion>
   /** Permanently empties a local or remote Trash / Junk folder. */
   emptyFolder(folderId: string): Promise<FolderEmptyOutcome>
+  /** Reads per-account special folder role auto-detections and manual overrides. */
+  getFolderRoleOverrides(accountId: string): Promise<AccountFolderRoles>
+  /** Sets or clears (`folderId = null`) a manual special folder role override offline. */
+  setFolderRoleOverride(accountId: string, role: FolderRole, folderId?: string | null): Promise<AccountFolderRoles>
   /** Creates a folder in the local container; the container appears on first use. */
   createLocalFolder(name: string, parentId?: string | null): Promise<Folder>
   /** Renames a user-created local folder. */

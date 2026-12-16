@@ -145,6 +145,31 @@ pub struct Folder {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub on_demand_sync: bool,
+    /// `true` when this folder's effective `role` comes from a user-configured
+    /// special-folder override rather than server auto-detection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub role_overridden: bool,
+}
+
+/// One overridable special folder role (`archive`, `sent`, `drafts`, `junk`,
+/// `trash`) on an account, showing both its manual override and auto-detected
+/// server folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderRoleEntry {
+    pub role: FolderRole,
+    pub override_folder_id: Option<String>,
+    pub detected_folder_id: Option<String>,
+    pub effective_folder_id: Option<String>,
+}
+
+/// All overridable special folder roles for one account's active mailbox source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountFolderRoles {
+    pub account_id: String,
+    pub roles: Vec<FolderRoleEntry>,
 }
 
 /// How messages inside a deleted folder should be handled.

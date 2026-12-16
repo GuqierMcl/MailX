@@ -421,6 +421,8 @@ fn main() {
             commands::folders_rename,
             commands::folders_delete,
             commands::folders_empty,
+            commands::folders_role_overrides_get,
+            commands::folders_role_overrides_set,
             commands::folders_create_local,
             commands::folders_rename_local,
             commands::folders_delete_local,

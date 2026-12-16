@@ -75,6 +75,7 @@ async fn ews_false_flag_values_are_sent_together_and_acknowledged() {
         &mut client,
         changes,
         Vec::new(),
+        Vec::new(),
         WriteBackReport::default(),
     )
     .await;
@@ -133,6 +134,7 @@ async fn an_ews_update_cannot_acknowledge_a_newer_reverse_toggle() {
         &f.target.mailbox_source_id,
         &mut client,
         changes,
+        Vec::new(),
         Vec::new(),
         WriteBackReport::default(),
     )
@@ -221,6 +223,7 @@ async fn ews_soft_and_permanent_deletions_complete_the_shared_queue() {
             &f.target.account_id,
             &f.target.mailbox_source_id,
             &mut client,
+            Vec::new(),
             Vec::new(),
             deletions,
             WriteBackReport::default(),
@@ -364,6 +367,7 @@ async fn ews_unavailable_server_keeps_every_queued_change_without_spending_attem
             &source,
             &mut client,
             changes,
+            Vec::new(),
             deletions,
             WriteBackReport::default(),
         )
@@ -408,6 +412,7 @@ async fn ews_item_refusal_still_counts_against_the_deletion() {
         &source,
         &mut client,
         Vec::new(),
+        Vec::new(),
         deletions,
         WriteBackReport::default(),
     )
@@ -418,4 +423,187 @@ async fn ews_item_refusal_still_counts_against_the_deletion() {
         RoundEnd::Retry(WriteBackReport { waiting: 2, .. })
     ));
     assert_eq!(attempts(&service, &account, now).1, vec![1, 1]);
+}
+
+#[tokio::test]
+async fn ews_move_item_lands_in_target_folder_preserving_message_id() {
+    let mut f = fixture_with_ews(Some("https://controlled.example/EWS/Exchange.asmx"));
+    let dest = f
+        .service
+        .commit_created_remote_folder(
+            &f.target.account_id,
+            &f.target.mailbox_source_id,
+            None,
+            "ews-archive-id",
+            "Archive",
+            None,
+            crate::accounts::backend::MailBackend::Ews,
+        )
+        .unwrap();
+    let now = f.now;
+    store(&mut f, &[item("item-src", now)], false);
+    let msg_id = emails(&f).remove(0).id;
+    let scheduled = f
+        .service
+        .schedule_move(
+            std::slice::from_ref(&msg_id),
+            &dest.id,
+            crate::storage::moves::MoveMode::All,
+            now,
+            chrono::Duration::seconds(0),
+        )
+        .unwrap();
+    assert!(!scheduled.immediate);
+    let (moves, _) = f
+        .service
+        .claim_due_moves(&f.target.account_id, now)
+        .unwrap();
+    assert_eq!(moves.len(), 1);
+    let (account, source) = (
+        f.target.account_id.clone(),
+        f.target.mailbox_source_id.clone(),
+    );
+    let service = Arc::new(Mutex::new(f.service));
+    let (stream, peer) = tokio::io::duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let mut peer = BufReader::new(peer);
+        let body = request(&mut peer).await;
+        assert!(body.contains("<m:MoveItem>"));
+        assert!(body.contains("Id=\"ews-archive-id\""));
+        assert!(body.contains("Id=\"item-src\""));
+        let reply_body = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Body><m:MoveItemResponse><m:ResponseMessages><m:MoveItemResponseMessage ResponseClass=\"Success\"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id=\"item-moved\" ChangeKey=\"ck-moved\"/></t:Message></m:Items></m:MoveItemResponseMessage></m:ResponseMessages></m:MoveItemResponse></s:Body></s:Envelope>";
+        peer.get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{reply_body}",
+                    reply_body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let mut client = EwsClient::test_stream(Box::new(stream)).await;
+    let result = push(
+        &service,
+        &account,
+        &source,
+        &mut client,
+        Vec::new(),
+        moves,
+        Vec::new(),
+        WriteBackReport::default(),
+    )
+    .await;
+    server.await.unwrap();
+    assert!(matches!(
+        result,
+        RoundEnd::Done(WriteBackReport {
+            moved: 1,
+            waiting: 0,
+            ..
+        })
+    ));
+    let guard = service.lock().unwrap();
+    let moved_email = guard.get_email(&msg_id).unwrap();
+    assert_eq!(moved_email.summary.folder_id, dest.id);
+    let mapped = guard
+        .ews_item(
+            &SyncTarget {
+                account_id: account,
+                mailbox_source_id: source,
+                folder_id: dest.id,
+                uid_validity: UID_VALIDITY,
+            },
+            1,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapped.item_id, "item-moved");
+}
+
+#[tokio::test]
+async fn ews_move_item_retry_with_missing_folder_gives_message_back_instead_of_tombstoning() {
+    let mut f = fixture_with_ews(Some("https://controlled.example/EWS/Exchange.asmx"));
+    let dest = f
+        .service
+        .commit_created_remote_folder(
+            &f.target.account_id,
+            &f.target.mailbox_source_id,
+            None,
+            "ews-deleted-dest",
+            "Gone",
+            None,
+            crate::accounts::backend::MailBackend::Ews,
+        )
+        .unwrap();
+    let now = f.now;
+    store(&mut f, &[item("item-src", now)], false);
+    let msg_id = emails(&f).remove(0).id;
+    f.service
+        .schedule_move(
+            std::slice::from_ref(&msg_id),
+            &dest.id,
+            crate::storage::moves::MoveMode::All,
+            now,
+            chrono::Duration::seconds(0),
+        )
+        .unwrap();
+    let (mut moves, _) = f
+        .service
+        .claim_due_moves(&f.target.account_id, now)
+        .unwrap();
+    // Simulate a retry after a transient failure on attempt 1: target_uid_validity is already set.
+    f.service
+        .note_move_target(std::slice::from_ref(&msg_id), UID_VALIDITY, None)
+        .unwrap();
+    moves[0].target_uid_validity = Some(UID_VALIDITY);
+    let (account, source, inbox_id) = (
+        f.target.account_id.clone(),
+        f.target.mailbox_source_id.clone(),
+        f.target.folder_id.clone(),
+    );
+    let service = Arc::new(Mutex::new(f.service));
+    let (stream, peer) = tokio::io::duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let mut peer = BufReader::new(peer);
+        let body = request(&mut peer).await;
+        assert!(body.contains("<m:MoveItem>"));
+        let reply_body = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\"><s:Body><m:MoveItemResponse><m:ResponseMessages><m:MoveItemResponseMessage ResponseClass=\"Error\"><m:ResponseCode>ErrorFolderNotFound</m:ResponseCode></m:MoveItemResponseMessage></m:ResponseMessages></m:MoveItemResponse></s:Body></s:Envelope>";
+        peer.get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{reply_body}",
+                    reply_body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let mut client = EwsClient::test_stream(Box::new(stream)).await;
+    let result = push(
+        &service,
+        &account,
+        &source,
+        &mut client,
+        Vec::new(),
+        moves,
+        Vec::new(),
+        WriteBackReport::default(),
+    )
+    .await;
+    server.await.unwrap();
+    assert!(matches!(
+        result,
+        RoundEnd::Done(WriteBackReport {
+            moved: 0,
+            moves_given_back: 1,
+            waiting: 0,
+            ..
+        })
+    ));
+    let guard = service.lock().unwrap();
+    let kept = guard.get_email(&msg_id).unwrap();
+    assert_eq!(kept.summary.folder_id, inbox_id);
 }

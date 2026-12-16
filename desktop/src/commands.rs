@@ -69,6 +69,8 @@ desktop_rpc_commands!(
     folders_rename,
     folders_delete,
     folders_empty,
+    folders_role_overrides_get,
+    folders_role_overrides_set,
     folders_create_local,
     folders_rename_local,
     folders_delete_local,

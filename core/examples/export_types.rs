@@ -211,6 +211,8 @@ fn main() {
         DeleteFolderStrategy,
         FolderDeletion,
         FolderEmptyOutcome,
+        FolderRoleEntry,
+        AccountFolderRoles,
         LocalFolderSave,
         LocalImportReport,
         MessagesMoved,

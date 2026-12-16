@@ -63,6 +63,7 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         system_protected: false,
         virtual_summary: false,
         on_demand_sync: false,
+        role_overridden: false,
     })
 }
 

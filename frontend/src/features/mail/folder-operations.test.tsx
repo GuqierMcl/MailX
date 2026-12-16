@@ -7,6 +7,8 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { MailSidebar } from './mail-sidebar'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
 import { EmailList } from './email-list'
+import { canManageRemoteFolders } from './folder-capabilities'
+import { accountMoveAbility } from './use-move-email'
 
 const imapAccount: Account = exampleAccount({
   id: 'acc-imap',
@@ -252,5 +254,84 @@ describe('mailbox folder operations', () => {
     const button = screen.getByRole('button', { name: '清空废纸篓' })
     await userEvent.click(button)
     expect(onTrigger).toHaveBeenCalledTimes(1)
+  })
+
+  it('enables remote folder management for Graph accounts and server moves for EWS accounts', () => {
+    const graphAccount: Account = {
+      ...exampleAccount({ id: 'acc-graph', displayName: 'Microsoft 365', emailAddress: 'alice@contoso.com' }),
+      backend: 'graph',
+    }
+    const ewsAccount: Account = {
+      id: 'acc-ews',
+      revision: 1,
+      displayName: 'Exchange',
+      color: null,
+      senderName: null,
+      useProviderIcon: false,
+      syncWindow: null,
+      emailAddress: 'alice@corp.example',
+      providerId: 'exchange',
+      mailboxSourceId: 'src-ews',
+      ews: { url: 'https://mail.corp.example/EWS/Exchange.asmx', username: 'alice@corp.example' },
+      authentication: exampleAccount().authentication,
+      route: { kind: 'direct' },
+      routeRevision: 1,
+      defaultRouteRevision: null,
+      connectionStatus: 'unverified',
+      createdAt: '2026-10-16T00:00:00Z',
+      updatedAt: '2026-10-16T00:00:00Z',
+      backend: 'ews',
+    }
+
+    expect(canManageRemoteFolders(graphAccount)).toBe(true)
+    expect(canManageRemoteFolders(ewsAccount)).toBe(true)
+    expect(canManageRemoteFolders(pop3Account)).toBe(false)
+    expect(accountMoveAbility(ewsAccount)).toBe('server')
+    expect(accountMoveAbility(graphAccount)).toBe('server')
+    expect(accountMoveAbility(pop3Account)).toBe('local')
+  })
+
+  it('assigns and resets a special folder role from the sidebar context menu', async () => {
+    const inbox = makeFolder({ id: 'f-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox' })
+    const customArchive = makeFolder({ id: 'f-custom-arch', accountId: imapAccount.id, name: '历史存档', role: 'other' })
+    const overriddenSent = makeFolder({ id: 'f-custom-sent', accountId: imapAccount.id, name: '已发送备份', role: 'sent', roleOverridden: true })
+    const client = testClient([imapAccount])
+    const onFoldersChanged = vi.fn()
+
+    render(
+      <TooltipProvider>
+        <MailSidebar
+          accounts={[imapAccount]}
+          folders={[inbox, customArchive, overriddenSent]}
+          loading={false}
+          syncStates={{}}
+          mailbox={{ kind: 'folder', folder: inbox }}
+          onSelect={vi.fn()}
+          onOpenAccounts={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onCompose={vi.fn()}
+          draftCount={0}
+          outboxCount={0}
+          onRefresh={vi.fn().mockResolvedValue(undefined)}
+          client={client}
+          onFoldersChanged={onFoldersChanged}
+        />
+      </TooltipProvider>,
+    )
+
+    fireEvent.contextMenu(await screen.findByRole('button', { name: '历史存档' }))
+    const submenuTrigger = await screen.findByRole('menuitem', { name: '设为特殊文件夹' })
+    await userEvent.hover(submenuTrigger)
+    await userEvent.click(await screen.findByRole('menuitem', { name: '归档' }))
+    await waitFor(() => expect(client.setFolderRoleOverride).toHaveBeenCalledWith(imapAccount.id, 'archive', 'f-custom-arch'))
+    expect(onFoldersChanged).toHaveBeenCalled()
+
+    // Overridden folder shows "Reset to automatic" inside the submenu.
+    const sentButtons = screen.getAllByRole('button', { name: '已发送' })
+    fireEvent.contextMenu(sentButtons[sentButtons.length - 1]!)
+    const resetTrigger = await screen.findByRole('menuitem', { name: '设为特殊文件夹' })
+    await userEvent.hover(resetTrigger)
+    await userEvent.click(await screen.findByRole('menuitem', { name: '恢复自动识别' }))
+    await waitFor(() => expect(client.setFolderRoleOverride).toHaveBeenCalledWith(imapAccount.id, 'sent', null))
   })
 })

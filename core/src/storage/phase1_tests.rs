@@ -595,23 +595,9 @@ fn local_flags_never_queue_writes_and_keep_unread_counts() {
 }
 
 #[test]
-fn local_and_exchange_accounts_refuse_server_moves() {
+fn local_accounts_refuse_server_moves_while_exchange_schedules_them() {
     let mut f = setup();
     let id = message_id(&f.db, &f.inbox_id, 1);
-    f.service.set_test_backend(&f.account_id, MailBackend::Ews);
-    assert_eq!(
-        f.service
-            .schedule_move(
-                std::slice::from_ref(&id),
-                &f.projects_id,
-                MoveMode::All,
-                now(),
-                Duration::zero(),
-            )
-            .unwrap_err()
-            .code,
-        ErrorCode::Unsupported
-    );
     f.service
         .set_test_backend(&f.account_id, MailBackend::Local);
     assert_eq!(
@@ -627,6 +613,18 @@ fn local_and_exchange_accounts_refuse_server_moves() {
             .code,
         ErrorCode::Unsupported
     );
+    f.service.set_test_backend(&f.account_id, MailBackend::Ews);
+    let scheduled = f
+        .service
+        .schedule_move(
+            std::slice::from_ref(&id),
+            &f.projects_id,
+            MoveMode::All,
+            now(),
+            Duration::zero(),
+        )
+        .unwrap();
+    assert!(!scheduled.immediate);
 }
 
 #[test]

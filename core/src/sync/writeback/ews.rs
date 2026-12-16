@@ -1,9 +1,15 @@
-//! EWS executes the existing flag/deletion queues and reports their normal outcomes.
+//! EWS executes the shared flag, move, and deletion queues and reports their normal outcomes.
+use chrono::{Duration, Utc};
+
 use super::*;
 use crate::{
     accounts::sync_plan::EwsPlan,
     ews::{EwsClient, EwsError},
-    storage::{ews::EwsItem, messages::SyncTarget},
+    storage::{
+        ews::{EwsItem, UID_VALIDITY},
+        messages::SyncTarget,
+        moves::{MoveLanding, PendingMove},
+    },
 };
 
 pub(super) async fn run(
@@ -11,10 +17,11 @@ pub(super) async fn run(
     account: &str,
     plan: EwsPlan,
     changes: Vec<PendingChange>,
+    moves: Vec<PendingMove>,
     deletions: Vec<PendingDeletion>,
     report: WriteBackReport,
 ) -> RoundEnd {
-    let queued = changes.len() + deletions.len();
+    let queued = changes.len() + moves.len() + deletions.len();
     let mut client =
         match EwsClient::connect(&plan.route, &plan.endpoint, &plan.user, &plan.password).await {
             Ok(client) => client,
@@ -26,23 +33,26 @@ pub(super) async fn run(
         &plan.mailbox_source_id,
         &mut client,
         changes,
+        moves,
         deletions,
         report,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn push(
     service: &Arc<Mutex<AccountService>>,
     account: &str,
     source: &str,
     client: &mut EwsClient,
     changes: Vec<PendingChange>,
+    moves: Vec<PendingMove>,
     deletions: Vec<PendingDeletion>,
     mut report: WriteBackReport,
 ) -> RoundEnd {
     // Work not yet settled; all of it stays queued if the round stops early.
-    let mut unsettled = changes.len() + deletions.len();
+    let mut unsettled = changes.len() + moves.len() + deletions.len();
     let mut groups: BTreeMap<(String, u32), Vec<PendingChange>> = BTreeMap::new();
     for change in changes {
         groups
@@ -118,6 +128,113 @@ async fn push(
         }
     }
     flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+
+    // 2. Server moves (`MoveItem`)
+    for pending in moves {
+        unsettled -= 1;
+        let ids = vec![pending.message_id.clone()];
+        let source_target = SyncTarget {
+            account_id: account.to_owned(),
+            mailbox_source_id: source.to_owned(),
+            folder_id: pending.folder_id.clone(),
+            uid_validity: pending.uid_validity,
+        };
+        let item = match lookup(service, source_target, pending.uid).await {
+            Ok(Some(item)) => item,
+            Ok(None) => {
+                if let Ok(count) = MoveQueue::impossible(service.as_ref(), &ids) {
+                    report.moves_given_back += count as usize;
+                } else {
+                    report.waiting += 1;
+                }
+                continue;
+            }
+            Err(_) => {
+                report.waiting += 1;
+                continue;
+            }
+        };
+        let already_tried = pending.target_uid_validity.is_some() || pending.attempts > 0;
+        if pending.target_uid_validity.is_none()
+            && MoveQueue::note_target(service.as_ref(), &ids, UID_VALIDITY, None).is_err()
+        {
+            report.waiting += 1;
+            continue;
+        }
+        match client
+            .move_item(&item.item_id, &pending.target_remote_name)
+            .await
+        {
+            Ok(Some((new_item_id, new_change_key))) => {
+                let target_sync = SyncTarget {
+                    account_id: account.to_owned(),
+                    mailbox_source_id: source.to_owned(),
+                    folder_id: pending.target_folder_id.clone(),
+                    uid_validity: UID_VALIDITY,
+                };
+                match assign_moved_uid(service, target_sync, new_item_id, new_change_key).await {
+                    Ok(Some(new_uid)) => {
+                        let landing = MoveLanding {
+                            message_id: pending.message_id,
+                            uid_validity: UID_VALIDITY,
+                            uid: new_uid,
+                        };
+                        match MoveQueue::moved(service.as_ref(), &[landing], &[]) {
+                            Ok(()) => report.moved += 1,
+                            Err(_) => report.waiting += 1,
+                        }
+                    }
+                    _ => match MoveQueue::moved(service.as_ref(), &[], &ids) {
+                        Ok(()) => report.moved += 1,
+                        Err(_) => report.waiting += 1,
+                    },
+                }
+            }
+            Ok(None) => match MoveQueue::moved(service.as_ref(), &[], &ids) {
+                Ok(()) => report.moved += 1,
+                Err(_) => report.waiting += 1,
+            },
+            Err(EwsError::NotFound) if already_tried => {
+                // Previous attempt likely moved the item before disconnect.
+                match MoveQueue::moved(service.as_ref(), &[], &ids) {
+                    Ok(()) => report.moved += 1,
+                    Err(_) => report.waiting += 1,
+                }
+            }
+            Err(EwsError::NotFound) => {
+                if let Ok(count) = MoveQueue::impossible(service.as_ref(), &ids) {
+                    report.moves_given_back += count as usize;
+                } else {
+                    report.waiting += 1;
+                }
+            }
+            Err(EwsError::Server { code })
+                if matches!(
+                    code.as_str(),
+                    "ErrorFolderNotFound" | "ErrorInvalidFolderId"
+                ) =>
+            {
+                if let Ok(count) = MoveQueue::impossible(service.as_ref(), &ids) {
+                    report.moves_given_back += count as usize;
+                } else {
+                    report.waiting += 1;
+                }
+            }
+            Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
+                return RoundEnd::Blocked;
+            }
+            Err(error) if unavailable(&error) => {
+                report.waiting += 1 + unsettled;
+                return stopped(service, account, report).await;
+            }
+            Err(_) => {
+                let given_back = MoveQueue::refused(service.as_ref(), &ids).unwrap_or(0) as usize;
+                report.moves_given_back += given_back;
+                report.waiting += 1usize.saturating_sub(given_back);
+            }
+        }
+    }
+
     // Keep the shared undo deadline, claims, retry cap and tombstone cleanup.
     let mut deleted_ids: Vec<String> = Vec::new();
     let flush_deletions = |ids: &mut Vec<String>, report: &mut WriteBackReport| {
@@ -213,6 +330,29 @@ async fn lookup(
     let service = service.clone();
     tokio::task::spawn_blocking(move || {
         crate::accounts::lock_service(&service).ews_item(&target, uid)
+    })
+    .await
+    .map_err(|_| AppError::new(ErrorCode::Internal))?
+}
+
+async fn assign_moved_uid(
+    service: &Arc<Mutex<AccountService>>,
+    target: SyncTarget,
+    item_id: String,
+    change_key: Option<String>,
+) -> Result<Option<u32>, AppError> {
+    let service = service.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut service = crate::accounts::lock_service(&service);
+        let initial_since = (Utc::now().date_naive() - Duration::days(30)).to_string();
+        if service
+            .ensure_generation(&target, &initial_since)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let assigned = service.ews_assign(&target, &[(item_id, change_key)])?;
+        Ok(assigned.and_then(|items| items.first().map(|item| item.uid)))
     })
     .await
     .map_err(|_| AppError::new(ErrorCode::Internal))?

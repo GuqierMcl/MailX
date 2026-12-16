@@ -24,6 +24,7 @@ fn folder(account: &str, role: FolderRole, unread: u32, known: bool) -> Folder {
         system_protected: false,
         virtual_summary: false,
         on_demand_sync: false,
+        role_overridden: false,
     }
 }
 

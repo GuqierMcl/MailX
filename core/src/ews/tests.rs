@@ -1329,3 +1329,27 @@ fn soap_folder_operations_build_parse_and_classify_errors() {
         })
     );
 }
+
+#[test]
+fn move_item_soap_request_and_response_parse_cleanly() {
+    let req = soap::move_item("item-1", "folder-dest");
+    assert!(req.contains("<m:MoveItem>"));
+    assert!(req.contains("<t:FolderId Id=\"folder-dest\"/>"));
+    assert!(req.contains("<t:ItemId Id=\"item-1\"/>"));
+    assert!(!req.contains("ChangeKey="));
+
+    let moved_xml = success(
+        "MoveItem",
+        "<m:Items><t:Message><t:ItemId Id=\"item-2\" ChangeKey=\"ck-2\"/></t:Message></m:Items>",
+    );
+    assert_eq!(
+        soap::parse_moved_item(moved_xml.as_bytes()).unwrap(),
+        Some(("item-2".into(), Some("ck-2".into())))
+    );
+
+    let empty_items_xml = success("MoveItem", "<m:Items/>");
+    assert_eq!(
+        soap::parse_moved_item(empty_items_xml.as_bytes()).unwrap(),
+        None
+    );
+}

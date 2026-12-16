@@ -458,6 +458,18 @@ impl EwsClient {
         soap::check(&response, "EmptyFolderResponseMessage")
     }
 
+    pub(crate) async fn move_item(
+        &mut self,
+        item_id: &str,
+        destination_folder_id: &str,
+    ) -> Result<Option<(String, Option<String>)>, EwsError> {
+        let response = self
+            .http
+            .post("MoveItem", soap::move_item(item_id, destination_folder_id))
+            .await?;
+        soap::parse_moved_item(&response)
+    }
+
     pub(crate) async fn send(
         &mut self,
         mime: &[u8],
