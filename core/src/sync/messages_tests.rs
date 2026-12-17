@@ -1081,6 +1081,39 @@ fn authenticate_commands() -> Script {
 
 fn folder_commands(name: &str, validity: u32, uids: &[u32]) -> Script {
     let quoted = format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""));
+    if !crate::imap::atom_safe_mailbox(name) {
+        // A name that cannot travel as one atom is opened instead of asked for
+        // its status, exactly as the client does.
+        let search = uids
+            .iter()
+            .map(|uid| uid.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut script: Script = vec![
+            (
+                format!("EXAMINE {quoted}"),
+                format!(
+                    "* {} EXISTS\r\n* OK [UIDVALIDITY {validity}] generation\r\n* OK [UIDNEXT 100] next\r\n{{tag}} OK [READ-ONLY] examined\r\n",
+                    uids.len()
+                ),
+            ),
+            (
+                "UID SEARCH UNSEEN".into(),
+                "* SEARCH\r\n{tag} OK searched\r\n".into(),
+            ),
+            (
+                "UID SEARCH SINCE ".into(),
+                format!("* SEARCH {search}\r\n{{tag}} OK searched\r\n"),
+            ),
+        ];
+        if !uids.is_empty() {
+            script.push((
+                "UID SEARCH FLAGGED".into(),
+                "* SEARCH\r\n{tag} OK searched\r\n".into(),
+            ));
+        }
+        return script;
+    }
     let mut script: Script = commands(validity, uids).into_iter().skip(2).collect();
     script[0].0 = format!("STATUS {quoted} ");
     script[0].1 = script[0]
@@ -1799,6 +1832,36 @@ async fn a_folder_failure_names_the_command_that_failed() {
     assert_eq!(code, SyncFailureCode::Protocol);
     assert_eq!(command.as_deref(), Some("STATUS"));
     assert!(failures.next().is_none(), "{records:?}");
+}
+
+#[tokio::test]
+async fn a_folder_name_with_a_space_is_opened_instead_of_asked_for_its_status() {
+    // A server that echoes the requested name back without quoting it answers
+    // `* STATUS Deleted Messages (MESSAGES 0 ...)`, which no client can read
+    // back. Such a folder is opened directly, so it syncs instead of failing
+    // the account with a protocol error every round.
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("Deleted Messages", true)]);
+    let mut script = authenticate_commands();
+    script.extend(folder_commands("Deleted Messages", 21, &[]));
+    script.push(("LOGOUT".into(), "{tag} OK goodbye\r\n".into()));
+    let (session, server) = scripted_session(script).await;
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        None,
+        || async { panic!("a folder that opens directly must not reconnect") },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Synced));
+    server.await.unwrap();
+    assert_eq!(
+        fixture.shared.states.lock().unwrap()[&fixture.account_id].folders[0].phase,
+        FolderSyncPhase::Idle
+    );
 }
 
 #[tokio::test]
