@@ -89,6 +89,29 @@ export const useUpdateAssistant = (client: MailxClient) => useSettingsSection(cl
 export const useUpdateMailSettings = (client: MailxClient) => useSettingsSection(client, 'mail', DEFAULT_MAIL_SETTINGS, false)
 export const DEFAULT_ATTACHMENT_STORAGE: AttachmentStorageSettings = { autoCleanup: true, retentionDays: 30, readOnly: false }
 export const useUpdateAttachmentStorage = (client: MailxClient) => useSettingsSection(client, 'attachments', DEFAULT_ATTACHMENT_STORAGE, false)
+
+export function usePickAttachmentDirectory(client: MailxClient) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    scope: { id: 'settings-attachments' },
+    mutationFn: () => client.pickAttachmentDirectory!(),
+    onMutate: () => settingsSession(queryClient),
+    onSuccess: (changed, _input, session) => {
+      if (changed) acceptSettingsSnapshot(queryClient, changed.snapshot, session)
+    },
+  })
+}
+
+export function useClearAttachmentDirectory(client: MailxClient) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    scope: { id: 'settings-attachments' },
+    mutationFn: () => client.clearAttachmentDirectory!(),
+    onMutate: () => settingsSession(queryClient),
+    onSuccess: (changed, _input, session) => acceptSettingsSnapshot(queryClient, changed.snapshot, session),
+  })
+}
+
 export const useUpdateGeneral = (client: MailxClient) => useSettingsSection(client, 'general', { language: 'system', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'now', downloadDirectory: null, askDownloadLocation: true }, false)
 
 export function usePickDownloadDirectory(client: MailxClient) {

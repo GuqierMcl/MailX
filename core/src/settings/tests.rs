@@ -4289,6 +4289,7 @@ fn attachment_storage_defaults_on_old_files_and_persists_choices() {
             auto_cleanup: false,
             retention_days: 90,
             read_only: true,
+            directory: None,
         }
     );
     let reloaded = SettingsStore::open(directory.path())
@@ -4336,4 +4337,44 @@ fn attachment_retention_outside_the_choices_is_rejected_and_repaired() {
             "{value}"
         );
     }
+}
+
+#[test]
+fn attachment_directory_must_be_absolute_and_is_repaired() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    let relative = serde_json::from_value(serde_json::json!({
+        "attachments": { "directory": "relative/folder" }
+    }))
+    .unwrap();
+    let error = store.patch(relative).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Validation);
+    assert_eq!(error.field.as_deref(), Some("attachments.directory"));
+
+    let chosen = directory.path().join("attachments");
+    let saved = store
+        .patch(
+            serde_json::from_value(serde_json::json!({
+                "attachments": { "directory": chosen.to_string_lossy() }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        saved.settings.attachments.directory.as_deref(),
+        Some(chosen.to_string_lossy().as_ref())
+    );
+
+    // A hand-edited relative path falls back to the default folder on load.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"attachments":{"directory":"relative"}}}"#,
+    )
+    .unwrap();
+    let loaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(loaded.settings.attachments.directory, None);
 }

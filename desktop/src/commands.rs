@@ -1057,6 +1057,18 @@ pub(crate) enum AttachmentOpenOutcome {
     },
 }
 
+/// Where the copies live: the folder chosen in the settings, or MailX's own
+/// data folder. Both come from the host, never from the webview.
+pub(crate) fn attachment_root(
+    state: &DesktopState,
+    directory: Option<&str>,
+) -> Result<std::path::PathBuf, AppError> {
+    match directory.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) => Ok(std::path::PathBuf::from(text)),
+        None => state.default_attachment_root(),
+    }
+}
+
 /// Opens one attachment with the system default program.
 ///
 /// The webview names an attachment and nothing else: no path, directory or file
@@ -1117,7 +1129,8 @@ pub(crate) async fn attachments_open(
             .await?
             .settings
             .attachments;
-        let store = state.opened_attachments()?;
+        let store =
+            state.attachment_store(attachment_root(&state, settings.directory.as_deref())?)?;
         let file_name = file.info.file_name;
         let outcome_name = file_name.clone();
         let bytes = file.bytes;
@@ -1163,7 +1176,13 @@ pub(crate) async fn attachment_storage_info(
         .and_then(|_| parse::<EmptyArgs>(request.body()));
     let result = async {
         let _ = args?;
-        let store = state.opened_attachments()?;
+        let attachments = state
+            .settings(|store| store.get())
+            .await?
+            .settings
+            .attachments;
+        let store =
+            state.attachment_store(attachment_root(&state, attachments.directory.as_deref())?)?;
         let directory = store.root().to_string_lossy().into_owned();
         let usage = tauri::async_runtime::spawn_blocking(move || store.usage())
             .await
@@ -1199,13 +1218,14 @@ pub(crate) async fn attachment_storage_cleanup(
         .and_then(|_| parse::<EmptyArgs>(request.body()));
     let result = async {
         let _ = args?;
-        let days = state
+        let attachments = state
             .settings(|store| store.get())
             .await?
             .settings
-            .attachments
-            .retention_days;
-        let store = state.opened_attachments()?;
+            .attachments;
+        let days = attachments.retention_days;
+        let store =
+            state.attachment_store(attachment_root(&state, attachments.directory.as_deref())?)?;
         let report = tauri::async_runtime::spawn_blocking(move || {
             store.cleanup(days, mailx_core::unix_now())
         })
@@ -1239,13 +1259,14 @@ pub(crate) async fn attachment_storage_sync(
         .and_then(|_| parse::<EmptyArgs>(request.body()));
     let result = async {
         let _ = args?;
-        let read_only = state
+        let attachments = state
             .settings(|store| store.get())
             .await?
             .settings
-            .attachments
-            .read_only;
-        let store = state.opened_attachments()?;
+            .attachments;
+        let read_only = attachments.read_only;
+        let store =
+            state.attachment_store(attachment_root(&state, attachments.directory.as_deref())?)?;
         let applied =
             tauri::async_runtime::spawn_blocking(move || store.apply_read_only(read_only))
                 .await
@@ -1269,7 +1290,13 @@ pub(crate) async fn attachment_storage_reveal(
         .and_then(|_| parse::<EmptyArgs>(request.body()));
     let result = async {
         let _ = args?;
-        let store = state.opened_attachments()?;
+        let attachments = state
+            .settings(|store| store.get())
+            .await?
+            .settings
+            .attachments;
+        let store =
+            state.attachment_store(attachment_root(&state, attachments.directory.as_deref())?)?;
         let directory = store.root().to_path_buf();
         let create = directory.clone();
         tauri::async_runtime::spawn_blocking(move || std::fs::create_dir_all(&create))
@@ -1279,6 +1306,122 @@ pub(crate) async fn attachment_storage_reveal(
         app.opener()
             .open_path(directory.to_string_lossy().as_ref(), None::<&str>)
             .map_err(|_| AppError::new(ErrorCode::AttachmentOpenFailed))
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AttachmentStorageMoved {
+    snapshot: SettingsSnapshot,
+    moved: u64,
+    skipped: u64,
+}
+
+/// Moves the copies to another folder and remembers it in the settings. Copies
+/// another program holds open stay behind and are reported; nothing is deleted.
+async fn move_attachment_storage(
+    app: &tauri::AppHandle,
+    state: &DesktopState,
+    directory: Option<String>,
+) -> Result<AttachmentStorageMoved, AppError> {
+    let current = state
+        .settings(|store| store.get())
+        .await?
+        .settings
+        .attachments;
+    let old_root = attachment_root(state, current.directory.as_deref())?;
+    let new_root = attachment_root(state, directory.as_deref())?;
+    let store = state.attachment_store(old_root)?;
+    let report = if new_root != *store.root() {
+        tauri::async_runtime::spawn_blocking(move || store.relocate_to(&new_root))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??
+    } else {
+        mailx_core::RelocateReport::default()
+    };
+    let snapshot = state
+        .settings(move |store| store.set_attachment_directory(directory))
+        .await?;
+    emit_settings_changed(app, &snapshot);
+    Ok(AttachmentStorageMoved {
+        snapshot,
+        moved: report.moved,
+        skipped: report.skipped,
+    })
+}
+
+/// Opens the native folder picker and moves the copies into the chosen folder.
+/// Returns `None` when the user cancels.
+#[tauri::command]
+pub(crate) async fn attachment_storage_pick_directory(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+) -> Result<ApiResult<Option<AttachmentStorageMoved>>, ()> {
+    use tauri_plugin_dialog::DialogExt;
+    let result = async {
+        authorize(&window, "attachment_storage_pick_directory")?;
+        let initial = state
+            .settings(|store| store.get())
+            .await
+            .ok()
+            .and_then(|snapshot| snapshot.settings.attachments.directory)
+            .map(std::path::PathBuf::from)
+            .or_else(|| state.default_attachment_root().ok());
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_can_create_directories(true);
+        if let Some(directory) = initial {
+            dialog = dialog.set_directory(directory);
+        }
+        dialog.pick_folder(move |path| {
+            let _ = reply.send(path);
+        });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        let path = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let is_dir = tauri::async_runtime::spawn_blocking({
+            let check = path.clone();
+            move || std::fs::metadata(&check).is_ok_and(|metadata| metadata.is_dir())
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        if !is_dir {
+            return Err(AppError::new(ErrorCode::StorageUnavailable));
+        }
+        let text = path
+            .to_str()
+            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?
+            .to_owned();
+        move_attachment_storage(&app, &state, Some(text))
+            .await
+            .map(Some)
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Moves the copies back into MailX's own data folder.
+#[tauri::command]
+pub(crate) async fn attachment_storage_clear_directory(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+) -> Result<ApiResult<AttachmentStorageMoved>, ()> {
+    let result = async {
+        authorize(&window, "attachment_storage_clear_directory")?;
+        move_attachment_storage(&app, &state, None).await
     }
     .await;
     Ok(respond(result))

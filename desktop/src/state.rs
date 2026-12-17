@@ -35,7 +35,7 @@ struct Inner {
     attachment_reveals: crate::attachment_save::RevealStore,
     staged_backups: crate::attachment_save::RevealStore,
     /// The copies of attachments opened with the system default program.
-    opened_attachments: Mutex<Option<Arc<mailx_core::OpenedAttachmentStore>>>,
+    opened_attachments: Mutex<Option<(PathBuf, Arc<mailx_core::OpenedAttachmentStore>)>>,
 }
 
 type ReadyHook = Arc<dyn Fn() + Send + Sync>;
@@ -70,26 +70,31 @@ impl DesktopState {
         }))
     }
 
-    /// The folder holding the copies of attachments opened directly, created on
-    /// first use. Only needs the data directory, so it stays available while the
-    /// core is still starting.
-    pub(crate) fn opened_attachments(
+    /// The store under `root`, which the caller resolves from the settings, so
+    /// a changed storage folder is picked up without an extra cache key. Only
+    /// needs the data directory, so it stays available while the core starts.
+    pub(crate) fn attachment_store(
         &self,
+        root: PathBuf,
     ) -> Result<Arc<mailx_core::OpenedAttachmentStore>, AppError> {
         let mut slot = self
             .0
             .opened_attachments
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        if let Some(store) = slot.as_ref() {
+        if let Some((cached, store)) = slot.as_ref()
+            && cached == &root
+        {
             return Ok(store.clone());
         }
-        let directory = self.0.data_dir.as_ref().map_err(Clone::clone)?;
-        let store = Arc::new(mailx_core::OpenedAttachmentStore::new(
-            directory.join(mailx_core::OPENED_ATTACHMENTS_DIR),
-        ));
-        *slot = Some(store.clone());
+        let store = Arc::new(mailx_core::OpenedAttachmentStore::new(root.clone()));
+        *slot = Some((root, store.clone()));
         Ok(store)
+    }
+
+    /// The folder the copies go to when the user has not chosen another one.
+    pub(crate) fn default_attachment_root(&self) -> Result<PathBuf, AppError> {
+        Ok(self.data_dir()?.join(mailx_core::OPENED_ATTACHMENTS_DIR))
     }
 
     pub(crate) fn register_attachment_reveal(&self, path: PathBuf) -> String {

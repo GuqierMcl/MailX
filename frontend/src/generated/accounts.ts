@@ -1368,7 +1368,13 @@ retentionDays: number,
  * Mark copies read-only so ordinary edits cannot rewrite them. This is a
  * guard against mistakes, not a security boundary.
  */
-readOnly: boolean, };
+readOnly: boolean,
+/**
+ * Where the copies are kept. `None` uses MailX's own data folder, which is
+ * the right place on every desktop platform; a chosen folder must be an
+ * absolute path on the machine the setting was saved on.
+ */
+directory?: string, };
 
 export type MailProfile = { id: string, name: string, color: string, accountIds: string[], defaultSenderAccountId: string | null, };
 

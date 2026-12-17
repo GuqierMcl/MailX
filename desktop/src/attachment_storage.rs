@@ -27,7 +27,10 @@ pub(crate) async fn cleanup(state: &DesktopState) -> Result<CleanupReport, AppEr
     if !settings.auto_cleanup {
         return Ok(CleanupReport::default());
     }
-    let store = state.opened_attachments()?;
+    let store = state.attachment_store(crate::commands::attachment_root(
+        state,
+        settings.directory.as_deref(),
+    )?)?;
     let days = settings.retention_days;
     tauri::async_runtime::spawn_blocking(move || store.cleanup(days, mailx_core::unix_now()))
         .await

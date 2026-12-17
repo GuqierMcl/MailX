@@ -14,7 +14,7 @@
 
 本报告与三份审计文档随文档提交一并入库。分支不含 `pr/diagnostics`（#603）与正文预取（`601dadf5`）改动，`#597`、`#598`、`#600` 已在上游 main 中。
 
-## 2. 实际修改文件（44 个，+2275 / −42）
+## 2. 实际修改文件（53 个，+2820 / −51）
 
 核心：
 
@@ -26,7 +26,7 @@
 
 桌面宿主：
 
-- `desktop/src/commands.rs`：`attachments_open` 重写，新增 4 个附件存储命令。
+- `desktop/src/commands.rs`：`attachments_open` 重写，新增 6 个附件存储命令（信息、清理、只读同步、打开目录、选择目录、恢复默认目录）。
 - `desktop/src/attachment_storage.rs`（新增）：启动与每 24 小时清理。
 - `desktop/src/state.rs`：副本存储实例。
 - `desktop/src/attachment_save.rs`：移除被核心取代的临时目录清理与扩展名判定。
@@ -35,7 +35,7 @@
 前端：
 
 - `frontend/src/features/mail/attachment-open-dialog.tsx`（新增）：风险确认对话框。
-- `frontend/src/features/settings/attachment-storage-pane.tsx`（新增）：附件存储设置分区。
+- `frontend/src/features/settings/attachment-storage-settings.tsx`（新增）：收信页里的附件存储设置行，含存储位置选择。
 - `attachment-list.tsx`、`reader-card-parts.tsx`、`email-view.tsx`、`openpgp/openpgp-panel.tsx`：打开流程与解密附件入口。
 - `mailx-client.ts`、`mock-client.ts`、`test-fixtures.ts`、`capabilities.ts`、`generated/accounts.ts`、`settings-dialog.tsx`、`settings-queries.ts`。
 
@@ -56,7 +56,7 @@
 
 ## 4. 设置与数据迁移
 
-- `AppSettings.attachments = { autoCleanup, retentionDays, readOnly }`，默认 `true` / `30` / `false`。
+- `AppSettings.attachments = { autoCleanup, retentionDays, readOnly, directory }`，默认 `true` / `30` / `false` / 空（空表示宿主数据目录：macOS 应用支持、Windows 应用数据、Linux XDG 数据目录）。`directory` 必须是绝对路径，否则拒绝或加载时回落默认；更换目录会把已记录的副本移动到新位置，被占用的副本留在原处并报告数量。界面放在「设置 → 邮件 → 收信 → 附件」，与附件显示设置同组。
 - `retentionDays` 只接受 7 / 30 / 90 / 180 / 365：提交其他值返回 `validation`（字段 `attachments.retentionDays`），手工编辑文件中的非法值加载时回到 30，类型不符的开关被丢弃并回落默认值。
 - 旧设置文件缺少该节时按默认值补，无需数据库迁移，`CURRENT_VERSION` 仍为 1。
 - 关闭自动清理后：启动检查与每日调度整体短路，不删除任何副本；「清理过期副本」仍只删除已超过保留期限的文件。
@@ -71,7 +71,7 @@
 
 ## 6. 安全测试结果（自动测试）
 
-`cargo test -p mailx-core`：2387 通过 / 0 失败 / 3 忽略；`cargo test -p mailx-desktop`：318 通过 / 0 失败 / 3 忽略。
+`cargo test -p mailx-core`：2389 通过 / 0 失败 / 3 忽略；`cargo test -p mailx-desktop`：318 通过 / 0 失败 / 3 忽略。
 
 | 场景 | 覆盖 | 结果 |
 | --- | --- | --- |
@@ -88,13 +88,15 @@
 | 可执行扩展名、签名伪装、MIME 伪装 | `attachment_risk` 模块 5 项测试 | 通过 |
 | 保留期限非法值拒绝与修复 | `attachment_retention_outside_the_choices_is_rejected_and_repaired` | 通过 |
 | 设置默认值与持久化 | `attachment_storage_defaults_on_old_files_and_persists_choices` | 通过 |
+| 自定义存储位置校验与修复 | `attachment_directory_must_be_absolute_and_is_repaired` | 通过 |
+| 更换目录时移动副本与记录 | `moving_the_store_carries_the_copies_and_their_records` | 通过 |
 | 前端：打开、风险确认、取消不打开 | `attachment-list.test.tsx` 三项（新增两项） | 通过（26 项） |
 
 ## 7. 各平台构建与运行结果
 
 | 平台 | 构建 | 实际运行测试 |
 | --- | --- | --- |
-| macOS arm64（开发机） | `cargo check`、`cargo test`、`cargo clippy`、`bun run typecheck`、`bun run lint`、`bun run desktop:build` 全部通过；产出 `MailX.app`（73.1 MiB）与 `MailX_0.9.4_aarch64.dmg`（26.4 MiB） | **未做人工界面验证**：自动测试全部通过，但附件打开的端到端点击、系统程序拉起、Finder 交互仍需人工确认 |
+| macOS arm64（开发机） | `cargo check`、`cargo test`、`cargo clippy`、`bun run typecheck`、`bun run lint`、`bun run desktop:build` 全部通过；产出 `MailX.app`（73.28 MiB）与 `MailX_0.9.4_aarch64.dmg`（26.49 MiB） | **未做人工界面验证**：自动测试全部通过，但附件打开的端到端点击、系统程序拉起、Finder 交互仍需人工确认 |
 | macOS x64 | 未在本机构建 | 未验证 |
 | Windows x64 / arm64 | 未在本地构建 | 未验证（依赖 CI 的编译与自动测试） |
 | Linux x64 / arm64 | 未在本地构建 | 未验证（依赖 CI 的编译与自动测试） |
@@ -122,6 +124,6 @@
 
 ## 10. PR 差异检查
 
-- 相对 `origin/main`：44 个文件、+2275 / −42。
+- 相对 `origin/main`：53 个文件、+2820 / −51。
 - 不含 `CHANGELOG.md`、`.temp/`、诊断日志与正文预取改动；`git diff --name-only` 复核通过。
 - 依赖、锁文件与构建配置未变；`cargo fmt --all` 与 `git diff --check` 通过。

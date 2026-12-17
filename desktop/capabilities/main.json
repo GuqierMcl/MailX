@@ -39,6 +39,8 @@
   "allow-attachment-storage-cleanup",
   "allow-attachment-storage-sync",
   "allow-attachment-storage-reveal",
+  "allow-attachment-storage-pick-directory",
+  "allow-attachment-storage-clear-directory",
   "allow-attachments-preview-image",
   "allow-emails-preview-body-image",
   "allow-emails-copy-body-image",

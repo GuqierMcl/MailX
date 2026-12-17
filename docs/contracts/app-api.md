@@ -144,7 +144,7 @@ type EmailPage = {
 `EmailDetail` 另含可选 `unsubscribe?: { webUrl: string | null, mailtoUrl: string | null } | null`，由核心从 `List-Unsubscribe` 信头提取并仅保留合法的明文 `http(s)://`（不含内嵌凭证）与带有效收件人的 `mailto:`；非法或缺失时省略。阅读区在发件人右侧展示轻量「退订」按钮，点击先弹窗展示目标域名与链接或退订邮箱，用户确认后经 `openExternalLink` 或应用内写信草稿执行，不发起静默后台请求。
 `bodyFailure` 为 null 或 `tooLarge | corrupt | stale | network | authentication | providerPolicy | protocol | storage`。`corrupt` 表示本机唯一真源（`authoritative`）邮件的本地原始 MIME 缺失或校验失败，属于不可联网重试的永久失败；`providerPolicy` 表示服务商以明确的安全策略信号拒绝访问，只保存固定原因，不保存服务端原文；已缓存正文仍可读取，瞬时失败下载由用户处理后手动重试。
 `AttachmentSummary` 包含 id、filename、mimeType、size、isInline；邮件未给出附件名时 filename 为空字符串，界面按当前语言显示占位名，核心不生成面向用户的文本。
-附件本地副本设置：`AppSettings.attachments` 为 `{ autoCleanup, retentionDays, readOnly }`（默认 `true` / `30` / `false`）。`retentionDays` 只能取 7 / 30 / 90 / 180 / 365，其他值提交返回 `validation`（字段 `attachments.retentionDays`），手工编辑文件中的非法值加载时回到 30。生命周期以最后一次成功打开时间为准，不使用文件修改时间；`autoCleanup` 为 false 时不自动删除任何副本，手动清理仍只删除已过期的副本。只读保护只作用于副本文件，是防误操作而非加密，也不能阻止相同权限的程序读取或复制。旧设置文件缺少该节时补默认值，无数据库迁移。
+附件本地副本设置：`AppSettings.attachments` 为 `{ autoCleanup, retentionDays, readOnly, directory }`（默认 `true` / `30` / `false` / 空）。`directory` 为空表示使用宿主自己的数据目录（macOS 应用支持、Windows 应用数据、Linux XDG 数据目录）；自定义值必须是绝对路径，否则提交返回 `validation`（字段 `attachments.directory`），手工编辑文件中的相对路径加载时回到默认值。更换目录由桌面端把已记录的副本移动到新位置，被占用的副本留在原处并在结果中报告。`retentionDays` 只能取 7 / 30 / 90 / 180 / 365，其他值提交返回 `validation`（字段 `attachments.retentionDays`），手工编辑文件中的非法值加载时回到 30。生命周期以最后一次成功打开时间为准，不使用文件修改时间；`autoCleanup` 为 false 时不自动删除任何副本，手动清理仍只删除已过期的副本。只读保护只作用于副本文件，是防误操作而非加密，也不能阻止相同权限的程序读取或复制。旧设置文件缺少该节时补默认值，无数据库迁移。
 HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 正文界面自动选择格式：hasHtml 为 true 时显示隔离的 HTML，否则显示纯文本；不提供格式切换或“重新加载正文”按钮。缺失正文仍自动下载，下载失败时保留“重试”入口。

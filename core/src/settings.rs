@@ -1692,6 +1692,12 @@ pub struct AttachmentStorageSettings {
     /// Mark copies read-only so ordinary edits cannot rewrite them. This is a
     /// guard against mistakes, not a security boundary.
     pub read_only: bool,
+    /// Where the copies are kept. `None` uses MailX's own data folder, which is
+    /// the right place on every desktop platform; a chosen folder must be an
+    /// absolute path on the machine the setting was saved on.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
 }
 
 impl Default for AttachmentStorageSettings {
@@ -1700,8 +1706,17 @@ impl Default for AttachmentStorageSettings {
             auto_cleanup: true,
             retention_days: DEFAULT_ATTACHMENT_RETENTION_DAYS,
             read_only: false,
+            directory: None,
         }
     }
+}
+
+fn valid_attachment_directory(directory: &str) -> bool {
+    let text = directory.trim();
+    !text.is_empty()
+        && !text.contains('\0')
+        && std::path::Path::new(text).is_absolute()
+        && text.len() <= 4096
 }
 
 fn valid_retention_days(days: u32) -> bool {
@@ -1857,6 +1872,14 @@ impl AppSettings {
         if !valid_retention_days(self.attachments.retention_days) {
             return Err(AppError::validation("attachments.retentionDays"));
         }
+        if self
+            .attachments
+            .directory
+            .as_deref()
+            .is_some_and(|directory| !valid_attachment_directory(directory))
+        {
+            return Err(AppError::validation("attachments.directory"));
+        }
         let appearance = self.appearance;
         if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
             .contains(&appearance.interface_font_size)
@@ -1999,6 +2022,12 @@ impl AppSettings {
                 } else {
                     DEFAULT_ATTACHMENT_RETENTION_DAYS
                 },
+                directory: self
+                    .attachments
+                    .directory
+                    .as_deref()
+                    .filter(|directory| valid_attachment_directory(directory))
+                    .map(str::to_owned),
                 ..self.attachments
             },
             general: if valid_language(&self.general.language) {
@@ -2460,6 +2489,30 @@ impl SettingsStore {
         Ok(state.snapshot(self.system_locale))
     }
 
+    /// Points the attachment copies at another folder, or back at MailX's own
+    /// data folder with `None`. The caller moves the copies before saving.
+    pub fn set_attachment_directory(
+        &self,
+        directory: Option<String>,
+    ) -> Result<SettingsSnapshot, AppError> {
+        if let Some(raw) = directory.as_deref()
+            && !valid_attachment_directory(raw)
+        {
+            return Err(AppError::validation("attachments.directory"));
+        }
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut settings = state.settings.clone();
+        settings.attachments.directory = directory.map(|raw| raw.trim().to_owned());
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(state.snapshot(self.system_locale))
+    }
+
     /// Turns local MCP access on or off. This is the only writer of
     /// `mcp.enabled`; `patch` and `update` keep the stored value. Every change
     /// also clears `mcp.allowTrash`: turning MCP off revokes the Trash
@@ -2815,6 +2868,13 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                         .is_none_or(|days| !valid_retention_days(days))
                 }) {
                     attachments.remove("retentionDays");
+                }
+                if attachments.get("directory").is_some_and(|value| {
+                    value
+                        .as_str()
+                        .is_none_or(|directory| !valid_attachment_directory(directory))
+                }) {
+                    attachments.remove("directory");
                 }
             } else {
                 settings.remove("attachments");

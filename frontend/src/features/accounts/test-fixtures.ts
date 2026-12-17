@@ -262,6 +262,8 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     attachmentStorageCleanup: vi.fn<NonNullable<MailxClient['attachmentStorageCleanup']>>().mockResolvedValue({ removed: 0, freedBytes: 0, skipped: 0 }),
     attachmentStorageSync: vi.fn<NonNullable<MailxClient['attachmentStorageSync']>>().mockResolvedValue({ applied: 0 }),
     attachmentStorageReveal: vi.fn<NonNullable<MailxClient['attachmentStorageReveal']>>().mockResolvedValue(undefined),
+    pickAttachmentDirectory: vi.fn<NonNullable<MailxClient['pickAttachmentDirectory']>>().mockResolvedValue(null),
+    clearAttachmentDirectory: vi.fn<NonNullable<MailxClient['clearAttachmentDirectory']>>().mockResolvedValue({ snapshot: { settings: {} } as never, moved: 0, skipped: 0 }),
     revealSavedAttachment: vi.fn<MailxClient['revealSavedAttachment']>().mockResolvedValue(undefined),
     clearImageCache: vi.fn<MailxClient['clearImageCache']>().mockResolvedValue(undefined),
     translationStatus: vi.fn<MailxClient['translationStatus']>().mockImplementation(async (emailId) => ({ emailId, targetLanguage: 'en', detectedLanguage: null, detectionReliable: false, suggested: false, autoTranslate: false, translation: null })),

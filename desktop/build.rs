@@ -144,6 +144,8 @@ fn main() {
             "attachment_storage_cleanup",
             "attachment_storage_sync",
             "attachment_storage_reveal",
+            "attachment_storage_pick_directory",
+            "attachment_storage_clear_directory",
             "attachments_preview_image",
             "emails_preview_body_image",
             "emails_copy_body_image",

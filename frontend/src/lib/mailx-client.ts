@@ -285,6 +285,13 @@ export type AttachmentStorageCleanup = { removed: number; freedBytes: number; sk
 /** How many existing copies took the read-only switch. */
 export type AttachmentStorageSync = { applied: number }
 
+/**
+ * The settings after the storage folder changed, plus what happened to the
+ * copies that were already there. `skipped` copies were open in another program
+ * and stay in the old folder.
+ */
+export type AttachmentStorageDirectoryChanged = { snapshot: SettingsSnapshot; moved: number; skipped: number }
+
 export type OAuthDeviceCodePrompt = {
   userCode: string
   verificationUri: string
@@ -534,6 +541,10 @@ export interface MailxClient {
   attachmentStorageSync?(): Promise<AttachmentStorageSync>
   /** Main window. Shows the folder the copies live in, in the system file manager. */
   attachmentStorageReveal?(): Promise<void>
+  /** Main window. Picks another folder for the copies and moves the existing ones. */
+  pickAttachmentDirectory?(): Promise<AttachmentStorageDirectoryChanged | null>
+  /** Main window. Moves the copies back into MailX's own data folder. */
+  clearAttachmentDirectory?(): Promise<AttachmentStorageDirectoryChanged>
   /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
@@ -1104,6 +1115,8 @@ export function createDesktopClient(): MailxClient {
     attachmentStorageCleanup: () => call<AttachmentStorageCleanup>('attachment_storage_cleanup', {}),
     attachmentStorageSync: () => call<AttachmentStorageSync>('attachment_storage_sync', {}),
     attachmentStorageReveal: () => call<void>('attachment_storage_reveal', {}),
+    pickAttachmentDirectory: () => call<AttachmentStorageDirectoryChanged | null>('attachment_storage_pick_directory', {}),
+    clearAttachmentDirectory: () => call<AttachmentStorageDirectoryChanged>('attachment_storage_clear_directory', {}),
     async attachmentImagePreview(emailId, attachmentId) {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
       try {

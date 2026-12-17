@@ -184,6 +184,14 @@ pub struct StorageUsage {
     pub total_bytes: u64,
 }
 
+/// What moving the copies to another folder did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RelocateReport {
+    pub moved: u64,
+    /// Copies another program still holds open; they stay where they were.
+    pub skipped: u64,
+}
+
 /// The copies under one data directory.
 pub struct OpenedAttachmentStore {
     root: PathBuf,
@@ -370,6 +378,49 @@ impl OpenedAttachmentStore {
             return Err(storage_error());
         }
         Ok(applied)
+    }
+
+    /// Moves every tracked copy into `new_root`, keeping the same layout, so
+    /// changing the storage folder does not leave managed plaintext behind. A
+    /// copy another program holds open stays where it was and is reported as
+    /// skipped; the next pass after it is closed moves nothing automatically.
+    pub fn relocate_to(&self, new_root: &Path) -> Result<RelocateReport, AppError> {
+        let mut report = RelocateReport::default();
+        let mut guard = self.index.lock().map_err(|_| internal_error())?;
+        let index = self.load(&mut guard);
+        let target = OpenedAttachmentStore::new(new_root.to_path_buf());
+        let mut moved_entries = BTreeMap::new();
+        let keys: Vec<String> = index.entries.keys().cloned().collect();
+        for key in keys {
+            let Some(record) = index.entries.get(&key).cloned() else {
+                continue;
+            };
+            let source = self.root.join(&key).join(&record.file_name);
+            if !source.exists() {
+                index.entries.remove(&key);
+                continue;
+            }
+            let directory = new_root.join(&key);
+            let destination = directory.join(&record.file_name);
+            let moved = fs::create_dir_all(&directory).is_ok()
+                && move_file(&source, &destination)
+                && set_read_only(&destination, record.read_only).is_ok();
+            if !moved {
+                report.skipped += 1;
+                continue;
+            }
+            report.moved += 1;
+            moved_entries.insert(key.clone(), record);
+            index.entries.remove(&key);
+            remove_empty_dirs(&self.root.join(&key), &self.root);
+        }
+        let target_index = IndexFile {
+            version: INDEX_VERSION,
+            entries: moved_entries,
+        };
+        target.save(&target_index)?;
+        self.save(index)?;
+        Ok(report)
     }
 
     fn load<'a>(&self, slot: &'a mut Option<IndexFile>) -> &'a mut IndexFile {
@@ -590,6 +641,18 @@ fn set_read_only(path: &Path, read_only: bool) -> std::io::Result<bool> {
     permissions.set_readonly(read_only);
     fs::set_permissions(path, permissions)?;
     Ok(true)
+}
+
+/// Renames a file, falling back to a copy when the destination is on another
+/// file system.
+fn move_file(source: &Path, destination: &Path) -> bool {
+    if fs::rename(source, destination).is_ok() {
+        return true;
+    }
+    if fs::copy(source, destination).is_err() {
+        return false;
+    }
+    fs::remove_file(source).is_ok()
 }
 
 /// Removes one copy, first dropping its write protection. A file another
@@ -814,6 +877,25 @@ mod tests {
         assert!(protected.reused);
         let mode = fs::metadata(&protected.path).unwrap().permissions().mode();
         assert_eq!(mode & 0o222, 0);
+    }
+
+    #[test]
+    fn moving_the_store_carries_the_copies_and_their_records() {
+        let (_directory, store) = store();
+        let copy = stage_regular(&store, EMAIL_A, 1, b"one");
+        let other = TempDir::new().unwrap();
+        let moved_root = other.path().join("elsewhere");
+
+        let report = store.relocate_to(&moved_root).unwrap();
+        assert_eq!(report.moved, 1);
+        assert_eq!(report.skipped, 0);
+        assert!(!copy.path.exists());
+        assert!(moved_root.join(format!("{EMAIL_A}/p1/report.pdf")).exists());
+
+        // The new folder knows the copy and its retention record.
+        let relocated = OpenedAttachmentStore::new(moved_root);
+        assert_eq!(relocated.usage().file_count, 1);
+        assert_eq!(relocated.cleanup(30, 40 * SECONDS_PER_DAY).removed, 1);
     }
 
     #[test]

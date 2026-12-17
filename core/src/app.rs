@@ -75,8 +75,8 @@ pub use ai::{
     SaveAiModel, SavedAiConnection,
 };
 pub use attachment_store::{
-    AttachmentCopyKey, CleanupReport, OPENED_ATTACHMENTS_DIR, OpenedAttachmentStore, StageRequest,
-    StagedCopy, StorageUsage, unix_now,
+    AttachmentCopyKey, CleanupReport, OPENED_ATTACHMENTS_DIR, OpenedAttachmentStore,
+    RelocateReport, StageRequest, StagedCopy, StorageUsage, unix_now,
 };
 pub use attachments::{AttachmentFile, AttachmentInfo, attachment_part_index};
 pub use avatars::{AvatarImage, AvatarKind};

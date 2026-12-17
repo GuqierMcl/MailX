@@ -61,12 +61,13 @@ pub use app::{
     OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
     OAuthSignInResult, OPENED_ATTACHMENTS_DIR, OpenPgpBodyBinding, OpenedAttachmentStore,
     OverviewActivity, OverviewCode, OverviewContact, OverviewSender, ProtocolVerification,
-    RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection, SaveAiModel,
-    SavedAiConnection, SnoozeOutcome, StageRequest, StagedCopy, StorageUsage, TodayActivity,
-    TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
-    TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
-    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
-    VerifyIdentitySmtp, attachment_part_index, unix_now,
+    RecentAttachment, RelocateReport, RemoteImageStatus, RemoveAiModel, SaveAiConnection,
+    SaveAiModel, SavedAiConnection, SnoozeOutcome, StageRequest, StagedCopy, StorageUsage,
+    TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
+    TranslationProxyPasswordState, TranslationStatus, TranslationTest, VerificationCodeCleanup,
+    VerificationCodeCopyOutcome, VerificationCodeState, VerificationCodeStatus,
+    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp, attachment_part_index,
+    unix_now,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{

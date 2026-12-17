@@ -499,6 +499,8 @@ fn main() {
             commands::attachment_storage_cleanup,
             commands::attachment_storage_sync,
             commands::attachment_storage_reveal,
+            commands::attachment_storage_pick_directory,
+            commands::attachment_storage_clear_directory,
             commands::attachments_preview_image,
             commands::emails_preview_body_image,
             commands::emails_copy_body_image,
