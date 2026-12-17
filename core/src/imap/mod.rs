@@ -1921,7 +1921,7 @@ pub(crate) fn atom_safe_mailbox(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
-            .all(|byte| !(byte <= 0x20 || byte == 0x7f) && !b"(){%*\"\\]".contains(&byte))
+            .all(|byte| !(byte <= 0x20 || byte == 0x7f || b"(){%*\"\\]".contains(&byte)))
 }
 
 fn quoted_mailbox(name: &str) -> Result<String, ImapError> {
