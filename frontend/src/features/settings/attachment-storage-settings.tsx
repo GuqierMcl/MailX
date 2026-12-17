@@ -55,6 +55,8 @@ export function AttachmentStorageSettingsRows({ client }: { client: MailxClient 
   const local = supports('attachmentStorage')
   const available = Boolean(settings.data)
   const dirBusy = busy || pickDirectory.isPending || clearDirectory.isPending
+  // The folder actually in use: the host resolves the default location.
+  const currentDirectory = info?.directory ?? stored.directory ?? ''
 
   // The host applies a changed read-only switch to the copies already on disk;
   // a settings write alone cannot reach them.
@@ -159,29 +161,32 @@ export function AttachmentStorageSettingsRows({ client }: { client: MailxClient 
     {local && <>
       <SettingsRow
         label={t('attachmentStorageDirectory')}
-        description={stored.directory
-          ? <span className="break-all select-text" title={stored.directory}>{stored.directory}</span>
-          : t('attachmentStorageDirectoryDefault')}
+        description={
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="break-all select-text" title={currentDirectory}>{currentDirectory}</span>
+            {stored.directory && (
+              <button
+                type="button"
+                className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                disabled={dirBusy}
+                onClick={() => void restoreDefaultDirectory()}
+              >
+                {t('attachmentStorageDirectoryReset')}
+              </button>
+            )}
+          </span>
+        }
       >
-        <div className="flex shrink-0 items-center gap-2">
-          {stored.directory && (
-            <Button variant="ghost" size="sm" disabled={dirBusy} onClick={() => void restoreDefaultDirectory()}>
-              {t('attachmentStorageDirectoryReset')}
-            </Button>
-          )}
-          <Button variant="outline" size="sm" disabled={dirBusy} onClick={() => void choseDirectory()}>
-            {t('attachmentStorageDirectoryChoose')}
-          </Button>
-        </div>
-      </SettingsRow>
-      <SettingsRow label={t('attachmentStorageUsageLabel')} description={info?.directory ?? t('attachmentStorageUsage', { count: 0, size: formatSize(0) })}>
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-xs text-muted-foreground">
             {t('attachmentStorageUsage', { count: info?.fileCount ?? 0, size: formatSize(info?.totalBytes ?? 0) })}
           </span>
-          <Button size="sm" variant="outline" disabled={!client.attachmentStorageReveal || busy}
+          <Button size="sm" variant="ghost" disabled={!client.attachmentStorageReveal || busy}
             onClick={() => void reveal()}>
             {t('attachmentStorageOpenFolder')}
+          </Button>
+          <Button variant="outline" size="sm" disabled={dirBusy} onClick={() => void choseDirectory()}>
+            {t('attachmentStorageDirectoryChoose')}
           </Button>
         </div>
       </SettingsRow>
