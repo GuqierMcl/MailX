@@ -251,7 +251,6 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
         </SettingsRow>
         <AttachmentDisplayPreview key={attachmentDisplay} mode={attachmentDisplay} />
         <SettingsSaveError update={updateAppearance} fields={['attachmentPosition', 'attachmentDisplay']} />
-        <AttachmentStorageSettingsRows client={client} />
         {supports('downloadDirectory') && (
           <>
             <SettingsRow
@@ -288,6 +287,10 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
             <SettingsSaveError update={updateGeneral} fields={['askDownloadLocation']} />
           </>
         )}
+      </SettingsGroup>
+
+      <SettingsGroup title={t('settings:attachmentStorageGroup')} description={t('settings:attachmentStorageGroupHint')}>
+        <AttachmentStorageSettingsRows client={client} />
       </SettingsGroup>
     </SettingsPage>
   )

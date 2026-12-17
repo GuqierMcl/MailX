@@ -195,6 +195,5 @@ export function AttachmentStorageSettingsRows({ client }: { client: MailxClient 
     {notice && <p className="py-2 text-xs text-muted-foreground" role="status">{notice}</p>}
     {failure ? <ErrorNotice message={t('attachmentStorageInfoFailed')} detail={errorText(failure)}
       actionLabel={t('retry')} onAction={refresh} /> : null}
-    <SettingsRow label={t('attachmentStoragePlaintextTitle')} description={t('attachmentStoragePlaintext')} />
   </>
 }
