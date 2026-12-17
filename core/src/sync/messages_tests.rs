@@ -1604,6 +1604,8 @@ async fn broken_first_folder_reconnects_with_backoff_and_resumes_after_it() {
         ));
         let (session, server) = scripted_session(first).await;
         let mut resumed = authenticate_commands();
+        // The folder that lost its connection is read again on the fresh one.
+        resumed.extend(folder_commands("INBOX", 21, &[]));
         resumed.extend(folder_commands("Later", 21, &[]));
         resumed.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
         let mut remaining = Some(resumed);
@@ -1641,7 +1643,9 @@ async fn broken_first_folder_reconnects_with_backoff_and_resumes_after_it() {
             },
         )
         .await;
-        assert!(matches!(result, Outcome::Partial(_)));
+        // The retried folder synced on the fresh connection, so the round ends
+        // without an account failure.
+        assert!(matches!(result, Outcome::Synced));
         server.await.unwrap();
         let server = resume_server.lock().unwrap().take().unwrap();
         server.await.unwrap();
@@ -1649,11 +1653,152 @@ async fn broken_first_folder_reconnects_with_backoff_and_resumes_after_it() {
         assert_eq!(attempts.len(), 2);
         assert!(attempts[0].duration_since(start) >= Duration::from_secs(1));
         assert!(attempts[1].duration_since(attempts[0]) >= Duration::from_secs(2));
+        let states = fixture.shared.states.lock().unwrap();
+        let folders = &states[&fixture.account_id].folders;
+        assert_eq!(folders[0].phase, FolderSyncPhase::Idle);
+        assert_eq!(folders[1].phase, FolderSyncPhase::Idle);
+    }
+}
+
+#[tokio::test]
+async fn a_transient_protocol_failure_is_read_again_on_a_fresh_connection() {
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("INBOX", true)]);
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink: DiagnosticSink = {
+        let records = records.clone();
+        Arc::new(move |event| records.lock().unwrap().push(event))
+    };
+
+    // The first connection answers STATUS with something no client can use.
+    let mut first = authenticate_commands();
+    first.push((
+        "STATUS \"INBOX\" ".into(),
+        "* ??? not a response\r\n{tag} OK\r\n".into(),
+    ));
+    let (session, server) = scripted_session(first).await;
+
+    let mut resumed = authenticate_commands();
+    resumed.extend(folder_commands("INBOX", 21, &[]));
+    resumed.push(("LOGOUT".into(), "{tag} OK\r\n".into()));
+    let mut remaining = Some(resumed);
+    let resume_server = Arc::new(Mutex::new(None));
+
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink.clone(), &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        Some(&diagnostics),
+        || {
+            let script = remaining.take();
+            let resume_server = resume_server.clone();
+            async move {
+                match script {
+                    Some(script) => {
+                        let (session, server) = scripted_session(script).await;
+                        *resume_server.lock().unwrap() = Some(server);
+                        Ok(session)
+                    }
+                    None => Err(ImapError::Net(NetError::Connect("refused".into()))),
+                }
+            }
+        },
+    )
+    .await;
+    // The folder was read again on the fresh connection, so the round ends
+    // without an error to report.
+    assert!(matches!(result, Outcome::Synced));
+    server.await.unwrap();
+    let server = resume_server.lock().unwrap().take().unwrap();
+    server.await.unwrap();
+    {
+        let states = fixture.shared.states.lock().unwrap();
         assert_eq!(
-            fixture.shared.states.lock().unwrap()[&fixture.account_id].folders[1].phase,
+            states[&fixture.account_id].folders[0].phase,
             FolderSyncPhase::Idle
         );
     }
+    let records = records.lock().unwrap();
+    assert!(
+        !records.iter().any(|event| matches!(
+            event,
+            DiagnosticEvent::SyncFailure { .. } | DiagnosticEvent::SyncFolderFailure { .. }
+        )),
+        "{records:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_folder_failure_names_the_command_that_failed() {
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+
+    let fixture = fixture();
+    let targets = replace_targets(&fixture, &[("INBOX", true)]);
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink: DiagnosticSink = {
+        let records = records.clone();
+        Arc::new(move |event| records.lock().unwrap().push(event))
+    };
+
+    // Both connections answer STATUS with something no client can use, so the
+    // folder really fails and the report has to name the operation.
+    let mut first = authenticate_commands();
+    first.push((
+        "STATUS \"INBOX\" ".into(),
+        "* ??? not a response\r\n{tag} OK\r\n".into(),
+    ));
+    let (session, server) = scripted_session(first).await;
+    let mut resumed = authenticate_commands();
+    resumed.push((
+        "STATUS \"INBOX\" ".into(),
+        "* ??? not a response\r\n{tag} OK\r\n".into(),
+    ));
+    let mut remaining = Some(resumed);
+    let resume_server = Arc::new(Mutex::new(None));
+
+    let diagnostics = crate::sync::diagnostics::RoundDiagnostics::new(sink.clone(), &fixture.token);
+    let result = sync_targets(
+        &fixture.shared,
+        &fixture.token,
+        targets,
+        session,
+        &mut FolderMemory::new(),
+        Some(&diagnostics),
+        || {
+            let script = remaining.take();
+            let resume_server = resume_server.clone();
+            async move {
+                match script {
+                    Some(script) => {
+                        let (session, server) = scripted_session(script).await;
+                        *resume_server.lock().unwrap() = Some(server);
+                        Ok(session)
+                    }
+                    None => Err(ImapError::Net(NetError::Connect("refused".into()))),
+                }
+            }
+        },
+    )
+    .await;
+    assert!(matches!(result, Outcome::Partial(_)));
+    server.await.unwrap();
+    let server = resume_server.lock().unwrap().take().unwrap();
+    server.await.unwrap();
+
+    let records = records.lock().unwrap();
+    let mut failures = records.iter().filter_map(|event| match event {
+        DiagnosticEvent::SyncFolderFailure { code, command, .. } => Some((*code, command)),
+        _ => None,
+    });
+    let (code, command) = failures.next().expect("a folder failure event");
+    assert_eq!(code, SyncFailureCode::Protocol);
+    assert_eq!(command.as_deref(), Some("STATUS"));
+    assert!(failures.next().is_none(), "{records:?}");
 }
 
 #[tokio::test]
