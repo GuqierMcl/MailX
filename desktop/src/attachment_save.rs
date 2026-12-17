@@ -163,6 +163,85 @@ pub(crate) fn write_unique_in_dir(
     outcome.map_err(|_| storage_error())
 }
 
+/// Folder that stages one attachment's copy. Attachment ids are
+/// `<emailId>:<part>`, so the key is stable for one attachment and never
+/// shared with a different attachment that happens to use the same file name.
+/// A name outside the allowed character set is rejected instead of sanitized
+/// into a folder another attachment might already use.
+pub(crate) fn scratch_folder_name(email_id: &str, attachment_id: &str) -> Option<String> {
+    if email_id.is_empty() || attachment_id.is_empty() {
+        return None;
+    }
+    let mut key = String::with_capacity(email_id.len() + attachment_id.len() + 1);
+    for byte in email_id.bytes().chain([b'-']).chain(attachment_id.bytes()) {
+        let mapped = match byte {
+            b':' => b'-',
+            byte if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' => byte,
+            _ => return None,
+        };
+        key.push(mapped as char);
+    }
+    (key.len() <= 200 && key.contains('-')).then_some(key)
+}
+
+/// Extensions the system would run as a program rather than show. Opening one
+/// of these asks the user first, because the default program may execute it.
+const RISKY_EXTENSIONS: &[&str] = &[
+    "app", "appimage", "bat", "cmd", "com", "command", "deb", "dmg", "desktop", "exe", "hta",
+    "jar", "js", "jse", "msi", "msix", "pkg", "ps1", "rpm", "scr", "sh", "vbe", "vbs", "wsf",
+    "wsh",
+];
+
+pub(crate) fn is_risky_attachment(file_name: &str) -> bool {
+    let Some((_, extension)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    RISKY_EXTENSIONS
+        .iter()
+        .any(|risky| extension.eq_ignore_ascii_case(risky))
+}
+
+/// Keeps staged attachment copies bounded: folders untouched for longer than
+/// `max_age` go first, then the oldest beyond `keep` entries. Only folders
+/// shaped like [`scratch_folder_name`] output are removed, so unrelated files
+/// inside the data directory are never touched.
+pub(crate) fn prune_scratch_dirs(root: &Path, keep: usize, max_age: std::time::Duration) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let mut staged = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !metadata.is_dir() || !is_scratch_folder(&name) {
+            continue;
+        }
+        staged.push((metadata.modified().ok(), entry.path()));
+    }
+    let now = std::time::SystemTime::now();
+    staged.sort_by(|a, b| b.0.cmp(&a.0));
+    for (index, (touched, path)) in staged.into_iter().enumerate() {
+        let expired = touched
+            .and_then(|touched| now.duration_since(touched).ok())
+            .is_some_and(|age| age > max_age);
+        if expired || index >= keep {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+fn is_scratch_folder(name: &str) -> bool {
+    name.len() <= 200
+        && name.contains('-')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 /// Overwrites the same file for the same attachment name, so opening an
 /// attachment repeatedly reuses one stable copy instead of piling up
 /// numbered duplicates. The replacement is atomic: the destination never
@@ -434,5 +513,58 @@ mod tests {
             store.register(PathBuf::from(format!("/tmp/{index}")));
         }
         assert_eq!(store.resolve(&first), None);
+    }
+
+    #[test]
+    fn a_scratch_folder_is_stable_per_attachment_and_rejects_odd_ids() {
+        let one = scratch_folder_name("8d3a", "8d3a:2").unwrap();
+        assert_eq!(one, "8d3a-8d3a-2");
+        assert_eq!(scratch_folder_name("8d3a", "8d3a:2").unwrap(), one);
+        assert_ne!(
+            scratch_folder_name("8d3a", "8d3a:2").unwrap(),
+            scratch_folder_name("8d3a", "8d3a:3").unwrap()
+        );
+        assert!(scratch_folder_name("8d3a", "../../etc").is_none());
+        assert!(scratch_folder_name("8d3a", "8d3a:2/..").is_none());
+        assert!(scratch_folder_name("", ":2").is_none());
+    }
+
+    #[test]
+    fn executable_attachments_are_recognized_case_insensitively() {
+        assert!(is_risky_attachment("setup.exe"));
+        assert!(is_risky_attachment("Install.EXE"));
+        assert!(is_risky_attachment("deploy.command"));
+        assert!(is_risky_attachment("script.sh"));
+        assert!(!is_risky_attachment("report.pdf"));
+        assert!(!is_risky_attachment("notes"));
+        assert!(!is_risky_attachment("archive.tar.gz"));
+    }
+
+    #[test]
+    fn prune_keeps_recent_scratch_folders_and_leaves_other_files_alone() {
+        let root = TempDir::new().unwrap();
+        for index in 0..25 {
+            let folder = root.path().join(format!("email-{index}"));
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("报告.pdf"), b"x").unwrap();
+        }
+        fs::write(root.path().join("keep.txt"), b"x").unwrap();
+        prune_scratch_dirs(root.path(), 20, std::time::Duration::from_secs(3600));
+        let remaining = names(root.path());
+        assert!(remaining.contains(&"keep.txt".to_string()));
+        assert_eq!(
+            remaining.iter().filter(|name| name.contains('-')).count(),
+            20
+        );
+    }
+
+    #[test]
+    fn prune_drops_folders_older_than_the_retention_window() {
+        let root = TempDir::new().unwrap();
+        let stale = root.path().join("email-old");
+        fs::create_dir(&stale).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        prune_scratch_dirs(root.path(), 20, std::time::Duration::from_millis(1));
+        assert!(!stale.exists());
     }
 }

@@ -29,7 +29,7 @@ Under **Settings → Notifications**:
 ## Receiving and offline reading
 
 - **Background download (on by default)**: under **Settings → Receiving → Sync and offline**, MailX automatically downloads recent inbox messages — attachments included — to this device after syncing so they are ready to read and open offline. The **background download size limit** defaults to 1 MiB and can be raised to 5 / 10 / 20 MiB; messages above the limit are fetched on demand when opened. The feature can be turned off entirely and applies only to IMAP and Exchange accounts with on-demand body support.
-- **Open attachments directly**: click an attachment's file name or its open button while reading a message and MailX opens it with the system default program (the copy lives in `opened-attachments` inside MailX's own data folder — one stable file per attachment, never touching your download folder). Image attachments keep their in-app lightbox preview; the two do not interfere.
+- **Open attachments directly**: click an attachment's file name or its open button while reading a message and MailX opens it with the system default program. The copy lives in `opened-attachments` inside MailX's own data folder — one subfolder per attachment, so two attachments sharing a file name never overwrite each other, and your download folder is never touched; copies beyond 20, or untouched for 7 days, are cleaned up automatically. Executable files (such as `.exe`, `.command`, or `.sh`) ask before they open, and cancelling writes nothing. Image attachments keep their in-app lightbox preview; the two do not interfere.
 
 ## Network and proxy
 

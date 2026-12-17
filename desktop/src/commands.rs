@@ -1033,8 +1033,10 @@ struct AttachmentOpenArgs {
 /// Opens one attachment with the system default program. The bytes land in a
 /// host-owned `opened-attachments` folder inside the MailX data directory
 /// (never a user-chosen path), so a compromised page cannot aim `open_path`
-/// at arbitrary files. Opening the same attachment again replaces its stable
-/// copy instead of accumulating numbered duplicates.
+/// at arbitrary files. Each attachment gets its own folder, so two messages
+/// that both carry `report.pdf` never overwrite each other, and opening the
+/// same attachment again replaces its stable copy instead of accumulating
+/// numbered duplicates. Executable attachments ask before the system runs them.
 #[tauri::command]
 pub(crate) async fn attachments_open(
     window: WebviewWindow,
@@ -1042,7 +1044,10 @@ pub(crate) async fn attachments_open(
     state: State<'_, DesktopState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<ApiResult<()>, ()> {
-    use crate::attachment_save::write_replacing_in_dir;
+    use crate::attachment_save::{
+        is_risky_attachment, prune_scratch_dirs, scratch_folder_name, write_replacing_in_dir,
+    };
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     use tauri_plugin_opener::OpenerExt;
     let args = authorize(&window, "attachments_open")
         .and_then(|_| parse::<AttachmentOpenArgs>(request.body()));
@@ -1052,12 +1057,47 @@ pub(crate) async fn attachments_open(
         // Reads the local copy first; metadata is validated before any file is
         // staged, so an unknown attachment never touches the filesystem.
         let file = core
-            .attachment_content(args.email_id, args.attachment_id)
+            .attachment_content(args.email_id.clone(), args.attachment_id.clone())
             .await?;
-        let directory = state.data_dir()?.join("opened-attachments");
+        let folder = scratch_folder_name(&args.email_id, &args.attachment_id)
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        // The default program would run an executable attachment, so the user
+        // confirms before anything is written or opened.
+        if is_risky_attachment(&file.info.file_name) {
+            let name = file.info.file_name.clone();
+            let (reply, answer) = std::sync::mpsc::sync_channel(1);
+            app.dialog()
+                .message(format!(
+                    "「{name}」是可执行文件，用系统默认程序打开会运行它。确定要继续吗？"
+                ))
+                .title("打开附件")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "仍要打开".into(),
+                    "取消".into(),
+                ))
+                .show(move |confirmed| {
+                    let _ = reply.send(confirmed);
+                });
+            let confirmed =
+                tauri::async_runtime::spawn_blocking(move || answer.recv().unwrap_or(false))
+                    .await
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+            if !confirmed {
+                return Ok(());
+            }
+        }
+        let root = state.data_dir()?.join("opened-attachments");
+        let directory = root.join(folder);
+        let file_name = file.info.file_name;
+        let bytes = file.bytes;
         let destination = tauri::async_runtime::spawn_blocking(move || {
-            let _ = std::fs::create_dir_all(&directory);
-            write_replacing_in_dir(&directory, &file.info.file_name, &file.bytes)
+            std::fs::create_dir_all(&directory)
+                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+            let destination = write_replacing_in_dir(&directory, &file_name, &bytes)?;
+            // Keeps staged copies from growing without bound over months of use.
+            prune_scratch_dirs(&root, 20, std::time::Duration::from_secs(7 * 24 * 60 * 60));
+            Ok::<_, AppError>(destination)
         })
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))??;
