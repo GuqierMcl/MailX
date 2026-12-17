@@ -304,6 +304,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - 在系统设置中禁用或删除启动项后，回到 MailX 开关刷新，应用不擅自重新开启。
 - Windows 安装路径含空格 / 中文、Task Manager 禁用和普通用户无管理员权限；Linux GNOME / KDE、`XDG_CONFIG_HOME`、含特殊字符的 AppImage 路径；macOS 当前 GUI domain 的禁用、系统后台项目审批、未签名安装包与钥匙串授权。
 - 三平台升级后路径仍有效；移动 app bundle / AppImage 后重新开启刷新路径；卸载前关闭能清理注册。
+- Linux Dock / 任务栏图标：deb / rpm 安装后，以及 AppImage 设为默认邮件应用后，在 GNOME、KDE 与第三方 Dock（如 Budgie 下的 Crystal Dock）的 X11 和 Wayland 会话中，运行中的窗口显示 MailX 图标而不是通用图标，应用菜单中的 MailX 条目也有图标；由旧版 AppImage 写入的默认邮件条目在升级后首次启动时补上图标与 `StartupWMClass`，系统默认处理程序保持不变。
 
 ## 8. 附件保存
 

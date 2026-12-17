@@ -352,6 +352,8 @@ fn main() {
             app.manage(autostart::AutostartState::new(app.handle()));
             #[cfg(windows)]
             default_mail::repair_stale_registration_in_background();
+            #[cfg(target_os = "linux")]
+            default_mail::refresh_appimage_entry_in_background(app.handle());
             updater::start_scheduler(app.handle());
             // Prepare the data directory before exposing business commands;
             // the task itself runs on Tauri's blocking pool.
