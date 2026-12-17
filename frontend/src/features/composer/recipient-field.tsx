@@ -106,7 +106,15 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
   const pick = (item: ContactSuggestion) => {
     suggestions.close()
     setText('')
-    commit([{ name: item.name, address: item.address, valid: isValidAddress(item.address) }])
+    if (item.groupId && item.groupMembers && item.groupMembers.length > 0) {
+      commit(item.groupMembers.map((member) => ({
+        name: member.name ?? null,
+        address: member.address,
+        valid: isValidAddress(member.address),
+      })))
+    } else if (item.address) {
+      commit([{ name: item.name, address: item.address, valid: isValidAddress(item.address) }])
+    }
     inputRef.current?.focus()
   }
 

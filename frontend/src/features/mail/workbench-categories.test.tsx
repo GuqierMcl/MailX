@@ -102,7 +102,7 @@ describe('Workbench Focused Inbox category navigation and batch actions', () => 
     })
 
     client.listEmails.mockImplementation(async (query) => {
-      if (query.fromAddress === 'notifications@github.com') return makePage([githubSingle])
+      if (query.fromAddress === 'notifications@github.com' || query.correspondentAddresses?.includes('notifications@github.com')) return makePage([githubSingle])
       if (query.category === 'notifications') return makePage([githubGrouped])
       if (query.focusedInbox) return makePage([personalMail, notifGroup])
       return makePage([personalMail, githubSingle])

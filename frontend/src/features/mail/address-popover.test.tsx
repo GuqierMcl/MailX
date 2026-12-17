@@ -354,7 +354,7 @@ describe('reader address chips and popovers', () => {
     card = await screen.findByRole('dialog', { name: 'bob@example.com 联系人卡片' })
     await user.click(within(card).getByRole('button', { name: '查看此联系人的邮件' }))
     await waitFor(() => expect(client.listEmails).toHaveBeenCalledWith(
-      expect.objectContaining({ fromAddress: 'bob@example.com' }),
+      expect.objectContaining({ correspondentAddresses: ['bob@example.com'] }),
     ))
     expect(screen.getByText('正文 m1')).toBeInTheDocument()
 

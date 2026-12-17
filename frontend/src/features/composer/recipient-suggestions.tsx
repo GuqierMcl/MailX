@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { t } from '@/i18n'
 import type { ContactSuggestion } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 
@@ -73,8 +74,15 @@ export function SuggestionList({ id, anchor, items, active, query, optionId, onH
       className="fixed z-50 animate-in overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 fade-in-0 motion-reduce:animate-none"
     >
       {items.map((item, index) => (
-        <Option key={item.address} id={optionId(index)} selected={index === active} onHover={() => onHover(index)} onPick={() => onPick(item)}>
-          {item.name ? (
+        <Option key={item.groupId ?? item.address} id={optionId(index)} selected={index === active} onHover={() => onHover(index)} onPick={() => onPick(item)}>
+          {item.groupId ? (
+            <>
+              <span className="truncate text-sm"><Highlighted text={item.name ?? ''} query={query} /></span>
+              <span className="truncate text-xs text-muted-foreground group-aria-selected/option:text-accent-foreground/80">
+                {t('composer:recipient.groupSuggestion', { count: item.groupMembers?.length ?? 0 })}
+              </span>
+            </>
+          ) : item.name ? (
             <>
               <span className="truncate text-sm"><Highlighted text={item.name} query={query} /></span>
               <span className="truncate text-xs text-muted-foreground group-aria-selected/option:text-accent-foreground/80"><Highlighted text={item.address} query={query} /></span>

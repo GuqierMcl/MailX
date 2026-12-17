@@ -18,7 +18,7 @@ import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { cachedAppearance } from '@/lib/appearance'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
-import { composeKeys, identityKeys, mailKeys, tagKeys } from '@/lib/query-client'
+import { composeKeys, contactKeys, identityKeys, mailKeys, tagKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
@@ -47,6 +47,7 @@ import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
 import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateMailSettings, useUpdateProfiles } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
+import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
 import { isMac, onDesktopShell } from '@/lib/host'
 import { useControlProfileShortcuts, useProfileMenuCommands } from '@/features/app-menu/profile-commands'
 import { ProfileSwitcher } from './profile-switcher'
@@ -162,6 +163,12 @@ type ContactView = { address: string; senderName: string | null; name: string | 
 export function Workbench({ client }: { client: MailxClient }) {
   useTranslation()
   const queryClient = useQueryClient()
+  // Shares the cache with `ContactDirectoryProvider`; used here to widen the
+  // contact view to every address saved for the person (contacts.md §5).
+  const contactsQuery = useQuery({
+    queryKey: contactKeys.list(),
+    queryFn: () => client.listContacts(),
+  })
   const [settings, setSettings] = useState<SettingsTarget | null>(null)
   const listPanel = usePanelRef()
   const readerPanel = usePanelRef()
@@ -711,21 +718,46 @@ export function Workbench({ client }: { client: MailxClient }) {
   const globalPriorityFilter = effectiveFilter === 'priority'
   const listPriorityFilter = globalSearchActive ? globalPriorityFilter : underlyingPriorityFilter
   const focusedInboxActive = inboxView && !showingCategoryList && focusedInboxSetting && !hasActiveSearch && !listPriorityFilter
-  const underlyingListQuery = useMemo(() => contactView ? emailQuery({
-    fromAddress: contactView.address,
-    ...(contactView.senderName ? { fromSenderName: contactView.senderName } : {}),
-    accountIds: narrowAccountIds(workspaceAccountIds, contactView.accountId),
-    archive: 'include',
-    snooze: 'include',
-    blocked: 'include',
-    excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
-    unread: effectiveFilter === 'unread' ? true : null,
-    ...(underlyingPriorityFilter ? { priority: true } : {}),
-    text: queryText || null,
-    receivedAfter,
-    receivedBefore,
-    limit: PAGE_SIZE,
-  }) : blockedView ? emailQuery({
+  const contactViewAddresses = useMemo(() => {
+    if (!contactView || contactView.senderName) return null
+    const lower = contactView.address.trim().toLowerCase()
+    const saved = (contactsQuery.data ?? []).find((contact) => contact.emails.some((email) => email.address.trim().toLowerCase() === lower))
+    const addresses = saved ? saved.emails.map((email) => email.address) : [contactView.address]
+    const unique = [...new Set(addresses.map((item) => item.trim().toLowerCase()).filter(Boolean))]
+    return unique.slice(0, 32)
+  }, [contactView, contactsQuery.data])
+  const underlyingListQuery = useMemo(() => contactView ? (
+    contactView.senderName
+      ? emailQuery({
+          fromAddress: contactView.address,
+          fromSenderName: contactView.senderName,
+          accountIds: narrowAccountIds(workspaceAccountIds, contactView.accountId),
+          archive: 'include',
+          snooze: 'include',
+          blocked: 'include',
+          excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
+          unread: effectiveFilter === 'unread' ? true : null,
+          ...(underlyingPriorityFilter ? { priority: true } : {}),
+          text: queryText || null,
+          receivedAfter,
+          receivedBefore,
+          limit: PAGE_SIZE,
+        })
+      : emailQuery({
+          correspondentAddresses: contactViewAddresses ?? [contactView.address],
+          accountIds: narrowAccountIds(workspaceAccountIds, contactView.accountId),
+          archive: 'include',
+          snooze: 'include',
+          blocked: 'include',
+          excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
+          unread: effectiveFilter === 'unread' ? true : null,
+          ...(underlyingPriorityFilter ? { priority: true } : {}),
+          text: queryText || null,
+          receivedAfter,
+          receivedBefore,
+          limit: PAGE_SIZE,
+        })
+  ) : blockedView ? emailQuery({
     accountIds: narrowAccountIds(workspaceAccountIds, selectedAccountId),
     archive: 'include',
     snooze: 'include',
@@ -772,7 +804,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     // Grouped senders collapse into one row, in inbox views (including category sub-views) only.
     groupSenders: inboxView && !hasActiveSearch,
     limit: PAGE_SIZE,
-  }), [contactView, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -1453,18 +1485,25 @@ export function Workbench({ client }: { client: MailxClient }) {
   const openContactView = useCallback((person: MailAddress) => {
     const address = person.address.trim()
     if (!address) return
+    const savedName = (contactsQuery.data ?? [])
+      .find((contact) => contact.emails.some((email) => email.address.trim().toLowerCase() === address.toLowerCase()))
+      ?.displayName ?? null
     const matched = contactRules.findMatchingRule(person)
     if (matched) {
       openScopedContactView({
         address: matched.address,
         senderName: matched.senderName ?? null,
-        name: effectiveRuleName(matched),
+        name: savedName ?? effectiveRuleName(matched),
       })
       return
     }
-    const trimmedName = person.name?.trim() || null
+    const trimmedName = savedName ?? person.name?.trim() ?? null
     if (!trimmedName) {
       openScopedContactView({ address, senderName: null, name: null })
+      return
+    }
+    if (savedName) {
+      openScopedContactView({ address, senderName: null, name: savedName })
       return
     }
     const seq = ++contactOpenSeq.current
@@ -1481,7 +1520,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         if (seq !== contactOpenSeq.current) return
         openScopedContactView({ address, senderName: null, name: trimmedName })
       })
-  }, [client, contactRules, openScopedContactView])
+  }, [client, contactRules, contactsQuery.data, openScopedContactView])
   const viewContact = useCallback((email: EmailSummary) => {
     if (email.senderGroup) {
       const group = email.senderGroup
@@ -2510,6 +2549,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       {/* The assistant conversation lives here, above the views, so it survives leaving the Now page. */}
       <AssistantChatProvider client={client}>
       <AvatarSourceProvider client={client} enabled={senderAvatars}>
+      <ContactDirectoryProvider client={client}>
       <MailDndContext.Provider value={mailDndValue}>
       <DragDropProvider
         sensors={[PointerSensor.configure({ activationConstraints: MAIL_DND_ACTIVATION })]}
@@ -3161,6 +3201,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       </DragOverlay>
       </DragDropProvider>
       </MailDndContext.Provider>
+      </ContactDirectoryProvider>
       </AvatarSourceProvider>
       {dialog}
       <ReaderAddonSources
