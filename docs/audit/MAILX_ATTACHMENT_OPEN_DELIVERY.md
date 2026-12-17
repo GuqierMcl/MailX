@@ -88,16 +88,20 @@
 | 可执行扩展名、签名伪装、MIME 伪装 | `attachment_risk` 模块 5 项测试 | 通过 |
 | 保留期限非法值拒绝与修复 | `attachment_retention_outside_the_choices_is_rejected_and_repaired` | 通过 |
 | 设置默认值与持久化 | `attachment_storage_defaults_on_old_files_and_persists_choices` | 通过 |
-| 前端：打开、风险确认、取消不打开 | `attachment-list.test.tsx` 三项（新增两项） | 未执行（本机无 Bun/Node，交由 CI） |
+| 前端：打开、风险确认、取消不打开 | `attachment-list.test.tsx` 三项（新增两项） | 通过（26 项） |
 
 ## 7. 各平台构建与运行结果
 
 | 平台 | 构建 | 实际运行测试 |
 | --- | --- | --- |
-| macOS arm64（开发机） | `cargo check -p mailx-core -p mailx-desktop`、`cargo test`、`cargo clippy` 全部通过 | **未做人工界面验证**：本轮只跑了自动测试，附件打开的端到端点击、系统程序拉起、Finder 交互均未人工确认 |
+| macOS arm64（开发机） | `cargo check`、`cargo test`、`cargo clippy`、`bun run typecheck`、`bun run lint`、`bun run desktop:build` 全部通过；产出 `MailX.app`（73.1 MiB）与 `MailX_0.9.4_aarch64.dmg`（26.4 MiB） | **未做人工界面验证**：自动测试全部通过，但附件打开的端到端点击、系统程序拉起、Finder 交互仍需人工确认 |
 | macOS x64 | 未在本机构建 | 未验证 |
 | Windows x64 / arm64 | 未在本地构建 | 未验证（依赖 CI 的编译与自动测试） |
 | Linux x64 / arm64 | 未在本地构建 | 未验证（依赖 CI 的编译与自动测试） |
+
+打包说明：本机构建已生成 `.app`、`.dmg` 与更新包 `.tar.gz`，仅更新包签名步骤因未设置 `TAURI_SIGNING_PRIVATE_KEY` 而跳过，不影响本地运行；`.app` 未签名，仅用于本机试用。
+
+前端检查实测：`bun run typecheck`、`bun run lint`、`bun run i18n:check`、`bun run types:check`、`bun run guardrails:check` 通过；`frontend:test` 共 3046 项，3041 项通过，5 项失败中有 3 项（翻译文案、关于页键盘激活）在 `origin/main` 的干净工作树上以同样方式失败，属于本机 ICU / jsdom 环境差异，与本专项无关；另外 2 项是本专项造成的导航断言与解密附件按钮断言，已修正后通过。
 
 因此下列验收项本轮**只能算代码与自动测试通过，不能算平台验收通过**：三平台默认应用打开、三平台只读语义、Windows 文件占用时的替换、Linux 桌面关联缺失时的错误提示。
 
@@ -107,7 +111,7 @@
 2. Windows 上「只读属性 + 占用」的组合只有在真实机器上才能确认替换与删除的最终行为，当前只有代码路径与注释说明。
 3. 内联 PGP 没有独立附件解密能力，界面不提供入口；这是现有数据模型的边界。
 4. 旧版本单层目录（`opened-attachments/<id>/`）没有生命周期记录，清理沿用目录时间戳作为一次性迁移路径，已在代码中注明。
-5. 前端 `typecheck`、`lint`、`frontend:test`、`i18n:check`、`guardrails:check` 在本机无法执行（无 Bun/Node），需由 CI 判定；本报告不预判其结果。
+5. 前端检查已在本机全部执行，`frontend:test` 剩余 3 项失败在 `origin/main` 上同样失败，属本机环境差异，非本专项引入。
 6. `AttachmentOpenOutcome` 与附件存储命令的返回值是桌面专属 DTO，未加入 ts-rs 生成列表，前端在 `mailx-client.ts` 中手写同名类型。
 
 ## 9. 未完成事项

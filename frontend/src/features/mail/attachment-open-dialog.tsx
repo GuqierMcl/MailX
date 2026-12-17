@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertDialog,
@@ -36,13 +36,13 @@ export function AttachmentOpenDialog({
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
 
-  useEffect(() => {
-    setBusy(false)
-    setFailed(false)
-  }, [pending])
-
   return (
-    <AlertDialog open={pending !== null} onOpenChange={(open) => { if (!open && !busy) onCancel() }}>
+    <AlertDialog open={pending !== null} onOpenChange={(open) => {
+      if (open || busy) return
+      // Leaving the dialog clears an earlier failure so the next file starts clean.
+      setFailed(false)
+      onCancel()
+    }}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('mail:openRiskTitle')}</AlertDialogTitle>
