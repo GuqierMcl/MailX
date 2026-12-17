@@ -123,6 +123,8 @@ python3 "$script_dir/lib/check-linux-elf.py" "$scratch/squashfs-root" "$elf_mach
 for root in "$scratch/deb" "$scratch/rpm"; do
   grep -Eq '^MimeType=.*x-scheme-handler/mailto;' "$root"/usr/share/applications/*.desktop \
     || fail "Missing x-scheme-handler/mailto MimeType in desktop entry under $root"
+  grep -Eq '^StartupWMClass=mailx-desktop$' "$root"/usr/share/applications/*.desktop \
+    || fail "Missing StartupWMClass=mailx-desktop in desktop entry under $root; docks cannot match the running window to its icon."
 done
 
 echo "Verified DEB, RPM and AppImage metadata, architectures and GLIBC_2.35 baseline for $1."
