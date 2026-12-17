@@ -498,6 +498,8 @@ export interface MailxClient {
   saveAttachment(emailId: string, attachmentId: string, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Reveals a recently saved attachment in the system file manager using an opaque token. */
   revealSavedAttachment(token: string): Promise<void>
+  /** Main window. Opens one attachment with the system default program through a host-staged temp copy. */
+  openAttachment?(emailId: string, attachmentId: string): Promise<void>
   /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
@@ -1038,6 +1040,16 @@ export function createDesktopClient(): MailxClient {
     saveAttachment: (emailId, attachmentId, options) =>
       call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentId, prompt: true } : { emailId, attachmentId }),
     revealSavedAttachment: (token) => call<void>('attachments_reveal', { token }),
+    async openAttachment(emailId, attachmentId) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        const result = await invoke<ApiResult<void>>('attachments_open', { emailId, attachmentId })
+        if (result?.ok === false) throw new MailxClientError(result.error)
+      } catch (cause) {
+        if (cause instanceof MailxClientError) throw cause
+        throw new MailxClientError(rawFailure(cause))
+      }
+    },
     async attachmentImagePreview(emailId, attachmentId) {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
       try {

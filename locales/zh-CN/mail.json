@@ -867,6 +867,8 @@
   "locationLabel": "位置：",
   "headerDetailsToggle": "详情",
   "previewAttachment": "预览附件 {{filename}}",
+  "openAttachment": "打开附件 {{filename}}",
+  "openingAttachment": "正在打开附件",
   "imagePreviewTitle": "预览图片",
   "closeImagePreview": "关闭图片预览",
   "loadingImage": "正在加载图片",

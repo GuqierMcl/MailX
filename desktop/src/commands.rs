@@ -1023,6 +1023,52 @@ struct AttachmentRevealArgs {
     token: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentOpenArgs {
+    email_id: String,
+    attachment_id: String,
+}
+
+/// Opens one attachment with the system default program. The bytes land in a
+/// host-owned `opened-attachments` folder inside the MailX data directory
+/// (never a user-chosen path), so a compromised page cannot aim `open_path`
+/// at arbitrary files. Opening the same attachment again replaces its stable
+/// copy instead of accumulating numbered duplicates.
+#[tauri::command]
+pub(crate) async fn attachments_open(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    use crate::attachment_save::write_replacing_in_dir;
+    use tauri_plugin_opener::OpenerExt;
+    let args = authorize(&window, "attachments_open")
+        .and_then(|_| parse::<AttachmentOpenArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        // Reads the local copy first; metadata is validated before any file is
+        // staged, so an unknown attachment never touches the filesystem.
+        let file = core
+            .attachment_content(args.email_id, args.attachment_id)
+            .await?;
+        let directory = state.data_dir()?.join("opened-attachments");
+        let destination = tauri::async_runtime::spawn_blocking(move || {
+            let _ = std::fs::create_dir_all(&directory);
+            write_replacing_in_dir(&directory, &file.info.file_name, &file.bytes)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        app.opener()
+            .open_path(destination.to_string_lossy().as_ref(), None::<&str>)
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))
+    }
+    .await;
+    Ok(respond(result))
+}
+
 /// Saves one attachment or ZIP archive to either the host-configured default
 /// download folder or a destination chosen in the native save dialog.
 /// The request carries no path, so a compromised page can never pick arbitrary

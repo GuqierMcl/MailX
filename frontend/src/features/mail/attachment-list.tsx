@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Alert02Icon, Attachment01Icon, Download04Icon, Folder01Icon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, ArrowUpRight01Icon, Attachment01Icon, Download04Icon, Folder01Icon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
 import { FailureBoundary } from '@/components/failure-boundary'
@@ -120,6 +120,11 @@ function useAttachmentListActions({
     return client.attachmentImagePreview(emailId, item.attachment.id)
   }, [client, emailId])
 
+  const openAttachment = useCallback(async (attachmentId: string) => {
+    if (!client.openAttachment) throw new Error('unavailable')
+    await client.openAttachment(emailId, attachmentId)
+  }, [client, emailId])
+
   const saveFromLightbox = useCallback(async (item: PreviewAttachmentItem) => {
     try {
       const outcome = await client.saveAttachment(emailId, item.attachment.id)
@@ -161,6 +166,7 @@ function useAttachmentListActions({
     previewIndex,
     setPreviewIndex,
     loadAttachmentImage,
+    openAttachment,
     saveFromLightbox,
     pack,
     reveal,
@@ -192,6 +198,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
     previewIndex,
     setPreviewIndex,
     loadAttachmentImage,
+    openAttachment,
     saveFromLightbox,
     pack,
     reveal,
@@ -211,6 +218,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
     <ul className="flex flex-wrap gap-2">
       {listed.map((attachment) => {
         const canPreview = previewableImages.some((item) => item.id === attachment.id)
+        const canOpen = Boolean(client.openAttachment) && !saveOne
         return (
           <AttachmentItem
             key={attachment.id}
@@ -220,6 +228,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
             directSave={directSave}
             save={saveOne ?? saveStored}
             onPreview={canPreview ? () => openPreview(attachment.id) : undefined}
+            onOpen={canOpen ? () => openAttachment(attachment.id) : undefined}
           />
         )
       })}
@@ -320,6 +329,7 @@ export function HeaderAttachmentButton({
     previewIndex,
     setPreviewIndex,
     loadAttachmentImage,
+    openAttachment,
     saveFromLightbox,
     pack,
     reveal,
@@ -385,6 +395,7 @@ export function HeaderAttachmentButton({
           <ul className="flex max-h-72 flex-col gap-1.5 overflow-y-auto">
             {listed.map((attachment) => {
               const canPreview = previewableImages.some((item) => item.id === attachment.id)
+              const canOpen = Boolean(client.openAttachment) && !saveOne
               return (
                 <AttachmentItem
                   key={attachment.id}
@@ -398,6 +409,7 @@ export function HeaderAttachmentButton({
                     setOpen(false)
                     openPreview(attachment.id)
                   } : undefined}
+                  onOpen={canOpen ? () => openAttachment(attachment.id) : undefined}
                 />
               )
             })}
@@ -424,13 +436,14 @@ export function HeaderAttachmentButton({
   )
 }
 
-function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, onPreview, fullWidth = false }: {
+function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, onPreview, onOpen, fullWidth = false }: {
   client: MailxClient
   emailId: string
   attachment: AttachmentSummary
   directSave: boolean
   save: SaveOneAttachment
   onPreview?: () => void
+  onOpen?: () => void
   fullWidth?: boolean
 }) {
   useTranslation()
@@ -438,7 +451,8 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
   const displayFilename = middleTruncateFilename(filename)
   const visual = classifyAttachmentVisual(attachment)
   const [state, setState] = useSaveState()
-  const busy = state.kind === 'saving'
+  const [opening, setOpening] = useState(false)
+  const busy = state.kind === 'saving' || opening
   const downloadPercent = useBodyDownloadPercent(client, emailId, busy)
   const save = (prompt?: boolean) => {
     if (busy) return
@@ -454,15 +468,32 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
       setState({ kind: 'failed', failure: clientFailure(error) })
     })
   }
+  const open = () => {
+    if (busy || !onOpen) return
+    setOpening(true)
+    Promise.resolve()
+      .then(onOpen)
+      .then(
+        () => setOpening(false),
+        (error: unknown) => {
+          setOpening(false)
+          setState({ kind: 'failed', failure: clientFailure(error) })
+        },
+      )
+  }
   const icon = state.kind === 'saved' ? Tick02Icon : state.kind === 'failed' ? Alert02Icon : Download04Icon
   const labelContent = (
     <>
       <HugeiconsIcon icon={visual.icon} className={cn('size-4 shrink-0', visual.iconClass)} aria-hidden="true" />
-      <span className={cn('min-w-0 truncate font-medium text-foreground', !onPreview && attachment.filename && 'select-text')} title={filename}>{displayFilename}</span>
+      <span className={cn('min-w-0 truncate font-medium text-foreground', !onPreview && !onOpen && attachment.filename && 'select-text')} title={filename}>{displayFilename}</span>
       <span className="shrink-0 text-muted-foreground tabular-nums">
         {downloadPercent !== null ? `${formatSize(attachment.size)} · ${downloadPercent}%` : formatSize(attachment.size)}
       </span>
     </>
+  )
+  const labelClassName = cn(
+    'flex min-w-0 items-center gap-2 rounded-sm text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50',
+    fullWidth && 'flex-1',
   )
   return (
     <li className={cn('flex max-w-full flex-col gap-1', fullWidth && 'w-full')}>
@@ -476,10 +507,17 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
             onClick={onPreview}
             aria-label={t('mail:previewAttachment', { filename })}
             title={filename}
-            className={cn(
-              'flex min-w-0 items-center gap-2 rounded-sm text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50',
-              fullWidth && 'flex-1',
-            )}
+            className={labelClassName}
+          >
+            {labelContent}
+          </button>
+        ) : onOpen ? (
+          <button
+            type="button"
+            onClick={open}
+            disabled={busy}
+            title={filename}
+            className={labelClassName}
           >
             {labelContent}
           </button>
@@ -489,6 +527,18 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
           </div>
         )}
         <div className="ml-0.5 flex shrink-0 items-center gap-0.5">
+          {onOpen && (
+            <button
+              type="button"
+              onClick={open}
+              disabled={busy}
+              aria-label={t('mail:openAttachment', { filename })}
+              title={t('mail:openAttachment', { filename })}
+              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none"
+            >
+              {opening ? <Spinner className="size-3.5" aria-label={t('mail:openingAttachment')} /> : <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3.5" />}
+            </button>
+          )}
           {onPreview && (
             <button
               type="button"

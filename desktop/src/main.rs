@@ -492,6 +492,7 @@ fn main() {
             commands::emails_acknowledge_snooze,
             commands::attachments_save,
             commands::attachments_reveal,
+            commands::attachments_open,
             commands::attachments_preview_image,
             commands::emails_preview_body_image,
             commands::emails_copy_body_image,

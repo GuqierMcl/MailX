@@ -163,6 +163,27 @@ pub(crate) fn write_unique_in_dir(
     outcome.map_err(|_| storage_error())
 }
 
+/// Overwrites the same file for the same attachment name, so opening an
+/// attachment repeatedly reuses one stable copy instead of piling up
+/// numbered duplicates. The replacement is atomic: the destination never
+/// contains a half-written file, and an open file handle elsewhere keeps
+/// reading the copy it opened.
+pub(crate) fn write_replacing_in_dir(
+    directory: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, AppError> {
+    if !valid_single_file_name(file_name) {
+        return Err(storage_error());
+    }
+    if !fs::metadata(directory).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(storage_error());
+    }
+    let destination = directory.join(file_name);
+    write_atomically(&destination, bytes)?;
+    Ok(destination)
+}
+
 fn link_or_create_unique(
     directory: &Path,
     file_name: &str,

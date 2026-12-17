@@ -256,6 +256,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
       fallbackFromMissingDirectory: false,
     }),
     copyBodyImageUrl: vi.fn<NonNullable<MailxClient['copyBodyImageUrl']>>().mockResolvedValue(undefined),
+    openAttachment: vi.fn<NonNullable<MailxClient['openAttachment']>>().mockResolvedValue(undefined),
     revealSavedAttachment: vi.fn<MailxClient['revealSavedAttachment']>().mockResolvedValue(undefined),
     clearImageCache: vi.fn<MailxClient['clearImageCache']>().mockResolvedValue(undefined),
     translationStatus: vi.fn<MailxClient['translationStatus']>().mockImplementation(async (emailId) => ({ emailId, targetLanguage: 'en', detectedLanguage: null, detectionReliable: false, suggested: false, autoTranslate: false, translation: null })),

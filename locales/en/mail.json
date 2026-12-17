@@ -918,6 +918,8 @@
   "locationLabel": "Location: ",
   "headerDetailsToggle": "Details",
   "previewAttachment": "Preview attachment {{filename}}",
+  "openAttachment": "Open attachment {{filename}}",
+  "openingAttachment": "Opening attachment",
   "imagePreviewTitle": "Image preview",
   "closeImagePreview": "Close image preview",
   "loadingImage": "Loading image",

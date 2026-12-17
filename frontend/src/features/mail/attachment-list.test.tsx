@@ -101,6 +101,31 @@ describe('attachment list', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('已保存')
   })
 
+  it('opens a non-image attachment with the system default program from its label or button', async () => {
+    const client = setup()
+    await userEvent.click(screen.getByRole('button', { name: '打开附件 notes.txt' }))
+    expect(client.openAttachment).toHaveBeenCalledTimes(1)
+    expect(client.openAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:3')
+    await userEvent.click(screen.getByText('notes.txt'))
+    expect(client.openAttachment).toHaveBeenCalledTimes(2)
+    expect(client.saveAttachment).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed open like a failed save', async () => {
+    setup((mock) => mock.openAttachment.mockRejectedValue(new MailxClientError({
+      code: 'storageUnavailable', field: null, message: 'legacy message must not be shown',
+    })))
+    await userEvent.click(screen.getByRole('button', { name: '打开附件 notes.txt' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法读写本地数据')
+  })
+
+  it('hides the open action when the host cannot open attachments', () => {
+    const client = { ...testClient(), openAttachment: undefined }
+    render(<AttachmentList client={client} emailId="mail-1" attachments={[notes]} />)
+    expect(screen.queryByRole('button', { name: '打开附件 notes.txt' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存附件 notes.txt' })).toBeInTheDocument()
+  })
+
   it('shows progress and ignores a second click while saving', async () => {
     let finish: (value: AttachmentSaveOutcome) => void = () => undefined
     const client = setup((c) => c.saveAttachment.mockReturnValue(new Promise((resolve) => { finish = resolve })))
