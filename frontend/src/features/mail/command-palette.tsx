@@ -33,6 +33,7 @@ import {
   Tag01Icon,
   UnavailableIcon,
   UserAdd01Icon,
+  UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useQuery } from '@tanstack/react-query'
 import type { Account, EmailListQuery, EmailSummary, Folder, MailTag, ThemeMode } from '@/generated/accounts'
@@ -278,6 +279,7 @@ function PaletteBody({
   // The same views, in the same order, as the top of the sidebar.
   const views: [string, string, Entry['icon'], Mailbox][] = [
     ['now', t('mail:nowView'), SunriseIcon, { kind: 'now' }],
+    ['contacts', t('mail:contactsView'), UserMultiple02Icon, { kind: 'contacts' }],
     ['inbox', t('mail:allInboxes'), InboxIcon, { kind: 'unified', role: 'inbox' }],
     ['unread', t('mail:allUnread'), Mail01Icon, { kind: 'unread' }],
     ['starred', t('mail:starredView'), StarIcon, { kind: 'starred' }],

@@ -186,6 +186,7 @@
   "addressCardOriginalName": "原名：{{name}}",
   "addressCardSaveFailed": "无法保存联系人",
   "addressCardLoadFailed": "无法读取联系人",
+  "addressCardLoadingContact": "正在读取联系人状态…",
   "addressCardNotifications": "新邮件通知",
   "addressCardNotificationsDisabled": "全局通知已关闭",
   "addressCardAccountMuted": "当前邮箱已静音",

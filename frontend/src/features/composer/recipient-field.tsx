@@ -106,12 +106,16 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
   const pick = (item: ContactSuggestion) => {
     suggestions.close()
     setText('')
-    if (item.groupId && item.groupMembers && item.groupMembers.length > 0) {
-      commit(item.groupMembers.map((member) => ({
-        name: member.name ?? null,
-        address: member.address,
-        valid: isValidAddress(member.address),
-      })))
+    if (item.groupId) {
+      // Expand only members not already present in any recipient row.
+      const fresh = (item.groupMembers ?? []).filter((member) => !exclude.has(member.address.trim().toLowerCase()))
+      if (fresh.length > 0) {
+        commit(fresh.map((member) => ({
+          name: member.name ?? null,
+          address: member.address,
+          valid: isValidAddress(member.address),
+        })))
+      }
     } else if (item.address) {
       commit([{ name: item.name, address: item.address, valid: isValidAddress(item.address) }])
     }

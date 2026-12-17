@@ -445,7 +445,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const inline = useInlineComposer(client, {
     onShow: () => {
       if (readerCollapsed && (!singleReading || (!nowPage && !singlePane))) setReaderChoice(false)
-      setMailbox((current) => current.kind === 'now' ? INITIAL_MAILBOX : current)
+      setMailbox((current) => current.kind === 'now' || current.kind === 'contacts' ? INITIAL_MAILBOX : current)
     },
     onContinue: (draftId) => void composeActions.current?.openDraft(draftId),
   })
@@ -850,12 +850,16 @@ export function Workbench({ client }: { client: MailxClient }) {
     // switching never blanks the list. Rows from another mailbox source (a
     // changed server) are never carried over, nor are those of another sender
     // (going into or out of a contact view starts from an empty list).
-    placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[2] === sourceIdentity &&
-      (previousQuery.queryKey[3] as EmailListQuery).fromAddress === listQuery.fromAddress &&
-      (previousQuery.queryKey[3] as EmailListQuery).category === listQuery.category &&
-      (previousQuery.queryKey[3] as EmailListQuery).focusedInbox === listQuery.focusedInbox &&
-      (previousQuery.queryKey[3] as EmailListQuery).tagId === listQuery.tagId ? previous : undefined,
+    placeholderData: (previous, previousQuery) => {
+      const previousListQuery = previousQuery?.queryKey[3] as EmailListQuery | undefined
+      const sameCorrespondent = JSON.stringify(previousListQuery?.correspondentAddresses ?? []) === JSON.stringify(listQuery.correspondentAddresses ?? [])
+      return previousQuery?.queryKey[2] === sourceIdentity &&
+        sameCorrespondent &&
+        previousListQuery?.fromAddress === listQuery.fromAddress &&
+        previousListQuery?.category === listQuery.category &&
+        previousListQuery?.focusedInbox === listQuery.focusedInbox &&
+        previousListQuery?.tagId === listQuery.tagId ? previous : undefined
+    },
   })
 
   // Only data in this view's folders refreshes it; a refetch reloads every
@@ -1498,28 +1502,27 @@ export function Workbench({ client }: { client: MailxClient }) {
       })
       return
     }
-    const trimmedName = savedName ?? person.name?.trim() ?? null
-    if (!trimmedName) {
+    const senderName = person.name?.trim() || null
+    const displayName = savedName ?? senderName
+    if (!displayName) {
       openScopedContactView({ address, senderName: null, name: null })
       return
     }
-    if (savedName) {
-      openScopedContactView({ address, senderName: null, name: savedName })
-      return
-    }
+    // Keep the shared-address check even for saved contacts: a shared relay
+    // address (e.g. notifications@…) must stay one-way scoped per sender name.
     const seq = ++contactOpenSeq.current
-    void client.inspectContactAggregation(address, trimmedName)
+    void client.inspectContactAggregation(address, senderName ?? displayName)
       .then((preview) => {
         if (seq !== contactOpenSeq.current) return
         openScopedContactView({
           address: preview.address,
-          senderName: preview.isSharedAddress ? trimmedName : null,
-          name: trimmedName,
+          senderName: preview.isSharedAddress ? senderName : null,
+          name: displayName,
         })
       })
       .catch(() => {
         if (seq !== contactOpenSeq.current) return
-        openScopedContactView({ address, senderName: null, name: trimmedName })
+        openScopedContactView({ address, senderName: null, name: displayName })
       })
   }, [client, contactRules, contactsQuery.data, openScopedContactView])
   const viewContact = useCallback((email: EmailSummary) => {
@@ -2776,6 +2779,10 @@ export function Workbench({ client }: { client: MailxClient }) {
               })
             }}
             onViewContactMail={(person) => {
+              // The contact view lives inside the mail panels, so leave the Contacts workspace first.
+              setSearch(EMPTY_SEARCH)
+              setFilter('all')
+              setMailbox({ kind: 'unified', role: 'inbox' })
               openContactView({ name: person.name, address: person.address })
               if (oneAtATime) closeReader()
             }}

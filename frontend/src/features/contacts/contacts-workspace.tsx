@@ -39,6 +39,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { ErrorNotice } from '@/components/error-notice'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
@@ -155,7 +156,7 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
     })
   }, [contacts, filter, normalizedQuery, groupNameById])
 
-  const selectedContact = selectedContactId ? contacts.find((contact) => contact.id === selectedContactId) ?? null : null
+  const selectedContact = selectedContactId ? filteredContacts.find((contact) => contact.id === selectedContactId) ?? null : null
   const selectedCollected = filter.kind === 'collected' && selectedCollectedAddress
     ? (collectedQuery.data ?? []).find((item) => item.address === selectedCollectedAddress) ?? null
     : null
@@ -324,7 +325,6 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
   return (
     <div data-slot="contacts-workspace" className="flex min-h-0 flex-1 overflow-hidden">
       <section
-        aria-label={t('contacts:listLabel')}
         className="flex w-72 shrink-0 flex-col overflow-hidden bg-mail-list md:w-80"
       >
         <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-4 pb-2">
@@ -370,19 +370,19 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
           </div>
         </div>
         <nav aria-label={t('contacts:groupsManageLabel')} className="shrink-0 overflow-y-auto px-2 pb-2">
-          <button type="button" className={navItemClass(filter.kind === 'all')}
+          <button type="button" className={navItemClass(filter.kind === 'all')} aria-pressed={filter.kind === 'all'}
             onClick={() => { setFilter({ kind: 'all' }); setSelectedCollectedAddress(null) }}>
             <HugeiconsIcon icon={UserMultiple02Icon} className="size-4 shrink-0 text-muted-foreground" />
             <span className="flex-1 truncate">{t('contacts:allContacts')}</span>
             <span className="text-xs text-muted-foreground tabular-nums">{contacts.length}</span>
           </button>
-          <button type="button" className={navItemClass(filter.kind === 'starred')}
+          <button type="button" className={navItemClass(filter.kind === 'starred')} aria-pressed={filter.kind === 'starred'}
             onClick={() => { setFilter({ kind: 'starred' }); setSelectedCollectedAddress(null) }}>
             <HugeiconsIcon icon={StarIcon} className="size-4 shrink-0 text-amber-500" />
             <span className="flex-1 truncate">{t('contacts:starred')}</span>
             <span className="text-xs text-muted-foreground tabular-nums">{contacts.filter((c) => c.isStarred).length}</span>
           </button>
-          <button type="button" className={navItemClass(filter.kind === 'collected')}
+          <button type="button" className={navItemClass(filter.kind === 'collected')} aria-pressed={filter.kind === 'collected'}
             onClick={() => { setFilter({ kind: 'collected' }); setEditor(null); setSelectedContactId(null) }}>
             <HugeiconsIcon icon={Mail01Icon} className="size-4 shrink-0 text-muted-foreground" />
             <span className="flex-1 truncate">{t('contacts:collected')}</span>
@@ -409,6 +409,7 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
           ) : groups.map((group) => (
             <div key={group.id} className="group/group-row flex items-center">
               <button type="button" className={cn(navItemClass(filter.kind === 'group' && filter.groupId === group.id), 'min-w-0 flex-1')}
+                aria-pressed={filter.kind === 'group' && filter.groupId === group.id}
                 onClick={() => { setFilter({ kind: 'group', groupId: group.id }); setSelectedCollectedAddress(null) }}>
                 <HugeiconsIcon icon={UserIcon} className="size-4 shrink-0 text-muted-foreground" />
                 <span className="flex-1 truncate">{group.name}</span>
@@ -427,7 +428,14 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
             collectedQuery.isPending ? (
               <div className="flex justify-center p-6"><Spinner className="size-5" /></div>
             ) : collectedQuery.isError ? (
-              <div className="p-4 text-xs text-destructive">{errorText(collectedQuery.error)}</div>
+              <div className="p-3">
+                <ErrorNotice
+                  message={t('contacts:loadFailed')}
+                  detail={errorText(collectedQuery.error)}
+                  actionLabel={t('contacts:retry')}
+                  onAction={() => void collectedQuery.refetch()}
+                />
+              </div>
             ) : (collectedQuery.data ?? []).length === 0 ? (
               <Empty className="p-4">
                 <EmptyHeader>
@@ -437,29 +445,33 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
                 </EmptyHeader>
               </Empty>
             ) : (collectedQuery.data ?? []).map((item) => (
-              <button
-                key={item.address}
-                type="button"
-                role="listitem"
-                onClick={() => { setSelectedCollectedAddress(item.address); setEditor(null) }}
-                className={cn(
-                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring',
-                  selectedCollectedAddress === item.address && 'bg-primary/10',
-                )}
-              >
-                <ContactAvatar name={item.name ?? ''} address={item.address} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{item.name?.trim() || item.address}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{item.address}</span>
-                </span>
-              </button>
+              <div key={item.address} role="listitem">
+                <button
+                  type="button"
+                  onClick={() => { setSelectedCollectedAddress(item.address); setEditor(null) }}
+                  className={cn(
+                    'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring',
+                    selectedCollectedAddress === item.address && 'bg-primary/10',
+                  )}
+                >
+                  <ContactAvatar name={item.name ?? ''} address={item.address} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{item.name?.trim() || item.address}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{item.address}</span>
+                  </span>
+                </button>
+              </div>
             ))
           ) : contactsQuery.isPending ? (
             <div className="flex justify-center p-6"><Spinner className="size-5" /></div>
           ) : contactsQuery.isError ? (
-            <div className="flex flex-col items-start gap-2 p-4 text-xs text-destructive">
-              <span>{t('contacts:loadFailed')}</span>
-              <Button type="button" size="sm" variant="outline" onClick={() => void contactsQuery.refetch()}>{t('contacts:retry')}</Button>
+            <div className="p-3">
+              <ErrorNotice
+                message={t('contacts:loadFailed')}
+                detail={errorText(contactsQuery.error)}
+                actionLabel={t('contacts:retry')}
+                onAction={() => void contactsQuery.refetch()}
+              />
             </div>
           ) : filteredContacts.length === 0 ? (
             <Empty className="p-4">
@@ -470,27 +482,27 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
               </EmptyHeader>
             </Empty>
           ) : filteredContacts.map((contact) => (
-            <button
-              key={contact.id}
-              type="button"
-              role="listitem"
-              onClick={() => { setEditor(null); setSelectedContactId(contact.id) }}
-              className={cn(
-                'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring',
-                selectedContactId === contact.id && 'bg-primary/10',
-              )}
-            >
-              <ContactAvatar name={contact.displayName} address={primaryAddress(contact)} />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1">
-                  <span className="truncate text-sm font-medium">{contact.displayName}</span>
-                  {contact.isStarred && <HugeiconsIcon icon={StarIcon} className="size-3 shrink-0 text-amber-500" aria-label={t('contacts:starredLabel')} />}
+            <div key={contact.id} role="listitem">
+              <button
+                type="button"
+                onClick={() => { setEditor(null); setSelectedContactId(contact.id) }}
+                className={cn(
+                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring',
+                  selectedContactId === contact.id && 'bg-primary/10',
+                )}
+              >
+                <ContactAvatar name={contact.displayName} address={primaryAddress(contact)} />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1">
+                    <span className="truncate text-sm font-medium">{contact.displayName}</span>
+                    {contact.isStarred && <HugeiconsIcon icon={StarIcon} className="size-3 shrink-0 text-amber-500" aria-label={t('contacts:starredLabel')} />}
+                  </span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {contact.company.trim() || primaryAddress(contact)}
+                  </span>
                 </span>
-                <span className="block truncate text-xs text-muted-foreground">
-                  {contact.company.trim() || primaryAddress(contact)}
-                </span>
-              </span>
-            </button>
+              </button>
+            </div>
           ))}
         </div>
       </section>
@@ -525,9 +537,11 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
           />
         ) : selectedCollected ? (
           <CollectedDetail
+            client={client}
             item={selectedCollected}
             onSave={() => startCreateFromCollected(selectedCollected)}
             onSuppress={() => void suppressCollected(selectedCollected)}
+            onCompose={(address) => onComposeTo?.({ name: selectedCollected.name, address })}
             onViewMail={() => onViewContactMail?.({
               address: selectedCollected.address,
               name: selectedCollected.name,
@@ -698,15 +712,15 @@ function ContactEditor({
         {emails.map((row, index) => (
           <div key={index} className="flex items-center gap-1.5">
             <Input value={row.address} onChange={(event) => updateEmail(index, { address: event.target.value })}
-              placeholder={t('contacts:emailPlaceholder')} aria-label={t('contacts:emails')} className="min-w-0 flex-1" />
+              placeholder={t('contacts:emailPlaceholder')} aria-label={`${t('contacts:emails')} ${index + 1}`} className="min-w-0 flex-1" />
             <Input value={row.label} onChange={(event) => updateEmail(index, { label: event.target.value })}
-              placeholder={t('contacts:emailLabelPlaceholder')} aria-label={t('contacts:emailLabelPlaceholder')} maxLength={40} className="w-28 shrink-0" />
+              placeholder={t('contacts:emailLabelPlaceholder')} aria-label={`${t('contacts:emailLabelPlaceholder')} ${index + 1}`} maxLength={40} className="w-28 shrink-0" />
             <Button type="button" size="sm" variant={row.isPrimary ? 'secondary' : 'ghost'} className="h-8 shrink-0 px-2 text-xs"
               aria-pressed={row.isPrimary} title={t('contacts:setPrimary')}
               onClick={() => setPrimary(index)}>
               {t('contacts:primary')}
             </Button>
-            <Button type="button" size="icon-sm" variant="ghost" aria-label={t('contacts:removeEmail')}
+            <Button type="button" size="icon-sm" variant="ghost" aria-label={`${t('contacts:removeEmail')} ${index + 1}`}
               disabled={emails.length <= 1} onClick={() => removeEmail(index)}>
               <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
             </Button>
@@ -793,7 +807,8 @@ function ContactDetail({
   )
   const hasOpenPgpKey = useMemo(() => {
     const keys = openPgp.data?.keys ?? []
-    return keys.some((key) => key.userIds.some((uid) => uid.email && addressSet.has(uid.email.toLowerCase())))
+    return keys.some((key) => key.status === 'valid' && key.canEncrypt
+      && key.userIds.some((uid) => !uid.revoked && uid.email && addressSet.has(uid.email.toLowerCase())))
   }, [openPgp.data, addressSet])
   const primary = contact.emails.find((email) => email.isPrimary) ?? contact.emails[0]
 
@@ -936,7 +951,7 @@ function CorrespondencePanel({
     limit: 20,
   }), [addresses, mode])
   const correspondence = useQuery({
-    queryKey: [...mailKeys.all, 'contacts-correspondence', contactKey, mode],
+    queryKey: [...mailKeys.all, 'contacts-correspondence', contactKey, addresses, mode],
     queryFn: () => client.listEmails(query),
     enabled: addresses.length > 0,
   })
@@ -946,12 +961,12 @@ function CorrespondencePanel({
     <section className="flex flex-col gap-2" aria-label={t('contacts:correspondence')}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1" role="tablist" aria-label={t('contacts:correspondence')}>
-          <button type="button" role="tab" aria-selected={mode === 'mail'}
+          <button type="button" role="tab" id="contacts-correspondence-tab-mail" aria-controls="contacts-correspondence-panel" aria-selected={mode === 'mail'}
             className={cn('rounded-md px-2 py-1 text-xs transition-colors', mode === 'mail' ? 'bg-primary/10 font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
             onClick={() => setMode('mail')}>
             {t('contacts:correspondence')}
           </button>
-          <button type="button" role="tab" aria-selected={mode === 'attachments'}
+          <button type="button" role="tab" id="contacts-correspondence-tab-attachments" aria-controls="contacts-correspondence-panel" aria-selected={mode === 'attachments'}
             className={cn('flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors', mode === 'attachments' ? 'bg-primary/10 font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
             onClick={() => setMode('attachments')}>
             <HugeiconsIcon icon={Attachment01Icon} className="size-3" />
@@ -962,10 +977,16 @@ function CorrespondencePanel({
           {t('contacts:openAllMail')}
         </Button>
       </div>
+      <div id="contacts-correspondence-panel" role="tabpanel" aria-labelledby={mode === 'mail' ? 'contacts-correspondence-tab-mail' : 'contacts-correspondence-tab-attachments'}>
       {correspondence.isPending ? (
         <div className="flex justify-center p-4"><Spinner className="size-4" /></div>
       ) : correspondence.isError ? (
-        <p className="text-xs text-destructive">{errorText(correspondence.error)}</p>
+        <ErrorNotice
+          message={t('contacts:loadFailed')}
+          detail={errorText(correspondence.error)}
+          actionLabel={t('contacts:retry')}
+          onAction={() => void correspondence.refetch()}
+        />
       ) : items.length === 0 ? (
         <p className="text-xs text-muted-foreground">
           {mode === 'attachments' ? t('contacts:correspondenceAttachmentsEmpty') : t('contacts:correspondenceEmpty')}
@@ -984,22 +1005,28 @@ function CorrespondencePanel({
           ))}
         </ul>
       )}
+      </div>
     </section>
   )
 }
 
 function CollectedDetail({
+  client,
   item,
   onSave,
   onSuppress,
   onViewMail,
+  onCompose,
 }: {
+  client: MailxClient
   item: CollectedContact
   onSave: () => void
   onSuppress: () => void
   onViewMail: () => void
+  onCompose: (address: string) => void
 }) {
   useTranslation('contacts')
+  const addresses = useMemo(() => [item.address], [item.address])
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
       <header className="flex items-start gap-3">
@@ -1013,6 +1040,10 @@ function CollectedDetail({
         <Button type="button" size="sm" onClick={onSave}>
           <HugeiconsIcon icon={UserIcon} className="size-3.5" />
           {t('contacts:saveContact')}
+        </Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => onCompose(item.address)}>
+          <HugeiconsIcon icon={PencilEdit02Icon} className="size-3.5" />
+          {t('contacts:compose')}
         </Button>
         <Button type="button" size="sm" variant="outline" onClick={onViewMail}>
           <HugeiconsIcon icon={Mail01Icon} className="size-3.5" />
@@ -1030,7 +1061,7 @@ function CollectedDetail({
           <span>{t('contacts:lastInteraction', { time: formatListTime(item.lastInteractionAt) })}</span>
         )}
       </div>
-      <p className="text-xs text-muted-foreground">{t('contacts:emptyCollectedHint')}</p>
+      <CorrespondencePanel client={client} addresses={addresses} contactKey={`collected:${item.address}`} onViewAll={onViewMail} />
     </div>
   )
 }

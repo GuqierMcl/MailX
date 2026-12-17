@@ -91,8 +91,12 @@ describe('composer auto-save contacts hint', () => {
   it('stays hidden for saved contacts, own addresses and no-reply addresses', async () => {
     setup([savedContact('known@example.org')])
     await screen.findByRole('combobox', { name: '收件人' })
-    // Let the contact directory finish loading.
-    await waitFor(() => expect(screen.getByRole('combobox', { name: '收件人' })).toBeInTheDocument())
+
+    // A new address shows the hint once the directory is loaded, proving the query is ready.
+    await userEvent.type(recipientInput(), 'new@example.org{Enter}')
+    await waitFor(() => expect(hint()).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('button', { name: '移除 new@example.org' }))
+    await waitFor(() => expect(hint()).not.toBeInTheDocument())
 
     await userEvent.type(recipientInput(), 'known@example.org{Enter}')
     await userEvent.type(recipientInput(), 'work@example.com{Enter}')

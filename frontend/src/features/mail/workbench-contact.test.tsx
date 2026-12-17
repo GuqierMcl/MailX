@@ -116,6 +116,26 @@ describe('the contact view', () => {
     await waitFor(() => expect(rows()).toHaveLength(2))
   })
 
+  it('does not carry the previous Unread rows into the contact view', async () => {
+    const { client } = await setup()
+    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await waitFor(() => expect(client.listEmails.mock.calls.at(-1)![0]).toMatchObject({ unread: true }))
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const original = client.listEmails.getMockImplementation()!
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.correspondentAddresses?.length) await gate
+      return original(query)
+    })
+    const menu = await openMenu('主题 a1')
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '查看此联系人的邮件' }))
+    await screen.findByRole('button', { name: '返回收件箱' })
+    expect(screen.queryByText('主题 b1')).not.toBeInTheDocument()
+    expect(screen.queryByText('主题 a1')).not.toBeInTheDocument()
+    await act(async () => release())
+    await waitFor(() => expect(rows()).toHaveLength(2))
+  })
+
   it('goes back with the button, Escape and the mouse back button', async () => {
     await setup()
     for (const back of [

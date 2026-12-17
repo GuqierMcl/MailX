@@ -163,7 +163,12 @@ export function MessageCardHeader({
   const recipientsOpen = expandedForId === summary.id
   const localOnly = summary.localOnly === true
   const resolvedSender = mine ? summary.from : withContactName(contactDirectory, summary.from)
-  const recipients = email ? compactRecipientSummary(email.to, email.cc) : null
+  const recipients = email
+    ? compactRecipientSummary(
+        email.to.map((address) => withContactName(contactDirectory, address)),
+        email.cc.map((address) => withContactName(contactDirectory, address)),
+      )
+    : null
   const replyToAddresses = email ? distinctReplyTo(summary.from, email.replyTo) : []
   const location = resolveEmailLocation(summary, accounts, folders)
   const canExpandDetails = Boolean(email && (recipients || location || summary.from.address))

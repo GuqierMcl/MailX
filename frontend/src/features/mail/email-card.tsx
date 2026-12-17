@@ -157,7 +157,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   // no opened state, no quick actions and nothing to pick.
   const group = email.senderGroup
   const groupDisplayName = group
-    ? (contactDirectory.nameFor(group.address) ?? (group.customName?.trim() || group.displayName?.trim() || displayName(email.from)))
+    ? (group.customName?.trim() || (group.senderName ? null : contactDirectory.nameFor(group.address)) || group.displayName?.trim() || displayName(email.from))
     : null
   const resolvedFrom = withContactName(contactDirectory, email.from)
   // In a sent view the row is about who the mail went to. The avatar follows

@@ -105,6 +105,22 @@ describe('Contacts workspace', () => {
     await waitFor(() => expect(client.setSuggestionSuppression).toHaveBeenCalledWith('history@example.test', true))
   })
 
+  it('starts a compose draft to a saved contact', async () => {
+    const client = testClient()
+    const onComposeTo = vi.fn()
+    client.listContacts.mockResolvedValue([contact()])
+
+    render(<><Toaster /><ContactsWorkspace client={client} onComposeTo={onComposeTo} /></>)
+    const list = await screen.findByRole('list', { name: '联系人列表' })
+    await userEvent.click(await within(list).findByText('张总'))
+    await userEvent.click(await screen.findByRole('button', { name: '写邮件' }))
+    expect(onComposeTo).toHaveBeenCalledWith({ name: '张总', address: 'zhang@corp.test' })
+
+    // Each secondary address can also start its own draft.
+    await userEvent.click(screen.getByRole('button', { name: 'zhang.home@example.test' }))
+    expect(onComposeTo).toHaveBeenLastCalledWith({ name: '张总', address: 'zhang.home@example.test' })
+  })
+
   it('creates a group from the sidebar', async () => {
     const client = testClient()
     render(<><Toaster /><ContactsWorkspace client={client} /></>)

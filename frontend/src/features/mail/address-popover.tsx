@@ -314,7 +314,7 @@ function AddressPopoverBody({
   const viewingSender = typeof actions?.viewingContact === 'object' && actions.viewingContact !== null
     ? (actions.viewingContact.senderName?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null)
     : null
-  const currentSenderKey = name?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null
+  const currentSenderKey = (originalName?.trim() || name)?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null
   const sameViewedContact = viewingAddr !== null
     && canonicalLower === viewingAddr
     && (viewingSender === null || viewingSender === currentSenderKey)
@@ -590,6 +590,10 @@ function AddressPopoverBody({
             </Button>
           </div>
         </form>
+      ) : contactsQuery.isPending ? (
+        <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:addressCardLoadingContact')}</div>
+      ) : contactsQuery.isError ? (
+        <ActionRow icon={RefreshIcon} label={t('mail:addressCardLoadFailed')} onClick={() => void contactsQuery.refetch()} />
       ) : (
         <div className="flex flex-col gap-0.5">
           {resolvedContact ? (
@@ -618,7 +622,7 @@ function AddressPopoverBody({
               label={t('mail:viewContactMail')}
               onClick={() => {
                 onClose()
-                actions?.onViewContact?.(address)
+                actions?.onViewContact?.({ ...address, name: originalName?.trim() || address.name })
               }}
             />
           )}

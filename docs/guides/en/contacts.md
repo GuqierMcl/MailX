@@ -39,4 +39,4 @@ Under **Settings → Sending** you can turn on **Automatically add new recipient
 ## Rules, encryption and sync
 
 - The existing priority / category / grouping / mute / blocked per-sender rules are still keyed by email address and live under **Settings → Rules**; a contact's details also show the rules and whether an OpenPGP public key is saved for its addresses.
-- With the **Organize** category of encrypted preferences sync enabled, your local contacts and groups sync in encrypted form to your other devices; correspondents are recomputed from each device's own cached mail and are not synced.
+- With the **Tags & sender rules** category of encrypted preferences sync enabled, your local contacts and groups sync in encrypted form to your other devices; correspondents are recomputed from each device's own cached mail and are not synced.
