@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{
-    Arc, Mutex, RwLock,
+    Arc, Mutex, OnceLock, RwLock, Weak,
     atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ use mailx_core::secrets::SecretStore;
 use mailx_core::tools::{ToolAudit, ToolCallRecord, Tools};
 use mailx_core::{
     AiService, AppError, Assistant, CoreEvent, ErrorCode, Events, MailxCore, SettingsSnapshot,
-    SettingsStore, SupportedLocale,
+    SettingsStore, SupportedLocale, SyncPhase,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -208,6 +208,32 @@ impl UserRuntime {
                 data,
             });
         }
+    }
+
+    fn request_inbox_prefetch(self: &Arc<Self>, account: String) {
+        let runtime = Arc::downgrade(self);
+        self.core.request_inbox_prefetch(account, move |ids| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.emit_sse("mailx://inbox-bodies-cached", serde_json::json!(ids));
+            }
+        });
+    }
+
+    pub fn start_synced_inbox_prefetch(self: &Arc<Self>) {
+        for state in self.core.sync_states() {
+            if state.phase == SyncPhase::Idle && state.last_synced_at.is_some() {
+                self.request_inbox_prefetch(state.account_id);
+            }
+        }
+    }
+
+    pub fn request_neighbor_prefetch(self: &Arc<Self>, email_id: String) {
+        let runtime = Arc::downgrade(self);
+        self.core.request_neighbor_prefetch(email_id, move |ids| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.emit_sse("mailx://inbox-bodies-cached", serde_json::json!(ids));
+            }
+        });
     }
 
     pub fn settings_snapshot(&self) -> Option<SettingsSnapshot> {
@@ -465,7 +491,16 @@ impl TenantManager {
             let tx_for_events = sse_tx.clone();
             let seq_for_events = Arc::clone(&sse_seq);
             let body_for_events = Arc::clone(&body_store);
+            let runtime_slot = Arc::new(OnceLock::<Weak<UserRuntime>>::new());
+            let runtime_for_events = runtime_slot.clone();
             let events: Events = Arc::new(move |event: &CoreEvent| {
+                if let CoreEvent::Sync(state) = event
+                    && state.phase == SyncPhase::Idle
+                    && state.last_synced_at.is_some()
+                    && let Some(runtime) = runtime_for_events.get().and_then(Weak::upgrade)
+                {
+                    runtime.request_inbox_prefetch(state.account_id.clone());
+                }
                 if let CoreEvent::AccountRemoved(removed) = event {
                     body_for_events.revoke_account(&removed.account_id);
                 }
@@ -504,7 +539,7 @@ impl TenantManager {
                 &uid_for_open,
             ));
 
-            Ok(Arc::new(UserRuntime {
+            let runtime = Arc::new(UserRuntime {
                 user_id: uid_for_open,
                 user_dir,
                 core,
@@ -520,7 +555,10 @@ impl TenantManager {
                 sse_seq,
                 active_sse_clients: Arc::new(AtomicUsize::new(0)),
                 last_active: AtomicI64::new(Utc::now().timestamp()),
-            }))
+            });
+            let _ = runtime_slot.set(Arc::downgrade(&runtime));
+            runtime.start_synced_inbox_prefetch();
+            Ok(runtime)
         })
         .await
         .map_err(|_| TenantError::Core(AppError::new(ErrorCode::Internal)))?

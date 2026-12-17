@@ -1482,12 +1482,22 @@ impl MailxCore {
         self.bodies.refetch(email_id).await
     }
 
-    /// The desktop opts into warming its inbox cache through the same body manager.
+    /// Desktop and self-hosted web opt into warming body caches through the same body manager.
     pub fn set_inbox_prefetch(&self, enabled: bool, revision: u64) -> Result<bool, AppError> {
         self.bodies.set_prefetch_enabled(enabled, revision)
     }
 
-    /// Queue a bounded pass for a successfully synced desktop account.
+    /// Warm up to two nearby uncached bodies in each direction when a reusable
+    /// same-folder IMAP session is already open.
+    pub fn request_neighbor_prefetch(
+        &self,
+        email_id: String,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        self.bodies.prefetch_neighbors(email_id, on_cached);
+    }
+
+    /// Queue a bounded inbox prefetch pass for a successfully synced account.
     pub fn request_inbox_prefetch(
         &self,
         account_id: String,

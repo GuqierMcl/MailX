@@ -688,6 +688,7 @@ export function createHttpClient(): MailxClient {
 
     // --- SSE Resync & Isolated Body Sandbox ---
     onResync: (listener) => sse.subscribe<unknown>(HOST_EVENTS.resync, () => listener()),
+    onInboxBodiesCached: (listener) => sse.subscribe<string[]>('mailx://inbox-bodies-cached', listener),
     prepareBody: (emailId, loadRemoteImages = false, translation) =>
       requestJson<{ documentToken: string }>(`/api/v1/emails/${encodeURIComponent(emailId)}/body/prepare`, {
         method: 'POST',

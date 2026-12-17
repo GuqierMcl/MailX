@@ -69,7 +69,10 @@ impl HostRpcContext for ServerRpcContext<'_> {
         self.runtime.body_store.revoke_remote_images();
     }
 
-    fn on_settings_updated(&self, snapshot: &SettingsSnapshot, _prefetch_started: bool) {
+    fn on_settings_updated(&self, snapshot: &SettingsSnapshot, prefetch_started: bool) {
+        if prefetch_started {
+            self.runtime.start_synced_inbox_prefetch();
+        }
         if let Ok(val) = serde_json::to_value(SettingsChanged {
             revision: snapshot.revision,
         }) {
@@ -329,12 +332,18 @@ pub async fn dispatch(
             let translation = args
                 .translation
                 .map(|target| (target, settings.translation.include_quotes));
-            to_json(
-                runtime
-                    .body_store
-                    .prepare_email(&runtime.core, args.email_id, allow, explicit, translation)
-                    .await?,
-            )
+            let prepared = runtime
+                .body_store
+                .prepare_email(
+                    &runtime.core,
+                    args.email_id.clone(),
+                    allow,
+                    explicit,
+                    translation,
+                )
+                .await?;
+            runtime.request_neighbor_prefetch(args.email_id);
+            to_json(prepared)
         }
         "drafts_prepare_body" => {
             let args: PrepareDraftBodyArgs = parse_args(payload)?;

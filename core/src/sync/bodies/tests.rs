@@ -2324,3 +2324,142 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     assert_eq!(last.downloaded_bytes, payload_static.len() as u64);
     assert_eq!(last.total_bytes, Some(payload_static.len() as u64));
 }
+
+#[tokio::test]
+async fn neighbor_prefetch_reuses_warm_same_folder_session_without_new_connections_or_examine() {
+    let mut fixture = fixture(&[Some(RAW.len() as u32); 6]);
+    {
+        let db =
+            rusqlite::Connection::open(fixture._directory.path().join("mailx.sqlite3")).unwrap();
+        for (idx, id) in fixture.messages.iter().enumerate() {
+            db.execute(
+                "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+                rusqlite::params![format!("2026-10-19T00:0{idx}:00.000Z"), id],
+            )
+            .unwrap();
+        }
+    }
+    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
+
+    // Opening message 2 (UID 3) establishes and caches a warm selected INBOX session.
+    let open_middle = fetch(&fixture, 2);
+    let request = connection(&mut fixture).await;
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(open_middle).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 3"));
+
+    // Neighbor prefetch warms up to 2 older (messages 1, 0 -> UIDs 2, 1) and
+    // 2 newer (messages 3, 4 -> UIDs 4, 5) while leaving distance-3 message 5 untouched.
+    let (cached_tx, mut cached_rx) = mpsc::unbounded_channel();
+    fixture
+        .manager
+        .prefetch_neighbors(fixture.messages[2].clone(), move |ids| {
+            cached_tx.send(ids).unwrap();
+        });
+
+    let mut notified = Vec::new();
+    while notified.len() < 4 {
+        let batch = timeout(Duration::from_secs(3), cached_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        notified.extend(batch);
+    }
+    assert_eq!(
+        notified,
+        vec![
+            fixture.messages[1].clone(),
+            fixture.messages[0].clone(),
+            fixture.messages[3].clone(),
+            fixture.messages[4].clone(),
+        ]
+    );
+    for expected_fetch in ["FETCH 2", "FETCH 1", "FETCH 4", "FETCH 5"] {
+        assert_eq!(observed.recv().await.as_deref(), Some(expected_fetch));
+    }
+    assert!(
+        timeout(Duration::from_millis(30), observed.recv())
+            .await
+            .is_err()
+    );
+    assert!(fixture.connections.try_recv().is_err());
+    for idx in [0, 1, 2, 3, 4] {
+        assert_eq!(state(&fixture, idx), BodyState::Ready);
+    }
+    assert_eq!(state(&fixture, 5), BodyState::Missing);
+    server.abort();
+}
+
+#[tokio::test]
+async fn neighbor_prefetch_does_not_connect_when_no_matching_warm_session_is_open() {
+    let mut fixture = fixture(&[Some(RAW.len() as u32); 3]);
+    {
+        let db =
+            rusqlite::Connection::open(fixture._directory.path().join("mailx.sqlite3")).unwrap();
+        for (idx, id) in fixture.messages.iter().enumerate() {
+            db.execute(
+                "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+                rusqlite::params![format!("2026-10-19T00:0{idx}:00.000Z"), id],
+            )
+            .unwrap();
+        }
+    }
+    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
+
+    // 1. No idle session open: neighbor prefetch must be a complete no-op.
+    fixture
+        .manager
+        .prefetch_neighbors(fixture.messages[1].clone(), |_| {
+            panic!("cold neighbor prefetch must not download anything");
+        });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(fixture.connections.try_recv().is_err());
+    assert_eq!(state(&fixture, 0), BodyState::Missing);
+    assert_eq!(state(&fixture, 2), BodyState::Missing);
+
+    // 2. Warm idle session open on a different folder ("Archive"): must not
+    //    connect, examine INBOX, or evict the other folder's warm session.
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    fixture
+        .manager
+        .shared
+        .flights
+        .lock()
+        .unwrap()
+        .idle_sessions
+        .insert(
+            fixture.account.id.clone(),
+            IdleBodySession {
+                mailbox_source_id: fixture.account.mailbox_source_id.clone(),
+                account_revision: fixture.account.revision,
+                selected: Some(("Archive".into(), 7)),
+                last_used: Instant::now(),
+                session,
+            },
+        );
+
+    fixture
+        .manager
+        .prefetch_neighbors(fixture.messages[1].clone(), |_| {
+            panic!("mismatched folder session must not prefetch neighbors");
+        });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(fixture.connections.try_recv().is_err());
+    assert!(observed.try_recv().is_err());
+    assert!(
+        fixture
+            .manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .idle_sessions
+            .get(&fixture.account.id)
+            .is_some_and(|idle| idle.selected.as_ref() == Some(&("Archive".to_string(), 7)))
+    );
+    server.abort();
+}
