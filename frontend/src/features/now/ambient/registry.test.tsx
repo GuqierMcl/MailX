@@ -146,4 +146,57 @@ describe('NowAmbient lifecycle', () => {
     rerender(<NowAmbient context={ctx} scene="peaks" mode="static" dimmed={false} />)
     expect(container.querySelector('[data-slot="now-ambient"]')).toHaveAttribute('data-paused', 'true')
   })
+
+  it('pauses while the window is in the background and resumes when it is focused again', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus')
+    try {
+      const ctx = buildAmbientContext(new Date('2026-01-20T04:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+      const { container } = render(<NowAmbient context={ctx} scene="peaks" mode="full" />)
+      const host = () => container.querySelector('[data-slot="now-ambient"]')
+      expect(host()).not.toHaveAttribute('data-paused')
+
+      hasFocus.mockReturnValue(false)
+      act(() => { window.dispatchEvent(new Event('blur')) })
+      expect(host()).toHaveAttribute('data-paused', 'true')
+
+      hasFocus.mockReturnValue(true)
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      expect(host()).not.toHaveAttribute('data-paused')
+    } finally {
+      hasFocus.mockRestore()
+    }
+  })
+
+  it('keeps playing when focus only moves into a child frame', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    try {
+      const ctx = buildAmbientContext(new Date('2026-01-20T04:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+      const { container } = render(<NowAmbient context={ctx} scene="peaks" mode="full" />)
+      act(() => { window.dispatchEvent(new Event('blur')) })
+      expect(container.querySelector('[data-slot="now-ambient"]')).not.toHaveAttribute('data-paused')
+    } finally {
+      hasFocus.mockRestore()
+    }
+  })
+
+  it('pauses while the document is hidden', () => {
+    let hidden = false
+    const descriptor = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+    try {
+      const ctx = buildAmbientContext(new Date('2026-01-20T04:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+      const { container } = render(<NowAmbient context={ctx} scene="peaks" mode="full" />)
+      const host = () => container.querySelector('[data-slot="now-ambient"]')
+      expect(host()).not.toHaveAttribute('data-paused')
+
+      hidden = true
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(host()).toHaveAttribute('data-paused', 'true')
+
+      hidden = false
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(host()).not.toHaveAttribute('data-paused')
+    } finally {
+      descriptor.mockRestore()
+    }
+  })
 })
