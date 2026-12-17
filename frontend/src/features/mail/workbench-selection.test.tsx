@@ -281,4 +281,119 @@ describe('selecting messages in the list', () => {
       input.remove()
     }
   })
+
+  it('selects unread messages in one click, deselects individual items by avatar, and marks read or deletes', async () => {
+    const { client, user } = await setup([
+      email('u1', { isRead: false }),
+      email('r1', { isRead: true }),
+      email('u2', { isRead: false }),
+    ])
+    client.selectEmails.mockResolvedValue({
+      items: ['u1', 'u2'].map((id) => ({ id, accountId: account.id, folderId: inbox.id, isRead: false, isStarred: false, archived: false, localOnly: false })),
+      truncated: false,
+    })
+
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    await user.click(toolbar().getByRole('button', { name: '选未读' }))
+    expect(await toolbar().findByText('已选 2 封')).toBeInTheDocument()
+    expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({
+      folderRole: 'inbox',
+      unread: true,
+      keepIds: [],
+      limit: null,
+      cursor: null,
+    }))
+    expect(toolbar().getByRole('button', { name: '选未读' })).toHaveAttribute('aria-pressed', 'true')
+    expect(toolbar().getByRole('button', { name: '全选' })).toBeInTheDocument()
+
+    // Hover/picked avatar advertises deselecting and toggles off the single row on click.
+    const firstAvatar = rows()[0].querySelector('[data-slot="email-avatar-select"]')!
+    expect(firstAvatar).toHaveAttribute('title', '取消选择此邮件')
+    await user.click(firstAvatar)
+    expect(toolbar().getByText('已选 1 封')).toBeInTheDocument()
+    expect(toolbar().getByRole('button', { name: '选未读' })).toHaveAttribute('aria-pressed', 'false')
+
+    // Mark remaining selected unread message as read in one click.
+    await user.click(toolbar().getByRole('button', { name: '标为已读' }))
+    await waitFor(() => expect(client.setFlags).toHaveBeenCalledWith(['u2'], 'read', true))
+    expect(await screen.findByText('已将 1 封标为已读')).toBeInTheDocument()
+
+    // Remaining item stays selected and can be deleted right away.
+    await user.click(toolbar().getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['u2'], false, true))
+  })
+
+  it('notifies without clearing existing selection when no unread messages match Select unread', async () => {
+    const { client, user } = await setup([email('a', { isRead: true }), email('b', { isRead: true })])
+    client.selectEmails.mockResolvedValue({ items: [], truncated: false })
+
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    await user.click(rows()[0])
+    expect(toolbar().getByText('已选 1 封')).toBeInTheDocument()
+
+    await user.click(toolbar().getByRole('button', { name: '选未读' }))
+    expect(await screen.findByText('当前列表没有未读邮件')).toBeInTheDocument()
+    expect(toolbar().getByText('已选 1 封')).toBeInTheDocument()
+    expect(within(rows()[0]).getByRole('checkbox')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('hides Select unread when the view already filters to unread messages', async () => {
+    const { user } = await setup([email('u1', { isRead: false })])
+    // Unread filter tab
+    await user.click(screen.getByRole('tab', { name: '未读' }))
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    expect(toolbar().queryByRole('button', { name: '选未读' })).not.toBeInTheDocument()
+    await user.click(toolbar().getByRole('button', { name: '完成' }))
+
+    // All Unread sidebar view
+    await user.click(screen.getByRole('button', { name: '未读' }))
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    expect(toolbar().queryByRole('button', { name: '选未读' })).not.toBeInTheDocument()
+  })
+
+  it('keeps Mark as read and Delete visible at tight widths while folding Select unread and secondary actions into More', async () => {
+    const observers: { cb: ResizeObserverCallback; target: Element }[] = []
+    class FakeResizeObserver {
+      private cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) { this.cb = cb }
+      observe(target: Element) { observers.push({ cb: this.cb, target }) }
+      unobserve() {}
+      disconnect() {}
+    }
+    const originalRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+    const emitWidth = (width: number) => {
+      act(() => {
+        for (const { cb, target } of observers) {
+          cb([{ target, contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver)
+        }
+      })
+    }
+
+    try {
+      const { client, user } = await setup([email('u1', { isRead: false }), email('r1', { isRead: true })])
+      client.selectEmails.mockResolvedValue({
+        items: [{ id: 'u1', accountId: account.id, folderId: inbox.id, isRead: false, isStarred: false, archived: false, localOnly: false }],
+        truncated: false,
+      })
+
+      await user.click(screen.getByRole('button', { name: '选择' }))
+      emitWidth(320)
+
+      expect(toolbar().getByRole('button', { name: '标为已读' })).toBeInTheDocument()
+      expect(toolbar().getByRole('button', { name: '删除' })).toBeInTheDocument()
+      expect(toolbar().queryByRole('button', { name: '选未读' })).not.toBeInTheDocument()
+      expect(toolbar().queryByRole('button', { name: '加星标' })).not.toBeInTheDocument()
+      expect(toolbar().queryByRole('button', { name: '归档' })).not.toBeInTheDocument()
+
+      await user.click(toolbar().getByRole('button', { name: '更多操作' }))
+      const menu = await screen.findByRole('menu')
+      expect(within(menu).getByRole('menuitem', { name: '加星标' })).toBeInTheDocument()
+      expect(within(menu).getByRole('menuitem', { name: '归档' })).toBeInTheDocument()
+      await user.click(within(menu).getByRole('menuitem', { name: '选未读' }))
+      expect(await toolbar().findByText('已选 1 封')).toBeInTheDocument()
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
+  })
 })
