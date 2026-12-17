@@ -20,7 +20,7 @@ import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } fro
 import { HeaderAttachmentButton, type SaveOneAttachment } from './attachment-list'
 import { PriorityMarkerSlot } from './blocked-sender-banner'
 import type { RespondKind } from './email-menu-actions'
-import { displayName, distinctReplyTo, formatFullTime, formatListTime } from './format'
+import { distinctReplyTo, formatFullTime, formatListTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
 import { ReceivedAs } from './received-as'
 import { SenderAvatar } from './sender-avatar'
@@ -163,7 +163,6 @@ export function MessageCardHeader({
   const recipientsOpen = expandedForId === summary.id
   const localOnly = summary.localOnly === true
   const resolvedSender = mine ? summary.from : withContactName(contactDirectory, summary.from)
-  const senderLabel = mine ? t('mail:threadMe') : displayName(resolvedSender)
   const recipients = email ? compactRecipientSummary(email.to, email.cc) : null
   const replyToAddresses = email ? distinctReplyTo(summary.from, email.replyTo) : []
   const location = resolveEmailLocation(summary, accounts, folders)
@@ -192,7 +191,7 @@ export function MessageCardHeader({
                   accountId={summary.accountId}
                   address={resolvedSender}
                   originalName={summary.from.name}
-                  {...(mine ? { label: senderLabel } : {})}
+                  {...(mine ? { label: `${t('mail:threadMe')} <${summary.from.address}>` } : {})}
                   variant="sender"
                   actions={addressActions}
                   onOpen={onActivate}
