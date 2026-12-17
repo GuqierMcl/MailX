@@ -288,6 +288,10 @@ frontend/src/features/startup/
 
 `0072_folder_preferences.sql` 新建 STRICT 侧表 `folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)`，主键 `folder_id` 外键引用 `folders(id) ON DELETE CASCADE`，并为非空 `pinned_position` 建立部分索引 `idx_folder_preferences_pinned`。仅在某文件夹存在非默认偏好时保留行（全恢复默认时自动清理稀疏行），从而在目录重命名或 `MigrateLocalFolders` 迁移来源时完整保留偏好、删除目录或账号时自动级联清理。其中 `sync_paused = 1` 使远端目录跳过后台自动轮询与历史回填、改为打开时按需同步（与虚拟镜像目录共享唤醒通路，但不改变 `Folder.on_demand_sync` 的虚拟镜像语义，也不影响已缓存邮件的跨目录检索与标签）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 待删除邮件的废纸篓复制进度
+
+`0073_deletion_trash_copy.sql` 为 `message_deletions` 增加 `trash_copy INTEGER NOT NULL DEFAULT 0 CHECK (trash_copy IN (0, 1, 2))`：0 为尚未发出，1 为 `UID COPY` 已发出但没有收到答复，2 为服务器已确认复制。该列只在 IMAP 服务器没有 `MOVE`、用 `UID COPY` + `\Deleted` + `UID EXPUNGE` 移到 Trash 时变化；值 1 在发出 `COPY` 前以 `synchronous=FULL` 写入。领取时值为 1 的行直接恢复显示，值为 2 的行只补发 `\Deleted` + `UID EXPUNGE`，因此重试不会在 Trash 中留下第二份副本（见[删除邮件](mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)）。升级时已排队的删除取默认值 0，照常执行；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

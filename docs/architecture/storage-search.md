@@ -90,7 +90,7 @@ POP3 账号与 IMAP/EWS、本机容器共用 `folders` / `messages` / `folder_se
 | draft_attachments | draft_id, id, blob_hash, file_name, media_type, size, inline, content_id, origin, created_at | 添加时复制进 blob；草稿删除时级联删除；入队前校验哈希。`origin` 支持 `user` / `forwarded` / `mcp` / `ai`（v23 扩展）。内嵌图片以 `inline = 1` 和 `content_id` 表示，正文用 `cid:` 引用；v17 建部分唯一索引，v23 重建时保留。未被正文引用的内嵌记录按[发信设计](sending.md) 16.11 的规则清理 |
 | outbox | id, draft_id, account_id, client_mutation_id, message_id, snapshot_hash, snapshot_size, snapshot_released_at, subject, recipients_preview, recipient_count, state, accepted_at, server_copy_message_id, deleted_locally_at, resolution 等；v18 加 preview, attachment_count | unique(account_id, client_mutation_id)；快照存为 blob（发信设计第 16.6 节），服务器副本对上后释放（第 16.7 节）。尚未对上的 `accepted` 行在已发送角色文件夹的列表中作为本机副本出现（已实现，见发信设计第 9 节） |
 | flag_changes | message_id, flag, wanted, state, attempts, created_at, updated_at | 按邮件与标记保存最新意图，`pending` 等待写回，`local` 为服务器不支持时的本地状态 |
-| message_deletions | message_id, batch_id, account_id, mailbox_source_id, folder_id, uid_validity, uid, target_folder_id, permanent, due_at, started, attempts | v20；删除立即隐藏、撤销窗口后由写回任务执行；始终核对来源与 UID 身份 |
+| message_deletions | message_id, batch_id, account_id, mailbox_source_id, folder_id, uid_validity, uid, target_folder_id, permanent, due_at, started, attempts, trash_copy | v20；删除立即隐藏、撤销窗口后由写回任务执行；始终核对来源与 UID 身份。`trash_copy`（v73）记录无 `MOVE` 时移到 Trash 的 `UID COPY` 进度，保证每封最多复制一次 |
 | message_archives | account_id, mailbox_source_id, archive_key, archived_at | v21；本地归档不操作服务器，按来源与 Message-ID（缺失时用本地 ID）保存 |
 
 ### 后续模型（尚未建表）
@@ -109,7 +109,7 @@ Web 在 M5 增加单管理员认证、Session 与 TOTP 恢复码表；不为未�
 
 邮件批次、flags、删除与既有游标推进事务核对账号当前来源、文件夹归属和 UIDVALIDITY。文件夹计数更新核对来源与归属，代际初始化事务负责建立或切换 UIDVALIDITY。批次邮件与最高已处理 UID 原子提交，数据库失败不推进游标；账号切换服务器、文件夹删除或代际切换后的迟到写入被拒绝。来源切换后读取立即排除旧来源，目录清理或删除文件夹时通过外键级联删除对应邮件和游标。
 
-- 当前连接设置外键校验和 `busy_timeout`，启用 WAL 与默认 `synchronous=NORMAL` 以降低高频同步、标记和索引更新的落盘写放大；待执行 schema 迁移及涉及不可逆外部副作用的持久屏障（SMTP `DATA` 发送前的 `outbox.data_started_at` 与 `250 OK` 后的 `accept` 提交、IMAP 已发送副本 `APPEND` 前的 `copy_attempts` 认领、POP3 `DELE`/`QUIT` 删信账本认领与标记、保存至本机文件夹权威副本、IMAP 首次移动锚点，以及跨 `SecretStore` 的 `credential_journal` / `secret_gc` / 别名发信 / OpenPGP 密钥 / 端到端同步凭据提交）均通过顶层 RAII 守卫临时提升至 `synchronous=FULL` 后恢复原级别（见 [ADR 0002](../adr/0002-stack-and-storage.md)）。
+- 当前连接设置外键校验和 `busy_timeout`，启用 WAL 与默认 `synchronous=NORMAL` 以降低高频同步、标记和索引更新的落盘写放大；待执行 schema 迁移及涉及不可逆外部副作用的持久屏障（SMTP `DATA` 发送前的 `outbox.data_started_at` 与 `250 OK` 后的 `accept` 提交、IMAP 已发送副本 `APPEND` 前的 `copy_attempts` 认领、POP3 `DELE`/`QUIT` 删信账本认领与标记、保存至本机文件夹权威副本、IMAP 首次移动锚点、IMAP 移到废纸篓 `UID COPY` 前的 `trash_copy` 标记，以及跨 `SecretStore` 的 `credential_journal` / `secret_gc` / 别名发信 / OpenPGP 密钥 / 端到端同步凭据提交）均通过顶层 RAII 守卫临时提升至 `synchronous=FULL` 后恢复原级别（见 [ADR 0002](../adr/0002-stack-and-storage.md)）。
 - 网络、MIME 大文件解析和模型请求不能占用数据库事务；主写连接与只读快照连接池（`ReadServicePool`）的 `rusqlite` 调用均隔离到宿主阻塞执行器，避免阻塞异步任务。
 - 当前 blob 先写临时文件、同步并原子重命名，文件持久化后短事务写入正文、parts、preview 与 ready；已存在哈希复用。正常业务删除（移除账号、删除目录、本地永久删除、草稿/模板/签名与已发送快照释放）在同一事务内将待回收哈希记入 `blob_retirements`（v54）。启动持目录独占锁、后台任务开始前执行 `recover_bodies()`：清理 `.mailx-blob-*.tmp` 临时文件；对未引用且命中 `blob_retirements` 的哈希直接删除并清除退役票据（容忍文件已不存在，并同步结算仍被其他记录共享引用的退役票据）；对未登记退役记录的孤儿哈希文件不直接删除，而是原子移入 `blobs/orphans/<YYYYMMDD>/` 隔离区并记录诊断事件，满 30 天后再清理（若 `message_bodies` 与分片目录同时为空则跳过隔离区清理）；全程不跟随符号链接。运行期自动淘汰、配额与 LRU 仍保持关闭。
 - 正文提交与对应全文索引在同一事务更新；已有数据的索引由后台分批补建。索引是派生数据，可以重建。

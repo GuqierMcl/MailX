@@ -4,7 +4,9 @@ use chrono::{DateTime, Duration, Utc};
 
 use super::AccountService;
 use crate::error::AppError;
-use crate::storage::deletions::{LocalDeletionReport, PendingDeletion, ScheduledDeletion};
+use crate::storage::deletions::{
+    LocalDeletionReport, PendingDeletion, ScheduledDeletion, TrashCopy,
+};
 
 impl AccountService {
     #[cfg(test)]
@@ -101,5 +103,17 @@ impl AccountService {
 
     pub(crate) fn abandon_deletions(&mut self, message_ids: &[String]) -> Result<(), AppError> {
         self.storage.abandon_deletions(message_ids)
+    }
+
+    pub(crate) fn note_trash_copy(
+        &mut self,
+        message_ids: &[String],
+        state: TrashCopy,
+    ) -> Result<(), AppError> {
+        self.storage.note_trash_copy(message_ids, state)
+    }
+
+    pub(crate) fn deletion_interrupted(&mut self, message_ids: &[String]) -> Result<(), AppError> {
+        self.storage.deletion_interrupted(message_ids)
     }
 }
