@@ -1518,7 +1518,5 @@
   "attachmentStorageDirectoryReset": "恢复默认位置",
   "attachmentStorageDirectoryChoose": "更换位置",
   "attachmentStorageMoved": "已把 {{count}} 个附件移到新位置。",
-  "attachmentStorageMovedSkipped": "已移动 {{count}} 个附件，另有 {{skipped}} 个正被其他程序使用，暂时留在原位置。",
-  "attachmentStorageGroup": "本地附件",
-  "attachmentStorageGroupHint": "直接打开附件时，MailX 会把附件保存到本机，再用系统默认程序打开。这里只管理这些附件，和上面的下载位置是两件事。"
+  "attachmentStorageMovedSkipped": "已移动 {{count}} 个附件，另有 {{skipped}} 个正被其他程序使用，暂时留在原位置。"
 }

@@ -1533,7 +1533,5 @@
   "attachmentStorageDirectoryReset": "Use the default folder",
   "attachmentStorageDirectoryChoose": "Change folder",
   "attachmentStorageMoved": "Moved {{count}} files to the new folder.",
-  "attachmentStorageMovedSkipped": "Moved {{count}} files; {{skipped}} were in use by another program and stayed in the old folder.",
-  "attachmentStorageGroup": "Local attachments",
-  "attachmentStorageGroupHint": "When you open an attachment directly, MailX saves it on this computer and opens it with the default program. These settings cover only those files, separately from the download folder above."
+  "attachmentStorageMovedSkipped": "Moved {{count}} files; {{skipped}} were in use by another program and stayed in the old folder."
 }
