@@ -32,7 +32,7 @@ fs2 = "0.4"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 bytes = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
+hyper = { version = "1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "tokio"] }
 html5ever = "0.39"
 # MIME construction and address parsing only. The SMTP session is hand-written
@@ -91,6 +91,7 @@ native-tls = { version = "0.2", features = ["vendored"] }
 test-support = []
 
 [dev-dependencies]
+hyper = { version = "1", features = ["server"] }
 criterion = { version = "0.5", features = ["async_tokio", "html_reports"] }
 # Test-only certificates for the fake SMTP servers.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

@@ -1,5 +1,7 @@
 //! Bounded, credential-free HTTP for untrusted mail images. This uses the
 //! account route, pins checked public addresses and revalidates every redirect.
+#[cfg(test)]
+mod protocol_tests;
 mod transport;
 
 use super::NetRoute;
@@ -9,8 +11,8 @@ use crate::{
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
-use hyper::{Request, header};
-use hyper_util::rt::TokioIo;
+use hyper::{Request, Version, header};
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::{
     net::IpAddr,
     sync::{Arc, LazyLock},
@@ -96,6 +98,14 @@ fn checked_url(value: &str) -> Result<Url, ImageFetchError> {
 }
 
 struct ConnectionTask(tokio::task::JoinHandle<()>);
+impl ConnectionTask {
+    fn spawn(connection: impl Future<Output = hyper::Result<()>> + Send + 'static) -> Self {
+        Self(tokio::spawn(async move {
+            let _ = connection.await;
+        }))
+    }
+}
+
 impl Drop for ConnectionTask {
     fn drop(&mut self) {
         self.0.abort();
@@ -154,13 +164,13 @@ pub(crate) async fn fetch(route: &NetRoute, value: String) -> Result<InlineImage
 async fn follow(route: &NetRoute, mut url: Url) -> Result<InlineImage, ImageFetchError> {
     for redirects in 0..=3 {
         let checked = target(route, &url).await?;
-        let mut stream = connect_target(route, &url, checked).await?;
-        if url.scheme() == "https" {
-            stream = super::upgrade_tls(stream, url.host_str().unwrap().trim_matches(['[', ']']))
-                .await
-                .map_err(network_error)?;
-        }
-        match exchange(stream, &url).await? {
+        let stream = connect_target(route, &url, checked).await?;
+        let (stream, version) = if url.scheme() == "https" {
+            image_tls(stream, &url, super::tls_config().map_err(network_error)?).await?
+        } else {
+            (stream, Version::HTTP_11)
+        };
+        match exchange(stream, &url, version).await? {
             ImageReply::Image(image) => return Ok(image),
             ImageReply::Redirect(next) if redirects < 3 => url = next,
             _ => return Err(ImageFetchError::TargetBlocked),
@@ -181,34 +191,76 @@ enum ImageReply {
     Image(InlineImage),
 }
 
-async fn exchange(stream: super::BoxedStream, url: &Url) -> Result<ImageReply, ImageFetchError> {
-    let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
-        .max_headers(64)
-        .max_buf_size(32 * 1024)
-        .handshake(TokioIo::new(stream))
+async fn image_tls(
+    stream: super::BoxedStream,
+    url: &Url,
+    mut config: Arc<rustls::ClientConfig>,
+) -> Result<(super::BoxedStream, Version), ImageFetchError> {
+    // The shared TLS config also serves non-HTTP protocols. Only advertise ALPN here.
+    let image_config = Arc::make_mut(&mut config);
+    image_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    // Do not share session tickets across image requests or with other protocols.
+    image_config.resumption = rustls::client::Resumption::disabled();
+    let host = url.host_str().unwrap().trim_matches(['[', ']']);
+    let tls = super::tls_handshake(stream, host, config)
         .await
-        .map_err(|_| ImageFetchError::Connect)?;
-    let _connection = ConnectionTask(tokio::spawn(async move {
-        let _ = connection.await;
-    }));
-    let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
-    let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+        .map_err(network_error)?;
+    let version = match tls.get_ref().1.alpn_protocol() {
+        Some(b"h2") => Version::HTTP_2,
+        _ => Version::HTTP_11,
+    };
+    Ok((Box::new(tls), version))
+}
+
+async fn exchange(
+    stream: super::BoxedStream,
+    url: &Url,
+    version: Version,
+) -> Result<ImageReply, ImageFetchError> {
     let request = Request::builder()
         .method("GET")
-        .uri(path)
-        .header(header::HOST, authority)
+        .version(version)
         .header(
             header::ACCEPT,
             "image/avif,image/webp,image/apng,image/png,image/jpeg,image/gif,image/svg+xml,image/bmp,image/tiff,image/x-icon,image/*;q=0.9,*/*;q=0.1",
         )
-        .header(header::ACCEPT_ENCODING, "identity")
-        .header(header::CONNECTION, "close")
-        .body(Empty::<Bytes>::new())
-        .map_err(|_| ImageFetchError::TargetBlocked)?;
-    let response = sender
-        .send_request(request)
-        .await
-        .map_err(|_| ImageFetchError::Connect)?;
+        .header(header::ACCEPT_ENCODING, "identity");
+    let io = TokioIo::new(stream);
+    // Keep the driver alive until the response body is consumed, including on HTTP/2.
+    let driver;
+    let response = if version == Version::HTTP_2 {
+        // Hyper derives :scheme and :authority from the absolute URI.
+        let request = request
+            .uri(url.as_str())
+            .body(Empty::<Bytes>::new())
+            .map_err(|_| ImageFetchError::TargetBlocked)?;
+        let (mut sender, connection) =
+            hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+                .max_header_list_size(32 * 1024)
+                .handshake(io)
+                .await
+                .map_err(|_| ImageFetchError::Connect)?;
+        driver = ConnectionTask::spawn(connection);
+        sender.send_request(request).await
+    } else {
+        let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
+        let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+        let request = request
+            .uri(path)
+            .header(header::HOST, authority)
+            .header(header::CONNECTION, "close")
+            .body(Empty::<Bytes>::new())
+            .map_err(|_| ImageFetchError::TargetBlocked)?;
+        let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
+            .max_headers(64)
+            .max_buf_size(32 * 1024)
+            .handshake(io)
+            .await
+            .map_err(|_| ImageFetchError::Connect)?;
+        driver = ConnectionTask::spawn(connection);
+        sender.send_request(request).await
+    }
+    .map_err(|_| ImageFetchError::Connect)?;
 
     if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
         let location = response
@@ -276,6 +328,9 @@ async fn exchange(stream: super::BoxedStream, url: &Url) -> Result<ImageReply, I
             bytes.extend_from_slice(&data);
         }
     }
+
+    drop(body);
+    drop(driver);
 
     let image = decode_on_worker(DECODERS.clone(), move || {
         let payload = decompress_body(&bytes, &content_encoding)?;
@@ -493,6 +548,7 @@ mod tests {
         let response = exchange(
             Box::new(client),
             &checked_url("https://images.example.invalid/a?b=1").unwrap(),
+            Version::HTTP_11,
         )
         .await;
         (response, task.await.unwrap())
