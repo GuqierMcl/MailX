@@ -603,16 +603,19 @@ pub(super) fn is_remote(value: &str) -> bool {
 /// True when text that arrived as `text/plain` is really a complete HTML
 /// document. Some senders put their markup into the plain part, and their
 /// HTML part may echo the same document inside a `<pre>`. Only a document
-/// root counts: prose that merely mentions `<b>` stays literal plain text.
+/// root with a closing `</html>` counts: prose that merely mentions `<b>` or
+/// starts with something like `<html is a tag>` stays literal plain text.
 pub(crate) fn is_html_document(text: &str) -> bool {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
-    let head = text.as_bytes();
-    starts_with_ascii_ci(head, b"<!doctype html")
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let trimmed = text.trim();
+    let head = trimmed.as_bytes();
+    let document_root = starts_with_ascii_ci(head, b"<!doctype html")
         || (starts_with_ascii_ci(head, b"<html")
             && matches!(
                 head.get(b"<html".len()),
                 Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
-            ))
+            ));
+    document_root && find_ascii_ci(head, 0, b"</html>").is_some()
 }
 
 /// Some senders wrap their whole HTML document in `<pre>` (a template that
@@ -621,41 +624,46 @@ pub(crate) fn is_html_document(text: &str) -> bool {
 /// fallbacks and a fixed-width page. Unwrap only when a `<pre>` holds one
 /// complete HTML document; ordinary preformatted text is kept unchanged.
 pub(crate) fn unwrap_pre_wrapped_document(value: &str) -> Cow<'_, str> {
-    let Some(pre) = find_ascii_ci(value.as_bytes(), 0, b"<pre") else {
-        return Cow::Borrowed(value);
-    };
-    let after_name = pre + b"<pre".len();
-    if !matches!(
-        value.as_bytes().get(after_name),
-        Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
-    ) {
-        return Cow::Borrowed(value);
+    let bytes = value.as_bytes();
+    let mut search = 0;
+    while let Some(pre) = find_ascii_ci(bytes, search, b"<pre") {
+        let after_name = pre + b"<pre".len();
+        if !matches!(
+            bytes.get(after_name),
+            Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+        ) {
+            search = after_name;
+            continue;
+        }
+        let Some(open_end) = tag_end(bytes, after_name) else {
+            break;
+        };
+        let inner_from = open_end + 1;
+        let rest = &value[inner_from..];
+        let trimmed = rest.trim_start();
+        if !is_html_document(trimmed) {
+            search = inner_from;
+            continue;
+        }
+        let inner_start = inner_from + (rest.len() - trimmed.len());
+        let Some(close) = find_ascii_ci(bytes, inner_start, b"</pre") else {
+            break;
+        };
+        let Some(close_end) = tag_end(bytes, close + b"</pre".len()) else {
+            break;
+        };
+        let inner = value[inner_start..close].trim_end();
+        if !ends_with_ascii_ci(inner.as_bytes(), b"</html>") {
+            search = inner_from;
+            continue;
+        }
+        let mut out = String::with_capacity(value.len());
+        out.push_str(&value[..pre]);
+        out.push_str(inner);
+        out.push_str(&value[close_end + 1..]);
+        return Cow::Owned(out);
     }
-    let Some(open_end) = tag_end(value.as_bytes(), after_name) else {
-        return Cow::Borrowed(value);
-    };
-    let inner_from = open_end + 1;
-    let rest = &value[inner_from..];
-    let trimmed = rest.trim_start();
-    if !is_html_document(trimmed) {
-        return Cow::Borrowed(value);
-    }
-    let inner_start = inner_from + (rest.len() - trimmed.len());
-    let Some(close) = find_ascii_ci(value.as_bytes(), inner_start, b"</pre") else {
-        return Cow::Borrowed(value);
-    };
-    let Some(close_end) = tag_end(value.as_bytes(), close + b"</pre".len()) else {
-        return Cow::Borrowed(value);
-    };
-    let inner = value[inner_start..close].trim_end();
-    if !ends_with_ascii_ci(inner.as_bytes(), b"</html>") {
-        return Cow::Borrowed(value);
-    }
-    let mut out = String::with_capacity(value.len());
-    out.push_str(&value[..pre]);
-    out.push_str(inner);
-    out.push_str(&value[close_end + 1..]);
-    Cow::Owned(out)
+    Cow::Borrowed(value)
 }
 
 fn find_ascii_ci(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
@@ -754,7 +762,9 @@ pub(super) fn expand_self_closing_tags(value: &str) -> Cow<'_, str> {
         while slash > name_end && bytes[slash - 1].is_ascii_whitespace() {
             slash -= 1;
         }
-        let self_closing = slash > name_end && bytes[slash - 1] == b'/';
+        let self_closing = slash > name_end
+            && bytes[slash - 1] == b'/'
+            && slash_is_self_closing_marker(bytes, name_end, slash - 1);
         let raw_text = RAW_TEXT_ELEMENTS.contains(&name.as_str());
         if self_closing && !raw_text && !VOID_ELEMENTS.contains(&name.as_str()) {
             let buffer = out.get_or_insert_with(|| String::with_capacity(value.len() + 16));
@@ -789,6 +799,82 @@ pub(super) fn expand_self_closing_tags(value: &str) -> Cow<'_, str> {
 
 fn is_tag_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.')
+}
+
+/// Whether the `/` at `slash` is the tag's self-closing marker rather than
+/// part of an unquoted attribute value such as `href=https://example.com/`.
+/// HTML keeps a `/` inside an unquoted value and only treats it as self-closing
+/// after a tag name, whitespace, a closed quote or another attribute name.
+fn slash_is_self_closing_marker(bytes: &[u8], name_end: usize, slash: usize) -> bool {
+    #[derive(Clone, Copy)]
+    enum State {
+        BeforeAttributeName,
+        AttributeName,
+        AfterAttributeName,
+        BeforeAttributeValue,
+        AttributeValueUnquoted,
+        AttributeValueDoubleQuoted,
+        AttributeValueSingleQuoted,
+        AfterAttributeValue,
+    }
+    let mut state = State::BeforeAttributeName;
+    for &byte in &bytes[name_end..slash] {
+        state = match state {
+            State::BeforeAttributeName => match byte {
+                b if b.is_ascii_whitespace() => State::BeforeAttributeName,
+                b'/' => State::BeforeAttributeName,
+                b'>' => break,
+                _ => State::AttributeName,
+            },
+            State::AttributeName => match byte {
+                b if b.is_ascii_whitespace() => State::AfterAttributeName,
+                b'/' => State::BeforeAttributeName,
+                b'=' => State::BeforeAttributeValue,
+                b'>' => break,
+                _ => State::AttributeName,
+            },
+            State::AfterAttributeName => match byte {
+                b if b.is_ascii_whitespace() => State::AfterAttributeName,
+                b'/' => State::BeforeAttributeName,
+                b'=' => State::BeforeAttributeValue,
+                _ => State::AttributeName,
+            },
+            State::BeforeAttributeValue => match byte {
+                b if b.is_ascii_whitespace() => State::BeforeAttributeValue,
+                b'"' => State::AttributeValueDoubleQuoted,
+                b'\'' => State::AttributeValueSingleQuoted,
+                b'>' => break,
+                _ => State::AttributeValueUnquoted,
+            },
+            State::AttributeValueUnquoted => match byte {
+                b if b.is_ascii_whitespace() => State::BeforeAttributeName,
+                b'>' => break,
+                _ => State::AttributeValueUnquoted,
+            },
+            State::AttributeValueDoubleQuoted => {
+                if byte == b'"' {
+                    State::AfterAttributeValue
+                } else {
+                    State::AttributeValueDoubleQuoted
+                }
+            }
+            State::AttributeValueSingleQuoted => {
+                if byte == b'\'' {
+                    State::AfterAttributeValue
+                } else {
+                    State::AttributeValueSingleQuoted
+                }
+            }
+            State::AfterAttributeValue => match byte {
+                b if b.is_ascii_whitespace() => State::BeforeAttributeName,
+                _ => State::AttributeName,
+            },
+        };
+    }
+    !matches!(
+        state,
+        State::BeforeAttributeValue | State::AttributeValueUnquoted
+    )
 }
 
 /// Fragment parsing discards `<body>`, and with it the page-level `style`,

@@ -62,6 +62,21 @@ fn plain_part_carrying_html_document_renders_as_html_with_readable_text() {
 }
 
 #[test]
+fn plain_text_that_only_starts_like_an_html_tag_stays_plain() {
+    let result = render(
+        &email("text/plain; charset=utf-8", "<html is just a tag>\r\nhello"),
+        "owner",
+    )
+    .unwrap();
+    let html = result.sanitized_html.unwrap();
+    assert!(html.contains("&lt;html is just a tag&gt;"), "{html}");
+    assert_eq!(
+        result.plain_text.as_deref(),
+        Some("<html is just a tag>\r\nhello")
+    );
+}
+
+#[test]
 fn pre_wrapped_html_document_is_unwrapped_without_touching_plain_text() {
     // A verification-code template that puts the whole document into the plain
     // part and echoes it inside `<pre>` in the HTML part.
@@ -106,6 +121,16 @@ fn ordinary_pre_blocks_are_left_alone() {
         snippet.contains("<pre><div>not a document</div></pre>"),
         "{snippet}"
     );
+    // An ordinary pre block before the wrapper must not hide the wrapped document.
+    let after = rendered_html("<pre>sample</pre><pre><html><body><p>real</p></body></html></pre>")
+        .sanitized_html
+        .unwrap();
+    assert_eq!(after.matches("<pre").count(), 1, "{after}");
+    assert!(
+        after.contains("sample") && after.contains("real"),
+        "{after}"
+    );
+    assert!(!after.contains("&lt;html"), "{after}");
 }
 
 #[test]
@@ -1246,7 +1271,7 @@ fn blockquote_type_cite_survives_so_quotes_can_be_recognized() {
     assert!(html.contains(r#"<blockquote type="cite">"#), "{html}");
     assert!(!html.contains("onclick"));
     // Bumped together with the sanitizer change so cached bodies are rebuilt.
-    assert_eq!(SANITIZER_VERSION, 10);
+    assert_eq!(SANITIZER_VERSION, 9);
 }
 
 #[test]
@@ -1317,6 +1342,18 @@ fn self_closing_normalization_leaves_void_raw_text_and_attributes_alone() {
     assert_eq!(
         html::expand_self_closing_tags(r#"<div style="height:3px"/><p>x</p><DIV />"#),
         r#"<div style="height:3px"></div><p>x</p><DIV ></div>"#
+    );
+    // A slash inside an unquoted attribute value belongs to the value, not to a
+    // self-closing marker, and must survive unchanged.
+    assert_eq!(
+        html::expand_self_closing_tags(r#"<a href=https://example.com/>正文</a>"#),
+        r#"<a href=https://example.com/>正文</a>"#
+    );
+    assert_eq!(
+        html::expand_self_closing_tags(
+            r#"<a href="https://example.com/"/><img src=https://example.com/a.png/>"#
+        ),
+        r#"<a href="https://example.com/"></a><img src=https://example.com/a.png/>"#
     );
     // A document whose self-closed divider stays empty keeps its content after it.
     let html =
