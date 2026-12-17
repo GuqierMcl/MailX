@@ -6,15 +6,30 @@ import type { AmbientContext, AmbientMode, AmbientSceneDefinition } from './type
 
 const SWAP_MS = 1200
 
-function useDocumentHidden() {
+/**
+ * True while the window is hidden, minimised or in the background behind another app.
+ * Animations inside the SVG art repaint the whole backdrop on every frame, so the
+ * scene holds still whenever nobody is looking at it. Starts as focused and only a
+ * `blur` that really leaves the document (not focus moving into a child frame) pauses it.
+ */
+function useWindowInactive() {
   const [hidden, setHidden] = useState(() => (typeof document !== 'undefined' ? document.hidden : false))
+  const [focused, setFocused] = useState(true)
   useEffect(() => {
     if (typeof document === 'undefined') return
-    const onChange = () => setHidden(document.hidden)
-    document.addEventListener('visibilitychange', onChange)
-    return () => document.removeEventListener('visibilitychange', onChange)
+    const onVisibility = () => setHidden(document.hidden)
+    const onFocus = () => setFocused(true)
+    const onBlur = () => setFocused(document.hasFocus())
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [])
-  return hidden
+  return hidden || !focused
 }
 
 type RenderSnapshot = {
@@ -25,7 +40,7 @@ type RenderSnapshot = {
 
 /**
  * Generic ambient backdrop host for the Now page and onboarding stage.
- * Owns lifecycle concerns (mode, reduced-motion, visibility pause, dimming,
+ * Owns lifecycle concerns (mode, reduced-motion, hidden / unfocused pause, dimming,
  * narrow-viewport softening, and 1.2s cross-fades) while delegating visual
  * rendering to the registered `AmbientSceneDefinition`.
  */
@@ -43,7 +58,7 @@ export function NowAmbient({
   dimmed?: boolean
 }) {
   const reduced = usePrefersReducedMotion()
-  const hidden = useDocumentHidden()
+  const inactive = useWindowInactive()
   const definition = typeof scene === 'string' ? getAmbientScene(scene) : scene
   const resolvedSceneId = definition.resolveSceneId ? definition.resolveSceneId(context) : definition.id
   const activeOccasionKey = definition.activeOccasionKey ? definition.activeOccasionKey(context) : null
@@ -75,7 +90,7 @@ export function NowAmbient({
   }, [previous])
 
   const animate = mode === 'full' && !reduced
-  const paused = !animate || hidden || dimmed
+  const paused = !animate || inactive || dimmed
 
   if (mode === 'off') {
     return (
