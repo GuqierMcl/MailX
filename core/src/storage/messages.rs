@@ -938,6 +938,11 @@ impl Storage {
         } else {
             self.has_pending_deletions()?
         };
+        let own_addresses = if query.correspondent_addresses.is_empty() {
+            Vec::new()
+        } else {
+            self.own_addresses(query.account_ids.as_deref())?
+        };
         let code_cutoff = verification_code_cutoff();
         let (base_content, local_content, terms, snooze_scope, blocked_scope) = content_filters(
             query,
@@ -945,6 +950,7 @@ impl Storage {
             &code_cutoff,
             &overlapping_accounts,
             has_deletions,
+            &own_addresses,
         )?;
         if scoped_folders.is_empty() {
             return Ok(EmailPage {
@@ -1471,6 +1477,11 @@ impl Storage {
         } else {
             self.has_pending_deletions()?
         };
+        let own_addresses = if query.correspondent_addresses.is_empty() {
+            Vec::new()
+        } else {
+            self.own_addresses(query.account_ids.as_deref())?
+        };
         let code_cutoff = verification_code_cutoff();
         let (base_content, local_content, _, snooze_scope, blocked_scope) = content_filters(
             query,
@@ -1478,6 +1489,7 @@ impl Storage {
             &code_cutoff,
             &overlapping_accounts,
             has_deletions,
+            &own_addresses,
         )?;
         if scoped_folders.is_empty() {
             return Ok(EmailSelection {
@@ -2593,6 +2605,7 @@ fn grouping(query: &EmailListQuery) -> bool {
     query.group_senders
         && query.text.is_none()
         && query.from_address.is_none()
+        && query.correspondent_addresses.is_empty()
         && !matches!(query.snooze, Some(SnoozeScope::Only))
         && !matches!(query.blocked, Some(BlockedScope::Only))
 }
@@ -2636,6 +2649,7 @@ const MAX_PER_FOLDER_PARAMS: usize = 16_000;
 fn per_folder_ok(query: &EmailListQuery, folders: usize, extra_values: usize) -> bool {
     query.text.is_none()
         && query.from_address.is_none()
+        && query.correspondent_addresses.is_empty()
         && query.tag_id.is_none()
         && folders <= MAX_PER_FOLDER_ARMS
         && folders * (extra_values + 2) <= MAX_PER_FOLDER_PARAMS
@@ -2666,6 +2680,7 @@ fn content_filters(
     code_cutoff: &str,
     overlapping_accounts: &[String],
     has_deletions: bool,
+    own_addresses: &[String],
 ) -> Result<
     (
         ScopeFilter,
@@ -2753,6 +2768,43 @@ fn content_filters(
                 sender_name_key.clone(),
             );
         }
+    }
+    if !query.correspondent_addresses.is_empty() {
+        let addrs_json = serde_json::to_string(&query.correspondent_addresses)
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let own_json =
+            serde_json::to_string(own_addresses).map_err(|_| AppError::new(ErrorCode::Internal))?;
+        filter.clauses.push(
+            "m.id IN (
+                SELECT m2.id FROM messages m2
+                 WHERE lower(m2.from_address) IN (SELECT value FROM json_each(?))
+                UNION
+                SELECT m3.id FROM messages m3
+                 WHERE m3.folder_id IN (SELECT id FROM folders WHERE role = 'sent')
+                   AND (
+                     EXISTS (SELECT 1 FROM json_each(m3.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+                     OR EXISTS (SELECT 1 FROM json_each(m3.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+                   )
+                UNION
+                SELECT m4.id FROM messages m4
+                 WHERE lower(m4.from_address) IN (SELECT value FROM json_each(?))
+                   AND (
+                     EXISTS (SELECT 1 FROM json_each(m4.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+                     OR EXISTS (SELECT 1 FROM json_each(m4.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+                   )
+            )"
+            .into(),
+        );
+        filter.values.push(addrs_json.clone().into());
+        filter.values.push(addrs_json.clone().into());
+        filter.values.push(addrs_json.clone().into());
+        filter.values.push(own_json.into());
+        filter.values.push(addrs_json.clone().into());
+        filter.values.push(addrs_json.clone().into());
+        local.add(
+            "EXISTS (SELECT 1 FROM json_each(o.envelope, '$.recipients') j WHERE j.key < COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), json_array_length(o.envelope, '$.recipients')) AND lower(j.value) IN (SELECT value FROM json_each(?)))",
+            addrs_json,
+        );
     }
     if let Some(category) = query.category {
         filter.add(
@@ -2926,6 +2978,7 @@ fn is_focused_main(
         && query.category.is_none()
         && query.text.is_none()
         && query.from_address.is_none()
+        && query.correspondent_addresses.is_empty()
         && query.received_after.is_none()
         && query.received_before.is_none()
         && query.priority != Some(true)

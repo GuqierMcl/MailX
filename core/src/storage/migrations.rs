@@ -484,6 +484,19 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["folders", "folder_preferences"],
         sql: include_str!("migrations/0072_folder_preferences.sql"),
     },
+    Migration {
+        version: 73,
+        description: "local-first address books, contacts, groups, and suggestion suppressions",
+        required_tables: &[
+            "address_books",
+            "contacts",
+            "contact_emails",
+            "contact_groups",
+            "contact_group_members",
+            "contact_suggestion_suppressions",
+        ],
+        sql: include_str!("migrations/0073_contacts.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -3052,6 +3065,99 @@ mod tests {
             .unwrap();
         assert_eq!(remaining, 0);
         // Re-applying migrations on an up-to-date schema is idempotent.
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn contacts_migration_upgrades_v71_schema_and_enforces_constraints() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(71)).unwrap();
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 73);
+
+        // Default local address book is seeded.
+        let book_kind: String = db
+            .query_row(
+                "SELECT kind FROM address_books WHERE id = 'local-default'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(book_kind, "local");
+
+        // Remote book without account_id must fail CHECK constraint.
+        assert!(
+            db.execute(
+                "INSERT INTO address_books(id, kind, account_id, name, read_only, created_at, updated_at)
+                 VALUES ('bad-remote', 'carddav', NULL, 'iCloud', 0, '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+
+        // Insert a contact, email, and group; duplicate email in the same book is rejected.
+        db.execute(
+            "INSERT INTO contacts(id, book_id, uid, display_name, created_at, updated_at)
+             VALUES ('c-1', 'local-default', 'c-1', 'Alice', '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO contact_emails(contact_id, book_id, address, label, is_primary, position)
+             VALUES ('c-1', 'local-default', 'alice@example.test', 'work', 1, 0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO contacts(id, book_id, uid, display_name, created_at, updated_at)
+             VALUES ('c-2', 'local-default', 'c-2', 'Alice Dup', '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO contact_emails(contact_id, book_id, address, label, is_primary, position)
+                 VALUES ('c-2', 'local-default', 'alice@example.test', 'work', 1, 0)",
+                [],
+            )
+            .is_err()
+        );
+
+        // Group membership cascades on contact delete.
+        db.execute(
+            "INSERT INTO contact_groups(id, book_id, name, sort_order, created_at, updated_at)
+             VALUES ('g-1', 'local-default', 'Team', 0, '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO contact_group_members(group_id, contact_id, book_id, added_at)
+             VALUES ('g-1', 'c-1', 'local-default', '2026-12-17T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        db.execute("DELETE FROM contacts WHERE id = 'c-1'", [])
+            .unwrap();
+        let remaining_emails: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM contact_emails WHERE contact_id = 'c-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let remaining_members: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM contact_group_members WHERE contact_id = 'c-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_emails, 0);
+        assert_eq!(remaining_members, 0);
+
+        // Idempotent second run.
         apply(&mut db, MIGRATIONS).unwrap();
     }
 

@@ -285,7 +285,19 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "sync_backfill_tasks",
     "sync_load_older_folder",
     "sync_control_backfill",
-    // contacts (7)
+    // contacts (19)
+    "contacts_list",
+    "contacts_upsert",
+    "contacts_delete",
+    "contacts_list_groups",
+    "contacts_upsert_group",
+    "contacts_delete_group",
+    "contacts_list_collected",
+    "contacts_list_suppressions",
+    "contacts_set_suppression",
+    "contacts_import_vcard",
+    "contacts_export_vcard",
+    "contacts_set_auto_save_preference",
     "contacts_list_aggregations",
     "contacts_set_aggregation",
     "contacts_rename_aggregation",
@@ -520,7 +532,19 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "sync_load_older_folder"
         | "sync_control_backfill" => Some(RpcDomain::Sync),
 
-        "contacts_list_aggregations"
+        "contacts_list"
+        | "contacts_upsert"
+        | "contacts_delete"
+        | "contacts_list_groups"
+        | "contacts_upsert_group"
+        | "contacts_delete_group"
+        | "contacts_list_collected"
+        | "contacts_list_suppressions"
+        | "contacts_set_suppression"
+        | "contacts_import_vcard"
+        | "contacts_export_vcard"
+        | "contacts_set_auto_save_preference"
+        | "contacts_list_aggregations"
         | "contacts_set_aggregation"
         | "contacts_rename_aggregation"
         | "contacts_inspect_aggregation"

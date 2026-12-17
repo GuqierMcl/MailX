@@ -370,6 +370,51 @@ impl MailxCore {
                 }
             }),
         );
+        // Auto-save newly sent UI recipients once the undo-send window closes
+        // (`attempts == 1`), before delivery deletes the draft row.
+        {
+            let weak_service = Arc::downgrade(&service);
+            let weak_sync = Arc::downgrade(&e2ee_sync);
+            let commit_settings = shared_settings.clone();
+            outbox.on_committed(move |draft_id| {
+                let enabled = commit_settings
+                    .read()
+                    .ok()
+                    .and_then(|s| s.get().ok())
+                    .is_some_and(|snap| snap.settings.compose.auto_save_contacts);
+                if !enabled {
+                    return;
+                }
+                let Some(svc_arc) = weak_service.upgrade() else {
+                    return;
+                };
+                let created_ids = {
+                    let mut svc = crate::accounts::lock_service(&svc_arc);
+                    match svc.auto_save_sent_draft_recipients(draft_id) {
+                        Ok(ids) => ids,
+                        Err(err) => {
+                            if let Some(sink) = svc.diagnostics.get() {
+                                sink(
+                                    crate::diagnostics::DiagnosticEvent::AutoSaveContactsFailure {
+                                        code: err.code,
+                                    },
+                                );
+                            }
+                            return;
+                        }
+                    }
+                };
+                if let Some(sync_mgr) = weak_sync.upgrade() {
+                    for cid in created_ids {
+                        sync_mgr.notify_local_dirty(
+                            crate::e2ee_sync::model::record_kinds::CONTACT,
+                            &cid,
+                            false,
+                        );
+                    }
+                }
+            });
+        }
         Ok(Self {
             _closing: Arc::new(Closing {
                 service: Arc::downgrade(&service),
@@ -1324,14 +1369,135 @@ impl MailxCore {
         self.read_accounts()?.list_contact_aggregations()
     }
 
-    /// Recipient suggestions for a composer address field, from mail
-    /// already on this device. `limit` defaults to 8, at most 20.
+    /// Recipient suggestions for a composer address field, from saved contacts
+    /// and mail already on this device. `limit` defaults to 8, at most 20.
     pub fn mail_contacts(
         &self,
         query: &str,
         limit: Option<u32>,
     ) -> Result<Vec<ContactSuggestion>, AppError> {
         self.read_accounts()?.mail_contacts(query, limit)
+    }
+
+    pub fn mail_contacts_with_options(
+        &self,
+        query: &str,
+        limit: Option<u32>,
+        include_groups: bool,
+    ) -> Result<Vec<ContactSuggestion>, AppError> {
+        self.read_accounts()?
+            .mail_contacts_with_options(query, limit, include_groups)
+    }
+
+    pub fn list_contacts(&self) -> Result<Vec<crate::Contact>, AppError> {
+        self.read_accounts()?.list_contacts()
+    }
+
+    pub fn get_contact(&self, id: &str) -> Result<Option<crate::Contact>, AppError> {
+        self.read_accounts()?.get_contact(id)
+    }
+
+    pub fn upsert_contact(
+        &self,
+        input: crate::UpsertContactInput,
+    ) -> Result<crate::Contact, AppError> {
+        let contact = self.accounts()?.upsert_contact(input)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::CONTACT,
+            &contact.id,
+            false,
+        );
+        Ok(contact)
+    }
+
+    pub fn delete_contact(&self, id: &str) -> Result<bool, AppError> {
+        let deleted = self.accounts()?.delete_contact(id)?;
+        if deleted {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, id, true);
+        }
+        Ok(deleted)
+    }
+
+    pub fn list_contact_groups(&self) -> Result<Vec<crate::ContactGroup>, AppError> {
+        self.read_accounts()?.list_contact_groups()
+    }
+
+    pub fn upsert_contact_group(
+        &self,
+        input: crate::UpsertContactGroupInput,
+    ) -> Result<crate::ContactGroup, AppError> {
+        let (group, affected_contacts) = self.accounts()?.upsert_contact_group(input)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::CONTACT_GROUP,
+            &group.id,
+            false,
+        );
+        for cid in affected_contacts {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, &cid, false);
+        }
+        Ok(group)
+    }
+
+    pub fn delete_contact_group(&self, id: &str) -> Result<bool, AppError> {
+        let (deleted, affected_contacts) = self.accounts()?.delete_contact_group(id)?;
+        if deleted {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_GROUP,
+                id,
+                true,
+            );
+            for cid in affected_contacts {
+                self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, &cid, false);
+            }
+        }
+        Ok(deleted)
+    }
+
+    pub fn list_collected_contacts(
+        &self,
+        query: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<crate::CollectedContact>, AppError> {
+        self.read_accounts()?.list_collected_contacts(query, limit)
+    }
+
+    pub fn list_suppressed_suggestions(&self) -> Result<Vec<String>, AppError> {
+        self.read_accounts()?.list_suppressed_suggestions()
+    }
+
+    pub fn set_suggestion_suppression(
+        &self,
+        address: &str,
+        suppressed: bool,
+    ) -> Result<(), AppError> {
+        self.accounts()?
+            .set_suggestion_suppression(address, suppressed)
+    }
+
+    pub fn import_contacts_vcard(
+        &self,
+        vcard_text: &str,
+    ) -> Result<crate::VcardImportResult, AppError> {
+        let (result, touched_contacts, created_groups) =
+            self.accounts()?.import_contacts_vcard(vcard_text)?;
+        for gid in created_groups {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_GROUP,
+                &gid,
+                false,
+            );
+        }
+        for cid in touched_contacts {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, &cid, false);
+        }
+        Ok(result)
+    }
+
+    pub fn export_contacts_vcard(
+        &self,
+        contact_ids: Option<&[String]>,
+    ) -> Result<crate::VcardExportResult, AppError> {
+        self.read_accounts()?.export_contacts_vcard(contact_ids)
     }
 
     /// Starts or stops aggregating an email address or `(address + senderName)`
@@ -2304,7 +2470,7 @@ impl MailxCore {
         // Every principal may queue: the composer window and the main window's
         // inline composer are the user at the keyboard; MCP / model callers are
         // checked against their grant by the tool layer and `allowed_accounts`.
-        _caller: Caller,
+        caller: Caller,
         request: QueueSendRequest,
         undo_send_seconds: u32,
         allowed_accounts: Option<&[String]>,
@@ -2333,6 +2499,9 @@ impl MailxCore {
             }
         };
         if let Some(locked) = locked {
+            if !matches!(caller, Caller::Composer | Caller::MainWindow) {
+                self.outbox.mark_non_ui(&item.id);
+            }
             self.outbox.shared.announce(vec![Changed {
                 item: item.clone(),
                 draft: Some(locked),

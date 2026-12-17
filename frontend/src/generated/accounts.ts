@@ -623,16 +623,75 @@ export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<st
 
 export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
 
+export type ContactSource = "manual" | "autoSent" | "import" | "remote";
+
+export type ContactEmail = {
+/**
+ * Normalized ASCII-lowercased exact email address.
+ */
+address: string,
+/**
+ * Optional short label (`work`, `personal`, `other`, or custom).
+ */
+label: string, isPrimary: boolean, };
+
+export type ContactEmailInput = { address: string, label: string, isPrimary: boolean, };
+
+export type Contact = { id: string, bookId: string, displayName: string, emails: Array<ContactEmail>, company: string, title: string, phone: string, notes: string, isStarred: boolean, source: ContactSource, groupIds: Array<string>, createdAt: string, updatedAt: string, };
+
+export type UpsertContactInput = { id?: string | null, displayName: string, emails: Array<ContactEmailInput>, company: string, title: string, phone: string, notes: string, isStarred: boolean, groupIds: Array<string>, };
+
+export type ContactGroup = { id: string, bookId: string, name: string, sortOrder: number, memberCount: number, memberContactIds: Array<string>, createdAt: string, updatedAt: string, };
+
+export type UpsertContactGroupInput = { id?: string | null, name: string,
+/**
+ * When `Some`, replaces the group's membership with these contact IDs.
+ */
+memberContactIds?: Array<string> | null, };
+
+export type CollectedContact = {
+/**
+ * ASCII-lowercased email address.
+ */
+address: string,
+/**
+ * Newest non-empty display name seen in correspondence, if any.
+ */
+name: string | null, sentCount: number, receivedCount: number,
+/**
+ * RFC 3339 timestamp of the newest exchange with this address.
+ */
+lastInteractionAt: string, };
+
+export type VcardImportResult = { imported: number, updated: number, skipped: number, };
+
+export type VcardExportResult = { vcardText: string, count: number, };
+
 export type ContactSuggestion = {
 /**
- * The newest non-empty display name seen with the address, trimmed.
- * Untrusted text.
+ * Display name: saved contact display name, group name, or newest mail display name.
  */
 name: string | null,
 /**
- * ASCII-lowercased.
+ * ASCII-lowercased address (empty for contact-group suggestions).
  */
-address: string, };
+address: string,
+/**
+ * Saved contact ID when backed by a formal contact.
+ */
+contactId?: string,
+/**
+ * Contact group ID when this suggestion expands a mailing group.
+ */
+groupId?: string,
+/**
+ * Primary email addresses of members when `group_id` is set.
+ */
+groupMembers?: Array<MailAddress>,
+/**
+ * True when this entry comes from a saved contact (rather than mail history).
+ */
+isSaved?: boolean, };
 
 export type SnippetSegment = { text: string, hit: boolean, };
 
@@ -681,6 +740,12 @@ fromAddress: string | null,
  * ASCII case-insensitive). Rejected when `from_address` is `None`.
  */
 fromSenderName?: string | null,
+/**
+ * Bidirectional correspondence filter: matches messages received from OR sent
+ * to any of these normalized email addresses (including local Sent copies).
+ * Mutually exclusive with `from_address` / `from_sender_name`.
+ */
+correspondentAddresses?: Array<string>,
 /**
  * Collapse messages of aggregated senders into one row each. Ignored in
  * a text search and together with `from_address`.
@@ -1198,7 +1263,17 @@ undoSendSeconds: number,
  * Where new mail, replies and continued drafts open. Files written
  * before the setting existed open a composer window.
  */
-openMode: ComposeOpenMode, };
+openMode: ComposeOpenMode,
+/**
+ * Automatically add newly messaged UI recipients to the default local
+ * contact book once the undo-send window completes. Off by default.
+ */
+autoSaveContacts?: boolean,
+/**
+ * True once the user dismissed the in-composer reminder to enable
+ * `auto_save_contacts`.
+ */
+autoSaveContactsPromptDismissed?: boolean, };
 
 export type McpSettings = {
 /**

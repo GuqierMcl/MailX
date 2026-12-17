@@ -147,9 +147,16 @@ import type {
   RemoveAccountRequest,
   EmailSelection,
   FlagBatchOutcome,
+  Contact,
   ContactAggregation,
+  ContactGroup,
   ContactSenderPreview,
   ContactSuggestion,
+  CollectedContact,
+  UpsertContactGroupInput,
+  UpsertContactInput,
+  VcardExportResult,
+  VcardImportResult,
   SavedContactAggregation,
   SenderRuleState,
   SenderRulesSnapshot,
@@ -429,6 +436,33 @@ export interface MailxClient {
   markScopeRead(scope: MarkReadScope, accountIds?: string[] | null): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
   selectEmails(query: EmailListQuery): Promise<EmailSelection>
+  /** Saved contacts in the local address book (and future synced books). */
+  listContacts(): Promise<Contact[]>
+  /** Creates or updates a saved contact. */
+  upsertContact(request: UpsertContactInput): Promise<Contact>
+  /** Deletes a saved contact by ID. */
+  deleteContact(id: string): Promise<boolean>
+  /** Contact groups (mailing lists). */
+  listContactGroups(): Promise<ContactGroup[]>
+  /** Creates or updates a contact group and optionally replaces its members. */
+  upsertContactGroup(request: UpsertContactGroupInput): Promise<ContactGroup>
+  /** Deletes a contact group by ID. */
+  deleteContactGroup(id: string): Promise<boolean>
+  /** Automatically collected correspondents not yet saved or suppressed. */
+  listCollectedContacts(options?: { query?: string; limit?: number }): Promise<CollectedContact[]>
+  /** Addresses explicitly suppressed from autocomplete and collected contacts. */
+  listSuppressedSuggestions(): Promise<string[]>
+  /** Suppresses or restores an address in autocomplete and collected contacts. */
+  setSuggestionSuppression(address: string, suppressed: boolean): Promise<void>
+  /** Imports vCard 2.1/3.0/4.0 UTF-8 text into the local address book. */
+  importContactsVcard(vcardText: string): Promise<VcardImportResult>
+  /** Exports all (or selected) contacts as vCard 4.0 UTF-8 text. */
+  exportContactsVcard(contactIds?: string[]): Promise<VcardExportResult>
+  /** Updates only the compose auto-save-contacts preference fields (safe for composer windows). */
+  setContactAutoSavePreference(options: {
+    autoSaveContacts?: boolean
+    autoSaveContactsPromptDismissed?: boolean
+  }): Promise<SettingsSnapshot>
   /** Global priority and blocked sender rules alongside own addresses. */
   listSenderRules(): Promise<SenderRulesSnapshot>
   /** Sets priority/blocked/category state for an exact sender address; returns previous state for Undo. */
@@ -461,7 +495,7 @@ export interface MailxClient {
    * Recipient suggestions for a composer address field, from mail already on this device:
    * people you wrote to first. `limit` defaults to 8, at most 20; a blank query returns none.
    */
-  suggestContacts(query: string, limit?: number): Promise<ContactSuggestion[]>
+  suggestContacts(query: string, limit?: number, includeGroups?: boolean): Promise<ContactSuggestion[]>
   /** Restores only an archive operation's changes; newer changes are never overwritten. */
   undoArchive(undoToken: string): Promise<void>
   /** Snoozes inbox emails locally until `snoozedUntil`; the server is not touched. */

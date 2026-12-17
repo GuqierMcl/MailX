@@ -361,6 +361,20 @@ pub fn import_backup_bytes(
                 .into_iter()
                 .map(|r| r.address.to_ascii_lowercase())
                 .collect();
+            let local_contact_groups = service.storage().export_synced_contact_groups()?;
+            let local_contact_group_ids: std::collections::HashSet<String> =
+                local_contact_groups.iter().map(|g| g.id.clone()).collect();
+            let local_contact_group_names: std::collections::HashSet<String> = local_contact_groups
+                .iter()
+                .map(|g| g.name.trim().to_lowercase())
+                .collect();
+            let local_contacts = service.storage().export_synced_contacts()?;
+            let local_contact_ids: std::collections::HashSet<String> =
+                local_contacts.iter().map(|c| c.id.clone()).collect();
+            let local_contact_emails: std::collections::HashSet<String> = local_contacts
+                .iter()
+                .flat_map(|c| c.emails.iter().map(|e| e.address.to_ascii_lowercase()))
+                .collect();
             let local_sig_bindings: std::collections::HashSet<String> = service
                 .storage()
                 .export_synced_signature_bindings()?
@@ -476,6 +490,38 @@ pub fn import_backup_bytes(
                         .is_some_and(|r| {
                             local_rule_addrs.contains(&r.address.to_ascii_lowercase())
                         }),
+                    super::model::record_kinds::CONTACT_GROUP => {
+                        local_contact_group_ids.contains(&env.id)
+                            || plain
+                                .as_deref()
+                                .and_then(|p| {
+                                    serde_json::from_slice::<
+                                        crate::storage::e2ee_sync::SyncedContactGroupPayload,
+                                    >(p)
+                                    .ok()
+                                })
+                                .is_some_and(|g| {
+                                    local_contact_group_names
+                                        .contains(&g.name.trim().to_lowercase())
+                                })
+                    }
+                    super::model::record_kinds::CONTACT => {
+                        local_contact_ids.contains(&env.id)
+                            || plain
+                                .as_deref()
+                                .and_then(|p| {
+                                    serde_json::from_slice::<
+                                        crate::storage::e2ee_sync::SyncedContactPayload,
+                                    >(p)
+                                    .ok()
+                                })
+                                .is_some_and(|c| {
+                                    c.emails.iter().any(|e| {
+                                        local_contact_emails
+                                            .contains(&e.address.to_ascii_lowercase())
+                                    })
+                                })
+                    }
                     super::model::record_kinds::SIGNATURE_BINDING => {
                         local_sig_bindings.contains(&env.id)
                     }

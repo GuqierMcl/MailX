@@ -187,6 +187,49 @@ pub(crate) struct SyncedSenderRulePayload {
     pub show_in_main_list: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedContactGroupPayload {
+    pub id: String,
+    pub name: String,
+    pub sort_order: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedContactEmailPayload {
+    pub address: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub is_primary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedContactPayload {
+    pub id: String,
+    pub uid: String,
+    pub display_name: String,
+    pub emails: Vec<SyncedContactEmailPayload>,
+    #[serde(default)]
+    pub company: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub is_starred: bool,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
+    #[serde(default)]
+    pub vcard_extra: Option<String>,
+}
+
 fn tls_to_db(tls: TlsMode) -> &'static str {
     match tls {
         TlsMode::Implicit => "implicit",
@@ -2271,6 +2314,355 @@ impl Storage {
         let addr = address.trim().to_ascii_lowercase();
         self.db
             .execute("DELETE FROM sender_rules WHERE address = ?1", [&addr])?;
+        Ok(())
+    }
+
+    pub(crate) fn export_synced_contact_groups(
+        &self,
+    ) -> Result<Vec<SyncedContactGroupPayload>, AppError> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, name, sort_order FROM contact_groups
+             WHERE book_id = ?1
+             ORDER BY sort_order ASC, id ASC",
+        )?;
+        Ok(stmt
+            .query_map([crate::contacts::LOCAL_DEFAULT_BOOK_ID], |r| {
+                Ok(SyncedContactGroupPayload {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    sort_order: r.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub(crate) fn apply_synced_contact_group(
+        &mut self,
+        payload: &SyncedContactGroupPayload,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let book_id = crate::contacts::LOCAL_DEFAULT_BOOK_ID;
+        let name = payload.name.trim();
+        if payload.id.trim().is_empty()
+            || name.is_empty()
+            || name.chars().count() > crate::contacts::MAX_CONTACT_GROUP_NAME_CHARS
+            || name.chars().any(char::is_control)
+        {
+            return Err(AppError::new(ErrorCode::SyncCorruptData));
+        }
+
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT INTO contact_groups(id, book_id, name, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                 name = excluded.name,
+                 sort_order = excluded.sort_order,
+                 updated_at = excluded.updated_at",
+            params![payload.id, book_id, name, payload.sort_order, now],
+        )?;
+
+        // Merge any duplicate local group with the same case-insensitive name.
+        let dup_ids: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT id, name FROM contact_groups WHERE book_id = ?1 AND id <> ?2")?;
+            stmt.query_map(params![book_id, &payload.id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .filter_map(Result::ok)
+            .filter(|(_, existing)| existing.to_lowercase() == name.to_lowercase())
+            .map(|(id, _)| id)
+            .collect()
+        };
+        for dup_id in dup_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO contact_group_members(group_id, contact_id, book_id, added_at)
+                 SELECT ?1, contact_id, book_id, added_at
+                 FROM contact_group_members WHERE group_id = ?2",
+                params![payload.id, dup_id],
+            )?;
+            tx.execute("DELETE FROM contact_groups WHERE id = ?1", [&dup_id])?;
+            tx.execute(
+                "DELETE FROM e2ee_sync_records WHERE record_key = ?1",
+                [format!("{}:{}", record_kinds::CONTACT_GROUP, dup_id)],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_contact_group(&self, id: &str) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM contact_groups WHERE id = ?1 AND book_id = ?2",
+            params![id, crate::contacts::LOCAL_DEFAULT_BOOK_ID],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn export_synced_contacts(&self) -> Result<Vec<SyncedContactPayload>, AppError> {
+        let book_id = crate::contacts::LOCAL_DEFAULT_BOOK_ID;
+        let mut stmt = self.db.prepare(
+            "SELECT id, uid, display_name, company, title, phone, notes,
+                    is_starred, source, vcard_extra
+             FROM contacts
+             WHERE book_id = ?1
+             ORDER BY id ASC",
+        )?;
+        let mut contacts: Vec<SyncedContactPayload> = stmt
+            .query_map([book_id], |r| {
+                Ok(SyncedContactPayload {
+                    id: r.get(0)?,
+                    uid: r.get(1)?,
+                    display_name: r.get(2)?,
+                    emails: Vec::new(),
+                    company: r.get(3)?,
+                    title: r.get(4)?,
+                    phone: r.get(5)?,
+                    notes: r.get(6)?,
+                    is_starred: r.get::<_, i64>(7)? != 0,
+                    source: r.get(8)?,
+                    group_ids: Vec::new(),
+                    vcard_extra: r.get(9)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if contacts.is_empty() {
+            return Ok(contacts);
+        }
+
+        let mut emails_by_contact: std::collections::HashMap<
+            String,
+            Vec<SyncedContactEmailPayload>,
+        > = std::collections::HashMap::new();
+        {
+            let mut estmt = self.db.prepare(
+                "SELECT contact_id, address, label, is_primary
+                 FROM contact_emails
+                 WHERE book_id = ?1
+                 ORDER BY is_primary DESC, position ASC, address ASC",
+            )?;
+            let rows = estmt.query_map([book_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    SyncedContactEmailPayload {
+                        address: r.get(1)?,
+                        label: r.get(2)?,
+                        is_primary: r.get::<_, i64>(3)? != 0,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (cid, email) = row?;
+                emails_by_contact.entry(cid).or_default().push(email);
+            }
+        }
+
+        let mut groups_by_contact: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        {
+            let mut gstmt = self.db.prepare(
+                "SELECT contact_id, group_id FROM contact_group_members
+                 WHERE book_id = ?1
+                 ORDER BY group_id ASC",
+            )?;
+            let rows = gstmt.query_map([book_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (cid, gid) = row?;
+                groups_by_contact.entry(cid).or_default().push(gid);
+            }
+        }
+
+        for contact in &mut contacts {
+            if let Some(emails) = emails_by_contact.remove(&contact.id) {
+                contact.emails = emails;
+            }
+            if let Some(gids) = groups_by_contact.remove(&contact.id) {
+                contact.group_ids = gids;
+            }
+        }
+        Ok(contacts)
+    }
+
+    pub(crate) fn apply_synced_contact(
+        &mut self,
+        payload: &SyncedContactPayload,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let book_id = crate::contacts::LOCAL_DEFAULT_BOOK_ID;
+        let display_name = payload.display_name.trim();
+        if payload.id.trim().is_empty()
+            || display_name.is_empty()
+            || display_name.chars().count() > crate::contacts::MAX_CONTACT_DISPLAY_NAME_CHARS
+            || display_name.chars().any(char::is_control)
+            || payload.emails.is_empty()
+        {
+            return Err(AppError::new(ErrorCode::SyncCorruptData));
+        }
+
+        let mut normalized_emails = Vec::with_capacity(payload.emails.len());
+        let mut seen_addrs = std::collections::HashSet::new();
+        for email in &payload.emails {
+            let Ok(addr) =
+                crate::accounts::contacts::normalize_exact_sender_address(&email.address, "emails")
+            else {
+                return Err(AppError::new(ErrorCode::SyncCorruptData));
+            };
+            if seen_addrs.insert(addr.clone()) {
+                normalized_emails.push(SyncedContactEmailPayload {
+                    address: addr,
+                    label: email
+                        .label
+                        .trim()
+                        .chars()
+                        .take(crate::contacts::MAX_CONTACT_EMAIL_LABEL_CHARS)
+                        .collect(),
+                    is_primary: email.is_primary,
+                });
+            }
+        }
+        if normalized_emails.is_empty() {
+            return Err(AppError::new(ErrorCode::SyncCorruptData));
+        }
+        if let Some(idx) = normalized_emails.iter().position(|e| e.is_primary) {
+            for (i, e) in normalized_emails.iter_mut().enumerate() {
+                e.is_primary = i == idx;
+            }
+        } else {
+            normalized_emails[0].is_primary = true;
+        }
+
+        let source = crate::contacts::ContactSource::from_db_str(&payload.source)
+            .unwrap_or(crate::contacts::ContactSource::Manual)
+            .as_db_str();
+        let uid = if payload.uid.trim().is_empty() {
+            payload.id.as_str()
+        } else {
+            payload.uid.trim()
+        };
+
+        let tx = self.db.transaction()?;
+
+        // Resolve natural-key collisions (same email or same uid owned by another local UUID).
+        let mut superseded_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for email in &normalized_emails {
+            if let Some(owner_id) = tx
+                .query_row(
+                    "SELECT contact_id FROM contact_emails WHERE book_id = ?1 AND address = ?2",
+                    params![book_id, &email.address],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                && owner_id != payload.id
+            {
+                superseded_ids.insert(owner_id);
+            }
+        }
+        if let Some(uid_owner) = tx
+            .query_row(
+                "SELECT id FROM contacts WHERE book_id = ?1 AND uid = ?2",
+                params![book_id, uid],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            && uid_owner != payload.id
+        {
+            superseded_ids.insert(uid_owner);
+        }
+        for dup_id in &superseded_ids {
+            tx.execute("DELETE FROM contacts WHERE id = ?1", [dup_id])?;
+            tx.execute(
+                "DELETE FROM e2ee_sync_records WHERE record_key = ?1",
+                [format!("{}:{}", record_kinds::CONTACT, dup_id)],
+            )?;
+        }
+
+        tx.execute(
+            "INSERT INTO contacts(
+                id, book_id, uid, display_name, company, title, phone, notes,
+                is_starred, source, vcard_extra, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)
+             ON CONFLICT(id) DO UPDATE SET
+                 uid = excluded.uid,
+                 display_name = excluded.display_name,
+                 company = excluded.company,
+                 title = excluded.title,
+                 phone = excluded.phone,
+                 notes = excluded.notes,
+                 is_starred = excluded.is_starred,
+                 source = excluded.source,
+                 vcard_extra = excluded.vcard_extra,
+                 updated_at = excluded.updated_at",
+            params![
+                payload.id,
+                book_id,
+                uid,
+                display_name,
+                payload.company.trim(),
+                payload.title.trim(),
+                payload.phone.trim(),
+                payload.notes.trim(),
+                i64::from(payload.is_starred),
+                source,
+                payload.vcard_extra.as_deref(),
+                now,
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM contact_emails WHERE contact_id = ?1",
+            [&payload.id],
+        )?;
+        for (pos, email) in normalized_emails.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO contact_emails(contact_id, book_id, address, label, is_primary, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    &payload.id,
+                    book_id,
+                    &email.address,
+                    &email.label,
+                    i64::from(email.is_primary),
+                    pos as i64,
+                ],
+            )?;
+            tx.execute(
+                "DELETE FROM contact_suggestion_suppressions WHERE address = ?1",
+                [&email.address],
+            )?;
+        }
+
+        tx.execute(
+            "DELETE FROM contact_group_members WHERE contact_id = ?1",
+            [&payload.id],
+        )?;
+        for gid in &payload.group_ids {
+            let group_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM contact_groups WHERE id = ?1 AND book_id = ?2)",
+                params![gid, book_id],
+                |r| r.get(0),
+            )?;
+            if group_exists {
+                tx.execute(
+                    "INSERT OR IGNORE INTO contact_group_members(group_id, contact_id, book_id, added_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![gid, &payload.id, book_id, now],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_contact(&self, id: &str) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM contacts WHERE id = ?1 AND book_id = ?2",
+            params![id, crate::contacts::LOCAL_DEFAULT_BOOK_ID],
+        )?;
         Ok(())
     }
 
