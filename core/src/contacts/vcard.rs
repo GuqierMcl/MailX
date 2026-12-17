@@ -87,12 +87,18 @@ fn unfold_lines(input: &str) -> Vec<String> {
     for raw in input.split('\n') {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         if qp_continuing {
+            // A soft-broken QP line may also be RFC-folded (leading space/tab);
+            // that fold whitespace is not part of the encoded bytes.
+            let segment = line
+                .strip_prefix(' ')
+                .or_else(|| line.strip_prefix('\t'))
+                .unwrap_or(line);
             if let Some(last) = out.last_mut() {
-                if let Some(stripped) = line.strip_suffix('=') {
+                if let Some(stripped) = segment.strip_suffix('=') {
                     last.push_str(stripped);
                     qp_continuing = true;
                 } else {
-                    last.push_str(line);
+                    last.push_str(segment);
                     qp_continuing = false;
                 }
                 continue;
@@ -755,5 +761,17 @@ END:VCARD\r\n";
     fn rejects_oversized_vcard_input() {
         let huge = "A".repeat(MAX_VCARD_IMPORT_BYTES + 1);
         assert!(parse_vcards(&huge).is_err());
+    }
+
+    #[test]
+    fn qp_soft_break_followed_by_a_folded_line_drops_fold_whitespace() {
+        let vcf = "BEGIN:VCARD\r\n\
+VERSION:2.1\r\n\
+FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=E5=BC=A0=\r\n =E4=B8=89\r\n\
+EMAIL:zhang@example.test\r\n\
+END:VCARD\r\n";
+        let batch = parse_vcards(vcf).unwrap();
+        assert_eq!(batch.cards.len(), 1);
+        assert_eq!(batch.cards[0].display_name, "张三");
     }
 }

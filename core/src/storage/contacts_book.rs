@@ -543,6 +543,21 @@ impl Storage {
         id: &str,
     ) -> Result<(bool, Vec<String>), AppError> {
         let tx = self.db.transaction()?;
+        let read_only: Option<i64> = tx
+            .query_row(
+                "SELECT b.read_only FROM contact_groups g
+                 JOIN address_books b ON b.id = g.book_id
+                 WHERE g.id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(read_only) = read_only else {
+            return Ok((false, Vec::new()));
+        };
+        if read_only != 0 {
+            return Err(AppError::validation("bookId"));
+        }
         let affected: Vec<String> = {
             let mut stmt =
                 tx.prepare("SELECT contact_id FROM contact_group_members WHERE group_id = ?1")?;

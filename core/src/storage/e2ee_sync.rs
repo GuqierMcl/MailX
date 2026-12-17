@@ -2499,6 +2499,53 @@ impl Storage {
             || display_name.chars().count() > crate::contacts::MAX_CONTACT_DISPLAY_NAME_CHARS
             || display_name.chars().any(char::is_control)
             || payload.emails.is_empty()
+            || payload.emails.len() > crate::contacts::MAX_CONTACT_EMAILS
+        {
+            return Err(AppError::new(ErrorCode::SyncCorruptData));
+        }
+        let clean_field =
+            |raw: &str, max: usize, allow_newlines: bool| -> Result<String, AppError> {
+                let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+                let trimmed = normalized.trim();
+                let invalid = if allow_newlines {
+                    trimmed
+                        .chars()
+                        .any(|c| c.is_control() && c != '\n' && c != '\t')
+                } else {
+                    trimmed.chars().any(char::is_control)
+                };
+                if trimmed.chars().count() > max || invalid {
+                    return Err(AppError::new(ErrorCode::SyncCorruptData));
+                }
+                Ok(trimmed.to_owned())
+            };
+        let company = clean_field(
+            &payload.company,
+            crate::contacts::MAX_CONTACT_FIELD_CHARS,
+            false,
+        )?;
+        let title = clean_field(
+            &payload.title,
+            crate::contacts::MAX_CONTACT_FIELD_CHARS,
+            false,
+        )?;
+        let phone = clean_field(
+            &payload.phone,
+            crate::contacts::MAX_CONTACT_FIELD_CHARS,
+            false,
+        )?;
+        let notes = clean_field(
+            &payload.notes,
+            crate::contacts::MAX_CONTACT_NOTES_CHARS,
+            true,
+        )?;
+        let mut vcard_extra = payload
+            .vcard_extra
+            .clone()
+            .filter(|value| !value.trim().is_empty());
+        if let Some(extra) = vcard_extra.as_deref()
+            && (extra.len() > crate::contacts::MAX_VCARD_EXTRA_BYTES
+                || serde_json::from_str::<Vec<String>>(extra).is_err())
         {
             return Err(AppError::new(ErrorCode::SyncCorruptData));
         }
@@ -2518,6 +2565,7 @@ impl Storage {
                         .label
                         .trim()
                         .chars()
+                        .filter(|c| !c.is_control())
                         .take(crate::contacts::MAX_CONTACT_EMAIL_LABEL_CHARS)
                         .collect(),
                     is_primary: email.is_primary,
@@ -2573,11 +2621,114 @@ impl Storage {
         {
             superseded_ids.insert(uid_owner);
         }
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let mut merged_company = company;
+        let mut merged_title = title;
+        let mut merged_phone = phone;
+        let mut merged_notes = notes;
+        let mut merged_is_starred = payload.is_starred;
+        let mut merged_group_ids: Vec<String> = payload.group_ids.clone();
         for dup_id in &superseded_ids {
-            tx.execute("DELETE FROM contacts WHERE id = ?1", [dup_id])?;
+            // Merge the superseded local contact into the incoming one so notes,
+            // extra emails, star state and group memberships are never lost.
+            let dup: Option<(String, String, String, String, i64, Option<String>)> = tx
+                .query_row(
+                    "SELECT company, title, phone, notes, is_starred, vcard_extra
+                     FROM contacts WHERE id = ?1 AND book_id = ?2",
+                    params![dup_id, book_id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            if let Some((dup_company, dup_title, dup_phone, dup_notes, dup_starred, dup_extra)) =
+                dup
+            {
+                if merged_company.is_empty() {
+                    merged_company = dup_company.trim().to_owned();
+                }
+                if merged_title.is_empty() {
+                    merged_title = dup_title.trim().to_owned();
+                }
+                if merged_phone.is_empty() {
+                    merged_phone = dup_phone.trim().to_owned();
+                }
+                if merged_notes.is_empty() {
+                    merged_notes = dup_notes.trim().to_owned();
+                }
+                if dup_starred != 0 {
+                    merged_is_starred = true;
+                }
+                if vcard_extra.is_none()
+                    && let Some(extra) = dup_extra
+                    && extra.len() <= crate::contacts::MAX_VCARD_EXTRA_BYTES
+                    && serde_json::from_str::<Vec<String>>(&extra).is_ok()
+                {
+                    vcard_extra = Some(extra);
+                }
+            }
+            let dup_emails: Vec<SyncedContactEmailPayload> = {
+                let mut stmt = tx.prepare(
+                    "SELECT address, label, is_primary FROM contact_emails
+                     WHERE contact_id = ?1 ORDER BY is_primary DESC, position ASC, address ASC",
+                )?;
+                stmt.query_map([dup_id], |r| {
+                    Ok(SyncedContactEmailPayload {
+                        address: r.get(0)?,
+                        label: r.get(1)?,
+                        is_primary: r.get::<_, i64>(2)? != 0,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            };
+            for mut email in dup_emails {
+                if normalized_emails.len() >= crate::contacts::MAX_CONTACT_EMAILS {
+                    break;
+                }
+                if normalized_emails
+                    .iter()
+                    .any(|existing| existing.address == email.address)
+                {
+                    continue;
+                }
+                email.is_primary = false;
+                normalized_emails.push(email);
+            }
+            let dup_groups: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT group_id FROM contact_group_members
+                     WHERE contact_id = ?1 ORDER BY group_id ASC",
+                )?;
+                stmt.query_map([dup_id], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for gid in dup_groups {
+                if !merged_group_ids.contains(&gid) {
+                    merged_group_ids.push(gid);
+                }
+            }
+            tx.execute("DELETE FROM contact_emails WHERE contact_id = ?1", [dup_id])?;
             tx.execute(
-                "DELETE FROM e2ee_sync_records WHERE record_key = ?1",
-                [format!("{}:{}", record_kinds::CONTACT, dup_id)],
+                "DELETE FROM contact_group_members WHERE contact_id = ?1",
+                [dup_id],
+            )?;
+            tx.execute("DELETE FROM contacts WHERE id = ?1", [dup_id])?;
+            // Mark the superseded record deleted locally so the stale remote copy
+            // is retired on the next sync instead of being re-applied.
+            tx.execute(
+                "UPDATE e2ee_sync_records SET deleted = 1, deleted_at_ms = ?1, dirty = 1
+                 WHERE record_key = ?2",
+                params![
+                    now_ms as i64,
+                    format!("{}:{}", record_kinds::CONTACT, dup_id)
+                ],
             )?;
         }
 
@@ -2602,13 +2753,13 @@ impl Storage {
                 book_id,
                 uid,
                 display_name,
-                payload.company.trim(),
-                payload.title.trim(),
-                payload.phone.trim(),
-                payload.notes.trim(),
-                i64::from(payload.is_starred),
+                &merged_company,
+                &merged_title,
+                &merged_phone,
+                &merged_notes,
+                i64::from(merged_is_starred),
                 source,
-                payload.vcard_extra.as_deref(),
+                vcard_extra.as_deref(),
                 now,
             ],
         )?;
@@ -2639,7 +2790,7 @@ impl Storage {
             "DELETE FROM contact_group_members WHERE contact_id = ?1",
             [&payload.id],
         )?;
-        for gid in &payload.group_ids {
+        for gid in &merged_group_ids {
             let group_exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM contact_groups WHERE id = ?1 AND book_id = ?2)",
                 params![gid, book_id],
@@ -2731,3 +2882,292 @@ impl Storage {
 /// Expose `LeaveOnServerPolicy` import check (keeps unused warnings away if needed).
 #[allow(dead_code)]
 fn _keep_types(_: (EwsConnectionConfig, LeaveOnServerPolicy, Pop3Connection)) {}
+
+#[cfg(test)]
+mod contact_sync_tests {
+    use super::*;
+    use crate::contacts::LOCAL_DEFAULT_BOOK_ID;
+    use tempfile::TempDir;
+
+    fn open() -> (TempDir, Storage) {
+        let directory = TempDir::new().unwrap();
+        let storage = Storage::open(directory.path()).unwrap();
+        (directory, storage)
+    }
+
+    fn payload(id: &str, display_name: &str, email: &str) -> SyncedContactPayload {
+        SyncedContactPayload {
+            id: id.into(),
+            uid: id.into(),
+            display_name: display_name.into(),
+            emails: vec![SyncedContactEmailPayload {
+                address: email.into(),
+                label: String::new(),
+                is_primary: true,
+            }],
+            company: String::new(),
+            title: String::new(),
+            phone: String::new(),
+            notes: String::new(),
+            is_starred: false,
+            source: "manual".into(),
+            group_ids: Vec::new(),
+            vcard_extra: None,
+        }
+    }
+
+    fn insert_local_contact(
+        storage: &Storage,
+        id: &str,
+        display_name: &str,
+        company: &str,
+        notes: &str,
+        is_starred: bool,
+        emails: &[(&str, bool)],
+    ) {
+        storage
+            .db
+            .execute(
+                "INSERT INTO contacts(
+                    id, book_id, uid, display_name, company, title, phone, notes,
+                    is_starred, source, vcard_extra, created_at, updated_at
+                 ) VALUES (?1, ?2, ?1, ?3, ?4, '', '', ?5, ?6, 'manual', '[\"BDAY:19900101\"]',
+                           '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
+                params![
+                    id,
+                    LOCAL_DEFAULT_BOOK_ID,
+                    display_name,
+                    company,
+                    notes,
+                    i64::from(is_starred)
+                ],
+            )
+            .unwrap();
+        for (position, (address, primary)) in emails.iter().enumerate() {
+            storage
+                .db
+                .execute(
+                    "INSERT INTO contact_emails(contact_id, book_id, address, label, is_primary, position)
+                     VALUES (?1, ?2, ?3, '', ?4, ?5)",
+                    params![id, LOCAL_DEFAULT_BOOK_ID, address, i64::from(*primary), position as i64],
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn synced_contact_merges_natural_key_collision_and_retires_old_record() {
+        let (_directory, mut storage) = open();
+        insert_local_contact(
+            &storage,
+            "old-id",
+            "本地名",
+            "本地公司",
+            "本地备注",
+            true,
+            &[("shared@example.test", true), ("extra@example.test", false)],
+        );
+        storage
+            .db
+            .execute(
+                "INSERT INTO contact_groups(id, book_id, name, sort_order, created_at, updated_at)
+                 VALUES ('g-1', ?1, 'Team', 0, '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
+                [LOCAL_DEFAULT_BOOK_ID],
+            )
+            .unwrap();
+        storage
+            .db
+            .execute(
+                "INSERT INTO contact_group_members(group_id, contact_id, book_id, added_at)
+                 VALUES ('g-1', 'old-id', ?1, '2026-12-17T00:00:00.000Z')",
+                [LOCAL_DEFAULT_BOOK_ID],
+            )
+            .unwrap();
+        storage
+            .db
+            .execute(
+                "INSERT INTO e2ee_sync_records(record_key, kind, record_id, hlc, deleted, deleted_at_ms, dirty)
+                 VALUES ('contact:old-id', 'contact', 'old-id', 'hlc-old', 0, NULL, 0)",
+                [],
+            )
+            .unwrap();
+
+        let incoming = payload("new-id", "远程名", "shared@example.test");
+        storage
+            .apply_synced_contact(&incoming, "2026-12-17T01:00:00.000Z")
+            .unwrap();
+
+        assert!(storage.get_contact("old-id").unwrap().is_none());
+        let merged = storage.get_contact("new-id").unwrap().unwrap();
+        assert_eq!(merged.display_name, "远程名");
+        assert_eq!(merged.company, "本地公司");
+        assert_eq!(merged.notes, "本地备注");
+        assert!(merged.is_starred);
+        assert_eq!(merged.group_ids, vec!["g-1".to_owned()]);
+        let addresses: Vec<&str> = merged
+            .emails
+            .iter()
+            .map(|email| email.address.as_str())
+            .collect();
+        assert_eq!(addresses, vec!["shared@example.test", "extra@example.test"]);
+        assert!(merged.emails[0].is_primary);
+        assert!(!merged.emails[1].is_primary);
+
+        let retired: (i64, i64, Option<i64>) = storage
+            .db
+            .query_row(
+                "SELECT deleted, dirty, deleted_at_ms FROM e2ee_sync_records WHERE record_key = 'contact:old-id'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(retired.0, 1);
+        assert_eq!(retired.1, 1);
+        assert!(retired.2.is_some());
+    }
+
+    #[test]
+    fn synced_contact_apply_is_idempotent_without_collision() {
+        let (_directory, mut storage) = open();
+        let incoming = payload("plain-id", "远程名", "plain@example.test");
+        storage
+            .apply_synced_contact(&incoming, "2026-12-17T01:00:00.000Z")
+            .unwrap();
+        storage
+            .apply_synced_contact(&incoming, "2026-12-17T02:00:00.000Z")
+            .unwrap();
+        let again = storage.get_contact("plain-id").unwrap().unwrap();
+        assert_eq!(again.display_name, "远程名");
+        assert_eq!(again.emails.len(), 1);
+        assert_eq!(again.emails[0].address, "plain@example.test");
+        assert!(again.emails[0].is_primary);
+    }
+
+    #[test]
+    fn synced_contact_group_merges_duplicate_names_and_members() {
+        let (_directory, mut storage) = open();
+        insert_local_contact(
+            &storage,
+            "c-1",
+            "张三",
+            "",
+            "",
+            false,
+            &[("zhang@example.test", true)],
+        );
+        storage
+            .db
+            .execute(
+                "INSERT INTO contact_groups(id, book_id, name, sort_order, created_at, updated_at)
+                 VALUES ('local-g', ?1, 'Team', 0, '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
+                [LOCAL_DEFAULT_BOOK_ID],
+            )
+            .unwrap();
+        storage
+            .db
+            .execute(
+                "INSERT INTO contact_group_members(group_id, contact_id, book_id, added_at)
+                 VALUES ('local-g', 'c-1', ?1, '2026-12-17T00:00:00.000Z')",
+                [LOCAL_DEFAULT_BOOK_ID],
+            )
+            .unwrap();
+        storage
+            .db
+            .execute(
+                "INSERT INTO e2ee_sync_records(record_key, kind, record_id, hlc, deleted, deleted_at_ms, dirty)
+                 VALUES ('contact_group:local-g', 'contact_group', 'local-g', 'hlc-old', 0, NULL, 0)",
+                [],
+            )
+            .unwrap();
+
+        storage
+            .apply_synced_contact_group(
+                &SyncedContactGroupPayload {
+                    id: "remote-g".into(),
+                    name: "team".into(),
+                    sort_order: 2,
+                },
+                "2026-12-17T01:00:00.000Z",
+            )
+            .unwrap();
+
+        let groups = storage.list_contact_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, "remote-g");
+        assert_eq!(groups[0].member_contact_ids, vec!["c-1".to_owned()]);
+        let stale: i64 = storage
+            .db
+            .query_row(
+                "SELECT count(*) FROM e2ee_sync_records WHERE record_key = 'contact_group:local-g'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale, 0);
+    }
+
+    #[test]
+    fn synced_contact_rejects_corrupt_or_oversized_payloads() {
+        let (_directory, mut storage) = open();
+        let base = payload("new-id", "远程名", "shared@example.test");
+
+        let mut too_many_emails = base.clone();
+        too_many_emails.emails = (0..=crate::contacts::MAX_CONTACT_EMAILS)
+            .map(|index| SyncedContactEmailPayload {
+                address: format!("person{index}@example.test"),
+                label: String::new(),
+                is_primary: index == 0,
+            })
+            .collect();
+        assert_eq!(
+            storage
+                .apply_synced_contact(&too_many_emails, "2026-12-17T01:00:00.000Z")
+                .unwrap_err()
+                .code,
+            ErrorCode::SyncCorruptData
+        );
+
+        let mut control_company = base.clone();
+        control_company.company = "Acme\u{0007}".into();
+        assert_eq!(
+            storage
+                .apply_synced_contact(&control_company, "2026-12-17T01:00:00.000Z")
+                .unwrap_err()
+                .code,
+            ErrorCode::SyncCorruptData
+        );
+
+        let mut oversized_notes = base.clone();
+        oversized_notes.notes = "n".repeat(crate::contacts::MAX_CONTACT_NOTES_CHARS + 1);
+        assert_eq!(
+            storage
+                .apply_synced_contact(&oversized_notes, "2026-12-17T01:00:00.000Z")
+                .unwrap_err()
+                .code,
+            ErrorCode::SyncCorruptData
+        );
+
+        let mut bad_extra = base.clone();
+        bad_extra.vcard_extra = Some("not json".into());
+        assert_eq!(
+            storage
+                .apply_synced_contact(&bad_extra, "2026-12-17T01:00:00.000Z")
+                .unwrap_err()
+                .code,
+            ErrorCode::SyncCorruptData
+        );
+
+        let mut oversized_extra = base;
+        oversized_extra.vcard_extra = Some(format!(
+            "[\"{}\"]",
+            "x".repeat(crate::contacts::MAX_VCARD_EXTRA_BYTES)
+        ));
+        assert_eq!(
+            storage
+                .apply_synced_contact(&oversized_extra, "2026-12-17T01:00:00.000Z")
+                .unwrap_err()
+                .code,
+            ErrorCode::SyncCorruptData
+        );
+    }
+}

@@ -1411,6 +1411,7 @@ impl MailxCore {
     }
 
     pub fn delete_contact(&self, id: &str) -> Result<bool, AppError> {
+        let id = id.trim();
         let deleted = self.accounts()?.delete_contact(id)?;
         if deleted {
             self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, id, true);
@@ -1439,6 +1440,7 @@ impl MailxCore {
     }
 
     pub fn delete_contact_group(&self, id: &str) -> Result<bool, AppError> {
+        let id = id.trim();
         let (deleted, affected_contacts) = self.accounts()?.delete_contact_group(id)?;
         if deleted {
             self.notify_e2ee_dirty(

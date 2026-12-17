@@ -1128,4 +1128,170 @@ mod tests {
         assert_eq!(prefilter("josé"), Contains("jos".into()));
         assert_eq!(prefilter("É"), All);
     }
+    #[test]
+    fn auto_save_sent_recipients_only_saves_eligible_user_draft_addresses() {
+        use std::sync::Arc;
+
+        use serde_json::json;
+        use tempfile::TempDir;
+        use uuid::Uuid;
+
+        use crate::accounts::sync_plan::tests::config;
+        use crate::drafts::types::DraftOrigin;
+        use crate::secrets::test_support::MemorySecrets;
+
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let mut account_config = config(json!({"kind": "direct"}));
+        account_config["emailAddress"] = json!("me@example.com");
+        service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": Uuid::new_v4().to_string(),
+                    "config": account_config,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+        // An already-saved address stays untouched.
+        service
+            .upsert_contact(UpsertContactInput {
+                id: None,
+                display_name: "旧联系人".into(),
+                emails: vec![crate::contacts::ContactEmailInput {
+                    address: "saved@example.org".into(),
+                    label: String::new(),
+                    is_primary: true,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        // A suppressed address (a past typo) is skipped.
+        service
+            .set_suggestion_suppression("typo@example.org", true)
+            .unwrap();
+
+        let draft = service
+            .draft_create(
+                serde_json::from_value(json!({
+                    "accountId": null,
+                    "to": [
+                        {"name": "新朋友", "address": "new@example.org"},
+                        {"name": "Saved", "address": "saved@example.org"},
+                        {"name": "Me", "address": "me@example.com"},
+                        {"name": null, "address": "noreply@example.org"},
+                        {"name": null, "address": "typo@example.org"}
+                    ],
+                    "cc": [{"name": null, "address": "cc@example.org"}],
+                    "bcc": [{"name": "密送", "address": "bcc@example.org"}],
+                    "subject": "Hi",
+                    "bodyHtml": "<p>Hi</p>",
+                    "clientMutationId": Uuid::new_v4().to_string(),
+                }))
+                .unwrap(),
+                "",
+                DraftOrigin::User,
+            )
+            .unwrap();
+
+        let created = service.auto_save_sent_draft_recipients(&draft.id).unwrap();
+        assert_eq!(created.len(), 3);
+        let mut by_address: HashMap<String, String> = HashMap::new();
+        for contact in service.list_contacts().unwrap() {
+            for email in contact.emails {
+                by_address.insert(email.address, contact.display_name.clone());
+            }
+        }
+        assert_eq!(
+            by_address.get("new@example.org").map(String::as_str),
+            Some("新朋友")
+        );
+        assert_eq!(
+            by_address.get("cc@example.org").map(String::as_str),
+            Some("cc")
+        );
+        assert_eq!(
+            by_address.get("bcc@example.org").map(String::as_str),
+            Some("密送")
+        );
+        assert!(!by_address.contains_key("me@example.com"));
+        assert!(!by_address.contains_key("noreply@example.org"));
+        assert!(!by_address.contains_key("typo@example.org"));
+        assert_eq!(
+            by_address.get("saved@example.org").map(String::as_str),
+            Some("旧联系人")
+        );
+
+        // A second run is idempotent, and a missing draft is a no-op.
+        assert!(
+            service
+                .auto_save_sent_draft_recipients(&draft.id)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            service
+                .auto_save_sent_draft_recipients("00000000-0000-4000-8000-000000000000")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(service.list_contacts().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn auto_save_ignores_mcp_and_ai_drafts() {
+        use std::sync::Arc;
+
+        use serde_json::json;
+        use tempfile::TempDir;
+        use uuid::Uuid;
+
+        use crate::accounts::sync_plan::tests::config;
+        use crate::drafts::types::DraftOrigin;
+        use crate::secrets::test_support::MemorySecrets;
+
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let mut account_config = config(json!({"kind": "direct"}));
+        account_config["emailAddress"] = json!("me@example.com");
+        service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": Uuid::new_v4().to_string(),
+                    "config": account_config,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+        for origin in [DraftOrigin::Mcp, DraftOrigin::Ai] {
+            let draft = service
+                .draft_create(
+                    serde_json::from_value(json!({
+                        "accountId": null,
+                        "to": [{"name": null, "address": "ai-sent@example.org"}],
+                        "cc": [],
+                        "bcc": [],
+                        "subject": "Hi",
+                        "bodyHtml": "<p>Hi</p>",
+                        "clientMutationId": Uuid::new_v4().to_string(),
+                    }))
+                    .unwrap(),
+                    "",
+                    origin,
+                )
+                .unwrap();
+            assert!(
+                service
+                    .auto_save_sent_draft_recipients(&draft.id)
+                    .unwrap()
+                    .is_empty(),
+                "{origin:?}"
+            );
+        }
+        assert!(service.list_contacts().unwrap().is_empty());
+    }
 }

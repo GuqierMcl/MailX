@@ -45,6 +45,7 @@ MailX 将**「人（Contact）」**与**「按邮箱地址生效的邮件规则�
 - **AI / MCP 工具**：
   - 既有 `mail_contacts`（MCP 侧 `mailx_mail_contacts`）升级为优先返回已保存联系人并继续对历史邮件候选严格执行 `AccountScope` 隔离；
   - 新增只读工具 `contacts_search`（MCP 侧 `mailx_contacts_search`，要求 `Action::MailRead`，纳入内置助手 `READ_TOOLS`），支持按姓名、邮箱、公司、职位、备注、星标或分组查询通讯录与分组。
+  - **范围说明**：已保存联系人与分组属于用户本机地址簿（`local-default`），不归属单个邮箱账号，因此返回时不做 `AccountScope` 过滤；基于邮件历史聚合的候选地址始终按调用方 `AccountScope` 隔离。
 
 ## 7. 界面与设置入口（批次 2 / 3）
 
