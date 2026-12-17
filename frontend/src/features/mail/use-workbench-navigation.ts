@@ -36,6 +36,7 @@ export function sameMailbox(a: Mailbox, b: Mailbox): boolean {
   if (a.kind !== b.kind) return false
   switch (a.kind) {
     case 'now':
+    case 'contacts':
       return true
     case 'unified':
       return b.kind === 'unified' && a.role === b.role
