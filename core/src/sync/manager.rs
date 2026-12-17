@@ -1834,19 +1834,14 @@ where
                 Err(SyncError::Imap(error)) => {
                     let is_rejected = matches!(error, ImapError::Rejected);
                     let usable = error.session_usable();
-                    // A transport or answer that cannot be used again: the
-                    // connection is the suspect, not the folder.
-                    let transient = matches!(
-                        error,
-                        ImapError::Protocol(_) | ImapError::Net(_) | ImapError::Timeout
-                    );
                     // Name the command that failed. A rejection remembers its own
                     // verb; any other unusable answer is remembered by the
-                    // session, so the report says which operation broke.
-                    let command = session
-                        .as_mut()
-                        .and_then(Session::take_rejected_command)
-                        .or_else(|| session.as_mut().and_then(Session::take_failed_command));
+                    // session, so the report says which operation broke. Clear
+                    // both so a stale verb cannot bleed into a later failure.
+                    let rejected_command =
+                        session.as_mut().and_then(Session::take_rejected_command);
+                    let failed_command = session.as_mut().and_then(Session::take_failed_command);
+                    let command = rejected_command.or(failed_command);
                     let outcome = if is_rejected {
                         Outcome::Transient(failure(
                             SyncFailureCode::FolderUnavailable,
@@ -1860,8 +1855,9 @@ where
                     // closed an idle session answers with something unusable.
                     // Replace the connection and read this folder once more
                     // before reporting a failure, so a hiccup on one folder does
-                    // not fail the whole account.
-                    if transient
+                    // not fail the whole account. Only transient outcomes retry;
+                    // a blocked one such as a rejected certificate is reported.
+                    if matches!(&outcome, Outcome::Transient(_))
                         && !usable
                         && !is_rejected
                         && attempts == 0
