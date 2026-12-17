@@ -623,6 +623,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 架构见[自建 Exchange](../architecture/exchange-ews.md)与[服务商兼容层](../architecture/provider-compatibility.md)。受控测试覆盖 OAuth 的 `id_token` 校验、租户互斥、以受信 IMAP 求证邮箱、会话生命周期与取消，以及 EWS 的 NTLM MIC、SPNEGO mechListMIC、TLS channel binding、SOAP 属性顺序、分页与循环父级、失败后不回退 IMAP。真实环境检查：
 
 - Outlook.com 个人账号与 Microsoft 365 租户：授权页与回调、登录得出的地址、IMAP / SMTP 收发与 IDLE、`smtp-mail.outlook.com` 与 `smtp.office365.com`、管理员批准或关闭 IMAP / SMTP 时的表现、`login_hint` / `prompt` 行为。
+- Outlook.com 个人账号与 Microsoft 365 的 Microsoft Graph 登录：发件箱中的邮件经 Graph 发出并转为已发送，不长期停在“等待发送”；令牌失效或被撤销后，发件箱列表以提醒色显示“等待发送”、详情显示需要重新登录的原因，重新登录后自动继续发送。自动测试覆盖 Graph 账号的发送前授权预检，以及经发送队列调用 `POST /me/sendMail` 后转为 `accepted`。
 - 令牌轮换与过期后的“重新登录”；Windows 凭据管理器中分条目存放的真实刷新令牌。
 - 自建 Exchange：真实服务器登录、收发、密送投递、已发送副本对账、EPA 组合、系统信任库中的企业 CA、TLS 终止代理、多前端拓扑与服务器重写 `Message-ID`。
 - EWS 固定 30 天起始窗口与每轮上限达到时的行为；达到上限时不能根据缺失项推断删除。

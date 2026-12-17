@@ -10,7 +10,7 @@ import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { formatFullTime, formatListTime, formatScheduledTime } from '@/features/mail/format'
 import { useMinuteClock } from '@/features/now/visit'
-import { copyStatusText, recipientsPreview, STATE_LABELS } from './outbox-text'
+import { copyStatusText, heldReason, recipientsPreview, STATE_LABELS } from './outbox-text'
 
 const LIST_DENSITY_STYLES: Record<ListDensity, { listGap: string; row: string; divider: string }> = {
   compact: { listGap: 'gap-0.5', row: 'gap-0.5 py-1.5', divider: 'mt-px' },
@@ -237,7 +237,8 @@ export function OutboxList({ items, loading, error, accounts, scopeAccount, scop
         const barTitle = account ? `${account.displayName} <${account.emailAddress}>` : undefined
         const showDivider = listDividers && index < items.length - 1
         const dividerHidden = showDivider && (item.id === selectedId || items[index + 1]?.id === selectedId)
-        const isScheduled = item.state === 'queued' && item.scheduledAt !== null && item.nextAttemptAt === null
+        const held = heldReason(item)
+        const isScheduled = item.state === 'queued' && item.scheduledAt !== null && item.nextAttemptAt === null && !held
         return (
           <Row key={item.id} selected={item.id === selectedId} listDensity={listDensity} showDivider={showDivider} dividerHidden={dividerHidden} barColor={mailboxLabel === 'bar' ? account?.color : null} barTitle={barTitle} onSelect={() => onSelect(item.id)}>
             <div className="flex w-full items-center gap-2">
@@ -252,7 +253,7 @@ export function OutboxList({ items, loading, error, accounts, scopeAccount, scop
                   <span>{t('composer:list.scheduledAt', { date: formatScheduledTime(item.scheduledAt!, now) })}</span>
                 </span>
               ) : (
-                <span className={cn('ml-auto text-xs font-medium', item.state === 'accepted' ? 'min-w-0 truncate' : 'shrink-0', STATE_TONE[item.state] ?? 'text-muted-foreground')}>
+                <span title={held ?? undefined} className={cn('ml-auto text-xs font-medium', item.state === 'accepted' ? 'min-w-0 truncate' : 'shrink-0', (held ? STATE_TONE.unknown : STATE_TONE[item.state]) ?? 'text-muted-foreground')}>
                   {STATE_LABELS[item.state]}{item.state === 'accepted' && ` · ${copyStatusText(item)}`}
                 </span>
               )}
