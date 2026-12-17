@@ -10,6 +10,7 @@
   "bodyNotCached": "邮件正文尚未下载，请先打开这封邮件。",
   "bodyFetchFailed": "无法下载完整邮件正文，请检查网络后重试。",
   "unsupported": "当前版本尚不支持此操作。",
+  "attachmentOpenFailed": "无法用系统默认程序打开这个附件，系统可能没有关联的应用。",
   "storageUnavailable": "无法读写本地数据，请检查可用空间与访问权限。",
   "storageIncompatible": "本地数据版本高于或与当前程序不兼容，原有数据已保留。若刚完成更新，请确认打开的是最新版 MailX（而非指向旧安装目录的快捷方式）。",
   "alreadyOpen": "此数据目录已由另一个 MailX 实例打开。",

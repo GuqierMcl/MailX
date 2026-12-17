@@ -16,7 +16,7 @@ import { t } from '@/i18n'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
-import { HeaderAttachmentButton, type SaveOneAttachment } from './attachment-list'
+import { HeaderAttachmentButton, type OpenOneAttachment, type SaveOneAttachment } from './attachment-list'
 import { PriorityMarkerSlot } from './blocked-sender-banner'
 import { displayName, distinctReplyTo, formatFullTime, formatListTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
@@ -127,6 +127,7 @@ export function MessageCardHeader({
   setImageDetailsSlot,
   attachmentsOverride,
   saveOneAttachment,
+  openOneAttachment,
   hideAttachmentButton = false,
   trailingActions,
 }: {
@@ -151,6 +152,7 @@ export function MessageCardHeader({
   setImageDetailsSlot: (el: HTMLSpanElement | null) => void
   attachmentsOverride?: AttachmentSummary[]
   saveOneAttachment?: SaveOneAttachment
+  openOneAttachment?: OpenOneAttachment
   hideAttachmentButton?: boolean
   trailingActions?: ReactNode
 }) {
@@ -253,6 +255,7 @@ export function MessageCardHeader({
                 emailId={summary.id}
                 attachments={headerAttachments}
                 saveOne={saveOneAttachment}
+                openOne={openOneAttachment}
               />
             </FailureBoundary>
           )}

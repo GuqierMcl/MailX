@@ -105,10 +105,35 @@ describe('attachment list', () => {
     const client = setup()
     await userEvent.click(screen.getByRole('button', { name: '打开附件 notes.txt' }))
     expect(client.openAttachment).toHaveBeenCalledTimes(1)
-    expect(client.openAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:3')
+    expect(client.openAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:3', { confirm: false })
     await userEvent.click(screen.getByText('notes.txt'))
     expect(client.openAttachment).toHaveBeenCalledTimes(2)
     expect(client.saveAttachment).not.toHaveBeenCalled()
+  })
+
+  it('asks before opening a file the default program could run', async () => {
+    const client = setup((mock) => {
+      mock.openAttachment
+        .mockResolvedValueOnce({ status: 'confirmationRequired', fileName: 'notes.txt', mimeType: 'text/plain', risk: 'script' })
+        .mockResolvedValueOnce({ status: 'opened', fileName: 'notes.txt' })
+    })
+    await userEvent.click(screen.getByRole('button', { name: '打开附件 notes.txt' }))
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('打开可执行附件？')
+    expect(client.openAttachment).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole('button', { name: '仍要打开' }))
+    await waitFor(() => expect(client.openAttachment).toHaveBeenCalledTimes(2))
+    expect(client.openAttachment).toHaveBeenLastCalledWith('mail-1', 'mail-1:3', { confirm: true })
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  })
+
+  it('opens nothing when the risk confirmation is cancelled', async () => {
+    const client = setup((mock) => mock.openAttachment.mockResolvedValue({
+      status: 'confirmationRequired', fileName: 'notes.txt', mimeType: 'text/plain', risk: 'binary',
+    }))
+    await userEvent.click(screen.getByRole('button', { name: '打开附件 notes.txt' }))
+    await userEvent.click(await screen.findByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(client.openAttachment).toHaveBeenCalledTimes(1)
   })
 
   it('reports a failed open like a failed save', async () => {

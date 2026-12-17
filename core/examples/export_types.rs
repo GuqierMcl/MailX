@@ -194,6 +194,7 @@ fn main() {
         NetworkRouteTestResult,
         SwipeAction,
         MailSettings,
+        AttachmentStorageSettings,
         MailProfile,
         ProfilesSettings,
         ProfilesSettingsPatch,

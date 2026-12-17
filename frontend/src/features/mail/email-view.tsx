@@ -607,6 +607,9 @@ function EmailCardContent({
               setImageDetailsSlot={setImageDetailsSlot}
               attachmentsOverride={decrypted ? toOpenPgpAttachmentSummaries(decrypted) : undefined}
               saveOneAttachment={decrypted ? (attachment, options) => props.client.saveOpenPgpAttachment(summary.id, Number(attachment.id), options) : undefined}
+              openOneAttachment={decrypted ? (attachment, options) => props.client.openOpenPgpAttachment
+                ? props.client.openOpenPgpAttachment(summary.id, Number(attachment.id), options)
+                : Promise.reject(new Error('unavailable')) : undefined}
               hideAttachmentButton={props.attachmentPosition === 'top'}
             />
 

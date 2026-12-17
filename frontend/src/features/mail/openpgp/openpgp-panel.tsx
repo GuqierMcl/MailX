@@ -129,6 +129,9 @@ export function DecryptedBody({ client, emailId, sender, message, attachmentDisp
       mode={attachmentDisplay}
       position={attachmentPosition}
       saveOne={(attachment, options) => client.saveOpenPgpAttachment(emailId, Number(attachment.id), options)}
+      openOne={(attachment, options) => client.openOpenPgpAttachment
+        ? client.openOpenPgpAttachment(emailId, Number(attachment.id), options)
+        : Promise.reject(new Error('unavailable'))}
     />
   ) : null
   return (

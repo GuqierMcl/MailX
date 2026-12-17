@@ -1665,6 +1665,49 @@ impl Default for MailSettings {
     }
 }
 
+/// Retention choices the settings page offers, in days. Any other stored value
+/// falls back to the default instead of being honoured.
+pub const ATTACHMENT_RETENTION_DAYS: [u32; 5] = [7, 30, 90, 180, 365];
+
+/// Copies opened through the default program are kept this long by default.
+pub const DEFAULT_ATTACHMENT_RETENTION_DAYS: u32 = 30;
+
+/// How long the local copies made by opening an attachment are kept, and
+/// whether they are protected from ordinary edits.
+///
+/// These copies are plaintext files in MailX's own data directory, including
+/// the decrypted attachments of an OpenPGP message. Automatic cleanup is on by
+/// default so they do not accumulate; turning it off keeps them indefinitely.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AttachmentStorageSettings {
+    /// Delete copies that outlived `retention_days`. When off, MailX never
+    /// removes an existing copy on its own; a manual cleanup still can.
+    pub auto_cleanup: bool,
+    /// Days a copy is kept after it was last opened successfully. One of
+    /// [`ATTACHMENT_RETENTION_DAYS`]; anything else is refused on input and
+    /// dropped on load.
+    #[ts(type = "number")]
+    pub retention_days: u32,
+    /// Mark copies read-only so ordinary edits cannot rewrite them. This is a
+    /// guard against mistakes, not a security boundary.
+    pub read_only: bool,
+}
+
+impl Default for AttachmentStorageSettings {
+    fn default() -> Self {
+        Self {
+            auto_cleanup: true,
+            retention_days: DEFAULT_ATTACHMENT_RETENTION_DAYS,
+            read_only: false,
+        }
+    }
+}
+
+fn valid_retention_days(days: u32) -> bool {
+    ATTACHMENT_RETENTION_DAYS.contains(&days)
+}
+
 fn deserialize_language<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
@@ -1718,6 +1761,8 @@ pub struct SettingsPatch {
     #[ts(optional)]
     pub mail: Option<MailSettings>,
     #[ts(optional)]
+    pub attachments: Option<AttachmentStorageSettings>,
+    #[ts(optional)]
     pub appearance: Option<AppearanceSettings>,
     #[ts(optional)]
     pub security: Option<SecuritySettings>,
@@ -1747,6 +1792,7 @@ pub struct AppSettings {
     pub general: GeneralSettings,
     pub network: NetworkSettings,
     pub mail: MailSettings,
+    pub attachments: AttachmentStorageSettings,
     pub appearance: AppearanceSettings,
     pub security: SecuritySettings,
     pub layout: LayoutSettings,
@@ -1807,6 +1853,9 @@ impl AppSettings {
         }
         if self.mail.sync_window == SyncWindow::Invalid {
             return Err(AppError::validation("mail.syncWindow"));
+        }
+        if !valid_retention_days(self.attachments.retention_days) {
+            return Err(AppError::validation("attachments.retentionDays"));
         }
         let appearance = self.appearance;
         if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
@@ -1883,6 +1932,7 @@ impl AppSettings {
             general: self.general,
             network: self.network.normalized()?,
             mail: self.mail,
+            attachments: self.attachments,
             security: self.security.normalized()?,
             layout,
             notifications,
@@ -1942,6 +1992,14 @@ impl AppSettings {
                     window => window,
                 },
                 ..self.mail
+            },
+            attachments: AttachmentStorageSettings {
+                retention_days: if valid_retention_days(self.attachments.retention_days) {
+                    self.attachments.retention_days
+                } else {
+                    DEFAULT_ATTACHMENT_RETENTION_DAYS
+                },
+                ..self.attachments
             },
             general: if valid_language(&self.general.language) {
                 GeneralSettings {
@@ -2270,6 +2328,9 @@ impl SettingsStore {
                 .network
                 .unwrap_or_else(|| state.settings.network.clone()),
             mail: patch.mail.unwrap_or_else(|| state.settings.mail.clone()),
+            attachments: patch
+                .attachments
+                .unwrap_or_else(|| state.settings.attachments.clone()),
             appearance: patch
                 .appearance
                 .unwrap_or_else(|| state.settings.appearance.clone()),
@@ -2735,6 +2796,28 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 }
             } else {
                 settings.remove("mail");
+            }
+        }
+        if let Some(attachments) = settings.get_mut("attachments") {
+            if let Some(attachments) = attachments.as_object_mut() {
+                for key in ["autoCleanup", "readOnly"] {
+                    if attachments
+                        .get(key)
+                        .is_some_and(|value| !value.is_boolean())
+                    {
+                        attachments.remove(key);
+                    }
+                }
+                if attachments.get("retentionDays").is_some_and(|value| {
+                    value
+                        .as_u64()
+                        .and_then(|days| u32::try_from(days).ok())
+                        .is_none_or(|days| !valid_retention_days(days))
+                }) {
+                    attachments.remove("retentionDays");
+                }
+            } else {
+                settings.remove("attachments");
             }
         }
         if let Some(security) = settings.get_mut("security") {

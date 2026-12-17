@@ -2820,6 +2820,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       usedDefaultDirectory: Boolean(!options?.prompt && settings.settings.general.downloadDirectory && !settings.settings.general.askDownloadLocation),
       fallbackFromMissingDirectory: false,
     }),
+    // The browser has no local attachment store: the settings pane shows where
+    // the desktop app would keep the copies, and nothing to clean up.
+    attachmentStorageInfo: async () => ({ directory: '', fileCount: 0, totalBytes: 0 }),
+    attachmentStorageCleanup: async () => ({ removed: 0, freedBytes: 0, skipped: 0 }),
+    attachmentStorageSync: async () => ({ applied: 0 }),
+    attachmentStorageReveal: async () => undefined,
     attachmentImagePreview: async () => new Uint8Array([
       137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222,
       0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0, 3, 1, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,

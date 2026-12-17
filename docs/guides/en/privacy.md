@@ -10,6 +10,7 @@ MailX has no mail server of its own. The desktop app stores mail and passwords o
 ## Kept on your computer
 
 - **Mail**: message lists, downloaded messages, drafts and attachments are stored locally. MailX does not encrypt these files itself, so protect your computer with a password. A POP3 mailbox downloads every message whole; whether the server keeps its copy is up to the setting you choose, and deleting the server copy leaves this device's copy in place.
+- **Copies of attachments you open directly**: opening an attachment with its default program keeps a copy in `opened-attachments` inside MailX's data folder, and for an encrypted message that copy is the **decrypted plaintext**. These are ordinary files covered by the retention window and automatic cleanup under Settings → Mail → Attachment storage (30 days by default, counted from the last open); read-only protection only reduces accidents. MailX does not encrypt them itself and OpenPGP encryption does not protect them: protect your computer with a password, enable disk encryption such as FileVault or BitLocker where available, and avoid keeping copies longer than you need.
 - **Passwords and keys**: kept in the system's own password store (macOS Keychain, Windows Credential Manager or the Secret Service on Linux) and never shown again.
 - **AI chats, email summaries and translations**: stored locally.
 

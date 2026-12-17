@@ -6,6 +6,7 @@ fn appearance(accent_color: &str, interface_font: &str) -> AppSettings {
         general: GeneralSettings::default(),
         network: NetworkSettings::default(),
         mail: MailSettings::default(),
+        attachments: AttachmentStorageSettings::default(),
         security: SecuritySettings::default(),
         layout: LayoutSettings::default(),
         notifications: NotificationSettings::default(),
@@ -824,6 +825,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
                 "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
+                "attachments": { "autoCleanup": true, "retentionDays": 30, "readOnly": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -4262,4 +4264,76 @@ fn network_settings_validate_repair_and_migrate_legacy_service_routes() {
         .unwrap();
     assert!(!repaired.recovered);
     assert_eq!(repaired.settings.network.route, DefaultNetworkRoute::System);
+}
+
+#[test]
+fn attachment_storage_defaults_on_old_files_and_persists_choices() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let defaults = store.get().unwrap().settings.attachments;
+    assert!(defaults.auto_cleanup);
+    assert_eq!(defaults.retention_days, DEFAULT_ATTACHMENT_RETENTION_DAYS);
+    assert!(!defaults.read_only);
+
+    let saved = store
+        .patch(
+            serde_json::from_value(serde_json::json!({
+                "attachments": { "autoCleanup": false, "retentionDays": 90, "readOnly": true }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        saved.settings.attachments,
+        AttachmentStorageSettings {
+            auto_cleanup: false,
+            retention_days: 90,
+            read_only: true,
+        }
+    );
+    let reloaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(reloaded.settings.attachments, saved.settings.attachments);
+}
+
+#[test]
+fn attachment_retention_outside_the_choices_is_rejected_and_repaired() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join(SETTINGS_FILE_NAME);
+    fs::write(
+        &path,
+        r#"{"version":1,"settings":{"attachments":{"autoCleanup":"yes","retentionDays":31,"readOnly":true}}}"#,
+    )
+    .unwrap();
+    let before = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!before.recovered);
+    // The unusable switch and window fall back; the valid switch is kept.
+    assert!(before.settings.attachments.auto_cleanup);
+    assert_eq!(
+        before.settings.attachments.retention_days,
+        DEFAULT_ATTACHMENT_RETENTION_DAYS
+    );
+    assert!(before.settings.attachments.read_only);
+
+    for value in [0, 1, 31, 366] {
+        let patch = serde_json::from_value(serde_json::json!({
+            "attachments": { "retentionDays": value }
+        }))
+        .unwrap();
+        let error = SettingsStore::open(directory.path())
+            .unwrap()
+            .patch(patch)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Validation, "{value}");
+        assert_eq!(
+            error.field.as_deref(),
+            Some("attachments.retentionDays"),
+            "{value}"
+        );
+    }
 }

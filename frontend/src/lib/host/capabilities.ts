@@ -22,6 +22,7 @@ export type Capability =
   | 'dispatchCopyVerificationCode'
   | 'inAppUpdate'
   | 'localFolders'
+  | 'attachmentStorage'
   | 'nativeMcpAgentSetup'
   | 'githubCliAuth'
 
@@ -49,6 +50,7 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   dispatchCopyVerificationCode: 'full',
   inAppUpdate: 'full',
   localFolders: 'full',
+  attachmentStorage: 'full',
   nativeMcpAgentSetup: 'full',
   githubCliAuth: 'full',
 }
@@ -72,6 +74,7 @@ const BROWSER: Record<Capability, CapabilityState> = {
   dispatchCopyVerificationCode: 'partial',
   inAppUpdate: 'none',
   localFolders: 'full',
+  attachmentStorage: 'none',
   nativeMcpAgentSetup: 'none',
   githubCliAuth: 'none',
 }

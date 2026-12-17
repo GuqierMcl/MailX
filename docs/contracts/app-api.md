@@ -129,7 +129,11 @@ type EmailPage = {
 | `copyBodyImageUrl({ emailId, documentToken, index })`（桌面可选） | `emails_copy_body_image_url`，`{ emailId, documentToken, index }`（仅 main 窗口） | `null`；仅从本地净化缓存解析指定远程图片槽位的原始 `http(s)` 地址并写入系统剪贴板，不发起网络请求（拦截占位块亦可用） |
 | `copyText(text)`（桌面可选） | `clipboard_write_text`，`{ text }`（仅 main 窗口） | `null`；将纯文本（非空且不超过 2 MiB）写入系统剪贴板 |
 | `attachmentImagePreview(emailId, attachmentId)`（桌面可选） | `attachments_preview_image`，`{ emailId, attachmentId }`（仅 main 窗口） | 经过栅格解码校验的静态 JPEG/PNG 图像二进制响应（`ArrayBuffer`），拒绝 SVG、HTML 与脚本伪装文件 |
-| `openAttachment(emailId, attachmentId)`（桌面可选） | `attachments_open`，`{ emailId, attachmentId }`（仅 main 窗口） | `null`；读取本地副本后写入 MailX 数据目录下 `opened-attachments` 内该附件的子文件夹，再用系统默认程序打开；可执行类型先确认，前端不传路径，解密附件不适用 |
+| `openAttachment(emailId, attachmentId, { confirm? })` / `openOpenPgpAttachment(emailId, index, { confirm? })`（桌面可选） | `attachments_open`，`{ emailId, attachmentId \| decryptedIndex, confirm }`（仅 main 窗口） | `{ status: 'opened', fileName }` 或 `{ status: 'confirmationRequired', fileName, mimeType, risk }`。读取本地副本后写入数据目录 `opened-attachments/<emailId>/<p:partIndex \| d:index>/<filename>`，再用系统默认程序打开：同一附件复用同一副本，不同邮件或解密附件的同名附件互不覆盖，前端不传路径。`confirmationRequired` 表示默认程序可能执行该文件（程序或脚本），此时尚未写盘也未打开，前端确认后带 `confirm: true` 再调用一次；取消则不写盘、不打开 |
+| `attachmentStorageInfo()`（桌面可选） | `attachment_storage_info`，`{}`（仅 main 窗口） | `{ directory, fileCount, totalBytes }`；`directory` 来自宿主数据目录，不接受前端路径 |
+| `attachmentStorageCleanup()`（桌面可选） | `attachment_storage_cleanup`，`{}`（仅 main 窗口） | `{ removed, freedBytes, skipped }`；只删除已超过保留期限的副本，被其他程序占用的跳过并留到下次 |
+| `attachmentStorageSync()`（桌面可选） | `attachment_storage_sync`，`{}`（仅 main 窗口） | `{ applied }`；把只读开关应用到已有副本，任何一个失败返回 `storageUnavailable` 而不是假装成功 |
+| `attachmentStorageReveal()`（桌面可选） | `attachment_storage_reveal`，`{}`（仅 main 窗口） | `null`；在系统文件管理器中打开副本目录 |
 | `requestLink(identity)` | `links_request`，`{ emailId, index, documentToken }` | null；旧编号兼容入口，生产模式拒绝 |
 | `openLink(grant)` | `links_open`，`{ emailId, index, documentToken, requestId }` | null |
 | `copyLink(identity)` | `links_copy`，`{ emailId, index, documentToken }` | null；仅主窗口可调用，按活跃文档令牌解析真实 http / https / mailto 地址并写入系统剪贴板 |
@@ -139,7 +143,8 @@ type EmailPage = {
 `EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number }`。
 `EmailDetail` 另含可选 `unsubscribe?: { webUrl: string | null, mailtoUrl: string | null } | null`，由核心从 `List-Unsubscribe` 信头提取并仅保留合法的明文 `http(s)://`（不含内嵌凭证）与带有效收件人的 `mailto:`；非法或缺失时省略。阅读区在发件人右侧展示轻量「退订」按钮，点击先弹窗展示目标域名与链接或退订邮箱，用户确认后经 `openExternalLink` 或应用内写信草稿执行，不发起静默后台请求。
 `bodyFailure` 为 null 或 `tooLarge | corrupt | stale | network | authentication | providerPolicy | protocol | storage`。`corrupt` 表示本机唯一真源（`authoritative`）邮件的本地原始 MIME 缺失或校验失败，属于不可联网重试的永久失败；`providerPolicy` 表示服务商以明确的安全策略信号拒绝访问，只保存固定原因，不保存服务端原文；已缓存正文仍可读取，瞬时失败下载由用户处理后手动重试。
-`AttachmentSummary` 包含 id、filename、mimeType、size、isInline；邮件未给出附件名时 filename 为空字符串，界面按当前语言显示占位名，核心不生成面向用户的文本；本轮不提供附件保存接口。
+`AttachmentSummary` 包含 id、filename、mimeType、size、isInline；邮件未给出附件名时 filename 为空字符串，界面按当前语言显示占位名，核心不生成面向用户的文本。
+附件本地副本设置：`AppSettings.attachments` 为 `{ autoCleanup, retentionDays, readOnly }`（默认 `true` / `30` / `false`）。`retentionDays` 只能取 7 / 30 / 90 / 180 / 365，其他值提交返回 `validation`（字段 `attachments.retentionDays`），手工编辑文件中的非法值加载时回到 30。生命周期以最后一次成功打开时间为准，不使用文件修改时间；`autoCleanup` 为 false 时不自动删除任何副本，手动清理仍只删除已过期的副本。只读保护只作用于副本文件，是防误操作而非加密，也不能阻止相同权限的程序读取或复制。旧设置文件缺少该节时补默认值，无数据库迁移。
 HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 正文界面自动选择格式：hasHtml 为 true 时显示隔离的 HTML，否则显示纯文本；不提供格式切换或“重新加载正文”按钮。缺失正文仍自动下载，下载失败时保留“重试”入口。

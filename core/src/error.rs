@@ -37,6 +37,9 @@ pub enum ErrorCode {
     TooManyAttachments,
     UnsupportedImage,
     Unsupported,
+    /// The system default program could not be asked to open the attachment:
+    /// no application is associated with the file type, or it could not start.
+    AttachmentOpenFailed,
     Network,
     Proxy,
     Tls,
@@ -221,6 +224,9 @@ impl AppError {
                 "不支持该图片，仅支持 PNG（含 APNG）、JPEG、GIF、WebP、AVIF、BMP 和 ICO 图片。"
             }
             ErrorCode::Unsupported => "当前版本尚不支持此认证方式。",
+            ErrorCode::AttachmentOpenFailed => {
+                "无法用系统默认程序打开这个附件，系统可能没有关联的应用。"
+            }
             ErrorCode::Network => "网络连接失败，请稍后重试。",
             ErrorCode::Proxy => "代理连接失败，请检查代理设置。",
             ErrorCode::Tls => "无法建立安全连接，请检查服务器的加密配置。",

@@ -2,7 +2,7 @@ import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { useCallback, useEffect, useRef } from 'react'
 import { useDebouncedCallback } from '@tanstack/react-pacer'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AppSettings, AssistantSettings, EmailSummarySettings, LayoutSettings, NetworkSettings, SecuritySettings, SettingsPatch, SettingsSnapshot, TranslationSettings } from '@/generated/accounts'
+import type { AppSettings, AssistantSettings, AttachmentStorageSettings, EmailSummarySettings, LayoutSettings, NetworkSettings, SecuritySettings, SettingsPatch, SettingsSnapshot, TranslationSettings } from '@/generated/accounts'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
@@ -87,6 +87,8 @@ export const DEFAULT_ASSISTANT: AssistantSettings = {
 /** The core ignores `consented` in a write; consent changes only through the assistant's own commands. */
 export const useUpdateAssistant = (client: MailxClient) => useSettingsSection(client, 'assistant', DEFAULT_ASSISTANT)
 export const useUpdateMailSettings = (client: MailxClient) => useSettingsSection(client, 'mail', DEFAULT_MAIL_SETTINGS, false)
+export const DEFAULT_ATTACHMENT_STORAGE: AttachmentStorageSettings = { autoCleanup: true, retentionDays: 30, readOnly: false }
+export const useUpdateAttachmentStorage = (client: MailxClient) => useSettingsSection(client, 'attachments', DEFAULT_ATTACHMENT_STORAGE, false)
 export const useUpdateGeneral = (client: MailxClient) => useSettingsSection(client, 'general', { language: 'system', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'now', downloadDirectory: null, askDownloadLocation: true }, false)
 
 export function usePickDownloadDirectory(client: MailxClient) {

@@ -4,6 +4,7 @@ mod action_items;
 mod app_menu;
 mod assistant;
 mod attachment_save;
+mod attachment_storage;
 mod auto_copy;
 mod autostart;
 mod badge;
@@ -353,6 +354,7 @@ fn main() {
             #[cfg(windows)]
             default_mail::repair_stale_registration_in_background();
             updater::start_scheduler(app.handle());
+            attachment_storage::schedule(app.handle());
             // Prepare the data directory before exposing business commands;
             // the task itself runs on Tauri's blocking pool.
             // Registered before initialization so the ready hook fires; the
@@ -493,6 +495,10 @@ fn main() {
             commands::attachments_save,
             commands::attachments_reveal,
             commands::attachments_open,
+            commands::attachment_storage_info,
+            commands::attachment_storage_cleanup,
+            commands::attachment_storage_sync,
+            commands::attachment_storage_reveal,
             commands::attachments_preview_image,
             commands::emails_preview_body_image,
             commands::emails_copy_body_image,

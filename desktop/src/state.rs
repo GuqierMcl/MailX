@@ -34,6 +34,8 @@ struct Inner {
     failed_hooks: Mutex<Vec<ReadyHook>>,
     attachment_reveals: crate::attachment_save::RevealStore,
     staged_backups: crate::attachment_save::RevealStore,
+    /// The copies of attachments opened with the system default program.
+    opened_attachments: Mutex<Option<Arc<mailx_core::OpenedAttachmentStore>>>,
 }
 
 type ReadyHook = Arc<dyn Fn() + Send + Sync>;
@@ -64,7 +66,30 @@ impl DesktopState {
             failed_hooks: Mutex::new(Vec::new()),
             attachment_reveals: crate::attachment_save::RevealStore::default(),
             staged_backups: crate::attachment_save::RevealStore::default(),
+            opened_attachments: Mutex::new(None),
         }))
+    }
+
+    /// The folder holding the copies of attachments opened directly, created on
+    /// first use. Only needs the data directory, so it stays available while the
+    /// core is still starting.
+    pub(crate) fn opened_attachments(
+        &self,
+    ) -> Result<Arc<mailx_core::OpenedAttachmentStore>, AppError> {
+        let mut slot = self
+            .0
+            .opened_attachments
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        if let Some(store) = slot.as_ref() {
+            return Ok(store.clone());
+        }
+        let directory = self.0.data_dir.as_ref().map_err(Clone::clone)?;
+        let store = Arc::new(mailx_core::OpenedAttachmentStore::new(
+            directory.join(mailx_core::OPENED_ATTACHMENTS_DIR),
+        ));
+        *slot = Some(store.clone());
+        Ok(store)
     }
 
     pub(crate) fn register_attachment_reveal(&self, path: PathBuf) -> String {

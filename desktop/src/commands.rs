@@ -1027,83 +1027,258 @@ struct AttachmentRevealArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AttachmentOpenArgs {
     email_id: String,
-    attachment_id: String,
+    /// A listed attachment of the stored message, or …
+    #[serde(default)]
+    attachment_id: Option<String>,
+    /// … an attachment of the decrypted OpenPGP message. Never both.
+    #[serde(default)]
+    decrypted_index: Option<u32>,
+    /// The user answered the risk confirmation for this attachment.
+    #[serde(default)]
+    confirm: bool,
 }
 
-/// Opens one attachment with the system default program. The bytes land in a
-/// host-owned `opened-attachments` folder inside the MailX data directory
-/// (never a user-chosen path), so a compromised page cannot aim `open_path`
-/// at arbitrary files. Each attachment gets its own folder, so two messages
-/// that both carry `report.pdf` never overwrite each other, and opening the
-/// same attachment again replaces its stable copy instead of accumulating
-/// numbered duplicates. Executable attachments ask before the system runs them.
+/// What one open request did.
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum AttachmentOpenOutcome {
+    Opened {
+        #[serde(rename = "fileName")]
+        file_name: String,
+    },
+    /// Handing this file to the default program could run code: the frontend
+    /// explains the risk and calls again with `confirm: true`.
+    ConfirmationRequired {
+        #[serde(rename = "fileName")]
+        file_name: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        risk: mailx_core::AttachmentRisk,
+    },
+}
+
+/// Opens one attachment with the system default program.
+///
+/// The webview names an attachment and nothing else: no path, directory or file
+/// name reaches the host, so a compromised page cannot aim `open_path` at
+/// arbitrary files. The copy lands in MailX's own `opened-attachments` folder,
+/// one folder per attachment, so two messages that both carry `report.pdf`
+/// never overwrite each other and the same attachment keeps one stable copy.
+/// The attachments of a decrypted OpenPGP message are read through the existing
+/// decryption API and keep a separate identity from the stored ones. A file the
+/// default program could execute is only opened once the frontend asked, and
+/// read-only protection never skips that confirmation.
 #[tauri::command]
 pub(crate) async fn attachments_open(
     window: WebviewWindow,
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
     request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    use crate::attachment_save::{
-        is_risky_attachment, prune_scratch_dirs, scratch_folder_name, write_replacing_in_dir,
-    };
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+) -> Result<ApiResult<AttachmentOpenOutcome>, ()> {
+    use mailx_core::{AttachmentCopyKey, StageRequest, attachment_part_index};
     use tauri_plugin_opener::OpenerExt;
     let args = authorize(&window, "attachments_open")
         .and_then(|_| parse::<AttachmentOpenArgs>(request.body()));
     let result = async {
         let args = args?;
         let core = state.core()?;
-        // Reads the local copy first; metadata is validated before any file is
-        // staged, so an unknown attachment never touches the filesystem.
-        let file = core
-            .attachment_content(args.email_id.clone(), args.attachment_id.clone())
-            .await?;
-        let folder = scratch_folder_name(&args.email_id, &args.attachment_id)
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-        // The default program would run an executable attachment, so the user
-        // confirms before anything is written or opened.
-        if is_risky_attachment(&file.info.file_name) {
-            let name = file.info.file_name.clone();
-            let (reply, answer) = std::sync::mpsc::sync_channel(1);
-            app.dialog()
-                .message(format!(
-                    "「{name}」是可执行文件，用系统默认程序打开会运行它。确定要继续吗？"
-                ))
-                .title("打开附件")
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "仍要打开".into(),
-                    "取消".into(),
-                ))
-                .show(move |confirmed| {
-                    let _ = reply.send(confirmed);
-                });
-            let confirmed =
-                tauri::async_runtime::spawn_blocking(move || answer.recv().unwrap_or(false))
-                    .await
-                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
-            if !confirmed {
-                return Ok(());
+        // The bytes are read before anything is staged, so an unknown
+        // attachment never touches the filesystem.
+        let (file, key) = match (args.attachment_id, args.decrypted_index) {
+            (Some(attachment_id), None) => {
+                let part = attachment_part_index(&args.email_id, &attachment_id)
+                    .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+                let file = core
+                    .attachment_content(args.email_id.clone(), attachment_id)
+                    .await?;
+                (file, AttachmentCopyKey::regular(&args.email_id, part)?)
             }
+            (None, Some(index)) => {
+                // Decrypts again from the stored raw message; a failure here
+                // leaves no plaintext behind because nothing was written yet.
+                let file = core
+                    .openpgp_decrypted_attachment(args.email_id.clone(), index)
+                    .await?;
+                (file, AttachmentCopyKey::decrypted(&args.email_id, index)?)
+            }
+            _ => return Err(AppError::validation("attachmentId")),
+        };
+        let risk =
+            mailx_core::attachment_risk(&file.info.file_name, &file.info.mime_type, &file.bytes);
+        if risk.is_risky() && !args.confirm {
+            return Ok(AttachmentOpenOutcome::ConfirmationRequired {
+                file_name: file.info.file_name,
+                mime_type: file.info.mime_type,
+                risk,
+            });
         }
-        let root = state.data_dir()?.join("opened-attachments");
-        let directory = root.join(folder);
+        let settings = state
+            .settings(|store| store.get())
+            .await?
+            .settings
+            .attachments;
+        let store = state.opened_attachments()?;
         let file_name = file.info.file_name;
+        let outcome_name = file_name.clone();
         let bytes = file.bytes;
-        let destination = tauri::async_runtime::spawn_blocking(move || {
-            std::fs::create_dir_all(&directory)
-                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-            let destination = write_replacing_in_dir(&directory, &file_name, &bytes)?;
-            // Keeps staged copies from growing without bound over months of use.
-            prune_scratch_dirs(&root, 20, std::time::Duration::from_secs(7 * 24 * 60 * 60));
-            Ok::<_, AppError>(destination)
+        let staged = tauri::async_runtime::spawn_blocking(move || {
+            store.stage(StageRequest {
+                key: &key,
+                file_name: &file_name,
+                bytes: &bytes,
+                read_only: settings.read_only,
+                opened_at: mailx_core::unix_now(),
+            })
         })
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))??;
         app.opener()
-            .open_path(destination.to_string_lossy().as_ref(), None::<&str>)
-            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))
+            .open_path(staged.path.to_string_lossy().as_ref(), None::<&str>)
+            .map_err(|_| AppError::new(ErrorCode::AttachmentOpenFailed))?;
+        Ok(AttachmentOpenOutcome::Opened {
+            file_name: outcome_name,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Where the opened copies are and how much room they take, for the settings
+/// page. The path is the host's own data directory, never a user choice.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AttachmentStorageInfo {
+    directory: String,
+    file_count: u64,
+    total_bytes: u64,
+}
+
+#[tauri::command]
+pub(crate) async fn attachment_storage_info(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<AttachmentStorageInfo>, ()> {
+    let args = authorize(&window, "attachment_storage_info")
+        .and_then(|_| parse::<EmptyArgs>(request.body()));
+    let result = async {
+        let _ = args?;
+        let store = state.opened_attachments()?;
+        let directory = store.root().to_string_lossy().into_owned();
+        let usage = tauri::async_runtime::spawn_blocking(move || store.usage())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        Ok(AttachmentStorageInfo {
+            directory,
+            file_count: usage.file_count,
+            total_bytes: usage.total_bytes,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AttachmentStorageCleanup {
+    removed: u64,
+    freed_bytes: u64,
+    skipped: u64,
+}
+
+/// Removes the copies that outlived the retention window right now. Works even
+/// when automatic cleanup is off: it only removes what the stored window
+/// already expired, and never forces a copy out early.
+#[tauri::command]
+pub(crate) async fn attachment_storage_cleanup(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<AttachmentStorageCleanup>, ()> {
+    let args = authorize(&window, "attachment_storage_cleanup")
+        .and_then(|_| parse::<EmptyArgs>(request.body()));
+    let result = async {
+        let _ = args?;
+        let days = state
+            .settings(|store| store.get())
+            .await?
+            .settings
+            .attachments
+            .retention_days;
+        let store = state.opened_attachments()?;
+        let report = tauri::async_runtime::spawn_blocking(move || {
+            store.cleanup(days, mailx_core::unix_now())
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        Ok(AttachmentStorageCleanup {
+            removed: report.removed,
+            freed_bytes: report.freed_bytes,
+            skipped: report.skipped,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Applies the read-only switch to the copies already on disk, which a settings
+/// change alone cannot reach. Reports a failure instead of claiming success.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AttachmentStorageSynced {
+    applied: u64,
+}
+
+#[tauri::command]
+pub(crate) async fn attachment_storage_sync(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<AttachmentStorageSynced>, ()> {
+    let args = authorize(&window, "attachment_storage_sync")
+        .and_then(|_| parse::<EmptyArgs>(request.body()));
+    let result = async {
+        let _ = args?;
+        let read_only = state
+            .settings(|store| store.get())
+            .await?
+            .settings
+            .attachments
+            .read_only;
+        let store = state.opened_attachments()?;
+        let applied =
+            tauri::async_runtime::spawn_blocking(move || store.apply_read_only(read_only))
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(AttachmentStorageSynced { applied })
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Shows the folder the copies live in, in the system file manager.
+#[tauri::command]
+pub(crate) async fn attachment_storage_reveal(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    use tauri_plugin_opener::OpenerExt;
+    let args = authorize(&window, "attachment_storage_reveal")
+        .and_then(|_| parse::<EmptyArgs>(request.body()));
+    let result = async {
+        let _ = args?;
+        let store = state.opened_attachments()?;
+        let directory = store.root().to_path_buf();
+        let create = directory.clone();
+        tauri::async_runtime::spawn_blocking(move || std::fs::create_dir_all(&create))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        app.opener()
+            .open_path(directory.to_string_lossy().as_ref(), None::<&str>)
+            .map_err(|_| AppError::new(ErrorCode::AttachmentOpenFailed))
     }
     .await;
     Ok(respond(result))

@@ -10,10 +10,11 @@ import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import type { AttachmentDisplay, AttachmentPosition, AttachmentSummary } from '@/generated/accounts'
 import { Spinner } from '@/components/ui/spinner'
-import { clientFailure, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { clientFailure, type AttachmentOpenOutcome, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/features/settings/settings-queries'
 import { formatSize } from './format'
+import { AttachmentOpenDialog, type PendingAttachmentOpen } from './attachment-open-dialog'
 import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
 import { ImageLightbox, type LightboxImageItem } from './image-lightbox'
 import { useBodyDownloadPercent } from './use-body-download-progress'
@@ -82,16 +83,21 @@ type PreviewAttachmentItem = LightboxImageItem & { attachment: AttachmentSummary
 /** Saves one listed attachment; `prompt` asks where even with a default folder. */
 export type SaveOneAttachment = (attachment: AttachmentSummary, options?: { prompt?: boolean }) => Promise<AttachmentSaveOutcome>
 
+/** Opens one listed attachment with the system default program. */
+export type OpenOneAttachment = (attachment: AttachmentSummary, options?: { confirm?: boolean }) => Promise<AttachmentOpenOutcome>
+
 function useAttachmentListActions({
   client,
   emailId,
   attachments,
   saveOne,
+  openOne,
 }: {
   client: MailxClient
   emailId: string
   attachments: AttachmentSummary[]
   saveOne?: SaveOneAttachment
+  openOne?: OpenOneAttachment
 }) {
   const settings = useSettings(client)
   const directSave = Boolean(
@@ -114,16 +120,37 @@ function useAttachmentListActions({
 
   const [save, setSave] = useSaveState()
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
+  const [pendingOpen, setPendingOpen] = useState<{ attachment: AttachmentSummary; risk: PendingAttachmentOpen } | null>(null)
 
   const loadAttachmentImage = useCallback(async (item: PreviewAttachmentItem) => {
     if (!client.attachmentImagePreview) throw new Error('unavailable')
     return client.attachmentImagePreview(emailId, item.attachment.id)
   }, [client, emailId])
 
-  const openAttachment = useCallback(async (attachmentId: string) => {
-    if (!client.openAttachment) throw new Error('unavailable')
-    await client.openAttachment(emailId, attachmentId)
-  }, [client, emailId])
+  /**
+   * Opens the attachment through the host. A file the default program could
+   * execute comes back as `confirmationRequired` and is only opened after the
+   * user answered; nothing has been written at that point.
+   */
+  const openAttachment = useCallback(async (attachment: AttachmentSummary, confirm = false) => {
+    const open = openOne ?? (client.openAttachment
+      ? (file: AttachmentSummary, options?: { confirm?: boolean }) => client.openAttachment!(emailId, file.id, options)
+      : undefined)
+    if (!open) throw new Error('unavailable')
+    const outcome = await open(attachment, { confirm })
+    if (outcome.status === 'confirmationRequired') {
+      setPendingOpen({
+        attachment,
+        risk: { fileName: outcome.fileName, mimeType: outcome.mimeType, risk: outcome.risk },
+      })
+    }
+  }, [client, emailId, openOne])
+
+  const confirmOpen = useCallback(async () => {
+    if (!pendingOpen) return
+    await openAttachment(pendingOpen.attachment, true)
+    setPendingOpen(null)
+  }, [openAttachment, pendingOpen])
 
   const saveFromLightbox = useCallback(async (item: PreviewAttachmentItem) => {
     try {
@@ -167,6 +194,9 @@ function useAttachmentListActions({
     setPreviewIndex,
     loadAttachmentImage,
     openAttachment,
+    pendingOpen,
+    confirmOpen,
+    dismissOpen: () => setPendingOpen(null),
     saveFromLightbox,
     pack,
     reveal,
@@ -175,7 +205,7 @@ function useAttachmentListActions({
   }
 }
 
-export function AttachmentList({ client, emailId, attachments, mode = 'full', position = 'bottom', className, saveOne }: {
+export function AttachmentList({ client, emailId, attachments, mode = 'full', position = 'bottom', className, saveOne, openOne }: {
   client: MailxClient
   emailId: string
   mode?: AttachmentDisplay
@@ -188,6 +218,8 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
    * The ZIP actions and image preview read the stored message, so they are left out.
    */
   saveOne?: SaveOneAttachment
+  /** Replaces the stored-message open, as for the files of a decrypted message. */
+  openOne?: OpenOneAttachment
 }) {
   useTranslation()
   const {
@@ -199,12 +231,15 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
     setPreviewIndex,
     loadAttachmentImage,
     openAttachment,
+    pendingOpen,
+    confirmOpen,
+    dismissOpen,
     saveFromLightbox,
     pack,
     reveal,
     openPreview,
     saveStored,
-  } = useAttachmentListActions({ client, emailId, attachments, saveOne })
+  } = useAttachmentListActions({ client, emailId, attachments, saveOne, openOne })
 
   const [expanded, setExpanded] = useState(false)
   const [selecting, setSelecting] = useState(false)
@@ -218,7 +253,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
     <ul className="flex flex-wrap gap-2">
       {listed.map((attachment) => {
         const canPreview = previewableImages.some((item) => item.id === attachment.id)
-        const canOpen = Boolean(client.openAttachment) && !saveOne
+        const canOpen = Boolean(openOne || client.openAttachment)
         return (
           <AttachmentItem
             key={attachment.id}
@@ -228,7 +263,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
             directSave={directSave}
             save={saveOne ?? saveStored}
             onPreview={canPreview ? () => openPreview(attachment.id) : undefined}
-            onOpen={canOpen ? () => openAttachment(attachment.id) : undefined}
+            onOpen={canOpen ? () => openAttachment(attachment) : undefined}
           />
         )
       })}
@@ -299,6 +334,11 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
           />
         </FailureBoundary>
       )}
+      <AttachmentOpenDialog
+        pending={pendingOpen?.risk ?? null}
+        onCancel={dismissOpen}
+        onConfirm={confirmOpen}
+      />
     </section>
   )
 }
@@ -312,12 +352,15 @@ export function HeaderAttachmentButton({
   emailId,
   attachments,
   saveOne,
+  openOne,
   className,
 }: {
   client: MailxClient
   emailId: string
   attachments: AttachmentSummary[]
   saveOne?: SaveOneAttachment
+  /** Replaces the stored-message open, as for the files of a decrypted message. */
+  openOne?: OpenOneAttachment
   className?: string
 }) {
   useTranslation()
@@ -330,12 +373,15 @@ export function HeaderAttachmentButton({
     setPreviewIndex,
     loadAttachmentImage,
     openAttachment,
+    pendingOpen,
+    confirmOpen,
+    dismissOpen,
     saveFromLightbox,
     pack,
     reveal,
     openPreview,
     saveStored,
-  } = useAttachmentListActions({ client, emailId, attachments, saveOne })
+  } = useAttachmentListActions({ client, emailId, attachments, saveOne, openOne })
   const [open, setOpen] = useState(false)
   const packPercent = useBodyDownloadPercent(client, emailId, save.kind === 'saving')
   const previewPercent = useBodyDownloadPercent(client, emailId, previewIndex !== null)
@@ -395,7 +441,7 @@ export function HeaderAttachmentButton({
           <ul className="flex max-h-72 flex-col gap-1.5 overflow-y-auto">
             {listed.map((attachment) => {
               const canPreview = previewableImages.some((item) => item.id === attachment.id)
-              const canOpen = Boolean(client.openAttachment) && !saveOne
+              const canOpen = Boolean(openOne || client.openAttachment)
               return (
                 <AttachmentItem
                   key={attachment.id}
@@ -409,7 +455,7 @@ export function HeaderAttachmentButton({
                     setOpen(false)
                     openPreview(attachment.id)
                   } : undefined}
-                  onOpen={canOpen ? () => openAttachment(attachment.id) : undefined}
+                  onOpen={canOpen ? () => openAttachment(attachment) : undefined}
                 />
               )
             })}
@@ -432,6 +478,11 @@ export function HeaderAttachmentButton({
           />
         </FailureBoundary>
       )}
+      <AttachmentOpenDialog
+        pending={pendingOpen?.risk ?? null}
+        onCancel={dismissOpen}
+        onConfirm={confirmOpen}
+      />
     </>
   )
 }

@@ -10,6 +10,7 @@
   "bodyNotCached": "The message body has not been downloaded. Open the message first.",
   "bodyFetchFailed": "Could not download the full message body. Check your connection and try again.",
   "unsupported": "This action is not supported in this version.",
+  "attachmentOpenFailed": "Could not open the attachment with its default app; none may be associated with this file type.",
   "storageUnavailable": "Cannot access local data. Check available space and permissions.",
   "storageIncompatible": "Local data was updated by a newer or incompatible version of MailX. Your data has been preserved — if you recently updated, make sure you launched the latest MailX rather than an old shortcut.",
   "alreadyOpen": "Another MailX instance is using this data directory.",

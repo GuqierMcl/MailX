@@ -261,6 +261,30 @@ export type AttachmentSaveOutcome =
   | { status: 'downloaded' }
   | { status: 'cancelled' }
 
+/**
+ * What happened when an attachment was opened with the system default program.
+ * `confirmationRequired` means the host judged that the default program could
+ * run code: nothing was written or opened yet.
+ */
+export type AttachmentOpenOutcome =
+  | { status: 'opened'; fileName: string }
+  | {
+      status: 'confirmationRequired'
+      fileName: string
+      mimeType: string
+      /** `binary` is a compiled program or installer, `script` something interpreted. */
+      risk: 'binary' | 'script'
+    }
+
+/** The folder holding the opened copies, as the host reports it. */
+export type AttachmentStorageInfo = { directory: string; fileCount: number; totalBytes: number }
+
+/** What one cleanup pass removed. `skipped` copies are in use elsewhere and retried later. */
+export type AttachmentStorageCleanup = { removed: number; freedBytes: number; skipped: number }
+
+/** How many existing copies took the read-only switch. */
+export type AttachmentStorageSync = { applied: number }
+
 export type OAuthDeviceCodePrompt = {
   userCode: string
   verificationUri: string
@@ -498,8 +522,18 @@ export interface MailxClient {
   saveAttachment(emailId: string, attachmentId: string, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Reveals a recently saved attachment in the system file manager using an opaque token. */
   revealSavedAttachment(token: string): Promise<void>
-  /** Main window. Opens one attachment with the system default program through a host-staged temp copy. */
-  openAttachment?(emailId: string, attachmentId: string): Promise<void>
+  /** Main window. Opens one attachment with the system default program through a host-staged copy. */
+  openAttachment?(emailId: string, attachmentId: string, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
+  /** Main window. The same, for an attachment of a decrypted OpenPGP message. */
+  openOpenPgpAttachment?(emailId: string, index: number, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
+  /** Main window. Where the opened copies are and how much room they take. */
+  attachmentStorageInfo?(): Promise<AttachmentStorageInfo>
+  /** Main window. Removes the copies that outlived the retention window now. */
+  attachmentStorageCleanup?(): Promise<AttachmentStorageCleanup>
+  /** Main window. Applies the read-only switch to the copies already on disk. */
+  attachmentStorageSync?(): Promise<AttachmentStorageSync>
+  /** Main window. Shows the folder the copies live in, in the system file manager. */
+  attachmentStorageReveal?(): Promise<void>
   /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
@@ -1001,6 +1035,26 @@ export function createDesktopClient(): MailxClient {
     return result.data
   }
 
+  /** Opens an attachment through the host's staged copy; the request never carries a path. */
+  async function openThroughHost(request: {
+    emailId: string
+    attachmentId?: string
+    decryptedIndex?: number
+    confirm: boolean
+  }): Promise<AttachmentOpenOutcome> {
+    if (!available) {
+      throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+    }
+    let result: ApiResult<AttachmentOpenOutcome>
+    try {
+      result = await invoke<ApiResult<AttachmentOpenOutcome>>('attachments_open', request)
+    } catch (cause) {
+      throw new MailxClientError(rawFailure(cause))
+    }
+    if (result?.ok === false) throw new MailxClientError(result.error)
+    return result.data
+  }
+
   function subscribe<T>(event: string, listener: (payload: T) => void): () => void {
     if (!available) return () => undefined
     let disposed = false
@@ -1040,16 +1094,16 @@ export function createDesktopClient(): MailxClient {
     saveAttachment: (emailId, attachmentId, options) =>
       call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentId, prompt: true } : { emailId, attachmentId }),
     revealSavedAttachment: (token) => call<void>('attachments_reveal', { token }),
-    async openAttachment(emailId, attachmentId) {
-      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
-      try {
-        const result = await invoke<ApiResult<void>>('attachments_open', { emailId, attachmentId })
-        if (result?.ok === false) throw new MailxClientError(result.error)
-      } catch (cause) {
-        if (cause instanceof MailxClientError) throw cause
-        throw new MailxClientError(rawFailure(cause))
-      }
+    async openAttachment(emailId, attachmentId, options) {
+      return openThroughHost({ emailId, attachmentId, confirm: options?.confirm ?? false })
     },
+    async openOpenPgpAttachment(emailId, index, options) {
+      return openThroughHost({ emailId, decryptedIndex: index, confirm: options?.confirm ?? false })
+    },
+    attachmentStorageInfo: () => call<AttachmentStorageInfo>('attachment_storage_info', {}),
+    attachmentStorageCleanup: () => call<AttachmentStorageCleanup>('attachment_storage_cleanup', {}),
+    attachmentStorageSync: () => call<AttachmentStorageSync>('attachment_storage_sync', {}),
+    attachmentStorageReveal: () => call<void>('attachment_storage_reveal', {}),
     async attachmentImagePreview(emailId, attachmentId) {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
       try {
