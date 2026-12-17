@@ -131,6 +131,7 @@ import { clearRemovedAccount } from './account-removal'
 import { useDesktopActions } from '@/features/lifecycle/use-desktop-actions'
 import { invokeAppMenuCommand, menuModalSelector, useAppMenuCommands } from '@/features/app-menu/commands'
 import { NowPage } from '@/features/now/now-page'
+import { ContactsWorkspace } from '@/features/contacts/contacts-workspace'
 import { OnboardingStage, type OnboardingAct, type OnboardingMode } from '@/features/onboarding/onboarding-stage'
 import { hasOnboardingPreviewParam, isOnboardingCompleted, markOnboardingCompleted } from '@/features/onboarding/onboarding-storage'
 import { AssistantChatProvider } from '@/features/ai/assistant-chat-provider'
@@ -2456,7 +2457,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           ? { context: { type: 'email', emailId: opened.id }, label: body.email?.summary.subject.trim() || t('mail:noSubject') }
           : null
   // The inline composer has its own AI button and the capsule would cover its attachments, so it steps aside.
-  const capsuleShown = assistant.usable && !nowPage && !assistantShown && layoutReady && !inlineShown
+  const capsuleShown = assistant.usable && !nowPage && activeMailbox.kind !== 'contacts' && !assistantShown && layoutReady && !inlineShown
   // What the capsule's suggestions may name: the sender of the open email, else of the newest unread one listed.
   const capsuleFacts = {
     sender: assistantView?.context.type === 'email'
@@ -2763,6 +2764,22 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : !layoutReady ? (
           // The saved list width is only read when the group mounts, so it waits for the settings.
           <div className="min-h-0 flex-1 bg-mail-list" />
+        ) : activeMailbox.kind === 'contacts' ? (
+          <ContactsWorkspace
+            client={client}
+            onComposeTo={(recipient) => {
+              const sanitized = sanitizeDraftRecipient(recipient)
+              if (!sanitized) return
+              void compose.compose({
+                accountId: selectedAccountId ?? undefined,
+                prefill: { to: [sanitized] },
+              })
+            }}
+            onViewContactMail={(person) => {
+              openContactView({ name: person.name, address: person.address })
+              if (oneAtATime) closeReader()
+            }}
+          />
         ) : (
         <ResizablePanelGroup
           orientation="horizontal"
@@ -3167,7 +3184,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         </ResizablePanelGroup>
         )}
         {/* The Now page has no reader to fold. */}
-        {accounts.length > 0 && !nowPage && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
+        {accounts.length > 0 && !nowPage && activeMailbox.kind !== 'contacts' && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
         {capsuleShown && <AssistantCapsule view={assistantView} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
       </ShellLayout>
       <DragOverlay dropAnimation={null}>

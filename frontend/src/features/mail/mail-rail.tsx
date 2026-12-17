@@ -20,6 +20,7 @@ import {
   SunriseIcon,
   Tag01Icon,
   UnavailableIcon,
+  UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import type { FolderRole } from '@/generated/accounts'
 import {
@@ -144,6 +145,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
       <RailItem icon={PencilEdit02Icon} label={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })} onClick={(event) => onCompose(openIntent(event))} />
       <div className="mt-3 flex flex-col items-center gap-1">
         <RailItem icon={SunriseIcon} label={t('mail:nowView')} active={mailbox.kind === 'now'} onClick={choose({ kind: 'now' })} />
+        <RailItem icon={UserMultiple02Icon} label={t('mail:contactsView')} active={mailbox.kind === 'contacts'} onClick={choose({ kind: 'contacts' })} />
         {onMarkScopeRead ? (
           <FolderContextMenu
             label={t('mail:inbox')}

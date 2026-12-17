@@ -21,6 +21,7 @@ MailX 是开源免费的邮件工作台，支持 macOS、Windows 和 Linux。你
 - [添加邮箱](/zh-CN/docs/add-account/)：接入你的常用邮箱，包括怎么获取授权码或应用专用密码。
 - [看信与整理](/zh-CN/docs/reading/)：认识“此刻”页、统一收件箱、按日期分组、验证码一键复制和搜索。
 - [写信与发送](/zh-CN/docs/writing/)：写信、插图与附件、草稿、撤销发送和发件箱。
+- [联系人与通讯录](/zh-CN/docs/contacts/)：管理本地联系人、往来联系人、分组、vCard 导入导出与自动加入收件人。
 - [翻译邮件](/zh-CN/docs/translation/)：就地翻译外文邮件，排版不变，随时切回原文。
 - [使用 AI 助手](/zh-CN/docs/ai/)：接入 AI 服务商或本机模型，帮你找邮件、总结长信、辅助写信。
 - [自托管 MailX Server](/zh-CN/docs/self-hosting/)：运行浏览器工作台，配置 HTTPS 并备份实例。

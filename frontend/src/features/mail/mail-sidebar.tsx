@@ -39,6 +39,7 @@ import {
   UnavailableIcon,
   ViewIcon,
   ViewOffSlashIcon,
+  UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import type { Account, AccountSyncState, Folder, FolderRole, MailTag, SyncFailure } from '@/generated/accounts'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -757,6 +758,12 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
             <SidebarMenuButton isActive={mailbox.kind === 'now'} onClick={() => onSelect({ kind: 'now' })}>
               <HugeiconsIcon icon={SunriseIcon} />
               <span>{t('mail:nowView')}</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton isActive={mailbox.kind === 'contacts'} onClick={() => onSelect({ kind: 'contacts' })}>
+              <HugeiconsIcon icon={UserMultiple02Icon} />
+              <span>{t('mail:contactsView')}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

@@ -33,6 +33,8 @@ MailX adds two safeguards against sending by mistake:
 1. **Second-click confirmation**: double-check the recipients, sending mailbox and attachments, then confirm on the second click.
 2. **Undo send**: under **Settings → Sending**, set a **5, 10, 20 or 30 second** delay (off by default) so you can cancel before the message leaves your computer.
 
+Under **Settings → Sending** you can also turn on **Automatically add new recipients to contacts after sending** (off by default). When enabled, new recipients you entered in the composer are saved to your local address book once the countdown ends and delivery actually begins (your own addresses and `noreply`-style addresses are skipped); undoing the send writes nothing. While it is off, composing to a new address shows a non-blocking hint under the header with **Turn on** and **Don't show again** choices. Mail sent by AI or external tools never triggers the automatic save.
+
 :::caution
 Undo only works while a message is still waiting in the local queue. Once your mail server accepts the message, it cannot be recalled.
 :::
