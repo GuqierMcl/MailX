@@ -4,7 +4,9 @@ mod append;
 mod esearch;
 pub(crate) use append::SentCopySearch;
 mod body;
-pub(crate) use body::{BodyProgress, BodyProgressSink, ContentFetchError, FetchedBody};
+pub(crate) use body::{
+    AttachmentDownloadPolicy, BodyProgress, BodyProgressSink, ContentFetchError, FetchedBody,
+};
 mod idle;
 #[cfg(test)]
 mod peer;

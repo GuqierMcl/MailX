@@ -1150,6 +1150,69 @@ async fn partial_to_full_upgrade_preserves_live_bindings_and_cached_translations
 }
 
 #[tokio::test]
+async fn local_attachment_reads_keep_partial_bodies_partial_when_the_part_is_present() {
+    let partial_raw = b"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n\
+         --outer\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n\
+         --outer\r\nContent-Type: application/pdf; name=\"small.pdf\"\r\n\
+         Content-Disposition: attachment; filename=\"small.pdf\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n\
+         --outer\r\nContent-Type: application/pdf; name=\"big.pdf\"\r\n\
+         Content-Disposition: attachment; filename=\"big.pdf\"\r\n\
+         X-MailX-Deferred-Attachment: 20480\r\n\r\n\
+         --outer--\r\n"
+        .to_vec();
+    let (_directory, core, ids, db) = fixture(&[&partial_raw]);
+    db.execute(
+        "UPDATE message_bodies SET is_partial = 1 WHERE message_id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    let detail = core.get_email(&ids[0]).unwrap();
+    let small = detail
+        .attachments
+        .iter()
+        .find(|attachment| attachment.filename == "small.pdf")
+        .unwrap()
+        .id
+        .clone();
+    let big = detail
+        .attachments
+        .iter()
+        .find(|attachment| attachment.filename == "big.pdf")
+        .unwrap()
+        .id
+        .clone();
+
+    let local = core
+        .attachment_content_if_local(ids[0].clone(), small.clone())
+        .await
+        .unwrap()
+        .expect("small attachment is already in the partial body");
+    assert_eq!(local.bytes, b"hello");
+    assert!(
+        core.attachment_content_if_local(ids[0].clone(), big)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Opening a present attachment reads it without upgrading the partial body.
+    let opened = core
+        .attachment_content(ids[0].clone(), small)
+        .await
+        .unwrap();
+    assert_eq!(opened.bytes, b"hello");
+    let still_partial: i64 = db
+        .query_row(
+            "SELECT is_partial FROM message_bodies WHERE message_id = ?1",
+            [&ids[0]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(still_partial, 1);
+}
+
+#[tokio::test]
 async fn body_remote_image_url_reads_cached_slot_without_network_and_checks_bounds() {
     let raw_a = concat!(
         "MIME-Version: 1.0\r\n",

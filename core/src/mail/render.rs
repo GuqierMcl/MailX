@@ -301,6 +301,27 @@ pub(crate) fn inline_image_at(raw: &[u8], part_index: usize) -> Result<InlineIma
     images::validate(part_bytes(entity.part), &mime_type(entity.part))
 }
 
+/// True when the part is a placeholder for an attachment a partial body fetch
+/// deferred to the server. Opening it is the only case that needs the full body.
+pub(crate) fn attachment_is_deferred(raw: &[u8], part_index: usize) -> Result<bool, RenderError> {
+    let message = parse(raw)?;
+    let entities = entities(&message)?;
+    let entity = entities
+        .into_iter()
+        .find(|entity| entity.index == part_index)
+        .ok_or(RenderError::MissingPart)?;
+    Ok(part_bytes(entity.part).is_empty()
+        && entity
+            .part
+            .content_disposition()
+            .is_some_and(|value| value.ctype().eq_ignore_ascii_case("attachment"))
+        && entity.part.headers().iter().any(|header| {
+            header
+                .name()
+                .eq_ignore_ascii_case("X-MailX-Deferred-Attachment")
+        }))
+}
+
 /// The decoded bytes of one listed attachment (see `RenderedPart::is_inline`).
 pub struct AttachmentContent {
     pub bytes: Vec<u8>,

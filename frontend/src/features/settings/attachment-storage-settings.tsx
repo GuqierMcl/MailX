@@ -20,6 +20,17 @@ import {
 /** The retention choices the host accepts; anything else is refused. */
 const RETENTION_DAYS = [7, 30, 90, 180, 365]
 
+/** The automatic download size choices the host accepts, in bytes. */
+const AUTO_DOWNLOAD_BYTES = [
+  1 * 1024 * 1024,
+  5 * 1024 * 1024,
+  10 * 1024 * 1024,
+  20 * 1024 * 1024,
+  50 * 1024 * 1024,
+  100 * 1024 * 1024,
+  200 * 1024 * 1024,
+]
+
 /**
  * Attachment storage rows, shown inside Settings → Mail → Receiving next to the
  * display settings. The copies MailX makes when an attachment is opened are
@@ -51,6 +62,12 @@ export function AttachmentStorageSettingsRows({ client }: { client: MailxClient 
   const dayOptions: Record<string, string> = Object.fromEntries(
     RETENTION_DAYS.map((days) => [String(days), t('attachmentStorageDays', { count: days })]),
   )
+  const sizeOptions: Record<string, string> = Object.fromEntries(
+    AUTO_DOWNLOAD_BYTES.map((bytes) => [
+      String(bytes),
+      t('attachmentStorageAutoDownloadSizeOption', { size: formatSize(bytes) }),
+    ]),
+  )
   // Only the desktop shell keeps copies on disk.
   const local = supports('attachmentStorage')
   const available = Boolean(settings.data)
@@ -58,17 +75,16 @@ export function AttachmentStorageSettingsRows({ client }: { client: MailxClient 
   // The folder actually in use: the host resolves the default location.
   const currentDirectory = info?.directory ?? stored.directory ?? ''
 
-  // The host applies a changed read-only switch to the copies already on disk;
-  // a settings write alone cannot reach them.
-  const change = async (patch: { autoCleanup?: boolean; retentionDays?: number; readOnly?: boolean }) => {
+  const change = async (patch: {
+    autoCleanup?: boolean
+    retentionDays?: number
+    autoDownload?: boolean
+    autoDownloadMaxBytes?: number
+  }) => {
     setNotice(null)
     setBusy(true)
     try {
       await update.mutateAsync(patch)
-      if (patch.readOnly !== undefined && client.attachmentStorageSync) {
-        const synced = await client.attachmentStorageSync()
-        setNotice(t('attachmentStorageReadOnlyApplied', { count: synced.applied }))
-      }
     } catch {
       // SettingsSaveError below explains a failed write.
     } finally {
@@ -153,11 +169,24 @@ export function AttachmentStorageSettingsRows({ client }: { client: MailxClient 
         ))}</SelectContent>
       </Select>
     </SettingsRow>
-    <SettingsRow label={t('attachmentStorageReadOnly')} description={t('attachmentStorageReadOnlyHint')} htmlFor="attachments.readOnly">
-      <Switch id="attachments.readOnly" checked={stored.readOnly} disabled={!available || busy}
-        onCheckedChange={(readOnly) => void change({ readOnly })} />
+    <SettingsRow label={t('attachmentStorageAutoDownload')} description={t('attachmentStorageAutoDownloadHint')} htmlFor="attachments.autoDownload">
+      <Switch id="attachments.autoDownload" checked={stored.autoDownload} disabled={!available || busy}
+        onCheckedChange={(autoDownload) => void change({ autoDownload })} />
     </SettingsRow>
-    <SettingsSaveError update={update} fields={['autoCleanup', 'retentionDays', 'readOnly', 'directory']} />
+    <SettingsRow label={t('attachmentStorageAutoDownloadSize')} description={t('attachmentStorageAutoDownloadSizeHint')} htmlFor="attachments.autoDownloadMaxBytes">
+      <Select value={String(stored.autoDownloadMaxBytes)} items={sizeOptions}
+        disabled={!available || busy || !stored.autoDownload}
+        onValueChange={(value) => { if (value) void change({ autoDownloadMaxBytes: Number(value) }) }}>
+        <SelectTrigger id="attachments.autoDownloadMaxBytes" aria-label={t('attachmentStorageAutoDownloadSize')} className="w-40"><SelectValue /></SelectTrigger>
+        <SelectContent>{AUTO_DOWNLOAD_BYTES.map((bytes) => (
+          <SelectItem key={bytes} value={String(bytes)}>{sizeOptions[String(bytes)]}</SelectItem>
+        ))}</SelectContent>
+      </Select>
+    </SettingsRow>
+    <SettingsRow label={t('attachmentStorageReadOnly')} description={t('attachmentStorageReadOnlyHint')}>
+      <span className="text-xs text-muted-foreground">{t('attachmentStorageReadOnlyAlwaysOn')}</span>
+    </SettingsRow>
+    <SettingsSaveError update={update} fields={['autoCleanup', 'retentionDays', 'autoDownload', 'autoDownloadMaxBytes', 'directory']} />
     {local && <>
       <SettingsRow
         label={t('attachmentStorageDirectory')}

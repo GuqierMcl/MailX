@@ -1492,6 +1492,16 @@ impl MailxCore {
         self.bodies.set_prefetch_enabled(enabled, revision)
     }
 
+    /// Sets which attachments a partial body fetch downloads automatically.
+    pub fn set_attachment_auto_download(
+        &self,
+        enabled: bool,
+        max_bytes: u64,
+        _revision: u64,
+    ) -> Result<bool, AppError> {
+        self.bodies.set_attachment_policy(enabled, max_bytes)
+    }
+
     /// Warm up to two nearby uncached bodies in each direction when a reusable
     /// same-folder IMAP session is already open.
     pub fn request_neighbor_prefetch(

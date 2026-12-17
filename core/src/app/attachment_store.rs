@@ -130,8 +130,8 @@ fn split_stem_ext(file_name: &str) -> (&str, &str) {
 }
 
 /// What the store remembers about one copy. Only what the retention window
-/// needs: where it is, when it was last opened, how big it was, whether it is
-/// protected.
+/// and protected reuse need: where it is, when it was last opened, how big it
+/// was, what type it claimed, and whether it is protected.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CopyRecord {
@@ -139,6 +139,8 @@ struct CopyRecord {
     last_opened_at: i64,
     size: u64,
     read_only: bool,
+    #[serde(default)]
+    mime_type: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -153,6 +155,7 @@ struct IndexFile {
 pub struct StageRequest<'a> {
     pub key: &'a AttachmentCopyKey,
     pub file_name: &'a str,
+    pub mime_type: &'a str,
     pub bytes: &'a [u8],
     /// Mark the copy read-only once it is written.
     pub read_only: bool,
@@ -165,6 +168,15 @@ pub struct StageRequest<'a> {
 pub struct StagedCopy {
     pub path: PathBuf,
     pub reused: bool,
+}
+
+/// An existing local copy whose read-only protection is still in effect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtectedCopy {
+    pub path: PathBuf,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size: u64,
 }
 
 /// What one cleanup pass did.
@@ -231,18 +243,13 @@ impl OpenedAttachmentStore {
         let mut guard = self.index.lock().map_err(|_| internal_error())?;
         let index = self.load(&mut guard);
         let entry_key = request.key.relative_dir();
-        let reusable = index
-            .entries
-            .get(&entry_key)
-            .is_some_and(|record| is_intact(&destination, record, request.bytes.len()));
+        // A copy that was meant to be protected but is no longer read-only may
+        // have been changed while unprotected, so fresh bytes replace it.
+        let reusable = index.entries.get(&entry_key).is_some_and(|record| {
+            is_intact(&destination, record, request.bytes.len())
+                && (!request.read_only || (record.read_only && reusable_read_only(&destination)))
+        });
         let path = if reusable {
-            // The settings may have changed since the copy was written, so the
-            // protection state is brought in line before the file is reused.
-            if reusable_read_only(&destination) != request.read_only
-                && set_read_only(&destination, request.read_only).is_err()
-            {
-                return Err(storage_error());
-            }
             destination
         } else {
             match write_copy(
@@ -267,6 +274,7 @@ impl OpenedAttachmentStore {
                 last_opened_at: request.opened_at,
                 size: request.bytes.len() as u64,
                 read_only: reusable_read_only(&path),
+                mime_type: request.mime_type.to_owned(),
             },
         );
         if let Err(error) = self.save(&index) {
@@ -281,6 +289,48 @@ impl OpenedAttachmentStore {
             path,
             reused: reusable,
         })
+    }
+
+    /// An existing copy that still has its read-only protection in effect and
+    /// matches the recorded size. Opening it can skip downloading the attachment
+    /// again; when protection was cleared or the file changed, returns `None`
+    /// so the caller fetches fresh bytes and restores protection.
+    pub fn protected_copy(&self, key: &AttachmentCopyKey) -> Option<ProtectedCopy> {
+        let mut guard = self.index.lock().ok()?;
+        let index = self.load(&mut guard);
+        let record = index.entries.get(&key.relative_dir())?;
+        if !record.read_only {
+            return None;
+        }
+        let path = key.directory(&self.root).join(&record.file_name);
+        let metadata = fs::symlink_metadata(&path).ok()?;
+        if !metadata.file_type().is_file()
+            || metadata.len() != record.size
+            || !reusable_read_only(&path)
+        {
+            return None;
+        }
+        Some(ProtectedCopy {
+            path,
+            file_name: record.file_name.clone(),
+            mime_type: if record.mime_type.is_empty() {
+                "application/octet-stream".to_owned()
+            } else {
+                record.mime_type.clone()
+            },
+            size: record.size,
+        })
+    }
+
+    /// Moves the retention deadline forward after an existing copy was opened.
+    pub fn mark_opened(&self, key: &AttachmentCopyKey, opened_at: i64) -> Result<(), AppError> {
+        let mut guard = self.index.lock().map_err(|_| internal_error())?;
+        let index = self.load(&mut guard);
+        let Some(record) = index.entries.get_mut(&key.relative_dir()) else {
+            return Ok(());
+        };
+        record.last_opened_at = opened_at;
+        self.save(index)
     }
 
     /// Removes every copy whose retention window passed, plus stale duplicates
@@ -686,6 +736,7 @@ mod tests {
             .stage(StageRequest {
                 key: &AttachmentCopyKey::regular(email, part).unwrap(),
                 file_name: "report.pdf",
+                mime_type: "application/pdf",
                 bytes,
                 read_only: false,
                 opened_at: 1_000,
@@ -715,6 +766,7 @@ mod tests {
             .stage(StageRequest {
                 key: &AttachmentCopyKey::decrypted(EMAIL_A, 1).unwrap(),
                 file_name: "report.pdf",
+                mime_type: "application/pdf",
                 bytes: b"decrypted",
                 read_only: false,
                 opened_at: 1_000,
@@ -734,6 +786,7 @@ mod tests {
             .stage(StageRequest {
                 key: &AttachmentCopyKey::regular(EMAIL_A, 1).unwrap(),
                 file_name: "report.pdf",
+                mime_type: "application/pdf",
                 bytes: b"one",
                 read_only: false,
                 opened_at: 2_000,
@@ -763,6 +816,7 @@ mod tests {
                     .stage(StageRequest {
                         key: &AttachmentCopyKey::regular(EMAIL_A, 1).unwrap(),
                         file_name: name,
+                        mime_type: "application/pdf",
                         bytes: b"x",
                         read_only: false,
                         opened_at: 1_000,
@@ -785,6 +839,7 @@ mod tests {
             .stage(StageRequest {
                 key: &AttachmentCopyKey::regular(EMAIL_B, 1).unwrap(),
                 file_name: "report.pdf",
+                mime_type: "application/pdf",
                 bytes: b"recent",
                 read_only: false,
                 opened_at: 40 * SECONDS_PER_DAY,
@@ -816,6 +871,7 @@ mod tests {
             .stage(StageRequest {
                 key: &AttachmentCopyKey::regular(EMAIL_A, 1).unwrap(),
                 file_name: "report.pdf",
+                mime_type: "application/pdf",
                 bytes: b"one",
                 read_only: false,
                 opened_at: 30 * SECONDS_PER_DAY,
@@ -835,6 +891,7 @@ mod tests {
             .stage(StageRequest {
                 key: &AttachmentCopyKey::regular(EMAIL_A, 1).unwrap(),
                 file_name: "report.pdf",
+                mime_type: "application/pdf",
                 bytes: b"one",
                 read_only: true,
                 opened_at: 1_000,
@@ -856,7 +913,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_reused_copy_follows_the_current_read_only_setting() {
+    fn an_unprotected_copy_is_rewritten_when_protection_is_requested() {
         use std::os::unix::fs::PermissionsExt;
         let (_directory, store) = store();
         let copy = stage_regular(&store, EMAIL_A, 1, b"one");
@@ -869,14 +926,47 @@ mod tests {
             .stage(StageRequest {
                 key: &AttachmentCopyKey::regular(EMAIL_A, 1).unwrap(),
                 file_name: "report.pdf",
-                bytes: b"one",
+                mime_type: "application/pdf",
+                bytes: b"fresh",
                 read_only: true,
                 opened_at: 2_000,
             })
             .unwrap();
-        assert!(protected.reused);
+        assert!(!protected.reused);
+        assert_eq!(fs::read(&protected.path).unwrap(), b"fresh");
         let mode = fs::metadata(&protected.path).unwrap().permissions().mode();
         assert_eq!(mode & 0o222, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_protected_copy_is_reused_without_fetching_new_bytes() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_directory, store) = store();
+        let staged = store
+            .stage(StageRequest {
+                key: &AttachmentCopyKey::regular(EMAIL_A, 1).unwrap(),
+                file_name: "report.pdf",
+                mime_type: "application/pdf",
+                bytes: b"one",
+                read_only: true,
+                opened_at: 1_000,
+            })
+            .unwrap();
+        let key = AttachmentCopyKey::regular(EMAIL_A, 1).unwrap();
+        let existing = store.protected_copy(&key).expect("protected copy");
+        assert_eq!(existing.path, staged.path);
+        assert_eq!(existing.file_name, "report.pdf");
+        assert_eq!(existing.mime_type, "application/pdf");
+        assert_eq!(existing.size, 3);
+
+        store.mark_opened(&key, 30 * SECONDS_PER_DAY).unwrap();
+        assert_eq!(store.cleanup(30, 31 * SECONDS_PER_DAY).removed, 0);
+        assert!(staged.path.exists());
+
+        // Once the read-only bit is cleared the copy is no longer trusted.
+        fs::set_permissions(&staged.path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(store.protected_copy(&key).is_none());
     }
 
     #[test]
@@ -928,6 +1018,7 @@ mod tests {
             .stage(StageRequest {
                 key: &AttachmentCopyKey::regular(EMAIL_A, 1).unwrap(),
                 file_name: "report.pdf",
+                mime_type: "application/pdf",
                 bytes: b"one",
                 read_only: false,
                 opened_at: 1_000,

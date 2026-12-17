@@ -87,7 +87,7 @@ export const DEFAULT_ASSISTANT: AssistantSettings = {
 /** The core ignores `consented` in a write; consent changes only through the assistant's own commands. */
 export const useUpdateAssistant = (client: MailxClient) => useSettingsSection(client, 'assistant', DEFAULT_ASSISTANT)
 export const useUpdateMailSettings = (client: MailxClient) => useSettingsSection(client, 'mail', DEFAULT_MAIL_SETTINGS, false)
-export const DEFAULT_ATTACHMENT_STORAGE: AttachmentStorageSettings = { autoCleanup: true, retentionDays: 30, readOnly: false }
+export const DEFAULT_ATTACHMENT_STORAGE: AttachmentStorageSettings = { autoCleanup: true, retentionDays: 30, readOnly: true, autoDownload: true, autoDownloadMaxBytes: 10 * 1024 * 1024 }
 export const useUpdateAttachmentStorage = (client: MailxClient) => useSettingsSection(client, 'attachments', DEFAULT_ATTACHMENT_STORAGE, false)
 
 export function usePickAttachmentDirectory(client: MailxClient) {

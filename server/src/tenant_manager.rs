@@ -529,6 +529,11 @@ impl TenantManager {
                 let _ = core.set_sync_window(snap.settings.mail.sync_window);
                 let _ = core
                     .set_inbox_prefetch(snap.settings.mail.prefetch_inbox_bodies, snap.revision);
+                let _ = core.set_attachment_auto_download(
+                    snap.settings.attachments.auto_download,
+                    snap.settings.attachments.auto_download_max_bytes,
+                    snap.revision,
+                );
             }
 
             let inline_draft_ref = Arc::new(Mutex::new(None::<Uuid>));

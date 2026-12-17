@@ -285,6 +285,9 @@ export type AttachmentStorageCleanup = { removed: number; freedBytes: number; sk
 /** How many existing copies took the read-only switch. */
 export type AttachmentStorageSync = { applied: number }
 
+/** What one automatic attachment download pass saved or skipped. */
+export type AttachmentAutoDownloadOutcome = { downloaded: number; skipped: number }
+
 /**
  * The settings after the storage folder changed, plus what happened to the
  * copies that were already there. `skipped` copies were open in another program
@@ -531,6 +534,8 @@ export interface MailxClient {
   revealSavedAttachment(token: string): Promise<void>
   /** Main window. Opens one attachment with the system default program through a host-staged copy. */
   openAttachment?(emailId: string, attachmentId: string, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
+  /** Main window. Saves attachments no larger than the configured limit into the local attachment folder. */
+  autoDownloadAttachments?(emailId: string): Promise<AttachmentAutoDownloadOutcome>
   /** Main window. The same, for an attachment of a decrypted OpenPGP message. */
   openOpenPgpAttachment?(emailId: string, index: number, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
   /** Main window. Where the opened copies are and how much room they take. */
@@ -1111,6 +1116,7 @@ export function createDesktopClient(): MailxClient {
     async openOpenPgpAttachment(emailId, index, options) {
       return openThroughHost({ emailId, decryptedIndex: index, confirm: options?.confirm ?? false })
     },
+    autoDownloadAttachments: (emailId) => call<AttachmentAutoDownloadOutcome>('attachments_auto_download', { emailId }),
     attachmentStorageInfo: () => call<AttachmentStorageInfo>('attachment_storage_info', {}),
     attachmentStorageCleanup: () => call<AttachmentStorageCleanup>('attachment_storage_cleanup', {}),
     attachmentStorageSync: () => call<AttachmentStorageSync>('attachment_storage_sync', {}),

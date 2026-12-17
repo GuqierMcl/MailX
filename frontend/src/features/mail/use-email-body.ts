@@ -83,6 +83,7 @@ export type OpenedEmail = Pick<EmailSummary, 'id' | 'accountId'>
 export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   accounts: Account[], states: Record<string, AccountSyncState>) {
   const queryClient = useQueryClient()
+  const autoDownloaded = useRef<string | null>(null)
   const [removedAccounts, setRemovedAccounts] = useState(() => new Set<string>())
   const identities = new Map(accounts.filter((account) => !removedAccounts.has(account.id))
     .map((account) => [account.id, bodyIdentity(account, states[account.id])]))
@@ -200,7 +201,33 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   // the core returns the same read, starred and waiting-change values the list
   // gets. A change made elsewhere reaches it through `refreshOpened`.
   const email = detail.data ?? null
+  useAutoDownloadAttachments(client, autoDownloaded, detail.data)
   return { detail, email, identity, pending, refetching, reloadVersion, download, refetch }
+}
+
+/**
+ * Asks the desktop host to save attachments no larger than the configured limit
+ * once a message body is ready. The host skips protected copies it already has,
+ * and a failure here never affects reading.
+ */
+function useAutoDownloadAttachments(
+  client: MailxClient,
+  requestedRef: { current: string | null },
+  detail?: EmailDetail,
+) {
+  const emailId = detail?.summary.id ?? ''
+  const ready = detail?.summary.bodyState === 'ready'
+  const signature = (detail?.attachments ?? [])
+    .filter((attachment) => !attachment.isInline)
+    .map((attachment) => `${attachment.id}:${attachment.size}`)
+    .join(',')
+  useEffect(() => {
+    if (!emailId || !ready || !signature || !client.autoDownloadAttachments) return
+    const key = `${emailId}|${signature}`
+    if (requestedRef.current === key) return
+    requestedRef.current = key
+    void client.autoDownloadAttachments(emailId).catch(() => undefined)
+  }, [client, emailId, ready, signature, requestedRef])
 }
 
 /**
@@ -226,6 +253,7 @@ export function useConversationCardBody({
   const queryClient = useQueryClient()
   const key = useMemo(() => [...mailKeys.email(message.id), identity] as const, [message.id, identity])
   const attempts = bodyAttempts(queryClient)
+  const autoDownloaded = useRef<string | null>(null)
   const flightAbort = useRef<AbortController | null>(null)
   const latestIdentity = useRef(identity)
   useLayoutEffect(() => { latestIdentity.current = identity })
@@ -346,5 +374,6 @@ export function useConversationCardBody({
     }
   }, [attempts, enabled, detail.data, pending, flightId, download])
 
+  useAutoDownloadAttachments(client, autoDownloaded, detail.data)
   return { detail, email: detail.data ?? null, pending, refetching, reloadVersion, download, refetch }
 }

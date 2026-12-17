@@ -495,6 +495,7 @@ fn main() {
             commands::attachments_save,
             commands::attachments_reveal,
             commands::attachments_open,
+            commands::attachments_auto_download,
             commands::attachment_storage_info,
             commands::attachment_storage_cleanup,
             commands::attachment_storage_sync,

@@ -136,6 +136,7 @@ impl Session {
             size,
             has_attachment,
             force_full,
+            AttachmentDownloadPolicy::Legacy,
             None,
         )
         .await
@@ -147,6 +148,7 @@ impl Session {
         size: Option<u64>,
         has_attachment: bool,
         force_full: bool,
+        attachment_policy: AttachmentDownloadPolicy,
         on_progress: Option<BodyProgressSink<'_>>,
     ) -> Result<Option<FetchedBody>, ContentFetchError> {
         if !self.is_body_reusable() {
@@ -181,64 +183,66 @@ impl Session {
                 self.body_poisoned = false;
             }
             match checked {
-                Ok(Some(structure)) => match partial_plan(&structure) {
-                    Ok(Some(plan)) => {
-                        self.body_tag = self.body_tag.wrapping_add(1).max(1);
-                        guard.reset_budget();
-                        self.body_poisoned = true;
-                        let fetched = timeout(
-                            body_timeout(size),
-                            fetch_sections(
-                                self.inner.get_mut(),
-                                &format!("MAILXB{}", self.body_tag),
-                                uid,
-                                &plan.sections,
-                            ),
-                        )
-                        .await
-                        .map_err(|_| ContentFetchError::Imap(ImapError::Timeout))?;
-                        let checked_sections = guard.check(fetched);
-                        if matches!(checked_sections, Ok(_) | Err(ImapError::Rejected))
-                            && guard.is_clean()
-                        {
-                            self.body_poisoned = false;
-                        }
-                        match checked_sections {
-                            Ok(Some(parts)) => match synthesize_partial(&plan, &parts) {
-                                Ok(raw) => {
-                                    let bytes_received =
-                                        parts.values().map(|part| part.len() as u64).sum();
-                                    return Ok(Some(FetchedBody {
-                                        raw,
-                                        is_partial: true,
-                                        bytes_received,
-                                    }));
-                                }
-                                Err(ImapError::TooLarge) => {
-                                    return Err(ContentFetchError::Imap(ImapError::TooLarge));
-                                }
-                                Err(_) if !self.is_body_reusable() => {
-                                    return Err(ContentFetchError::FallbackFreshSession);
-                                }
-                                Err(_) => {}
-                            },
-                            Ok(None) | Err(ImapError::Rejected) => {
-                                if !self.is_body_reusable() {
-                                    return Err(ContentFetchError::FallbackFreshSession);
-                                }
+                Ok(Some(structure)) => {
+                    match partial_plan_with_policy(&structure, attachment_policy) {
+                        Ok(Some(plan)) => {
+                            self.body_tag = self.body_tag.wrapping_add(1).max(1);
+                            guard.reset_budget();
+                            self.body_poisoned = true;
+                            let fetched = timeout(
+                                body_timeout(size),
+                                fetch_sections(
+                                    self.inner.get_mut(),
+                                    &format!("MAILXB{}", self.body_tag),
+                                    uid,
+                                    &plan.sections,
+                                ),
+                            )
+                            .await
+                            .map_err(|_| ContentFetchError::Imap(ImapError::Timeout))?;
+                            let checked_sections = guard.check(fetched);
+                            if matches!(checked_sections, Ok(_) | Err(ImapError::Rejected))
+                                && guard.is_clean()
+                            {
+                                self.body_poisoned = false;
                             }
-                            Err(ImapError::Protocol(_)) => {
+                            match checked_sections {
+                                Ok(Some(parts)) => match synthesize_partial(&plan, &parts) {
+                                    Ok(raw) => {
+                                        let bytes_received =
+                                            parts.values().map(|part| part.len() as u64).sum();
+                                        return Ok(Some(FetchedBody {
+                                            raw,
+                                            is_partial: true,
+                                            bytes_received,
+                                        }));
+                                    }
+                                    Err(ImapError::TooLarge) => {
+                                        return Err(ContentFetchError::Imap(ImapError::TooLarge));
+                                    }
+                                    Err(_) if !self.is_body_reusable() => {
+                                        return Err(ContentFetchError::FallbackFreshSession);
+                                    }
+                                    Err(_) => {}
+                                },
+                                Ok(None) | Err(ImapError::Rejected) => {
+                                    if !self.is_body_reusable() {
+                                        return Err(ContentFetchError::FallbackFreshSession);
+                                    }
+                                }
+                                Err(ImapError::Protocol(_)) => {
+                                    return Err(ContentFetchError::FallbackFreshSession);
+                                }
+                                Err(error) => return Err(ContentFetchError::Imap(error)),
+                            }
+                        }
+                        Ok(None) | Err(_) => {
+                            if !self.is_body_reusable() {
                                 return Err(ContentFetchError::FallbackFreshSession);
                             }
-                            Err(error) => return Err(ContentFetchError::Imap(error)),
                         }
                     }
-                    Ok(None) | Err(_) => {
-                        if !self.is_body_reusable() {
-                            return Err(ContentFetchError::FallbackFreshSession);
-                        }
-                    }
-                },
+                }
                 Ok(None) | Err(ImapError::Rejected) => {
                     if !self.is_body_reusable() {
                         return Err(ContentFetchError::FallbackFreshSession);
@@ -792,7 +796,27 @@ struct PartialPlan {
     sections: Vec<String>,
 }
 
+/// Which attachments a partial body fetch downloads automatically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum AttachmentDownloadPolicy {
+    /// Defer attachments of 16 KiB and up (historical behavior).
+    #[default]
+    Legacy,
+    /// Do not download attachments automatically; defer all regular attachments.
+    Never,
+    /// Download attachments up to this many decoded bytes; defer larger ones.
+    UpTo(u64),
+}
+
+#[cfg(test)]
 fn partial_plan(bytes: &[u8]) -> Result<Option<PartialPlan>, ImapError> {
+    partial_plan_with_policy(bytes, AttachmentDownloadPolicy::Legacy)
+}
+
+fn partial_plan_with_policy(
+    bytes: &[u8],
+    policy: AttachmentDownloadPolicy,
+) -> Result<Option<PartialPlan>, ImapError> {
     if bytes.len() > MAX_CONTROL_BYTES {
         return Err(ImapError::TooLarge);
     }
@@ -808,6 +832,7 @@ fn partial_plan(bytes: &[u8]) -> Result<Option<PartialPlan>, ImapError> {
         &value,
         String::new(),
         false,
+        policy,
         &mut sections,
         &mut deferred_total,
     ) {
@@ -824,6 +849,7 @@ fn parse_mime_node(
     value: &Sexp,
     prefix: String,
     in_related: bool,
+    policy: AttachmentDownloadPolicy,
     sections: &mut Vec<String>,
     deferred_total: &mut u64,
 ) -> Result<MimeNode, ImapError> {
@@ -863,6 +889,7 @@ fn parse_mime_node(
                 item,
                 section,
                 child_in_related,
+                policy,
                 sections,
                 deferred_total,
             )?);
@@ -948,8 +975,19 @@ fn parse_mime_node(
         || (kind == "application" && matches!(subtype.as_str(), "ics" | "icalendar"))
         || has_ics_filename)
         && octets <= crate::mail::calendar::MAX_ICS_PART_BYTES as u64;
-    let defer =
-        !inline_resource && !keep_calendar && (attachment || kind != "text") && octets >= 16 * 1024;
+    let decoded_octets = if encoding.eq_ignore_ascii_case("base64") {
+        octets.saturating_mul(3) / 4
+    } else {
+        octets
+    };
+    let defer = !inline_resource
+        && !keep_calendar
+        && (attachment || kind != "text")
+        && match policy {
+            AttachmentDownloadPolicy::Legacy => octets >= 16 * 1024,
+            AttachmentDownloadPolicy::Never => true,
+            AttachmentDownloadPolicy::UpTo(max_bytes) => decoded_octets > max_bytes,
+        };
     if defer && disposition.is_none() {
         let filename = params
             .iter()
@@ -961,13 +999,7 @@ fn parse_mime_node(
             vec![("FILENAME".to_owned(), filename)],
         ));
     }
-    let deferred_size = defer.then(|| {
-        if encoding.eq_ignore_ascii_case("base64") {
-            octets.saturating_mul(3) / 4
-        } else {
-            octets
-        }
-    });
+    let deferred_size = defer.then_some(decoded_octets);
     if deferred_size.is_some() {
         *deferred_total = deferred_total.saturating_add(octets);
     } else {

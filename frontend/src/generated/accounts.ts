@@ -1365,10 +1365,21 @@ autoCleanup: boolean,
  */
 retentionDays: number,
 /**
- * Mark copies read-only so ordinary edits cannot rewrite them. This is a
- * guard against mistakes, not a security boundary.
+ * Mark copies read-only so ordinary edits cannot rewrite them. Always on;
+ * input that tries to turn it off is refused.
  */
 readOnly: boolean,
+/**
+ * Download and save attachments no larger than `auto_download_max_bytes`
+ * automatically when a message is read.
+ */
+autoDownload: boolean,
+/**
+ * Largest attachment downloaded automatically. One of
+ * [`ATTACHMENT_AUTO_DOWNLOAD_BYTES`]; anything else is refused on input
+ * and dropped on load.
+ */
+autoDownloadMaxBytes: number,
 /**
  * Where the copies are kept. `None` uses MailX's own data folder, which is
  * the right place on every desktop platform; a chosen folder must be an

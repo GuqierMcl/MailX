@@ -116,6 +116,24 @@ describe('on-demand body queries', () => {
     expect(client.fetchBody).toHaveBeenCalledTimes(2)
   })
 
+  it('auto-downloads attachments once a ready body is shown', async () => {
+    const { client, wrapper } = setup()
+    const ready = mail('one', true)
+    client.getEmail.mockResolvedValue({
+      ...ready,
+      summary: { ...ready.summary, hasAttachment: true },
+      attachments: [{ id: 'one:p2', filename: 'report.pdf', mimeType: 'application/pdf', size: 1024, isInline: false }],
+    })
+    const { result, rerender } = renderHook(
+      () => useEmailBody(client, { id: 'one', accountId: account.id }, [account], { [account.id]: state }),
+      { wrapper },
+    )
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('ready'))
+    await waitFor(() => expect(client.autoDownloadAttachments).toHaveBeenCalledWith('one'))
+    rerender()
+    expect(client.autoDownloadAttachments).toHaveBeenCalledTimes(1)
+  })
+
   it('shows the message\'s own flags, so a message missing from every list still reads correctly', async () => {
     const { client, wrapper } = setup()
     client.getEmail.mockImplementation(async (id) => ({

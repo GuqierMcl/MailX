@@ -15,13 +15,15 @@ pub struct NetworkPasswordArgs {
 
 /// Applies a [`SettingsPatch`] through `ctx`, propagating mail settings
 /// (`mark_read_on_archive_or_delete`, `prefetch_inbox_bodies`, `sync_window`),
-/// revoking remote-image grants when restricted, and notifying the host.
+/// attachment auto-download settings, revoking remote-image grants when
+/// restricted, and notifying the host.
 pub async fn apply_settings_patch<C: HostRpcContext>(
     ctx: &C,
     patch: SettingsPatch,
 ) -> Result<SettingsSnapshot, AppError> {
     let changes_security = patch.security.is_some();
     let changes_mail = patch.mail.is_some();
+    let changes_attachments = patch.attachments.is_some();
     let changes_network = patch.network.is_some();
     if let Some(profiles) = patch
         .profiles
@@ -92,6 +94,19 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
             prefetch_started = started;
         }
         ctx.on_badge_changed();
+    }
+    if changes_attachments {
+        let attachments = snapshot.settings.attachments.clone();
+        let revision = snapshot.revision;
+        let _ = ctx
+            .run_core(move |core| {
+                core.set_attachment_auto_download(
+                    attachments.auto_download,
+                    attachments.auto_download_max_bytes,
+                    revision,
+                )
+            })
+            .await;
     }
     ctx.on_settings_updated(&snapshot, prefetch_started);
     Ok(snapshot)

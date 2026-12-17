@@ -76,7 +76,7 @@ impl MailxCore {
     /// The decoded content, read from the local raw copy: no network. The body
     /// must still be the one that was read when the bytes are returned, so an
     /// attachment of a message that was deleted or re-synced meanwhile is never
-    /// handed out.
+    /// handed out. A deferred attachment upgrades the partial body first.
     pub async fn attachment_content(
         &self,
         email_id: String,
@@ -85,6 +85,23 @@ impl MailxCore {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
             core.attachment_content_blocking(&email_id, &attachment_id)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+
+    /// The decoded content only when it is already in the local raw copy. A
+    /// deferred attachment returns `None` instead of triggering a full body
+    /// download, so automatic attachment download never pulls larger deferred
+    /// parts into the local cache.
+    pub async fn attachment_content_if_local(
+        &self,
+        email_id: String,
+        attachment_id: String,
+    ) -> Result<Option<AttachmentFile>, AppError> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            core.attachment_content_inner(&email_id, &attachment_id, false)
         })
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))?
@@ -161,32 +178,54 @@ impl MailxCore {
         email_id: &str,
         attachment_id: &str,
     ) -> Result<AttachmentFile, AppError> {
+        self.attachment_content_inner(email_id, attachment_id, true)?
+            .ok_or_else(missing)
+    }
+
+    fn attachment_content_inner(
+        &self,
+        email_id: &str,
+        attachment_id: &str,
+        upgrade_deferred: bool,
+    ) -> Result<Option<AttachmentFile>, AppError> {
         let index = part_index(email_id, attachment_id)?;
-        let (identity, partial, part) = {
+        let (identity, partial) = {
             let service = self.read_accounts()?;
             let identity = service.body_identity(email_id)?;
             let partial = service.body_is_partial(&identity)?;
-            let (_, part) = service
-                .body_attachment(&identity, index)?
-                .ok_or_else(missing)?;
-            (identity, partial, part)
+            (identity, partial)
         };
-        if partial && !part.is_inline {
-            self.ensure_full_body_blocking(email_id)?;
-        }
-        let (raw, blobs, part) = {
+        let (raw, blobs, mut part) = {
             let service = self.read_accounts()?;
             let (raw, part) = service
                 .body_attachment(&identity, index)?
                 .ok_or_else(missing)?;
             (raw, service.body_blobs(), part)
         };
-        let message = self.read_attachment_snapshot(&identity, &raw, &blobs)?;
+        let mut message = self.read_attachment_snapshot(&identity, &raw, &blobs)?;
+        if partial
+            && !part.is_inline
+            && render::attachment_is_deferred(&message, index).unwrap_or(true)
+        {
+            if !upgrade_deferred {
+                return Ok(None);
+            }
+            self.ensure_full_body_blocking(email_id)?;
+            let (raw, blobs, refreshed) = {
+                let service = self.read_accounts()?;
+                let (raw, part) = service
+                    .body_attachment(&identity, index)?
+                    .ok_or_else(missing)?;
+                (raw, service.body_blobs(), part)
+            };
+            part = refreshed;
+            message = self.read_attachment_snapshot(&identity, &raw, &blobs)?;
+        }
         let content = render::attachment_content(&message, index).map_err(|_| missing())?;
-        Ok(AttachmentFile {
+        Ok(Some(AttachmentFile {
             info: info(&part),
             bytes: content.bytes,
-        })
+        }))
     }
 
     fn read_attachment_snapshot(

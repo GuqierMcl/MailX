@@ -53,6 +53,35 @@ fn bodystructure_plans_sections_and_synthesizes_a_readable_partial_mime_tree() {
 }
 
 #[test]
+fn attachment_auto_download_limit_controls_which_attachments_are_deferred() {
+    let structure = concat!(
+        r#"(("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "8BIT" 64 2 NIL NIL NIL)"#,
+        r#"("APPLICATION" "PDF" ("NAME" "small.pdf") NIL NIL "BASE64" 120000 NIL ("ATTACHMENT" ("FILENAME" "small.pdf")) NIL)"#,
+        r#"("APPLICATION" "PDF" ("NAME" "large.pdf") NIL NIL "BASE64" 400000 NIL ("ATTACHMENT" ("FILENAME" "large.pdf")) NIL)"#,
+        r#""MIXED" ("BOUNDARY" "mixed") NIL NIL)"#,
+    );
+    // 120000 base64 bytes decode to 90000; 400000 decode to 300000.
+    let up_to_small = partial_plan_with_policy(
+        structure.as_bytes(),
+        AttachmentDownloadPolicy::UpTo(100_000),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(up_to_small.sections, ["HEADER", "1", "2"]);
+
+    let up_to_large = partial_plan_with_policy(
+        structure.as_bytes(),
+        AttachmentDownloadPolicy::UpTo(400_000),
+    )
+    .unwrap();
+    assert!(up_to_large.is_none());
+
+    let never =
+        partial_plan_with_policy(structure.as_bytes(), AttachmentDownloadPolicy::Never).unwrap();
+    assert_eq!(never.unwrap().sections, ["HEADER", "1"]);
+}
+
+#[test]
 fn bodystructure_skips_partial_synthesis_for_encrypted_and_signed_messages() {
     let pgp_encrypted = concat!(
         r#"(("APPLICATION" "PGP-ENCRYPTED" NIL NIL NIL "7BIT" 12 NIL NIL NIL)"#,

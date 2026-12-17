@@ -85,6 +85,7 @@ struct Token {
     force_reload: bool,
     force_full: bool,
     preserve_ready_cache: bool,
+    attachment_policy: crate::imap::AttachmentDownloadPolicy,
 }
 
 struct Flight {
@@ -104,6 +105,7 @@ struct Flights {
     prefetch_settings_revision: u64,
     prefetch_accounts: HashMap<String, (Uuid, AbortHandle)>,
     prefetch_skipped: HashMap<String, HashSet<String>>,
+    attachment_policy: crate::imap::AttachmentDownloadPolicy,
 }
 
 struct IdleBodySession {
@@ -625,6 +627,22 @@ impl BodyManager {
                 interrupt_prefetch(&mut service, &mut flights, &id)?;
             }
         }
+        Ok(changed)
+    }
+
+    pub(crate) fn set_attachment_policy(
+        &self,
+        enabled: bool,
+        max_bytes: u64,
+    ) -> Result<bool, AppError> {
+        let policy = if enabled {
+            crate::imap::AttachmentDownloadPolicy::UpTo(max_bytes)
+        } else {
+            crate::imap::AttachmentDownloadPolicy::Never
+        };
+        let mut flights = self.shared.flights.lock().map_err(|_| internal())?;
+        let changed = flights.attachment_policy != policy;
+        flights.attachment_policy = policy;
         Ok(changed)
     }
 
@@ -1164,6 +1182,7 @@ fn register(
         force_reload,
         force_full,
         preserve_ready_cache,
+        attachment_policy: flights.attachment_policy,
     };
     let (result, waiter) = watch::channel(None);
     let work_token = token.clone();
@@ -1772,6 +1791,7 @@ async fn fetch_selected(
                     identity.size,
                     identity.has_attachment,
                     force_full,
+                    token.attachment_policy,
                     sink,
                 )
                 .await

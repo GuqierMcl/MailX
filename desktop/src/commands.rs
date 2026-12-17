@@ -1069,6 +1069,22 @@ pub(crate) fn attachment_root(
     }
 }
 
+fn read_file_head(path: &std::path::Path, limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = vec![0u8; limit];
+    let mut filled = 0;
+    while filled < limit {
+        match file.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(_) => return None,
+        }
+    }
+    head.truncate(filled);
+    Some(head)
+}
+
 /// Opens one attachment with the system default program.
 ///
 /// The webview names an attachment and nothing else: no path, directory or file
@@ -1076,6 +1092,9 @@ pub(crate) fn attachment_root(
 /// arbitrary files. The copy lands in MailX's own `opened-attachments` folder,
 /// one folder per attachment, so two messages that both carry `report.pdf`
 /// never overwrite each other and the same attachment keeps one stable copy.
+/// When a copy already exists with its read-only protection still in effect it
+/// is opened directly without downloading the attachment again; if protection
+/// is no longer in effect the bytes are fetched again and the copy is rewritten.
 /// The attachments of a decrypted OpenPGP message are read through the existing
 /// decryption API and keep a separate identity from the stored ones. A file the
 /// default program could execute is only opened once the frontend asked, and
@@ -1094,24 +1113,69 @@ pub(crate) async fn attachments_open(
     let result = async {
         let args = args?;
         let core = state.core()?;
-        // The bytes are read before anything is staged, so an unknown
-        // attachment never touches the filesystem.
-        let (file, key) = match (args.attachment_id, args.decrypted_index) {
+        let settings = state
+            .settings(|store| store.get())
+            .await?
+            .settings
+            .attachments;
+        let store =
+            state.attachment_store(attachment_root(&state, settings.directory.as_deref())?)?;
+        let key = match (&args.attachment_id, args.decrypted_index) {
             (Some(attachment_id), None) => {
-                let part = attachment_part_index(&args.email_id, &attachment_id)
+                let part = attachment_part_index(&args.email_id, attachment_id)
                     .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-                let file = core
-                    .attachment_content(args.email_id.clone(), attachment_id)
-                    .await?;
-                (file, AttachmentCopyKey::regular(&args.email_id, part)?)
+                AttachmentCopyKey::regular(&args.email_id, part)?
+            }
+            (None, Some(index)) => AttachmentCopyKey::decrypted(&args.email_id, index)?,
+            _ => return Err(AppError::validation("attachmentId")),
+        };
+        let existing = {
+            let store = store.clone();
+            let key = key.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let copy = store.protected_copy(&key);
+                let head = copy
+                    .as_ref()
+                    .and_then(|copy| read_file_head(&copy.path, 4096));
+                (copy, head)
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?
+        };
+        if let (Some(copy), Some(head)) = existing {
+            let risk = mailx_core::attachment_risk(&copy.file_name, &copy.mime_type, &head);
+            if risk.is_risky() && !args.confirm {
+                return Ok(AttachmentOpenOutcome::ConfirmationRequired {
+                    file_name: copy.file_name,
+                    mime_type: copy.mime_type,
+                    risk,
+                });
+            }
+            let store = store.clone();
+            let key = key.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                store.mark_opened(&key, mailx_core::unix_now())
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+            app.opener()
+                .open_path(copy.path.to_string_lossy().as_ref(), None::<&str>)
+                .map_err(|_| AppError::new(ErrorCode::AttachmentOpenFailed))?;
+            return Ok(AttachmentOpenOutcome::Opened {
+                file_name: copy.file_name,
+            });
+        }
+        // No protected local copy is usable: read the bytes (and for a
+        // decrypted attachment, decrypt again) before touching the filesystem,
+        // so an unknown attachment never stages anything.
+        let file = match (&args.attachment_id, args.decrypted_index) {
+            (Some(attachment_id), None) => {
+                core.attachment_content(args.email_id.clone(), attachment_id.clone())
+                    .await?
             }
             (None, Some(index)) => {
-                // Decrypts again from the stored raw message; a failure here
-                // leaves no plaintext behind because nothing was written yet.
-                let file = core
-                    .openpgp_decrypted_attachment(args.email_id.clone(), index)
-                    .await?;
-                (file, AttachmentCopyKey::decrypted(&args.email_id, index)?)
+                core.openpgp_decrypted_attachment(args.email_id.clone(), index)
+                    .await?
             }
             _ => return Err(AppError::validation("attachmentId")),
         };
@@ -1124,20 +1188,15 @@ pub(crate) async fn attachments_open(
                 risk,
             });
         }
-        let settings = state
-            .settings(|store| store.get())
-            .await?
-            .settings
-            .attachments;
-        let store =
-            state.attachment_store(attachment_root(&state, settings.directory.as_deref())?)?;
         let file_name = file.info.file_name;
+        let mime_type = file.info.mime_type;
         let outcome_name = file_name.clone();
         let bytes = file.bytes;
         let staged = tauri::async_runtime::spawn_blocking(move || {
             store.stage(StageRequest {
                 key: &key,
                 file_name: &file_name,
+                mime_type: &mime_type,
                 bytes: &bytes,
                 read_only: settings.read_only,
                 opened_at: mailx_core::unix_now(),
@@ -1150,6 +1209,128 @@ pub(crate) async fn attachments_open(
             .map_err(|_| AppError::new(ErrorCode::AttachmentOpenFailed))?;
         Ok(AttachmentOpenOutcome::Opened {
             file_name: outcome_name,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentAutoDownloadArgs {
+    email_id: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AttachmentAutoDownloadOutcome {
+    downloaded: u64,
+    skipped: u64,
+}
+
+/// Saves attachments no larger than the configured automatic download limit
+/// into MailX's own attachment folder. A protected copy already on disk is
+/// skipped without downloading again, and one attachment failing never blocks
+/// the rest.
+#[tauri::command]
+pub(crate) async fn attachments_auto_download(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<AttachmentAutoDownloadOutcome>, ()> {
+    use mailx_core::{AttachmentCopyKey, StageRequest, attachment_part_index};
+    let args = authorize(&window, "attachments_auto_download")
+        .and_then(|_| parse::<AttachmentAutoDownloadArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let settings = state
+            .settings(|store| store.get())
+            .await?
+            .settings
+            .attachments;
+        if !settings.auto_download {
+            return Ok(AttachmentAutoDownloadOutcome {
+                downloaded: 0,
+                skipped: 0,
+            });
+        }
+        let core = state.core()?;
+        let email_id = args.email_id.clone();
+        let detail = {
+            let core = core.clone();
+            tauri::async_runtime::spawn_blocking(move || core.get_email(&email_id))
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))??
+        };
+        let store =
+            state.attachment_store(attachment_root(&state, settings.directory.as_deref())?)?;
+        let read_only = settings.read_only;
+        let mut downloaded = 0u64;
+        let mut skipped = 0u64;
+        for attachment in detail
+            .attachments
+            .iter()
+            .filter(|attachment| !attachment.is_inline)
+        {
+            if attachment.size > settings.auto_download_max_bytes {
+                skipped += 1;
+                continue;
+            }
+            let Some(part) = attachment_part_index(&args.email_id, &attachment.id) else {
+                skipped += 1;
+                continue;
+            };
+            let Ok(key) = AttachmentCopyKey::regular(&args.email_id, part) else {
+                skipped += 1;
+                continue;
+            };
+            let existing = {
+                let store = store.clone();
+                let key = key.clone();
+                tauri::async_runtime::spawn_blocking(move || store.protected_copy(&key))
+                    .await
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?
+            };
+            if existing.is_some_and(|copy| copy.size == attachment.size) {
+                skipped += 1;
+                continue;
+            }
+            let Ok(Some(file)) = core
+                .attachment_content_if_local(args.email_id.clone(), attachment.id.clone())
+                .await
+            else {
+                skipped += 1;
+                continue;
+            };
+            if file.info.size > settings.auto_download_max_bytes {
+                skipped += 1;
+                continue;
+            }
+            let file_name = file.info.file_name;
+            let mime_type = file.info.mime_type;
+            let bytes = file.bytes;
+            let store = store.clone();
+            let staged = tauri::async_runtime::spawn_blocking(move || {
+                store.stage(StageRequest {
+                    key: &key,
+                    file_name: &file_name,
+                    mime_type: &mime_type,
+                    bytes: &bytes,
+                    read_only,
+                    opened_at: mailx_core::unix_now(),
+                })
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+            if staged.is_ok() {
+                downloaded += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        Ok(AttachmentAutoDownloadOutcome {
+            downloaded,
+            skipped,
         })
     }
     .await;

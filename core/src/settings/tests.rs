@@ -825,7 +825,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
                 "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
-                "attachments": { "autoCleanup": true, "retentionDays": 30, "readOnly": false },
+                "attachments": { "autoCleanup": true, "retentionDays": 30, "readOnly": true, "autoDownload": true, "autoDownloadMaxBytes": 10485760 },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -4273,12 +4273,23 @@ fn attachment_storage_defaults_on_old_files_and_persists_choices() {
     let defaults = store.get().unwrap().settings.attachments;
     assert!(defaults.auto_cleanup);
     assert_eq!(defaults.retention_days, DEFAULT_ATTACHMENT_RETENTION_DAYS);
-    assert!(!defaults.read_only);
+    assert!(defaults.read_only);
+    assert!(defaults.auto_download);
+    assert_eq!(
+        defaults.auto_download_max_bytes,
+        DEFAULT_ATTACHMENT_AUTO_DOWNLOAD_BYTES
+    );
 
     let saved = store
         .patch(
             serde_json::from_value(serde_json::json!({
-                "attachments": { "autoCleanup": false, "retentionDays": 90, "readOnly": true }
+                "attachments": {
+                    "autoCleanup": false,
+                    "retentionDays": 90,
+                    "readOnly": true,
+                    "autoDownload": false,
+                    "autoDownloadMaxBytes": 200 * 1024 * 1024
+                }
             }))
             .unwrap(),
         )
@@ -4289,6 +4300,8 @@ fn attachment_storage_defaults_on_old_files_and_persists_choices() {
             auto_cleanup: false,
             retention_days: 90,
             read_only: true,
+            auto_download: false,
+            auto_download_max_bytes: 200 * 1024 * 1024,
             directory: None,
         }
     );
@@ -4297,6 +4310,53 @@ fn attachment_storage_defaults_on_old_files_and_persists_choices() {
         .get()
         .unwrap();
     assert_eq!(reloaded.settings.attachments, saved.settings.attachments);
+
+    // Read-only protection cannot be turned off through settings input.
+    let disabled = serde_json::from_value(serde_json::json!({
+        "attachments": { "readOnly": false }
+    }))
+    .unwrap();
+    let error = store.patch(disabled).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Validation);
+    assert_eq!(error.field.as_deref(), Some("attachments.readOnly"));
+}
+
+#[test]
+fn attachment_auto_download_size_must_be_one_of_the_choices_and_is_repaired() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    for value in [0u64, 1024, 3 * 1024 * 1024, 300 * 1024 * 1024] {
+        let patch = serde_json::from_value(serde_json::json!({
+            "attachments": { "autoDownloadMaxBytes": value }
+        }))
+        .unwrap();
+        let error = store.patch(patch).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Validation, "{value}");
+        assert_eq!(
+            error.field.as_deref(),
+            Some("attachments.autoDownloadMaxBytes"),
+            "{value}"
+        );
+    }
+
+    // A hand-edited file with an unsupported size and readOnly=false falls
+    // back to the default limit and forces protection on.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"attachments":{"autoDownloadMaxBytes":123,"readOnly":false,"autoDownload":false}}}"#,
+    )
+    .unwrap();
+    let loaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(loaded.settings.attachments.read_only);
+    assert!(!loaded.settings.attachments.auto_download);
+    assert_eq!(
+        loaded.settings.attachments.auto_download_max_bytes,
+        DEFAULT_ATTACHMENT_AUTO_DOWNLOAD_BYTES
+    );
 }
 
 #[test]

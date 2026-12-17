@@ -442,6 +442,11 @@ impl DesktopState {
                             snapshot.settings.mail.prefetch_inbox_bodies,
                             snapshot.revision,
                         );
+                        let _ = core.set_attachment_auto_download(
+                            snapshot.settings.attachments.auto_download,
+                            snapshot.settings.attachments.auto_download_max_bytes,
+                            snapshot.revision,
+                        );
                     }
                     *current = Some(core);
                     StartupStatus::Ready {

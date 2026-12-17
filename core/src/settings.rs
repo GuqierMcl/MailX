@@ -1672,8 +1672,24 @@ pub const ATTACHMENT_RETENTION_DAYS: [u32; 5] = [7, 30, 90, 180, 365];
 /// Copies opened through the default program are kept this long by default.
 pub const DEFAULT_ATTACHMENT_RETENTION_DAYS: u32 = 30;
 
-/// How long the local copies made by opening an attachment are kept, and
-/// whether they are protected from ordinary edits.
+/// Size choices the settings page offers for automatic attachment download,
+/// in bytes. The largest supported limit is 200 MiB.
+pub const ATTACHMENT_AUTO_DOWNLOAD_BYTES: [u64; 7] = [
+    1 * 1024 * 1024,
+    5 * 1024 * 1024,
+    10 * 1024 * 1024,
+    20 * 1024 * 1024,
+    50 * 1024 * 1024,
+    100 * 1024 * 1024,
+    200 * 1024 * 1024,
+];
+
+/// Largest attachment that may be downloaded automatically by default.
+pub const DEFAULT_ATTACHMENT_AUTO_DOWNLOAD_BYTES: u64 = 10 * 1024 * 1024;
+
+/// How long the local copies made by opening an attachment are kept, how
+/// large an attachment may be to download automatically, and whether copies
+/// are protected from ordinary edits.
 ///
 /// These copies are plaintext files in MailX's own data directory, including
 /// the decrypted attachments of an OpenPGP message. Automatic cleanup is on by
@@ -1689,9 +1705,17 @@ pub struct AttachmentStorageSettings {
     /// dropped on load.
     #[ts(type = "number")]
     pub retention_days: u32,
-    /// Mark copies read-only so ordinary edits cannot rewrite them. This is a
-    /// guard against mistakes, not a security boundary.
+    /// Mark copies read-only so ordinary edits cannot rewrite them. Always on;
+    /// input that tries to turn it off is refused.
     pub read_only: bool,
+    /// Download and save attachments no larger than `auto_download_max_bytes`
+    /// automatically when a message is read.
+    pub auto_download: bool,
+    /// Largest attachment downloaded automatically. One of
+    /// [`ATTACHMENT_AUTO_DOWNLOAD_BYTES`]; anything else is refused on input
+    /// and dropped on load.
+    #[ts(type = "number")]
+    pub auto_download_max_bytes: u64,
     /// Where the copies are kept. `None` uses MailX's own data folder, which is
     /// the right place on every desktop platform; a chosen folder must be an
     /// absolute path on the machine the setting was saved on.
@@ -1705,10 +1729,16 @@ impl Default for AttachmentStorageSettings {
         Self {
             auto_cleanup: true,
             retention_days: DEFAULT_ATTACHMENT_RETENTION_DAYS,
-            read_only: false,
+            read_only: true,
+            auto_download: true,
+            auto_download_max_bytes: DEFAULT_ATTACHMENT_AUTO_DOWNLOAD_BYTES,
             directory: None,
         }
     }
+}
+
+fn valid_attachment_auto_download_bytes(bytes: u64) -> bool {
+    ATTACHMENT_AUTO_DOWNLOAD_BYTES.contains(&bytes)
 }
 
 fn valid_attachment_directory(directory: &str) -> bool {
@@ -1872,6 +1902,12 @@ impl AppSettings {
         if !valid_retention_days(self.attachments.retention_days) {
             return Err(AppError::validation("attachments.retentionDays"));
         }
+        if !self.attachments.read_only {
+            return Err(AppError::validation("attachments.readOnly"));
+        }
+        if !valid_attachment_auto_download_bytes(self.attachments.auto_download_max_bytes) {
+            return Err(AppError::validation("attachments.autoDownloadMaxBytes"));
+        }
         if self
             .attachments
             .directory
@@ -2021,6 +2057,14 @@ impl AppSettings {
                     self.attachments.retention_days
                 } else {
                     DEFAULT_ATTACHMENT_RETENTION_DAYS
+                },
+                read_only: true,
+                auto_download_max_bytes: if valid_attachment_auto_download_bytes(
+                    self.attachments.auto_download_max_bytes,
+                ) {
+                    self.attachments.auto_download_max_bytes
+                } else {
+                    DEFAULT_ATTACHMENT_AUTO_DOWNLOAD_BYTES
                 },
                 directory: self
                     .attachments
@@ -2853,7 +2897,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
         }
         if let Some(attachments) = settings.get_mut("attachments") {
             if let Some(attachments) = attachments.as_object_mut() {
-                for key in ["autoCleanup", "readOnly"] {
+                for key in ["autoCleanup", "readOnly", "autoDownload"] {
                     if attachments
                         .get(key)
                         .is_some_and(|value| !value.is_boolean())
@@ -2868,6 +2912,16 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                         .is_none_or(|days| !valid_retention_days(days))
                 }) {
                     attachments.remove("retentionDays");
+                }
+                if attachments
+                    .get("autoDownloadMaxBytes")
+                    .is_some_and(|value| {
+                        value
+                            .as_u64()
+                            .is_none_or(|bytes| !valid_attachment_auto_download_bytes(bytes))
+                    })
+                {
+                    attachments.remove("autoDownloadMaxBytes");
                 }
                 if attachments.get("directory").is_some_and(|value| {
                     value

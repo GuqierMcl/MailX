@@ -140,6 +140,7 @@ fn main() {
             "attachments_save",
             "attachments_reveal",
             "attachments_open",
+            "attachments_auto_download",
             "attachment_storage_info",
             "attachment_storage_cleanup",
             "attachment_storage_sync",

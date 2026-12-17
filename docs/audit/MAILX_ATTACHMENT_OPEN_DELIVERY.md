@@ -56,7 +56,7 @@
 
 ## 4. 设置与数据迁移
 
-- `AppSettings.attachments = { autoCleanup, retentionDays, readOnly, directory }`，默认 `true` / `30` / `false` / 空（空表示宿主数据目录：macOS 应用支持、Windows 应用数据、Linux XDG 数据目录）。`directory` 必须是绝对路径，否则拒绝或加载时回落默认；更换目录会把已记录的副本移动到新位置，被占用的副本留在原处并报告数量。界面放在「设置 → 邮件 → 收信 → 附件」，与附件显示设置同组。
+- `AppSettings.attachments = { autoCleanup, retentionDays, readOnly, autoDownload, autoDownloadMaxBytes, directory }`，默认 `true` / `30` / `true` / `true` / `10 MiB` / 空（空表示宿主数据目录：macOS 应用支持、Windows 应用数据、Linux XDG 数据目录）。`readOnly` 始终为 `true`，不提供关闭入口。`directory` 必须是绝对路径，否则拒绝或加载时回落默认；更换目录会把已记录的副本移动到新位置，被占用的副本留在原处并报告数量。界面放在「设置 → 邮件 → 收信 → 附件」，与附件显示设置同组。
 - `retentionDays` 只接受 7 / 30 / 90 / 180 / 365：提交其他值返回 `validation`（字段 `attachments.retentionDays`），手工编辑文件中的非法值加载时回到 30，类型不符的开关被丢弃并回落默认值。
 - 旧设置文件缺少该节时按默认值补，无需数据库迁移，`CURRENT_VERSION` 仍为 1。
 - 关闭自动清理后：启动检查与每日调度整体短路，不删除任何副本；「清理过期副本」仍只删除已超过保留期限的文件。
@@ -83,7 +83,7 @@
 | 过期清理与保留期限 | `expired_copies_are_removed_and_recent_ones_kept`、`cleanup_keeps_everything_inside_the_window` | 通过 |
 | 最后成功打开时间决定生命周期 | `the_last_open_is_what_keeps_a_copy_alive` | 通过 |
 | 只读生效、MailX 仍可清理 | `read_only_protects_copies_and_mailx_can_still_clear_them` | 通过 |
-| 复用副本跟随只读设置 | `a_reused_copy_follows_the_current_read_only_setting` | 通过 |
+| 未受保护的副本在请求保护时重写 | `an_unprotected_copy_is_rewritten_when_protection_is_requested` | 通过 |
 | 索引丢失只丢记录不丢副本 | `a_corrupt_index_only_loses_the_records`、`the_index_survives_a_restart` | 通过 |
 | 可执行扩展名、签名伪装、MIME 伪装 | `attachment_risk` 模块 5 项测试 | 通过 |
 | 保留期限非法值拒绝与修复 | `attachment_retention_outside_the_choices_is_rejected_and_repaired` | 通过 |
@@ -109,12 +109,11 @@
 
 ## 8. 已知问题与限制
 
-1. 只读保护是防误操作，不是加密；拥有相同用户权限的程序仍可读取、复制或改回权限。
-2. Windows 上「只读属性 + 占用」的组合只有在真实机器上才能确认替换与删除的最终行为，当前只有代码路径与注释说明。
-3. 内联 PGP 没有独立附件解密能力，界面不提供入口；这是现有数据模型的边界。
-4. 旧版本单层目录（`opened-attachments/<id>/`）没有生命周期记录，清理沿用目录时间戳作为一次性迁移路径，已在代码中注明。
-5. 前端检查已在本机全部执行，`frontend:test` 剩余 3 项失败在 `origin/main` 上同样失败，属本机环境差异，非本专项引入。
-6. `AttachmentOpenOutcome` 与附件存储命令的返回值是桌面专属 DTO，未加入 ts-rs 生成列表，前端在 `mailx-client.ts` 中手写同名类型。
+1. Windows 上「只读属性 + 占用」的组合只有在真实机器上才能确认替换与删除的最终行为，当前只有代码路径与注释说明。
+2. 内联 PGP 没有独立附件解密能力，界面不提供入口；这是现有数据模型的边界。
+3. 旧版本单层目录（`opened-attachments/<id>/`）没有生命周期记录，清理沿用目录时间戳作为一次性迁移路径，已在代码中注明。
+4. 前端检查已在本机全部执行，`frontend:test` 剩余 3 项失败在 `origin/main` 上同样失败，属本机环境差异，非本专项引入。
+5. `AttachmentOpenOutcome` 与附件存储命令的返回值是桌面专属 DTO，未加入 ts-rs 生成列表，前端在 `mailx-client.ts` 中手写同名类型。
 
 ## 9. 未完成事项
 
