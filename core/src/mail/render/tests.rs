@@ -38,6 +38,102 @@ fn plain_text_is_escaped_never_parsed_as_markup() {
 }
 
 #[test]
+fn plain_part_carrying_html_document_renders_as_html_with_readable_text() {
+    let raw = email(
+        "text/plain; charset=utf-8",
+        "<html>\r\n<body><div><p>您好，验证码：<b>968258</b></p></div></body>\r\n</html>",
+    );
+    let result = render(&raw, "owner").unwrap();
+    let html = result.sanitized_html.unwrap();
+    assert!(html.contains("<b>968258</b>"), "{html}");
+    assert!(
+        !html.contains("&lt;html") && !html.contains("&lt;body"),
+        "{html}"
+    );
+    assert_eq!(result.plain_text.as_deref(), Some("您好，验证码：968258"));
+    assert_eq!(
+        partial_text(&email(
+            "text/plain",
+            "<html><body><p>行一</p><p>行二</p></body></html>"
+        ))
+        .unwrap(),
+        "行一 行二"
+    );
+}
+
+#[test]
+fn plain_text_that_only_starts_like_an_html_tag_stays_plain() {
+    let result = render(
+        &email("text/plain; charset=utf-8", "<html is just a tag>\r\nhello"),
+        "owner",
+    )
+    .unwrap();
+    let html = result.sanitized_html.unwrap();
+    assert!(html.contains("&lt;html is just a tag&gt;"), "{html}");
+    assert_eq!(
+        result.plain_text.as_deref(),
+        Some("<html is just a tag>\r\nhello")
+    );
+}
+
+#[test]
+fn pre_wrapped_html_document_is_unwrapped_without_touching_plain_text() {
+    // A verification-code template that puts the whole document into the plain
+    // part and echoes it inside `<pre>` in the HTML part.
+    let inner = "<html>\n    <div style=\"width:800px\">\n        <div style=\"padding:16px 0\">邮件验证码</div>\n        <div>验证码：<b>968258</b></div>\n    </div>\n</html>";
+    let body = format!("<html><body><pre>{inner}</pre></body></html>");
+    let raw = email(
+        "multipart/alternative; boundary=a",
+        &format!(
+            "--a\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{inner}\r\n\
+             --a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{body}\r\n--a--\r\n"
+        ),
+    );
+    let result = render(&raw, "owner").unwrap();
+    let html = result.sanitized_html.unwrap();
+    assert!(!html.contains("<pre"), "{html}");
+    assert!(!html.contains("style=\"white-space"), "{html}");
+    assert!(html.contains("<b>968258</b>"), "{html}");
+    assert!(html.contains("width:800px"), "{html}");
+    let text = result.plain_text.unwrap();
+    assert!(
+        text.contains("邮件验证码") && text.contains("968258"),
+        "{text:?}"
+    );
+    assert!(!text.contains('<') && !text.contains("style="), "{text:?}");
+    assert_eq!(partial_text(&raw).unwrap(), "邮件验证码 验证码：968258");
+}
+
+#[test]
+fn ordinary_pre_blocks_are_left_alone() {
+    let html = rendered_html("<p>Code:</p><pre>fn main() {\n    run();\n}</pre>")
+        .sanitized_html
+        .unwrap();
+    assert!(html.contains("<pre>fn main() {"), "{html}");
+    let escaped = rendered_html("<pre>&lt;html&gt;&lt;body&gt;x&lt;/body&gt;&lt;/html&gt;</pre>")
+        .sanitized_html
+        .unwrap();
+    assert!(escaped.contains("<pre>&lt;html&gt;"), "{escaped}");
+    let snippet = rendered_html("<pre><div>not a document</div></pre>")
+        .sanitized_html
+        .unwrap();
+    assert!(
+        snippet.contains("<pre><div>not a document</div></pre>"),
+        "{snippet}"
+    );
+    // An ordinary pre block before the wrapper must not hide the wrapped document.
+    let after = rendered_html("<pre>sample</pre><pre><html><body><p>real</p></body></html></pre>")
+        .sanitized_html
+        .unwrap();
+    assert_eq!(after.matches("<pre").count(), 1, "{after}");
+    assert!(
+        after.contains("sample") && after.contains("real"),
+        "{after}"
+    );
+    assert!(!after.contains("&lt;html"), "{after}");
+}
+
+#[test]
 fn plain_text_links_are_clickable_and_stop_at_punctuation_and_cjk() {
     let result = render(
         &email(
@@ -1175,7 +1271,97 @@ fn blockquote_type_cite_survives_so_quotes_can_be_recognized() {
     assert!(html.contains(r#"<blockquote type="cite">"#), "{html}");
     assert!(!html.contains("onclick"));
     // Bumped together with the sanitizer change so cached bodies are rebuilt.
-    assert_eq!(SANITIZER_VERSION, 8);
+    assert_eq!(SANITIZER_VERSION, 9);
+}
+
+#[test]
+fn self_closed_div_does_not_swallow_following_blocks() {
+    // The verification-code template marks its gradient divider with XML-style
+    // `<div .../>`; HTML keeps that div open, so every following block would be
+    // laid out inside a 3px box and clipped by the reader's scrolling root.
+    let html = rendered_html(concat!(
+        r#"<div style="width:800px">"#,
+        r#"<div style="height:3px; background-image:linear-gradient(to right,#c021d6,#0ef2dd)"/>"#,
+        r#"<div style="padding:16px 0;background:#F4F4F4">邮件验证码</div>"#,
+        r#"<div style="padding:0 37px">您好！验证码：<b>968258</b></div>"#,
+        r#"</div>"#,
+    ))
+    .sanitized_html
+    .unwrap();
+    let document = scraper::Html::parse_fragment(&html);
+    let divider = document
+        .tree
+        .root()
+        .descendants()
+        .find(|node| {
+            node.value().as_element().is_some_and(|element| {
+                element.name() == "div"
+                    && element
+                        .attr("style")
+                        .is_some_and(|style| style.contains("height:3px"))
+            })
+        })
+        .expect("divider kept");
+    assert!(
+        !divider.descendants().any(|node| {
+            node.value()
+                .as_text()
+                .is_some_and(|text| text.text.contains("968258"))
+        }),
+        "{html}"
+    );
+    let sibling = divider.next_sibling().expect("title follows divider");
+    assert!(
+        sibling.descendants().any(|node| {
+            node.value()
+                .as_text()
+                .is_some_and(|text| text.text.contains("邮件验证码"))
+        }),
+        "{html}"
+    );
+}
+
+#[test]
+fn self_closing_normalization_leaves_void_raw_text_and_attributes_alone() {
+    assert_eq!(
+        html::expand_self_closing_tags(concat!(
+            r#"<p title="<span/>">x<br/><img src="cid:a"/></p>"#,
+            r#"<style>.a:before { content: "<div/>"; }</style>"#,
+            r#"<script>if (a <b) { x = "<div/>"; }</script>"#,
+            r#"a<!-- <div/> -->b<textarea><div/></textarea>"#,
+            r#"<p>1 < 2</p>"#,
+        )),
+        concat!(
+            r#"<p title="<span/>">x<br/><img src="cid:a"/></p>"#,
+            r#"<style>.a:before { content: "<div/>"; }</style>"#,
+            r#"<script>if (a <b) { x = "<div/>"; }</script>"#,
+            r#"a<!-- <div/> -->b<textarea><div/></textarea>"#,
+            r#"<p>1 < 2</p>"#,
+        )
+    );
+    assert_eq!(
+        html::expand_self_closing_tags(r#"<div style="height:3px"/><p>x</p><DIV />"#),
+        r#"<div style="height:3px"></div><p>x</p><DIV ></div>"#
+    );
+    // A slash inside an unquoted attribute value belongs to the value, not to a
+    // self-closing marker, and must survive unchanged.
+    assert_eq!(
+        html::expand_self_closing_tags(r#"<a href=https://example.com/>正文</a>"#),
+        r#"<a href=https://example.com/>正文</a>"#
+    );
+    assert_eq!(
+        html::expand_self_closing_tags(
+            r#"<a href="https://example.com/"/><img src=https://example.com/a.png/>"#
+        ),
+        r#"<a href="https://example.com/"></a><img src=https://example.com/a.png/>"#
+    );
+    // A document whose self-closed divider stays empty keeps its content after it.
+    let html =
+        html::sanitize(r#"<div style="height:3px"/><div>正文</div><br/><img src="cid:a"/>"#).html;
+    assert!(html.contains("></div>"), "{html}");
+    assert!(html.contains("正文"), "{html}");
+    assert!(html.contains("<br>") && !html.contains("</br>"), "{html}");
+    assert!(!html.contains("</img>"), "{html}");
 }
 
 #[test]
