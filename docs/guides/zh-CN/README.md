@@ -20,7 +20,7 @@ macOS 使用屏幕顶部的菜单栏。Windows 点击标题栏最小化按钮左
 ## 安装与添加账号
 
 1. 在 Releases 选择对应平台的安装包，按该版本安装说明打开。macOS 区分 Apple 芯片与 Intel，也可以通过 Homebrew 运行 `brew install --cask mailx` 安装；Windows 提供 x64 安装程序。Linux 的 x64 和 ARM64 安装包以各版本的发布文件为准，支持 Ubuntu 22.04、Debian 12、Deepin 23、openKylin 2.0 或更新版本。macOS 安装包已签名并公证，可以直接打开；Windows 与 Linux 安装包尚未做代码签名。可用同一版本的 `SHA256SUMS.txt` 核对下载文件。
-2. 在**添加账号**中选择服务商。Gmail、iCloud、QQ / Foxmail、163、126、yeah.net、139、新浪邮箱、飞书邮箱、Lark 邮箱、阿里云邮箱和阿里企业邮箱需要按服务商要求开启客户端访问，并取得客户端密码或授权码。Outlook 和 Microsoft 365 在浏览器中登录。其他 IMAP / SMTP 服务可选手动配置，填写服务器与端口；只提供 POP3 的旧邮箱也可以手动添加，默认只收信，需要时再填发信服务器。
+2. 在**添加账号**中选择服务商。Gmail、iCloud、QQ / Foxmail、163、126、yeah.net、139、新浪邮箱、飞书邮箱、Lark 邮箱、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱和 Yandex 邮箱需要按服务商要求开启客户端访问，并取得客户端密码或授权码。Outlook 和 Microsoft 365 在浏览器中登录。其他 IMAP / SMTP 服务可选手动配置，填写服务器与端口；只提供 POP3 的旧邮箱也可以手动添加，默认只收信，需要时再填发信服务器。
 3. 在 MailX 添加账号，填写地址与客户端凭证；需要代理时，为该账号设置 SOCKS5 或 HTTP CONNECT。可在保存前测试收发登录并分别查看结果。登录测试成功只表示可以认证，实际投递仍需用自己的测试收件人确认。
 4. 保存后等待同步。侧栏顶部汇总所有账号的收件箱、星标、草稿和已发送，归档、垃圾邮件和已删除收在“更多”里；有多个账号时，悬停某一行并点它的箭头可按账号分别列出。下方的各账号默认折叠，展开后可以看到该账号的全部文件夹，包括收件箱和已发送。账号的未读数是收件箱和其他普通文件夹之和：垃圾邮件、已删除、草稿和已发送里的未读不计入，这几类文件夹也不显示未读数字，垃圾邮件有未读时只显示一个圆点。选择某个账号的文件夹后，邮件列表标题旁会显示该邮箱的名称。想给邮件更多空间时，用标题栏按钮或 Cmd/Ctrl+B 收起侧栏：它会变成一列图标，入口不变，悬停显示名称和未读数，“更多”和账号改为弹出菜单；选择会被记住。服务商拒绝连接时，检查客户端协议是否开启、授权码是否有效以及网络路由。
 
@@ -63,6 +63,18 @@ Lark 使用 `imap.larksuite.com:993` 和 `smtp.larksuite.com:465`，均为隐式
 `@aliyun.com` 邮箱选择 **阿里云邮箱**（预填 `imap.aliyun.com:993` 与 `smtp.aliyun.com:465`，隐式 TLS）；由阿里企业邮箱托管的企业自定义域名选择 **阿里企业邮箱**（默认预填 `imap.qiye.aliyun.com:993` 与 `smtp.qiye.aliyun.com:465`，隐式 TLS）。使用香港、新加坡或旧版 `mxhichina.com` 节点的企业账号可在高级设置中修改主机。
 
 先在网页端（`mail.aliyun.com` 或 `qiye.aliyun.com`）确认已开启 IMAP/SMTP（企业邮箱需管理员放行第三方客户端）。如已启用或被管理员强制启用「三方客户端安全密码」，请在网页端**设置 → 账户与安全 → 账户安全 → 三方客户端登录安全管理**生成 16 位安全密码，并在 MailX 中填写该安全密码。参考[阿里云邮箱官方端口与客户端配置说明](https://help.aliyun.com/zh/document_detail/36576.html)。
+
+### Yahoo 邮箱（国际版）
+
+`@yahoo.com`、`@ymail.com`、`@rocketmail.com`、`@myyahoo.com` 及常见国际地区 Yahoo 邮箱选择 **Yahoo 邮箱**（预填 `imap.mail.yahoo.com:993` 与 `smtp.mail.yahoo.com:465`，隐式 TLS）。Yahoo! JAPAN（`@yahoo.co.jp` / `@ymail.ne.jp`）使用独立服务器，请使用手动配置。
+
+先在常规浏览器中登录 [Yahoo 账号安全页](https://login.yahoo.com/account/security)开启两步验证并生成 16 位[应用专用密码](https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html)（新账号或无痕窗口可能暂时无法生成）。在 MailX 中填写完整邮箱地址与该应用密码，勿填网页登录密码。
+
+### Yandex 邮箱（含 Yandex 360）
+
+`@yandex.com`、`@yandex.ru`、`@ya.ru` 等个人邮箱及 Yandex 360 企业自定义域名均可选择 **Yandex 邮箱**（默认预填 `imap.yandex.com:993` 与 `smtp.yandex.com:465`，隐式 TLS；如需改用 `imap.ya.ru` 等节点可在高级设置中修改）。
+
+Yandex 默认关闭外部客户端访问：请先在网页端（`mail.yandex.com`）进入**设置 → 邮件客户端（Email clients）**勾选开启 `imap.yandex.com` 与应用密码权限，再在 Yandex ID 开启两步验证并创建**邮件（Mail）**类型的 16 位应用密码（修改主密码会令旧应用密码失效）。参考[Yandex 官方客户端配置说明](https://yandex.com/support/yandex-360/customers/mail/en/mail-clients/others)。
 
 ### Microsoft（Outlook / Microsoft 365）
 

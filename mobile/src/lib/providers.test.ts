@@ -22,6 +22,14 @@ describe("mobile core helpers", () => {
     expect(aliyunQiye.servers?.imap.host).toBe("imap.qiye.aliyun.com");
     expect(aliyunQiye.servers?.smtp.host).toBe("smtp.qiye.aliyun.com");
 
+    const yahoo = findMobileProvider("yahoo");
+    expect(yahoo.servers?.imap.host).toBe("imap.mail.yahoo.com");
+    expect(yahoo.servers?.smtp.host).toBe("smtp.mail.yahoo.com");
+
+    const yandex = findMobileProvider("yandex");
+    expect(yandex.servers?.imap.host).toBe("imap.yandex.com");
+    expect(yandex.servers?.smtp.host).toBe("smtp.yandex.com");
+
     const generic = findMobileProvider(null);
     expect(generic.id).toBeNull();
     expect(generic.servers).toBeUndefined();

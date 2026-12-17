@@ -99,6 +99,28 @@ MailX 不需要你注册新账号，直接把已有的邮箱加进来就能用�
 </details>
 
 <details>
+<summary><strong>Yahoo 邮箱（国际版）</strong></summary>
+
+支持 `@yahoo.com`、`@ymail.com`、`@rocketmail.com`、`@myyahoo.com` 及常见国际地区 Yahoo 邮箱（不含使用独立服务器的 Yahoo! JAPAN）：
+
+1. 在常规浏览器中登录 [Yahoo 账号安全页](https://login.yahoo.com/account/security)（避免无痕窗口），开启两步验证。
+2. 在 **应用密码（App passwords）** 中新建一个 16 位应用专用密码。
+3. 在 MailX 中填入完整邮箱地址与该 16 位应用专用密码，不要填网页登录密码。Yahoo! JAPAN（`@yahoo.co.jp` / `@ymail.ne.jp`）请返回选择 **手动设置**。
+
+</details>
+
+<details>
+<summary><strong>Yandex 邮箱 / Yandex 360</strong></summary>
+
+支持 `@yandex.com`、`@yandex.ru`、`@ya.ru` 等个人地址以及由 Yandex 360 托管的企业自定义域名：
+
+1. 登录 Yandex 邮箱网页端（`mail.yandex.com`），进入 **设置 → 邮件客户端（Email clients）**，勾选开启客户端收发与应用密码权限并保存。
+2. 前往 Yandex ID 安全设置开启两步验证，并在 **应用密码（App passwords）** 中选择 **邮件（Mail）** 生成 16 位专用密码（修改主密码会令旧应用密码失效）。
+3. 在 MailX 中填入完整邮箱地址与该应用密码。如需改用 `imap.ya.ru` 等节点，可在 **高级设置** 中修改服务器主机。
+
+</details>
+
+<details>
 <summary><strong>公司自建 Exchange</strong></summary>
 
 适合公司自己搭建的 Exchange 邮箱。选择 **Exchange（自建）**，输入邮箱地址后点 **查找服务器**，或直接填入管理员提供的服务器地址，再输入登录名（如 `域名\用户名`）和密码。如需代理，请在查找服务器前先配置好该账号的代理。

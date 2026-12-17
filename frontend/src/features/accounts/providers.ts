@@ -10,6 +10,8 @@ import sinaMailLogo from '@/assets/providers/sina-mail.png'
 import feishuLogo from '@/assets/providers/feishu.png'
 import larkLogo from '@/assets/providers/lark.png'
 import alimailLogo from '@/assets/providers/alimail.png'
+import yahooMailLogo from '@/assets/providers/yahoo-mail.png'
+import yandexMailLogo from '@/assets/providers/yandex-mail.png'
 import icloudMailLogo from '@/assets/providers/icloud-mail.png'
 import gmailLogo from '@/assets/providers/gmail.svg'
 import outlookLogo from '@/assets/providers/outlook.svg'
@@ -23,9 +25,15 @@ type PresetServers = {
 }
 
 export type ProviderPreset = PresetServers & (
-  | { domains: readonly string[]; serversByDomain?: Readonly<Partial<Record<string, PresetServers>>>; fixedEndpoint?: never }
+  | {
+      domains: readonly string[]
+      /** Optional custom domain validator for regional families or explicit exclusions; returns an error message when rejected. */
+      validateDomain?: (domain: string) => string | null
+      serversByDomain?: Readonly<Partial<Record<string, PresetServers>>>
+      fixedEndpoint?: never
+    }
   /** Explicit selection for organization/custom domains; set `fixedEndpoint` to pin endpoints during setup. */
-  | { domains: 'organization'; serversByDomain?: never; fixedEndpoint?: boolean }
+  | { domains: 'organization'; validateDomain?: never; serversByDomain?: never; fixedEndpoint?: boolean }
 )
 
 /** Guidance for a preset that signs in with a provider-issued client secret. */
@@ -418,6 +426,74 @@ export const ALIYUN_QIYE_PROVIDER: MailProvider = {
   },
 }
 
+const YAHOO_DOMAINS = ['yahoo.com', 'ymail.com', 'rocketmail.com', 'myyahoo.com'] as const
+const YAHOO_JAPAN_DOMAINS = new Set(['yahoo.co.jp', 'yahoo.jp', 'ymail.ne.jp'])
+const YAHOO_REGIONAL_DOMAIN = /^yahoo\.(?:[a-z]{2}|(?:co|com)\.[a-z]{2})$/
+
+function validateYahooDomain(domain: string): string | null {
+  if (YAHOO_JAPAN_DOMAINS.has(domain)) return t('accounts:yahooJapanUnsupported')
+  if ((YAHOO_DOMAINS as readonly string[]).includes(domain) || (!domain.endsWith('.jp') && YAHOO_REGIONAL_DOMAIN.test(domain))) return null
+  return t('accounts:yahooEmailRequired')
+}
+
+export const YAHOO_PROVIDER: MailProvider = {
+  id: 'yahoo',
+  get name() { return t('accounts:yahooProviderName') },
+  domain: 'yahoo.com / ymail.com / rocketmail.com',
+  get description() { return t('accounts:yahooProviderDescription') },
+  searchAliases: ['Yahoo', 'Yahoo Mail', 'ymail', 'rocketmail', 'myyahoo', 'mail.yahoo.com', '雅虎', '雅虎邮箱'],
+  logo: yahooMailLogo,
+  icon: Mail01Icon,
+  preset: {
+    domains: YAHOO_DOMAINS,
+    validateDomain: validateYahooDomain,
+    imap: { host: 'imap.mail.yahoo.com', port: 993, tls: 'implicit' },
+    smtp: { host: 'smtp.mail.yahoo.com', port: 465, tls: 'implicit' },
+  },
+  get setup(): ProviderSetup {
+    return {
+      credentialKind: 'appPassword',
+      title: t('accounts:yahooSetupTitle'),
+      description: t('accounts:yahooSetupDescription'),
+      emailHint: t('accounts:yahooEmailHint'),
+      emailPlaceholder: 'you@yahoo.com',
+      emailRequired: t('accounts:yahooEmailRequired'),
+      credentialHint: t('accounts:yahooAppPasswordHint'),
+      authenticationHelp: t('accounts:yahooAuthenticationHelp'),
+      providerPolicyHelp: t('accounts:yahooProviderPolicyHelp'),
+    }
+  },
+}
+
+export const YANDEX_PROVIDER: MailProvider = {
+  id: 'yandex',
+  get name() { return t('accounts:yandexProviderName') },
+  domain: 'yandex.com / yandex.ru / ya.ru / Yandex 360',
+  get description() { return t('accounts:yandexProviderDescription') },
+  searchAliases: ['Yandex', 'Yandex Mail', 'Yandex 360', 'yandex.ru', 'ya.ru', 'yandex.by', 'yandex.kz', 'mail.yandex.com'],
+  logo: yandexMailLogo,
+  logoShape: 'launcher',
+  icon: Mail01Icon,
+  preset: {
+    domains: 'organization',
+    imap: { host: 'imap.yandex.com', port: 993, tls: 'implicit' },
+    smtp: { host: 'smtp.yandex.com', port: 465, tls: 'implicit' },
+  },
+  get setup(): ProviderSetup {
+    return {
+      credentialKind: 'appPassword',
+      title: t('accounts:yandexSetupTitle'),
+      description: t('accounts:yandexSetupDescription'),
+      emailHint: t('accounts:yandexEmailHint'),
+      emailPlaceholder: 'you@yandex.com',
+      emailRequired: t('accounts:yandexEmailRequired'),
+      credentialHint: t('accounts:yandexAppPasswordHint'),
+      authenticationHelp: t('accounts:yandexAuthenticationHelp'),
+      providerPolicyHelp: t('accounts:yandexProviderPolicyHelp'),
+    }
+  },
+}
+
 // The ids are the host's reviewed provider ids and are also stored as the
 // account's `providerId`. Outlook uses Microsoft's product icon; the work entry
 // uses the Microsoft logo, as Microsoft's sign-in guidance asks for work or
@@ -464,6 +540,7 @@ export const PROVIDERS: MailProvider[] = [
   GMAIL_PROVIDER, ICLOUD_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER,
   QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER,
   SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER, ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER,
+  YAHOO_PROVIDER, YANDEX_PROVIDER,
   EXCHANGE_PROVIDER, POP3_PROVIDER, GENERIC_PROVIDER,
 ]
 
@@ -489,8 +566,16 @@ export function providerCredentialText(setup?: ProviderSetup) {
 }
 
 /** Address errors use only the preset's reviewed domains and localized guidance. */
-export function providerEmailRequired(provider: MailProvider): string {
-  const domains = provider.preset?.domains
+export function providerEmailRequired(provider: MailProvider, emailAddress?: string): string {
+  const preset = provider.preset
+  if (preset && preset.domains !== 'organization' && preset.validateDomain && emailAddress) {
+    const domain = /^[^\s@]+@([^\s@]+)$/.exec(emailAddress.trim())?.[1].toLowerCase()
+    if (domain) {
+      const error = preset.validateDomain(domain)
+      if (error) return error
+    }
+  }
+  const domains = preset?.domains
   return provider.setup?.emailRequired ?? (domains && domains !== 'organization'
     ? t('accounts:providerEmailRequired', { domains: domains.map((domain) => `@${domain}`).join(' / ') })
     : t('accounts:invalidEmail'))

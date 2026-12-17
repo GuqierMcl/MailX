@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { changeDraft, changeDraftServer, draftServer, draftToConnection, draftToRoute, initialDraft } from './account-draft'
 import { exampleAccount } from './test-fixtures'
-import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, type MailProvider } from './providers'
+import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, YAHOO_PROVIDER, YANDEX_PROVIDER, type MailProvider } from './providers'
 import { MailxClientError } from '@/lib/mailx-client'
 
 describe('login username defaults', () => {
@@ -64,6 +64,17 @@ describe('new provider address and server boundaries', () => {
     { provider: LARK_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.larksuite.com', smtp: 'smtp.larksuite.com' },
     { provider: ALIYUN_PROVIDER, address: 'Mailbox@ALIYUN.COM', imap: 'imap.aliyun.com', smtp: 'smtp.aliyun.com' },
     { provider: ALIYUN_QIYE_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.qiye.aliyun.com', smtp: 'smtp.qiye.aliyun.com' },
+    { provider: YAHOO_PROVIDER, address: 'Mailbox@YAHOO.COM', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@YMAIL.COM', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@rocketmail.com', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@myyahoo.com', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@yahoo.co.uk', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@yahoo.com.tw', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YAHOO_PROVIDER, address: 'user@yahoo.fr', imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
+    { provider: YANDEX_PROVIDER, address: 'Mailbox@YANDEX.COM', imap: 'imap.yandex.com', smtp: 'smtp.yandex.com' },
+    { provider: YANDEX_PROVIDER, address: 'user@yandex.ru', imap: 'imap.yandex.com', smtp: 'smtp.yandex.com' },
+    { provider: YANDEX_PROVIDER, address: 'user@ya.ru', imap: 'imap.yandex.com', smtp: 'smtp.yandex.com' },
+    { provider: YANDEX_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.yandex.com', smtp: 'smtp.yandex.com' },
   ])('resolves $address for $provider.id without rewriting the login or credential', ({ provider, address, imap, smtp }) => {
     const draft = presetDraft(provider, ` ${address} `)
     expect(draftToConnection(draft, null, provider)).toMatchObject({
@@ -97,7 +108,36 @@ describe('new provider address and server boundaries', () => {
     })
   })
 
-  describe.each([FEISHU_PROVIDER, LARK_PROVIDER, ALIYUN_QIYE_PROVIDER])('$id organization addresses', (provider) => {
+  it.each(['yahoo.co.jp', 'yahoo.jp', 'ymail.ne.jp'])('explicitly rejects Yahoo! JAPAN domain %s with dedicated guidance', (domain) => {
+    expect(() => draftToConnection(presetDraft(YAHOO_PROVIDER, `me@${domain}`), null, YAHOO_PROVIDER)).toThrow(
+      expect.objectContaining({
+        failure: expect.objectContaining({
+          code: 'validation',
+          field: 'emailAddress',
+          message: expect.stringContaining('Yahoo! JAPAN'),
+        }),
+      }),
+    )
+  })
+
+  it.each(['sub.yahoo.com', 'yahoo.evil.com', 'yahoo.com.example.com', 'yahoo.com.jp', 'evil-yahoo.com', 'yahoo.com.', 'att.net', 'example.com'])('rejects the out-of-scope Yahoo domain %s', (domain) => {
+    expect(() => draftToConnection(presetDraft(YAHOO_PROVIDER, `me@${domain}`), null, YAHOO_PROVIDER)).toThrow(
+      expect.objectContaining({ failure: expect.objectContaining({ code: 'validation', field: 'emailAddress' }) }),
+    )
+  })
+
+  it('allows overriding regional hosts on Yandex Mail', () => {
+    let draft = presetDraft(YANDEX_PROVIDER, 'member@yandex.com')
+    draft = changeDraftServer(draft, 'imap', 'host', 'imap.ya.ru')
+    draft = changeDraftServer(draft, 'smtp', 'host', 'smtp.ya.ru')
+    expect(draftToConnection(draft, null, YANDEX_PROVIDER)).toMatchObject({
+      providerId: 'yandex',
+      imap: { host: 'imap.ya.ru', port: 993, tls: 'implicit', username: 'member@yandex.com' },
+      smtp: { host: 'smtp.ya.ru', port: 465, tls: 'implicit', username: 'member@yandex.com' },
+    })
+  })
+
+  describe.each([FEISHU_PROVIDER, LARK_PROVIDER, ALIYUN_QIYE_PROVIDER, YANDEX_PROVIDER])('$id organization addresses', (provider) => {
     it.each(['me@-company.com', 'me@company-.com', 'me@company..com', 'me@company.com/path', 'me@company.com:443', 'me@example.test@company.com', 'me\u0085@company.com', `me@${'a'.repeat(64)}.com`])('rejects a malformed address: %s', (address) => {
       expect(() => draftToConnection(presetDraft(provider, address), null, provider)).toThrow(
         expect.objectContaining({ failure: expect.objectContaining({ code: 'validation', field: 'emailAddress' }) }),

@@ -249,9 +249,16 @@ export function draftToConnection(draft: AccountDraft, account: Account | null, 
   const domain = emailDomain(emailAddress)
   if (!domain) invalid('emailAddress', t('accounts:invalidEmail'))
   const newProvider = account ? undefined : provider
-  const domains = newProvider?.preset?.domains
-  if (provider && domains && (domains === 'organization' ? !validOrganizationAddress(emailAddress, domain) : !domains.includes(domain))) {
-    invalid('emailAddress', providerEmailRequired(provider))
+  const preset = newProvider?.preset
+  if (provider && preset) {
+    if (preset.domains === 'organization') {
+      if (!validOrganizationAddress(emailAddress, domain)) invalid('emailAddress', providerEmailRequired(provider))
+    } else if (preset.validateDomain) {
+      const domainError = preset.validateDomain(domain)
+      if (domainError) invalid('emailAddress', domainError)
+    } else if (!preset.domains.includes(domain)) {
+      invalid('emailAddress', providerEmailRequired(provider))
+    }
   }
   const route = draftToRoute(draft)
   const providerId = account ? account.providerId : provider?.id ?? null
