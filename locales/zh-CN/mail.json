@@ -13,7 +13,6 @@
   "saveAttachmentAs": "另存附件 {{filename}} 到…",
   "unnamedAttachment": "未命名附件",
   "saveTo": "保存到…",
-  "saveToDefaultFolder": "保存到默认下载位置",
   "saving": "正在保存",
   "savingProgress": "正在保存 {{percent}}%",
   "saved": "已保存",

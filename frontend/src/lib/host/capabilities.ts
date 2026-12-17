@@ -17,7 +17,6 @@ export type Capability =
   | 'systemNotification'
   | 'nativeSaveDialog'
   | 'revealInFileManager'
-  | 'downloadDirectory'
   | 'osDragDrop'
   | 'dispatchCopyVerificationCode'
   | 'inAppUpdate'
@@ -45,7 +44,6 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   systemNotification: 'full',
   nativeSaveDialog: 'full',
   revealInFileManager: 'full',
-  downloadDirectory: 'full',
   osDragDrop: 'full',
   dispatchCopyVerificationCode: 'full',
   inAppUpdate: 'full',
@@ -69,7 +67,6 @@ const BROWSER: Record<Capability, CapabilityState> = {
   systemNotification: 'none',
   nativeSaveDialog: 'none',
   revealInFileManager: 'none',
-  downloadDirectory: 'none',
   osDragDrop: 'none',
   dispatchCopyVerificationCode: 'partial',
   inAppUpdate: 'none',

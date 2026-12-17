@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Alert02Icon, ArrowUpRight01Icon, Attachment01Icon, Download04Icon, Folder01Icon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, ArrowUpRight01Icon, Attachment01Icon, Download04Icon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
 import { FailureBoundary } from '@/components/failure-boundary'
@@ -12,7 +12,6 @@ import type { AttachmentDisplay, AttachmentPosition, AttachmentSummary } from '@
 import { Spinner } from '@/components/ui/spinner'
 import { clientFailure, type AttachmentOpenOutcome, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
-import { useSettings } from '@/features/settings/settings-queries'
 import { formatSize } from './format'
 import { AttachmentOpenDialog, type PendingAttachmentOpen } from './attachment-open-dialog'
 import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
@@ -99,11 +98,6 @@ function useAttachmentListActions({
   saveOne?: SaveOneAttachment
   openOne?: OpenOneAttachment
 }) {
-  const settings = useSettings(client)
-  const directSave = Boolean(
-    settings.data?.settings.general.downloadDirectory
-    && !settings.data.settings.general.askDownloadLocation,
-  )
   const listed = useMemo(() => attachments.filter((attachment) => !attachment.isInline), [attachments])
   const previewableImages = useMemo<PreviewAttachmentItem[]>(() => {
     // Decrypted files come from memory, not the stored message the preview reads.
@@ -186,7 +180,6 @@ function useAttachmentListActions({
     : client.saveAttachment(emailId, file.id)
 
   return {
-    directSave,
     listed,
     previewableImages,
     save,
@@ -223,7 +216,6 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
 }) {
   useTranslation()
   const {
-    directSave,
     listed,
     previewableImages,
     save,
@@ -260,7 +252,6 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
             client={client}
             emailId={emailId}
             attachment={attachment}
-            directSave={directSave}
             save={saveOne ?? saveStored}
             onPreview={canPreview ? () => openPreview(attachment.id) : undefined}
             onOpen={canOpen ? () => openAttachment(attachment) : undefined}
@@ -365,7 +356,6 @@ export function HeaderAttachmentButton({
 }) {
   useTranslation()
   const {
-    directSave,
     listed,
     previewableImages,
     save,
@@ -448,8 +438,7 @@ export function HeaderAttachmentButton({
                   client={client}
                   emailId={emailId}
                   attachment={attachment}
-                  directSave={directSave}
-                  save={saveOne ?? saveStored}
+                        save={saveOne ?? saveStored}
                   fullWidth
                   onPreview={canPreview ? () => {
                     setOpen(false)
@@ -487,11 +476,10 @@ export function HeaderAttachmentButton({
   )
 }
 
-function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, onPreview, onOpen, fullWidth = false }: {
+function AttachmentItem({ client, emailId, attachment, save: saveFile, onPreview, onOpen, fullWidth = false }: {
   client: MailxClient
   emailId: string
   attachment: AttachmentSummary
-  directSave: boolean
   save: SaveOneAttachment
   onPreview?: () => void
   onOpen?: () => void
@@ -603,10 +591,10 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
           )}
           <button
             type="button"
-            onClick={() => save(false)}
+            onClick={() => save(true)}
             disabled={busy}
             aria-label={t('mail:saveAttachment', { filename })}
-            title={directSave ? t('mail:saveToDefaultFolder') : t('mail:saveTo')}
+            title={t('mail:saveTo')}
             className={cn(
               'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none',
               state.kind === 'failed' && 'text-destructive',
@@ -614,18 +602,6 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
           >
             {busy ? <Spinner className="size-3.5" aria-label={t('mail:saving')} /> : <HugeiconsIcon icon={icon} className="size-3.5" />}
           </button>
-          {directSave && (
-            <button
-              type="button"
-              onClick={() => save(true)}
-              disabled={busy}
-              aria-label={t('mail:saveAttachmentAs', { filename })}
-              title={t('mail:saveTo')}
-              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none"
-            >
-              <HugeiconsIcon icon={Folder01Icon} className="size-3.5" />
-            </button>
-          )}
         </div>
       </div>
       {state.kind === 'saved' && <SavedStatus state={state} onReveal={reveal} className="px-1" />}

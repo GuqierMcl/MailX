@@ -88,7 +88,7 @@ describe('host capabilities', () => {
   it('leaves a browser talking to mailx-server with only what a page can do itself', async () => {
     const { capabilities, supports } = await loadCapabilities('browser', { VITE_MAILX_BACKEND: 'http' })
     expect(supports('nativeMenu')).toBe(false)
-    expect(supports('downloadDirectory')).toBe(false)
+    expect(supports('attachmentStorage')).toBe(false)
     expect(supports('appLifecycle')).toBe(false)
     expect(supports('localFolders')).toBe(true)
     expect(supports('dispatchCopyVerificationCode')).toBe(true)
@@ -98,7 +98,7 @@ describe('host capabilities', () => {
   it('gives a development browser on synthetic data the desktop surface, so it can be previewed', async () => {
     // `bun run dev` in a plain browser: the mock stands in for the desktop core.
     const { supports } = await loadCapabilities('browser', { VITE_MAILX_BACKEND: '' })
-    expect(supports('downloadDirectory')).toBe(true)
+    expect(supports('attachmentStorage')).toBe(true)
     expect(supports('autostart')).toBe(true)
     expect(supports('nativeMcpAgentSetup')).toBe(true)
   })
@@ -109,7 +109,7 @@ describe('host capabilities', () => {
       expect(supports(name), name).toBe(true)
     }
     expect(capabilities.nativeMenu).toBe('full')
-    expect(capabilities.downloadDirectory).toBe('full')
+    expect(capabilities.attachmentStorage).toBe('full')
     expect(capabilities.appLifecycle).toBe('full')
   })
 })

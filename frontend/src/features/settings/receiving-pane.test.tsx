@@ -126,46 +126,6 @@ describe('receiving settings', () => {
     expect(screen.getByRole('button', { name: '查看全部' })).toBeInTheDocument()
   })
 
-  it('picks, toggles per-file prompting, and clears the default attachment download folder', async () => {
-    const { client } = show()
-    const askSwitch = await screen.findByRole('switch', { name: '每次下载前询问保存位置' })
-    const chooseButton = screen.getByRole('button', { name: '选择文件夹…' })
-    await waitFor(() => expect(chooseButton).not.toBeDisabled())
-    expect(screen.getByText('未设置，下载附件时每次询问保存位置。')).toBeInTheDocument()
-    expect(askSwitch).toBeChecked()
-    expect(askSwitch).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.queryByRole('button', { name: '清除' })).not.toBeInTheDocument()
-
-    await userEvent.click(chooseButton)
-    expect(client.pickDownloadDirectory).toHaveBeenCalledOnce()
-    expect(await screen.findByText('/Users/test/Downloads')).toBeInTheDocument()
-    await waitFor(() => expect(askSwitch).not.toBeChecked())
-    expect(askSwitch).not.toHaveAttribute('aria-disabled', 'true')
-
-    await userEvent.click(askSwitch)
-    await waitFor(() => expect(askSwitch).toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({
-      general: expect.objectContaining({
-        downloadDirectory: '/Users/test/Downloads',
-        askDownloadLocation: true,
-      }),
-    })
-
-    await userEvent.click(screen.getByRole('button', { name: '清除' }))
-    expect(client.clearDownloadDirectory).toHaveBeenCalledOnce()
-    expect(await screen.findByText('未设置，下载附件时每次询问保存位置。')).toBeInTheDocument()
-    await waitFor(() => expect(askSwitch).toHaveAttribute('aria-disabled', 'true'))
-    expect(askSwitch).toBeChecked()
-  })
-
-  it('hides the desktop download folder controls on a browser host while keeping attachment display', async () => {
-    show(testClient(), false)
-    await screen.findByRole('radiogroup', { name: '附件显示方式' })
-    expect(screen.queryByRole('button', { name: '选择文件夹…' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('switch', { name: '每次下载前询问保存位置' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('switch', { name: '提前下载近期收件箱邮件' })).not.toBeInTheDocument()
-  })
-
   it('shows a centered load error with retry when settings fail to load', async () => {
     const client = testClient()
     client.getSettings.mockRejectedValueOnce(new Error('disk offline'))

@@ -120,7 +120,7 @@ describe('HeaderAttachmentButton', () => {
 
     // Save one attachment from the popover.
     await userEvent.click(within(popover).getByRole('button', { name: '保存附件 季度报告.pdf' }))
-    expect(client.saveAttachment).toHaveBeenCalledWith('mail-1', REPORT.id)
+    expect(client.saveAttachment).toHaveBeenCalledWith('mail-1', REPORT.id, { prompt: true })
 
     // Pack all non-inline attachments into a ZIP.
     await userEvent.click(within(popover).getByRole('button', { name: '打包下载' }))
@@ -220,7 +220,7 @@ describe('header attachment button in EmailView and ConversationView', () => {
     await userEvent.click(trigger)
     const popover = await screen.findByRole('dialog', { name: '附件' })
     await userEvent.click(within(popover).getByRole('button', { name: '保存附件 secret.txt' }))
-    expect(client.saveOpenPgpAttachment).toHaveBeenCalledWith('mail-1', 3, undefined)
+    expect(client.saveOpenPgpAttachment).toHaveBeenCalledWith('mail-1', 3, { prompt: true })
   })
 
   it('opens the attachment popover in an expanded ConversationView card without collapsing the card', async () => {

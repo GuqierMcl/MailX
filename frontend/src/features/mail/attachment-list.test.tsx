@@ -97,7 +97,7 @@ describe('attachment list', () => {
     const client = setup()
     await userEvent.click(screen.getByRole('button', { name: '保存附件 notes.txt' }))
     expect(client.saveAttachment).toHaveBeenCalledTimes(1)
-    expect(client.saveAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:3')
+    expect(client.saveAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:3', { prompt: true })
     expect(await screen.findByRole('status')).toHaveTextContent('已保存')
   })
 
@@ -226,32 +226,15 @@ describe('attachment list', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
-  it('offers save-as next to direct save and reveals saved files using the host token', async () => {
+  it('saves attachments through save-as and reveals saved files using the host token', async () => {
     const client = testClient()
-    await client.pickDownloadDirectory()
     render(<AttachmentList client={client} emailId="mail-1" attachments={[report]} />)
 
-    const saveAs = await screen.findByRole('button', { name: '另存附件 季度报告.pdf 到…' })
-    await userEvent.click(screen.getByRole('button', { name: '保存附件 季度报告.pdf' }))
-    expect(client.saveAttachment).toHaveBeenLastCalledWith('mail-1', report.id)
+    await userEvent.click(await screen.findByRole('button', { name: '保存附件 季度报告.pdf' }))
+    expect(client.saveAttachment).toHaveBeenLastCalledWith('mail-1', report.id, { prompt: true })
     const revealButton = await screen.findByRole('button', { name: '在文件夹中显示' })
     await userEvent.click(revealButton)
     expect(client.revealSavedAttachment).toHaveBeenCalledWith('reveal-file-1')
-
-    await userEvent.click(saveAs)
-    expect(client.saveAttachment).toHaveBeenLastCalledWith('mail-1', report.id, { prompt: true })
-  })
-
-  it('explains when saving fell back from a missing default download folder', async () => {
-    setup((c) => c.saveAttachment.mockResolvedValue({
-      status: 'saved',
-      revealToken: 'fallback-token',
-      usedDefaultDirectory: false,
-      fallbackFromMissingDirectory: true,
-    }))
-    await userEvent.click(screen.getByRole('button', { name: '保存附件 notes.txt' }))
-    expect(await screen.findByRole('status')).toHaveTextContent('默认下载位置不可用，已保存到所选位置')
-    expect(screen.getByRole('button', { name: '在文件夹中显示' })).toBeEnabled()
   })
 
   it('middle-truncates long filenames while preserving single and compound extensions', () => {
@@ -331,7 +314,7 @@ describe('attachment list', () => {
       expect(screen.getByText('photo.png')).toBeInTheDocument()
       expect(screen.getByText('季度报告.pdf')).toBeInTheDocument()
       await userEvent.click(screen.getByRole('button', { name: '保存附件 photo.png' }))
-      expect(client.saveAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:img')
+      expect(client.saveAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:img', { prompt: true })
       await waitFor(() => expect(client.reportUiFailure).toHaveBeenCalledWith('readingPane'))
     } finally {
       lightboxFault.active = false

@@ -13,7 +13,6 @@
   "saveAttachmentAs": "Save attachment {{filename}} as…",
   "unnamedAttachment": "Unnamed attachment",
   "saveTo": "Save as…",
-  "saveToDefaultFolder": "Save to default folder",
   "saving": "Saving",
   "savingProgress": "Saving {{percent}}%",
   "saved": "Saved",

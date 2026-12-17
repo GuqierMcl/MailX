@@ -124,7 +124,7 @@ describe('reading an encrypted message', () => {
     expect(within(files).getByText('notes.txt')).toBeInTheDocument()
     expect(within(files).queryByRole('button', { name: /ZIP/ })).not.toBeInTheDocument()
     await userEvent.click(within(files).getByRole('button', { name: '保存附件 notes.txt' }))
-    await waitFor(() => expect(client.saveOpenPgpAttachment).toHaveBeenCalledWith('pgp', 3, undefined))
+    await waitFor(() => expect(client.saveOpenPgpAttachment).toHaveBeenCalledWith('pgp', 3, { prompt: true }))
     // A decrypted attachment opens with the system default program too.
     await userEvent.click(within(files).getByRole('button', { name: '打开附件 notes.txt' }))
     await waitFor(() => expect(client.openOpenPgpAttachment).toHaveBeenCalledWith('pgp', 3, { confirm: false }))
