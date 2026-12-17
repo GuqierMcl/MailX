@@ -1845,8 +1845,13 @@ impl MailxCore {
         intro_html: Option<&str>,
     ) -> Result<(Draft, bool), AppError> {
         let mut source = self.accounts()?.draft_source(&request)?;
+        // A forward and an edit-as-new draft carry the original's attachments
+        // and inline images, which a partial body cache does not hold.
         if matches!(source, crate::accounts::DraftSource::Fresh { .. })
-            && request.kind == crate::DraftKind::Forward
+            && matches!(
+                request.kind,
+                crate::DraftKind::Forward | crate::DraftKind::New
+            )
         {
             let should_upgrade = {
                 let service = self.read_accounts()?;
@@ -1873,10 +1878,11 @@ impl MailxCore {
             None => Vec::new(),
         };
         let headers = crate::drafts::compose::parse_headers(&raw, message_id);
-        // A forward carries the original files over (sending.md section 16.8).
-        // Only this first creation prefills; a replay returned above adds nothing.
+        // A forward and an edit-as-new draft carry the original files over
+        // (sending.md section 16.8). Only this first creation prefills; a
+        // replay returned above adds nothing.
         let forwarded = match request.kind {
-            crate::DraftKind::Forward => {
+            crate::DraftKind::Forward | crate::DraftKind::New => {
                 let blobs = self.accounts()?.body_blobs();
                 let mut files = crate::drafts::attachments::forwarded_files(&raw, &blobs)?;
                 // The images it referenced come along too, under new IDs

@@ -111,6 +111,8 @@ export type CommandPaletteProps = {
   onSnoozeCurrent?: () => void
   /** Cancels snooze on the currently open snoozed email. */
   onUnsnoozeCurrent?: () => void
+  /** Opens the currently open message as a brand-new draft ("Edit as New"). */
+  onEditAsNewCurrent?: () => void
   /** "连接 AI": offered while the assistant is enabled but no model is configured yet. */
   onConnectAi?: () => void
   /** Translation of the open message; null when no translatable message is on screen. */
@@ -145,7 +147,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, allScope, allScopeQuery, allSourceIdentity, preferCurrentScope = false, preferredScope, onPreferredScopeChange, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onEditAsNewCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -392,6 +394,7 @@ function PaletteBody({
     ...(!assistant.usable && (settings.data?.settings.assistant.enabled ?? true) && onConnectAi ? [{ id: 'cmd:connect-ai', title: t('mail:connectAi'), keywords: 'ai ask assistant chat connect setup 助手 连接 配置', icon: SparklesIcon, run: onConnectAi }] : []),
     ...(onSnoozeCurrent ? [{ id: 'cmd:snooze', title: t('mail:snoozeCommand'), keywords: 'snooze remind later 延后 稍后提醒', icon: Clock01Icon, run: onSnoozeCurrent }] : []),
     ...(onUnsnoozeCurrent ? [{ id: 'cmd:unsnooze', title: t('mail:unsnooze'), keywords: 'unsnooze cancel snooze 取消延后 移回收件箱', icon: Cancel01Icon, run: onUnsnoozeCurrent }] : []),
+    ...(onEditAsNewCurrent ? [{ id: 'cmd:edit-as-new', title: t('mail:editAsNew'), keywords: 'edit as new reuse resend copy 再次编辑 作为新邮件 复用 重新发送', icon: PencilEdit02Icon, run: onEditAsNewCurrent }] : []),
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
     ...(accounts.length > 0 && settings.data ? [{

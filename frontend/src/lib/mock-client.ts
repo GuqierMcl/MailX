@@ -3112,23 +3112,33 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (known && drafts.has(known)) return clone(drafts.get(known)!)
       const email = emails.find((row) => row.summary.id === request.emailId)
       if (!email) throw notFound()
+      // `new` here means "edit the message as a brand-new mail" (as in the core).
+      const editAsNew = request.kind === 'new'
       const base = email.summary.subject.replace(/^(回复|转发)：/, '')
-      const reply = request.kind !== 'forward'
+      const reply = !editAsNew && request.kind !== 'forward'
       const original = mockPlainToHtml(email.body?.text ?? '')
-      const quoted = reply
-        ? `<p></p>${mockPlainToHtml(`${email.summary.from.name ?? email.summary.from.address} 写道：`)}<blockquote>${original}</blockquote>`
-        : `<p></p>${mockPlainToHtml(`---------- 转发的邮件 ----------\n发件人：${email.summary.from.address}\n日期：${email.summary.receivedAt}\n主题：${email.summary.subject}\n收件人：${email.to.map((address) => address.address).join(', ')}`)}${original}`
-      const subject = `${reply ? '回复' : '转发'}：${base}`
+      const quoted = editAsNew
+        ? original
+        : reply
+          ? `<p></p>${mockPlainToHtml(`${email.summary.from.name ?? email.summary.from.address} 写道：`)}<blockquote>${original}</blockquote>`
+          : `<p></p>${mockPlainToHtml(`---------- 转发的邮件 ----------\n发件人：${email.summary.from.address}\n日期：${email.summary.receivedAt}\n主题：${email.summary.subject}\n收件人：${email.to.map((address) => address.address).join(', ')}`)}${original}`
+      const subject = editAsNew ? email.summary.subject : `${reply ? '回复' : '转发'}：${base}`
       // The address the message came from or reached, else the account default.
       const own = currentIdentities().filter((identity) => identity.accountId === email.summary.accountId)
       const from = pickRecipientIdentity(own, email.summary.accountId, [email.summary.from.address])
       const followUp = from && (!from.identity.isWildcard || email.summary.localOnly
         || folders.some((folder) => folder.id === email.summary.folderId && folder.role === 'sent')
         || outbox.hasAcceptedSender(email.summary.accountId, email.summary.from.address))
-      const reached = followUp ? from : pickRecipientIdentity(own, email.summary.accountId, recipientsOf(email))
+      const reached = editAsNew
+        ? (followUp ? from : null)
+        : followUp ? from : pickRecipientIdentity(own, email.summary.accountId, recipientsOf(email))
       const senderAddress = draftSender(email.summary.accountId, request.senderAddress ?? reached?.address)
-      const template = startingTemplate(email.summary.accountId, senderAddress, request.kind, request.template, false)
-      const signature = startingSignature(email.summary.accountId, senderAddress, request.signature)
+      const template = editAsNew && request.template === undefined
+        ? null
+        : startingTemplate(email.summary.accountId, senderAddress, request.kind, request.template, false)
+      const signature = editAsNew && request.signature === undefined
+        ? null
+        : startingSignature(email.summary.accountId, senderAddress, request.signature)
       const excluded = own.filter((identity) => !identity.isWildcard).map((identity) => identity.address)
       if (senderAddress) excluded.push(senderAddress)
       const seen = new Set<string>()
@@ -3138,19 +3148,22 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         seen.add(key)
         return true
       })
-      const to = reply ? others(email.replyTo.length ? email.replyTo : [email.summary.from]) : []
+      const to = editAsNew ? [...email.to] : reply ? others(email.replyTo.length ? email.replyTo : [email.summary.from]) : []
       if (reply && (request.kind === 'replyAll' || !to.length)) to.push(...others(email.to))
+      const cc = editAsNew ? [...email.cc] : request.kind === 'replyAll' ? others(email.cc) : []
       const values = variableValues(email.summary.accountId, senderAddress, to, email.summary.id)
       const intro = template ? mockFillVariables(template.bodyHtml, values) : ''
-      const body = mockDraftBody((signature ? replaceSignatureBlock(intro, signature) : intro) + quoted)
+      const body = mockDraftBody(editAsNew
+        ? `${intro}${signature ? replaceSignatureBlock(quoted, signature) : quoted}`
+        : (signature ? replaceSignatureBlock(intro, signature) : intro) + quoted)
       const draft = newDraft({
         accountId: email.summary.accountId, senderAddress, kind: request.kind, origin: 'user', sourceEmailId: email.summary.id,
-        to, cc: request.kind === 'replyAll' ? others(email.cc) : [], bcc: [],
+        to, cc, bcc: [],
         subject, ...body, inReplyTo: null, references: null,
         templateId: template?.id ?? null,
       }, signature)
       placeTemplateFiles(draft, template)
-      draft.untouchedFingerprint = untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft))
+      draft.untouchedFingerprint = editAsNew ? null : untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft))
       draftsByMutation.set(request.clientMutationId, draft.id)
       return clone(draft)
     },

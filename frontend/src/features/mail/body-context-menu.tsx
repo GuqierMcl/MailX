@@ -406,6 +406,16 @@ export function BodyContextMenu({
           <HugeiconsIcon icon={Forward01Icon} />
           {t('mail:forward')}
         </DropdownMenuItem>,
+        <DropdownMenuItem
+          key="edit-as-new"
+          onClick={(event) => {
+            onClose()
+            actions.onRespond('editAsNew', openIntent(event))
+          }}
+        >
+          <HugeiconsIcon icon={PencilEdit02Icon} />
+          {t('mail:editAsNew')}
+        </DropdownMenuItem>,
       ]
       built.push(respondGroup)
 

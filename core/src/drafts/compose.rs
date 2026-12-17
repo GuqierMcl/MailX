@@ -42,6 +42,7 @@ pub(crate) struct SourceHeaders {
     /// used to complement cached header-sync metadata when generating replies.
     pub to: Vec<MailAddress>,
     pub cc: Vec<MailAddress>,
+    pub bcc: Vec<MailAddress>,
     pub reply_to: Vec<MailAddress>,
 }
 
@@ -81,6 +82,10 @@ pub(crate) fn parse_headers(raw: &[u8], cached_message_id: Option<String>) -> So
         .as_ref()
         .map(|message| crate::sync::headers::collect_addresses(message.all_cc()))
         .unwrap_or_default();
+    let bcc = parsed
+        .as_ref()
+        .map(|message| crate::sync::headers::collect_addresses(message.all_bcc()))
+        .unwrap_or_default();
     let reply_to = parsed
         .as_ref()
         .map(|message| {
@@ -109,6 +114,7 @@ pub(crate) fn parse_headers(raw: &[u8], cached_message_id: Option<String>) -> So
             .collect(),
         to,
         cc,
+        bcc,
         reply_to,
     }
 }
@@ -122,7 +128,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// Adds `Re: ` / `Fwd: ` unless the subject already starts with a known
-/// prefix of the same family.
+/// prefix of the same family. Editing a message as new keeps its subject.
 pub(crate) fn prefixed_subject(subject: &str, kind: DraftKind) -> String {
     let cleaned: String = subject
         .chars()
@@ -131,6 +137,7 @@ pub(crate) fn prefixed_subject(subject: &str, kind: DraftKind) -> String {
     let subject = cleaned.trim();
     let (prefixes, add) = match kind {
         DraftKind::Forward => (FORWARD_PREFIXES, "Fwd: "),
+        DraftKind::New => return truncate(subject, MAX_SUBJECT_BYTES).trim_end().to_owned(),
         _ => (REPLY_PREFIXES, "Re: "),
     };
     let lower = subject.to_lowercase();
@@ -226,7 +233,30 @@ fn add_recipients(
     }
 }
 
-/// Builds the draft for `kind` (`Reply`, `ReplyAll` or `Forward`).
+/// Adds entries that are not already present (case-insensitively), keeping
+/// the account's own addresses: editing a message as new sends it to the same
+/// people, including the sender when the original listed them.
+fn keep_recipients(into: &mut Vec<MailAddress>, taken: &mut Vec<String>, from: &[MailAddress]) {
+    for entry in from {
+        if taken.len() >= MAX_RECIPIENTS {
+            break;
+        }
+        let Some(entry) = sanitize_incoming_recipient(entry) else {
+            continue;
+        };
+        let key = entry.address.to_ascii_lowercase();
+        if !taken.contains(&key) {
+            taken.push(key);
+            into.push(entry);
+        }
+    }
+}
+
+/// Builds the draft for `kind` (`Reply`, `ReplyAll`, `Forward` or `New`).
+///
+/// `New` edits the message as a brand-new mail: it keeps the original
+/// recipients and subject, carries the original body as `original` with no
+/// quote wrapper, and starts no thread.
 ///
 /// `offset` is the time zone the quoted date is shown in. Forwards do not
 /// carry `In-Reply-To` / `References`: a forward starts a new conversation.
@@ -244,7 +274,16 @@ pub(crate) fn compose(
     let sender = display(&summary.from);
     let mut to = Vec::new();
     let mut cc = Vec::new();
-    let body = if kind == DraftKind::Forward {
+    let mut bcc = Vec::new();
+    let body = if kind == DraftKind::New {
+        let mut taken = Vec::new();
+        keep_recipients(&mut to, &mut taken, &source.to);
+        keep_recipients(&mut to, &mut taken, &headers.to);
+        keep_recipients(&mut cc, &mut taken, &source.cc);
+        keep_recipients(&mut cc, &mut taken, &headers.cc);
+        keep_recipients(&mut bcc, &mut taken, &headers.bcc);
+        original.to_owned()
+    } else if kind == DraftKind::Forward {
         let header = locale.forward_header(
             &date,
             &sender,
@@ -282,7 +321,7 @@ pub(crate) fn compose(
     };
 
     let (in_reply_to, references) = match (&headers.message_id, kind) {
-        (_, DraftKind::Forward) => (None, None),
+        (_, DraftKind::Forward | DraftKind::New) => (None, None),
         (id, _) => {
             let mut ids = headers.references.clone();
             if let Some(id) = id {
@@ -307,7 +346,7 @@ pub(crate) fn compose(
         content: DraftContent {
             to,
             cc,
-            bcc: Vec::new(),
+            bcc,
             subject: prefixed_subject(&summary.subject, kind),
             body_html: body,
             body_text: String::new(),

@@ -113,14 +113,68 @@ fn palette_color<'a>(palette: &'a [(&str, &str)], name: &str) -> Option<&'a str>
         .find_map(|(key, color)| (*key == name).then_some(*color))
 }
 
+/// The palette name whose fixed color a style declaration carries, so an
+/// "edit as new" draft gets the same controlled color back as an editor attribute.
+fn palette_name(palette: &'static [(&str, &str)], value: &str) -> Option<&'static str> {
+    palette
+        .iter()
+        .find_map(|(key, color)| value.trim().eq_ignore_ascii_case(color).then_some(*key))
+}
+
 fn font_family(name: &str) -> Option<&'static str> {
     FONT_FAMILIES
         .iter()
         .find_map(|(key, stack)| (*key == name).then_some(*stack))
 }
 
+/// The font key whose fixed stack a style declaration carries.
+fn font_key(value: &str) -> Option<&'static str> {
+    // CSS serialization may quote font names with either quote style.
+    let normalize = |text: &str| {
+        text.chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '\'' | '"'))
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let value = normalize(value);
+    FONT_FAMILIES
+        .iter()
+        .find_map(|(key, stack)| (normalize(stack) == value).then_some(*key))
+}
+
 fn font_size(value: &str) -> Option<&'static str> {
     FONT_SIZES.iter().copied().find(|size| *size == value)
+}
+
+/// A pixel font size the editor palette knows (`font-size:18px`).
+fn font_size_px(value: &str) -> Option<&'static str> {
+    let size = value.trim().strip_suffix("px")?.trim();
+    font_size(size)
+}
+
+/// One declaration of a `style` attribute, matched by property name.
+fn style_property<'a>(style: &'a str, property: &str) -> Option<&'a str> {
+    style.split(';').find_map(|declaration| {
+        let (name, value) = declaration.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case(property)
+            .then(|| value.trim())
+    })
+}
+
+/// Reads a block indent level from the style MailX writes for it
+/// (`margin:0 0 0 2em` or `margin-left:2em`).
+fn style_indent(style: &str) -> Option<u8> {
+    let length = style_property(style, "margin")
+        .and_then(|value| {
+            let parts: Vec<&str> = value.split_whitespace().collect();
+            (parts.len() == 4 && parts[..3].iter().all(|part| *part == "0")).then(|| parts[3])
+        })
+        .or_else(|| style_property(style, "margin-left"))?;
+    let ems: f64 = length.trim().strip_suffix("em")?.trim().parse().ok()?;
+    let level = ems / 2.0;
+    (level.fract() == 0.0 && (1.0..=f64::from(MAX_BLOCK_INDENT)).contains(&level))
+        .then_some(level as u8)
 }
 
 fn push_style(style: &mut String, declaration: &str) {
@@ -914,6 +968,47 @@ pub(crate) fn quote_cached_source_for_forward(
     quote(html, Some(links), text, locale, true, Some(images))
 }
 
+/// The body an "edit as new" draft starts with: the message's own content,
+/// without a quote wrapper or forwarding header. MailX's controlled inline
+/// styles (text color, highlight, font, size, alignment, indents) are turned
+/// back into the composer's editor attributes; anything else still crosses the
+/// strict composer whitelist. Inline images the draft copied are rewritten to
+/// the draft's own Content-IDs; other images keep their alt text.
+pub(crate) fn edit_cached_source(
+    html: Option<&str>,
+    links: &[String],
+    text: &str,
+    images: &HashMap<String, String>,
+) -> Quoted {
+    let Some(html) = html else {
+        let cut = text.len() > MAX_QUOTE_BYTES;
+        return Quoted {
+            html: bounded_plain_text_to_html(truncate(text, MAX_QUOTE_BYTES), MAX_QUOTE_BYTES),
+            truncated: cut,
+        };
+    };
+    let input_cut = html.len() > crate::mail::render::MAX_BODY_BYTES;
+    let document = Html::parse_fragment(truncate(html, crate::mail::render::MAX_BODY_BYTES));
+    let mut budget = MAX_QUOTE_BYTES;
+    loop {
+        let output = sanitize(&serialize(
+            &document,
+            Mode::EditAsNew,
+            Some(links),
+            budget,
+            None,
+            Some(images),
+        ));
+        if output.len() <= MAX_QUOTE_BYTES {
+            return Quoted {
+                html: output,
+                truncated: input_cut || budget != MAX_QUOTE_BYTES,
+            };
+        }
+        budget = budget.saturating_sub(output.len() - MAX_QUOTE_BYTES + 32);
+    }
+}
+
 /// Quotes a user-selected plain-text excerpt from the original message.
 pub(crate) fn quote_selected_text(text: &str) -> Quoted {
     let trimmed = text.trim();
@@ -994,6 +1089,9 @@ enum Mode {
     /// `true` keeps `<img src="cid:…">` (a forward carries the images over);
     /// otherwise quoted mail keeps only its alt text.
     Quote(SupportedLocale, bool),
+    /// The original's own body for an "edit as new" draft: no quote wrapper,
+    /// and MailX's controlled inline styles become editor attributes again.
+    EditAsNew,
     Email,
 }
 
@@ -1106,6 +1204,9 @@ fn serialize_nodes(
     images: Option<&HashMap<String, String>>,
 ) -> String {
     let quoting = matches!(mode, Mode::Quote(..));
+    let edit_as_new = mode == Mode::EditAsNew;
+    let draft_like = mode == Mode::Draft;
+    let editor_attrs = draft_like || edit_as_new;
     let mut output = String::new();
     let mut reserved = 0usize;
     let mut full = false;
@@ -1190,6 +1291,33 @@ fn serialize_nodes(
                     }
                 }
             }
+            if edit_as_new && original == "img" {
+                // The cached reader body names an inline image by its
+                // Content-ID in a slot, never as a `cid:` src the composer
+                // accepts. Keep the draft's own copy under its new Content-ID;
+                // an image that was not copied (remote, data, or missing from
+                // the original) keeps its alt text instead.
+                let cid = element
+                    .value()
+                    .attr("data-mailx-cid")
+                    .filter(|cid| !cid.is_empty() && !cid.chars().any(char::is_control))
+                    .or_else(|| element.value().attr("src").and_then(cid_of));
+                let kept = cid
+                    .and_then(|cid| images.and_then(|images| images.get(cid)))
+                    .map(|new| format!("cid:{new}"));
+                if let Some(src) = kept {
+                    quote_src = Some(src);
+                } else {
+                    if let Some(alt) = element
+                        .value()
+                        .attr("alt")
+                        .filter(|alt| !alt.trim().is_empty())
+                    {
+                        full = !escape_into(alt, &mut output, limit.saturating_sub(reserved));
+                    }
+                    continue;
+                }
+            }
             if original == "img" {
                 // Only reachable outside quoting, or as the forward's own copy;
                 // a missing or foreign `src` removes the whole element rather
@@ -1202,15 +1330,28 @@ fn serialize_nodes(
                     continue;
                 }
             }
-            let tag = if quoting && matches!(original, "h4" | "h5" | "h6") {
+            let tag = if (quoting || edit_as_new) && matches!(original, "h4" | "h5" | "h6") {
                 "h3"
             } else {
                 canonical_tag(original)
             };
+            // An edit-as-new draft starts from the reader's cached HTML, where
+            // MailX's outgoing mail carries controlled inline styles instead of
+            // editor attributes. Only those fixed values are read back.
+            let style = edit_as_new
+                .then(|| element.value().attr("style"))
+                .flatten()
+                .unwrap_or_default();
             // Quoted mail keeps its heading structure, but never imports the
             // sender's alignment, indentation, colors, highlights, or palette attributes.
             let align = (!quoting && matches!(tag, "p" | "h1" | "h2" | "h3"))
-                .then(|| element.value().attr("data-align").and_then(alignment))
+                .then(|| {
+                    element
+                        .value()
+                        .attr("data-align")
+                        .and_then(alignment)
+                        .or_else(|| style_property(style, "text-align").and_then(alignment))
+                })
                 .flatten();
             let inside_li = matches!(tag, "p" | "h1" | "h2" | "h3")
                 && element
@@ -1218,46 +1359,80 @@ fn serialize_nodes(
                     .filter_map(ElementRef::wrap)
                     .any(|ancestor| ancestor.value().name() == "li");
             let indent = (!quoting && matches!(tag, "p" | "h1" | "h2" | "h3") && !inside_li)
-                .then(|| element.value().attr("data-indent").and_then(block_indent))
+                .then(|| {
+                    element
+                        .value()
+                        .attr("data-indent")
+                        .and_then(block_indent)
+                        .or_else(|| style_indent(style))
+                })
                 .flatten();
             // A first-line indent belongs to a body paragraph only: a heading or a
             // list item does not take one.
             let first_indent = tag == "p"
                 && !quoting
                 && !inside_li
-                && element
+                && (element
                     .value()
                     .attr("data-first-indent")
-                    .is_some_and(|value| value == "1");
+                    .is_some_and(|value| value == "1")
+                    || style_property(style, "text-indent")
+                        .is_some_and(|value| value.eq_ignore_ascii_case("2em")));
             let color = (!quoting && tag == "span")
-                .then(|| element.value().attr("data-color"))
-                .flatten()
-                .filter(|name| palette_color(TEXT_COLORS, name).is_some());
+                .then(|| {
+                    element
+                        .value()
+                        .attr("data-color")
+                        .filter(|name| palette_color(TEXT_COLORS, name).is_some())
+                        .or_else(|| {
+                            style_property(style, "color")
+                                .and_then(|value| palette_name(TEXT_COLORS, value))
+                        })
+                })
+                .flatten();
             let font = (!quoting && tag == "span")
-                .then(|| element.value().attr("data-font"))
-                .flatten()
-                .filter(|name| font_family(name).is_some());
+                .then(|| {
+                    element
+                        .value()
+                        .attr("data-font")
+                        .filter(|name| font_family(name).is_some())
+                        .or_else(|| style_property(style, "font-family").and_then(font_key))
+                })
+                .flatten();
             let size = (!quoting && tag == "span")
-                .then(|| element.value().attr("data-size"))
-                .flatten()
-                .and_then(font_size);
+                .then(|| {
+                    element
+                        .value()
+                        .attr("data-size")
+                        .and_then(font_size)
+                        .or_else(|| style_property(style, "font-size").and_then(font_size_px))
+                })
+                .flatten();
             let highlight = (!quoting && tag == "mark")
-                .then(|| element.value().attr("data-highlight"))
-                .flatten()
-                .filter(|name| palette_color(HIGHLIGHT_COLORS, name).is_some());
-            let variable = (!quoting && tag == "span")
+                .then(|| {
+                    element
+                        .value()
+                        .attr("data-highlight")
+                        .filter(|name| palette_color(HIGHLIGHT_COLORS, name).is_some())
+                        .or_else(|| {
+                            style_property(style, "background-color")
+                                .and_then(|value| palette_name(HIGHLIGHT_COLORS, value))
+                        })
+                })
+                .flatten();
+            let variable = ((draft_like || mode == Mode::Email) && tag == "span")
                 .then(|| variable_of(element))
                 .flatten();
             // A variable whose value the app filled in. Once the user edits the
             // text it is ordinary text again (sending.md 17.11).
-            let value_marked = (!quoting && tag == "span")
+            let value_marked = ((draft_like || mode == Mode::Email) && tag == "span")
                 .then(|| filled_value_of(element))
                 .flatten();
             let filled_value = value_marked
                 .clone()
                 .filter(|(_, value)| *value == element.text().collect::<String>());
             let pending = variable.clone().filter(|_| value_marked.is_none());
-            let legacy_filled = !quoting && mode == Mode::Draft && is_filled_span(element);
+            let legacy_filled = draft_like && is_filled_span(element);
             if let Some((_, fallback)) = &pending
                 && mode == Mode::Email
             {
@@ -1299,7 +1474,10 @@ fn serialize_nodes(
                 .then(|| element.value().attr("data-mailx-signature"))
                 .flatten()
                 .and_then(|value| signature_id_attr(value).map(Cow::into_owned));
-            if quoting && matches!(tag, "div" | "td" | "th") && !has_block_children(element) {
+            if (quoting || edit_as_new)
+                && matches!(tag, "div" | "td" | "th")
+                && !has_block_children(element)
+            {
                 open.push_str("<p>");
                 close.push_str("</p>");
             } else if TAGS.contains(&tag)
@@ -1408,7 +1586,7 @@ fn serialize_nodes(
                         open.push_str(" data-mailx-filled=\"\"");
                     }
                 }
-                if mode == Mode::Draft {
+                if editor_attrs {
                     let indent_str = indent.map(|level| level.to_string());
                     for (attribute, value) in [
                         ("data-align", align),

@@ -28,7 +28,8 @@ import type { AddressActions } from './address-popover'
 import type { BodyDownloadQueue } from './body-download-queue'
 import type { SavedThreadUiState, ThreadMode } from './conversation-state'
 import { ConversationView, type ActiveCardBody } from './conversation-view'
-import type { MoveMenu } from './email-menu-actions'
+import type { MoveMenu, RespondKind } from './email-menu-actions'
+import { isSentLikeEmail } from './edit-as-new'
 import { ActionItemsSource, EmailView, RemoveLocalCopyDialog } from './email-view'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
 import type { EmailSummaryState } from './summary/use-email-summary'
@@ -71,7 +72,9 @@ export type MailReaderPaneProps = {
   backButton?: Ref<HTMLButtonElement>
   onClose: () => void
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
-  onRespond: (emailId: string, kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onRespond: (emailId: string, kind: RespondKind, intent?: OpenIntent) => void
+  /** Whether the sender is one of the account's own addresses (sent-like "Edit as New"). */
+  isOwnSender?: (email: EmailSummary) => boolean
   onDelete: (email: EmailSummary) => void
   onRemoveLocal: (email: EmailSummary) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -134,6 +137,7 @@ export function MailReaderPane({
   onClose,
   onFlag,
   onRespond,
+  isOwnSender,
   onDelete,
   onRemoveLocal,
   onArchive,
@@ -257,6 +261,7 @@ export function MailReaderPane({
                 const targetId = activeSummary?.id ?? opened?.id
                 if (targetId) onRespond(targetId, kind, intent)
               }}
+              editAsNewProminent={activeSummary ? isSentLikeEmail(activeSummary, folders, isOwnSender) : false}
               onDelete={onDelete}
               onRemoveLocal={activeSummary ? () => setConfirmRemoveLocal(activeSummary) : undefined}
               onArchive={activeArchivable ? onArchive : undefined}
@@ -325,6 +330,7 @@ export function MailReaderPane({
                 onMarkRead={onMarkReadInThread}
                 autoMarkAsRead={autoMarkAsRead}
                 onRespond={onRespond}
+                isOwnSender={isOwnSender}
                 onDelete={onDelete}
                 onRemoveLocal={onRemoveLocal}
                 onArchive={onArchive}
@@ -397,6 +403,7 @@ export function MailReaderPane({
                 onRespond={(kind, intent) => {
                   if (opened) onRespond(opened.id, kind, intent)
                 }}
+                isOwnSender={isOwnSender}
                 onRemoveLocal={onRemoveLocal}
                 translation={translation}
                 aiSummary={aiSummary}

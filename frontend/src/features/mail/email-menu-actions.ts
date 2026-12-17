@@ -23,7 +23,7 @@ import {
 import type { EmailSummary, MailCategory, MailTag } from '@/generated/accounts'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 
-export type RespondKind = 'reply' | 'replyAll' | 'forward'
+export type RespondKind = 'reply' | 'replyAll' | 'forward' | 'editAsNew'
 
 /** The message actions a list offers; a missing callback hides its items. */
 export type EmailMenuCallbacks = {
@@ -99,7 +99,7 @@ export type MoveMenu = Pick<EmailMenuCallbacks, 'onMove' | 'canMove' | 'onMoveTo
 export type EmailMenuAction = {
   kind: 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
   label:
-    | 'mail:openMessage' | 'mail:reply' | 'mail:replyAll' | 'mail:forward'
+    | 'mail:openMessage' | 'mail:reply' | 'mail:replyAll' | 'mail:forward' | 'mail:editAsNew'
     | 'mail:markRead' | 'mail:markUnread' | 'mail:star' | 'mail:unstar'
     | 'mail:archive' | 'mail:unarchive' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:saveToLocal' | 'mail:exportEml' | 'mail:delete' | 'mail:removeLocalCopy'
     | 'mail:viewContactMail' | 'mail:aggregateContact' | 'mail:unaggregateContact' | 'mail:renameAggregatedContact'
@@ -124,6 +124,7 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
         ['reply', 'mail:reply', MailReply01Icon],
         ['replyAll', 'mail:replyAll', MailReplyAll01Icon],
         ['forward', 'mail:forward', Forward01Icon],
+        ['editAsNew', 'mail:editAsNew', PencilEdit02Icon],
       ] as const).map(([kind, label, icon]) => ({ kind, label, icon, run: (event) => onRespond(email, kind, openIntent(event)) }))
     : []
   // Rows of a local-only copy or without a sender address have no contact to speak of.
