@@ -200,6 +200,13 @@ desktop_rpc_commands!(
     openpgp_lookup_key,
     openpgp_compose_status,
     openpgp_decrypt_message,
+    // smime
+    smime_state,
+    smime_import_certificate,
+    smime_delete_certificate,
+    smime_export_certificate,
+    smime_compose_status,
+    smime_process_message,
 );
 
 pub(crate) fn parse<T: DeserializeOwned>(body: &InvokeBody) -> Result<T, AppError> {

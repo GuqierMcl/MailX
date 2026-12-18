@@ -4301,7 +4301,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-smime-ffi"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "foreign-types 0.3.2",
  "openssl",

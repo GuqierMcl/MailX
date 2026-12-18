@@ -20,7 +20,7 @@ S/MIME 保护邮件内容，与 SMTP / IMAP 的传输层 TLS 相互独立。`cor
 
 ## 证书与秘密
 
-迁移 73 创建 `smime_certificates`。SQLite 保存公开证书链、邮箱、用途标记、AES-256-CBC 加密的 PKCS#8 私钥 BLOB 与 `private_key_ref`；随机私钥保护密码只存入既有 SecretStore。导入密码仅用于当次解析，不保存。删除证书时先删数据库行，再删除对应 SecretStore 项；插入失败时回滚刚写入的秘密。
+迁移 74 创建 `smime_certificates`。SQLite 保存公开证书链、邮箱、用途标记、AES-256-CBC 加密的 PKCS#8 私钥 BLOB 与 `private_key_ref`；随机私钥保护密码只存入既有 SecretStore。导入密码仅用于当次解析，不保存。删除证书时先删数据库行，再删除对应 SecretStore 项；插入失败时回滚刚写入的秘密。
 
 公开个人证书允许无私钥导入，用于接收者加密；CA 必须开启“受信任 CA”且不能携带私钥。私钥和密码没有读取 RPC，公开导出只返回 PEM 证书链。导入文件内容以 base64 传输，后端不打开页面指定的任意路径，单文件上限 8 MiB，证书链上限 16。
 
