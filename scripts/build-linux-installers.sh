@@ -109,6 +109,20 @@ docker_args=(
   --env CARGO_TERM_COLOR=always
 )
 
+# Reuse a prebuilt OpenSSL install prefix when one was restored into the
+# workspace. The repo is bind-mounted at the same path inside the container, so
+# OPENSSL_DIR (an absolute path under the workspace) stays valid there. Passing
+# by name keeps openssl-sys from recompiling OpenSSL from C sources (minutes).
+if [[ -n ${OPENSSL_DIR:-} && -d ${OPENSSL_DIR} ]] \
+  && [[ ${OPENSSL_NO_VENDOR:-} == "1" ]]; then
+  docker_args+=(
+    --env OPENSSL_DIR
+    --env OPENSSL_NO_VENDOR
+    --env OPENSSL_STATIC
+  )
+  echo "Reusing prebuilt OpenSSL prefix in container: $OPENSSL_DIR"
+fi
+
 if [[ $mode == --release ]]; then
   # Pass signing variables by name only so secret values never appear in argv.
   docker_args+=(--env TAURI_SIGNING_PRIVATE_KEY)

@@ -360,6 +360,13 @@ jobs:
           # Pull requests restore main's cache but never save their own, so
           # short-lived branches do not push main's entries out of the quota.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Reuse the vendored OpenSSL install prefix prebuilt on the default branch
+      # (see prebuilt-openssl.yml). openssl-sys then skips its 8-30 min C build.
+      # PRs only restore; a cache miss silently falls back to vendored.
+      - name: Reuse prebuilt OpenSSL
+        uses: ./.github/actions/prebuilt-openssl
+        with:
+          mode: restore
       # mold links the large test binaries several times faster than the default linker.
       - uses: rui314/setup-mold@v1
         if: runner.os == 'Linux'
@@ -395,6 +402,12 @@ jobs:
         if: runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true'
       - name: Check mobile-ffi iOS targets
         if: runner.os == 'macOS' && needs.changes.outputs.mobile_ios == 'true'
+        env:
+          # The reused host prefix cannot serve the iOS cross-targets. Force
+          # openssl-sys to vendor OpenSSL for these targets specifically; the
+          # target-prefixed variable wins over the global OPENSSL_NO_VENDOR.
+          AARCH64_APPLE_IOS_OPENSSL_NO_VENDOR: '0'
+          AARCH64_APPLE_IOS_SIM_OPENSSL_NO_VENDOR: '0'
         run: |
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
           cargo check -p mailx-mobile-ffi --locked --target aarch64-apple-ios --target aarch64-apple-ios-sim
