@@ -127,7 +127,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 
 ### 会话与探针结论（保留的探针证据）
 
-原探针（直连 / SOCKS5 / HTTP CONNECT、不回退直连、STARTTLS 与隐式 TLS 经 SOCKS5）已由正式测试取代并删除 `smtp_probe.rs`；代理与 TLS 假件移入 `core/src/net/test_support.rs`，假 SMTP 服务器在 `core/src/smtp/fake_server.rs`（仅测试编译，只监听 127.0.0.1）。
+原探针（直连 / SOCKS5 / HTTP CONNECT、不回退直连、STARTTLS 与隐式 TLS 经 SOCKS5）已由正式测试取代并删除 `smtp_probe.rs`；代理与 TLS 假件移入 `core/src/net/test_support.rs`，假 SMTP 服务器在 `core/src/smtp/fake_server.rs`（仅测试编译，只监听回环地址：127.0.0.1，主机有 IPv6 回环时同一端口也监听 ::1，测试按证书名 `localhost` 连接时不必先等 ::1 被拒）。
 
 ### 会话步骤
 
