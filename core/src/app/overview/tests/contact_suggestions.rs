@@ -63,7 +63,11 @@ fn matches_address_domain_name_words_and_cjk_names() {
         suggest(&f, "mix"),
         [ContactSuggestion {
             name: Some("Ölaf".into()),
-            address: "mixed@case.test".into()
+            address: "mixed@case.test".into(),
+            contact_id: None,
+            group_id: None,
+            group_members: Vec::new(),
+            is_saved: false,
         }]
     );
     assert_eq!(addresses(&suggest(&f, "öla")), ["mixed@case.test"]);

@@ -860,7 +860,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
-                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window" },
+                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false },
                 "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
                     "enabled": true,
@@ -1891,6 +1891,8 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
             default_account_id: String::new(),
             undo_send_seconds: 0,
             open_mode: ComposeOpenMode::Window,
+            auto_save_contacts: false,
+            auto_save_contacts_prompt_dismissed: false,
         }
     );
     fs::write(
@@ -1908,6 +1910,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
         default_account_id: "  account-1 ".into(),
         undo_send_seconds: 20,
         open_mode: ComposeOpenMode::Inline,
+        ..ComposeSettings::default()
     };
     let saved = store
         .patch(SettingsPatch {

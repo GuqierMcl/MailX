@@ -280,7 +280,10 @@ impl AccountService {
 
     /// The sending address of a reply or forward: the one asked for, else
     /// the account's address the message came from or was sent to, else the
-    /// account default (identities.md section 5).
+    /// account default (identities.md section 5). Editing a message as new
+    /// sends from the account address the original `From` belongs to, else
+    /// the account default: a received message is not answered from an alias
+    /// it happened to be addressed to.
     fn reply_sender(
         &self,
         request: &CreateDraftFromRequest,
@@ -290,6 +293,15 @@ impl AccountService {
     ) -> Result<Option<String>, AppError> {
         if let Some(requested) = request.sender_address.as_deref() {
             return Self::select_draft_sender(identities, Some(requested));
+        }
+        if request.kind == DraftKind::New {
+            if let Some((identity, candidate)) =
+                crate::identities::pick(identities, [detail.summary.from.address.as_str()])
+                && (!identity.is_wildcard || self.storage.wildcard_followup(&detail.summary)?)
+            {
+                return Ok((!identity.is_primary).then(|| identity.concrete_address(&candidate)));
+            }
+            return Self::select_draft_sender(identities, None);
         }
         // Other people at a wildcard domain may write to this account.
         if let Some((identity, candidate)) =
@@ -318,9 +330,6 @@ impl AccountService {
     ) -> Result<DraftSource, AppError> {
         validate_uuid(&request.client_mutation_id, "clientMutationId")?;
         validate_email_id(&request.email_id)?;
-        if request.kind == DraftKind::New {
-            return Err(AppError::validation("kind"));
-        }
         Self::validate_quoted_text(request)?;
         if let Some(draft) =
             self.replay(&request.client_mutation_id, &Self::from_canonical(request)?)?
@@ -370,15 +379,29 @@ impl AccountService {
             .unwrap_or_default();
         let identity = self.storage.body_identity(&request.email_id)?;
         let cached = self.storage.body_cache(&identity)?;
-        // A forward keeps the original's inline images: the quote writes each
-        // kept one with the draft's own Content-ID, so it resolves in the
-        // composer and on the way out.
+        // A forward and an edit-as-new draft keep the original's inline
+        // images: the body writes each kept one with the draft's own
+        // Content-ID, so it resolves in the composer and on the way out.
         let images: HashMap<String, String> = forwarded
             .iter()
             .filter_map(|file| file.content_id.clone())
             .collect();
+        let edit_as_new = request.kind == crate::DraftKind::New;
         let original = if let Some(selected) = request.quoted_text.as_deref() {
             crate::drafts::body::quote_selected_text(selected)
+        } else if edit_as_new {
+            crate::drafts::body::edit_cached_source(
+                cached
+                    .as_ref()
+                    .filter(|_| headers.has_html)
+                    .and_then(|body| body.rendered.sanitized_html.as_deref()),
+                cached
+                    .as_ref()
+                    .map(|body| body.rendered.links.as_slice())
+                    .unwrap_or_default(),
+                text,
+                &images,
+            )
         } else if request.kind == crate::DraftKind::Forward {
             crate::drafts::body::quote_cached_source_for_forward(
                 cached
@@ -437,28 +460,32 @@ impl AccountService {
         if let Some(intro) = intro_html {
             content.body_html = format!("{intro}{}", content.body_html);
         }
-        // A template goes first, above any supplied text and the quote.
+        // A template goes first, above any supplied text and the quote. An
+        // edit-as-new draft already has the original's structure and
+        // signature: no default template or signature is added again.
         let values = self.variable_values(
             &detail.summary.account_id,
             sender.as_deref(),
             &content.to,
             Some(&detail.summary),
         )?;
+        let no_default = edit_as_new.then_some(&crate::DraftTemplateSelection::None);
         let template = self.prepare_template_for_draft(
             &detail.summary.account_id,
             sender.as_deref(),
             request.kind,
-            request.template.as_ref(),
+            request.template.as_ref().or(no_default),
             has_intro,
             &values,
         )?;
         if let Some(template) = &template {
             content.body_html = format!("{}{}", template.body_html, content.body_html);
         }
+        let no_signature = edit_as_new.then_some(&crate::DraftSignatureSelection::None);
         let sig_images = match self.prepare_signature_for_draft(
             &detail.summary.account_id,
             sender.as_deref(),
-            request.signature.as_ref(),
+            request.signature.as_ref().or(no_signature),
         )? {
             Some((block, images)) if !block.is_empty() => {
                 content.body_html = crate::drafts::body::apply_signature_to_html(
@@ -472,7 +499,9 @@ impl AccountService {
         };
         let content = validate::normalize(content, &source_signature_ids)?;
         let template_files = template.as_ref().map_or(0, |t| t.files.len());
-        let fingerprint = (!has_intro).then(|| {
+        // An edit-as-new draft is the user's own content from the start, not
+        // app-made: it must never be treated as an untouched blank new mail.
+        let fingerprint = (!has_intro && !edit_as_new).then(|| {
             crate::drafts::body::untouched_fingerprint(
                 &content.subject,
                 &content.body_html,
@@ -490,6 +519,14 @@ impl AccountService {
         let id = new_id();
         let now = now();
         let ids: Vec<String> = forwarded.iter().map(|_| new_id()).collect();
+        // Files an edit-as-new draft starts with are the user's own mail
+        // content, not a forward's prefills: the composer lists them as
+        // ordinary attachments and a saved template counts them normally.
+        let carried_origin = if edit_as_new {
+            AttachmentOrigin::User
+        } else {
+            AttachmentOrigin::Forwarded
+        };
         let mut attachments: Vec<NewAttachment<'_>> = forwarded
             .iter()
             .zip(&ids)
@@ -499,7 +536,7 @@ impl AccountService {
                 file_name: &file.file_name,
                 media_type: &file.media_type,
                 blob: &file.blob,
-                origin: AttachmentOrigin::Forwarded,
+                origin: carried_origin,
                 from_template: false,
             })
             .collect();

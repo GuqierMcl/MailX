@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
@@ -29,9 +30,12 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
+import { normalizeContactAddress, useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
+import { contactKeys } from '@/lib/query-client'
 import { effectiveNotificationScope } from '@/features/notifications/defaults'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import {
@@ -148,6 +152,7 @@ export function AddressChip({
   accountId,
   address,
   label,
+  originalName,
   variant = 'inline',
   align = 'start',
   actions,
@@ -159,6 +164,8 @@ export function AddressChip({
   address: MailAddress
   /** Optional display label override (e.g. `我` in thread card headers). */
   label?: string
+  /** The display name exactly as it appeared in the mail header, before any local contact override. */
+  originalName?: string | null
   variant?: 'sender' | 'inline'
   align?: 'start' | 'end'
   actions?: AddressActions
@@ -242,6 +249,7 @@ export function AddressChip({
             client={client}
             accountId={accountId}
             address={address}
+            originalName={originalName}
             actions={actions}
             onClose={() => setOpen(false)}
           />
@@ -255,21 +263,40 @@ function AddressPopoverBody({
   client,
   accountId,
   address,
+  originalName,
   actions,
   onClose,
 }: {
   client: MailxClient
   accountId: string
   address: MailAddress
+  originalName?: string | null
   actions?: AddressActions
   onClose: () => void
 }) {
   useTranslation()
+  const queryClient = useQueryClient()
   const [copied, setCopied] = useState(false)
+  const [editingContact, setEditingContact] = useState<'create' | 'rename' | null>(null)
+  const [contactNameDraft, setContactNameDraft] = useState('')
+  const [savingContact, setSavingContact] = useState(false)
   const settings = useSettings(client)
   const updateNotifications = useUpdateNotifications(client)
   const updateAssistant = useUpdateAssistant(client)
   const assistant = useAssistantUsable(client)
+  const contactsQuery = useQuery({
+    queryKey: contactKeys.list(),
+    queryFn: () => client.listContacts(),
+  })
+  const canonical = address.address.trim()
+  const canonicalLower = canonical.toLowerCase()
+  const resolvedContact = (() => {
+    for (const contact of contactsQuery.data ?? []) {
+      const email = contact.emails.find((entry) => normalizeContactAddress(entry.address) === canonicalLower)
+      if (email) return { contact, email }
+    }
+    return null
+  })()
 
   useEffect(() => {
     if (!copied) return
@@ -277,9 +304,8 @@ function AddressPopoverBody({
     return () => window.clearTimeout(timer)
   }, [copied])
 
-  const canonical = address.address.trim()
-  const canonicalLower = canonical.toLowerCase()
   const name = address.name?.trim() || null
+  const savedName = resolvedContact?.contact.displayName ?? null
   const draftRecipient = sanitizeDraftRecipient(address)
   const canCompose = Boolean(actions?.onComposeTo && draftRecipient)
   const viewingAddr = typeof actions?.viewingContact === 'string'
@@ -288,7 +314,7 @@ function AddressPopoverBody({
   const viewingSender = typeof actions?.viewingContact === 'object' && actions.viewingContact !== null
     ? (actions.viewingContact.senderName?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null)
     : null
-  const currentSenderKey = name?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null
+  const currentSenderKey = (originalName?.trim() || name)?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null
   const sameViewedContact = viewingAddr !== null
     && canonicalLower === viewingAddr
     && (viewingSender === null || viewingSender === currentSenderKey)
@@ -386,22 +412,82 @@ function AddressPopoverBody({
     )
   }
 
+  const beginCreateContact = () => {
+    setContactNameDraft(originalName?.trim() || name || canonicalLower.split('@')[0] || canonicalLower)
+    setEditingContact('create')
+  }
+
+  const beginRenameContact = () => {
+    setContactNameDraft(resolvedContact?.contact.displayName ?? '')
+    setEditingContact('rename')
+  }
+
+  const submitContact = () => {
+    if (savingContact || !editingContact) return
+    const displayName = contactNameDraft.trim()
+    if (!displayName) return
+    const request = editingContact === 'rename' && resolvedContact
+      ? {
+          id: resolvedContact.contact.id,
+          displayName,
+          emails: resolvedContact.contact.emails.map((email) => ({ address: email.address, label: email.label, isPrimary: email.isPrimary })),
+          company: resolvedContact.contact.company,
+          title: resolvedContact.contact.title,
+          phone: resolvedContact.contact.phone,
+          notes: resolvedContact.contact.notes,
+          isStarred: resolvedContact.contact.isStarred,
+          groupIds: resolvedContact.contact.groupIds,
+        }
+      : {
+          displayName,
+          emails: [{ address: canonicalLower, label: '', isPrimary: true }],
+          company: '',
+          title: '',
+          phone: '',
+          notes: '',
+          isStarred: false,
+          groupIds: [] as string[],
+        }
+    setSavingContact(true)
+    void client.upsertContact(request).then(
+      () => {
+        setSavingContact(false)
+        setEditingContact(null)
+        toast.success(t('mail:addressCardSaved'))
+        void queryClient.invalidateQueries({ queryKey: contactKeys.list() })
+      },
+      (error) => {
+        setSavingContact(false)
+        toast.error(t('mail:addressCardSaveFailed'), { description: errorText(error) })
+      },
+    )
+  }
+
+  const headingName = savedName ?? name
+  const headerOriginal = originalName?.trim() || null
+  const showOriginalName = Boolean(resolvedContact && headerOriginal && headerOriginal !== savedName)
+
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2.5 px-1 pt-0.5">
         <SenderAvatar sender={address} accountId={accountId} size="lg" />
         <div className="min-w-0 flex-1">
-          {name && (
-            <div className="truncate text-sm font-semibold text-foreground select-text" title={name}>
-              {name}
+          {headingName && (
+            <div className="truncate text-sm font-semibold text-foreground select-text" title={headingName}>
+              {headingName}
             </div>
           )}
           <div
-            className={cn('truncate text-xs select-text', name ? 'text-muted-foreground' : 'font-semibold text-foreground')}
+            className={cn('truncate text-xs select-text', headingName ? 'text-muted-foreground' : 'font-semibold text-foreground')}
             title={canonical}
           >
             {canonical}
           </div>
+          {showOriginalName && (
+            <div className="truncate text-[11px] text-muted-foreground select-text" title={headerOriginal ?? undefined}>
+              {t('mail:addressCardOriginalName', { name: headerOriginal })}
+            </div>
+          )}
           {canChangeCategory && categoryInfo && (
             <div className="mt-1">
               <DropdownMenu>
@@ -476,6 +562,48 @@ function AddressPopoverBody({
         </Button>
       </div>
 
+      {editingContact ? (
+        <form
+          className="flex flex-col gap-1.5 rounded-md bg-muted/40 p-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            submitContact()
+          }}
+        >
+          <label htmlFor="address-card-contact-name" className="text-[11px] text-muted-foreground">
+            {t('mail:addressCardSaveContactName')}
+          </label>
+          <Input
+            id="address-card-contact-name"
+            value={contactNameDraft}
+            autoFocus
+            maxLength={120}
+            disabled={savingContact}
+            onChange={(event) => setContactNameDraft(event.target.value)}
+          />
+          <div className="flex justify-end gap-1">
+            <Button type="button" variant="ghost" size="sm" disabled={savingContact} onClick={() => setEditingContact(null)}>
+              {t('composer:action.cancel')}
+            </Button>
+            <Button type="submit" size="sm" disabled={savingContact || !contactNameDraft.trim()}>
+              {t('mail:addressCardSave')}
+            </Button>
+          </div>
+        </form>
+      ) : contactsQuery.isPending ? (
+        <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:addressCardLoadingContact')}</div>
+      ) : contactsQuery.isError ? (
+        <ActionRow icon={RefreshIcon} label={t('mail:addressCardLoadFailed')} onClick={() => void contactsQuery.refetch()} />
+      ) : (
+        <div className="flex flex-col gap-0.5">
+          {resolvedContact ? (
+            <ActionRow icon={PencilEdit02Icon} label={t('mail:addressCardEditName')} onClick={() => beginRenameContact()} />
+          ) : (
+            <ActionRow icon={UserIcon} label={t('mail:addressCardSaveContact')} onClick={() => beginCreateContact()} />
+          )}
+        </div>
+      )}
+
       {(canCompose || canViewContact || canSearch) && (
         <div className="flex flex-col gap-0.5">
           {canCompose && draftRecipient && (
@@ -494,7 +622,7 @@ function AddressPopoverBody({
               label={t('mail:viewContactMail')}
               onClick={() => {
                 onClose()
-                actions?.onViewContact?.(address)
+                actions?.onViewContact?.({ ...address, name: originalName?.trim() || address.name })
               }}
             />
           )}
@@ -665,24 +793,29 @@ export function AddressListRow({
   resetKey?: string | null
   className?: string
 }) {
+  const contactDirectory = useContactDirectory()
   if (addresses.length === 0) return null
   return (
     <div className={cn('flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs text-muted-foreground', className)}>
       <span>{label}</span>
-      {addresses.map((address, index) => (
-        <span key={`${address.address}:${index}`} className="inline-flex min-w-0 max-w-full items-baseline">
-          <AddressBoundary client={client} address={address} resetKey={resetKey}>
-            <AddressChip
-              client={client}
-              accountId={accountId}
-              address={address}
-              actions={actions}
-              onOpen={onOpen}
-            />
-          </AddressBoundary>
-          {index < addresses.length - 1 && <span aria-hidden>，</span>}
-        </span>
-      ))}
+      {addresses.map((address, index) => {
+        const resolved = withContactName(contactDirectory, address)
+        return (
+          <span key={`${address.address}:${index}`} className="inline-flex min-w-0 max-w-full items-baseline">
+            <AddressBoundary client={client} address={resolved} resetKey={resetKey}>
+              <AddressChip
+                client={client}
+                accountId={accountId}
+                address={resolved}
+                originalName={address.name}
+                actions={actions}
+                onOpen={onOpen}
+              />
+            </AddressBoundary>
+            {index < addresses.length - 1 && <span aria-hidden>，</span>}
+          </span>
+        )
+      })}
     </div>
   )
 }

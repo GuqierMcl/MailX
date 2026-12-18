@@ -288,9 +288,21 @@ frontend/src/features/startup/
 
 `0072_folder_preferences.sql` 新建 STRICT 侧表 `folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)`，主键 `folder_id` 外键引用 `folders(id) ON DELETE CASCADE`，并为非空 `pinned_position` 建立部分索引 `idx_folder_preferences_pinned`。仅在某文件夹存在非默认偏好时保留行（全恢复默认时自动清理稀疏行），从而在目录重命名或 `MigrateLocalFolders` 迁移来源时完整保留偏好、删除目录或账号时自动级联清理。其中 `sync_paused = 1` 使远端目录跳过后台自动轮询与历史回填、改为打开时按需同步（与虚拟镜像目录共享唤醒通路，但不改变 `Folder.on_demand_sync` 的虚拟镜像语义，也不影响已缓存邮件的跨目录检索与标签）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 本地通讯录、联系人分组与补全抑制
+
+`0073_contacts.sql` 新建六张 `STRICT` 表及三个辅助索引，不改动已有邮件、账号与发件人规则表：
+
+- `address_books(id, kind, account_id, name, read_only, remote_id, sync_token, created_at, updated_at)`：地址簿容器表，`kind` 限定为 `local` / `carddav` / `graph` / `ews`，`CHECK` 约束保证仅 `local` 类型 `account_id` 为空、其余远端类型绑定 `accounts(id)` 并 `ON DELETE CASCADE`；迁移预置唯一本地默认通讯录 `local-default`。
+- `contacts(id, book_id, uid, display_name, company, title, phone, notes, is_starred, source, vcard_extra, remote_etag, created_at, updated_at)` 及索引 `idx_contacts_book_name`：按地址簿保存联系人主体，约束 `(id, book_id)` 与 `(book_id, uid)` 唯一，`vcard_extra` 保留导入的未映射 vCard 扩展属性。
+- `contact_emails(contact_id, book_id, address, label, is_primary, position)` 及索引 `idx_contact_emails_address`：保存规范化 ASCII 小写邮箱，`UNIQUE(book_id, address)` 保证同一地址簿内每个邮箱唯一归属一位联系人，外键 `(contact_id, book_id)` 指向 `contacts(id, book_id)` 并 `ON DELETE CASCADE`。
+- `contact_groups(id, book_id, name, sort_order, created_at, updated_at)` 与 `contact_group_members(group_id, contact_id, book_id, added_at)`（含索引 `idx_contact_group_members_contact`）：保存同地址簿内的联系人分组与成员关系，均随父实体级联删除。
+- `contact_suggestion_suppressions(address, created_at)`：记录用户明确从自动补全与往来候选中移除的小写邮箱地址。
+
+该迁移不改已有表与数据，设计边界见[联系人与通讯录设计](contacts.md)；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ### 待删除邮件的废纸篓复制进度
 
-`0073_deletion_trash_copy.sql` 为 `message_deletions` 增加 `trash_copy INTEGER NOT NULL DEFAULT 0 CHECK (trash_copy IN (0, 1, 2))`：0 为尚未发出，1 为 `UID COPY` 已发出但没有收到答复，2 为服务器已确认复制。该列只在 IMAP 服务器没有 `MOVE`、用 `UID COPY` + `\Deleted` + `UID EXPUNGE` 移到 Trash 时变化；值 1 在发出 `COPY` 前以 `synchronous=FULL` 写入。领取时值为 1 的行直接恢复显示，值为 2 的行只补发 `\Deleted` + `UID EXPUNGE`，因此重试不会在 Trash 中留下第二份副本（见[删除邮件](mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)）。升级时已排队的删除取默认值 0，照常执行；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+`0074_deletion_trash_copy.sql` 为 `message_deletions` 增加 `trash_copy INTEGER NOT NULL DEFAULT 0 CHECK (trash_copy IN (0, 1, 2))`：0 为尚未发出，1 为 `UID COPY` 已发出但没有收到答复，2 为服务器已确认复制。该列只在 IMAP 服务器没有 `MOVE`、用 `UID COPY` + `\Deleted` + `UID EXPUNGE` 移到 Trash 时变化；值 1 在发出 `COPY` 前以 `synchronous=FULL` 写入。领取时值为 1 的行直接恢复显示，值为 2 的行只补发 `\Deleted` + `UID EXPUNGE`，因此重试不会在 Trash 中留下第二份副本（见[删除邮件](mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)）。升级时已排队的删除取默认值 0，照常执行；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
 ## 4. 版本与执行规则
 

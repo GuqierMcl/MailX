@@ -786,16 +786,30 @@ pub struct SenderRulesSnapshot {
     pub own_addresses: Vec<String>,
 }
 
-/// A recipient address offered while typing in the composer, built from mail
-/// already on this device (sending.md section 17.4).
+/// A recipient address (or contact group) offered while typing in the composer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactSuggestion {
-    /// The newest non-empty display name seen with the address, trimmed.
-    /// Untrusted text.
+    /// Display name: saved contact display name, group name, or newest mail display name.
     pub name: Option<String>,
-    /// ASCII-lowercased.
+    /// ASCII-lowercased address (empty for contact-group suggestions).
     pub address: String,
+    /// Saved contact ID when backed by a formal contact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub contact_id: Option<String>,
+    /// Contact group ID when this suggestion expands a mailing group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub group_id: Option<String>,
+    /// Primary email addresses of members when `group_id` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<MailAddress>>", optional)]
+    pub group_members: Vec<MailAddress>,
+    /// True when this entry comes from a saved contact (rather than mail history).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_saved: bool,
 }
 
 /// One run of a search snippet; `hit` marks the matched text. Plain text only.
@@ -912,6 +926,12 @@ pub struct EmailListQuery {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub from_sender_name: Option<String>,
+    /// Bidirectional correspondence filter: matches messages received from OR sent
+    /// to any of these normalized email addresses (including local Sent copies).
+    /// Mutually exclusive with `from_address` / `from_sender_name`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub correspondent_addresses: Vec<String>,
     /// Collapse messages of aggregated senders into one row each. Ignored in
     /// a text search and together with `from_address`.
     pub group_senders: bool,

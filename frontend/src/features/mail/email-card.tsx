@@ -15,6 +15,7 @@ import { EmailRowTags } from './tag-badge'
 import { LocalOnlyMarker } from './local-only-marker'
 import { OfflineReadyMarker } from './offline-ready-marker'
 import { SenderAvatar } from './sender-avatar'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { readyVerificationCode, type ReadyVerificationCode, type VerificationCodes } from './use-verification-codes'
@@ -149,21 +150,23 @@ export type RowClick = { toggle: boolean; range: boolean }
 /** A message row with its state slot and quick actions kept outside the main link. */
 export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, highlightTerms, dragData = null, onSelect }: EmailCardProps) {
   useTranslation()
+  const contactDirectory = useContactDirectory()
   const density = ROW_DENSITY[listDensity]
   // While picking messages the opened-message highlight and the quick actions step aside.
   // A group row stands for a whole sender or category: it opens a list, never a message, so it has
   // no opened state, no quick actions and nothing to pick.
   const group = email.senderGroup
   const groupDisplayName = group
-    ? (group.customName?.trim() || group.displayName?.trim() || displayName(email.from))
+    ? (group.customName?.trim() || (group.senderName ? null : contactDirectory.nameFor(group.address)) || group.displayName?.trim() || displayName(email.from))
     : null
+  const resolvedFrom = withContactName(contactDirectory, email.from)
   // In a sent view the row is about who the mail went to. The avatar follows
   // the same person, so it never shows the account owner on every row.
   const counterpart = sentView
-    ? email.to.addresses[0] ?? email.from
+    ? withContactName(contactDirectory, email.to.addresses[0] ?? email.from)
     : group && groupDisplayName
       ? { name: groupDisplayName === group.address ? null : groupDisplayName, address: group.address }
-      : email.from
+      : resolvedFrom
   const categoryGroup = email.categoryGroup ?? null
   const isGroup = Boolean(group || categoryGroup)
   const avatarSelectable = canSelect && !isGroup
@@ -580,7 +583,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                       ? categoryTitle
                       : sentView
                         ? <HighlightedRecipients to={email.to} terms={highlightTerms} />
-                        : <HighlightText text={groupDisplayName ?? displayName(email.from)} terms={highlightTerms} />}
+                        : <HighlightText text={groupDisplayName ?? displayName(resolvedFrom)} terms={highlightTerms} />}
                   </span>
                   {categoryGroup && (
                     <>
@@ -753,15 +756,19 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
 
 /** Highlights only the actual recipient name inside the localized sent-row label (never "致：" / "To:" / "无收件人"). */
 function HighlightedRecipients({ to, terms }: { to: EmailRecipients; terms?: readonly HighlightTerm[] }) {
+  const contactDirectory = useContactDirectory()
   const first = to.addresses[0]
-  if (!first || !terms || terms.length === 0) return recipientsLabel(to)
-  const name = displayName(first)
+  const effectiveTo: EmailRecipients = first
+    ? { ...to, addresses: [withContactName(contactDirectory, first), ...to.addresses.slice(1)] }
+    : to
+  if (!first || !terms || terms.length === 0) return <>{recipientsLabel(effectiveTo)}</>
+  const name = displayName(effectiveTo.addresses[0])
   const sentinel = '\0'
   const template = to.total > 1
     ? t('mail:toRecipientsMany', { name: sentinel, count: to.total })
     : t('mail:toRecipient', { name: sentinel })
   const splitAt = template.indexOf(sentinel)
-  if (splitAt < 0) return recipientsLabel(to)
+  if (splitAt < 0) return <>{recipientsLabel(effectiveTo)}</>
   const prefix = template.slice(0, splitAt)
   const suffix = template.slice(splitAt + sentinel.length)
   return (

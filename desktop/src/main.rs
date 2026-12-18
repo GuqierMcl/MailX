@@ -352,6 +352,8 @@ fn main() {
             app.manage(autostart::AutostartState::new(app.handle()));
             #[cfg(windows)]
             default_mail::repair_stale_registration_in_background();
+            #[cfg(target_os = "linux")]
+            default_mail::refresh_appimage_entry_in_background(app.handle());
             updater::start_scheduler(app.handle());
             // Prepare the data directory before exposing business commands;
             // the task itself runs on Tauri's blocking pool.
@@ -478,6 +480,18 @@ fn main() {
             commands::tags_update,
             commands::tags_delete,
             commands::tags_reorder,
+            commands::contacts_list,
+            commands::contacts_upsert,
+            commands::contacts_delete,
+            commands::contacts_list_groups,
+            commands::contacts_upsert_group,
+            commands::contacts_delete_group,
+            commands::contacts_list_collected,
+            commands::contacts_list_suppressions,
+            commands::contacts_set_suppression,
+            commands::contacts_import_vcard,
+            commands::contacts_export_vcard,
+            commands::contacts_set_auto_save_preference,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,
             commands::contacts_rename_aggregation,

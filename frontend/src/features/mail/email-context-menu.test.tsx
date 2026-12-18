@@ -50,18 +50,18 @@ const kinds = (groups: ReturnType<typeof emailMenuActions>) => groups.map((group
 describe('emailMenuActions', () => {
   it('offers every action for inbox mail, in groups', () => {
     expect(kinds(emailMenuActions(email('a'), everything()))).toEqual([
-      ['open'], ['reply', 'replyAll', 'forward'], ['unread', 'star'], ['archive'], ['delete'],
+      ['open'], ['reply', 'replyAll', 'forward', 'editAsNew'], ['unread', 'star'], ['archive'], ['delete'],
     ])
   })
 
   it('offers moving next to archive, and moving back to the inbox only where it applies', () => {
     const callbacks = { ...everything(), canMove: () => true }
     expect(kinds(emailMenuActions(email('a'), callbacks))).toEqual([
-      ['open'], ['reply', 'replyAll', 'forward'], ['unread', 'star'], ['archive', 'move'], ['delete'],
+      ['open'], ['reply', 'replyAll', 'forward', 'editAsNew'], ['unread', 'star'], ['archive', 'move'], ['delete'],
     ])
     const inTrash = { ...callbacks, canArchive: () => false, canMoveToInbox: () => true }
     const groups = emailMenuActions(email('a', { folderId: 'trash' }), inTrash)
-    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward'], ['unread', 'star'], ['moveToInbox', 'move'], ['delete']])
+    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAsNew'], ['unread', 'star'], ['moveToInbox', 'move'], ['delete']])
     groups[3][0].run()
     expect(inTrash.onMoveToInbox).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
     // A local sent copy has no server message to move.
@@ -88,18 +88,18 @@ describe('emailMenuActions', () => {
 
   it('follows the read, star and archive state', () => {
     const groups = emailMenuActions(email('a', { isRead: false, isStarred: true, archived: true }), everything())
-    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward'], ['read', 'unstar'], ['unarchive'], ['delete']])
+    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAsNew'], ['read', 'unstar'], ['unarchive'], ['delete']])
     expect(groups.at(-1)![0].destructive).toBe(true)
   })
 
   it('drops archive where the folder cannot archive locally', () => {
     const groups = emailMenuActions(email('a'), { ...everything(), canArchive: () => false })
-    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward'], ['unread', 'star'], ['delete']])
+    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAsNew'], ['unread', 'star'], ['delete']])
   })
 
   it('offers only open, respond and removal for a local-only copy', () => {
     const groups = emailMenuActions(email('a', { localOnly: true }), everything())
-    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward'], ['removeLocal']])
+    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAsNew'], ['removeLocal']])
     expect(groups.at(-1)![0]).toMatchObject({ label: 'mail:removeLocalCopy', destructive: true })
   })
 
@@ -117,6 +117,7 @@ describe('emailMenuActions', () => {
     expect(callbacks.onRespond).toHaveBeenCalledWith(target, 'reply', undefined)
     expect(callbacks.onRespond).toHaveBeenCalledWith(target, 'replyAll', undefined)
     expect(callbacks.onRespond).toHaveBeenCalledWith(target, 'forward', undefined)
+    expect(callbacks.onRespond).toHaveBeenCalledWith(target, 'editAsNew', undefined)
     expect(callbacks.onFlag).toHaveBeenCalledWith(target, 'read', true)
     expect(callbacks.onFlag).toHaveBeenCalledWith(target, 'starred', true)
     expect(callbacks.onArchive).toHaveBeenCalledWith(target, true)
@@ -129,7 +130,7 @@ describe('the contact items of the menu', () => {
 
   it('offers viewing and grouping a sender, between respond and flags', () => {
     expect(kinds(emailMenuActions(email('a'), { ...everything(), ...contactCallbacks() }))).toEqual([
-      ['open'], ['reply', 'replyAll', 'forward'], ['viewContact', 'aggregate'], ['unread', 'star'], ['archive'], ['delete'],
+      ['open'], ['reply', 'replyAll', 'forward', 'editAsNew'], ['viewContact', 'aggregate'], ['unread', 'star'], ['archive'], ['delete'],
     ])
   })
 
@@ -199,7 +200,7 @@ describe('the message list right-click menu', () => {
     expect(rightClick(rows[0])).toBe(true)
     const menu = await screen.findByRole('menu', { name: '邮件菜单' })
     expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
-      '打开', '回复', '全部回复', '转发', '标为未读', '加星标', '归档', '删除',
+      '打开', '回复', '全部回复', '转发', '再次编辑', '标为未读', '加星标', '归档', '删除',
     ])
   })
 
@@ -220,6 +221,8 @@ describe('the message list right-click menu', () => {
     expect(callbacks.onRespond).toHaveBeenCalledWith(target, 'replyAll', undefined)
     await choose('转发')
     expect(callbacks.onRespond).toHaveBeenCalledWith(target, 'forward', undefined)
+    await choose('再次编辑')
+    expect(callbacks.onRespond).toHaveBeenCalledWith(target, 'editAsNew', undefined)
     // A Shift-click opens it the other way this once (sending.md section 17.7).
     rightClick(rows[1])
     fireEvent.click(await screen.findByRole('menuitem', { name: '回复' }), { shiftKey: true, detail: 1 })

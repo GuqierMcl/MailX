@@ -3,7 +3,7 @@ title: Writing and sending
 description: Compose messages, manage drafts and attachments, schedule sends, set up undo send, and check the outbox.
 ---
 
-Click **Compose** at the top of the sidebar — or click Reply, Reply all or Forward on a message — to start writing.
+Click **Compose** at the top of the sidebar — or click Reply, Reply all or Forward on a message — to start writing. To reuse a message you sent (a weekly report or a notice, for example), choose **Edit as New** on it: MailX turns it into a brand-new draft that keeps the original recipients, subject, formatting, inline images and attachments, without quoting the old message or joining its conversation. Received mail can be used as a starting point the same way. Sent messages show the button right in the toolbar and at the bottom of the card; for other messages it is in the right-click menu or under **···** in the toolbar.
 
 ## Where you write
 
@@ -32,6 +32,8 @@ MailX adds two safeguards against sending by mistake:
 
 1. **Second-click confirmation**: double-check the recipients, sending mailbox and attachments, then confirm on the second click.
 2. **Undo send**: under **Settings → Sending**, set a **5, 10, 20 or 30 second** delay (off by default) so you can cancel before the message leaves your computer.
+
+Under **Settings → Sending** you can also turn on **Automatically add new recipients to contacts after sending** (off by default). When enabled, new recipients you entered in the composer are saved to your local address book once the countdown ends and delivery actually begins (your own addresses and `noreply`-style addresses are skipped); undoing the send writes nothing. While it is off, composing to a new address shows a non-blocking hint under the header with **Turn on** and **Don't show again** choices. Mail sent by AI or external tools never triggers the automatic save.
 
 :::caution
 Undo only works while a message is still waiting in the local queue. Once your mail server accepts the message, it cannot be recalled.

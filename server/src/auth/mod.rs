@@ -663,9 +663,10 @@ impl AuthStore {
 
         let conn = self.lock_conn()?;
         let _ = conn.execute(
-            "DELETE FROM sessions WHERE expires_at <= ?1 OR revoked_at IS NOT NULL",
+            "DELETE FROM sessions WHERE expires_at <= ?1",
             params![now - 3600],
         );
+        let _ = conn.execute("DELETE FROM sessions WHERE revoked_at IS NOT NULL", []);
         conn.execute(
             "INSERT INTO sessions (session_hash, user_id, provider, csrf_token, expires_at, created_at, last_seen_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
@@ -765,8 +766,12 @@ impl AuthStore {
             .map(sha256_hex);
         let conn = self.lock_conn()?;
         let _ = conn.execute(
-            "DELETE FROM oidc_tx_states WHERE expires_at <= ?1 OR consumed_at IS NOT NULL",
+            "DELETE FROM oidc_tx_states WHERE expires_at <= ?1",
             params![now - 60],
+        );
+        let _ = conn.execute(
+            "DELETE FROM oidc_tx_states WHERE consumed_at IS NOT NULL",
+            [],
         );
         conn.execute(
             "INSERT INTO oidc_tx_states (state_hash, nonce, code_verifier, return_to, browser_hash, expires_at, created_at)
@@ -1352,6 +1357,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
         CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_sessions_revoked_at ON sessions(revoked_at) WHERE revoked_at IS NOT NULL;
 
         CREATE TABLE IF NOT EXISTS login_rate_limits (
             rate_key TEXT PRIMARY KEY,
@@ -1371,6 +1377,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_oidc_tx_states_expires_at ON oidc_tx_states(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_oidc_tx_states_consumed_at ON oidc_tx_states(consumed_at) WHERE consumed_at IS NOT NULL;
 
         CREATE TABLE IF NOT EXISTS mcp_tokens (
             id TEXT PRIMARY KEY,
@@ -1431,6 +1438,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_user ON mcp_oauth_access_tokens(user_id);
         CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_family ON mcp_oauth_access_tokens(family_id);
         CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_tokens_expires_at ON mcp_oauth_access_tokens(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_tokens_revoked_at ON mcp_oauth_access_tokens(revoked_at) WHERE revoked_at IS NOT NULL;
 
         CREATE TABLE IF NOT EXISTS mcp_oauth_refresh_tokens (
             id TEXT PRIMARY KEY,
@@ -1447,6 +1455,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_user ON mcp_oauth_refresh_tokens(user_id);
         CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_family ON mcp_oauth_refresh_tokens(family_id);
         CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_tokens_expires_at ON mcp_oauth_refresh_tokens(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_tokens_revoked_at ON mcp_oauth_refresh_tokens(revoked_at) WHERE revoked_at IS NOT NULL;
 
         CREATE TABLE IF NOT EXISTS audit_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2240,6 +2249,127 @@ mod tests {
         assert_eq!(
             verify_csrf_and_origin(&Method::POST, &same_site, "https://mail.example.test", None),
             Err(AuthError::CsrfInvalid)
+        );
+    }
+
+    #[test]
+    fn cleanup_queries_use_indexes_without_table_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open_with_key(dir.path(), AuthMode::Oidc, false, None).unwrap();
+        let uid = store
+            .resolve_or_provision_oidc_user("sub-cleanup-idx", "c@example.test", "C", "user", false)
+            .unwrap();
+        let expired_sess = store.issue_session(&uid, "oidc").unwrap();
+        let revoked_sess = store.issue_session(&uid, "oidc").unwrap();
+        let keep_sess = store.issue_session(&uid, "oidc").unwrap();
+
+        let conn = store.lock_conn().unwrap();
+        let now = Utc::now().timestamp();
+        conn.execute(
+            "UPDATE sessions SET expires_at = ?1 WHERE session_hash = ?2",
+            params![now - 7200, sha256_hex(&expired_sess.cookie_value)],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE sessions SET revoked_at = ?1 WHERE session_hash = ?2",
+            params![now - 10, sha256_hex(&revoked_sess.cookie_value)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO oidc_tx_states (state_hash, nonce, code_verifier, return_to, expires_at, consumed_at, created_at)
+             VALUES ('st-exp', 'n1', 'v1', '/', ?1, NULL, ?1),
+                    ('st-cons', 'n2', 'v2', '/', ?2, ?3, ?3),
+                    ('st-live', 'n3', 'v3', '/', ?2, NULL, ?3)",
+            params![now - 120, now + 300, now - 10],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mcp_oauth_clients (client_id, name, redirect_uris_json, grant_types_json, token_endpoint_auth_method, registration_source, owner_user_id, created_at)
+             VALUES ('cli-1', 'Cli', '[\"https://client.example/cb\"]', '[\"authorization_code\"]', 'none', 'manual', ?1, ?2)",
+            params![uid, now - 100],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mcp_oauth_access_tokens (id, token_hash, family_id, client_id, user_id, scope, expires_at, revoked_at, created_at)
+             VALUES ('at-exp', 'ath-1', 'fam-1', 'cli-1', ?1, 'mail', ?2, NULL, ?2),
+                    ('at-rev', 'ath-2', 'fam-1', 'cli-1', ?1, 'mail', ?3, ?2, ?2),
+                    ('at-live', 'ath-3', 'fam-1', 'cli-1', ?1, 'mail', ?3, NULL, ?2)",
+            params![uid, now - 1000, now + 3600],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mcp_oauth_refresh_tokens (id, token_hash, family_id, client_id, user_id, scope, expires_at, revoked_at, created_at)
+             VALUES ('rt-exp', 'rth-1', 'fam-1', 'cli-1', ?1, 'mail', ?2, NULL, ?2),
+                    ('rt-rev', 'rth-2', 'fam-1', 'cli-1', ?1, 'mail', ?3, ?2, ?2),
+                    ('rt-live', 'rth-3', 'fam-1', 'cli-1', ?1, 'mail', ?3, NULL, ?2)",
+            params![uid, now - 1000, now + 3600],
+        )
+        .unwrap();
+
+        let queries = [
+            "EXPLAIN QUERY PLAN DELETE FROM sessions WHERE expires_at <= 100",
+            "EXPLAIN QUERY PLAN DELETE FROM sessions WHERE revoked_at IS NOT NULL",
+            "EXPLAIN QUERY PLAN DELETE FROM oidc_tx_states WHERE expires_at <= 100",
+            "EXPLAIN QUERY PLAN DELETE FROM oidc_tx_states WHERE consumed_at IS NOT NULL",
+            "EXPLAIN QUERY PLAN DELETE FROM mcp_oauth_access_tokens WHERE expires_at < 100",
+            "EXPLAIN QUERY PLAN DELETE FROM mcp_oauth_access_tokens WHERE revoked_at IS NOT NULL AND revoked_at < 100",
+            "EXPLAIN QUERY PLAN DELETE FROM mcp_oauth_refresh_tokens WHERE expires_at < 100",
+            "EXPLAIN QUERY PLAN DELETE FROM mcp_oauth_refresh_tokens WHERE revoked_at IS NOT NULL AND revoked_at < 100",
+        ];
+        for sql in queries {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let details: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            let plan = details.join(" | ");
+            assert!(
+                plan.contains("USING INDEX") || plan.contains("USING COVERING INDEX"),
+                "expected index scan for `{sql}`, got: {plan}"
+            );
+            assert!(
+                !plan.contains("SCAN "),
+                "unexpected full table scan for `{sql}`: {plan}"
+            );
+        }
+        drop(conn);
+
+        // Functional cleanup verification: invoking issue_session & save_oidc_tx_bound
+        // clears expired and revoked/consumed rows while preserving active rows.
+        let _extra = store.issue_session(&uid, "oidc").unwrap();
+        store
+            .save_oidc_tx_bound("st-new", "n-new", "v-new", "/", Some("b"))
+            .unwrap();
+        assert!(
+            store
+                .validate_session(&keep_sess.cookie_value)
+                .unwrap()
+                .is_some()
+        );
+        let conn = store.lock_conn().unwrap();
+        let sess_remaining: Vec<String> = conn
+            .prepare("SELECT session_hash FROM sessions")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(!sess_remaining.contains(&sha256_hex(&expired_sess.cookie_value)));
+        assert!(!sess_remaining.contains(&sha256_hex(&revoked_sess.cookie_value)));
+        let tx_remaining: Vec<String> = conn
+            .prepare("SELECT state_hash FROM oidc_tx_states")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            tx_remaining
+                .into_iter()
+                .filter(|h| h == "st-exp" || h == "st-cons")
+                .count(),
+            0
         );
     }
 }

@@ -286,6 +286,10 @@ pub enum DiagnosticEvent {
     ReceivedAsFailure {
         code: crate::ErrorCode,
     },
+    /// An optional post-send contact auto-save failed; never blocks delivery.
+    AutoSaveContactsFailure {
+        code: crate::ErrorCode,
+    },
     /// Unretired orphan blobs found at startup and moved into `blobs/orphans/<YYYYMMDD>/`.
     OrphanBlobsQuarantined {
         count: usize,

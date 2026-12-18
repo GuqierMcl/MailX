@@ -232,7 +232,7 @@ describe('notification settings', () => {
     expect(await within(dialog).findByText('已静音 2 位发件人的新邮件通知。')).toBeInTheDocument()
 
     await userEvent.click(within(dialog).getByRole('button', { name: '管理静音发件人' }))
-    expect(await within(dialog).findByRole('heading', { name: '联系人' })).toBeInTheDocument()
+    expect(await within(dialog).findByRole('heading', { name: '规则' })).toBeInTheDocument()
     expect(await within(dialog).findByRole('tab', { name: /静音通知/ })).toHaveAttribute('aria-selected', 'true')
 
     // Switch away to Priority while ContactsPane remains mounted, then re-target muted externally.

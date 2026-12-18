@@ -666,6 +666,7 @@ fn mail_search(
         cursor: input.cursor,
         from_address: input.from_address,
         from_sender_name: None,
+        correspondent_addresses: Vec::new(),
         group_senders: false,
     })?;
     let catalog = if page.items.iter().any(|item| !item.tag_ids.is_empty()) {

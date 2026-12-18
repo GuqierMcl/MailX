@@ -193,7 +193,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             expected.insert(16, "mail_folder_create");
             expected.push("show_in_app");
         }
-        expected.extend(["mail_conversation", "mail_contacts"]);
+        expected.extend(["mail_conversation", "mail_contacts", "contacts_search"]);
         if audience == Audience::Mcp {
             expected.push("mail_save_attachment");
         }
@@ -273,6 +273,7 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "show_in_app",
             "mail_conversation",
             "mail_contacts",
+            "contacts_search",
             "mail_help"
         ]
     );
@@ -1911,6 +1912,37 @@ async fn reply_drafts_follow_the_composer_rules_for_each_mode() {
         assert!(!draft.body_html.is_empty());
     }
     assert!(f.core.list_outbox(None, true).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn reply_draft_edit_as_new_reuses_the_original_as_a_new_mail() {
+    let f = fx();
+    f.db.execute(
+        "UPDATE messages SET from_address = 'sender@example.test',
+         to_addresses = '[{\"name\":null,\"address\":\"ann@example.com\"}]'",
+        [],
+    )
+    .unwrap();
+    let out = f
+        .call(
+            &mcp(),
+            "draft_reply",
+            reply_input(&f, "editAsNew", json!({})),
+        )
+        .unwrap();
+    assert_eq!(out["mode"], "editAsNew");
+    assert_eq!(out["accountId"], f.account);
+    assert_eq!(out["subject"], "Synthetic fixture");
+    let draft = f.core.get_draft(out["draftId"].as_str().unwrap()).unwrap();
+    assert_eq!(draft.kind, crate::DraftKind::New);
+    assert_eq!(draft.origin, DraftOrigin::Mcp);
+    assert_eq!(draft.subject, "Synthetic fixture");
+    assert!(draft.in_reply_to.is_none());
+    assert!(draft.references.is_none());
+    assert!(!draft.body_html.contains("<blockquote>"));
+    assert!(draft.body_text.contains("hello world"));
+    // The original's recipients are kept: it is a brand-new mail.
+    assert_eq!(draft.to[0].address, "ann@example.com");
 }
 
 #[tokio::test]

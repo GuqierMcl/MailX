@@ -49,6 +49,9 @@ describe('createCoreRpcMethods', () => {
     await rpc.setSenderRule('news@example.com', false, false, { categoryOverride: 'newsletters', showInMainList: true })
     await rpc.suggestContacts('alice')
     await rpc.suggestContacts('alice', 5)
+    await rpc.suggestContacts('team', 8, true)
+    await rpc.listContacts()
+    await rpc.setContactAutoSavePreference({ autoSaveContacts: true })
     await rpc.translateEmail('mail-1')
     await rpc.translateEmail('mail-1', 'en')
     await rpc.queueSend({ draftId: 'd-1', expectedRevision: 2, clientMutationId: 'm-1' })
@@ -70,6 +73,9 @@ describe('createCoreRpcMethods', () => {
       ['contacts_set_sender_rule', { address: 'news@example.com', isPriority: false, isBlocked: false, categoryOverride: 'newsletters', showInMainList: true }],
       ['contacts_suggest', { query: 'alice' }],
       ['contacts_suggest', { query: 'alice', limit: 5 }],
+      ['contacts_suggest', { query: 'team', limit: 8, includeGroups: true }],
+      ['contacts_list'],
+      ['contacts_set_auto_save_preference', { autoSaveContacts: true }],
       ['translation_translate', { emailId: 'mail-1' }],
       ['translation_translate', { emailId: 'mail-1', targetLanguage: 'en' }],
       ['outbox_queue_send', { draftId: 'd-1', expectedRevision: 2, clientMutationId: 'm-1' }],

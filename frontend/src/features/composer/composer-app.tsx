@@ -24,6 +24,7 @@ import type { WindowHost } from '@/features/window-chrome/window-host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { Composer, type ComposerController } from './composer'
+import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
 
 type ComposerAppProps = {
   client: MailxClient
@@ -249,7 +250,7 @@ export function ComposerApp({ client, draftId, fresh = false, initialScheduledAt
               </div>
             )}
           >
-            {!draftRemoved && <Composer
+            {!draftRemoved && <ContactDirectoryProvider client={client}><Composer
               client={client}
               draftId={draftId}
               accounts={orderedAccounts}
@@ -259,7 +260,7 @@ export function ComposerApp({ client, draftId, fresh = false, initialScheduledAt
               onSent={closeWindow}
               onDiscarded={closeWindow}
               dropAnywhere
-            />}
+            /></ContactDirectoryProvider>}
           </FailureBoundary>
         </Island>
       </div>

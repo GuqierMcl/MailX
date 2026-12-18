@@ -13,6 +13,31 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-17
+
+### 🚀 Feature
+
+- Support creating, renaming, deleting and emptying folders for Microsoft Graph accounts, moving messages on Exchange (EWS) accounts, and manually mapping special folders (Archive, Sent, Drafts, Junk, Trash) per account from Account settings or the folder context menu. / 支持 Microsoft Graph 账号的新建、重命名、删除与清空废纸篓/垃圾邮件，Exchange（EWS）账号的服务器邮件移动，以及在账号设置或文件夹右键菜单中手动指定与恢复自动识别的特殊文件夹（归档、已发送、草稿、垃圾邮件、已删除）。 ([#594](https://github.com/GuqierMcl/MailX/pull/594))
+- Add cross-folder global mail search with a scope switch between the current view and all mail in the command palette, title bar search box and message list. / 支持在命令面板、标题栏搜索框与邮件列表中跨文件夹全局搜索邮件，并可在「当前视图」与「全部邮件」之间切换搜索范围。 ([#595](https://github.com/GuqierMcl/MailX/pull/595))
+- Add Settings → Mail → Receiving options to choose how conversations expand by default (All messages or Unread and latest) and whether attachments are shown below or above the message body. / 在「设置 → 邮件 → 收信」中新增「默认展开邮件」（全部邮件，或未读与最新）和附件显示位置（正文下方，或正文上方）两项设置。 ([#596](https://github.com/GuqierMcl/MailX/pull/596))
+- Support the mouse back/forward side buttons and browser-style navigation shortcuts (Alt+←/→ on Windows and Linux, ⌘[ / ⌘] on macOS) across the workbench, with a per-session history that restores list scroll position and focus when going back. / 支持鼠标后退/前进侧键与浏览器风格导航快捷键（Windows / Linux 为 Alt+←/→，macOS 为 ⌘[ / ⌘]），并提供工作台会话级历史记录，返回时恢复列表滚动位置与焦点。 ([#597](https://github.com/GuqierMcl/MailX/pull/597))
+- Pin folders to a top section across accounts (with optional custom aliases), hide folders and their subfolders from the sidebar, pause background sync for individual folders while keeping on-demand sync, reorder folders by dragging, and drag one or more messages onto a folder to move them or archive them to a Local folder; these preferences stay local and never change server folder order. / 支持跨账号在顶部固定常用文件夹（可自定义别名）、在侧栏隐藏文件夹及其子文件夹、暂停单个文件夹的后台同步（打开时仍可按需同步）、拖拽调整文件夹本地显示顺序，以及把一封或多封邮件拖到文件夹完成移动或归档到本地文件夹；这些偏好只保存在本机，不会改动服务器上的文件夹顺序。 ([#598](https://github.com/GuqierMcl/MailX/pull/598))
+- Add provider presets for Yahoo Mail (international) and Yandex Mail (including Yandex 360) using app passwords over IMAP/SMTP. / 新增 Yahoo 邮箱（国际版）与 Yandex 邮箱（含 Yandex 360）服务商预设，使用应用专用密码通过 IMAP/SMTP 连接。 ([#600](https://github.com/GuqierMcl/MailX/pull/600))
+
+### ✨ Optimization
+
+- With "Download recent inbox messages in advance" enabled, opening a message now also pre-downloads up to two nearby uncached messages in each direction when a reusable IMAP connection to the same folder is already open; the setting is also available in the self-hosted web app. / 开启「提前下载近期收件箱邮件」后，打开邮件时若已有可复用的同目录 IMAP 连接，还会提前下载前后各两封中的未缓存邮件；该开关也在自托管网页版中提供。 ([#408](https://github.com/GuqierMcl/MailX/pull/408))
+- Improve the Now page's frequent-contacts lookup on large mailboxes by scanning sent recipients in a single pass. / 优化「此刻」页常用联系人统计在大邮箱下的计算效率，改为单遍扫描已发收件人。 ([#571](https://github.com/GuqierMcl/MailX/pull/571))
+- Reclaim disk space used by deleted or replaced message bodies while MailX keeps running, without waiting for the next restart. / 应用持续运行期间即可在后台回收已删除或已替换邮件正文占用的磁盘空间，无需等到下次重启。 ([#578](https://github.com/GuqierMcl/MailX/pull/578))
+- Pause the Now page's ambient backdrop animation when the window loses focus, reducing background CPU use and battery drain while you are using other apps. / 窗口失去焦点时暂停「此刻」页背景氛围动画，在使用其他应用时降低后台 CPU 占用与电量消耗。 ([#601](https://github.com/GuqierMcl/MailX/pull/601))
+
+### 🩹 Fixed
+
+- Fix messages rendering clipped, blank or as raw HTML source when the plain-text part actually contains a full HTML document, a whole HTML document is wrapped in a `<pre>` block, or XML-style self-closing tags swallow the following content; verification codes are now detected from the readable HTML text in these messages. / 修复纯文本部分实际是完整 HTML 文档、整封 HTML 文档被包在 `<pre>` 中，或 XML 式自闭合标签吞掉后续正文时，邮件正文被裁切、空白或直接显示 HTML 源码的问题；此类邮件的验证码改从可读的 HTML 文本中识别。 ([#602](https://github.com/GuqierMcl/MailX/pull/602))
+- Fix the whole account reporting a sync failure when the mail server closes an idle connection mid-sync; MailX now reconnects and retries the affected folder once before reporting an error. / 修复服务器在同步过程中关闭空闲连接时整个账号报同步失败的问题，现会重连并重新读取同一文件夹一次，再次失败才报错。 ([#605](https://github.com/GuqierMcl/MailX/pull/605))
+- Fix folders whose names contain spaces (such as Deleted Messages) failing to sync when a server echoes the name back without quotes; such folders are now opened read-only instead of relying on the STATUS reply. / 修复部分服务器对带空格的文件夹名（如「已删除邮件」）回显不加引号时该文件夹每轮同步失败的问题，现改用只读方式直接打开这类文件夹。 ([#606](https://github.com/GuqierMcl/MailX/pull/606))
+- Fix remote images failing to load from servers that reject HTTP/1.1 requests by negotiating HTTP/2 over TLS while keeping HTTP/1.1 as the fallback. / 修复部分图片源拒绝 HTTP/1.1 请求导致远程图片无法加载的问题，现通过 TLS 协商优先使用 HTTP/2，不可用时仍沿用 HTTP/1.1。 ([#612](https://github.com/GuqierMcl/MailX/pull/612))
+
 ## [0.9.4] - 2026-12-16
 
 ### 🚀 Feature
@@ -629,7 +654,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.4...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.5...HEAD
+[0.9.5]: https://github.com/GuqierMcl/MailX/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/GuqierMcl/MailX/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/GuqierMcl/MailX/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/GuqierMcl/MailX/compare/v0.9.1...v0.9.2

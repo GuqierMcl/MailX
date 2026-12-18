@@ -46,6 +46,7 @@ const READ_TOOLS: &[&str] = &[
     "tags_list",
     "mail_conversation",
     "mail_contacts",
+    "contacts_search",
     "draft_list",
     "draft_read",
     "signatures_list",

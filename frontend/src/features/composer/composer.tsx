@@ -44,7 +44,8 @@ import { useAppMenuCommands } from '@/features/app-menu/commands'
 import { currentMenuWindow, forwardMenuCommand } from '@/features/app-menu/desktop'
 import { requestSettings } from '@/features/settings/settings-requests'
 import { useSignatures } from '@/features/settings/signature-queries'
-import { useSettings } from '@/features/settings/settings-queries'
+import { useSettings, useUpdateContactAutoSave } from '@/features/settings/settings-queries'
+import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { extractSignatureBlock } from './draft-html'
 import { draftMentionsAttachment, foldsReplyQuote } from './reply-quote'
 import { AttachmentBar } from './attachment-bar'
@@ -119,6 +120,13 @@ type ComposerProblem = { key: ValidationKey } | { cause: unknown }
 
 const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return t('composer:save.saved') }, get saving() { return t('composer:save.saving') }, get failed() { return t('composer:save.failed') } }
 
+/** Local-part markers the core excludes from contacts and suggestions. */
+const NO_REPLY_LOCAL = ['noreply', 'no-reply', 'donotreply', 'do-not-reply', 'mailer-daemon', 'postmaster']
+function isNoReplyAddress(address: string) {
+  const local = address.trim().toLowerCase().split('@')[0] ?? ''
+  return NO_REPLY_LOCAL.some((pattern) => local.includes(pattern))
+}
+
 /**
  * The writing surface: sender, recipients, subject, rich-text body and the bottom
  * bar. It knows nothing about windows, so the same component can later sit in the
@@ -144,7 +152,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     const parsed = new Date(initialScheduledAt)
     return Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() ? null : parsed
   })
-  const weekStartsOn = useSettings(client).data?.settings.appearance.weekStartsOn ?? 'monday'
+  const settingsQuery = useSettings(client)
+  const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
+  const contactDirectory = useContactDirectory()
+  const updateContactAutoSave = useUpdateContactAutoSave(client)
 
   useImperativeHandle(controllerRef, () => ({
     flush: () => editor.flush(),
@@ -181,7 +192,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   // Which reminder the row above the bar shows: a forgotten attachment, or template variables still empty.
   const [reminderKind, setReminderKind] = useState<{ kind: 'attachment' } | { kind: 'variables'; count: number }>({ kind: 'attachment' })
 
-  const suggest = useCallback((query: string, limit?: number) => client.suggestContacts(query, limit), [client])
+  const suggest = useCallback((query: string, limit?: number) => client.suggestContacts(query, limit, true), [client])
   // Addresses in any row are not suggested again, in any row.
   const taken = useMemo(() => new Set([...(fields?.to ?? []), ...(fields?.cc ?? []), ...(fields?.bcc ?? [])].map((item) => item.address.toLowerCase())), [fields?.to, fields?.cc, fields?.bcc])
   const account = useMemo(() => accounts.find((row) => row.id === fields?.accountId) ?? null, [accounts, fields?.accountId])
@@ -297,6 +308,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     const currentBlock = extractSignatureBlock(current.bodyHtml)
     const currentInner = currentBlock?.innerHtml ?? null
     if (expectedSignatureRef.current !== undefined && currentInner !== expectedSignatureRef.current) return
+    // A draft the app did not make and that carries no signature block of its
+    // own (an edit-as-new draft, or one created with its own content) keeps
+    // that content: switching the sender must not append a default signature.
+    if (editor.kind === 'new' && editor.templateStamp.fingerprint === null && currentBlock === null) return
     // An alias's own signature setting comes first, then the account's (identities.md section 5).
     const alias = resolveSenderIdentity(identities ?? [], nextAccountId, senderAddress)
     const override = signaturesState.accountDefaults.find((item) => item.accountId === nextAccountId)?.selection
@@ -573,6 +588,25 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const failedSave = editor.status === 'failed'
   const problemText = error ? ('key' in error ? t(error.key) : errorText(error.cause)) : null
   const recipients = [...fields.to, ...fields.cc, ...fields.bcc]
+  const composePrefs = settingsQuery.data?.settings.compose
+  const ownAddresses = new Set([
+    ...accounts.map((row) => row.emailAddress.trim().toLowerCase()),
+    ...(identities ?? []).map((identity) => identity.address.trim().toLowerCase()),
+  ].filter(Boolean))
+  const hasNewRecipient = recipients.some((recipient) => {
+    const address = recipient.address.trim().toLowerCase()
+    return recipient.valid && address !== '' && !ownAddresses.has(address) && !isNoReplyAddress(address) && !contactDirectory.nameFor(address)
+  })
+  // Non-blocking reminder under the header; never blocks sending.
+  const showAutoSaveHint = !readOnly && contactDirectory.ready && settingsQuery.isSuccess
+    && !(composePrefs?.autoSaveContacts ?? false)
+    && !(composePrefs?.autoSaveContactsPromptDismissed ?? false)
+    && hasNewRecipient
+  const updateAutoSavePreference = (change: { autoSaveContacts?: boolean; autoSaveContactsPromptDismissed?: boolean }) => {
+    updateContactAutoSave.mutate(change, {
+      onError: (cause) => toast.error(t('composer:notice.autoSaveContactsFailed'), { description: errorText(cause) }),
+    })
+  }
   const collapsed = body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
   const senderIdentity = resolveSenderIdentity(identities ?? [], fields.accountId, fields.senderAddress)
   const autoBcc = senderIdentity?.bcc ?? []
@@ -694,6 +728,37 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           />
         </div>
       </div>
+      {showAutoSaveHint && (
+        <div
+          role="status"
+          data-slot="auto-save-contacts-hint"
+          className="mx-3 mb-1 flex shrink-0 animate-in flex-wrap items-center gap-x-1 gap-y-0.5 rounded-lg bg-muted/50 py-1 pr-1 pl-3 text-xs duration-150 fade-in-0 motion-reduce:animate-none"
+        >
+          <span className="mr-1">{t('composer:notice.autoSaveContactsPrompt')}</span>
+          <span className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="hover:bg-muted"
+              disabled={updateContactAutoSave.isPending}
+              onClick={() => updateAutoSavePreference({ autoSaveContacts: true })}
+            >
+              {t('composer:notice.autoSaveContactsEnable')}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="hover:bg-muted"
+              disabled={updateContactAutoSave.isPending}
+              onClick={() => updateAutoSavePreference({ autoSaveContactsPromptDismissed: true })}
+            >
+              {t('composer:notice.autoSaveContactsDismiss')}
+            </Button>
+          </span>
+        </div>
+      )}
       <div className="contents" {...body.handlers}>
       {MailBodyEditor ? (
         <MailBodyEditor

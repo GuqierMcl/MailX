@@ -21,6 +21,7 @@ import {
   MailReplyAll01Icon,
   Moon02Icon,
   MoreHorizontalIcon,
+  PencilEdit02Icon,
   RefreshIcon,
   SortByDown02Icon,
   SortByUp02Icon,
@@ -53,7 +54,7 @@ import { displayName, formatScheduledTime } from './format'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import { ReadStatusButton } from './read-status-button'
 import { MoveButtons } from './move-buttons'
-import type { MoveMenu } from './email-menu-actions'
+import type { MoveMenu, RespondKind } from './email-menu-actions'
 import { TranslationToolbarGroup } from './translation/translation-toolbar'
 import type { EmailTranslation } from './translation/use-email-translation'
 import { SummaryToolbarButton } from './summary/summary-panel'
@@ -81,7 +82,9 @@ export type ReaderToolbarProps = {
   backButton?: Ref<HTMLButtonElement>
   onClose: () => void
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
-  onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onRespond: (kind: RespondKind, intent?: OpenIntent) => void
+  /** Sent-like mail offers "Edit as New" as a toolbar button; other mail keeps it in the more menu. */
+  editAsNewProminent?: boolean
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: () => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -182,6 +185,7 @@ export function ReaderToolbar({
   onClose,
   onFlag,
   onRespond,
+  editAsNewProminent = false,
   onDelete,
   onRemoveLocal,
   onArchive,
@@ -241,9 +245,9 @@ export function ReaderToolbar({
     // Tier 4 (highest priority — last to collapse): Archive, Snooze, Delete, Reply (or RemoveLocal + Reply)
     const t4Count = localOnly ? (onRemoveLocal ? 2 : 1) : 4
     const t4 = t4Count * ICON_SLOT_PX + GROUP_GAP_PX
-    // Tier 3: Move/Save/Export + ReplyAll + Forward
+    // Tier 3: Move/Save/Export + ReplyAll + Forward (+ Edit as New for sent mail)
     const moveCount = (canMoveToInbox ? 1 : 0) + (canMove ? 1 : 0) + (canSave ? 1 : 0) + (canExport ? 1 : 0)
-    const t3 = (moveCount + 2) * ICON_SLOT_PX
+    const t3 = (moveCount + 2 + (editAsNewProminent ? 1 : 0)) * ICON_SLOT_PX
     // Tier 2: Read/Unread + Star + Tags (Tags also applies to local-only copies)
     const t2Slots = (localOnly ? 0 : 2) + (hasTagging ? 1 : 0)
     const t2 = t2Slots > 0 ? t2Slots * ICON_SLOT_PX + GROUP_GAP_PX : 0
@@ -255,7 +259,7 @@ export function ReaderToolbar({
     if (hasExpandAll) t1 += ICON_SLOT_PX
     if (hasThreadOrder) t1 += ICON_SLOT_PX
     return { 1: t1, 2: t2, 3: t3, 4: t4 }
-  }, [localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder])
+  }, [localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
 
   const hasRefetchBody = Boolean(onRefetchBody && summary && !localOnly)
   const minTier = computeMinVisibleTier(availableWidth, tierWidths, hasRefetchBody)
@@ -270,7 +274,10 @@ export function ReaderToolbar({
   const hasCollapsedTier3 = !showT3
   const hasCollapsedTier4 = !showT4
   const hasOverflow = hasCollapsedTier1 || hasCollapsedTier2 || hasCollapsedTier3 || hasCollapsedTier4
-  const hasMoreMenu = hasOverflow || hasRefetchBody
+  const hasEditAsNew = Boolean(summary && onRespond)
+  const showEditAsNewInline = hasEditAsNew && editAsNewProminent && showT3
+  const hasEditAsNewInMenu = hasEditAsNew && !showEditAsNewInline
+  const hasMoreMenu = hasOverflow || hasRefetchBody || hasEditAsNewInMenu
 
   const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
   const snoozeEnabled = Boolean(summary && onSnooze && !localOnly)
@@ -359,6 +366,15 @@ export function ReaderToolbar({
                 </IconButton>
               )
             })}
+            {showEditAsNewInline && (
+              <IconButton
+                label={t('mail:editAsNew')}
+                disabled={!summary}
+                onClick={(event) => onRespond('editAsNew', openIntent(event))}
+              >
+                <HugeiconsIcon icon={PencilEdit02Icon} />
+              </IconButton>
+            )}
           </div>
         )}
 
@@ -677,6 +693,18 @@ export function ReaderToolbar({
                     <DropdownMenuItem disabled={refetchingBody} onClick={onRefetchBody}>
                       <HugeiconsIcon icon={RefreshIcon} />
                       <span>{t(refetchingBody ? 'mail:refetchingBody' : 'mail:refetchBody')}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                </>
+              )}
+
+              {hasEditAsNewInMenu && (
+                <>
+                  {(hasOverflow || hasRefetchBody) && <DropdownMenuSeparator />}
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem disabled={!summary} onClick={() => onRespond('editAsNew')}>
+                      <HugeiconsIcon icon={PencilEdit02Icon} />
+                      <span>{t('mail:editAsNew')}</span>
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
                 </>

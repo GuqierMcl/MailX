@@ -26,9 +26,10 @@ use crate::settings::{
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
-    E2eeSyncRecordRow, SyncedAccountPayload, SyncedIdentityDismissalPayload, SyncedIdentityPayload,
-    SyncedMailTagPayload, SyncedSenderRulePayload, SyncedSignatureBindingPayload,
-    SyncedSignaturePayload, SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
+    E2eeSyncRecordRow, SyncedAccountPayload, SyncedContactGroupPayload, SyncedContactPayload,
+    SyncedIdentityDismissalPayload, SyncedIdentityPayload, SyncedMailTagPayload,
+    SyncedSenderRulePayload, SyncedSignatureBindingPayload, SyncedSignaturePayload,
+    SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
     account_secret_refs_from_snapshot,
 };
 
@@ -621,6 +622,20 @@ pub(super) fn collect_local_records(
                 serde_json::to_vec(&rule).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::SENDER_RULE.to_owned(), rec_id, bytes));
         }
+        for group in storage.export_synced_contact_groups()? {
+            let bytes =
+                serde_json::to_vec(&group).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::CONTACT_GROUP.to_owned(),
+                group.id.clone(),
+                bytes,
+            ));
+        }
+        for contact in storage.export_synced_contacts()? {
+            let bytes =
+                serde_json::to_vec(&contact).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((record_kinds::CONTACT.to_owned(), contact.id.clone(), bytes));
+        }
     }
 
     // 4. Preferences, opt-in Network Routes & AI/Translation/Proxy secrets
@@ -1208,10 +1223,11 @@ fn apply_remote_winners_inner(
             record_kinds::SIGNATURE_BINDING
             | record_kinds::TEMPLATE_BINDING
             | record_kinds::IDENTITY_DISMISSAL => 3,
-            record_kinds::MAIL_TAG | record_kinds::SENDER_RULE => 4,
-            k if k.starts_with("pref_") => 5,
-            k if record_kinds::is_secret(k) => 6,
-            _ => 7,
+            record_kinds::MAIL_TAG | record_kinds::SENDER_RULE | record_kinds::CONTACT_GROUP => 4,
+            record_kinds::CONTACT => 5,
+            k if k.starts_with("pref_") => 6,
+            k if record_kinds::is_secret(k) => 7,
+            _ => 8,
         }
     }
     decrypted.sort_by_key(|(_, env, _)| topo_rank(&env.kind));
@@ -1532,6 +1548,30 @@ fn apply_remote_winners_inner(
                     let rule: SyncedSenderRulePayload = serde_json::from_slice(plain)
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
                     service.storage().apply_synced_sender_rule(&rule, &now)?;
+                    report.applied_records += 1;
+                }
+            }
+            record_kinds::CONTACT_GROUP => {
+                if env.deleted {
+                    service.storage().delete_synced_contact_group(&env.id)?;
+                    report.applied_records += 1;
+                } else {
+                    let group: SyncedContactGroupPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    service
+                        .storage_mut()
+                        .apply_synced_contact_group(&group, &now)?;
+                    report.applied_records += 1;
+                }
+            }
+            record_kinds::CONTACT => {
+                if env.deleted {
+                    service.storage().delete_synced_contact(&env.id)?;
+                    report.applied_records += 1;
+                } else {
+                    let contact: SyncedContactPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    service.storage_mut().apply_synced_contact(&contact, &now)?;
                     report.applied_records += 1;
                 }
             }

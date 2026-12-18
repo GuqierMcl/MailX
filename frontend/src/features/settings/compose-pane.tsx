@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Delayed } from '@/components/ui/delayed'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
+import { Switch } from '@/components/ui/switch'
 import { loadMailTree } from '@/features/mail/mail-tree'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
@@ -79,7 +80,12 @@ export function ComposePane({ client }: { client: MailxClient }) {
           </SelectContent>
         </Select>
       </SettingsRow>
-      <SettingsSaveError update={update} fields={['undoSendSeconds']} />
+      <SettingsRow label={t('settings:composeAutoSaveContacts')} htmlFor="compose.autoSaveContacts"
+        description={t('settings:composeAutoSaveContactsDescription')}>
+        <Switch id="compose.autoSaveContacts" checked={compose.autoSaveContacts ?? false}
+          onCheckedChange={(autoSaveContacts) => update.mutate({ autoSaveContacts })} />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['undoSendSeconds', 'autoSaveContacts']} />
     </SettingsGroup>
     <SignaturesSection client={client} />
     <TemplatesSection client={client} />

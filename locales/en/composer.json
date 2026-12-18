@@ -30,7 +30,12 @@
     "imagesAttachedInstead_other": "{{count}} images couldn't go in the message, so they were attached instead.",
     "pendingVariables_one": "{{count}} variable is still empty",
     "pendingVariables_other": "{{count}} variables are still empty",
-    "fillNow": "Fill in"
+    "fillNow": "Fill in",
+    "autoSaveContactsPrompt": "Automatically add new recipients to contacts after sending?",
+    "autoSaveContactsEnable": "Turn on",
+    "autoSaveContactsDismiss": "Don't show again",
+    "autoSaveContactsOn": "On: new recipients are saved after the undo-send window",
+    "autoSaveContactsFailed": "Could not update contact settings"
   },
   "draft": {
     "createdViaMcp": "Created via MCP",
@@ -346,7 +351,8 @@
     "moveToCc": "Move to Cc",
     "moveToBcc": "Move to Bcc",
     "copy": "Copy address",
-    "removeShort": "Remove"
+    "removeShort": "Remove",
+    "groupSuggestion": "Group · {{count}} people"
   },
   "inlineImage": {
     "missing": "Image missing"

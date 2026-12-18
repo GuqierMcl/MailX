@@ -50,9 +50,16 @@ pub(crate) struct Shared {
     gate: Arc<Mutex<SendGate>>,
     /// Called with the account id when an SMTP server accepts a message.
     on_accepted: OnceLock<AcceptedHook>,
+    /// Called once (`attempts == 1`) after the undo-send window closes for
+    /// UI-initiated sends, while the draft row is still live.
+    on_committed: OnceLock<CommittedHook>,
+    /// Outbox item IDs queued by non-UI callers (`Mcp` / `Model`) so they never
+    /// trigger UI auto-save-to-contacts even when sending a `DraftOrigin::User` draft.
+    non_ui_outbox_ids: Mutex<HashSet<String>>,
 }
 
 type AcceptedHook = Box<dyn Fn(&str) + Send + Sync>;
+type CommittedHook = Box<dyn Fn(&str) + Send + Sync>;
 
 /// Claims and shutdown share this lock, so a send is either already active or
 /// remains queued when shutdown begins. The guard lives through result storage.
@@ -145,6 +152,8 @@ impl OutboxManager {
                 config,
                 gate: Arc::default(),
                 on_accepted: OnceLock::new(),
+                on_committed: OnceLock::new(),
+                non_ui_outbox_ids: Mutex::new(HashSet::new()),
             }),
             runtime,
             retired: Mutex::new(HashSet::new()),
@@ -156,6 +165,21 @@ impl OutboxManager {
     /// sync, sending.md section 9.6). Set once; a later call is ignored.
     pub(crate) fn on_accepted(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
         let _ = self.shared.on_accepted.set(Box::new(hook));
+    }
+
+    /// Registers a reaction fired once when a UI-initiated send exits the
+    /// undo-send window (`attempts == 1`), before delivery deletes the draft.
+    pub(crate) fn on_committed(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.shared.on_committed.set(Box::new(hook));
+    }
+
+    /// Marks an outbox item as non-UI initiated (MCP / AI) so auto-save skips it.
+    pub(crate) fn mark_non_ui(&self, outbox_id: &str) {
+        self.shared
+            .non_ui_outbox_ids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(outbox_id.to_owned());
     }
 
     /// Stops new claims while an existing SMTP transaction and its result commit finish.
@@ -428,6 +452,25 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>, copy_wa
             }
             Next::Job { job } => {
                 let item_id = job.item.id.clone();
+                if job.item.attempts == 1 {
+                    let is_non_ui = shared
+                        .non_ui_outbox_ids
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .remove(&item_id);
+                    if !is_non_ui
+                        && let Some(draft_id) = job.item.draft_id.clone()
+                        && shared.on_committed.get().is_some()
+                    {
+                        let shared_commit = shared.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Some(hook) = shared_commit.on_committed.get() {
+                                hook(&draft_id);
+                            }
+                        })
+                        .await;
+                    }
+                }
                 let outcome = send_claimed(&shared, &service, &job, clock.now()).await;
                 let first_queued = job.retry_started_at;
                 record(

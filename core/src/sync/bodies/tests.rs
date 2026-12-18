@@ -2463,3 +2463,113 @@ async fn neighbor_prefetch_does_not_connect_when_no_matching_warm_session_is_ope
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn neighbor_prefetch_warm_session_loss_resets_without_failure_diagnostic() {
+    let mut fixture = fixture(&[Some(RAW.len() as u32); 3]);
+    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
+
+    let (events, _observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(1));
+    let permit = gate.clone().acquire_owned().await.unwrap();
+    {
+        let mut flights = fixture.manager.shared.flights.lock().unwrap();
+        flights.accounts.insert(fixture.account.id.clone(), gate);
+        flights.idle_sessions.insert(
+            fixture.account.id.clone(),
+            IdleBodySession {
+                mailbox_source_id: fixture.account.mailbox_source_id.clone(),
+                account_revision: fixture.account.revision,
+                selected: Some(("INBOX".into(), 7)),
+                last_used: Instant::now(),
+                session,
+            },
+        );
+    }
+
+    let (waiter, _) = fixture
+        .manager
+        .register(
+            fixture.messages[0].clone(),
+            ReadMode::Neighbor,
+            Instant::now(),
+        )
+        .await
+        .unwrap()
+        .expect("warm neighbor flight should register while warm session is present");
+
+    // Simulate another operation consuming/dropping the warm session before the
+    // queued warm-only neighbor job acquires the account gate.
+    fixture
+        .manager
+        .shared
+        .flights
+        .lock()
+        .unwrap()
+        .idle_sessions
+        .remove(&fixture.account.id);
+    drop(permit);
+
+    assert!(matches!(
+        wait_for_body(waiter).await,
+        FlightOutcome::PrefetchAborted
+    ));
+    assert_eq!(state(&fixture, 0), BodyState::Missing);
+    assert!(fixture.connections.try_recv().is_err());
+
+    let diagnostics = fixture.diagnostics.lock().unwrap().clone();
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|event| matches!(event, DiagnosticEvent::InboxPrefetchFailure { .. })),
+        "warm-only skip must not emit InboxPrefetchFailure diagnostic: {diagnostics:?}"
+    );
+    assert!(
+        !diagnostics.iter().any(|event| matches!(
+            event,
+            DiagnosticEvent::BodyFetch {
+                outcome: BodyFetchOutcome::Failed,
+                ..
+            }
+        )),
+        "warm-only skip must not emit BodyFetch::Failed metric: {diagnostics:?}"
+    );
+
+    // Must remain eligible for subsequent prefetch once a warm session returns.
+    let (events2, mut observed2) = mpsc::unbounded_channel();
+    let (session2, server2) = reusable_session(events2).await;
+    fixture
+        .manager
+        .shared
+        .flights
+        .lock()
+        .unwrap()
+        .idle_sessions
+        .insert(
+            fixture.account.id.clone(),
+            IdleBodySession {
+                mailbox_source_id: fixture.account.mailbox_source_id.clone(),
+                account_revision: fixture.account.revision,
+                selected: Some(("INBOX".into(), 7)),
+                last_used: Instant::now(),
+                session: session2,
+            },
+        );
+    let (waiter2, _) = fixture
+        .manager
+        .register(
+            fixture.messages[0].clone(),
+            ReadMode::Neighbor,
+            Instant::now(),
+        )
+        .await
+        .unwrap()
+        .expect("skipped warm-only message must not be recorded in prefetch_skipped");
+    assert!(matches!(wait_for_body(waiter2).await, FlightOutcome::Ready));
+    assert_eq!(observed2.recv().await.as_deref(), Some("FETCH 1"));
+    assert_eq!(state(&fixture, 0), BodyState::Ready);
+
+    server.abort();
+    server2.abort();
+}
