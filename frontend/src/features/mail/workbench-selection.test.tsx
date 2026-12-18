@@ -352,22 +352,40 @@ describe('selecting messages in the list', () => {
   })
 
   it('keeps Mark as read and Delete visible at tight widths while folding Select unread and secondary actions into More', async () => {
-    const observers: { cb: ResizeObserverCallback; target: Element }[] = []
+    const observers: { instance: FakeResizeObserver; cb: ResizeObserverCallback; target: Element }[] = []
     class FakeResizeObserver {
       private cb: ResizeObserverCallback
       constructor(cb: ResizeObserverCallback) { this.cb = cb }
-      observe(target: Element) { observers.push({ cb: this.cb, target }) }
-      unobserve() {}
-      disconnect() {}
+      observe(target: Element) { observers.push({ instance: this, cb: this.cb, target }) }
+      unobserve(target: Element) {
+        for (let i = observers.length - 1; i >= 0; i--) {
+          if (observers[i].instance === this && observers[i].target === target) observers.splice(i, 1)
+        }
+      }
+      disconnect() {
+        for (let i = observers.length - 1; i >= 0; i--) {
+          if (observers[i].instance === this) observers.splice(i, 1)
+        }
+      }
     }
     const originalRO = globalThis.ResizeObserver
     globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
-    const emitWidth = (width: number) => {
+    const emitToolbarWidth = (width: number) => {
+      const bar = screen.getByRole('toolbar', { name: '所选邮件的操作' })
+      let matched = 0
       act(() => {
         for (const { cb, target } of observers) {
-          cb([{ target, contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver)
+          if (target !== bar) continue
+          matched += 1
+          cb([{
+            target,
+            contentRect: { width },
+            borderBoxSize: [{ inlineSize: width, blockSize: 48 }],
+            contentBoxSize: [{ inlineSize: width, blockSize: 48 }],
+          } as unknown as ResizeObserverEntry], {} as ResizeObserver)
         }
       })
+      expect(matched).toBeGreaterThan(0)
     }
 
     try {
@@ -378,7 +396,7 @@ describe('selecting messages in the list', () => {
       })
 
       await user.click(screen.getByRole('button', { name: '选择' }))
-      emitWidth(320)
+      emitToolbarWidth(320)
 
       expect(toolbar().getByRole('button', { name: '标为已读' })).toBeInTheDocument()
       expect(toolbar().getByRole('button', { name: '删除' })).toBeInTheDocument()
