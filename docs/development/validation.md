@@ -503,7 +503,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 ## 15. 删除、归档与批量处理
 
-删除、撤销、永久删除、归档与本机归档的存储与写回测试覆盖：有 MOVE / UIDPLUS / 两者都没有时的命令选择（从不发普通 EXPUNGE）、大批量按 UID 分块并逐块确认、无 MOVE 时移到 Trash 的 `UID COPY` 每封最多发送一次（COPY 后 EXPUNGE 被拒只重试删除原件、COPY 答复未知时下次领取恢复显示、COPY 被明确拒绝可再试）、命令发出后断线计入失败次数并在达到上限后恢复显示、整批拒绝时不隐藏任何邮件、领取后撤销返回 `alreadyDeleting`、成功变为墓碑、UIDVALIDITY / Trash 变化时恢复显示、未读数不重复加回、归档后 UIDVALIDITY 重置仍按 `Message-ID` 保持、未读数扣减与搜索标记。真机检查：
+删除、撤销、永久删除、归档与本机归档的存储与写回测试覆盖：有 MOVE / UIDPLUS / 两者都没有时的命令选择（从不发普通 EXPUNGE）、大批量按 UID 分块并逐块确认、无 MOVE 时移到 Trash 的 `UID COPY` 每封最多发送一次（COPY 后 EXPUNGE 被拒只重试删除原件、COPY 答复未知时下次领取恢复显示、COPY 被明确拒绝可再试）、命令发出后断线计入失败次数并在达到上限后恢复显示、诊断日志记录失败的命令、结果类别、邮件数、尝试次数与服务器能力且不含文件夹名、UID 或服务器原文、整批拒绝时不隐藏任何邮件、领取后撤销返回 `alreadyDeleting`、成功变为墓碑、UIDVALIDITY / Trash 变化时恢复显示、未读数不重复加回、归档后 UIDVALIDITY 重置仍按 `Message-ID` 保持、未读数扣减与搜索标记。真机检查：
 
 - 各服务商的 MOVE / UIDPLUS 支持与实际行为，尤其 Gmail（`[Gmail]/Trash`、标签语义）、Outlook、QQ、网易 163。
 - 删除后在网页版确认邮件进入已删除或被永久删除，且没有误删同目录其他邮件。

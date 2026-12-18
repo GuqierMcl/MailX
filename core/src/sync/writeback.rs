@@ -16,6 +16,10 @@ use chrono::Utc;
 use crate::{
     AppError, ErrorCode,
     accounts::{AccountService, sync_plan::PlanError},
+    diagnostics::{
+        DiagnosticBackend, DiagnosticContext, DiagnosticEvent, DiagnosticSink, ImapDeletionCommand,
+        ImapDeletionGiveBack,
+    },
     imap::{self, ImapError, Session},
     storage::{
         Flag, PendingChange,
@@ -466,9 +470,82 @@ fn delete_step<'a>(
     }
 }
 
-async fn remove_originals(session: &mut Session, uids: &[u32]) -> Result<(), ImapError> {
-    session.mark_deleted(uids).await?;
-    session.uid_expunge(uids).await
+/// Reports deletion write-back trouble to the host's diagnostics log: the
+/// client's own command, counts and an outcome class, never folder names,
+/// UIDs or server text.
+pub(crate) struct DeletionDiagnostics {
+    sink: DiagnosticSink,
+    context: DiagnosticContext,
+}
+
+impl DeletionDiagnostics {
+    pub(crate) fn new(sink: DiagnosticSink, account_id: &str) -> Self {
+        Self {
+            sink,
+            context: super::diagnostics::round_context(account_id, DiagnosticBackend::Imap),
+        }
+    }
+}
+
+/// One round's diagnostics together with what the server announced.
+struct DeletionLog<'a> {
+    diagnostics: Option<&'a DeletionDiagnostics>,
+    move_advertised: bool,
+    uidplus_advertised: bool,
+}
+
+impl DeletionLog<'_> {
+    fn failure(&self, command: ImapDeletionCommand, error: &ImapError, rows: &[&PendingDeletion]) {
+        if let Some(diagnostics) = self.diagnostics {
+            (diagnostics.sink)(DiagnosticEvent::ImapDeletionFailure {
+                context: diagnostics.context,
+                command,
+                outcome: error.diagnostic_outcome(),
+                messages: rows.len(),
+                attempt: rows
+                    .iter()
+                    .map(|d| d.attempts)
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(1),
+                move_advertised: self.move_advertised,
+                uidplus_advertised: self.uidplus_advertised,
+            });
+        }
+    }
+
+    fn given_back(&self, reason: ImapDeletionGiveBack, messages: usize) {
+        if let Some(diagnostics) = self.diagnostics {
+            (diagnostics.sink)(DiagnosticEvent::ImapDeletionGivenBack {
+                context: diagnostics.context,
+                reason,
+                messages,
+                move_advertised: self.move_advertised,
+                uidplus_advertised: self.uidplus_advertised,
+            });
+        }
+    }
+}
+
+/// A deletion command that failed, named for diagnostics.
+struct Failed {
+    command: ImapDeletionCommand,
+    error: ImapError,
+}
+
+fn failed(command: ImapDeletionCommand) -> impl FnOnce(ImapError) -> Failed {
+    move |error| Failed { command, error }
+}
+
+async fn remove_originals(session: &mut Session, uids: &[u32]) -> Result<(), Failed> {
+    session
+        .mark_deleted(uids)
+        .await
+        .map_err(failed(ImapDeletionCommand::UidStore))?;
+    session
+        .uid_expunge(uids)
+        .await
+        .map_err(failed(ImapDeletionCommand::UidExpunge))
 }
 
 /// Runs `step` for one chunk of the selected folder. `Ok(true)` means the
@@ -481,10 +558,14 @@ async fn delete_chunk(
     step: DeleteStep<'_>,
     ids: &[String],
     uids: &[u32],
-) -> Result<bool, ImapError> {
+) -> Result<bool, Failed> {
     let result = match step {
         DeleteStep::Remove => remove_originals(session, uids).await,
-        DeleteStep::Move(trash) => session.uid_move(uids, trash).await.map(|_| ()),
+        DeleteStep::Move(trash) => session
+            .uid_move(uids, trash)
+            .await
+            .map(|_| ())
+            .map_err(failed(ImapDeletionCommand::UidMove)),
         DeleteStep::Copy(trash) => {
             // Stored before sending: if the answer is lost to a broken
             // connection or a quit, the next claim gives these messages back
@@ -499,11 +580,11 @@ async fn delete_chunk(
                     // 6.4.7), so a later round may send it again. Unstored,
                     // the rows stay `Sent` and are given back instead.
                     let _ = queue.trash_copy(ids, TrashCopy::NotSent);
-                    return Err(ImapError::Rejected);
+                    return Err(failed(ImapDeletionCommand::UidCopy)(ImapError::Rejected));
                 }
                 // Anything else may have followed a copy that landed: the rows
                 // stay `Sent`.
-                Err(error) => return Err(error),
+                Err(error) => return Err(failed(ImapDeletionCommand::UidCopy)(error)),
             }
             // Unstored, the rows stay `Sent` and a failed removal gives them
             // back later; the copy in Trash is then still the only one.
@@ -513,12 +594,12 @@ async fn delete_chunk(
     };
     match result {
         Ok(()) => Ok(true),
-        Err(error) if error.session_usable() => Err(error),
-        Err(error) => {
+        Err(failure) if failure.error.session_usable() => Err(failure),
+        Err(failure) => {
             // Repeating a move or a removal is harmless, but a server that
             // keeps dropping the connection must not hide these for ever.
             let _ = queue.deletion_interrupted(ids);
-            Err(error)
+            Err(failure)
         }
     }
 }
@@ -535,14 +616,23 @@ async fn delete_chunk(
 /// A copy into Trash is sent at most once: its progress ([`TrashCopy`]) is
 /// stored around the `UID COPY`, so a retry after it landed only removes the
 /// original, and one whose answer never came is given back.
+///
+/// Every failed command and every deletion given back without asking the
+/// server is reported to `diagnostics`, if given.
 pub(crate) async fn push_deletions(
     session: &mut Session,
     queue: &dyn DeletionQueue,
     deletions: Vec<PendingDeletion>,
+    diagnostics: Option<&DeletionDiagnostics>,
 ) -> Result<WriteBackReport, ImapError> {
     let mut report = WriteBackReport::default();
     let moves = session.supports("MOVE");
     let expunges = session.supports("UIDPLUS");
+    let log = DeletionLog {
+        diagnostics,
+        move_advertised: moves,
+        uidplus_advertised: expunges,
+    };
     type Group = (String, u32, Option<String>);
     let mut groups: BTreeMap<Group, Vec<PendingDeletion>> = BTreeMap::new();
     for deletion in deletions {
@@ -557,15 +647,25 @@ pub(crate) async fn push_deletions(
     }
     for ((remote_name, uid_validity, target), group) in groups {
         let mut steps: BTreeMap<DeleteStep<'_>, Vec<PendingDeletion>> = BTreeMap::new();
-        let mut impossible = Vec::new();
+        let mut unsupported = Vec::new();
+        let mut unconfirmed = Vec::new();
         for deletion in group {
             match delete_step(&deletion, target.as_deref(), moves, expunges) {
                 Some(step) => steps.entry(step).or_default().push(deletion),
-                None => impossible.push(deletion.message_id),
+                None if target.is_some() && deletion.trash_copy == TrashCopy::Sent => {
+                    unconfirmed.push(deletion.message_id);
+                }
+                None => unsupported.push(deletion.message_id),
             }
         }
-        if !impossible.is_empty() {
-            deletion_impossible(queue, &impossible, &mut report);
+        for (reason, ids) in [
+            (ImapDeletionGiveBack::Unsupported, unsupported),
+            (ImapDeletionGiveBack::CopyUnconfirmed, unconfirmed),
+        ] {
+            if !ids.is_empty() {
+                log.given_back(reason, ids.len());
+                deletion_impossible(queue, &ids, &mut report);
+            }
         }
         if steps.is_empty() {
             continue;
@@ -577,15 +677,20 @@ pub(crate) async fn push_deletions(
             .collect();
         let mailbox = match session.select(&remote_name).await {
             Ok(mailbox) => mailbox,
-            Err(error) if error.session_usable() => {
+            Err(error) => {
+                let rows: Vec<&PendingDeletion> = steps.values().flatten().collect();
+                log.failure(ImapDeletionCommand::Select, &error, &rows);
+                if !error.session_usable() {
+                    return Err(error);
+                }
                 deletion_refused(queue, &ids, &mut report);
                 continue;
             }
-            Err(error) => return Err(error),
         };
         if mailbox.uid_validity != uid_validity {
             // The UIDs belong to an older generation of this folder; acting on
             // them could hit different messages.
+            log.given_back(ImapDeletionGiveBack::UidValidityChanged, ids.len());
             deletion_impossible(queue, &ids, &mut report);
             continue;
         }
@@ -606,10 +711,14 @@ pub(crate) async fn push_deletions(
                         Err(_) => report.waiting += ids.len(),
                     },
                     Ok(false) => report.waiting += ids.len(),
-                    Err(error) if error.session_usable() => {
+                    Err(failure) => {
+                        let rows: Vec<&PendingDeletion> = chunk.iter().collect();
+                        log.failure(failure.command, &failure.error, &rows);
+                        if !failure.error.session_usable() {
+                            return Err(failure.error);
+                        }
                         deletion_refused(queue, &ids, &mut report);
                     }
-                    Err(error) => return Err(error),
                 }
             }
         }
@@ -738,6 +847,14 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         WritePlan::Imap(plan) => plan,
     };
     let queued = changes.len() + deletions.len() + moves.len();
+    let diagnostics = if deletions.is_empty() {
+        None
+    } else {
+        crate::accounts::lock_service(service.as_ref())
+            .diagnostics
+            .get()
+            .map(|sink| DeletionDiagnostics::new(sink, account_id))
+    };
     let mut session = match imap::open_session(&plan.route, &plan.login).await {
         Ok(session) => session,
         Err(error) => return failed_round(error, queued),
@@ -747,9 +864,14 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
     // deletions, which cannot pick a message that is moving.
     let result = match push_changes(&mut session, service.as_ref(), changes).await {
         Ok(flags) => match moves::push_moves(&mut session, service.as_ref(), moves).await {
-            Ok(moved) => push_deletions(&mut session, service.as_ref(), deletions)
-                .await
-                .map(|deleted| (flags, moved, deleted)),
+            Ok(moved) => push_deletions(
+                &mut session,
+                service.as_ref(),
+                deletions,
+                diagnostics.as_ref(),
+            )
+            .await
+            .map(|deleted| (flags, moved, deleted)),
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -1354,6 +1476,7 @@ mod tests {
             &mut session,
             &queue,
             vec![deletion(7, Some("Trash")), deletion(4, Some("Trash"))],
+            None,
         )
         .await
         .unwrap();
@@ -1377,7 +1500,7 @@ mod tests {
         )
         .await;
         let queue = Deletions::default();
-        let report = push_deletions(&mut session, &queue, vec![deletion(4, Some("Trash"))])
+        let report = push_deletions(&mut session, &queue, vec![deletion(4, Some("Trash"))], None)
             .await
             .unwrap();
         assert_eq!(report.deleted, 1);
@@ -1405,7 +1528,7 @@ mod tests {
         )
         .await;
         let queue = Deletions::default();
-        let report = push_deletions(&mut session, &queue, vec![deletion(5, None)])
+        let report = push_deletions(&mut session, &queue, vec![deletion(5, None)], None)
             .await
             .unwrap();
         assert_eq!(report.deleted, 1);
@@ -1430,6 +1553,7 @@ mod tests {
             &mut session,
             &queue,
             vec![deletion(1, None), deletion(2, Some("Trash"))],
+            None,
         )
         .await
         .unwrap();
@@ -1444,7 +1568,7 @@ mod tests {
     async fn a_server_with_neither_move_nor_uidplus_is_never_touched() {
         let (mut session, server) = test_writable_session_with("IMAP4rev1", vec![]).await;
         let queue = Deletions::default();
-        let report = push_deletions(&mut session, &queue, vec![deletion(3, Some("Trash"))])
+        let report = push_deletions(&mut session, &queue, vec![deletion(3, Some("Trash"))], None)
             .await
             .unwrap();
         assert_eq!(report.deletions_given_back, 1);
@@ -1461,7 +1585,7 @@ mod tests {
         )
         .await;
         let queue = Deletions::default();
-        let report = push_deletions(&mut session, &queue, vec![deletion(3, Some("Trash"))])
+        let report = push_deletions(&mut session, &queue, vec![deletion(3, Some("Trash"))], None)
             .await
             .unwrap();
         assert_eq!(report.deletions_given_back, 1);
@@ -1484,7 +1608,7 @@ mod tests {
         )
         .await;
         let queue = Deletions::default();
-        let report = push_deletions(&mut session, &queue, vec![deletion(3, Some("Trash"))])
+        let report = push_deletions(&mut session, &queue, vec![deletion(3, Some("Trash"))], None)
             .await
             .unwrap();
         assert_eq!(report.waiting, 1);
@@ -1508,7 +1632,7 @@ mod tests {
         )
         .await;
         let queue = Deletions::default();
-        let report = push_deletions(&mut session, &queue, vec![deletion(4, Some("Trash"))])
+        let report = push_deletions(&mut session, &queue, vec![deletion(4, Some("Trash"))], None)
             .await
             .unwrap();
         assert_eq!((report.deleted, report.waiting), (0, 1));
@@ -1534,9 +1658,14 @@ mod tests {
         )
         .await;
         let queue = Deletions::default();
-        let report = push_deletions(&mut session, &queue, vec![copied(4, TrashCopy::Landed)])
-            .await
-            .unwrap();
+        let report = push_deletions(
+            &mut session,
+            &queue,
+            vec![copied(4, TrashCopy::Landed)],
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(report.deleted, 1);
         assert_eq!(queue.calls(), ["deleted message-4"]);
         drop(session);
@@ -1560,6 +1689,7 @@ mod tests {
             &mut session,
             &queue,
             vec![deletion(5, Some("Trash")), copied(4, TrashCopy::Landed)],
+            None,
         )
         .await
         .unwrap();
@@ -1573,7 +1703,7 @@ mod tests {
     async fn a_copy_whose_answer_never_came_is_given_back_without_touching_the_server() {
         let (mut session, server) = test_writable_session_with("IMAP4rev1 UIDPLUS", vec![]).await;
         let queue = Deletions::default();
-        let report = push_deletions(&mut session, &queue, vec![copied(4, TrashCopy::Sent)])
+        let report = push_deletions(&mut session, &queue, vec![copied(4, TrashCopy::Sent)], None)
             .await
             .unwrap();
         assert_eq!(report.deletions_given_back, 1);
@@ -1593,7 +1723,8 @@ mod tests {
         )
         .await;
         let queue = Deletions::default();
-        let result = push_deletions(&mut session, &queue, vec![deletion(4, Some("Trash"))]).await;
+        let result =
+            push_deletions(&mut session, &queue, vec![deletion(4, Some("Trash"))], None).await;
         assert!(result.is_err_and(|error| !error.session_usable()));
         // Still `Sent`: the next claim gives it back instead of copying again.
         assert_eq!(queue.calls(), ["copy Sent message-4"]);
@@ -1614,7 +1745,7 @@ mod tests {
         )
         .await;
         let queue = Deletions::default();
-        let report = push_deletions(&mut session, &queue, vec![deletion(4, Some("Trash"))])
+        let report = push_deletions(&mut session, &queue, vec![deletion(4, Some("Trash"))], None)
             .await
             .unwrap();
         assert_eq!((report.deleted, report.waiting), (0, 1));
@@ -1642,7 +1773,8 @@ mod tests {
         )
         .await;
         let queue = Deletions::default();
-        let result = push_deletions(&mut session, &queue, vec![deletion(4, Some("Trash"))]).await;
+        let result =
+            push_deletions(&mut session, &queue, vec![deletion(4, Some("Trash"))], None).await;
         assert!(result.is_err());
         assert_eq!(
             queue.calls(),
@@ -1666,9 +1798,144 @@ mod tests {
         )
         .await;
         let queue = Deletions::default();
-        let result = push_deletions(&mut session, &queue, vec![deletion(3, Some("Trash"))]).await;
+        let result =
+            push_deletions(&mut session, &queue, vec![deletion(3, Some("Trash"))], None).await;
         assert!(result.is_err());
         assert_eq!(queue.calls(), ["interrupted message-3"]);
+        let _ = server.await;
+    }
+
+    fn recording_diagnostics() -> (
+        DeletionDiagnostics,
+        std::sync::Arc<Mutex<Vec<DiagnosticEvent>>>,
+    ) {
+        let events = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let sink: DiagnosticSink =
+            std::sync::Arc::new(move |event| recorded.lock().unwrap().push(event));
+        (DeletionDiagnostics::new(sink, "account-1"), events)
+    }
+
+    #[tokio::test]
+    async fn diagnostics_name_the_refused_command_without_folder_names_or_uids() {
+        use crate::diagnostics::ImapDiagnosticOutcome;
+        let (mut session, server) = test_writable_session_with(
+            "IMAP4rev1 UIDPLUS",
+            vec![
+                select("\\Deleted \\Seen \\*", 9, "READ-WRITE"),
+                ok("UID COPY 4 \"Trash\""),
+                ok("UID STORE 4 +FLAGS.SILENT (\\Deleted)"),
+                ("UID EXPUNGE 4".into(), "{tag} NO try later\r\n".into()),
+            ],
+        )
+        .await;
+        let queue = Deletions::default();
+        let (diagnostics, events) = recording_diagnostics();
+        let retried = PendingDeletion {
+            attempts: 2,
+            ..deletion(4, Some("Trash"))
+        };
+        push_deletions(&mut session, &queue, vec![retried], Some(&diagnostics))
+            .await
+            .unwrap();
+        let events = events.lock().unwrap().clone();
+        let [
+            DiagnosticEvent::ImapDeletionFailure {
+                command,
+                outcome,
+                messages,
+                attempt,
+                move_advertised,
+                uidplus_advertised,
+                ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("expected one deletion failure, got {events:?}");
+        };
+        assert_eq!(*command, ImapDeletionCommand::UidExpunge);
+        assert_eq!(*outcome, ImapDiagnosticOutcome::Rejected);
+        assert_eq!((*messages, *attempt), (1, 3));
+        assert_eq!((*move_advertised, *uidplus_advertised), (false, true));
+        let json = serde_json::to_string(&events[0]).unwrap();
+        assert!(
+            json.contains("\"event\":\"imap_deletion_failure\""),
+            "{json}"
+        );
+        assert!(json.contains("\"command\":\"uid_expunge\""), "{json}");
+        for private in ["INBOX", "Trash", "message-4", "try later"] {
+            assert!(!json.contains(private), "{json}");
+        }
+        drop(session);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn diagnostics_record_a_lost_copy_and_why_deletions_came_back_unsent() {
+        use crate::diagnostics::ImapDiagnosticOutcome;
+        // No UIDPLUS: deleting for good is impossible, and a copy that went
+        // out unanswered is never sent again.
+        let (mut session, server) = test_writable_session_with("IMAP4rev1 MOVE", vec![]).await;
+        let queue = Deletions::default();
+        let (diagnostics, events) = recording_diagnostics();
+        push_deletions(
+            &mut session,
+            &queue,
+            vec![deletion(1, None), copied(2, TrashCopy::Sent)],
+            Some(&diagnostics),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                DiagnosticEvent::ImapDeletionGivenBack {
+                    context: diagnostics.context,
+                    reason: ImapDeletionGiveBack::Unsupported,
+                    messages: 1,
+                    move_advertised: true,
+                    uidplus_advertised: false,
+                },
+                DiagnosticEvent::ImapDeletionGivenBack {
+                    context: diagnostics.context,
+                    reason: ImapDeletionGiveBack::CopyUnconfirmed,
+                    messages: 1,
+                    move_advertised: true,
+                    uidplus_advertised: false,
+                },
+            ]
+        );
+        drop(session);
+        server.await.unwrap();
+
+        // A copy whose connection dropped is named with its outcome class.
+        let (mut session, server) = test_writable_session_with(
+            "IMAP4rev1 UIDPLUS",
+            vec![
+                select("\\Deleted \\Seen \\*", 9, "READ-WRITE"),
+                ("UID COPY 4".into(), "* BYE going away\r\n".into()),
+            ],
+        )
+        .await;
+        let (diagnostics, events) = recording_diagnostics();
+        let result = push_deletions(
+            &mut session,
+            &Deletions::default(),
+            vec![deletion(4, Some("Trash"))],
+            Some(&diagnostics),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(matches!(
+            events.lock().unwrap().as_slice(),
+            [DiagnosticEvent::ImapDeletionFailure {
+                command: ImapDeletionCommand::UidCopy,
+                outcome: ImapDiagnosticOutcome::Protocol,
+                messages: 1,
+                attempt: 1,
+                ..
+            }]
+        ));
         let _ = server.await;
     }
 
@@ -1687,7 +1954,7 @@ mod tests {
         .await;
         let queue = Deletions::default();
         let deletions = (1..=150).map(|uid| deletion(uid, Some("Trash"))).collect();
-        let result = push_deletions(&mut session, &queue, deletions).await;
+        let result = push_deletions(&mut session, &queue, deletions, None).await;
         assert!(result.is_err());
         let calls = queue.calls();
         let verbs: Vec<&str> = calls

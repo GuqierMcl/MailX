@@ -148,6 +148,7 @@ UID 只在文件夹及其 `UIDVALIDITY` 世代内有效，不能拿序号或邮�
 - 服务器命令按来源文件夹与目标分组，每组再按 UID 分块（与 `UID STORE` 相同，每块最多 100 个 UID 且 UID 集合不超过约 800 字节），每块单独确认：有 `MOVE` 用 `UID MOVE`；否则在 `UIDPLUS` 下用 `UID COPY` + `UID STORE +FLAGS.SILENT (\Deleted)` + `UID EXPUNGE`；永久删除为 `\Deleted` + `UID EXPUNGE`。**从不发送普通 `EXPUNGE`**，它会连带删掉其他客户端标了 `\Deleted` 的邮件；能力不足时不碰服务器，邮件恢复显示并提示。
 - 移到 Trash 的 `UID COPY` 每封邮件**最多发送一次**，进度记在 `message_deletions.trash_copy`：发送前以 `synchronous=FULL` 记为“已发出”，服务器确认后记为“已落地”。已落地的行重试时只补发 `\Deleted` + `UID EXPUNGE`；已发出却没收到答复的行（超时、断线、退出或断电）可能已经在 Trash 里，下次领取时直接恢复显示，不再复制；服务器明确拒绝的 `COPY` 不改动 Trash（RFC 3501 6.4.7），记回“未发出”，可以再试。这样不会因重试在 Trash 中堆积重复副本。
 - `SELECT` 后核对 UIDVALIDITY，不一致则不执行、恢复显示；Trash 文件夹消失、账号换了来源世代同样恢复。服务器拒绝按次计数，`MAX_DELETION_ATTEMPTS`（5）次后恢复显示；命令已发出后连接中断（超时、断线）同样计一次，达到上限的行在下次领取时恢复显示。连不上服务器、认证失败等命令尚未发出的失败不计次，邮件保持隐藏直到下次能连上。恢复的数量随 `CoreEvent::Deletions` 的 `givenBack` 推送，前端提示用户。
+- IMAP 删除写回在诊断日志中记录 `imap_deletion_failure`（失败的命令：`select` / `uid_move` / `uid_copy` / `uid_store` / `uid_expunge`，结果类别如 `rejected` / `timeout` / `transport`，该命令携带的邮件数，其中重试最多一封的第几次尝试，以及服务器是否声明 `MOVE` / `UIDPLUS`）和 `imap_deletion_given_back`（未请求服务器就恢复显示的原因：能力不足、UIDVALIDITY 变化、此前复制未获答复，以及数量）。账号与轮次只用进程内不透明别名，不记录文件夹名、UID 或服务器原文。
 - 成功后源记录变为 `deleted` 墓碑并移出搜索索引，丢弃该邮件仍在排队的标记变更，并唤醒该账号的头部同步刷新 Trash 和计数。移到 Trash 的邮件在 Trash 中是新的本地记录（正文缓存不随之迁移）；不在 Trash 同步窗口内的旧邮件不会出现在 MailX 的 Trash 中。尚未使用 `COPYUID` 保留本地身份。
 - 已知竞态：若某轮头部同步在 MOVE 之前取得 UID 列表、在本地记为墓碑之后才写库，该邮件可能短暂重新出现，下一轮对账会再次移除。
 - 撤销窗口内被隐藏的未读邮件不计入未读数，期间服务器计数不覆盖本地值。
