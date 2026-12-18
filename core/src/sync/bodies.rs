@@ -1532,9 +1532,24 @@ async fn run(
                     return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
                 }
             };
-            match fetch_imap_body(&shared, &token, &plan, metrics, &mut progress).await {
-                Ok(fetched) => fetched,
-                Err(error) => return FlightOutcome::Err(error),
+            let imap_fetched =
+                match fetch_imap_body(&shared, &token, &plan, metrics, &mut progress).await {
+                    Ok(fetched) => fetched,
+                    Err(error) => return FlightOutcome::Err(error),
+                };
+            match imap_fetched {
+                Ok(ImapBodyFetch::Body(body)) => Ok(body),
+                Ok(ImapBodyFetch::WarmSessionUnavailable) => {
+                    if let Err(error) = store(&shared, &token, |service, identity| {
+                        service.body_reset(identity)
+                    })
+                    .await
+                    {
+                        return FlightOutcome::Err(error);
+                    }
+                    return FlightOutcome::PrefetchAborted;
+                }
+                Err(error) => Err(error),
             }
         }
     };
@@ -1616,13 +1631,18 @@ fn complete_body(raw: Vec<u8>) -> imap::FetchedBody {
     }
 }
 
+enum ImapBodyFetch {
+    Body(Option<imap::FetchedBody>),
+    WarmSessionUnavailable,
+}
+
 async fn fetch_imap_body(
     shared: &Arc<Shared>,
     token: &Token,
     plan: &crate::accounts::sync_plan::SyncPlan,
     metrics: &mut BodyMetrics,
     progress: &mut ProgressReporter,
-) -> Result<Result<Option<imap::FetchedBody>, ImapError>, AppError> {
+) -> Result<Result<ImapBodyFetch, ImapError>, AppError> {
     let identity = &token.identity;
     let mut force_full = token.force_full;
     let idle = {
@@ -1633,7 +1653,7 @@ async fn fetch_imap_body(
                 .get(&identity.account_id)
                 .is_some_and(|idle| idle.selected_matches(identity))
         {
-            return Ok(Err(ImapError::Timeout));
+            return Ok(Ok(ImapBodyFetch::WarmSessionUnavailable));
         }
         flights
             .idle_sessions
@@ -1654,11 +1674,11 @@ async fn fetch_imap_body(
                 if idle.session.is_body_reusable() {
                     cache_idle_session(shared, token, idle);
                 }
-                return Ok(Ok(body));
+                return Ok(Ok(ImapBodyFetch::Body(body)));
             }
             Err(imap::ContentFetchError::FallbackFreshSession) => {
                 if token.warm_only {
-                    return Ok(Err(ImapError::Timeout));
+                    return Ok(Ok(ImapBodyFetch::WarmSessionUnavailable));
                 }
                 // Never reuse or run BODY.PEEK[] fallback on an un-drained socket.
                 force_full = true;
@@ -1673,7 +1693,7 @@ async fn fetch_imap_body(
         }
     }
     if token.warm_only {
-        return Ok(Err(ImapError::Timeout));
+        return Ok(Ok(ImapBodyFetch::WarmSessionUnavailable));
     }
     let max_attempts = if token.prefetch {
         1
@@ -1709,7 +1729,7 @@ async fn fetch_imap_body(
                         if idle.session.is_body_reusable() {
                             cache_idle_session(shared, token, idle);
                         }
-                        return Ok(Ok(body));
+                        return Ok(Ok(ImapBodyFetch::Body(body)));
                     }
                     Err(imap::ContentFetchError::FallbackFreshSession) => {
                         if !force_full && !fallback_reconnected {
