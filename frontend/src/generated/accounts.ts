@@ -403,6 +403,10 @@ hidden?: boolean,
  */
 syncPaused?: boolean,
 /**
+ * `true` when the user asked MailX to keep the folder's bodies available offline.
+ */
+keepOffline?: boolean,
+/**
  * Optional zero-based local display order among siblings under the same parent.
  */
 sortOrder?: number, };
@@ -1549,7 +1553,51 @@ export type FolderPreferencePatch = { folderId: string, pinned?: boolean,
 /**
  * `Some("")` (or whitespace) clears the alias; non-empty sets a trimmed 1..=120 char alias.
  */
-pinnedAlias?: string, hidden?: boolean, syncPaused?: boolean, };
+pinnedAlias?: string, hidden?: boolean, syncPaused?: boolean, keepOffline?: boolean, };
+
+export type FolderOfflinePhase = "idle" | "downloading" | "paused" | "complete";
+
+export type OfflinePauseReason = "syncPaused" | "network" | "authentication" | "providerPolicy" | "protocol" | "storage";
+
+export type OfflineFailureCount = { code: BodyFailureCode, count: number, };
+
+export type FolderOfflineStatus = { folderId: string, accountId: string, keepOffline: boolean, phase: FolderOfflinePhase, pauseReason?: OfflinePauseReason,
+/**
+ * Messages whose complete RFC 5322 payload is stored locally.
+ */
+done: number,
+/**
+ * Known linked messages in the folder considered for offline download.
+ */
+total: number,
+/**
+ * Messages permanently skipped (oversized, corrupt, or stale).
+ */
+failed: number,
+/**
+ * Bytes of complete bodies kept for offline use in this folder.
+ */
+bytes: number,
+/**
+ * Estimated bytes still to download (sum of known sizes of pending messages).
+ */
+estimatedBytes: number, failureReasons?: Array<OfflineFailureCount>, };
+
+export type OfflineDownload = { accountId: string, folders: Array<FolderOfflineStatus>, };
+
+export type FolderOfflineStorage = { folderId: string, accountId: string, folderName: string, accountName: string, keepOffline?: boolean, bytes: number, messages: number, };
+
+export type OfflineStorageSummary = { totalBytes: number, totalMessages: number, folders: Array<FolderOfflineStorage>, };
+
+export type FolderOfflineEstimate = { folderId: string, accountId: string, keepOffline?: boolean, total: number, ready: number, pending: number, failed: number, estimatedBytes: number,
+/**
+ * Free space on the volume that holds the local data directory, when known.
+ */
+diskFreeBytes: number | null,
+/**
+ * `false` when the folder still has unsynced remote history to backfill.
+ */
+historyComplete: boolean, };
 
 export type LocalFolderSave = {
 /**

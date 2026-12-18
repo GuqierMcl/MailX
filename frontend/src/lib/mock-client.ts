@@ -48,6 +48,8 @@ import type {
   EmailSummary,
   EmailUnsubscribe,
   Folder,
+  FolderOfflineEstimate,
+  FolderOfflineStatus,
   FolderRole,
   ArchiveInboxCategoryRequest,
   CategoryGroup,
@@ -55,6 +57,7 @@ import type {
   MailCategory,
   MailStateChanged,
   MailTag,
+  OfflineDownload,
   CreateMailTagRequest,
   UpdateMailTagRequest,
   SetEmailTagsRequest,
@@ -539,6 +542,35 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const draftListeners = new Set<(change: DraftChanged) => void>()
   const backfillTasks: AccountBackfillTask[] = []
   const backfillListeners = new Set<(tasks: AccountBackfillTask[]) => void>()
+  const offlineStatuses = new Map<string, FolderOfflineStatus>()
+  const offlineListeners = new Set<(progress: OfflineDownload) => void>()
+  const emitOffline = (accountId: string) => {
+    const progress: OfflineDownload = {
+      accountId,
+      folders: structuredClone([...offlineStatuses.values()].filter((row) => row.accountId === accountId)),
+    }
+    offlineListeners.forEach((listener) => listener(progress))
+    return progress
+  }
+  const offlineFolderEstimate = (folderId: string): FolderOfflineEstimate => {
+    const folder = folders.find((row) => row.id === folderId)
+    if (!folder) throw notFound()
+    const rows = emails.filter((row) => row.summary.folderId === folderId)
+    const ready = rows.filter((row) => row.summary.offlineState === 'offlineReady').length
+    const total = rows.length
+    return {
+      folderId,
+      accountId: folder.accountId,
+      keepOffline: Boolean(folder.keepOffline),
+      total,
+      ready,
+      pending: Math.max(0, total - ready),
+      failed: 0,
+      estimatedBytes: Math.max(0, total - ready) * 50_000,
+      diskFreeBytes: null,
+      historyComplete: true,
+    }
+  }
   const emitBackfill = () => {
     const snapshot = structuredClone(backfillTasks)
     backfillListeners.forEach((listener) => listener(snapshot))
@@ -1806,7 +1838,89 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           delete target.syncPaused
         }
       }
+      if (patch.keepOffline !== undefined) {
+        if (patch.keepOffline) {
+          if (
+            target.origin !== 'remote'
+            || !target.selectable
+            || target.onDemandSync
+            || 'pop3' in account
+            || account.authentication.kind === 'local'
+          ) {
+            throw new MailxClientError({ code: 'unsupported', message: '此文件夹不支持离线保存。', field: null })
+          }
+          target.keepOffline = true
+        } else {
+          delete target.keepOffline
+          offlineStatuses.delete(target.id)
+        }
+      }
       return structuredClone(target)
+    },
+    listFolderOfflineStatus: async () => structuredClone([...offlineStatuses.values()]),
+    estimateFolderOffline: async (folderId) => offlineFolderEstimate(folderId),
+    async downloadFolderOffline(folderId) {
+      const estimate = offlineFolderEstimate(folderId)
+      const folder = folders.find((row) => row.id === folderId)
+      if (!folder) throw notFound()
+      offlineStatuses.set(folderId, {
+        folderId,
+        accountId: folder.accountId,
+        keepOffline: Boolean(folder.keepOffline),
+        phase: 'complete',
+        done: estimate.ready + estimate.pending,
+        total: estimate.total,
+        failed: 0,
+        bytes: estimate.estimatedBytes,
+        estimatedBytes: 0,
+        failureReasons: [],
+      })
+      emitOffline(folder.accountId)
+      return estimate
+    },
+    async clearFolderOfflineCache(folderId) {
+      const target = folders.find((row) => row.id === folderId)
+      if (!target) throw notFound()
+      delete target.keepOffline
+      offlineStatuses.delete(folderId)
+      emitOffline(target.accountId)
+      return structuredClone(target)
+    },
+    async clearAllOfflineCache() {
+      const accountsAffected = new Set<string>()
+      for (const row of folders) {
+        if (row.keepOffline || offlineStatuses.has(row.id)) accountsAffected.add(row.accountId)
+        delete row.keepOffline
+      }
+      offlineStatuses.clear()
+      for (const accountId of accountsAffected) emitOffline(accountId)
+      return { totalBytes: 0, totalMessages: 0, folders: [] }
+    },
+    async getOfflineStorage() {
+      const rows = [...offlineStatuses.values()]
+        .filter((status) => status.bytes > 0 || status.keepOffline)
+        .map((status) => {
+          const folder = folders.find((row) => row.id === status.folderId)
+          const account = accounts.find((row) => row.id === status.accountId)
+          return {
+            folderId: status.folderId,
+            accountId: status.accountId,
+            folderName: folder?.name ?? '',
+            accountName: account?.displayName ?? '',
+            keepOffline: status.keepOffline,
+            bytes: status.bytes,
+            messages: status.done,
+          }
+        })
+      return {
+        totalBytes: rows.reduce((sum, row) => sum + row.bytes, 0),
+        totalMessages: rows.reduce((sum, row) => sum + row.messages, 0),
+        folders: rows,
+      }
+    },
+    onOfflineDownload(listener) {
+      offlineListeners.add(listener)
+      return () => { offlineListeners.delete(listener) }
     },
     async reorderPinnedFolders(folderIds) {
       const unique = new Set(folderIds)

@@ -229,7 +229,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "accounts_verify_draft_connection",
     "accounts_cancel_draft_verification",
     "accounts_discover_ews_settings",
-    // folders (15)
+    // folders (21)
     "folders_list",
     "folders_create",
     "folders_rename",
@@ -238,6 +238,12 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "folders_role_overrides_get",
     "folders_role_overrides_set",
     "folders_preferences_set",
+    "folders_offline_status",
+    "folders_offline_estimate",
+    "folders_offline_download",
+    "folders_offline_clear",
+    "folders_offline_clear_all",
+    "folders_offline_storage",
     "folders_pinned_reorder",
     "folders_reorder",
     "folders_order_reset",
@@ -486,6 +492,12 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "folders_role_overrides_get"
         | "folders_role_overrides_set"
         | "folders_preferences_set"
+        | "folders_offline_status"
+        | "folders_offline_estimate"
+        | "folders_offline_download"
+        | "folders_offline_clear"
+        | "folders_offline_clear_all"
+        | "folders_offline_storage"
         | "folders_pinned_reorder"
         | "folders_reorder"
         | "folders_order_reset"

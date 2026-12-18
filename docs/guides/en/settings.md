@@ -75,6 +75,13 @@ Under **Settings → Sync & Backup**, you can keep your MailX configuration in s
 - **First-time setup and recovery key**: when initializing a new sync vault on an empty remote location, the passphrase you choose derives encryption keys locally (separate from your storage login). Right after the vault is created, MailX displays the 24 English words that make up your recovery key so you can copy them or save them to a text file (desktop asks where to save; the web app downloads it); you can also view it anytime later via **View recovery key**. On other devices joining that vault, enter the same sync passphrase to unlock and merge. If you forget your sync passphrase, click **Forgot your passphrase?** in the unlock window, enter the saved recovery key, and set a new passphrase—synced data does not need to be re-encrypted, and `.mailxbak` backups open with the recovery key too. The recovery key is as important as the passphrase: it unlocks all synced data, so keep it offline and never screenshot or share it. It keeps working after you reset the passphrase with it.
 - **Quiet background sync, sync now, and restore from remote**: changes sync automatically after a short pause, and you can also click **Sync now** to merge anytime or **Restore from remote** to replace selected local items with the remote vault (a local safety snapshot is saved automatically first, and local mail, archives, and drafts are never deleted). The top-right title bar stays quiet when healthy and fades in a cloud sync indicator only while syncing, on sync error, or when auto-sync needs unlocking. Joining an existing sync vault or restoring a `.mailxbak` file always shows a preview first and saves a local safety backup beforehand.
 
+## Offline storage
+
+Under **Settings → Mail → Offline storage**, see how much space message bodies saved on this computer take up (content downloaded with a folder's right-click **Offline → Keep this folder offline** or **Download offline bodies now**), including total usage, message count, and usage by folder.
+
+- **Clear all offline cache**: deletes all downloaded offline bodies and turns off keep-offline for every folder to free local space; the mail itself stays in your mailbox and is not deleted.
+- The keep-offline switches and offline cache stay on this computer and are not synced to other devices.
+
 ## OpenPGP keys
 
 Under **Settings → Mail Encryption** you can keep your OpenPGP keys in MailX, the same kind of keys Thunderbird, GnuPG and other OpenPGP apps use. This protects the mail itself; it is separate from the passphrase under **Sync & Backup**, which encrypts synced settings.

@@ -48,6 +48,15 @@
 - 每账号同时只预取一封，连续预取之间留有短暂间隔；IMAP 沿用账户路由与 `BODY.PEEK[]`，EWS 沿用只读 `GetItem` MIME 读取；建连与单封拉取各自受 10 秒上限约束，响应正文数据上限为 1 MiB。预取保留已读状态，且不会触发远程图片请求。
 - 用户打开同一封邮件时复用正在运行的下载，预算不足时按正常的手动下载重试。打开同账号另一封需要下载的邮件会中断预取。关闭功能、修改账号连接、删除账号或退出核心会取消可中断任务与外层预取循环。单封不可预取错误（如实际超限、失效或解析失败）会恢复为待下载并在本会话跳过后继续处理后续邮件；传输或账号级失败则恢复为待下载并结束该轮，诊断只记录固定原因码。已缓存结果按批经 `mailx://inbox-bodies-cached` 通知前端刷新。
 
+### 按文件夹离线保存与一次性离线下载
+
+- 本地偏好在 `folder_preferences.keep_offline` 中按文件夹保存（仅本机，不做 E2EE 同步）；只有 `origin = 'remote'`、可选且后端支持按需正文（IMAP / EWS / Microsoft Graph）的文件夹可启用，虚拟镜像目录与本地 / POP3 文件夹拒绝或本来即 `authoritative`、无需下载。设置 `sync_paused = 1` 的文件夹不做离线下载：队列显示暂停原因，恢复后台同步后继续。
+- 待下载清单不另建任务表，每次扫描都从数据库推导：`keep_offline = 1`（或一次性下载条目）的文件夹中 `remote_state = 'present'`、`sync_link_state = 'linked'`、尚未完整离线且非永久失败的邮件，按时间倒序分批处理；`body_state = 'ready'` 且 `message_bodies.is_partial = 0` 才算完成，其中仍为 `cache` 的完整正文只补设为 `pinned`、不重新联网下载。重启、断网或崩溃后自动从本机状态续传；队列在无待下载邮件时退出，成功或部分成功的信头同步轮次、以及确实存下新邮件的历史回填轮次才会唤醒对应账号的离线队列（没有离线文件夹的账号不承担额外开销）；前台打开或刷新把局部正文落盘后也会唤醒队列补做完整升级。
+- 每账号一个串行离线队列，适度节拍并共享 `BodyManager` 的 `BodyFlights` 去重与 `IdleBodySession` 只读会话复用（复用期内通常每个文件夹只 EXAMINE 一次，空闲会话 30 秒后释放）。离线模式始终请求完整原文（`BODY.PEEK[]`，`is_partial = 1` 的局部缓存同样升级为完整原文），不受收件箱预取 20 封 / 1 MiB 上限约束，单封仍遵守 `MAX_MESSAGE_BYTES`（100 MiB）。永远不改变已读、星标等邮件状态。前台打开同一封邮件复用同一 flight；打开同账号另一封需要下载的邮件会抢占可中断的离线任务，离线队列随后重试被抢占的邮件。
+- 完整原文落盘后把 `body_retention` 置为 `pinned`（`authoritative` 永不改写；置为 `pinned` 前再次确认文件夹仍在离线队列中，避免并发清除缓存后又被迟到的提交重新固定）。失败沿用 `BodyFailureCode` 分类：`tooLarge` / `corrupt` / `stale` 为永久跳过，界面列出原因且不再重试；局部缓存升级失败时保留可读的局部缓存并记录受控的 `messages.offline_failure` 跳过原因。一次性下载即使已结束，只要存在永久失败就以仅展示（不入队）的状态保留该文件夹的完成情况与失败原因，直到用户再次发起、后续运行成功或清除缓存；它不会让文件夹继续自动下载后续新邮件。`network` / `authentication` / `providerPolicy` / `protocol` / `storage` 为瞬时失败，暂停整个账号的离线队列，按退避重试（`authentication` / `providerPolicy` 等待重新登录、策略恢复或显式刷新），不会静默丢弃任务；只有成功或部分成功的同步轮次才唤醒离线队列，失败重试不会提前打断退避。
+- 关闭 `keep_offline` 只停止后续下载，不删除已下载内容。显式清除某文件夹或全部离线缓存时，`pinned` 降回 `cache`、删除正文与附件索引行、`body_state` 恢复 `missing`，原 `raw_sha256` 记入 `blob_retirements` 由退役回收路径释放磁盘空间，并在同一事务内关闭 `keep_offline`（避免立即重新下载）；该路径仅在用户明确点击时执行，不提供 MCP / 内置 AI 工具。
+- 进度通过节流的 `CoreEvent::OfflineDownload`（`mailx://offline-download`）按账号推送各文件夹的 `done / total / failed / bytes / phase / pauseReason / failureReasons`；`folders_offline_status` 返回同一形状快照，`folders_offline_estimate` 依据已同步信头的 `size` 估算下载量与磁盘剩余空间，并通过 `folder_sync_cursors`（不依赖文件夹 `uid_validity`，兼容 EWS / Microsoft Graph 代理后端）报告该文件夹历史是否已回填完整（未完整时界面指向现有历史回填入口），不会把历史回填补进离线下载；虚拟镜像目录的估算直接返回不支持。关闭收件箱预取不会中断正在进行的离线下载（离线任务只接受前台阅读抢占或用户清除缓存）。
+
 ### 引用折叠（显示时）
 
 阅读文档在 `mailx-body` 协议提供时，对回复末尾的“被引用的上一封邮件”默认折叠，点击“显示引用内容 / Show quoted text”展开。折叠只发生在**提供文档时**（`core::mail::render::fold_quotes`，在资源绑定之前）：缓存中的 `sanitized_html`、全文搜索文本以及回复 / 转发草稿的引用都不含折叠，草稿预览同样不折叠。折叠控件是宿主生成的原生 `<details><summary>`，不需要脚本；标签来自 MailX 自己的本地化文案（跟随界面语言），不取自邮件内容。

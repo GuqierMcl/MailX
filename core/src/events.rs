@@ -63,6 +63,8 @@ pub enum CoreEvent {
     AssistantConversationsChanged(crate::assistant::ConversationsChanged),
     /// E2EE configuration sync phase, status, or applied remote changes updated.
     E2eeSync(Box<crate::e2ee_sync::model::E2eeSyncChanged>),
+    /// Throttled progress of per-folder offline body downloads.
+    OfflineDownload(crate::mail::OfflineDownload),
 }
 
 impl CoreEvent {
@@ -92,6 +94,7 @@ impl CoreEvent {
             Self::Assistant(_) => "mailx://assistant",
             Self::AssistantConversationsChanged(_) => "mailx://assistant-conversations",
             Self::E2eeSync(_) => "mailx://e2ee-sync",
+            Self::OfflineDownload(_) => "mailx://offline-download",
         }
     }
 }

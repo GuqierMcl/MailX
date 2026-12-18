@@ -1519,5 +1519,22 @@
   "openpgpLookupVerify": "Compare the fingerprint with your contact before relying on it.",
   "openpgpLookupImported": "Key imported",
   "openpgpLookupImport": "Import",
-  "openpgpLookupSearch": "Search"
+  "openpgpLookupSearch": "Search",
+  "offlineStorageNav": "Offline storage",
+  "offlineStorageTitle": "Offline cache",
+  "offlineStorageDescription": "Space used by message bodies stored on this device for offline use. Clearing frees the space; bodies download again when needed.",
+  "offlineStorageTotal": "Total offline cache",
+  "offlineStorageMessages": "{{count}} messages",
+  "offlineStorageFolders": "Usage by folder",
+  "offlineStorageEmpty": "Nothing is saved offline yet.",
+  "offlineStorageKeepBadge": "Kept offline",
+  "offlineStorageFolderSummary": "{{size}} · {{count}} messages",
+  "offlineStorageClearAll": "Clear all offline cache",
+  "offlineStorageClearAllHint": "Also turns off keep-offline for every folder.",
+  "offlineStorageClearConfirmTitle": "Clear all offline cache?",
+  "offlineStorageClearConfirmDescription": "Deletes all downloaded offline bodies and turns off keep-offline to free local space. Messages are not deleted.",
+  "offlineStorageClearConfirm": "Clear all",
+  "offlineStorageClearedToast": "Cleared all offline cache",
+  "offlineStorageClearFailed": "Could not clear offline cache",
+  "offlineStorageReadFailed": "Could not read offline cache usage"
 }

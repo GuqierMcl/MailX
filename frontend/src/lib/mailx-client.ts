@@ -74,6 +74,8 @@ import type {
   MessagesMoved,
   MailStateChanged,
   MailTag,
+  OfflineDownload,
+  OfflineStorageSummary,
   CreateMailTagRequest,
   UpdateMailTagRequest,
   SetEmailTagsRequest,
@@ -130,6 +132,8 @@ import type {
   Folder,
   FolderDeletion,
   FolderEmptyOutcome,
+  FolderOfflineEstimate,
+  FolderOfflineStatus,
   FolderPreferencePatch,
   FolderRole,
   LocalFolderDeletion,
@@ -345,6 +349,20 @@ export interface MailxClient {
   setFolderRoleOverride(accountId: string, role: FolderRole, folderId?: string | null): Promise<AccountFolderRoles>
   /** Updates local sidebar preferences (pin, alias, hide, pause background sync) for a folder offline. */
   setFolderPreferences(patch: FolderPreferencePatch): Promise<Folder>
+  /** Current per-folder offline download status (kept offline or holding pinned bodies). */
+  listFolderOfflineStatus(): Promise<FolderOfflineStatus[]>
+  /** Estimated size and disk headroom before downloading a folder offline. */
+  estimateFolderOffline(folderId: string): Promise<FolderOfflineEstimate>
+  /** One-shot offline download of the folder's currently known messages. */
+  downloadFolderOffline(folderId: string): Promise<FolderOfflineEstimate>
+  /** Clears the folder's offline cache and turns off keep-offline. */
+  clearFolderOfflineCache(folderId: string): Promise<Folder>
+  /** Clears every pinned offline body and turns off keep-offline everywhere. */
+  clearAllOfflineCache(): Promise<OfflineStorageSummary>
+  /** Offline cache usage total and per folder for settings. */
+  getOfflineStorage(): Promise<OfflineStorageSummary>
+  /** Throttled per-account offline download progress. */
+  onOfflineDownload(listener: (progress: OfflineDownload) => void): () => void
   /** Reorders pinned folders while keeping out-of-scope pinned slots intact. */
   reorderPinnedFolders(folderIds: string[]): Promise<void>
   /** Reorders sibling folders under `parentId` (`null` = top level) locally without changing server paths. */

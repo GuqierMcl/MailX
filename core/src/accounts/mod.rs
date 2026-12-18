@@ -16,6 +16,7 @@ mod identities;
 mod moves;
 pub(crate) mod oauth;
 pub(crate) mod oauth_sessions;
+mod offline;
 mod openpgp;
 mod openpgp_send;
 pub(crate) mod outbox;

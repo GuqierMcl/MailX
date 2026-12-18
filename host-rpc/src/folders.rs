@@ -175,6 +175,65 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
+        "folders_offline_status" => Some(
+            async {
+                let _: crate::EmptyArgs = parse_args(payload)?;
+                to_json(ctx.core()?.folder_offline_statuses().await?)
+            }
+            .await,
+        ),
+        "folders_offline_estimate" => Some(
+            async {
+                let args: FolderIdArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.folder_offline_estimate(&args.folder_id))
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "folders_offline_download" => Some(
+            async {
+                let args: FolderIdArgs = parse_args(payload)?;
+                to_json(
+                    ctx.core()?
+                        .start_folder_offline_download(&args.folder_id)
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "folders_offline_clear" => Some(
+            async {
+                let args: FolderIdArgs = parse_args(payload)?;
+                let folder = ctx
+                    .core()?
+                    .clear_folder_offline_cache(&args.folder_id)
+                    .await?;
+                ctx.on_badge_changed();
+                to_json(folder)
+            }
+            .await,
+        ),
+        "folders_offline_clear_all" => Some(
+            async {
+                let _: crate::EmptyArgs = parse_args(payload)?;
+                let summary = ctx.core()?.clear_all_offline_cache().await?;
+                ctx.on_badge_changed();
+                to_json(summary)
+            }
+            .await,
+        ),
+        "folders_offline_storage" => Some(
+            async {
+                let _: crate::EmptyArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.folder_offline_storage())
+                        .await?,
+                )
+            }
+            .await,
+        ),
         "folders_pinned_reorder" => Some(
             async {
                 let args: ReorderPinnedFoldersArgs = parse_args(payload)?;

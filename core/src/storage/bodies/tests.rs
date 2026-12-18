@@ -273,7 +273,7 @@ fn partial_body_marker_defaults_off_and_full_replacement_clears_it() {
     assert!(store.body_begin(&identity).unwrap());
     assert!(
         store
-            .body_commit_download(&identity, &partial, &rendered("partial"), true)
+            .body_commit_download(&identity, &partial, &rendered("partial"), true, false)
             .unwrap()
     );
     let cached = store.body_cache(&identity).unwrap().unwrap();
@@ -283,7 +283,7 @@ fn partial_body_marker_defaults_off_and_full_replacement_clears_it() {
     let complete = store.blobs.put(b"synthetic complete MIME").unwrap();
     assert!(
         store
-            .body_commit_download(&identity, &complete, &rendered("complete"), false)
+            .body_commit_download(&identity, &complete, &rendered("complete"), false, false)
             .unwrap()
     );
     let cached = store.body_cache(&identity).unwrap().unwrap();

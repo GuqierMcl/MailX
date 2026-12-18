@@ -300,6 +300,10 @@ frontend/src/features/startup/
 
 该迁移不改已有表与数据，设计边界见[联系人与通讯录设计](contacts.md)；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 按文件夹离线保存与局部缓存跳过原因
+
+`0074_folder_offline.sql` 为 `folder_preferences` 增加 `keep_offline INTEGER NOT NULL DEFAULT 0 CHECK (keep_offline IN (0, 1))`，记录本机按文件夹的离线保存开关（不参与 E2EE 同步，仍随文件夹删除级联清理）。同时为 `messages` 增加可空列 `offline_failure TEXT CHECK (offline_failure IS NULL OR offline_failure IN ('tooLarge', 'corrupt', 'stale'))`：当 `is_partial = 1` 的可读局部缓存升级完整原文遇到永久失败、又必须保留局部缓存时，用它单独记录离线跳过原因，避免破坏 `body_state = 'ready'` 的阅读状态。完整原文下载成功、清除离线缓存或之后成功重试时清空该列。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

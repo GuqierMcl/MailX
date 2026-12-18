@@ -44,6 +44,7 @@ pub(crate) mod messages;
 mod migrations;
 pub(crate) use migrations::with_durable_synchronous_mut;
 pub(crate) mod moves;
+pub(crate) mod offline;
 pub(crate) mod openpgp;
 pub(crate) mod outbox;
 pub(crate) mod previews;
