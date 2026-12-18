@@ -21,6 +21,7 @@ pub mod openpgp;
 pub mod outbox;
 pub mod settings;
 pub mod signatures;
+pub mod smime;
 pub mod sync;
 pub mod tags;
 pub mod templates;
@@ -398,6 +399,13 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "openpgp_lookup_key",
     "openpgp_compose_status",
     "openpgp_decrypt_message",
+    // smime (6)
+    "smime_state",
+    "smime_import_certificate",
+    "smime_delete_certificate",
+    "smime_export_certificate",
+    "smime_compose_status",
+    "smime_process_message",
     // signatures (6)
     "signatures_list",
     "signatures_save",
@@ -457,6 +465,7 @@ enum RpcDomain {
     Drafts,
     Identities,
     OpenPgp,
+    Smime,
     Signatures,
     Templates,
     Outbox,
@@ -639,6 +648,13 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "openpgp_compose_status"
         | "openpgp_decrypt_message" => Some(RpcDomain::OpenPgp),
 
+        "smime_state"
+        | "smime_import_certificate"
+        | "smime_delete_certificate"
+        | "smime_export_certificate"
+        | "smime_compose_status"
+        | "smime_process_message" => Some(RpcDomain::Smime),
+
         "signatures_list"
         | "signatures_save"
         | "signatures_delete"
@@ -714,6 +730,7 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Drafts => drafts::dispatch(ctx, scope, command, payload).await,
         RpcDomain::Identities => identities::dispatch(ctx, command, payload).await,
         RpcDomain::OpenPgp => openpgp::dispatch(ctx, command, payload).await,
+        RpcDomain::Smime => smime::dispatch(ctx, command, payload).await,
         RpcDomain::Signatures => signatures::dispatch(ctx, scope, command, payload).await,
         RpcDomain::Templates => templates::dispatch(ctx, scope, command, payload).await,
         RpcDomain::Outbox => outbox::dispatch(ctx, scope, command, payload).await,

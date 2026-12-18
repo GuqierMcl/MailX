@@ -189,6 +189,10 @@ pub struct QueueSendRequest {
     #[serde(default)]
     #[ts(optional)]
     pub openpgp: Option<crate::openpgp::OpenPgpSendOptions>,
+    /// Optional S/MIME protection (RFC 5751). Mutually exclusive with OpenPGP.
+    #[serde(default)]
+    #[ts(optional)]
+    pub smime: Option<crate::smime::SmimeSendOptions>,
 }
 
 /// Settles an `unknown` item. `resend` queues a new attempt with the same

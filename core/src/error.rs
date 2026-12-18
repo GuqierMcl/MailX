@@ -155,6 +155,16 @@ pub enum ErrorCode {
     SyncTimeout,
     /// Sync backend is temporarily unavailable or over quota.
     SyncUnavailable,
+    /// S/MIME certificate, key, MIME, signature or CMS operation failed.
+    SmimeFailed,
+    /// The supplied certificate/key password could not unlock a private key.
+    SmimeWrongPassword,
+    /// A certificate or private key is missing or malformed.
+    SmimeCertificateInvalid,
+    /// An outgoing encrypted message lacks a recipient certificate.
+    SmimeRecipientCertificateMissing,
+    /// No local private key can decrypt the S/MIME message.
+    SmimePrivateKeyMissing,
     /// No usable OpenPGP key was found in the data.
     OpenPgpNoKeys,
     /// The key data is larger than the importer accepts.
@@ -320,6 +330,11 @@ impl AppError {
             }
             ErrorCode::SyncTimeout => "同步后端响应超时，请稍后重试。",
             ErrorCode::SyncUnavailable => "同步后端暂时不可用或配额不足，请稍后重试。",
+            ErrorCode::SmimeFailed => "S/MIME 处理失败，请检查证书、密钥或邮件格式。",
+            ErrorCode::SmimeWrongPassword => "证书密码错误，无法解锁私钥。",
+            ErrorCode::SmimeCertificateInvalid => "证书或私钥格式无效，或者二者不匹配。",
+            ErrorCode::SmimeRecipientCertificateMissing => "缺少接收者证书，邮件未发送。",
+            ErrorCode::SmimePrivateKeyMissing => "没有能解密这封 S/MIME 邮件的私钥。",
             ErrorCode::OpenPgpNoKeys => "没有找到可用的 OpenPGP 密钥。",
             ErrorCode::OpenPgpKeyTooLarge => "密钥文件太大，无法导入。",
             ErrorCode::OpenPgpPassphraseRequired => "这个私钥受密码保护，请输入密码。",

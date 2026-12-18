@@ -51,6 +51,9 @@
 # Synthetic fixtures may be tracked; never use production mail here.
 !tests/fixtures/**/*.eml
 !core/src/openpgp/fixtures/*.eml
+# Disposable S/MIME interoperability fixtures (see generate-smime-test-certs.sh).
+!core/src/smime/fixtures/*.pem
+!core/src/smime/fixtures/*.pfx
 
 # Personal AI coding-agent skills, configuration and state
 .codex/

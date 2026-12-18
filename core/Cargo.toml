@@ -22,6 +22,12 @@ hex.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 oauth2 = { version = "5", default-features = false, features = ["timing-resistant-secret-traits"] }
+# RFC 5751 CMS signing/encryption and X.509/PKCS#12 parsing. Vendored keeps
+# desktop releases independent of a user-installed OpenSSL shared library.
+# mailx-smime-ffi isolates the few OpenSSL C calls rust-openssl does not expose.
+openssl = { version = "0.10", features = ["vendored"] }
+mailx-smime-ffi = { path = "../crates/smime-ffi" }
+rustls-native-certs = "0.8"
 percent-encoding.workspace = true
 subtle.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

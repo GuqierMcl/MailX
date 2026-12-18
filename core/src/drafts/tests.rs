@@ -1153,6 +1153,7 @@ async fn oversized_legacy_html_keeps_all_text_when_only_headers_change_or_it_is_
                     client_mutation_id: id(),
                     scheduled_at: None,
                     openpgp: None,
+                    smime: None,
                 },
                 30,
                 chrono::Utc::now(),
@@ -1533,6 +1534,7 @@ async fn a_locked_draft_refuses_attachment_changes_before_the_blob_is_written() 
                     client_mutation_id: id(),
                     scheduled_at: None,
                     openpgp: None,
+                    smime: None,
                 },
                 30,
                 chrono::Utc::now(),
@@ -1668,6 +1670,7 @@ async fn forward_over_the_policy_still_creates_the_draft_and_blocks_sending() {
         client_mutation_id: id(),
         scheduled_at: None,
         openpgp: None,
+        smime: None,
     };
     let service = f.core.service_for_tests();
     let queued = service
@@ -1908,6 +1911,7 @@ async fn a_locked_draft_refuses_inline_images_and_stale_revisions() {
                 client_mutation_id: id(),
                 scheduled_at: None,
                 openpgp: None,
+                smime: None,
             },
             30,
             chrono::Utc::now(),
@@ -1977,6 +1981,7 @@ fn queue_now(f: &Fixture, draft: &Draft) -> Result<(), AppError> {
                 client_mutation_id: id(),
                 scheduled_at: None,
                 openpgp: None,
+                smime: None,
             },
             30,
             chrono::Utc::now(),
@@ -3005,6 +3010,7 @@ async fn literal_star_identities_keep_their_default_and_only_match_exactly() {
                 client_mutation_id: id(),
                 scheduled_at: None,
                 openpgp: None,
+                smime: None,
             },
             30,
             chrono::Utc::now(),
@@ -3236,6 +3242,7 @@ async fn only_accepted_wildcard_senders_count_as_own() {
                 client_mutation_id: id(),
                 scheduled_at: None,
                 openpgp: None,
+                smime: None,
             },
             30,
             chrono::Utc::now(),
@@ -3747,6 +3754,7 @@ async fn a_draft_keeps_saving_after_its_alias_is_removed_but_cannot_be_sent() {
                 client_mutation_id: id(),
                 scheduled_at: None,
                 openpgp: None,
+                smime: None,
             },
             0,
         )

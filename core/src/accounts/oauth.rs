@@ -1298,6 +1298,7 @@ pub(crate) mod tests {
                     client_mutation_id: new_id(),
                     scheduled_at: None,
                     openpgp: None,
+                    smime: None,
                 },
                 0,
                 now,

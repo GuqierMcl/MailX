@@ -55,6 +55,7 @@ fn accepted(
                 client_mutation_id: uuid(),
                 scheduled_at: None,
                 openpgp: None,
+                smime: None,
             },
             0,
             now,

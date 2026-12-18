@@ -29,6 +29,7 @@ Verification codes are recognized locally. Automatically copying incoming codes 
 | Sender avatars | Off by default | A hash of the sender's address to Gravatar; the sender's domain to DuckDuckGo or Google |
 | End-to-end encrypted settings sync (optional) | Only after you configure it under Settings → Sync & Backup | Sends end-to-end encrypted configuration, signatures, templates, tags, and rules only to the storage you choose (WebDAV, S3, GitHub Gist, Gitee, Gitea, GitLab, or CNB); on desktop, GitHub Gist can optionally reuse your local GitHub CLI (`gh`) sign-in without saving a token. Mail content, drafts, and OAuth tokens are never uploaded; non-OAuth passwords and API keys stay off by default |
 | OpenPGP key lookup | Only when you search in Settings › Mail Encryption | The address you look up, to its own mail domain and to keys.openpgp.org |
+| S/MIME | When importing certificates or sending / reading protected mail | No online certificate lookup and no content upload. Certificates and encrypted private keys stay local; protection passwords use the OS secret store. Decrypted content stays in memory and is not saved, indexed, translated or sent to AI |
 
 ## What AI sends
 

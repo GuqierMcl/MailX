@@ -83,6 +83,23 @@ describe('createCoreRpcMethods', () => {
     ])
   })
 
+  it('forwards S/MIME options and never adds absent protection fields', async () => {
+    const { transport, call } = createMockTransport()
+    call.mockResolvedValue(undefined)
+    const rpc = createCoreRpcMethods(transport)
+    const smime = { mode: 'signAndEncrypt' as const, identityId: 'cert-1', digest: 'sha384' as const, cipher: 'aes256Cbc' as const }
+    await rpc.queueSend({ draftId: 'd', expectedRevision: 1, clientMutationId: 'm', smime })
+    await rpc.queueSend({ draftId: 'd', expectedRevision: 1, clientMutationId: 'n', scheduledAt: '2027-01-01T00:00:00Z' })
+    await rpc.smimeComposeStatus({ accountId: 'a', recipients: ['lin@example.com'] })
+    await rpc.processSmimeMessage('mail-1')
+    expect(call.mock.calls).toEqual([
+      ['outbox_queue_send', { draftId: 'd', expectedRevision: 1, clientMutationId: 'm', smime }],
+      ['outbox_queue_send', { draftId: 'd', expectedRevision: 1, clientMutationId: 'n', scheduledAt: '2027-01-01T00:00:00Z' }],
+      ['smime_compose_status', { request: { accountId: 'a', recipients: ['lin@example.com'] } }],
+      ['smime_process_message', { emailId: 'mail-1' }],
+    ])
+  })
+
   it('forwards AbortSignal and cancels saved account and alias SMTP verification attempts', async () => {
     const { transport, call } = createMockTransport()
     let finishVerify!: (value: unknown) => void

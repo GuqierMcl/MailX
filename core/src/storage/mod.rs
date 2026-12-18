@@ -51,6 +51,7 @@ mod removal;
 pub(crate) mod search_index;
 pub(crate) mod sequenced;
 pub(crate) mod signatures;
+pub(crate) mod smime;
 pub(crate) mod snoozes;
 pub(crate) mod summaries;
 pub(crate) mod tags;
@@ -838,7 +839,37 @@ impl Storage {
     }
 
     pub fn is_referenced(&self, key: &str) -> Result<bool, AppError> {
-        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM auth_profiles WHERE secret_ref=?1 UNION ALL SELECT 1 FROM network_routes WHERE secret_ref=?1)",[key],|r| r.get(0))?)
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM auth_profiles WHERE secret_ref=?1 UNION ALL SELECT 1 FROM network_routes WHERE secret_ref=?1 UNION ALL SELECT 1 FROM smime_certificates WHERE private_key_ref=?1)",[key],|r| r.get(0))?)
+    }
+
+    pub(crate) fn smime_list(&self) -> Result<Vec<smime::SmimeCertificateRow>, AppError> {
+        smime::list(&self.db)
+    }
+
+    pub(crate) fn smime_get(
+        &self,
+        id: &str,
+    ) -> Result<Option<smime::SmimeCertificateRow>, AppError> {
+        smime::get(&self.db, id)
+    }
+
+    pub(crate) fn smime_delete(&self, id: &str) -> Result<Option<String>, AppError> {
+        smime::delete(&self.db, id)
+    }
+
+    pub(crate) fn smime_trust_anchors(&self) -> Result<Vec<Vec<u8>>, AppError> {
+        smime::trust_anchors(&self.db)
+    }
+
+    pub(crate) fn smime_identities(&self) -> Result<Vec<smime::SmimeCertificateRow>, AppError> {
+        smime::identities(&self.db)
+    }
+
+    pub(crate) fn smime_public_for_addresses(
+        &self,
+        addresses: &[String],
+    ) -> Result<Vec<smime::SmimeCertificateRow>, AppError> {
+        smime::for_addresses(&self.db, addresses)
     }
 
     /// Writes only profile columns; `revision` and connection rows are untouched.

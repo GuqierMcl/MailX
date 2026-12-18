@@ -76,6 +76,7 @@ import type {
   E2eeBackendSummary,
   E2eeSyncChanged,
   E2eeSyncStatus,
+  SmimeCertificateInfo,
 } from '@/generated/accounts'
 import {
   DEFAULT_APPEARANCE,
@@ -1379,6 +1380,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     ...accounts.filter((account) => account.emailAddress).map((account) => account.emailAddress),
     ...aliases.filter((alias) => !alias.isWildcard).map((alias) => alias.address),
   ])
+  const smimeCertificates: SmimeCertificateInfo[] = []
 
   const client: MailxClient = {
     available: true,
@@ -3638,6 +3640,37 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     lookupOpenPgpKey: openPgp.lookupOpenPgpKey,
     saveOpenPgpSecretKeyBackup: openPgp.saveOpenPgpSecretKeyBackup,
     openPgpComposeStatus: openPgp.openPgpComposeStatus,
+    async smimeState() { return [...smimeCertificates] },
+    async importSmimeCertificate({ source }) {
+      if (!source.name.trim() || !source.certificateBase64) throw new MailxClientError({ code: 'validation', message: '请选择证书文件并填写名称。', field: 'source' })
+      const now = new Date().toISOString()
+      const info: SmimeCertificateInfo = {
+        id: crypto.randomUUID(), name: source.name.trim(), fingerprintSha256: crypto.randomUUID().replaceAll('-', '').toUpperCase(),
+        subject: source.trustCa ? 'Mock CA' : `CN=${source.name}`, issuer: 'Mock issuer', notBefore: now, notAfter: '2035-01-01T00:00:00Z',
+        emailAddresses: source.trustCa ? [] : ['mock@example.com'], hasPrivateKey: !source.trustCa,
+        trustCa: source.trustCa, canSign: !source.trustCa, canEncrypt: !source.trustCa, importedAt: now,
+      }
+      smimeCertificates.push(info)
+      return info
+    },
+    async deleteSmimeCertificate(id) {
+      const index = smimeCertificates.findIndex((entry) => entry.id === id)
+      if (index < 0) throw notFound()
+      smimeCertificates.splice(index, 1)
+      return null
+    },
+    async exportSmimeCertificate(id) {
+      const certificate = smimeCertificates.find((entry) => entry.id === id)
+      if (!certificate) throw notFound()
+      return { certificate, pemChain: '-----BEGIN CERTIFICATE-----\nMock\n-----END CERTIFICATE-----\n' }
+    },
+    async smimeComposeStatus(request) {
+      return {
+        senderIdentityId: smimeCertificates.find((entry) => !entry.trustCa && entry.emailAddresses.includes(request.senderAddress ?? ''))?.id ?? null,
+        recipients: request.recipients.map((address) => ({ address, certificateId: null, canEncrypt: false })),
+      }
+    },
+    async processSmimeMessage() { return { status: 'notSmime' as const } },
     async listSignatures() { return currentSignaturesState() },
     async saveSignature(request) {
       const name = request.name.trim()

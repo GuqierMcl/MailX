@@ -2,6 +2,10 @@
 
 状态：**Implemented（迁移与启动准入）**。应用启动时自动完成本地数据库准备，成功后才开放业务界面和账号操作；覆盖 v1 兼容、有序迁移、启动准入和失败重试。完整生产清单以 [migrations.rs](../../core/src/storage/migrations.rs) 及其引用的编号 SQL 为准，本页说明迁移与恢复机制，不重复维护最新 schema 版本号。备份恢复工具与完整升级保障仍是后续工作。
 
+### S/MIME 证书与加密私钥（迁移 73）
+
+`smime_certificates` 保存公开证书叶与链（DER / JSON BLOB）、邮箱列表、是否作为信任 CA、导入时间，以及可选的 AES-256-CBC 加密 PKCS#8 私钥 BLOB。数据库只保存私钥引用 `private_key_ref`，对应随机保护密码由 SecretStore 管理，不写入 SQLite。公开接收者证书无私钥；删除证书时同时清理 SecretStore 引用。迁移不涉及邮件正文，也不改变既有表。
+
 ## 1. 目标与范围
 
 数据库是 MailX 自己的应用数据库。生产路径是以产品名命名的 `MailX` 数据目录（见 `desktop/src/storage_location.rs`），核心接受宿主注入的 user-data-dir；数据库名和系统凭据 service（`MailX`）都不依赖应用 identifier。

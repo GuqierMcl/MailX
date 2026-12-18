@@ -1,4 +1,18 @@
 {
+  "smime": {
+    "off": "关闭",
+    "sign": "签名",
+    "encrypt": "加密",
+    "signAndEncrypt": "签名并加密",
+    "menu": "S/MIME：{{state}}",
+    "digest": "签名摘要",
+    "cipher": "内容加密算法",
+    "hint": "S/MIME 使用本地 X.509 证书。加密时会同时包含你的证书，确保已发送副本可读。",
+    "missing": "以下接收者没有可加密证书：{{addresses}}。发送已阻止，不会降级为明文。",
+    "blocked": "S/MIME 证书不完整，邮件未发送。",
+    "noIdentity": "当前发件地址没有可用的 S/MIME 签名身份，请先导入证书和私钥。",
+    "statusFailed": "无法检查 S/MIME 证书状态，请重试。"
+  },
   "action": {
     "retry": "重试",
     "cancel": "取消",

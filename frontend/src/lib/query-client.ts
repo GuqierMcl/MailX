@@ -73,6 +73,13 @@ export const signatureKeys = {
   state: () => [...signatureKeys.all, 'state'] as const,
 }
 
+export const smimeKeys = {
+  all: ['smime'] as const,
+  state: ['smime', 'state'] as const,
+  compose: (accountId: string, senderAddress: string | null, recipients: string[]) =>
+    ['smime', 'compose', accountId, senderAddress, recipients] as const,
+}
+
 export const openPgpKeys = {
   all: ['openpgp'] as const,
   state: () => [...openPgpKeys.all, 'state'] as const,

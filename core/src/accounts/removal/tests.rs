@@ -123,6 +123,7 @@ fn queue(service: &mut AccountService, account: &str) -> (String, OutboxItem) {
                 client_mutation_id: id(),
                 scheduled_at: None,
                 openpgp: None,
+                smime: None,
             },
             0,
             chrono::Utc::now(),

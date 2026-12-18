@@ -29,6 +29,7 @@ import {
   formatFingerprint, useDeleteOpenPgpKey, useOpenPgpState, useSetOpenPgpSenderDefaults, useSetOpenPgpSenderKey,
 } from './openpgp-queries'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
+import { SmimePane } from './smime-pane'
 
 /** Select value for "no personal key". Fingerprints are hex, so it cannot collide. */
 const NO_KEY = 'none'
@@ -87,6 +88,7 @@ export function EncryptionPane({ client }: { client: MailxClient }) {
 
   return (
     <SettingsPage>
+      <SmimePane client={client} />
       <SettingsGroup title={t('settings:openpgpPersonalKeys')} description={t('settings:openpgpPersonalKeysDescription')}>
         {ownAddresses.length === 0 ? (
           <p className="py-3 text-sm text-muted-foreground">{t('settings:openpgpNoAddresses')}</p>

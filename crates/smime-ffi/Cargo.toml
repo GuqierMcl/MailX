@@ -1,0 +1,21 @@
+[package]
+name = "mailx-smime-ffi"
+description = "Minimal OpenSSL CMS FFI boundary for MailX S/MIME"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+foreign-types = "0.3"
+openssl = { version = "0.10", features = ["vendored"] }
+openssl-sys = "0.9"
+
+[lints.rust]
+# This crate exists solely to contain OpenSSL's C API. Every unsafe block is
+# paired with a SAFETY comment; mailx-core keeps the workspace-wide forbid.
+unsafe_code = "allow"

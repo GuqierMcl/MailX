@@ -389,6 +389,7 @@ const BOTH: &[&str] = &[
     // composer (sending.md section 17.7). Dropped files stay composer-only:
     // the main window does not take file drops.
     "openpgp_compose_status",
+    "smime_compose_status",
     "outbox_queue_send",
     "attachments_add",
     "attachments_remove",
@@ -917,6 +918,12 @@ mod tests {
             ("openpgp_lookup_key", true, false),
             ("openpgp_prepare_body", true, false),
             ("openpgp_compose_status", true, true),
+            ("smime_state", true, false),
+            ("smime_import_certificate", true, false),
+            ("smime_delete_certificate", true, false),
+            ("smime_export_certificate", true, false),
+            ("smime_compose_status", true, true),
+            ("smime_process_message", true, false),
             ("signatures_list", true, true),
             ("signatures_save", true, false),
             ("signatures_delete", true, false),
