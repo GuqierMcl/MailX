@@ -120,7 +120,9 @@ python3 "$script_dir/lib/check-linux-elf.py" "$scratch/deb" "$elf_machine" > "$s
 python3 "$script_dir/lib/check-linux-elf.py" "$scratch/rpm" "$elf_machine" > "$scratch/rpm-elf.json"
 python3 "$script_dir/lib/check-linux-elf.py" "$scratch/squashfs-root" "$elf_machine" "$appimage" > "$scratch/appimage-elf.json"
 
-for root in "$scratch/deb" "$scratch/rpm"; do
+# The AppImage carries the same desktop entry (generated from the deb template)
+# under usr/share/applications, so it gets the same MimeType / StartupWMClass checks.
+for root in "$scratch/deb" "$scratch/rpm" "$scratch/squashfs-root"; do
   grep -Eq '^MimeType=.*x-scheme-handler/mailto;' "$root"/usr/share/applications/*.desktop \
     || fail "Missing x-scheme-handler/mailto MimeType in desktop entry under $root"
   grep -Eq '^StartupWMClass=mailx-desktop$' "$root"/usr/share/applications/*.desktop \
