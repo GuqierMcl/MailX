@@ -122,7 +122,7 @@ impl AccountService {
                 }
                 let mut matches = self
                     .storage
-                    .smime_public_for_addresses(&[address.clone()])?;
+                    .smime_public_for_addresses(std::slice::from_ref(&address))?;
                 matches.sort_by_key(|row| std::cmp::Reverse(row.created_at.clone()));
                 let recipient = matches
                     .into_iter()
@@ -173,7 +173,7 @@ impl AccountService {
             }
             let row = self
                 .storage
-                .smime_public_for_addresses(&[address.clone()])?
+                .smime_public_for_addresses(std::slice::from_ref(&address))?
                 .into_iter()
                 .next();
             let certificate = row.as_ref().and_then(|row| row.public().ok());

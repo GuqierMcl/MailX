@@ -201,7 +201,7 @@ pub(crate) fn load(source: &SmimeKeySource) -> Result<LoadedCertificate, SmimeFa
             let leaf = parsed.cert.ok_or(SmimeFailure::CertificateMissing)?;
             let mut chain = vec![leaf];
             if let Some(ca) = parsed.ca {
-                chain.extend(ca.into_iter());
+                chain.extend(ca);
             }
             chain
         }

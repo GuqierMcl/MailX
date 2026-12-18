@@ -73,7 +73,11 @@ pub fn add_signer(
             0,
         )
     };
-    if signer.is_null() { Err(CmsError) } else { Ok(()) }
+    if signer.is_null() {
+        Err(CmsError)
+    } else {
+        Ok(())
+    }
 }
 
 /// Adds a certificate to the CMS certificate set.
@@ -104,7 +108,11 @@ pub fn finalize_detached(cms: &mut CmsContentInfo, content: &[u8]) -> Result<(),
         )
     };
     unsafe { BIO_free(memory) };
-    if finalized == 1 { Ok(()) } else { Err(CmsError) }
+    if finalized == 1 {
+        Ok(())
+    } else {
+        Err(CmsError)
+    }
 }
 
 /// Borrows the CMS-owned signer stack and clones its certificates.

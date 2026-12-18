@@ -198,7 +198,7 @@ pub(crate) fn sign(
     out.extend_from_slice(
         format!("\r\nThis is an S/MIME signed message (RFC 5751)\r\n--{boundary}\r\n").as_bytes(),
     );
-    out.extend_from_slice(&entity);
+    out.extend_from_slice(entity);
     out.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Type: application/pkcs7-signature; name=\"smime.p7s\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"smime.p7s\"\r\n\r\n").as_bytes());
     out.extend_from_slice(encode_base64(signature).as_bytes());
     out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());

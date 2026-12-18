@@ -59,10 +59,8 @@ impl MailxCore {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| error(SmimeFailure::CertificateInvalid))?;
         let emails = certificate.email_addresses();
-        if !source.trust_ca {
-            if emails.is_empty() {
-                return Err(error(SmimeFailure::CertificateInvalid));
-            }
+        if !source.trust_ca && emails.is_empty() {
+            return Err(error(SmimeFailure::CertificateInvalid));
         }
         let id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().to_rfc3339();
