@@ -43,7 +43,7 @@ English | [简体中文](README.zh-CN.md)
 ### Local-First & Safe Reading
 
 - **Local first** — Mail, drafts, and attachments live on your computer, with local full-text search and zero MailX accounts, cloud relays, or telemetry.
-- **Safe reading** — Message bodies render in an isolated sandbox that cannot reach the app, and remote images stay blocked until you allow them. [S/MIME signing, encryption and verification](docs/guides/smime.md) use locally imported X.509 certificates; decrypted content stays in memory.
+- **Safe reading** — Message bodies render in an isolated sandbox that cannot reach the app, and remote images stay blocked until you allow them. [S/MIME signing, encryption and verification](docs/guides/en/smime.md) use locally imported X.509 certificates; decrypted content stays in memory.
 
 ## Screenshots
 

@@ -4,7 +4,7 @@ English | [简体中文](zh-CN/README.md)
 
 This page covers the basics of the desktop app. Published installers are listed in [Releases](https://github.com/GuqierMcl/MailX/releases); verification scope is described in the [validation guidance](../development/validation.md), and upcoming features in the [roadmap](../roadmap/README.md).
 
-For certificate-based signing, encryption and verification, see [S/MIME signing and encryption](smime.md).
+For certificate-based signing, encryption and verification, see [S/MIME signing and encryption](en/smime.md).
 
 ## Application menu
 

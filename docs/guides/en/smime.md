@@ -5,7 +5,7 @@ description: Import certificates, sign or encrypt outgoing mail, and verify or d
 
 # S/MIME signing and encryption
 
-[简体中文](zh-CN/smime.md) | English
+[简体中文](../zh-CN/smime.md) | English
 
 MailX supports S/MIME 3.2 (RFC 5751) independently of the TLS connection used to send or receive mail. Ordinary messages behave as before; S/MIME is off by default.
 

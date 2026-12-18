@@ -5,7 +5,7 @@ description: 在 MailX 中导入证书、签名或加密外发邮件，并验签
 
 # S/MIME 签名与加密
 
-[English](../smime.md) | 简体中文
+[English](../en/smime.md) | 简体中文
 
 MailX 支持 S/MIME 3.2（RFC 5751）。它保护邮件内容，与收发邮件所用的 TLS 连接相互独立。普通邮件行为不变；S/MIME 默认关闭。
 

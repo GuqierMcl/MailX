@@ -37,6 +37,10 @@ unsafe extern "C" {
     fn BIO_free(bio: *mut BIO);
 }
 
+/// OpenSSL rejected the CMS operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CmsError;
+
 fn clone_stack(raw: *mut stack_st_X509) -> Vec<X509> {
     if raw.is_null() {
         return Vec::new();
@@ -56,8 +60,8 @@ pub fn add_signer(
     certificate: &X509,
     key: &PKey<Private>,
     digest: MessageDigest,
-) -> Result<(), ()> {
-    let md = openssl::md::Md::from_nid(digest.type_()).ok_or(())?;
+) -> Result<(), CmsError> {
+    let md = openssl::md::Md::from_nid(digest.type_()).ok_or(CmsError)?;
     // SAFETY: all pointers come from live rust-openssl values; CMS owns the
     // signer object and keeps it alive with the CMS.
     let signer = unsafe {
@@ -69,27 +73,27 @@ pub fn add_signer(
             0,
         )
     };
-    if signer.is_null() { Err(()) } else { Ok(()) }
+    if signer.is_null() { Err(CmsError) } else { Ok(()) }
 }
 
 /// Adds a certificate to the CMS certificate set.
-pub fn add_certificate(cms: &mut CmsContentInfo, certificate: &X509) -> Result<(), ()> {
+pub fn add_certificate(cms: &mut CmsContentInfo, certificate: &X509) -> Result<(), CmsError> {
     // SAFETY: both pointers are live for the duration of the call.
     if unsafe { CMS_add1_cert(cms.as_ptr(), certificate.as_ptr()) } == 0 {
-        Err(())
+        Err(CmsError)
     } else {
         Ok(())
     }
 }
 
 /// Finalizes a detached CMS signature over `content`.
-pub fn finalize_detached(cms: &mut CmsContentInfo, content: &[u8]) -> Result<(), ()> {
-    let length = c_uint::try_from(content.len()).map_err(|_| ())?;
+pub fn finalize_detached(cms: &mut CmsContentInfo, content: &[u8]) -> Result<(), CmsError> {
+    let length = c_uint::try_from(content.len()).map_err(|_| CmsError)?;
     // SAFETY: BIO_new_mem_buf copies no data, but `content` stays alive until
     // BIO_free below, and the BIO is always released before returning.
     let memory = unsafe { BIO_new_mem_buf(content.as_ptr().cast(), length) };
     if memory.is_null() {
-        return Err(());
+        return Err(CmsError);
     }
     let finalized = unsafe {
         CMS_final(
@@ -100,7 +104,7 @@ pub fn finalize_detached(cms: &mut CmsContentInfo, content: &[u8]) -> Result<(),
         )
     };
     unsafe { BIO_free(memory) };
-    if finalized == 1 { Ok(()) } else { Err(()) }
+    if finalized == 1 { Ok(()) } else { Err(CmsError) }
 }
 
 /// Borrows the CMS-owned signer stack and clones its certificates.
@@ -119,18 +123,17 @@ pub fn embedded_certificates(cms: &CmsContentInfo) -> Vec<X509> {
         return Vec::new();
     }
     let stack = unsafe { Stack::<X509>::from_ptr(raw) };
-    let certificates = stack
+    stack
         .iter()
         .filter_map(|certificate: &X509Ref| X509::from_der(&certificate.to_der().ok()?).ok())
-        .collect();
-    certificates
+        .collect()
 }
 
 /// Creates the verification stack used by `CmsContentInfo::verify`.
-pub fn certificate_stack(certificates: &[X509]) -> Result<Stack<X509>, ()> {
-    let mut stack = Stack::new().map_err(|_| ())?;
+pub fn certificate_stack(certificates: &[X509]) -> Result<Stack<X509>, CmsError> {
+    let mut stack = Stack::new().map_err(|_| CmsError)?;
     for certificate in certificates {
-        stack.push(certificate.clone()).map_err(|_| ())?;
+        stack.push(certificate.clone()).map_err(|_| CmsError)?;
     }
     Ok(stack)
 }
