@@ -1215,14 +1215,22 @@ fn issue_oauth_tokens_tx(
     // enough for an operator to look them up. Without this, every refresh cycle
     // leaves two more rows behind forever.
     tx.execute(
-        "DELETE FROM mcp_oauth_access_tokens
-         WHERE (expires_at < ?1) OR (revoked_at IS NOT NULL AND revoked_at < ?1)",
+        "DELETE FROM mcp_oauth_access_tokens WHERE expires_at < ?1",
         params![now - MCP_OAUTH_TOKEN_RETENTION_SECS],
     )
     .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
     tx.execute(
-        "DELETE FROM mcp_oauth_refresh_tokens
-         WHERE (expires_at < ?1) OR (revoked_at IS NOT NULL AND revoked_at < ?1)",
+        "DELETE FROM mcp_oauth_access_tokens WHERE revoked_at IS NOT NULL AND revoked_at < ?1",
+        params![now - MCP_OAUTH_TOKEN_RETENTION_SECS],
+    )
+    .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
+    tx.execute(
+        "DELETE FROM mcp_oauth_refresh_tokens WHERE expires_at < ?1",
+        params![now - MCP_OAUTH_TOKEN_RETENTION_SECS],
+    )
+    .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
+    tx.execute(
+        "DELETE FROM mcp_oauth_refresh_tokens WHERE revoked_at IS NOT NULL AND revoked_at < ?1",
         params![now - MCP_OAUTH_TOKEN_RETENTION_SECS],
     )
     .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
