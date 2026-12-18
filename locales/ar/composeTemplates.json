@@ -1,0 +1,6 @@
+{
+  "newMailTitle": "رسالة جديدة",
+  "imageAlt": "[صورة: {{alt}}]",
+  "replyIntro": "\nفي {{date}}، كتب {{sender}}:\n",
+  "forwardHeader": "\n---------- رسالة محوّلة ----------\nمن: {{sender}}\nالتاريخ: {{date}}\nالموضوع: {{subject}}\nإلى: {{recipients}}\n"
+}

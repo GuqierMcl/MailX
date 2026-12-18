@@ -12,6 +12,8 @@ pub enum SupportedLocale {
     #[default]
     #[serde(rename = "en")]
     En,
+    #[serde(rename = "ar")]
+    Ar,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -23,6 +25,8 @@ pub enum LanguagePreference {
     ZhCn,
     #[serde(rename = "en")]
     En,
+    #[serde(rename = "ar")]
+    Ar,
 }
 
 impl SupportedLocale {
@@ -35,6 +39,8 @@ impl SupportedLocale {
             .unwrap_or_default();
         if language.eq_ignore_ascii_case("zh") {
             Self::ZhCn
+        } else if language.eq_ignore_ascii_case("ar") {
+            Self::Ar
         } else {
             Self::En
         }
@@ -44,6 +50,7 @@ impl SupportedLocale {
         match preference {
             "zh-CN" => Self::ZhCn,
             "en" => Self::En,
+            "ar" => Self::Ar,
             _ => system,
         }
     }
@@ -66,6 +73,7 @@ impl SupportedLocale {
         match self {
             Self::ZhCn => "显示引用内容",
             Self::En => "Show quoted text",
+            Self::Ar => "إظهار النص المقتبس",
         }
     }
 
@@ -212,6 +220,7 @@ impl SupportedLocale {
 fn catalogs(locale: SupportedLocale) -> &'static (Value, Value) {
     static ZH: OnceLock<(Value, Value)> = OnceLock::new();
     static EN: OnceLock<(Value, Value)> = OnceLock::new();
+    static AR: OnceLock<(Value, Value)> = OnceLock::new();
     let (cell, notifications, templates) = match locale {
         SupportedLocale::ZhCn => (
             &ZH,
@@ -222,6 +231,11 @@ fn catalogs(locale: SupportedLocale) -> &'static (Value, Value) {
             &EN,
             include_str!("../../locales/en/notifications.json"),
             include_str!("../../locales/en/composeTemplates.json"),
+        ),
+        SupportedLocale::Ar => (
+            &AR,
+            include_str!("../../locales/ar/notifications.json"),
+            include_str!("../../locales/ar/composeTemplates.json"),
         ),
     };
     cell.get_or_init(|| {
