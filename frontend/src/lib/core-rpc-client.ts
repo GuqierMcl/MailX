@@ -28,8 +28,11 @@ import type {
   CachedEmailSummary,
   ComposeAssistState,
   ComposeTask,
+  CollectedContact,
   ConnectionInput,
+  Contact,
   ContactAggregation,
+  ContactGroup,
   ContactSenderPreview,
   ContactSuggestion,
   ConversationDetail,
@@ -137,6 +140,10 @@ import type {
   UpdateDraftRequest,
   UpdateMailTagRequest,
   UpdateProfileRequest,
+  UpsertContactGroupInput,
+  UpsertContactInput,
+  VcardExportResult,
+  VcardImportResult,
   VerificationCodeCopyOutcome,
   VerificationCodeStatus,
   DeleteOpenPgpKeyRequest,
@@ -432,6 +439,40 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<MessagesMoved>(HOST_EVENTS.moves, listener),
 
     // --- Contacts & Sender Rules ---
+    listContacts: () => call<Contact[]>('contacts_list'),
+    upsertContact: (request: UpsertContactInput) => call<Contact>('contacts_upsert', { request }),
+    deleteContact: (id: string) => call<boolean>('contacts_delete', { id }),
+    listContactGroups: () => call<ContactGroup[]>('contacts_list_groups'),
+    upsertContactGroup: (request: UpsertContactGroupInput) =>
+      call<ContactGroup>('contacts_upsert_group', { request }),
+    deleteContactGroup: (id: string) => call<boolean>('contacts_delete_group', { id }),
+    listCollectedContacts: (options?: { query?: string; limit?: number }) =>
+      call<CollectedContact[]>('contacts_list_collected', {
+        ...(options?.query !== undefined ? { query: options.query } : {}),
+        ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+      }),
+    listSuppressedSuggestions: () => call<string[]>('contacts_list_suppressions'),
+    setSuggestionSuppression: (address: string, suppressed: boolean) =>
+      call<void>('contacts_set_suppression', { address, suppressed }),
+    importContactsVcard: (vcardText: string) =>
+      call<VcardImportResult>('contacts_import_vcard', { vcardText }),
+    exportContactsVcard: (contactIds?: string[]) =>
+      call<VcardExportResult>(
+        'contacts_export_vcard',
+        contactIds === undefined ? {} : { contactIds },
+      ),
+    setContactAutoSavePreference: (options: {
+      autoSaveContacts?: boolean
+      autoSaveContactsPromptDismissed?: boolean
+    }) =>
+      call<SettingsSnapshot>('contacts_set_auto_save_preference', {
+        ...(options.autoSaveContacts !== undefined
+          ? { autoSaveContacts: options.autoSaveContacts }
+          : {}),
+        ...(options.autoSaveContactsPromptDismissed !== undefined
+          ? { autoSaveContactsPromptDismissed: options.autoSaveContactsPromptDismissed }
+          : {}),
+      }),
     listSenderRules: () => call<SenderRulesSnapshot>('contacts_list_sender_rules'),
     setSenderRule: (
       address: string,
@@ -473,8 +514,12 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
         'contacts_inspect_aggregation',
         senderName != null ? { address, senderName } : { address },
       ),
-    suggestContacts: (query: string, limit?: number) =>
-      call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
+    suggestContacts: (query: string, limit?: number, includeGroups?: boolean) =>
+      call<ContactSuggestion[]>('contacts_suggest', {
+        query,
+        ...(limit !== undefined ? { limit } : {}),
+        ...(includeGroups ? { includeGroups: true } : {}),
+      }),
 
     // --- Translation ---
     translationStatus: (emailId: string) => call<TranslationStatus>('translation_status', { emailId }),

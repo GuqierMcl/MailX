@@ -84,6 +84,7 @@ import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolba
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
 import { TagPickerDialog } from './tag-picker'
 import { SenderAvatar } from './sender-avatar'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { SummaryCard } from './summary/summary-panel'
 import type { EmailSummaryState } from './summary/use-email-summary'
 import { TranslationBar } from './translation/translation-bar'
@@ -900,7 +901,9 @@ function CollapsedRow({
   onExpand: (message: EmailSummary) => void
 }) {
   useTranslation()
-  const name = mine ? t('mail:threadMe') : displayName(message.from)
+  const contactDirectory = useContactDirectory()
+  const resolvedSender = mine ? message.from : withContactName(contactDirectory, message.from)
+  const name = mine ? t('mail:threadMe') : displayName(resolvedSender)
   const time = formatListTime(message.receivedAt)
   const known = message.bodyState === 'ready' || message.previewState === 'ready'
   const preview = (known ? message.preview : '') || message.subject || t('mail:noSubject')
@@ -912,7 +915,7 @@ function CollapsedRow({
       aria-label={t(message.isRead ? 'mail:threadRowLabel' : 'mail:threadRowLabelUnread', { name, time, preview })}
       onClick={() => onExpand(message)}
     >
-      <SenderAvatar sender={message.from} accountId={message.accountId} size="default" />
+      <SenderAvatar sender={resolvedSender} accountId={message.accountId} size="default" />
       <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
       {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}

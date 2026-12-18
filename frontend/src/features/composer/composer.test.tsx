@@ -1102,7 +1102,7 @@ describe('recipient suggestions in the composer', () => {
     client.suggestContacts.mockResolvedValue([{ name: null, address: 'li@example.org' }, { name: 'Lily', address: 'lily@example.com' }])
     await userEvent.type(screen.getByRole('combobox', { name: '收件人' }), 'li')
     const list = await screen.findByRole('listbox')
-    expect(client.suggestContacts).toHaveBeenCalledWith('li', expect.any(Number))
+    expect(client.suggestContacts).toHaveBeenCalledWith('li', expect.any(Number), true)
     expect(within(list).getAllByRole('option').map((option) => option.textContent)).toEqual(['Lilylily@example.com'])
     await userEvent.click(within(list).getByRole('option'))
     const to = screen.getByRole('combobox', { name: '收件人' }).closest('[data-slot="recipient-field"]') as HTMLElement

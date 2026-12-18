@@ -36,8 +36,9 @@ function page(rows: EmailSummary[]): EmailPage {
 }
 
 /** What the host does for `groupSenders`: Alice's mail collapses into her newest message. */
-function listRows(query: { groupSenders: boolean; fromAddress: string | null }) {
-  const rows = items.filter((row) => !query.fromAddress || row.from.address === query.fromAddress)
+function listRows(query: { groupSenders: boolean; fromAddress: string | null; correspondentAddresses?: string[] | null }) {
+  const wanted = query.fromAddress ? [query.fromAddress] : (query.correspondentAddresses ?? [])
+  const rows = items.filter((row) => wanted.length === 0 || wanted.some((address) => row.from.address === address))
   if (!query.groupSenders) return rows
   const mine = rows.filter((row) => row.from.address === alice.address)
   return rows.filter((row) => row.from.address !== alice.address || row.id === mine[0].id).map((row) =>
@@ -96,7 +97,7 @@ describe('grouped sender rows', () => {
     await userEvent.click(groupRow())
     await screen.findByRole('button', { name: '返回收件箱' })
     await waitFor(() => expect(rows()).toHaveLength(3))
-    expect(lastQuery(client)).toMatchObject({ fromAddress: 'alice@example.com', groupSenders: false })
+    expect(lastQuery(client)).toMatchObject({ correspondentAddresses: ['alice@example.com'], groupSenders: false })
     expect(screen.getByRole('heading', { level: 1, name: 'Alice' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 2, name: '主题 a3' })).not.toBeInTheDocument()
 

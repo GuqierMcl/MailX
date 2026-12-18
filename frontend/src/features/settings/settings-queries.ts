@@ -69,7 +69,28 @@ export const useUpdateLayout = (client: MailxClient) => useSettingsSection(clien
 export const useUpdateNotifications = (client: MailxClient) => useSettingsSection(client, 'notifications', DEFAULT_NOTIFICATIONS)
 export const useUpdateBadge = (client: MailxClient) => useSettingsSection(client, 'badge', DEFAULT_BADGE)
 export const useUpdateNow = (client: MailxClient) => useSettingsSection(client, 'now', DEFAULT_NOW)
-export const useUpdateCompose = (client: MailxClient) => useSettingsSection(client, 'compose', { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' })
+export const useUpdateCompose = (client: MailxClient) => useSettingsSection(client, 'compose', { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false })
+
+/**
+ * The composer and composer windows may only change the auto-save-contacts
+ * preference fields, through their own narrow command (sending.md section 17.7).
+ */
+export function useUpdateContactAutoSave(client: MailxClient) {
+  const queryClient = useQueryClient()
+  return useMutation<SettingsSnapshot, unknown, { autoSaveContacts?: boolean; autoSaveContactsPromptDismissed?: boolean }, SettingsEdit>({
+    scope: { id: 'settings-compose' },
+    mutationFn: (options) => client.setContactAutoSavePreference(options),
+    onMutate: async (change): Promise<SettingsEdit> => {
+      await queryClient.cancelQueries({ queryKey: settingsKeys.all })
+      const composeChange: Partial<AppSettings['compose']> = {}
+      if (change.autoSaveContacts !== undefined) composeChange.autoSaveContacts = change.autoSaveContacts
+      if (change.autoSaveContactsPromptDismissed !== undefined) composeChange.autoSaveContactsPromptDismissed = change.autoSaveContactsPromptDismissed
+      return beginSettingsEdit(queryClient, 'compose', composeChange)
+    },
+    onSuccess: (snapshot, _change, edit) => finishSettingsEdit(queryClient, edit, snapshot),
+    onError: (_error, _change, edit) => { if (edit) finishSettingsEdit(queryClient, edit) },
+  })
+}
 export const DEFAULT_TRANSLATION: TranslationSettings = {
   provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true,
   neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null,

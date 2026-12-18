@@ -32,10 +32,17 @@ import type {
   OutboxItem,
   OutboxState,
   ConversationPage,
+  CollectedContact,
+  Contact,
   ContactAggregation,
+  ContactGroup,
   ContactSenderPreview,
   ContactSuggestion,
   SavedContactAggregation,
+  UpsertContactGroupInput,
+  UpsertContactInput,
+  VcardExportResult,
+  VcardImportResult,
   EmailDetail,
   EmailPreviews,
   EmailSummary,
@@ -1024,6 +1031,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     customName: string | null
     createdAt: string
   }>()
+  const savedContacts = new Map<string, Contact>()
+  const savedContactGroups = new Map<string, ContactGroup>()
+  const suppressedSuggestions = new Set<string>()
+  let nextMockContactSeq = 1
+  let nextMockGroupSeq = 1
   const normalizeSenderNameKey = (raw: string | null | undefined, field?: string): { display: string; key: string } | null => {
     if (raw == null) return null
     const trimmed = raw.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '')
@@ -1217,6 +1229,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     if (fromSenderName != null && fromAddress == null) {
       throw new MailxClientError({ code: 'validation', message: '', field: 'fromSenderName' })
     }
+    const correspondentSet = query.correspondentAddresses?.length
+      ? new Set(query.correspondentAddresses.map((addr) => senderAddress(addr, 'correspondentAddresses')))
+      : null
+    if (correspondentSet && (fromAddress != null || fromSenderName != null)) {
+      throw new MailxClientError({ code: 'validation', message: '', field: 'correspondentAddresses' })
+    }
     const archiveScope = query.archive ?? (terms.length > 0 ? 'include' : 'exclude')
     const snoozeScope = query.snooze ?? (terms.length > 0 ? 'include' : 'exclude')
     const scopedJunkOrTrash = query.folderRole === 'junk' || query.folderRole === 'trash'
@@ -1244,7 +1262,17 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       (fromAddress == null || (email.summary.localOnly
         ? accounts.find((account) => account.id === email.summary.accountId)?.emailAddress.toLowerCase() === fromAddress
         : email.summary.from.address.toLowerCase() === fromAddress)) &&
-      (fromSenderName == null || (normalizeSenderNameKey(email.summary.from.name)?.key ?? '') === fromSenderName),
+      (fromSenderName == null || (normalizeSenderNameKey(email.summary.from.name)?.key ?? '') === fromSenderName) &&
+      (!correspondentSet || (() => {
+        if (!email.summary.localOnly && correspondentSet.has(email.summary.from.address.toLowerCase())) return true
+        const isSent = email.summary.localOnly
+          || folders.some((folder) => folder.id === email.summary.folderId && folder.role === 'sent')
+          || ownAddresses().has(email.summary.from.address.toLowerCase())
+        if (!isSent) return false
+        return email.to.some((r) => correspondentSet.has(r.address.toLowerCase()))
+          || email.cc.some((r) => correspondentSet.has(r.address.toLowerCase()))
+          || email.summary.to.addresses.some((r) => correspondentSet.has(r.address.toLowerCase()))
+      })()),
     )
     const effectiveSortAt = (email: EmailSummary) =>
       email.snoozeAwakenedAt && email.snoozeAwakenedAt > email.receivedAt ? email.snoozeAwakenedAt : email.receivedAt
@@ -2192,9 +2220,276 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         hasAddressRule,
       }
     },
-    async suggestContacts(query, limit) {
+    async listContacts(): Promise<Contact[]> {
+      return [...savedContacts.values()].sort(
+        (a, b) => Number(b.isStarred) - Number(a.isStarred) || a.displayName.localeCompare(b.displayName),
+      )
+    },
+    async upsertContact(request: UpsertContactInput): Promise<Contact> {
+      const displayName = request.displayName.trim()
+      if (!displayName) throw new MailxClientError({ code: 'validation', message: '', field: 'displayName' })
+      if (!request.emails.length) throw new MailxClientError({ code: 'validation', message: '', field: 'emails' })
+      const now = new Date().toISOString()
+      const id = request.id?.trim() || `contact-${nextMockContactSeq++}`
+      const existing = savedContacts.get(id)
+      const emailsNormalized = request.emails.map((e, idx) => ({
+        address: senderAddress(e.address, 'emails'),
+        label: (e.label ?? '').trim(),
+        isPrimary: Boolean(e.isPrimary),
+        idx,
+      }))
+      const primaryIdx = emailsNormalized.findIndex((e) => e.isPrimary)
+      const emailsFinal = emailsNormalized.map((e, idx) => ({
+        address: e.address,
+        label: e.label,
+        isPrimary: primaryIdx >= 0 ? idx === primaryIdx : idx === 0,
+      }))
+      for (const other of savedContacts.values()) {
+        if (other.id === id) continue
+        if (other.emails.some((oe) => emailsFinal.some((ne) => ne.address === oe.address))) {
+          throw new MailxClientError({ code: 'conflict', message: '', field: null })
+        }
+      }
+      for (const e of emailsFinal) suppressedSuggestions.delete(e.address)
+      const saved: Contact = {
+        id,
+        bookId: 'local-default',
+        displayName,
+        emails: emailsFinal,
+        company: (request.company ?? '').trim(),
+        title: (request.title ?? '').trim(),
+        phone: (request.phone ?? '').trim(),
+        notes: (request.notes ?? '').trim(),
+        isStarred: Boolean(request.isStarred),
+        source: existing?.source ?? 'manual',
+        groupIds: [...new Set(request.groupIds ?? [])],
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      }
+      savedContacts.set(id, saved)
+      for (const group of savedContactGroups.values()) {
+        const has = group.memberContactIds.includes(id)
+        const want = saved.groupIds.includes(group.id)
+        if (want && !has) {
+          group.memberContactIds = [...group.memberContactIds, id]
+          group.memberCount = group.memberContactIds.length
+        } else if (!want && has) {
+          group.memberContactIds = group.memberContactIds.filter((cid) => cid !== id)
+          group.memberCount = group.memberContactIds.length
+        }
+      }
+      return saved
+    },
+    async deleteContact(id: string): Promise<boolean> {
+      const removed = savedContacts.delete(id)
+      if (removed) {
+        for (const group of savedContactGroups.values()) {
+          group.memberContactIds = group.memberContactIds.filter((cid) => cid !== id)
+          group.memberCount = group.memberContactIds.length
+        }
+      }
+      return removed
+    },
+    async listContactGroups(): Promise<ContactGroup[]> {
+      return [...savedContactGroups.values()].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name))
+    },
+    async upsertContactGroup(request: UpsertContactGroupInput): Promise<ContactGroup> {
+      const name = request.name.trim()
+      if (!name) throw new MailxClientError({ code: 'validation', message: '', field: 'name' })
+      const id = request.id?.trim() || `group-${nextMockGroupSeq++}`
+      for (const other of savedContactGroups.values()) {
+        if (other.id !== id && other.name.toLowerCase() === name.toLowerCase()) {
+          throw new MailxClientError({ code: 'conflict', message: '', field: null })
+        }
+      }
+      const now = new Date().toISOString()
+      const existing = savedContactGroups.get(id)
+      const memberIds = request.memberContactIds !== undefined
+        ? [...new Set(request.memberContactIds)]
+        : (existing?.memberContactIds ?? [])
+      const group: ContactGroup = {
+        id,
+        bookId: 'local-default',
+        name,
+        sortOrder: existing?.sortOrder ?? savedContactGroups.size,
+        memberCount: memberIds.length,
+        memberContactIds: memberIds,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      }
+      savedContactGroups.set(id, group)
+      for (const contact of savedContacts.values()) {
+        const has = contact.groupIds.includes(id)
+        const want = memberIds.includes(contact.id)
+        if (want && !has) contact.groupIds = [...contact.groupIds, id]
+        else if (!want && has) contact.groupIds = contact.groupIds.filter((gid) => gid !== id)
+      }
+      return group
+    },
+    async deleteContactGroup(id: string): Promise<boolean> {
+      const removed = savedContactGroups.delete(id)
+      if (removed) {
+        for (const contact of savedContacts.values()) {
+          contact.groupIds = contact.groupIds.filter((gid) => gid !== id)
+        }
+      }
+      return removed
+    },
+    async listCollectedContacts(options): Promise<CollectedContact[]> {
       const role = (email: EmailDetail) => folders.find((folder) => folder.id === email.summary.folderId)?.role
-      return mockContactSuggestions(emails, role, ownAddresses(), query, limit)
+      const savedAddrs = new Set([...savedContacts.values()].flatMap((c) => c.emails.map((e) => e.address)))
+      const own = ownAddresses()
+      const byAddr = new Map<string, { name: string | null; sentCount: number; receivedCount: number; last: string }>()
+      for (const email of emails) {
+        const r = role(email)
+        if (r === 'junk' || r === 'trash') continue
+        const fromAddr = email.summary.from.address.toLowerCase()
+        if (!email.summary.localOnly && !own.has(fromAddr) && !savedAddrs.has(fromAddr) && !suppressedSuggestions.has(fromAddr) && !isBlockedSummary(email.summary)) {
+          const entry = byAddr.get(fromAddr) ?? { name: null, sentCount: 0, receivedCount: 0, last: '' }
+          entry.receivedCount += 1
+          if (email.summary.receivedAt >= entry.last) {
+            entry.last = email.summary.receivedAt
+            if (email.summary.from.name?.trim()) entry.name = email.summary.from.name.trim()
+          }
+          byAddr.set(fromAddr, entry)
+        }
+        if (r === 'sent' || email.summary.localOnly) {
+          for (const rec of [...email.to, ...email.cc]) {
+            const addr = rec.address.toLowerCase()
+            if (own.has(addr) || savedAddrs.has(addr) || suppressedSuggestions.has(addr)) continue
+            const entry = byAddr.get(addr) ?? { name: null, sentCount: 0, receivedCount: 0, last: '' }
+            entry.sentCount += 1
+            if (email.summary.receivedAt >= entry.last) {
+              entry.last = email.summary.receivedAt
+              if (rec.name?.trim()) entry.name = rec.name.trim()
+            }
+            byAddr.set(addr, entry)
+          }
+        }
+      }
+      const q = options?.query?.trim().toLowerCase() ?? ''
+      return [...byAddr.entries()]
+        .filter(([addr, info]) => !q || addr.includes(q) || (info.name?.toLowerCase().includes(q) ?? false))
+        .map(([address, info]) => ({
+          address,
+          name: info.name,
+          sentCount: info.sentCount,
+          receivedCount: info.receivedCount,
+          lastInteractionAt: info.last,
+        }))
+        .slice(0, options?.limit ?? 200)
+    },
+    async listSuppressedSuggestions(): Promise<string[]> {
+      return [...suppressedSuggestions]
+    },
+    async setSuggestionSuppression(address: string, suppressed: boolean): Promise<void> {
+      const addr = senderAddress(address, 'address')
+      if (suppressed) suppressedSuggestions.add(addr)
+      else suppressedSuggestions.delete(addr)
+    },
+    async importContactsVcard(vcardText: string): Promise<VcardImportResult> {
+      const blocks = vcardText.split(/BEGIN:VCARD/i).slice(1)
+      let imported = 0
+      let updated = 0
+      let skipped = 0
+      for (const block of blocks) {
+        const fnMatch = block.match(/^FN[^:]*:(.+)$/im)
+        const emailMatches = [...block.matchAll(/^EMAIL[^:]*:(.+)$/gim)].map((m) => m[1].trim().toLowerCase()).filter((a) => a.includes('@'))
+        if (!emailMatches.length) {
+          skipped += 1
+          continue
+        }
+        const existing = [...savedContacts.values()].find((c) => c.emails.some((e) => emailMatches.includes(e.address)))
+        if (existing) {
+          updated += 1
+        } else {
+          await this.upsertContact({
+            displayName: fnMatch?.[1]?.trim() || emailMatches[0].split('@')[0],
+            emails: emailMatches.map((address, idx) => ({ address, label: '', isPrimary: idx === 0 })),
+            company: '',
+            title: '',
+            phone: '',
+            notes: '',
+            isStarred: false,
+            groupIds: [],
+          })
+          imported += 1
+        }
+      }
+      return { imported, updated, skipped }
+    },
+    async exportContactsVcard(contactIds?: string[]): Promise<VcardExportResult> {
+      const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
+      const text = list.map((c) => [
+        'BEGIN:VCARD',
+        'VERSION:4.0',
+        `UID:${c.id}`,
+        `FN:${c.displayName}`,
+        ...c.emails.map((e) => `EMAIL${e.isPrimary ? ';PREF=1' : ''}:${e.address}`),
+        ...(c.phone ? [`TEL:${c.phone}`] : []),
+        ...(c.company ? [`ORG:${c.company}`] : []),
+        ...(c.title ? [`TITLE:${c.title}`] : []),
+        ...(c.notes ? [`NOTE:${c.notes.replace(/\n/g, '\\n')}`] : []),
+        'END:VCARD',
+      ].join('\r\n')).join('\r\n') + (list.length ? '\r\n' : '')
+      return { vcardText: text, count: list.length }
+    },
+    async setContactAutoSavePreference(options) {
+      return this.updateSettings({
+        compose: {
+          ...settings.settings.compose,
+          ...(options.autoSaveContacts !== undefined ? { autoSaveContacts: options.autoSaveContacts } : {}),
+          ...(options.autoSaveContactsPromptDismissed !== undefined
+            ? { autoSaveContactsPromptDismissed: options.autoSaveContactsPromptDismissed }
+            : {}),
+        },
+      })
+    },
+    async suggestContacts(query, limit, includeGroups) {
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 20)) {
+        throw new MailxClientError({ code: 'validation', field: 'limit', message: '配置参数无效。' })
+      }
+      if ([...query.trim()].length > 320) {
+        throw new MailxClientError({ code: 'validation', field: 'query', message: '配置参数无效。' })
+      }
+      const q = query.trim().toLowerCase()
+      if (!q) return []
+      const cap = limit ?? 8
+      const out: ContactSuggestion[] = []
+      const seen = new Set<string>()
+      if (includeGroups) {
+        for (const group of savedContactGroups.values()) {
+          if (out.length >= cap) break
+          if (!group.memberContactIds.length || !group.name.toLowerCase().includes(q)) continue
+          const members: MailAddress[] = []
+          for (const cid of group.memberContactIds) {
+            const c = savedContacts.get(cid)
+            const primary = c?.emails.find((e) => e.isPrimary) ?? c?.emails[0]
+            if (c && primary) members.push({ name: c.displayName, address: primary.address })
+          }
+          if (members.length) {
+            out.push({ name: group.name, address: '', groupId: group.id, groupMembers: members, isSaved: true })
+          }
+        }
+      }
+      for (const c of savedContacts.values()) {
+        if (out.length >= cap) break
+        const nameHit = c.displayName.toLowerCase().includes(q) || c.company.toLowerCase().includes(q)
+        for (const e of c.emails) {
+          if (out.length >= cap) break
+          if ((nameHit || e.address.includes(q)) && !seen.has(e.address)) {
+            seen.add(e.address)
+            out.push({ name: c.displayName, address: e.address, contactId: c.id, isSaved: true })
+          }
+        }
+      }
+      if (out.length < cap) {
+        const role = (email: EmailDetail) => folders.find((folder) => folder.id === email.summary.folderId)?.role
+        const history = mockContactSuggestions(emails, role, ownAddresses(), query, cap)
+          .filter((item) => !seen.has(item.address) && !suppressedSuggestions.has(item.address))
+        out.push(...history.slice(0, cap - out.length))
+      }
+      return out
     },
     async getMailOverview(query) {
       // Same scope rules as the core (app/overview.rs): inbox mail that is not

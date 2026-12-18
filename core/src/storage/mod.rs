@@ -21,6 +21,7 @@ pub(crate) mod assistant_chats;
 pub(crate) mod attachments;
 pub(crate) mod bodies;
 pub(crate) mod contacts;
+pub(crate) mod contacts_book;
 pub(crate) mod conversations;
 pub(crate) mod deletions;
 pub(crate) mod drafts;

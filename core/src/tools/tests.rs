@@ -193,7 +193,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             expected.insert(16, "mail_folder_create");
             expected.push("show_in_app");
         }
-        expected.extend(["mail_conversation", "mail_contacts"]);
+        expected.extend(["mail_conversation", "mail_contacts", "contacts_search"]);
         if audience == Audience::Mcp {
             expected.push("mail_save_attachment");
         }
@@ -273,6 +273,7 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "show_in_app",
             "mail_conversation",
             "mail_contacts",
+            "contacts_search",
             "mail_help"
         ]
     );

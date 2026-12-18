@@ -6,7 +6,7 @@ pub(crate) use attachments::inline_image_supported;
 mod alias_smtp;
 pub mod backend;
 pub(crate) mod bodies;
-mod contacts;
+pub(crate) mod contacts;
 mod deletions;
 pub(crate) mod draft_connection;
 mod drafts;

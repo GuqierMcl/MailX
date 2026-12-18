@@ -111,6 +111,10 @@ export const composeKeys = {
  */
 export const contactKeys = {
   all: ['contacts'] as const,
+  list: () => [...contactKeys.all, 'list'] as const,
+  groups: () => [...contactKeys.all, 'groups'] as const,
+  collected: (query: string | null) => [...contactKeys.all, 'collected', query] as const,
+  suppressions: () => [...contactKeys.all, 'suppressions'] as const,
   aggregations: () => [...contactKeys.all, 'aggregations'] as const,
   senderRules: () => [...contactKeys.all, 'sender-rules'] as const,
 }

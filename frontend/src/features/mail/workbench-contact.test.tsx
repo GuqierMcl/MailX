@@ -31,8 +31,13 @@ async function setup() {
   const client = testClient([account])
   client.listFolders.mockResolvedValue([inbox])
   client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
-  client.listEmails.mockImplementation(async (query) => page(items.filter((row) =>
-    !query.fromAddress || row.from.address.toLowerCase() === query.fromAddress.toLowerCase())))
+  client.listEmails.mockImplementation(async (query) => page(items.filter((row) => {
+    if (query.fromAddress) return row.from.address.toLowerCase() === query.fromAddress.toLowerCase()
+    if (query.correspondentAddresses?.length) {
+      return query.correspondentAddresses.some((address) => row.from.address.toLowerCase() === address.toLowerCase())
+    }
+    return true
+  })))
   client.getEmail.mockImplementation(async (id): Promise<EmailDetail> =>
     ({ summary: items.find((row) => row.id === id)!, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }))
   render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
@@ -70,7 +75,7 @@ describe('the contact view', () => {
     expect(screen.getByRole('button', { name: '选择' })).toBeInTheDocument()
     const query = client.listEmails.mock.calls.at(-1)![0]
     expect(query).toMatchObject({
-      fromAddress: 'alice@example.com', folderId: null, folderRole: null, excludeFolderRoles: ['junk', 'trash'],
+      correspondentAddresses: ['alice@example.com'], folderId: null, folderRole: null, excludeFolderRoles: ['junk', 'trash'],
       archive: 'include', accountIds: null, groupSenders: false,
     })
     // The sidebar still points at the mailbox underneath.
@@ -89,7 +94,7 @@ describe('the contact view', () => {
     const { client } = await setup()
     await enterContact()
     await userEvent.click(screen.getByRole('tab', { name: '未读' }))
-    await waitFor(() => expect(client.listEmails.mock.calls.at(-1)![0]).toMatchObject({ fromAddress: 'alice@example.com', unread: true }))
+    await waitFor(() => expect(client.listEmails.mock.calls.at(-1)![0]).toMatchObject({ correspondentAddresses: ['alice@example.com'], unread: true }))
     expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('Alice')
   })
 
@@ -99,7 +104,27 @@ describe('the contact view', () => {
     const gate = new Promise<void>((resolve) => { release = resolve })
     const original = client.listEmails.getMockImplementation()!
     client.listEmails.mockImplementation(async (query) => {
-      if (query.fromAddress) await gate
+      if (query.correspondentAddresses?.length) await gate
+      return original(query)
+    })
+    const menu = await openMenu('主题 a1')
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '查看此联系人的邮件' }))
+    await screen.findByRole('button', { name: '返回收件箱' })
+    expect(screen.queryByText('主题 b1')).not.toBeInTheDocument()
+    expect(screen.queryByText('主题 a1')).not.toBeInTheDocument()
+    await act(async () => release())
+    await waitFor(() => expect(rows()).toHaveLength(2))
+  })
+
+  it('does not carry the previous Unread rows into the contact view', async () => {
+    const { client } = await setup()
+    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    await waitFor(() => expect(client.listEmails.mock.calls.at(-1)![0]).toMatchObject({ unread: true }))
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const original = client.listEmails.getMockImplementation()!
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.correspondentAddresses?.length) await gate
       return original(query)
     })
     const menu = await openMenu('主题 a1')

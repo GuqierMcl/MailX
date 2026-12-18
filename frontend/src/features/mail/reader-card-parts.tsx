@@ -20,10 +20,11 @@ import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } fro
 import { HeaderAttachmentButton, type SaveOneAttachment } from './attachment-list'
 import { PriorityMarkerSlot } from './blocked-sender-banner'
 import type { RespondKind } from './email-menu-actions'
-import { displayName, distinctReplyTo, formatFullTime, formatListTime } from './format'
+import { distinctReplyTo, formatFullTime, formatListTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
 import { ReceivedAs } from './received-as'
 import { SenderAvatar } from './sender-avatar'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { ReaderTagChips } from './tag-badge'
 import { UnsubscribeButton } from './unsubscribe-button'
 
@@ -157,11 +158,17 @@ export function MessageCardHeader({
   trailingActions?: ReactNode
 }) {
   useTranslation()
+  const contactDirectory = useContactDirectory()
   const [expandedForId, setExpandedForId] = useState<string | null>(null)
   const recipientsOpen = expandedForId === summary.id
   const localOnly = summary.localOnly === true
-  const senderLabel = mine ? t('mail:threadMe') : displayName(summary.from)
-  const recipients = email ? compactRecipientSummary(email.to, email.cc) : null
+  const resolvedSender = mine ? summary.from : withContactName(contactDirectory, summary.from)
+  const recipients = email
+    ? compactRecipientSummary(
+        email.to.map((address) => withContactName(contactDirectory, address)),
+        email.cc.map((address) => withContactName(contactDirectory, address)),
+      )
+    : null
   const replyToAddresses = email ? distinctReplyTo(summary.from, email.replyTo) : []
   const location = resolveEmailLocation(summary, accounts, folders)
   const canExpandDetails = Boolean(email && (recipients || location || summary.from.address))
@@ -175,21 +182,21 @@ export function MessageCardHeader({
         onClick={onHeaderClick}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
-          <SenderAvatar sender={summary.from} accountId={summary.accountId} size="default" />
+          <SenderAvatar sender={resolvedSender} accountId={summary.accountId} size="default" />
           <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
             <div className="flex max-w-[50%] min-w-0 shrink-0 items-baseline text-sm font-medium">
               <AddressBoundary
                 client={client}
-                address={summary.from}
-                label={senderLabel}
+                address={resolvedSender}
                 resetKey={summary.id}
                 className="truncate"
               >
                 <AddressChip
                   client={client}
                   accountId={summary.accountId}
-                  address={summary.from}
-                  label={senderLabel}
+                  address={resolvedSender}
+                  originalName={summary.from.name}
+                  {...(mine ? { label: `${t('mail:threadMe')} <${summary.from.address}>` } : {})}
                   variant="sender"
                   actions={addressActions}
                   onOpen={onActivate}
@@ -308,14 +315,15 @@ export function MessageCardHeader({
           <div className="flex min-w-0 items-baseline">
             <AddressBoundary
               client={client}
-              address={summary.from}
+              address={resolvedSender}
               resetKey={summary.id}
               className="max-w-full truncate"
             >
               <AddressChip
                 client={client}
                 accountId={summary.accountId}
-                address={summary.from}
+                address={resolvedSender}
+                originalName={summary.from.name}
                 variant="sender"
                 actions={addressActions}
                 onOpen={onActivate}

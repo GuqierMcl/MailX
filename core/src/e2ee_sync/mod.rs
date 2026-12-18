@@ -2340,6 +2340,20 @@ impl CloudSyncManager {
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
+                for contact in svc.storage().export_synced_contacts()? {
+                    let key = format!("{}:{}", record_kinds::CONTACT, contact.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_contact(&contact.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for group in svc.storage().export_synced_contact_groups()? {
+                    let key = format!("{}:{}", record_kinds::CONTACT_GROUP, group.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_contact_group(&group.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
                 for rule in svc.storage().export_synced_sender_rules()? {
                     let rec_id = crypto::hmac_record_id(
                         &meta_key,

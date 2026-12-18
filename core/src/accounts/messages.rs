@@ -605,6 +605,22 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
     if query.from_sender_name.is_some() && query.from_address.is_none() {
         return Err(AppError::validation("fromSenderName"));
     }
+    if !query.correspondent_addresses.is_empty() {
+        if query.from_address.is_some() || query.from_sender_name.is_some() {
+            return Err(AppError::validation("correspondentAddresses"));
+        }
+        if query.correspondent_addresses.len() > crate::contacts::MAX_CORRESPONDENT_ADDRESSES {
+            return Err(AppError::validation("correspondentAddresses"));
+        }
+        let mut normalized = Vec::with_capacity(query.correspondent_addresses.len());
+        for value in &query.correspondent_addresses {
+            let addr = super::contacts::normalize_sender_address(value, "correspondentAddresses")?;
+            if !normalized.contains(&addr) {
+                normalized.push(addr);
+            }
+        }
+        query.correspondent_addresses = normalized;
+    }
     let cursor = query
         .cursor
         .as_ref()

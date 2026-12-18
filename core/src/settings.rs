@@ -1421,6 +1421,16 @@ pub struct ComposeSettings {
     /// Where new mail, replies and continued drafts open. Files written
     /// before the setting existed open a composer window.
     pub open_mode: ComposeOpenMode,
+    /// Automatically add newly messaged UI recipients to the default local
+    /// contact book once the undo-send window completes. Off by default.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub auto_save_contacts: bool,
+    /// True once the user dismissed the in-composer reminder to enable
+    /// `auto_save_contacts`.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub auto_save_contacts_prompt_dismissed: bool,
 }
 
 /// Where the composer opens (sending.md section 17.7).
@@ -1933,6 +1943,8 @@ impl AppSettings {
                 ComposeOpenMode::Invalid => ComposeOpenMode::Window,
                 mode => mode,
             },
+            auto_save_contacts: self.compose.auto_save_contacts,
+            auto_save_contacts_prompt_dismissed: self.compose.auto_save_contacts_prompt_dismissed,
         };
         Self {
             network: self.network.sanitized(),

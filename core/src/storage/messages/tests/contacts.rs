@@ -1057,3 +1057,237 @@ fn single_sender_address_keeps_display_name_and_custom_name_fallback() {
         Some("王芳")
     );
 }
+
+#[test]
+fn correspondent_addresses_lists_bidirectional_mail_attachments_and_pages_cleanly() {
+    let mut f = setup();
+    let folders = f
+        .service
+        .sync_folders(&f.account.id, &f.account.mailbox_source_id)
+        .unwrap();
+    let sent_id = folders
+        .iter()
+        .find(|(_, name)| name == "Sent")
+        .unwrap()
+        .0
+        .clone();
+    let sent = SyncTarget {
+        account_id: f.account.id.clone(),
+        mailbox_source_id: f.account.mailbox_source_id.clone(),
+        folder_id: sent_id,
+        uid_validity: 10,
+    };
+    f.service
+        .ensure_generation(&sent, "2026-09-18")
+        .unwrap()
+        .unwrap();
+
+    let mut incoming_work = from(
+        1,
+        "alice.work@example.test",
+        "2026-10-18T08:00:00.000Z",
+        true,
+    );
+    incoming_work.has_attachment = true;
+    let incoming_home = from(
+        2,
+        "alice.home@example.test",
+        "2026-10-18T09:00:00.000Z",
+        false,
+    );
+    let unrelated = from(3, "other@example.test", "2026-10-18T10:00:00.000Z", false);
+    put(&mut f, &[incoming_work, incoming_home, unrelated]);
+
+    let mut sent_to_alice = MessageRecord {
+        from_address: "me@example.test".into(),
+        to_addresses: vec![MailAddress {
+            name: Some("Alice".into()),
+            address: "alice.work@example.test".into(),
+        }],
+        cc_addresses: vec![],
+        received_at: "2026-10-18T11:00:00.000Z".into(),
+        has_attachment: true,
+        ..record(4)
+    };
+    sent_to_alice.subject = "Reply to Alice".into();
+    let sent_cc_alice = MessageRecord {
+        from_address: "me@example.test".into(),
+        to_addresses: vec![MailAddress {
+            name: None,
+            address: "boss@example.test".into(),
+        }],
+        cc_addresses: vec![MailAddress {
+            name: Some("Alice Home".into()),
+            address: "alice.home@example.test".into(),
+        }],
+        received_at: "2026-10-18T12:00:00.000Z".into(),
+        ..record(5)
+    };
+    f.service
+        .store_message_batch(&sent, &[sent_to_alice, sent_cc_alice], 5)
+        .unwrap()
+        .unwrap();
+
+    // Full bidirectional query across both of Alice's addresses (paginated 2 by 2).
+    let base_query = EmailListQuery {
+        correspondent_addresses: vec![
+            "ALICE.WORK@example.test".into(),
+            "alice.home@example.test".into(),
+        ],
+        exclude_folder_roles: vec![FolderRole::Junk, FolderRole::Trash],
+        archive: Some(ArchiveScope::Include),
+        limit: Some(2),
+        ..Default::default()
+    };
+    let page1 = f.service.list_emails(&base_query).unwrap();
+    assert_eq!(uids(&f, &page1.items), vec![5, 4]);
+    let page2 = f
+        .service
+        .list_emails(&EmailListQuery {
+            cursor: page1.next_cursor,
+            ..base_query.clone()
+        })
+        .unwrap();
+    assert_eq!(uids(&f, &page2.items), vec![2, 1]);
+    assert!(page2.next_cursor.is_none());
+
+    // Attachment filter returns both incoming & outgoing messages with attachments.
+    let with_att = f
+        .service
+        .list_emails(&EmailListQuery {
+            has_attachment: Some(true),
+            limit: Some(10),
+            ..base_query.clone()
+        })
+        .unwrap();
+    assert_eq!(uids(&f, &with_att.items), vec![4, 1]);
+
+    // Mutually exclusive with `from_address`.
+    let bad = f.service.list_emails(&EmailListQuery {
+        from_address: Some("alice.work@example.test".into()),
+        ..base_query
+    });
+    assert_eq!(bad.unwrap_err().code, ErrorCode::Validation);
+}
+
+#[test]
+fn contact_book_crud_groups_suggestions_suppressions_and_vcard_work() {
+    use crate::contacts::{ContactEmailInput, UpsertContactGroupInput, UpsertContactInput};
+
+    let mut f = setup();
+    put(
+        &mut f,
+        &[
+            from_named(
+                1,
+                Some("History Bob"),
+                "bob.history@example.test",
+                "2026-10-18T08:00:00.000Z",
+                true,
+            ),
+            from_named(
+                2,
+                Some("Typo Bob"),
+                "bob.typo@example.test",
+                "2026-10-18T09:00:00.000Z",
+                true,
+            ),
+        ],
+    );
+
+    // Suppress typo address so it disappears from suggestions & collected list.
+    f.service
+        .set_suggestion_suppression("bob.typo@example.test", true)
+        .unwrap();
+    assert_eq!(
+        f.service.list_suppressed_suggestions().unwrap(),
+        vec!["bob.typo@example.test"]
+    );
+    let collected = f
+        .service
+        .list_collected_contacts(Some("bob"), Some(20))
+        .unwrap();
+    assert_eq!(collected.len(), 1);
+    assert_eq!(collected[0].address, "bob.history@example.test");
+
+    // Create a group and a contact in that group.
+    let (group, _) = f
+        .service
+        .upsert_contact_group(UpsertContactGroupInput {
+            id: None,
+            name: "核心团队".into(),
+            member_contact_ids: None,
+        })
+        .unwrap();
+    let alice = f
+        .service
+        .upsert_contact(UpsertContactInput {
+            id: None,
+            display_name: "张总".into(),
+            emails: vec![
+                ContactEmailInput {
+                    address: "zhang@corp.test".into(),
+                    label: "work".into(),
+                    is_primary: true,
+                },
+                ContactEmailInput {
+                    address: "zhang.home@example.test".into(),
+                    label: "personal".into(),
+                    is_primary: false,
+                },
+            ],
+            company: "星海科技".into(),
+            title: "财务总监".into(),
+            phone: "13800001111".into(),
+            notes: "负责华东采购".into(),
+            is_starred: true,
+            group_ids: vec![group.id.clone()],
+        })
+        .unwrap();
+
+    // Duplicate email on another contact is rejected with Conflict.
+    let dup = f.service.upsert_contact(UpsertContactInput {
+        id: None,
+        display_name: "Another".into(),
+        emails: vec![ContactEmailInput {
+            address: "ZHANG@corp.test".into(),
+            label: "".into(),
+            is_primary: true,
+        }],
+        ..Default::default()
+    });
+    assert_eq!(dup.unwrap_err().code, ErrorCode::Conflict);
+
+    // Suggestions include group when `include_groups = true`, omit when false.
+    let with_groups = f
+        .service
+        .mail_contacts_with_options("核心", Some(8), true)
+        .unwrap();
+    assert_eq!(with_groups.len(), 1);
+    assert_eq!(with_groups[0].group_id.as_deref(), Some(group.id.as_str()));
+    assert_eq!(with_groups[0].group_members.len(), 1);
+    assert_eq!(with_groups[0].group_members[0].address, "zhang@corp.test");
+    assert!(
+        f.service
+            .mail_contacts_with_options("核心", Some(8), false)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Saved contact matches by company name as well.
+    let by_company = f.service.mail_contacts("星海", Some(8)).unwrap();
+    assert_eq!(by_company[0].contact_id.as_deref(), Some(alice.id.as_str()));
+    assert_eq!(by_company[0].name.as_deref(), Some("张总"));
+    assert!(by_company[0].is_saved);
+
+    // Export and re-import vCard merges cleanly without duplicating.
+    let exported = f.service.export_contacts_vcard(None).unwrap();
+    assert_eq!(exported.count, 1);
+    let (reimported, _, _) = f
+        .service
+        .import_contacts_vcard(&exported.vcard_text)
+        .unwrap();
+    assert_eq!(reimported.imported, 0);
+    assert_eq!(reimported.updated, 1);
+    assert_eq!(f.service.list_contacts().unwrap().len(), 1);
+}

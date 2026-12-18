@@ -26,7 +26,12 @@
     "foldersSkipped_other": "文件夹不能作为附件，已跳过 {{count}} 个",
     "imagesAttachedInstead_other": "{{count}} 张图片无法放进正文，已作为附件添加",
     "pendingVariables_other": "还有 {{count}} 处没填",
-    "fillNow": "去填写"
+    "fillNow": "去填写",
+    "autoSaveContactsPrompt": "发信后自动将新收件人加入联系人？",
+    "autoSaveContactsEnable": "开启",
+    "autoSaveContactsDismiss": "不再提示",
+    "autoSaveContactsOn": "已开启：撤销发送结束后会自动加入联系人",
+    "autoSaveContactsFailed": "无法更新联系人设置"
   },
   "draft": {
     "createdViaMcp": "由 MCP 创建",
@@ -339,7 +344,8 @@
     "moveToCc": "移到抄送",
     "moveToBcc": "移到密送",
     "copy": "复制地址",
-    "removeShort": "移除"
+    "removeShort": "移除",
+    "groupSuggestion": "分组 · {{count}} 人"
   },
   "inlineImage": {
     "missing": "图片已丢失"
