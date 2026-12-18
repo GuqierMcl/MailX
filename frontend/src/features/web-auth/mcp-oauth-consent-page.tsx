@@ -95,9 +95,15 @@ export function McpOAuthConsentPage({
   }
 
   return (
-    <div className="flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground">
-      <div className="flex w-full max-w-md flex-col gap-5 rounded-xl border border-border bg-card p-6 shadow-sm">
-        <div className="flex flex-col gap-1">
+    <div
+      data-slot="mcp-oauth-consent"
+      className="flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground"
+    >
+      <div
+        data-slot="mcp-oauth-card"
+        className="flex w-full max-w-md flex-col gap-5 rounded-xl border border-border bg-card p-6 shadow-sm"
+      >
+        <div data-slot="mcp-oauth-brand" className="flex flex-col gap-1">
           <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
             MailX Cloud
           </span>
