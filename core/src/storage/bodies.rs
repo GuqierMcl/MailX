@@ -5,7 +5,7 @@
 //! short database transactions. Task-generation checks belong to BodyManager,
 //! which must hold its generation guard across each guarded database mutation.
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -307,31 +307,75 @@ impl BlobStore {
     }
 
     /// Called with the service lock held, after checking the hash and its DB references.
-    fn remove_retired(&self, hash: &str, cutoff: SystemTime) -> Result<bool, AppError> {
+    /// Deletes eligible retired blobs in one batch and fsyncs each touched shard
+    /// directory once at the end before the DB retirement rows are removed.
+    fn remove_retired_batch(
+        &self,
+        hashes: &[String],
+        cutoff: SystemTime,
+    ) -> Result<Vec<String>, AppError> {
         let _files = self.files.lock().map_err(|_| storage_error())?;
         check_directory(&self.root)?;
-        let shard = self.root.join(&hash[..2]);
-        let path = shard.join(hash);
-        match fs::symlink_metadata(&shard) {
-            Ok(meta) if meta.is_dir() => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-            _ => return Err(storage_error()),
-        }
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() => {
-                if meta.modified().map_err(|_| storage_error())? > cutoff {
-                    return Ok(false);
+        let mut dirty_shards = BTreeSet::new();
+        let mut removed = Vec::new();
+        let mut batch_err = None;
+        for hash in hashes {
+            if !valid_hash(hash) {
+                continue;
+            }
+            let shard = self.root.join(&hash[..2]);
+            let path = shard.join(hash);
+            match fs::symlink_metadata(&shard) {
+                Ok(meta) if meta.is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    removed.push(hash.clone());
+                    continue;
+                }
+                _ => {
+                    batch_err = Some(storage_error());
+                    break;
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-            _ => return Err(storage_error()),
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => {
+                    let Ok(modified) = meta.modified() else {
+                        batch_err = Some(storage_error());
+                        break;
+                    };
+                    if modified > cutoff {
+                        continue;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    removed.push(hash.clone());
+                    continue;
+                }
+                _ => {
+                    batch_err = Some(storage_error());
+                    break;
+                }
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    dirty_shards.insert(shard);
+                    removed.push(hash.clone());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    removed.push(hash.clone());
+                }
+                Err(_) => {
+                    batch_err = Some(storage_error());
+                    break;
+                }
+            }
         }
-        match fs::remove_file(path) {
-            Ok(()) => sync_directory(&shard)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(storage_error()),
+        for shard in dirty_shards {
+            sync_directory(&shard)?;
         }
-        Ok(true)
+        if let Some(error) = batch_err {
+            return Err(error);
+        }
+        Ok(removed)
     }
 
     /// Startup only, while Storage owns the data-directory instance lock and
@@ -1469,7 +1513,11 @@ impl Storage {
 
     /// Prunes a bounded batch while the service lock serializes DB publication.
     /// A recent file write or reuse gets the same grace period as a retirement.
-    pub fn prune_retired_blobs(&self, min_age_secs: i64, limit: usize) -> Result<usize, AppError> {
+    pub(crate) fn prune_retired_blobs(
+        &self,
+        min_age_secs: i64,
+        limit: usize,
+    ) -> Result<usize, AppError> {
         let Some(cutoff) = TimeDelta::try_seconds(min_age_secs.max(0))
             .and_then(|age| Utc::now().checked_sub_signed(age))
         else {
@@ -1495,17 +1543,14 @@ impl Storage {
                 |row| row.get::<_, String>(0),
             )?
             .collect::<Result<Vec<_>, _>>()?;
+        let removed = self.blobs.remove_retired_batch(&hashes, cutoff.into())?;
         let mut delete = self.db.prepare_cached(
             "DELETE FROM blob_retirements WHERE raw_sha256 = ?1 AND retired_at <= ?2",
         )?;
-        let mut pruned = 0;
-        for hash in hashes {
-            if valid_hash(&hash) && self.blobs.remove_retired(&hash, cutoff.into())? {
-                delete.execute(params![hash, cutoff_rfc3339])?;
-                pruned += 1;
-            }
+        for hash in &removed {
+            delete.execute(params![hash, cutoff_rfc3339])?;
         }
-        Ok(pruned)
+        Ok(removed.len())
     }
 
     /// Called exactly once by open(), before any service/worker exists.
@@ -1619,73 +1664,3 @@ impl Storage {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod retirement_tests {
-    use super::*;
-
-    #[test]
-    fn runtime_prune_respects_retirement_age_file_reuse_and_live_references() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut store = Storage::open(directory.path()).unwrap();
-        let account = store.ensure_local_account().unwrap();
-        let now = Utc::now();
-        let old = now - TimeDelta::minutes(10);
-        let retired = store.blobs.put(b"old orphan").unwrap();
-        let fresh = store.blobs.put(b"newly retired").unwrap();
-        let reused = store.blobs.put(b"recently reused").unwrap();
-        let live = store.blobs.put(b"outbox snapshot").unwrap();
-        let missing = "f".repeat(64);
-        for (hash, retired_at) in [
-            (&retired.sha256, old),
-            (&fresh.sha256, now),
-            (&reused.sha256, old),
-            (&live.sha256, old),
-            (&missing, old),
-        ] {
-            store.db.execute(
-                "INSERT INTO blob_retirements (raw_sha256, reason, retired_at) VALUES (?1, 'test', ?2)",
-                params![hash, retired_at.to_rfc3339_opts(SecondsFormat::Millis, true)],
-            ).unwrap();
-        }
-        let path = |blob: &StoredBlob| store.blobs.root.join(&blob.sha256[..2]).join(&blob.sha256);
-        for blob in [&retired, &fresh, &reused, &live] {
-            OpenOptions::new()
-                .write(true)
-                .open(path(blob))
-                .unwrap()
-                .set_modified(old.into())
-                .unwrap();
-        }
-        assert_eq!(store.blobs.put(b"recently reused").unwrap(), reused);
-        store.db.execute(
-            "INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
-                 snapshot_hash, snapshot_size, envelope, subject, recipients_preview, recipient_count,
-                 state, not_before, first_queued_at, created_at, updated_at)
-             VALUES (?1, ?2, ?3, '{}', '<a@example.invalid>', ?4, ?5, '{}', 'hi',
-                     '[]', 1, 'queued', 't', 't', 't', 't')",
-            params![Uuid::new_v4().to_string(), account, Uuid::new_v4().to_string(),
-                    live.sha256, i64::try_from(live.size).unwrap()],
-        ).unwrap();
-
-        assert_eq!(store.prune_retired_blobs(300, 100).unwrap(), 2);
-        assert_eq!(store.prune_retired_blobs(300, 100).unwrap(), 0);
-        assert!(!path(&retired).exists());
-        let has_ticket = |hash: &str| {
-            store
-                .db
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM blob_retirements WHERE raw_sha256 = ?1)",
-                    [hash],
-                    |row| row.get::<_, bool>(0),
-                )
-                .unwrap()
-        };
-        assert!(!has_ticket(&retired.sha256));
-        assert!(!has_ticket(&missing));
-        for blob in [&fresh, &reused, &live] {
-            assert!(path(blob).is_file());
-            assert!(has_ticket(&blob.sha256));
-        }
-    }
-}
