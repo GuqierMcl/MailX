@@ -859,7 +859,7 @@ async fn forward_has_a_header_block_and_the_original_text_and_no_threading() {
 }
 
 #[tokio::test]
-async fn from_requests_are_idempotent_and_reject_new() {
+async fn from_requests_are_idempotent() {
     let f = fixture(&[plain("hi"), plain("forward me")]);
     let request = CreateDraftFromRequest {
         sender_address: None,
@@ -906,15 +906,6 @@ async fn from_requests_are_idempotent_and_reject_new() {
         ErrorCode::IdempotencyConflict
     );
     assert_eq!(f.core.draft_list(None).unwrap().len(), 2);
-    let new_kind = CreateDraftFromRequest {
-        kind: DraftKind::New,
-        client_mutation_id: id(),
-        ..request
-    };
-    assert_eq!(
-        code(f.core.create_draft_from(new_kind)),
-        (ErrorCode::Validation, Some("kind".into()))
-    );
 }
 
 #[tokio::test]
@@ -3991,6 +3982,306 @@ async fn create_draft_from_with_quoted_text_quotes_excerpt_and_validates_bounds(
         code(f.core.create_draft_from(oversized_quote)),
         (ErrorCode::Validation, Some("quotedText".into()))
     );
+}
+
+#[tokio::test]
+async fn edit_as_new_keeps_the_originals_headers_and_body_without_a_quote() {
+    let raw = b"From: Me <fixture@example.invalid>\r\n\
+                To: Ann <ann@example.com>, fixture@example.invalid\r\n\
+                Cc: cc@example.com\r\n\
+                Bcc: hidden@example.com\r\n\
+                Subject: Weekly report\r\n\
+                Message-ID: <weekly-1@example.invalid>\r\n\
+                References: <older@example.com>\r\n\
+                Content-Type: text/plain; charset=utf-8\r\n\r\n\
+                Body line one\r\nBody line two\r\n"
+        .to_vec();
+    let f = fixture(&[raw]);
+    f.set_headers(
+        0,
+        "Weekly report",
+        ("Me", "fixture@example.invalid"),
+        (
+            r#"[{"name":"Ann","address":"ann@example.com"},{"name":null,"address":"fixture@example.invalid"}]"#,
+            r#"[{"name":null,"address":"cc@example.com"}]"#,
+            "[]",
+        ),
+        Some("weekly-1@example.invalid"),
+    );
+    let draft = f.derive(0, DraftKind::New).unwrap();
+    assert_eq!(draft.kind, DraftKind::New);
+    assert_eq!(draft.subject, "Weekly report");
+    assert_eq!(draft.source_email_id.as_deref(), Some(f.emails[0].as_str()));
+    assert_eq!(draft.sender_address, None);
+    // The original recipients are kept as they were, including the account's own address.
+    let to: Vec<&str> = draft.to.iter().map(|a| a.address.as_str()).collect();
+    assert_eq!(to, ["ann@example.com", "fixture@example.invalid"]);
+    assert_eq!(draft.cc[0].address, "cc@example.com");
+    assert_eq!(draft.bcc[0].address, "hidden@example.com");
+    assert!(draft.in_reply_to.is_none());
+    assert!(draft.references.is_none());
+    assert!(draft.attachments.is_empty());
+    assert!(!draft.body_html.contains("<blockquote>"));
+    assert!(!draft.body_html.contains("----------"));
+    assert!(!draft.body_text.contains("写道"));
+    assert!(draft.body_text.contains("Body line one"));
+    assert!(draft.body_text.contains("Body line two"));
+    // The user's own content from the start: listed, never treated as a blank new draft.
+    assert!(draft.untouched_fingerprint.is_none());
+    assert!(!draft.is_blank());
+    assert!(
+        f.core
+            .draft_list(None)
+            .unwrap()
+            .iter()
+            .any(|item| item.id == draft.id)
+    );
+    assert_eq!(
+        code(f.core.create_draft_from(CreateDraftFromRequest {
+            sender_address: None,
+            email_id: f.emails[0].clone(),
+            kind: DraftKind::New,
+            client_mutation_id: id(),
+            signature: None,
+            template: None,
+            quoted_text: Some("excerpt".into()),
+        })),
+        (ErrorCode::Validation, Some("quotedText".into()))
+    );
+}
+
+#[tokio::test]
+async fn edit_as_new_skips_default_template_and_signature_but_honours_explicit_ones() {
+    let f = fixture(&[plain("Original body")]);
+    let templates = f
+        .core
+        .save_template(crate::SaveTemplateRequest {
+            id: None,
+            name: "Weekly".into(),
+            subject: "Template subject".into(),
+            body_html: "<p>Template body</p>".into(),
+            staged_images: vec![],
+            kept_attachments: None,
+            staged_attachments: vec![],
+        })
+        .unwrap();
+    let template_id = templates.templates[0].id.clone();
+    f.core
+        .set_default_template(crate::SetDefaultTemplateRequest {
+            kind: DraftKind::New,
+            template_id: Some(template_id.clone()),
+        })
+        .unwrap();
+    let signatures = f
+        .core
+        .save_signature(crate::SaveSignatureRequest {
+            id: None,
+            name: "Work".into(),
+            body_html: "<p>Default signature</p>".into(),
+            editor_mode: None,
+            staged_images: vec![],
+        })
+        .unwrap();
+    let signature_id = signatures.signatures[0].id.clone();
+    f.core
+        .set_default_signature(crate::SetDefaultSignatureRequest {
+            signature_id: Some(signature_id.clone()),
+        })
+        .unwrap();
+
+    let draft = f.derive(0, DraftKind::New).unwrap();
+    assert!(!draft.body_html.contains("Template body"));
+    assert!(!draft.body_html.contains("Default signature"));
+    assert_eq!(draft.subject, "Synthetic fixture");
+    assert!(draft.body_html.contains("Original body"));
+
+    // An explicit template or signature from the caller still applies.
+    let explicit = f
+        .core
+        .create_draft_from(CreateDraftFromRequest {
+            sender_address: None,
+            email_id: f.emails[0].clone(),
+            kind: DraftKind::New,
+            client_mutation_id: id(),
+            signature: Some(crate::DraftSignatureSelection::Specific {
+                signature_id: signature_id.clone(),
+            }),
+            template: Some(crate::DraftTemplateSelection::Specific {
+                template_id: template_id.clone(),
+            }),
+            quoted_text: None,
+        })
+        .unwrap();
+    assert!(explicit.body_html.contains("Template body"));
+    assert!(explicit.body_html.contains("Default signature"));
+    assert!(explicit.body_html.contains("Original body"));
+    // The template's subject is not forced onto an edit-as-new draft.
+    assert_eq!(explicit.subject, "Synthetic fixture");
+}
+
+#[tokio::test]
+async fn edit_as_new_restores_mailx_rich_text_as_editor_attributes() {
+    // The shape MailX's outgoing HTML has: controlled inline styles on the
+    // tags the composer emits, inside the outer document wrapper.
+    let html = "<div style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:14px;line-height:1.5;white-space:pre-wrap\">\
+        <h2 style=\"margin:0;font-size:18px;font-weight:bold;text-align:center\">Heading</h2>\
+        <p style=\"margin:0;text-align:right\"><span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:inherit\">Warm</mark></span></p>\
+        <p style=\"margin:0 0 0 2em;text-indent:2em\"><span style=\"font-family:'Songti SC','SimSun','Noto Serif CJK SC',Georgia,serif;font-size:18px\">Big serif</span></p>\
+        <ol start=\"3\"><li><p style=\"margin:0\"><a href=\"https://example.com/\">Link</a></p></li></ol>\
+        <p style=\"margin:0\"><img src=\"https://tracker.example/x.png\" alt=\"chart\"></p>\
+        </div>";
+    let raw = format!("Content-Type: text/html; charset=utf-8\r\n\r\n{html}").into_bytes();
+    let g = fixture(&[raw]);
+    let edited = g.derive(0, DraftKind::New).unwrap();
+    for expected in [
+        "<h2 data-align=\"center\">Heading</h2>",
+        "<p data-align=\"right\">",
+        "<span data-color=\"red\"><mark data-highlight=\"yellow\">Warm</mark></span>",
+        "<p data-indent=\"1\" data-first-indent=\"1\">",
+        "<span data-font=\"serif\" data-size=\"18\">Big serif</span>",
+        "<ol start=\"3\">",
+        "href=\"https://example.com/\"",
+        "chart",
+    ] {
+        assert!(
+            edited.body_html.contains(expected),
+            "{expected} in {}",
+            edited.body_html
+        );
+    }
+    for forbidden in [
+        "style=",
+        "<script",
+        "tracker.example",
+        "data-mailx-",
+        "<div",
+    ] {
+        assert!(!edited.body_html.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[tokio::test]
+async fn edit_as_new_carries_attachments_and_inline_images_as_user_content() {
+    let cid = "logo@example.test";
+    let f = fixture(&[html_with_image(cid)]);
+    let edited = f.derive(0, DraftKind::New).unwrap();
+    let [image] = inline_of(&edited)[..] else {
+        panic!(
+            "the edit-as-new draft carries one inline image, got {:?}",
+            edited.attachments
+        );
+    };
+    assert_eq!(image.origin, AttachmentOrigin::User);
+    let new_cid = image
+        .content_id
+        .clone()
+        .expect("inline copy has its own id");
+    assert_ne!(new_cid, cid);
+    assert!(edited.body_html.contains(&format!("cid:{new_cid}")));
+    assert!(!edited.body_html.contains(cid));
+
+    let g = fixture(&[mixed(&[(PDF, "JVBERi0xLjcgaGk=")])]);
+    let request = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: g.emails[0].clone(),
+        kind: DraftKind::New,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+        quoted_text: None,
+    };
+    let with_file = g.core.create_draft_from(request.clone()).unwrap();
+    let [file] = &with_file.attachments[..] else {
+        panic!("the edit-as-new draft carries the original attachment");
+    };
+    assert_eq!(file.file_name, "a.pdf");
+    assert_eq!(file.origin, AttachmentOrigin::User);
+    // A replay returns the same draft and adds no second copy of the files.
+    let replay = g.core.create_draft_from(request).unwrap();
+    assert_eq!(replay.id, with_file.id);
+    assert_eq!(replay.attachments.len(), 1);
+    let rows: i64 =
+        g.db.query_row("SELECT COUNT(*) FROM draft_attachments", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+#[tokio::test]
+async fn edit_as_new_does_not_send_from_a_wildcard_address_for_received_mail() {
+    let f = fixture(&[plain("Hello")]);
+    save_alias(&f, "*@example.com", serde_json::json!({"senderName": "Me"}));
+    f.set_headers(
+        0,
+        "Hello",
+        ("Colleague", "colleague@example.com"),
+        (
+            r#"[{"name":null,"address":"fixture@example.invalid"}]"#,
+            "[]",
+            "[]",
+        ),
+        None,
+    );
+    // Received mail from someone at the wildcard domain is not our address.
+    let received = f.derive(0, DraftKind::New).unwrap();
+    assert_eq!(received.sender_address, None);
+
+    // A message in the sent folder may be sent from that concrete address.
+    f.db.execute("UPDATE folders SET role = 'sent'", [])
+        .unwrap();
+    let sent = f.derive(0, DraftKind::New).unwrap();
+    assert_eq!(
+        sent.sender_address.as_deref(),
+        Some("colleague@example.com")
+    );
+}
+
+#[tokio::test]
+async fn edit_as_new_keeps_an_existing_subject_prefix() {
+    let f = fixture(&[plain("x")]);
+    f.set_headers(
+        0,
+        "Re: Weekly report",
+        ("Me", "fixture@example.invalid"),
+        (r#"[{"name":null,"address":"ann@example.com"}]"#, "[]", "[]"),
+        None,
+    );
+    let draft = f.derive(0, DraftKind::New).unwrap();
+    assert_eq!(draft.subject, "Re: Weekly report");
+}
+
+#[tokio::test]
+async fn edit_as_new_works_for_a_local_sent_copy() {
+    let f = fixture(&[plain("x")]);
+    save_alias(&f, "*@example.com", serde_json::json!({"senderName": "Me"}));
+    let (email, _) = local_sent(&f, &sent_raw(true));
+    let draft = f
+        .core
+        .create_draft_from(CreateDraftFromRequest {
+            sender_address: None,
+            email_id: email,
+            kind: DraftKind::New,
+            client_mutation_id: id(),
+            signature: None,
+            template: None,
+            quoted_text: None,
+        })
+        .unwrap();
+    assert_eq!(draft.kind, DraftKind::New);
+    assert_eq!(draft.subject, "Sent subject");
+    assert_eq!(draft.to[0].address, "ann@example.com");
+    assert_eq!(draft.cc[0].address, "cc@example.com");
+    assert_eq!(draft.sender_address.as_deref(), Some("own@example.com"));
+    assert!(draft.source_email_id.is_none());
+    assert!(draft.in_reply_to.is_none());
+    assert!(draft.body_text.contains("Sent body"));
+    assert!(!draft.body_html.contains("<blockquote>"));
+    let [file] = &draft.attachments[..] else {
+        panic!("the local sent copy's attachment comes along");
+    };
+    assert_eq!(file.file_name, "note.txt");
+    assert_eq!(file.origin, AttachmentOrigin::User);
 }
 
 #[path = "variable_tests.rs"]

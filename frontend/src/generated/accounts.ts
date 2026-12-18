@@ -1656,7 +1656,7 @@ template?: DraftTemplateSelection, };
 
 export type CreateDraftFromRequest = { emailId: string,
 /**
- * `reply`, `replyAll` or `forward`.
+ * `reply`, `replyAll`, `forward` or `new` (edit the message as a brand-new mail).
  */
 kind: DraftKind, clientMutationId: string,
 /**

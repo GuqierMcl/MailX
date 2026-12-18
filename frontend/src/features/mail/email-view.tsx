@@ -42,7 +42,8 @@ import { ReaderToolbar } from './reader-toolbar'
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
 import { ReaderTagChips } from './tag-badge'
 import { TagPickerDialog } from './tag-picker'
-import type { MoveMenu } from './email-menu-actions'
+import type { MoveMenu, RespondKind } from './email-menu-actions'
+import { isSentLikeEmail } from './edit-as-new'
 import { canArchive } from './use-archive-email'
 import { canSnoozeEmail } from './use-snooze-email'
 import { useCloseOnEscape } from './use-close-on-escape'
@@ -116,9 +117,11 @@ export type EmailViewProps = {
   onToggleForceLight?: () => void
   /** External action-items state when the persistent parent shell owns the toolbar & ActionItemsSource. */
   externalActionItems?: EmailActionItemsState | null
-  /** Starts a reply, reply-all or forward of the open message (opens the composer window). */
+  /** Starts a reply, reply-all, forward or edit-as-new draft of the open message (opens the composer window). */
   /** `intent` carries a Shift-click (open the other way this once). */
-  onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onRespond: (kind: RespondKind, intent?: OpenIntent) => void
+  /** Whether the sender is one of the account's own addresses (sent-like "Edit as New"). */
+  isOwnSender?: (email: EmailSummary) => boolean
   /** Drops a local-only sent copy from this device after the user confirmed; the server is untouched. */
   onRemoveLocal?: (email: EmailSummary) => void
   /** Deletes a server email (to Trash, or for good after confirming), with undo. */
@@ -186,6 +189,7 @@ export function EmailView({
   onClose,
   backButton,
   onRespond,
+  isOwnSender,
   onRemoveLocal,
   onDelete,
   onArchive,
@@ -226,6 +230,7 @@ export function EmailView({
   const { dark: bodyDark } = useBodyEnvironment(client)
 
   const displaySummary = email?.summary ?? fallbackSummary
+  const sentLike = displaySummary ? isSentLikeEmail(displaySummary, folders, isOwnSender) : false
   const open = Boolean(displaySummary) || loading || Boolean(error)
   useCloseOnEscape(open && !hidden && !hideToolbar, onClose)
 
@@ -334,6 +339,7 @@ export function EmailView({
             onAskAi={onAskAi}
             onOpenAiSettings={onOpenAiSettings}
             onRespond={onRespond}
+            isOwnSender={isOwnSender}
             onSnooze={onSnooze}
             onUnsnooze={onUnsnooze}
             weekStartsOn={weekStartsOn}
@@ -388,6 +394,7 @@ export function EmailView({
             onClose={onClose}
             backButton={backButton}
             onRespond={onRespond}
+            editAsNewProminent={sentLike}
             onRemoveLocal={onRemoveLocal && displaySummary ? () => setConfirmingRemoveTarget(displaySummary) : undefined}
             onDelete={onDelete}
             onArchive={onArchive}
@@ -486,6 +493,7 @@ type CardContentProps = Pick<
   | 'onAskAi'
   | 'onOpenAiSettings'
   | 'onRespond'
+  | 'isOwnSender'
   | 'onSnooze'
   | 'onUnsnooze'
   | 'weekStartsOn'
@@ -517,12 +525,14 @@ function EmailCardContent({
   onAskAi,
   onOpenAiSettings,
   onRespond,
+  isOwnSender,
   onSnooze,
   onUnsnooze,
   weekStartsOn,
   ...props
 }: CardContentProps) {
   useTranslation()
+  const editAsNew = isSentLikeEmail(summary, folders, isOwnSender)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const report = reportFailureTo(props.client)
@@ -691,6 +701,7 @@ function EmailCardContent({
               variant="pills"
               recipientCount={recipientCount}
               onRespond={onRespond}
+              editAsNew={editAsNew}
             />
           </MessageCardSurface>
         </article>

@@ -2683,6 +2683,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             onDone: () => { if (!snoozedView) letGo(actionSummary) },
           }) : undefined}
           onUnsnoozeCurrent={actionSummary?.snoozedUntil ? () => handleUnsnoozeOne(actionSummary) : undefined}
+          onEditAsNewCurrent={actionSummary ? () => void compose.respond(actionSummary.id, 'editAsNew') : undefined}
           onConnectAi={() => setAiSetupOpen(true)}
           onSelectMailbox={selectMailbox}
           onOpenCategory={openCategoryFromNow}
@@ -3095,6 +3096,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onClose={closeReader}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
               onRespond={(emailId, kind, intent) => void compose.respond(emailId, kind, intent)}
+              isOwnSender={(email) => senderRules.isOwnAddress(email.from.address)}
               onDelete={deleteEmail.request}
               onRemoveLocal={removeLocalCopy}
               onArchive={archiveEmail}

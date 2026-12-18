@@ -66,15 +66,17 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "draft_create",
-        "Creates a new draft. Use draft_reply for anything that answers or forwards an existing mail: it keeps \
-         the thread, quote, recipients and attachments.",
+        "Creates a new draft. Use draft_reply for anything that answers, forwards or reuses an existing mail: it \
+         keeps the thread, quote, recipients and attachments.",
     ),
     (
         "draft_reply",
-        "mode reply, replyAll or forward. MailX fills recipients, subject and quote; bodyHtml is the user's own \
-         text above the quote. A forward carries the original's files and the pictures in its text, and starts \
-         with no recipients: set them with draft_update on the returned draftId and revision. quoteTruncated \
-         means the original was longer than a quote may be, so its end is missing; tell the user.",
+        "mode reply, replyAll, forward or editAsNew. MailX fills recipients, subject and quote; bodyHtml is the \
+         user's own text above the quote. A forward carries the original's files and the pictures in its text, and \
+         starts with no recipients: set them with draft_update on the returned draftId and revision. editAsNew \
+         reuses the mail as a brand-new draft: recipients, subject, body, inline images and attachments are kept, \
+         with no quote or thread headers, and no default template or signature is added. quoteTruncated means the \
+         original was longer than a quote may be, so its end is missing; tell the user.",
     ),
     (
         "mail_archive",

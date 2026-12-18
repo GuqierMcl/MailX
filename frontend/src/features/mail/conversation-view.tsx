@@ -12,10 +12,12 @@ import {
   MailReply01Icon,
   MailReplyAll01Icon,
   MoreHorizontalIcon,
+  PencilEdit02Icon,
   RefreshIcon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
-import type { MoveMenu } from './email-menu-actions'
+import type { MoveMenu, RespondKind } from './email-menu-actions'
+import { isSentLikeEmail } from './edit-as-new'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type {
@@ -148,7 +150,9 @@ export type ConversationViewProps = {
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onMarkRead: (email: EmailSummary) => void
   autoMarkAsRead?: boolean | null
-  onRespond: (emailId: string, kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onRespond: (emailId: string, kind: RespondKind, intent?: OpenIntent) => void
+  /** Whether the sender is one of the account's own addresses (sent-like "Edit as New"). */
+  isOwnSender?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -208,6 +212,7 @@ export function ConversationView({
   onMarkRead,
   autoMarkAsRead = true,
   onRespond,
+  isOwnSender,
   onDelete,
   onRemoveLocal,
   onArchive,
@@ -622,6 +627,7 @@ export function ConversationView({
           onRespond={(kind, intent) => {
             if (activeSummary) onRespond(activeSummary.id, kind, intent)
           }}
+          editAsNewProminent={activeSummary ? isSentLikeEmail(activeSummary, folders, isOwnSender) : false}
           onDelete={onDelete}
           onRemoveLocal={activeSummary && onRemoveLocal ? () => setConfirmRemoveLocal(activeSummary) : undefined}
           onArchive={activeArchivable ? onArchive : undefined}
@@ -800,6 +806,7 @@ export function ConversationView({
                     onMarkRead={onMarkRead}
                     autoMarkAsRead={autoMarkAsRead}
                     onRespond={(kind, intent) => onRespond(message.id, kind, intent)}
+                    isOwnSender={isOwnSender}
                     onDelete={onDelete}
                     onRequestRemoveLocal={onRemoveLocal ? () => setConfirmRemoveLocal(message) : undefined}
                     onArchive={onArchive}
@@ -948,6 +955,7 @@ function ExpandedCard({
   onMarkRead,
   autoMarkAsRead,
   onRespond,
+  isOwnSender,
   onDelete,
   onRequestRemoveLocal,
   onArchive,
@@ -998,7 +1006,8 @@ function ExpandedCard({
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onMarkRead: (email: EmailSummary) => void
   autoMarkAsRead: boolean | null
-  onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onRespond: (kind: RespondKind, intent?: OpenIntent) => void
+  isOwnSender?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
   onRequestRemoveLocal?: () => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -1277,6 +1286,10 @@ function ExpandedCard({
                   <HugeiconsIcon icon={Forward01Icon} />
                   {t('mail:forward')}
                 </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onRespond('editAsNew')}>
+                  <HugeiconsIcon icon={PencilEdit02Icon} />
+                  {t('mail:editAsNew')}
+                </DropdownMenuItem>
                 {!localOnly && (
                   <>
                     <DropdownMenuSeparator />
@@ -1408,6 +1421,7 @@ function ExpandedCard({
         variant={isLastExpanded ? 'pills' : 'icons'}
         recipientCount={recipientCount}
         onRespond={onRespond}
+        editAsNew={isSentLikeEmail(summary, folders, isOwnSender)}
       />
     </article>
   )

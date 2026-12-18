@@ -108,13 +108,17 @@ describe('ReaderToolbar responsive overflow', () => {
       </TooltipProvider>,
     )
 
-    // Default (width 0 in jsdom): all buttons inline, no overflow trigger.
-    expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+    // Default (width 0 in jsdom): all buttons inline. The more menu stays for
+    // "Edit as New", which received mail offers only there.
+    expect(screen.getByRole('button', { name: '更多操作' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '归档' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '延后' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '加星标' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '全部展开' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '关闭邮件' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(await screen.findByRole('menuitem', { name: '再次编辑' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
 
     // Shrink available action width to 210px: Tier 4 (归档, 延后, 删除, 回复) stays inline,
     // lower tiers fold into `···`, while Close and Single/Thread tabs stay pinned.
@@ -245,6 +249,45 @@ describe('ReaderToolbar responsive overflow', () => {
         />
       </TooltipProvider>,
     )
-    expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(screen.queryByRole('menuitem', { name: '重新拉取正文' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: '再次编辑' })).toBeInTheDocument()
+  })
+
+  it('offers Edit as New inline for sent-like mail and inside the more menu for other mail', async () => {
+    const user = userEvent.setup()
+    const onRespond = vi.fn()
+    const { rerender } = render(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={onRespond}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    // Received mail: no inline button, only the more menu.
+    expect(screen.queryByRole('button', { name: '再次编辑' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByRole('menuitem', { name: '再次编辑' }))
+    expect(onRespond).toHaveBeenCalledWith('editAsNew')
+
+    rerender(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary({ localOnly: true })}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={onRespond}
+          editAsNewProminent
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    const inline = screen.getByRole('button', { name: '再次编辑' })
+    await user.click(inline)
+    expect(onRespond).toHaveBeenLastCalledWith('editAsNew', undefined)
   })
 })

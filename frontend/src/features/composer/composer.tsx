@@ -297,6 +297,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     const currentBlock = extractSignatureBlock(current.bodyHtml)
     const currentInner = currentBlock?.innerHtml ?? null
     if (expectedSignatureRef.current !== undefined && currentInner !== expectedSignatureRef.current) return
+    // A draft the app did not make and that carries no signature block of its
+    // own (an edit-as-new draft, or one created with its own content) keeps
+    // that content: switching the sender must not append a default signature.
+    if (editor.kind === 'new' && editor.templateStamp.fingerprint === null && currentBlock === null) return
     // An alias's own signature setting comes first, then the account's (identities.md section 5).
     const alias = resolveSenderIdentity(identities ?? [], nextAccountId, senderAddress)
     const override = signaturesState.accountDefaults.find((item) => item.accountId === nextAccountId)?.selection

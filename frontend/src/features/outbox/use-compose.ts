@@ -2,7 +2,7 @@ import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, ComposeOpenMode, DraftKind, OutboxChanged } from '@/generated/accounts'
+import type { Account, ComposeOpenMode, OutboxChanged } from '@/generated/accounts'
 import type { ComposePrefill } from '@/features/mail/mailto'
 import { toast } from '@/components/ui/toast'
 import { formatFullTime } from '@/features/mail/format'
@@ -125,10 +125,11 @@ export function useComposeActions(
     }, intent)
   }, [accounts, client, contextAccountId, run, onChooseSender])
 
-  const respond = useCallback((emailId: string, kind: Exclude<DraftKind, 'new'>, intent?: OpenIntent) => run(async () => {
+  const respond = useCallback((emailId: string, kind: 'reply' | 'replyAll' | 'forward' | 'editAsNew', intent?: OpenIntent) => run(async () => {
     const request = {
       emailId,
-      kind,
+      // `new` on this endpoint means "edit the message as a brand-new mail".
+      kind: kind === 'editAsNew' ? 'new' as const : kind,
       clientMutationId: crypto.randomUUID(),
       ...(intent?.quotedText ? { quotedText: intent.quotedText } : {}),
     }

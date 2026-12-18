@@ -1914,6 +1914,37 @@ async fn reply_drafts_follow_the_composer_rules_for_each_mode() {
 }
 
 #[tokio::test]
+async fn reply_draft_edit_as_new_reuses_the_original_as_a_new_mail() {
+    let f = fx();
+    f.db.execute(
+        "UPDATE messages SET from_address = 'sender@example.test',
+         to_addresses = '[{\"name\":null,\"address\":\"ann@example.com\"}]'",
+        [],
+    )
+    .unwrap();
+    let out = f
+        .call(
+            &mcp(),
+            "draft_reply",
+            reply_input(&f, "editAsNew", json!({})),
+        )
+        .unwrap();
+    assert_eq!(out["mode"], "editAsNew");
+    assert_eq!(out["accountId"], f.account);
+    assert_eq!(out["subject"], "Synthetic fixture");
+    let draft = f.core.get_draft(out["draftId"].as_str().unwrap()).unwrap();
+    assert_eq!(draft.kind, crate::DraftKind::New);
+    assert_eq!(draft.origin, DraftOrigin::Mcp);
+    assert_eq!(draft.subject, "Synthetic fixture");
+    assert!(draft.in_reply_to.is_none());
+    assert!(draft.references.is_none());
+    assert!(!draft.body_html.contains("<blockquote>"));
+    assert!(draft.body_text.contains("hello world"));
+    // The original's recipients are kept: it is a brand-new mail.
+    assert_eq!(draft.to[0].address, "ann@example.com");
+}
+
+#[tokio::test]
 async fn reply_draft_origin_follows_the_principal_and_the_text_goes_above_the_quote() {
     let f = fx();
     let quoted = f

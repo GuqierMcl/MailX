@@ -217,13 +217,13 @@ pub struct CreateDraftRequest {
     pub template: Option<DraftTemplateSelection>,
 }
 
-/// Creates a reply, reply-all or forward draft from a cached message. The
-/// message body must already be cached.
+/// Creates a reply, reply-all, forward or edit-as-new draft from a cached
+/// message. The message body must already be cached.
 #[derive(Clone, Debug, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateDraftFromRequest {
     pub email_id: String,
-    /// `reply`, `replyAll` or `forward`.
+    /// `reply`, `replyAll`, `forward` or `new` (edit the message as a brand-new mail).
     pub kind: DraftKind,
     pub client_mutation_id: String,
     /// One of the account's sending addresses; omitted picks the account's

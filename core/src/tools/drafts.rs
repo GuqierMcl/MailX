@@ -73,6 +73,9 @@ pub enum ReplyMode {
     Reply,
     ReplyAll,
     Forward,
+    /// Edit the message as a brand-new mail: same recipients, subject, body,
+    /// inline images and attachments, with no quote and no thread headers.
+    EditAsNew,
 }
 
 impl From<ReplyMode> for DraftKind {
@@ -81,6 +84,7 @@ impl From<ReplyMode> for DraftKind {
             ReplyMode::Reply => Self::Reply,
             ReplyMode::ReplyAll => Self::ReplyAll,
             ReplyMode::Forward => Self::Forward,
+            ReplyMode::EditAsNew => Self::New,
         }
     }
 }
@@ -88,12 +92,13 @@ impl From<ReplyMode> for DraftKind {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateReplyDraftInput {
-    /// The message to answer or forward.
+    /// The message to answer, forward or reuse as a new draft.
     pub email_id: String,
     pub mode: ReplyMode,
     /// A concrete address matching the original account's senderAddresses.
     /// Omit to answer from the address the message was sent to, else the
-    /// account's default address.
+    /// account's default address. For editAsNew, omit to use the address the
+    /// original From belongs to, else the account's default address.
     pub sender_address: Option<String>,
     /// Your own text, HTML, at most 200000 bytes. It is placed above the
     /// quoted original and sanitized to the composer whitelist. Omit for an
@@ -102,13 +107,15 @@ pub struct CreateReplyDraftInput {
     pub body_html: Option<String>,
     /// UUID that makes retries return the same draft. Generated when omitted.
     pub client_mutation_id: Option<String>,
-    /// Whether to append a signature (default true). Set to false to omit any signature.
+    /// Whether to append a signature (default true; editAsNew adds none unless
+    /// signatureId is given). Set to false to omit any signature.
     pub include_signature: Option<bool>,
     /// Explicit signature id from signatures_list. Omit to use the account's default signature.
     pub signature_id: Option<String>,
     /// Template id from templates_list; its content goes above bodyHtml.
     /// Without it, the account's default template for this mode is used only
-    /// when bodyHtml is omitted or empty.
+    /// when bodyHtml is omitted or empty (editAsNew adds none unless templateId
+    /// is given).
     pub template_id: Option<String>,
     /// Set to false to start without any template.
     pub include_template: Option<bool>,
@@ -220,12 +227,14 @@ pub(super) fn register(tools: &mut Tools) {
 
     let reply = ToolSpec::new::<CreateReplyDraftInput, CreateReplyDraftOutput>(
         "draft_reply",
-        "Create a reply, reply-all or forward draft",
+        "Create a reply, reply-all, forward or edit-as-new draft",
         "Create a reply, reply-all or forward draft without sending it. MailX fills recipients, subject and quote; \
          a forward carries the original's attachments. bodyHtml goes above the quote. A forward starts without a \
-         recipient: set one with draft_update on the returned draftId and revision. Use this rather than \
-         draft_create for any mail that answers or passes on another one. If bodyNotCached, use mail_read with \
-         download: true first.",
+         recipient: set one with draft_update on the returned draftId and revision. Use mode editAsNew to reuse \
+         a message (for example a Sent mail) as a brand-new draft: recipients, subject, body, inline images and \
+         attachments are kept as they were, with no quote and no thread headers. Use this rather than \
+         draft_create for any mail that answers, passes on or reuses another one. If bodyNotCached, use mail_read \
+         with download: true first.",
         Annotations::WRITES_LOCAL,
     )
     .requires(&[Action::DraftCreate, Action::MailRead])

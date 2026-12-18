@@ -6,6 +6,7 @@ import {
   Forward01Icon,
   MailReply01Icon,
   MailReplyAll01Icon,
+  PencilEdit02Icon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
 import type { Account, AttachmentSummary, EmailDetail, EmailSummary, Folder, MailAddress, MailTag } from '@/generated/accounts'
@@ -18,6 +19,7 @@ import { cn } from '@/lib/utils'
 import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
 import { HeaderAttachmentButton, type SaveOneAttachment } from './attachment-list'
 import { PriorityMarkerSlot } from './blocked-sender-banner'
+import type { RespondKind } from './email-menu-actions'
 import { displayName, distinctReplyTo, formatFullTime, formatListTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
 import { ReceivedAs } from './received-as'
@@ -406,10 +408,13 @@ export function CardQuickReplyBar({
   variant,
   recipientCount = 0,
   onRespond,
+  editAsNew = false,
 }: {
   variant: 'pills' | 'icons'
   recipientCount?: number
-  onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onRespond: (kind: RespondKind, intent?: OpenIntent) => void
+  /** Sent-like mail also offers "Edit as New" right after Forward. */
+  editAsNew?: boolean
 }) {
   useTranslation()
   if (variant === 'icons') {
@@ -424,6 +429,11 @@ export function CardQuickReplyBar({
         <IconButton label={t('mail:quickForward')} onClick={(event) => onRespond('forward', openIntent(event))}>
           <HugeiconsIcon icon={Forward01Icon} />
         </IconButton>
+        {editAsNew && (
+          <IconButton label={t('mail:editAsNew')} onClick={(event) => onRespond('editAsNew', openIntent(event))}>
+            <HugeiconsIcon icon={PencilEdit02Icon} />
+          </IconButton>
+        )}
       </div>
     )
   }
@@ -461,6 +471,17 @@ export function CardQuickReplyBar({
         <HugeiconsIcon icon={Forward01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
         <span>{t('mail:forward')}</span>
       </button>
+      {editAsNew && (
+        <button
+          type="button"
+          aria-label={t('mail:editAsNew')}
+          onClick={(event) => onRespond('editAsNew', openIntent(event))}
+          className={pillClass}
+        >
+          <HugeiconsIcon icon={PencilEdit02Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <span>{t('mail:editAsNew')}</span>
+        </button>
+      )}
     </div>
   )
 }

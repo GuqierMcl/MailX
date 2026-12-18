@@ -82,7 +82,7 @@ core 目前没有日志后端，存储中也没有审计表；工具层因此把
 | `mail_search` | ✓ | ✓ | 本地检索，限量摘要与游标；默认排除 trash / junk 文件夹，可选 `folderRole` 只搜某一角色（含 trash / junk）；可选 `folderId`（取自 `mail_folders`）只搜某个文件夹且不再默认排除 trash / junk |
 | `mail_read` | ✓ | ✓ | 纯文本片段（带 `textSource`：`plain` 或由 HTML 展平的 `html`）、发件方、附件元信息（含内嵌图片 `isInline`，报告被拦截的远程图片 `remoteImagesBlocked`），按字符分页；仅内置 Agent 且设置 `assistant.readHtml` 开启时另带净化后的 `html`；可选 `download` 在正文未缓存时按需下载（不标已读、60 秒上限） |
 | `mail_folders` | ✓ | ✓ | 范围内账号的已同步文件夹：`id`、`accountId`、`name`、`role`，计数已知时带未读 / 总数；只读本地，需要 `mail:read` |
-| `draft_reply` | ✓ | ✓ | 回复 / 全部回复 / 转发草稿，调用方文字放在引用之上，原邮件超出引用预算被截断时 `quoteTruncated` 为 true，来源标记随主体；原邮件正文须已缓存，永不发送 |
+| `draft_reply` | ✓ | ✓ | 回复 / 全部回复 / 转发 / 再次编辑（`editAsNew`）草稿，调用方文字放在引用之上，原邮件超出引用预算被截断时 `quoteTruncated` 为 true，来源标记随主体；`editAsNew` 以原邮件为蓝本创建全新新邮件草稿（保留收件人、主题、正文、内嵌图片与附件，不加引用与串联头）；原邮件正文须已缓存，永不发送 |
 | `draft_create` | ✓ | ✓ | 只建本地草稿，不代表发送；UI 标出创建来源：MCP 主体写 `mcp`，内置 Agent 主体写 `ai`（`Draft.origin` 与界面标记已有） |
 | `draft_list` | ✓ | ✓ | 范围内全部草稿（不限来源）的摘要，按账号 / 来源 / 主题筛选，每页最多 100 条，支持游标，含 `revision`、`origin`、`locked`、`open`，无正文；`mail:read`；已实现 |
 | `draft_read` | ✓ | ✓ | 单个草稿的收件人、`bodyHtml`、`bodyText`、附件元信息与 `revision`；`mail:read`；已实现 |

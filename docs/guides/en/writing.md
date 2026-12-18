@@ -3,7 +3,7 @@ title: Writing and sending
 description: Compose messages, manage drafts and attachments, schedule sends, set up undo send, and check the outbox.
 ---
 
-Click **Compose** at the top of the sidebar — or click Reply, Reply all or Forward on a message — to start writing.
+Click **Compose** at the top of the sidebar — or click Reply, Reply all or Forward on a message — to start writing. To reuse a message you sent (a weekly report or a notice, for example), choose **Edit as New** on it: MailX turns it into a brand-new draft that keeps the original recipients, subject, formatting, inline images and attachments, without quoting the old message or joining its conversation. Received mail can be used as a starting point the same way. Sent messages show the button right in the toolbar and at the bottom of the card; for other messages it is in the right-click menu or under **···** in the toolbar.
 
 ## Where you write
 
