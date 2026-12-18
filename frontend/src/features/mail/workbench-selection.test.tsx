@@ -404,7 +404,9 @@ describe('selecting messages in the list', () => {
       expect(toolbar().queryByRole('button', { name: '加星标' })).not.toBeInTheDocument()
       expect(toolbar().queryByRole('button', { name: '归档' })).not.toBeInTheDocument()
 
-      await user.click(toolbar().getByRole('button', { name: '更多操作' }))
+      // jsdom has no layout, so pointerdown at (0, 0) is claimed by the panel resize handle;
+      // fireEvent.click opens Base UI menus just as in mail-rail.test.tsx.
+      fireEvent.click(toolbar().getByRole('button', { name: '更多操作' }))
       const menu = await screen.findByRole('menu')
       expect(within(menu).getByRole('menuitem', { name: '加星标' })).toBeInTheDocument()
       expect(within(menu).getByRole('menuitem', { name: '归档' })).toBeInTheDocument()
