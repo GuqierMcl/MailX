@@ -35,11 +35,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Reuse the prebuilt OpenSSL prefix so the container build skips the C
       # compilation. build-linux-installers.sh forwards OPENSSL_* into the
-      # container (the repo is bind-mounted at the same path).
+      # container (the repo is bind-mounted at the same path). A cache miss
+      # builds and saves the prefix on this branch, so repeated manual builds
+      # of the same branch get faster without needing the central warm-up.
       - name: Reuse prebuilt OpenSSL
         uses: ./.github/actions/prebuilt-openssl
         with:
-          mode: restore
+          mode: build
       # Manual and CI checks never use the release environment or signing credentials.
       - name: Build unsigned Linux installers in Ubuntu 22.04 container
         run: bash scripts/build-linux-installers.sh --unsigned
