@@ -20,7 +20,7 @@ import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } fro
 import { HeaderAttachmentButton, type SaveOneAttachment } from './attachment-list'
 import { PriorityMarkerSlot } from './blocked-sender-banner'
 import type { RespondKind } from './email-menu-actions'
-import { distinctReplyTo, formatFullTime, formatListTime } from './format'
+import { distinctReplyTo, formatFullTime, formatListTime, formatSize } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
 import { ReceivedAs } from './received-as'
 import { SenderAvatar } from './sender-avatar'
@@ -28,15 +28,43 @@ import { useContactDirectory, withContactName } from '@/features/contacts/contac
 import { ReaderTagChips } from './tag-badge'
 import { UnsubscribeButton } from './unsubscribe-button'
 
-function compactRecipientSummary(to: MailAddress[], cc: MailAddress[]): { text: string; expandable: boolean } | null {
-  const all = [...to, ...cc]
-  if (all.length === 0) return null
-  const first = all[0].name?.trim() || all[0].address
-  if (all.length === 1) return { text: first, expandable: false }
-  return {
-    text: `${first} ${t('mail:threadRecipientsMore', { count: all.length - 1 })}`,
-    expandable: true,
-  }
+/** Names shown before the collapsed recipient row abbreviates the rest. */
+const COLLAPSED_ADDRESS_LIMIT = 5
+
+function compactAddressSummary(addresses: MailAddress[], total = addresses.length): string | null {
+  if (total <= 0) return null
+  const names = addresses
+    .slice(0, COLLAPSED_ADDRESS_LIMIT)
+    .map((entry) => entry.name?.trim() || entry.address.trim())
+    .filter(Boolean)
+  if (names.length === 0) return null
+  const shown = names.join(t('mail:addressSeparator'))
+  return total > names.length
+    ? `${shown} ${t('mail:threadRecipientsMore', { count: total })}`
+    : shown
+}
+
+/** Approximate message size from available body text and attachment metadata. */
+function emailSizeBytes(email: EmailDetail): number | null {
+  const body = email.body
+  if (!body || typeof body.text !== 'string' || body.truncated) return null
+  const bodyBytes = new TextEncoder().encode(body.text).length
+  const attachmentBytes = (email.attachments ?? []).reduce((sum, attachment) => (
+    Number.isFinite(attachment.size) && attachment.size > 0 ? sum + attachment.size : sum
+  ), 0)
+  const total = bodyBytes + attachmentBytes
+  return total > 0 ? total : null
+}
+
+function EmailSizeRow({ email }: { email: EmailDetail }) {
+  const bytes = emailSizeBytes(email)
+  if (bytes === null) return null
+  return (
+    <>
+      <dt className="shrink-0">{t('mail:sizeDetailLabel')}</dt>
+      <dd className="min-w-0 text-foreground/85 tabular-nums select-text">{formatSize(bytes)}</dd>
+    </>
+  )
 }
 
 type EmailLocationInfo = {
@@ -163,83 +191,202 @@ export function MessageCardHeader({
   const recipientsOpen = expandedForId === summary.id
   const localOnly = summary.localOnly === true
   const resolvedSender = mine ? summary.from : withContactName(contactDirectory, summary.from)
-  const recipients = email
-    ? compactRecipientSummary(
-        email.to.map((address) => withContactName(contactDirectory, address)),
-        email.cc.map((address) => withContactName(contactDirectory, address)),
+  const toSummary = email
+    ? compactAddressSummary(email.to.map((address) => withContactName(contactDirectory, address)))
+    : compactAddressSummary(
+        summary.to.addresses.map((address) => withContactName(contactDirectory, address)),
+        summary.to.total,
       )
+  const ccSummary = email
+    ? compactAddressSummary(email.cc.map((address) => withContactName(contactDirectory, address)))
     : null
   const replyToAddresses = email ? distinctReplyTo(summary.from, email.replyTo) : []
   const location = resolveEmailLocation(summary, accounts, folders)
-  const canExpandDetails = Boolean(email && (recipients || location || summary.from.address))
+  const canExpandDetails = Boolean(email && (toSummary || ccSummary || location || summary.from.address))
   const headerAttachments = attachmentsOverride ?? email?.attachments ?? []
+  const toggleDetails = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    onActivate?.()
+    setExpandedForId((curr) => (curr === summary.id ? null : summary.id))
+  }
 
   return (
     <>
       <div
         data-card-header="true"
-        className="flex items-center gap-3 px-4 pt-3 pb-2"
+        className="flex flex-col px-4 pt-3 pb-2"
         onClick={onHeaderClick}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
-          <SenderAvatar sender={resolvedSender} accountId={summary.accountId} size="default" />
-          <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
-            <div className="flex max-w-[50%] min-w-0 shrink-0 items-baseline text-sm font-medium">
-              <AddressBoundary
-                client={client}
-                address={resolvedSender}
-                resetKey={summary.id}
-                className="truncate"
-              >
-                <AddressChip
+        <div className="flex items-start gap-3">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <SenderAvatar sender={resolvedSender} accountId={summary.accountId} size="default" className="mt-0.5" />
+            <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <div className="flex min-w-0 max-w-full items-baseline text-sm font-medium">
+                <AddressBoundary
                   client={client}
-                  accountId={summary.accountId}
                   address={resolvedSender}
-                  originalName={summary.from.name}
-                  {...(mine ? { label: `${t('mail:threadMe')} <${summary.from.address}>` } : {})}
-                  variant="sender"
-                  actions={addressActions}
-                  onOpen={onActivate}
-                />
-              </AddressBoundary>
+                  label={mine ? `${t('mail:threadMe')} <${summary.from.address}>` : undefined}
+                  resetKey={summary.id}
+                  className="min-w-0 [overflow-wrap:anywhere]"
+                >
+                  <AddressChip
+                    client={client}
+                    accountId={summary.accountId}
+                    address={resolvedSender}
+                    originalName={summary.from.name}
+                    {...(mine ? { label: `${t('mail:threadMe')} <${summary.from.address}>` } : {})}
+                    variant="sender"
+                    wrap
+                    actions={addressActions}
+                    onOpen={onActivate}
+                  />
+                </AddressBoundary>
+              </div>
+              {!mine && <PriorityMarkerSlot summary={summary} actions={addressActions} report={report} className="self-center" />}
+              {!mine && !localOnly && (
+                <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+                  <UnsubscribeButton
+                    client={client}
+                    accountId={summary.accountId}
+                    unsubscribe={email?.unsubscribe}
+                    localOnly={localOnly}
+                    isOwnSender={Boolean(addressActions?.isOwnAddress?.(summary.from.address.trim().toLowerCase()))}
+                    onMailto={onMailto ? (url) => onMailto(url) : undefined}
+                    className="self-center"
+                  />
+                </FailureBoundary>
+              )}
+              {localOnly && <LocalOnlyMarker />}
             </div>
-            {!mine && <PriorityMarkerSlot summary={summary} actions={addressActions} report={report} className="self-center" />}
-            {!mine && !localOnly && (
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {showInlineStar && summary.isStarred && !localOnly && (
+              <HugeiconsIcon icon={StarIcon} fill="currentColor" aria-hidden="true" className="mr-0.5 size-3.5 shrink-0 text-amber-500" />
+            )}
+            {!hideAttachmentButton && headerAttachments.some((attachment) => !attachment.isInline) && (
               <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
-                <UnsubscribeButton
+                <HeaderAttachmentButton
+                  key={summary.id}
                   client={client}
-                  accountId={summary.accountId}
-                  unsubscribe={email?.unsubscribe}
-                  localOnly={localOnly}
-                  isOwnSender={Boolean(addressActions?.isOwnAddress?.(summary.from.address.trim().toLowerCase()))}
-                  onMailto={onMailto ? (url) => onMailto(url) : undefined}
-                  className="self-center"
+                  emailId={summary.id}
+                  attachments={headerAttachments}
+                  saveOne={saveOneAttachment}
                 />
               </FailureBoundary>
             )}
-            {localOnly && <LocalOnlyMarker />}
+            <span ref={setImageDetailsSlot} className="flex shrink-0 items-center gap-1 empty:hidden" />
+            <time
+              dateTime={summary.receivedAt}
+              title={formatFullTime(summary.receivedAt)}
+              className="px-1 text-xs whitespace-nowrap text-muted-foreground tabular-nums select-text"
+            >
+              {timeFormat === 'full' ? formatFullTime(summary.receivedAt) : formatListTime(summary.receivedAt)}
+            </time>
+            {trailingActions}
+          </div>
+        </div>
+
+        <div className="mt-1 flex items-start gap-3">
+          <div className="min-w-0 flex-1 pl-9">
+            {recipientsOpen && email ? (
+              <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+                <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
+                  <AddressListRow
+                    layout="detail"
+                    label={t('mail:toDetailLabel')}
+                    addresses={email.to}
+                    client={client}
+                    accountId={summary.accountId}
+                    actions={addressActions}
+                    onOpen={onActivate}
+                    resetKey={summary.id}
+                  />
+                  <AddressListRow
+                    layout="detail"
+                    label={t('mail:ccDetailLabel')}
+                    addresses={email.cc}
+                    client={client}
+                    accountId={summary.accountId}
+                    actions={addressActions}
+                    onOpen={onActivate}
+                    resetKey={summary.id}
+                  />
+                  <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+                    <EmailSizeRow email={email} />
+                  </FailureBoundary>
+                  <AddressListRow
+                    layout="detail"
+                    label={t('mail:replyToDetailLabel')}
+                    addresses={replyToAddresses}
+                    client={client}
+                    accountId={summary.accountId}
+                    actions={addressActions}
+                    onOpen={onActivate}
+                    resetKey={summary.id}
+                  />
+                  <ReceivedAs email={email} client={client} detail />
+                  {location && (
+                    <>
+                      <dt className="shrink-0">{t('mail:locationDetailLabel')}</dt>
+                      <dd className="inline-flex min-w-0 items-center gap-1.5">
+                        {location.accountColor && (
+                          <span
+                            aria-hidden="true"
+                            className="inline-block h-2.5 w-0.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: location.accountColor }}
+                          />
+                        )}
+                        <span className="min-w-0 break-words text-foreground/80 select-text">
+                          {[location.accountName, location.folderLabel].filter(Boolean).join(' · ')}
+                        </span>
+                      </dd>
+                    </>
+                  )}
+                </dl>
+              </FailureBoundary>
+            ) : (
+              <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+                <div className="flex flex-col gap-0.5 text-xs leading-4 text-muted-foreground">
+                  <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-3 gap-y-0.5">
+                    <dt className="shrink-0">{t('mail:toDetailLabel')}</dt>
+                    <dd className="min-w-0 truncate text-foreground/85 select-text" title={toSummary ?? undefined}>
+                      {toSummary ?? t('mail:noRecipients')}
+                    </dd>
+                    {ccSummary && (
+                      <>
+                        <dt className="shrink-0">{t('mail:ccDetailLabel')}</dt>
+                        <dd className="min-w-0 truncate text-foreground/85 select-text" title={ccSummary}>{ccSummary}</dd>
+                      </>
+                    )}
+                  </dl>
+                  {email && replyToAddresses.length > 0 && (
+                    <AddressListRow
+                      label={t('mail:replyToLabel')}
+                      addresses={replyToAddresses}
+                      client={client}
+                      accountId={summary.accountId}
+                      actions={addressActions}
+                      onOpen={onActivate}
+                      resetKey={summary.id}
+                    />
+                  )}
+                  {email && <ReceivedAs email={email} client={client} />}
+                </div>
+              </FailureBoundary>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center text-xs">
             {canExpandDetails && (
               <button
                 type="button"
                 aria-expanded={recipientsOpen}
                 aria-label={recipientsOpen ? t('mail:threadHideRecipients') : t('mail:threadShowRecipients')}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onActivate?.()
-                  setExpandedForId((curr) => (curr === summary.id ? null : summary.id))
-                }}
-                className="group/recipients inline-flex min-w-0 items-center gap-0.5 truncate text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:underline focus-visible:outline-none"
+                onClick={toggleDetails}
+                className="inline-flex shrink-0 items-center gap-0.5 rounded text-blue-600 transition-colors hover:underline focus-visible:underline focus-visible:outline-none dark:text-blue-400"
               >
-                {recipients ? (
-                  <>
-                    <span className="shrink-0">{t('mail:toLabel')}</span>
-                    <span className="truncate text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/recipients:underline dark:text-blue-400 dark:decoration-blue-400/70">
-                      {recipients.text}
-                    </span>
-                  </>
-                ) : (
-                  <span>{t('mail:headerDetailsToggle')}</span>
-                )}
+                <span>{recipientsOpen ? t('mail:threadHideDetails') : t('mail:headerDetailsToggle')}</span>
                 <HugeiconsIcon
                   icon={ArrowDown01Icon}
                   aria-hidden="true"
@@ -250,31 +397,6 @@ export function MessageCardHeader({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {showInlineStar && summary.isStarred && !localOnly && (
-            <HugeiconsIcon icon={StarIcon} fill="currentColor" aria-hidden="true" className="mr-0.5 size-3.5 shrink-0 text-amber-500" />
-          )}
-          {!hideAttachmentButton && headerAttachments.some((attachment) => !attachment.isInline) && (
-            <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
-              <HeaderAttachmentButton
-                key={summary.id}
-                client={client}
-                emailId={summary.id}
-                attachments={headerAttachments}
-                saveOne={saveOneAttachment}
-              />
-            </FailureBoundary>
-          )}
-          <span ref={setImageDetailsSlot} className="flex shrink-0 items-center gap-1 empty:hidden" />
-          <time
-            dateTime={summary.receivedAt}
-            title={formatFullTime(summary.receivedAt)}
-            className="px-1 text-xs whitespace-nowrap text-muted-foreground tabular-nums select-text"
-          >
-            {timeFormat === 'full' ? formatFullTime(summary.receivedAt) : formatListTime(summary.receivedAt)}
-          </time>
-          {trailingActions}
-        </div>
       </div>
 
       {showCardTags && (
@@ -291,92 +413,6 @@ export function MessageCardHeader({
         </div>
       )}
 
-      {/* Surface distinct Reply-To and alias ReceivedAs even when details stay collapsed. */}
-      {!recipientsOpen && email && (
-        <div className="flex flex-col gap-0.5 px-4 pb-1.5 pl-[52px] text-xs text-muted-foreground empty:hidden [&:not(:has(*))]:hidden">
-          {replyToAddresses.length > 0 && (
-            <AddressListRow
-              label={t('mail:replyToLabel')}
-              addresses={replyToAddresses}
-              client={client}
-              accountId={summary.accountId}
-              actions={addressActions}
-              onOpen={onActivate}
-              resetKey={summary.id}
-            />
-          )}
-          <ReceivedAs email={email} client={client} />
-        </div>
-      )}
-
-      {/* Expandable full sender, recipients, reply-to, delivery alias, and mailbox location. */}
-      {recipientsOpen && email && (
-        <div className="flex flex-col gap-0.5 px-4 pb-2.5 pl-[52px] text-xs text-muted-foreground">
-          <div className="flex min-w-0 items-baseline">
-            <AddressBoundary
-              client={client}
-              address={resolvedSender}
-              resetKey={summary.id}
-              className="max-w-full truncate"
-            >
-              <AddressChip
-                client={client}
-                accountId={summary.accountId}
-                address={resolvedSender}
-                originalName={summary.from.name}
-                variant="sender"
-                actions={addressActions}
-                onOpen={onActivate}
-              />
-            </AddressBoundary>
-          </div>
-          <AddressListRow
-            label={t('mail:toLabel')}
-            addresses={email.to}
-            client={client}
-            accountId={summary.accountId}
-            actions={addressActions}
-            onOpen={onActivate}
-            resetKey={summary.id}
-          />
-          <AddressListRow
-            label={t('mail:ccLabel')}
-            addresses={email.cc}
-            client={client}
-            accountId={summary.accountId}
-            actions={addressActions}
-            onOpen={onActivate}
-            resetKey={summary.id}
-          />
-          <AddressListRow
-            label={t('mail:replyToLabel')}
-            addresses={replyToAddresses}
-            client={client}
-            accountId={summary.accountId}
-            actions={addressActions}
-            onOpen={onActivate}
-            resetKey={summary.id}
-          />
-          <ReceivedAs email={email} client={client} />
-          {location && (
-            <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-              <span className="shrink-0">{t('mail:locationLabel')}</span>
-              <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                {location.accountColor && (
-                  <span
-                    aria-hidden="true"
-                    className="inline-block h-2.5 w-0.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: location.accountColor }}
-                  />
-                )}
-                <span className="truncate text-foreground/80 select-text">
-                  {[location.accountName, location.folderLabel].filter(Boolean).join(' · ')}
-                </span>
-              </span>
-            </div>
-          )}
-        </div>
-      )}
     </>
   )
 }

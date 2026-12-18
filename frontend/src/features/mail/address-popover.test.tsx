@@ -202,7 +202,7 @@ describe('reader address chips and popovers', () => {
       await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
 
       const fromButtons = screen.getAllByRole('button', { name: 'Alice <alice@example.com>' })
-      const fullFromTrigger = fromButtons[1]
+      const fullFromTrigger = fromButtons[0]
       expect(within(fullFromTrigger).getByText('Alice')).toHaveClass('font-bold')
       expect(within(fullFromTrigger).getByText('alice@example.com')).toHaveClass('text-blue-600')
       expect(fullFromTrigger).not.toHaveTextContent('<alice@example.com>')
@@ -212,8 +212,10 @@ describe('reader address chips and popovers', () => {
       expect(within(toTrigger).getByText('Bob')).toHaveClass('font-semibold')
       expect(within(toTrigger).getByText('<bob@example.com>')).toBeInTheDocument()
 
+      expect(screen.getByText('收件人')).toBeInTheDocument()
+      expect(screen.getByText('抄送')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Carol <carol@example.com>' })).toBeInTheDocument()
-      expect(screen.getByText('位置：')).toBeInTheDocument()
+      expect(screen.getByText('位置')).toBeInTheDocument()
       expect(screen.getByText(/收件箱/)).toBeInTheDocument()
 
       await user.click(fromButtons[0])
@@ -248,6 +250,86 @@ describe('reader address chips and popovers', () => {
       if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
       else Reflect.deleteProperty(navigator, 'clipboard')
     }
+  })
+
+  it('shows compact recipient rows with several names and abbreviates only large lists', async () => {
+    const client = testClient([account])
+    const renderView = (detail: EmailDetail) => (
+      <TooltipProvider>
+        <EmailView
+          client={client}
+          email={detail}
+          accounts={[account]}
+          folders={[inbox]}
+          loading={false}
+          error={null}
+          downloading={false}
+          onDownload={vi.fn()}
+          onFlag={vi.fn()}
+          onClose={vi.fn()}
+          onRespond={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    const user = userEvent.setup()
+    const { rerender } = render(renderView(makeDetail(makeSummary(), {
+      to: [BOB, CAROL, ALICE],
+      cc: [REPLY],
+      replyTo: [],
+    })))
+
+    expect(screen.getByText('收件人')).toBeInTheDocument()
+    expect(screen.getByText('抄送')).toBeInTheDocument()
+    expect(screen.getByText('Bob，Carol，Alice')).toBeInTheDocument()
+    expect(screen.getByText('Reply Desk')).toBeInTheDocument()
+    expect(screen.getByText('详情')).toBeInTheDocument()
+    expect(screen.queryByText('发件人')).not.toBeInTheDocument()
+
+    const many = Array.from({ length: 6 }, (_, index) => ({
+      name: `Person ${index + 1}`,
+      address: `p${index + 1}@example.com`,
+    }))
+    rerender(renderView(makeDetail(makeSummary(), { to: many, cc: [REPLY], replyTo: [] })))
+    expect(screen.getByText('Person 1，Person 2，Person 3，Person 4，Person 5 等 共6人')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+    expect(screen.queryByText(/等 共6人/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Person 6 <p6@example.com>' })).toBeInTheDocument()
+    expect(screen.getByText('隐藏')).toBeInTheDocument()
+  })
+
+  it('shows the message size below Cc in expanded details and hides it when unavailable', async () => {
+    const client = testClient([account])
+    const renderView = (detail: EmailDetail) => (
+      <TooltipProvider>
+        <EmailView
+          client={client}
+          email={detail}
+          accounts={[account]}
+          folders={[inbox]}
+          loading={false}
+          error={null}
+          downloading={false}
+          onDownload={vi.fn()}
+          onFlag={vi.fn()}
+          onClose={vi.fn()}
+          onRespond={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    const user = userEvent.setup()
+    const { rerender } = render(renderView(makeDetail(makeSummary(), {
+      body: { text: 'abc', hasHtml: false, truncated: false, remoteImagesBlocked: 0 },
+      attachments: [{ id: 'a1', filename: 'report.pdf', mimeType: 'application/pdf', size: 2048, isInline: false }],
+    })))
+
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+    const details = screen.getByText('大小').closest('dl')!
+    expect(within(details).getByText('2 KB')).toBeInTheDocument()
+
+    rerender(renderView(makeDetail(makeSummary(), { body: null })))
+    expect(screen.queryByText('大小')).not.toBeInTheDocument()
+    expect(screen.getByText('位置')).toBeInTheDocument()
   })
 
   it('activates inactive ConversationView card on compact sender click and exposes expanded From/To/Cc/Reply-To chips', async () => {
