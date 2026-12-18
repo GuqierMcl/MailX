@@ -306,6 +306,14 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - Windows 安装路径含空格 / 中文、Task Manager 禁用和普通用户无管理员权限；Linux GNOME / KDE、`XDG_CONFIG_HOME`、含特殊字符的 AppImage 路径；macOS 当前 GUI domain 的禁用、系统后台项目审批、未签名安装包与钥匙串授权。
 - 三平台升级后路径仍有效；移动 app bundle / AppImage 后重新开启刷新路径；卸载前关闭能清理注册。
 
+### Linux 桌面条目、Dock 与任务栏图标
+
+实现见[桌面生命周期](../architecture/desktop-lifecycle.md)与 `desktop/src/default_mail/linux.rs`。Linux 真机检查：
+
+- deb / rpm 安装后，以及 AppImage 设为默认邮件应用后，在 GNOME、KDE 与第三方 Dock（如 Budgie 下的 Crystal Dock）的 X11 和 Wayland 会话中，运行中的窗口显示 MailX 图标而不是通用图标。
+- 应用菜单中的 MailX 条目有图标：写入后立即出现，注销并重新登录桌面会话后仍然存在（确认图标已落到用户 hicolor 主题，且不依赖 AppImage 挂载或临时缓存）。
+- 由旧版 AppImage 写入的默认邮件条目只在同一路径升级后首次启动时刷新：补上 `Icon=` 与 `StartupWMClass=` 两行，用户手工修改的其他内容保持不变，系统默认处理程序不变；指向旧路径（例如改名或移动后的 AppImage）的条目不会刷新，仍由设置页提示重新设置。
+
 ## 8. 附件保存
 
 文件名清洗、取字节的边界与写入逻辑有自动测试（含符号链接、目录、路径分量、设备名和文字方向控制符）。系统对话框与真实文件系统只能在真机确认，每个平台发布前检查：
