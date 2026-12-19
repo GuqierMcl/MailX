@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { AttachmentDisplay, AttachmentPosition, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
+import type { AttachmentDisplay, AttachmentPosition, InboxView, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Image01Icon, Pdf01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
@@ -16,6 +16,7 @@ import { Switch } from '@/components/ui/switch'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import { InboxViewCards } from '@/features/mail/inbox-view-picker'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import {
   useClearDownloadDirectory,
@@ -124,14 +125,19 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
   return (
     <SettingsPage>
       <SettingsGroup title={t('settings:focusedInboxGroup')}>
-        <SettingsRow label={t('settings:focusedInbox')} description={t('settings:focusedInboxHint')} htmlFor="mail.focusedInbox">
-          <Switch
-            id="mail.focusedInbox"
-            checked={settings.data?.settings.mail.focusedInbox ?? true}
+        <div className="flex flex-col gap-3 py-3.5">
+          <div className="flex flex-col gap-0.5">
+            <p className="text-sm font-medium">{t('settings:focusedInbox')}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{t('settings:focusedInboxHint')}</p>
+          </div>
+          <InboxViewCards
+            value={(settings.data?.settings.mail.inboxView ?? 'focused') as InboxView}
             disabled={!settings.data}
-            onCheckedChange={(focusedInbox) => updateMail.mutate({ focusedInbox })}
+            ariaLabel={t('settings:focusedInbox')}
+            onChange={(inboxView) => updateMail.mutate({ inboxView })}
+            className="max-w-md"
           />
-        </SettingsRow>
+        </div>
         <SettingsRow label={t('settings:unreadCountsMainListOnly')} description={t('settings:unreadCountsMainListOnlyHint')} htmlFor="mail.unreadCountsMainListOnly">
           <Switch
             id="mail.unreadCountsMainListOnly"
@@ -147,7 +153,7 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
             }}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['focusedInbox', 'unreadCountsMainListOnly']} />
+        <SettingsSaveError update={updateMail} fields={['inboxView', 'unreadCountsMainListOnly']} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:syncAndOfflineGroup')}>

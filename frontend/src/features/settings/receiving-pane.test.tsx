@@ -19,22 +19,25 @@ function show(client = testClient(), desktop = true) {
 }
 
 describe('receiving settings', () => {
-  it('defaults focusedInbox on and unreadCountsMainListOnly off and persists changes', async () => {
+  it('defaults inboxView to focused and unreadCountsMainListOnly off and persists changes', async () => {
     const { client } = show()
-    const focused = await screen.findByRole('switch', { name: '启用聚焦收件箱' })
+    const viewGroup = await screen.findByRole('radiogroup', { name: '默认收件箱视图' })
+    const focused = within(viewGroup).getByRole('radio', { name: /聚焦列表/ })
+    const simple = within(viewGroup).getByRole('radio', { name: /简洁列表/ })
     const mainOnly = screen.getByRole('switch', { name: '未读计数仅统计主列表' })
-    await waitFor(() => expect(focused).not.toBeDisabled())
+    await waitFor(() => expect(focused).not.toHaveAttribute('aria-disabled', 'true'))
     expect(focused).toBeChecked()
+    expect(simple).not.toBeChecked()
     expect(mainOnly).not.toBeChecked()
 
-    await userEvent.click(focused)
-    await waitFor(() => expect(focused).not.toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, focusedInbox: false } })
+    await userEvent.click(simple)
+    await waitFor(() => expect(simple).toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, inboxView: 'simple' } })
 
     await userEvent.click(mainOnly)
     await waitFor(() => expect(mainOnly).toBeChecked())
     expect(client.updateSettings).toHaveBeenLastCalledWith({
-      mail: { ...DEFAULT_MAIL_SETTINGS, focusedInbox: false, unreadCountsMainListOnly: true },
+      mail: { ...DEFAULT_MAIL_SETTINGS, inboxView: 'simple', unreadCountsMainListOnly: true },
     })
   })
 
@@ -171,8 +174,9 @@ describe('receiving settings', () => {
     client.getSettings.mockRejectedValueOnce(new Error('disk offline'))
     show(client)
     expect(await screen.findByText('无法读取设置')).toBeInTheDocument()
-    expect(screen.queryByRole('switch', { name: '启用聚焦收件箱' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup', { name: '默认收件箱视图' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '重试' }))
-    expect(await screen.findByRole('switch', { name: '启用聚焦收件箱' })).toBeChecked()
+    const viewGroup = await screen.findByRole('radiogroup', { name: '默认收件箱视图' })
+    expect(within(viewGroup).getByRole('radio', { name: /聚焦列表/ })).toBeChecked()
   })
 })

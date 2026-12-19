@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
+                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -2665,11 +2665,12 @@ fn mark_read_on_archive_or_delete_defaults_off_repairs_invalid_values_and_persis
 }
 
 #[test]
-fn focused_inbox_and_unread_count_scope_defaults_repair_and_persist() {
+fn inbox_view_and_unread_count_scope_defaults_migrate_repair_and_persist() {
     let defaults = MailSettings::default();
-    assert!(defaults.focused_inbox);
+    assert_eq!(defaults.inbox_view, InboxView::Focused);
     assert!(!defaults.unread_counts_main_list_only);
 
+    // Invalid values fall back to defaults.
     let directory = TempDir::new().unwrap();
     fs::write(
         directory.path().join(SETTINGS_FILE_NAME),
@@ -2677,7 +2678,7 @@ fn focused_inbox_and_unread_count_scope_defaults_repair_and_persist() {
             "version": 1,
             "settings": {
                 "mail": {
-                    "focusedInbox": "not-a-bool",
+                    "inboxView": "unknown-view",
                     "unreadCountsMainListOnly": 123
                 }
             }
@@ -2689,29 +2690,107 @@ fn focused_inbox_and_unread_count_scope_defaults_repair_and_persist() {
         .unwrap()
         .get()
         .unwrap();
-    assert!(repaired.settings.mail.focused_inbox);
+    assert_eq!(repaired.settings.mail.inbox_view, InboxView::Focused);
     assert!(!repaired.settings.mail.unread_counts_main_list_only);
+
+    // Legacy `focusedInbox: false` without `inboxView` migrates to `InboxView::Simple`.
+    let legacy_simple = TempDir::new().unwrap();
+    fs::write(
+        legacy_simple.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "mail": {
+                    "focusedInbox": false
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let migrated = SettingsStore::open(legacy_simple.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(migrated.settings.mail.inbox_view, InboxView::Simple);
+
+    // Invalid legacy `focusedInbox` falls back to default `InboxView::Focused`.
+    let legacy_bad = TempDir::new().unwrap();
+    fs::write(
+        legacy_bad.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "mail": {
+                    "focusedInbox": "not-a-bool"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        SettingsStore::open(legacy_bad.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .inbox_view,
+        InboxView::Focused
+    );
+
+    // Explicit `inboxView` takes precedence over legacy `focusedInbox`.
+    let explicit = TempDir::new().unwrap();
+    fs::write(
+        explicit.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "mail": {
+                    "inboxView": "focused",
+                    "focusedInbox": false
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        SettingsStore::open(explicit.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .inbox_view,
+        InboxView::Focused
+    );
 
     let store = SettingsStore::open(directory.path()).unwrap();
     let updated = store
         .patch(SettingsPatch {
             mail: Some(MailSettings {
-                focused_inbox: false,
+                inbox_view: InboxView::Simple,
                 unread_counts_main_list_only: true,
                 ..MailSettings::default()
             }),
             ..Default::default()
         })
         .unwrap();
-    assert!(!updated.settings.mail.focused_inbox);
+    assert_eq!(updated.settings.mail.inbox_view, InboxView::Simple);
     assert!(updated.settings.mail.unread_counts_main_list_only);
 
     let reloaded = SettingsStore::open(directory.path())
         .unwrap()
         .get()
         .unwrap();
-    assert!(!reloaded.settings.mail.focused_inbox);
+    assert_eq!(reloaded.settings.mail.inbox_view, InboxView::Simple);
     assert!(reloaded.settings.mail.unread_counts_main_list_only);
+
+    let serialized = serde_json::to_value(&reloaded).unwrap();
+    assert_eq!(serialized["settings"]["mail"]["inboxView"], "simple");
+    assert!(serialized["settings"]["mail"].get("focusedInbox").is_none());
 }
 
 #[test]

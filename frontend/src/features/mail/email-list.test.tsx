@@ -332,7 +332,7 @@ describe('which mailbox a message belongs to', () => {
       <EmailList
         title="收件箱"
         account={outlook}
-        focusedInboxControl={{ enabled: true, onChange: vi.fn() }}
+        inboxViewControl={{ value: 'focused', onChange: vi.fn() }}
         emails={[email('a')]}
         accounts={null}
         loading={false}
@@ -1040,10 +1040,11 @@ describe('focused inbox category rows, mode switcher, and category sub-view', ()
     expect(onSelect).not.toHaveBeenCalled()
   })
 
-  it('switches between Focused Inbox and Classic list from the Inbox header dropdown', async () => {
+  it('switches between Focused List and Simple List from the Inbox header preview popover', async () => {
     const { default: userEvent } = await import('@testing-library/user-event')
     const user = userEvent.setup()
     const onChange = vi.fn()
+    const onOpenSettings = vi.fn()
     render(
       <EmailList
         title="收件箱"
@@ -1061,7 +1062,7 @@ describe('focused inbox category rows, mode switcher, and category sub-view', ()
         search=""
         selectedId={null}
         previewLines="one"
-        focusedInboxControl={{ enabled: true, onChange }}
+        inboxViewControl={{ value: 'focused', onChange, onOpenSettings }}
         onFilterChange={vi.fn()}
         onSelect={vi.fn()}
         onLoadMore={vi.fn()}
@@ -1074,10 +1075,16 @@ describe('focused inbox category rows, mode switcher, and category sub-view', ()
     expect(trigger).not.toHaveClass('-ml-1.5', 'max-w-full')
     expect(trigger.querySelector('h1')).toBeNull()
     await user.click(trigger)
-    const menu = await screen.findByRole('menu')
-    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['聚焦收件箱', '简洁列表'])
-    await user.click(within(menu).getByRole('menuitem', { name: '简洁列表' }))
-    expect(onChange).toHaveBeenCalledWith(false)
+    const group = await screen.findByRole('radiogroup', { name: '选择您的收件箱视图' })
+    const focusedOption = within(group).getByRole('radio', { name: /聚焦列表/ })
+    const simpleOption = within(group).getByRole('radio', { name: /简洁列表/ })
+    expect(focusedOption).toBeChecked()
+    expect(simpleOption).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: '打开收件箱视图设置' }))
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+    await user.click(trigger)
+    await user.click(within(await screen.findByRole('radiogroup', { name: '选择您的收件箱视图' })).getByRole('radio', { name: /简洁列表/ }))
+    expect(onChange).toHaveBeenCalledWith('simple')
   })
 
   it('shows back button, mark-all-read, and archive-all in the category sub-view header', async () => {

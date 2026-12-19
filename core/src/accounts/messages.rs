@@ -312,6 +312,7 @@ impl AccountService {
             .conversation_page_snapshot(email_id, after, limit)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn sync_folders(
         &self,
         account_id: &str,

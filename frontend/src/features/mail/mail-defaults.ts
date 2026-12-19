@@ -10,6 +10,6 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   swipeRight: 'read',
   autoMarkAsRead: true,
   markReadOnArchiveOrDelete: false,
-  focusedInbox: true,
+  inboxView: 'focused',
   unreadCountsMainListOnly: false,
 }

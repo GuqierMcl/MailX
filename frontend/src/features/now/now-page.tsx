@@ -200,7 +200,8 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
     ...priorityItems,
     ...(unreadList.data?.pages[0]?.items ?? []).filter((email) => !priorityIds.has(email.id)),
   ].slice(0, UNREAD_ROWS)
-  const focusedInboxOn = settings.data?.settings.mail.focusedInbox ?? true
+  const inboxView = settings.data?.settings.mail.inboxView ?? 'focused'
+  const focusedInboxOn = inboxView === 'focused'
   const inboxRows = focusedInboxOn && data?.focusedUnread !== undefined ? data.focusedUnread : unreadRows
   const categoryUnread = focusedInboxOn ? data?.categoryUnread : undefined
   const starredUnread = data?.starredUnread ?? 0

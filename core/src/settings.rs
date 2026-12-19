@@ -1662,6 +1662,17 @@ pub enum SwipeAction {
     AiTranslate,
 }
 
+/// Inbox list presentation mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum InboxView {
+    /// Fold Notifications and Newsletters into summary rows beneath main-list mail.
+    #[default]
+    Focused,
+    /// Show every inbox message in a single chronological list.
+    Simple,
+}
+
 /// Optional mail-workflow enhancements, independent of notification delivery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -1686,9 +1697,10 @@ pub struct MailSettings {
     pub auto_mark_as_read: bool,
     /// Automatically mark unread messages as read when archived locally or moved to Trash.
     pub mark_read_on_archive_or_delete: bool,
-    /// Fold Notifications and Newsletters into summary rows in Inbox views.
-    #[ts(as = "Option<bool>", optional)]
-    pub focused_inbox: bool,
+    /// Inbox list presentation mode (`focused`, `simple`).
+    #[serde(default)]
+    #[ts(as = "Option<InboxView>", optional)]
+    pub inbox_view: InboxView,
     /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
     #[ts(as = "Option<bool>", optional)]
     pub unread_counts_main_list_only: bool,
@@ -1706,7 +1718,7 @@ impl Default for MailSettings {
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
             mark_read_on_archive_or_delete: false,
-            focused_inbox: true,
+            inbox_view: InboxView::default(),
             unread_counts_main_list_only: false,
         }
     }
@@ -2762,13 +2774,27 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "trashVerificationMailAfterCopy",
                     "autoMarkAsRead",
                     "markReadOnArchiveOrDelete",
-                    "focusedInbox",
                     "unreadCountsMainListOnly",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);
                     }
                 }
+                if mail.get("inboxView").is_some_and(|value| {
+                    serde_json::from_value::<InboxView>(value.clone()).is_err()
+                }) {
+                    mail.remove("inboxView");
+                }
+                // Migrate legacy settings files that persisted `focusedInbox: false` before `inboxView` existed.
+                if !mail.contains_key("inboxView")
+                    && mail
+                        .get("focusedInbox")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(false)
+                {
+                    mail.insert("inboxView".into(), serde_json::json!("simple"));
+                }
+                mail.remove("focusedInbox");
                 for key in ["swipeLeft", "swipeRight"] {
                     if mail.get(key).is_some_and(|value| {
                         serde_json::from_value::<SwipeAction>(value.clone()).is_err()

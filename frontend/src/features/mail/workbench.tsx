@@ -687,7 +687,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const inboxView = baseInboxView && !contactView
   const activeCategoryView = baseInboxView ? categoryView : null
   const showingCategoryList = inboxView ? categoryView : null
-  const focusedInboxSetting = settingsQuery.data?.settings.mail.focusedInbox ?? true
+  const inboxViewSetting = settingsQuery.data?.settings.mail.inboxView ?? 'focused'
+  const focusedInboxSetting = inboxViewSetting === 'focused'
   const prevFocusedInboxRef = useRef(focusedInboxSetting)
   useEffect(() => {
     if (prevFocusedInboxRef.current && !focusedInboxSetting) {
@@ -2914,15 +2915,16 @@ export function Workbench({ client }: { client: MailxClient }) {
                   })
                 },
               } : undefined}
-              focusedInboxControl={inboxView && !showingCategoryList && !globalSearchActive ? {
-                enabled: focusedInboxSetting,
-                onChange: (enabled) => {
-                  updateMailSettings.mutate({ focusedInbox: enabled }, {
+              inboxViewControl={inboxView && !showingCategoryList && !globalSearchActive ? {
+                value: inboxViewSetting,
+                onChange: (inboxView) => {
+                  updateMailSettings.mutate({ inboxView }, {
                     onError: (error) => {
                       toast.error(t('settings:saveFailed'), { description: errorText(error) })
                     },
                   })
                 },
+                onOpenSettings: () => setSettings({ section: 'receiving' }),
               } : undefined}
               initialScrollTop={contactView ? undefined : restoreScroll}
               scrollRestore={contactView ? null : scrollRestore}
