@@ -3744,9 +3744,8 @@ mod tests {
     ) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-        use tokio::net::TcpListener;
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = crate::net::test_support::loopback_listener().await;
         let port = listener.local_addr().unwrap().port();
         let connections = std::sync::Arc::new(AtomicUsize::new(0));
         let count = connections.clone();
