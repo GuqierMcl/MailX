@@ -134,10 +134,12 @@ export function FolderOfflineDownloadDialog({
 /** Confirms deleting pinned offline bodies for one folder. */
 export function ClearFolderOfflineDialog({
   folder,
+  globalOfflineActive = false,
   onClose,
   onConfirm,
 }: {
   folder: Folder
+  globalOfflineActive?: boolean
   onClose: () => void
   onConfirm: () => Promise<void>
 }) {
@@ -165,7 +167,11 @@ export function ClearFolderOfflineDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t('mail:folderOfflineClearTitle', { name })}</DialogTitle>
-          <DialogDescription>{t('mail:folderOfflineClearDescription')}</DialogDescription>
+          <DialogDescription>
+            {globalOfflineActive
+              ? t('mail:folderOfflineClearDescriptionWithGlobal')
+              : t('mail:folderOfflineClearDescription')}
+          </DialogDescription>
         </DialogHeader>
         {error != null && <ErrorNotice message={t('mail:folderOperationFailed')} detail={errorText(error)} />}
         <DialogFooter>

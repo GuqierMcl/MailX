@@ -1673,9 +1673,14 @@ impl MailxCore {
         self.bodies.refetch(email_id).await
     }
 
-    /// Desktop and self-hosted web opt into warming body caches through the same body manager.
-    pub fn set_inbox_prefetch(&self, enabled: bool, revision: u64) -> Result<bool, AppError> {
-        self.bodies.set_prefetch_enabled(enabled, revision)
+    /// Set the global background full-message offline download window across
+    /// regular remote folders.
+    pub fn set_offline_window(
+        &self,
+        window: crate::settings::OfflineWindow,
+        revision: u64,
+    ) -> Result<bool, AppError> {
+        self.bodies.set_offline_window(window, revision)
     }
 
     /// Warm up to two nearby uncached bodies in each direction when a reusable
@@ -1686,15 +1691,6 @@ impl MailxCore {
         on_cached: impl FnMut(Vec<String>) + Send + 'static,
     ) {
         self.bodies.prefetch_neighbors(email_id, on_cached);
-    }
-
-    /// Queue a bounded inbox prefetch pass for a successfully synced account.
-    pub fn request_inbox_prefetch(
-        &self,
-        account_id: String,
-        on_cached: impl FnMut(Vec<String>) + Send + 'static,
-    ) {
-        self.bodies.prefetch_inbox(account_id, on_cached);
     }
 
     /// Blocking variant of [`Self::fetch_body`] for the shared tool layer,

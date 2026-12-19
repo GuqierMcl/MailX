@@ -1,49 +1,126 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Cancel01Icon, PauseIcon, PlayIcon, RefreshIcon } from '@hugeicons/core-free-icons'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Cancel01Icon, HardDriveDownloadIcon, PauseIcon, PlayIcon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { Account, AccountBackfillTask, BackfillControlAction } from '@/generated/accounts'
+import type {
+  Account,
+  AccountBackfillTask,
+  BackfillControlAction,
+  Folder,
+  FolderOfflineStatus,
+  OfflinePauseReason,
+} from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
+import { formatSize } from './format'
 
 const QUIET_SHOW_DELAY_MS = 1500
 const RING_RADIUS = 8
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
 
-function aggregateProgress(tasks: AccountBackfillTask[]): number {
-  let fetched = 0
-  let total = 0
-  let hasTotal = false
+type OfflineAccountTask = {
+  accountId: string
+  phase: 'downloading' | 'paused'
+  pauseReason: OfflinePauseReason | null
+  done: number
+  total: number
+  bytes: number
+  estimatedBytes: number
+  folderCount: number
+  singleFolderName: string | null
+}
+
+function groupOfflineTasks(
+  offlineStatuses: Record<string, FolderOfflineStatus> | undefined,
+  foldersById: ReadonlyMap<string, Folder>,
+): OfflineAccountTask[] {
+  if (!offlineStatuses) return []
+  const byAccount = new Map<string, FolderOfflineStatus[]>()
+  for (const status of Object.values(offlineStatuses)) {
+    if (status.phase !== 'downloading' && status.phase !== 'paused') continue
+    const list = byAccount.get(status.accountId)
+    if (list) list.push(status)
+    else byAccount.set(status.accountId, [status])
+  }
+  const tasks: OfflineAccountTask[] = []
+  for (const [accountId, entries] of byAccount) {
+    let done = 0
+    let total = 0
+    let bytes = 0
+    let estimatedBytes = 0
+    let downloading = false
+    let pauseReason: OfflinePauseReason | null = null
+    for (const entry of entries) {
+      done += entry.done
+      total += entry.total
+      bytes += entry.bytes
+      estimatedBytes += entry.estimatedBytes
+      if (entry.phase === 'downloading') downloading = true
+      if (!pauseReason && entry.pauseReason) pauseReason = entry.pauseReason
+    }
+    const singleFolderName = entries.length === 1
+      ? foldersById.get(entries[0].folderId)?.name ?? null
+      : null
+    tasks.push({
+      accountId,
+      phase: downloading ? 'downloading' : 'paused',
+      pauseReason,
+      done,
+      total,
+      bytes,
+      estimatedBytes,
+      folderCount: entries.length,
+      singleFolderName,
+    })
+  }
+  return tasks
+}
+
+function aggregateProgress(
+  tasks: AccountBackfillTask[],
+  offlineTasks: OfflineAccountTask[],
+): number {
+  const ratios: number[] = []
   for (const task of tasks) {
     if (task.total !== null && task.total > 0) {
-      hasTotal = true
-      fetched += Math.min(task.fetched, task.total)
-      total += task.total
+      ratios.push(Math.min(1, task.fetched / task.total))
     }
   }
-  if (!hasTotal || total <= 0) return 0.25
-  return Math.max(0.08, Math.min(1, fetched / total))
+  for (const task of offlineTasks) {
+    if (task.total > 0) {
+      ratios.push(Math.min(1, task.done / task.total))
+    }
+  }
+  if (ratios.length === 0) return 0.25
+  const average = ratios.reduce((sum, r) => sum + r, 0) / ratios.length
+  return Math.max(0.08, Math.min(1, average))
 }
 
 /**
- * Quiet title-bar button for background historical backfill tasks.
- * Hidden when no backfill is active, delayed for quick running tasks, and
- * rendered with a static progress ring (never a spinning indicator).
+ * Quiet title-bar button for background header backfill and offline message
+ * downloads. Hidden when idle, delayed for quick running tasks, and rendered
+ * with a static progress ring (never a spinning indicator).
  */
 export function SyncTasksButton({
   client,
   accounts,
+  folders = [],
   tasks,
+  offlineStatuses,
   onTasksChange,
+  onOpenOfflineStorage,
 }: {
   client: MailxClient
   accounts: Account[]
+  folders?: Folder[]
   tasks: AccountBackfillTask[]
+  offlineStatuses?: Record<string, FolderOfflineStatus>
   onTasksChange: (tasks: AccountBackfillTask[]) => void
+  onOpenOfflineStorage?: () => void
 }) {
   const { t } = useTranslation('mail')
   const [open, setOpen] = useState(false)
@@ -51,23 +128,36 @@ export function SyncTasksButton({
   const [busyAccountId, setBusyAccountId] = useState<string | null>(null)
   const [controlError, setControlError] = useState<string | null>(null)
 
-  const hasUrgent = tasks.some((task) => task.phase === 'paused' || task.phase === 'failed')
+  const foldersById = useMemo(
+    () => new Map(folders.map((folder) => [folder.id, folder])),
+    [folders],
+  )
+  const offlineTasks = useMemo(
+    () => groupOfflineTasks(offlineStatuses, foldersById),
+    [offlineStatuses, foldersById],
+  )
 
-  if (tasks.length === 0) {
+  const activeCount = tasks.length + offlineTasks.length
+  const hasFailed = tasks.some((task) => task.phase === 'failed')
+  const hasPaused = tasks.some((task) => task.phase === 'paused')
+    || offlineTasks.some((task) => task.phase === 'paused')
+  const hasUrgent = hasFailed || hasPaused
+
+  if (activeCount === 0) {
     if (open) setOpen(false)
     if (delayElapsed) setDelayElapsed(false)
     if (controlError !== null) setControlError(null)
   }
 
   useEffect(() => {
-    if (tasks.length === 0 || hasUrgent || open || delayElapsed) return
+    if (activeCount === 0 || hasUrgent || open || delayElapsed) return
     const timer = setTimeout(() => {
       setDelayElapsed(true)
     }, QUIET_SHOW_DELAY_MS)
     return () => {
       clearTimeout(timer)
     }
-  }, [tasks.length, hasUrgent, open, delayElapsed])
+  }, [activeCount, hasUrgent, open, delayElapsed])
 
   const control = useCallback((accountId: string, action: BackfillControlAction) => {
     setControlError(null)
@@ -84,12 +174,10 @@ export function SyncTasksButton({
     })
   }, [client, onTasksChange])
 
-  const visible = tasks.length > 0 && (hasUrgent || open || delayElapsed)
+  const visible = activeCount > 0 && (hasUrgent || open || delayElapsed)
 
-  const hasFailed = tasks.some((task) => task.phase === 'failed')
-  const hasPaused = tasks.some((task) => task.phase === 'paused')
   const dot = hasFailed ? 'bg-destructive' : hasPaused ? 'bg-amber-500' : null
-  const fraction = aggregateProgress(tasks)
+  const fraction = aggregateProgress(tasks, offlineTasks)
   const offset = RING_CIRCUMFERENCE * (1 - fraction)
   const accountNames = new Map(accounts.map((account) => [account.id, account.displayName]))
 
@@ -192,20 +280,25 @@ export function SyncTasksButton({
                   ? RefreshIcon
                   : PlayIcon
               return (
-                <div key={task.accountId} className="flex flex-col gap-1 py-1.5 first:pt-0 last:pb-0">
+                <div key={`backfill:${task.accountId}`} className="flex flex-col gap-1 py-1.5 first:pt-0 last:pb-0">
                   <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <span className="truncate text-xs font-medium text-foreground">{title}</span>
-                      {task.phase === 'paused' && (
-                        <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">
-                          {t('syncTaskPaused')}
-                        </span>
-                      )}
-                      {task.phase === 'failed' && (
-                        <span className="shrink-0 text-[11px] text-destructive">
-                          {t('syncTaskFailed')}
-                        </span>
-                      )}
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-xs font-medium text-foreground">{title}</span>
+                        {task.phase === 'paused' && (
+                          <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">
+                            {t('syncTaskPaused')}
+                          </span>
+                        )}
+                        {task.phase === 'failed' && (
+                          <span className="shrink-0 text-[11px] text-destructive">
+                            {t('syncTaskFailed')}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] leading-tight text-muted-foreground">
+                        {t('syncTaskKindBackfill')}
+                      </span>
                     </div>
                     <div className="flex shrink-0 items-center gap-0.5">
                       <Tooltip>
@@ -262,10 +355,87 @@ export function SyncTasksButton({
                 </div>
               )
             })}
+            {offlineTasks.map((task) => {
+              const accountName = accountNames.get(task.accountId) ?? task.accountId
+              const title = task.singleFolderName
+                ? t('syncTaskFolder', { account: accountName, folder: task.singleFolderName })
+                : accountName
+              const ratio = task.total > 0
+                ? Math.min(100, Math.round((task.done / task.total) * 100))
+                : null
+              const pauseText = (() => {
+                switch (task.pauseReason) {
+                  case 'syncPaused': return t('folderOfflinePausedSync')
+                  case 'network': return t('folderOfflinePausedNetwork')
+                  case 'authentication': return t('folderOfflinePausedAuth')
+                  case 'providerPolicy': return t('folderOfflinePausedPolicy')
+                  case 'protocol': return t('folderOfflinePausedProtocol')
+                  case 'storage': return t('folderOfflinePausedStorage')
+                  default: return null
+                }
+              })()
+              return (
+                <div key={`offline:${task.accountId}`} className="flex flex-col gap-1 py-1.5 first:pt-0 last:pb-0">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-xs font-medium text-foreground">{title}</span>
+                        {task.phase === 'paused' && (
+                          <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">
+                            {t('syncTaskPaused')}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] leading-tight text-muted-foreground">
+                        {task.folderCount > 1
+                          ? t('syncTaskKindOfflineFolders', { count: task.folderCount })
+                          : t('syncTaskKindOffline')}
+                      </span>
+                    </div>
+                  </div>
+                  {ratio !== null && (
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full bg-primary transition-[width] duration-300"
+                        style={{ width: `${ratio}%` }}
+                      />
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2 text-[11px] leading-tight text-muted-foreground tabular-nums">
+                    <span className="truncate">
+                      {t('syncTaskOfflineCount', { done: task.done, total: task.total })}
+                    </span>
+                    <span className="shrink-0">{formatSize(task.bytes)}</span>
+                  </div>
+                  {task.phase === 'paused' && pauseText && (
+                    <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">{pauseText}</p>
+                  )}
+                </div>
+              )
+            })}
           </div>
-          <p className="border-t border-border/50 pt-1.5 text-[11px] leading-tight text-muted-foreground">
-            {t('syncTaskCancelHint')}
-          </p>
+          <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-1.5">
+            {tasks.length > 0 ? (
+              <p className="min-w-0 flex-1 text-[11px] leading-tight text-muted-foreground">
+                {t('syncTaskCancelHint')}
+              </p>
+            ) : <span />}
+            {onOpenOfflineStorage && offlineTasks.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+                onClick={() => {
+                  setOpen(false)
+                  onOpenOfflineStorage()
+                }}
+              >
+                <HugeiconsIcon icon={HardDriveDownloadIcon} className="size-3" />
+                {t('syncTaskOpenOfflineStorage')}
+              </Button>
+            )}
+          </div>
         </PopoverContent>
       </Popover>
     </TitleBarActions>

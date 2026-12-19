@@ -20,7 +20,7 @@ use mailx_core::secrets::SecretStore;
 use mailx_core::tools::{ToolAudit, ToolCallRecord, Tools};
 use mailx_core::{
     AiService, AppError, Assistant, CoreEvent, ErrorCode, Events, MailxCore, SettingsSnapshot,
-    SettingsStore, SupportedLocale, SyncPhase,
+    SettingsStore, SupportedLocale,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -207,23 +207,6 @@ impl UserRuntime {
                 event: event_name.to_owned(),
                 data,
             });
-        }
-    }
-
-    fn request_inbox_prefetch(self: &Arc<Self>, account: String) {
-        let runtime = Arc::downgrade(self);
-        self.core.request_inbox_prefetch(account, move |ids| {
-            if let Some(runtime) = runtime.upgrade() {
-                runtime.emit_sse("mailx://inbox-bodies-cached", serde_json::json!(ids));
-            }
-        });
-    }
-
-    pub fn start_synced_inbox_prefetch(self: &Arc<Self>) {
-        for state in self.core.sync_states() {
-            if state.phase == SyncPhase::Idle && state.last_synced_at.is_some() {
-                self.request_inbox_prefetch(state.account_id);
-            }
         }
     }
 
@@ -492,15 +475,7 @@ impl TenantManager {
             let seq_for_events = Arc::clone(&sse_seq);
             let body_for_events = Arc::clone(&body_store);
             let runtime_slot = Arc::new(OnceLock::<Weak<UserRuntime>>::new());
-            let runtime_for_events = runtime_slot.clone();
             let events: Events = Arc::new(move |event: &CoreEvent| {
-                if let CoreEvent::Sync(state) = event
-                    && state.phase == SyncPhase::Idle
-                    && state.last_synced_at.is_some()
-                    && let Some(runtime) = runtime_for_events.get().and_then(Weak::upgrade)
-                {
-                    runtime.request_inbox_prefetch(state.account_id.clone());
-                }
                 if let CoreEvent::AccountRemoved(removed) = event {
                     body_for_events.revoke_account(&removed.account_id);
                 }
@@ -527,8 +502,7 @@ impl TenantManager {
                     snap.settings.mail.unread_counts_main_list_only,
                 );
                 let _ = core.set_sync_window(snap.settings.mail.sync_window);
-                let _ = core
-                    .set_inbox_prefetch(snap.settings.mail.prefetch_inbox_bodies, snap.revision);
+                let _ = core.set_offline_window(snap.settings.mail.offline_window, snap.revision);
             }
 
             let inline_draft_ref = Arc::new(Mutex::new(None::<Uuid>));
@@ -557,7 +531,6 @@ impl TenantManager {
                 last_active: AtomicI64::new(Utc::now().timestamp()),
             });
             let _ = runtime_slot.set(Arc::downgrade(&runtime));
-            runtime.start_synced_inbox_prefetch();
             Ok(runtime)
         })
         .await

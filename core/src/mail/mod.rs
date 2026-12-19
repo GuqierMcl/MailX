@@ -56,6 +56,19 @@ impl FolderRole {
             Self::Other => "other",
         }
     }
+
+    pub const fn from_db_str(value: &str) -> Option<Self> {
+        match value.as_bytes() {
+            b"inbox" => Some(Self::Inbox),
+            b"sent" => Some(Self::Sent),
+            b"drafts" => Some(Self::Drafts),
+            b"archive" => Some(Self::Archive),
+            b"junk" => Some(Self::Junk),
+            b"trash" => Some(Self::Trash),
+            b"other" => Some(Self::Other),
+            _ => None,
+        }
+    }
 }
 
 /// Scope for marking cached unread messages read in a single atomic operation.
@@ -248,6 +261,12 @@ pub struct FolderOfflineStatus {
     pub folder_id: String,
     pub account_id: String,
     pub keep_offline: bool,
+    /// True when this folder is only participating because of the global
+    /// `offlineWindow` setting (not an explicit per-folder `keep_offline` or
+    /// one-shot download). Hidden from the sidebar folder tree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub window_only: bool,
     pub phase: FolderOfflinePhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -278,6 +297,10 @@ pub struct FolderOfflineStatus {
 pub struct OfflineDownload {
     pub account_id: String,
     pub folders: Vec<FolderOfflineStatus>,
+    /// Message IDs newly cached/pinned since the previous event for this account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub cached_email_ids: Vec<String>,
 }
 
 /// Offline storage used by one folder, listed in settings.
