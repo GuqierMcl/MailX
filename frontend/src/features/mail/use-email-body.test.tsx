@@ -7,7 +7,7 @@ import { exampleAccount, exampleSyncState, testClient } from '@/features/account
 import { createQueryClient, mailKeys } from '@/lib/query-client'
 import type { MailxClient } from '@/lib/mailx-client'
 import { clearRemovedAccount } from './account-removal'
-import { BODY_AUTO_RETRY_COOLDOWN_MS, bodyIdentity, canRefetchEmailBody, useConversationCardBody, useEmailBody } from './use-email-body'
+import { BODY_AUTO_RETRY_COOLDOWN_MS, bodyIdentity, canRefetchEmailBody, useConversationCardBody, useEmailBody, usePrefetchEmail } from './use-email-body'
 import { createBodyDownloadQueue } from './body-download-queue'
 
 const account = exampleAccount()
@@ -132,6 +132,25 @@ describe('on-demand body queries', () => {
     expect(result.current.email).toBeNull()
     expect(client.getEmail).not.toHaveBeenCalled()
     expect(client.warmBodySession).not.toHaveBeenCalled()
+  })
+
+  it('opens a prefetched message from the cache without reading it again', async () => {
+    const { client, wrapper } = setup()
+    client.getEmail.mockImplementation(async (id) => mail(id, true))
+    const { result } = renderHook(() => {
+      const prefetch = usePrefetchEmail(client, [account], { [account.id]: state })
+      return { prefetch }
+    }, { wrapper })
+    await act(async () => { result.current.prefetch({ id: 'one', accountId: account.id }) })
+    await waitFor(() => expect(client.getEmail).toHaveBeenCalledTimes(1))
+    // A message of an unknown account is not read.
+    await act(async () => { result.current.prefetch({ id: 'other', accountId: 'gone' }) })
+    expect(client.getEmail).toHaveBeenCalledTimes(1)
+
+    const opened = renderHook(() => useEmailBody(client, { id: 'one', accountId: account.id }, [account], { [account.id]: state }), { wrapper })
+    expect(opened.result.current.email?.body?.text).toBe('cached text')
+    expect(client.getEmail).toHaveBeenCalledTimes(1)
+    expect(client.fetchBody).not.toHaveBeenCalled()
   })
 
   it('hints a connection warm-up only once the opened body is ready, never for a local copy', async () => {

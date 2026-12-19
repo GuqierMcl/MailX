@@ -55,6 +55,23 @@ describe('body connection warm-up on hover', () => {
     expect(warm).not.toHaveBeenCalled()
   })
 
+  it('prefetches any rested row but warms a connection only for a missing body', () => {
+    const warm = vi.fn()
+    const prefetch = vi.fn()
+    const { result } = renderHook(() => useBodyWarmup(warm, prefetch))
+    const ready = row('ready', 'ready')
+    act(() => { result.current.hover(ready) })
+    act(() => { vi.advanceTimersByTime(BODY_WARMUP_HOVER_MS) })
+    expect(prefetch).toHaveBeenCalledExactlyOnceWith(ready)
+    expect(warm).not.toHaveBeenCalled()
+
+    const missing = row('missing')
+    act(() => { result.current.hover(missing) })
+    act(() => { vi.advanceTimersByTime(BODY_WARMUP_HOVER_MS) })
+    expect(prefetch).toHaveBeenLastCalledWith(missing)
+    expect(warm).toHaveBeenCalledExactlyOnceWith('missing')
+  })
+
   it('keeps stable handlers across renders and stops on unmount', () => {
     const warm = vi.fn()
     const { result, rerender, unmount } = renderHook(({ handler }) => useBodyWarmup(handler), { initialProps: { handler: warm } })

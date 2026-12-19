@@ -187,8 +187,10 @@ struct Document {
     translation: Option<(String, bool)>,
     /// L1 action items bound strictly to this document's lifetime.
     actions: Arc<Mutex<Vec<DetectedActionItem>>>,
-    /// Set once the document itself has been served. An iframe also fires
-    /// `load` for a WebView error page, so the UI asks this to tell them apart.
+    /// Whether the latest request for the document itself was served. An
+    /// iframe also fires `load` for a WebView error page, so the UI asks this
+    /// to tell them apart. Each request clears it first, so a reused token
+    /// whose reload fails is not reported as delivered.
     delivered: Arc<AtomicBool>,
 }
 
@@ -942,6 +944,7 @@ impl BodyProtocol {
                 bilingual,
             } => {
                 let document = self.resolve(&id, &token)?;
+                document.delivered.store(false, Ordering::SeqCst);
                 let allow_remote = document.remote_images;
                 let html = document.binding.document(core).await?;
                 self.resolve(&id, &token)?;

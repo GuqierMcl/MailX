@@ -29,10 +29,44 @@ function hasControlChar(value: string): boolean {
 
 const bodyHeightCaches = new WeakMap<object, Map<string, number>>()
 
+/**
+ * Measured heights also live here, so a message reopened after a restart is
+ * shown at its last height at once instead of behind a mask while it is
+ * measured again. Keys hold only opaque message ids and the variant.
+ */
+const HEIGHT_STORAGE_KEY = 'mailx.bodyHeights.v1'
+const MAX_STORED_KEY_LENGTH = 256
+
+function storedHeights(): Map<string, number> {
+  const heights = new Map<string, number>()
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(HEIGHT_STORAGE_KEY) ?? '[]')
+    if (!Array.isArray(value)) return heights
+    for (const entry of value.slice(-MAX_HEIGHT_CACHE_ENTRIES)) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue
+      const [key, height] = entry as unknown[]
+      if (typeof key !== 'string' || key.length === 0 || key.length > MAX_STORED_KEY_LENGTH || hasControlChar(key)) continue
+      if (typeof height !== 'number' || !Number.isFinite(height) || height < MIN_AUTO_HEIGHT || height > MAX_AUTO_HEIGHT) continue
+      heights.set(key, Math.ceil(height))
+    }
+  } catch {
+    // Unreadable or unavailable storage: start with nothing remembered.
+  }
+  return heights
+}
+
+function storeHeights(heights: Map<string, number>) {
+  try {
+    localStorage.setItem(HEIGHT_STORAGE_KEY, JSON.stringify([...heights]))
+  } catch {
+    // Full or unavailable storage: keep remembering in memory only.
+  }
+}
+
 function cacheForClient(client: object): Map<string, number> {
   let cache = bodyHeightCaches.get(client)
   if (!cache) {
-    cache = new Map<string, number>()
+    cache = storedHeights()
     bodyHeightCaches.set(client, cache)
   }
   return cache
@@ -43,8 +77,7 @@ export function bodyHeightCacheKey(emailId: string, translation?: string, biling
 }
 
 export function getCachedBodyHeight(client: object, key: string): number | null {
-  const cache = bodyHeightCaches.get(client)
-  if (!cache) return null
+  const cache = cacheForClient(client)
   const cached = cache.get(key)
   if (cached === undefined) return null
   // Refresh LRU order.
@@ -57,6 +90,7 @@ export function rememberBodyHeight(client: object, key: string, height: number):
   if (!Number.isFinite(height) || height < MIN_AUTO_HEIGHT) return
   const cache = cacheForClient(client)
   const normalized = Math.min(MAX_AUTO_HEIGHT, Math.ceil(height))
+  const unchanged = cache.get(key) === normalized
   if (cache.has(key)) cache.delete(key)
   cache.set(key, normalized)
   while (cache.size > MAX_HEIGHT_CACHE_ENTRIES) {
@@ -64,6 +98,7 @@ export function rememberBodyHeight(client: object, key: string, height: number):
     if (oldest === undefined) break
     cache.delete(oldest)
   }
+  if (!unchanged && key.length <= MAX_STORED_KEY_LENGTH) storeHeights(cache)
 }
 
 export function clearBodyHeightCache(client: object): void {
