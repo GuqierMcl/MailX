@@ -54,6 +54,10 @@ With local sign-in enabled, enter the one-time token on the workspace setup page
 | `MAILX_MCP_OAUTH_DCR_ENABLED`, `MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` | DCR is off by default. Enabling it requires remote MCP, built-in OAuth and a nonempty comma-separated list of exact callback hosts. |
 | `MAILX_ALLOWED_PRIVATE_HOSTS`, `MAILX_ALLOW_PRIVATE_OUTBOUND` | Exact hostnames or IPs allowed to reach private addresses, and a broad private-network opt-in. Default to an empty list and `false`. Link-local and known EC2 IPv6 metadata addresses remain blocked. |
 | `MAILX_ALLOW_CUSTOM_PROXIES` | Defaults to `false`. Enable it for trusted SOCKS5 or HTTP CONNECT proxies configured on the relevant account or service. A private proxy also needs a private host exception. |
+| `MAILX_BRAND_NAME`, `MAILX_APP_TITLE`, `MAILX_APP_DESCRIPTION` | Optional instance brand name (shown on sign-in, OAuth consent, the browser title bar, and TOTP issuer labels), document title (defaults to the brand name), and meta description. |
+| `MAILX_CUSTOM_STATIC_DIR` | Optional read-only directory served under `/custom/*` on the main origin (mount as `:ro` in containers) for same-origin icons and social preview images. |
+| `MAILX_CUSTOM_ICON_URL`, `MAILX_CUSTOM_ICON_DARK_URL`, `MAILX_CUSTOM_APPLE_TOUCH_ICON_URL`, `MAILX_CUSTOM_OG_IMAGE_URL` | Optional same-origin `/custom/*` image paths (such as `/custom/icon.webp`); require `MAILX_CUSTOM_STATIC_DIR` and receive automatic `?v=` content-hash query strings at startup for immutable caching. |
+| `MAILX_CUSTOM_LAUNCHER_LINKS` | Optional JSON array of up to 12 suite navigation links (`name`, `url`, and optional `description` / `descriptionEn`; `url` restricted to HTTPS or loopback), rendered as an app switcher on sign-in and in the browser title bar. |
 
 ### Enable optional access
 

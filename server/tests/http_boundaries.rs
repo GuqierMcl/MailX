@@ -699,3 +699,186 @@ async fn oidc_callback_only_clears_tx_cookie_when_bound_state_is_consumed() {
         "upstream error with matching browser cookie must consume bound state"
     );
 }
+
+#[tokio::test]
+async fn declarative_web_branding_serves_versioned_custom_assets_without_js_injection_or_body_leak()
+{
+    let data = tempfile::tempdir().expect("temp data dir");
+    let static_dir = tempfile::tempdir().expect("temp static dir");
+    let custom_dir = tempfile::tempdir().expect("temp custom dir");
+
+    std::fs::write(
+        static_dir.path().join("index.html"),
+        "<!doctype html>\n<html>\n  <head>\n    <link rel=\"icon\" href=\"/favicon.ico\" />\n    <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon.png\" />\n    <title>MailX</title>\n  </head>\n  <body><div id=\"root\"></div></body>\n</html>",
+    )
+    .expect("base index writes");
+    std::fs::write(static_dir.path().join("boot.css"), "body{margin:0}").expect("boot.css writes");
+    std::fs::write(custom_dir.path().join("icon.webp"), b"RIFF-webp-light").expect("icon writes");
+    std::fs::write(custom_dir.path().join("icon-dark.webp"), b"RIFF-webp-dark")
+        .expect("dark icon writes");
+    std::fs::write(custom_dir.path().join("touch.png"), b"PNG-touch").expect("touch writes");
+    std::fs::write(custom_dir.path().join("og.png"), b"PNG-og").expect("og writes");
+
+    let data_dir_str = data.path().to_string_lossy().into_owned();
+    let static_dir_str = static_dir.path().to_string_lossy().into_owned();
+    let custom_dir_str = custom_dir.path().to_string_lossy().into_owned();
+    let launcher_url = concat!("ht", "tps://", "portal.example", "/apps");
+    let launcher_json = json!([
+        {
+            "name": "Portal",
+            "description": "统一门户",
+            "descriptionEn": "Suite Portal",
+            "url": launcher_url,
+        }
+    ])
+    .to_string();
+
+    let config = ServerConfig::from_lookup(|key| {
+        let value = match key {
+            "MAILX_DATA_DIR" => data_dir_str.clone(),
+            "MAILX_STATIC_DIR" => static_dir_str.clone(),
+            "MAILX_CUSTOM_STATIC_DIR" => custom_dir_str.clone(),
+            "MAILX_MASTER_KEY" => "ab".repeat(32),
+            "MAILX_PUBLIC_ORIGIN" => PUBLIC_ORIGIN.to_owned(),
+            "MAILX_BODY_ORIGIN" => BODY_ORIGIN.to_owned(),
+            "MAILX_REMOTE_MCP_ENABLED" => "true".to_owned(),
+            "MAILX_MCP_OAUTH_MODE" => "builtin".to_owned(),
+            "MAILX_BRAND_NAME" => "Acme Workspace".to_owned(),
+            "MAILX_APP_TITLE" => "Acme Mail <Cloud>".to_owned(),
+            "MAILX_APP_DESCRIPTION" => "Self-hosted \"Acme\" mail workspace".to_owned(),
+            "MAILX_CUSTOM_ICON_URL" => "/custom/icon.webp".to_owned(),
+            "MAILX_CUSTOM_ICON_DARK_URL" => "/custom/icon-dark.webp".to_owned(),
+            "MAILX_CUSTOM_APPLE_TOUCH_ICON_URL" => "/custom/touch.png".to_owned(),
+            "MAILX_CUSTOM_OG_IMAGE_URL" => "/custom/og.png".to_owned(),
+            "MAILX_CUSTOM_LAUNCHER_LINKS" => launcher_json.clone(),
+            _ => return None,
+        };
+        Some(value)
+    })
+    .expect("branded server config parses");
+
+    let state = AppState::new(config).expect("app state opens");
+    let app = mailx_server::api::router(Arc::clone(&state));
+    let body_app = mailx_server::body_server::router(Arc::clone(&state.tenants));
+
+    // 1. Session endpoint publishes declarative branding metadata with content-hashed `/custom/*` URLs.
+    let session_resp = app
+        .clone()
+        .oneshot(get("/api/v1/auth/session", None))
+        .await
+        .expect("session answers");
+    assert_eq!(session_resp.status(), StatusCode::OK);
+    let session_json = body_json(session_resp).await;
+    let branding = &session_json["data"]["branding"];
+    assert_eq!(branding["brandName"], "Acme Workspace");
+    assert_eq!(branding["appTitle"], "Acme Mail <Cloud>");
+    let versioned_icon = branding["iconUrl"]
+        .as_str()
+        .expect("versioned iconUrl present");
+    assert!(
+        versioned_icon.starts_with("/custom/icon.webp?v="),
+        "{versioned_icon}"
+    );
+    assert!(
+        branding["iconDarkUrl"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("/custom/icon-dark.webp?v="))
+    );
+    assert_eq!(branding["launcherLinks"][0]["name"], "Portal");
+    assert_eq!(
+        branding["launcherLinks"][0]["descriptionEn"],
+        "Suite Portal"
+    );
+
+    // 2. SPA entry routes (`/`, `/index.html`, `/oauth/authorize`) serve escaped branded `<head>`
+    // with `Cache-Control: no-cache` and zero injected `<script>` or `<style>` tags.
+    for spa_path in ["/", "/index.html", "/oauth/authorize"] {
+        let resp = app
+            .clone()
+            .oneshot(get(spa_path, None))
+            .await
+            .expect("spa route answers");
+        assert_eq!(resp.status(), StatusCode::OK, "{spa_path}");
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache"),
+            "{spa_path}"
+        );
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&bytes);
+        assert!(
+            html.contains("<title>Acme Mail &lt;Cloud&gt;</title>"),
+            "{html}"
+        );
+        assert!(html.contains(versioned_icon), "{html}");
+        assert!(
+            html.contains("rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/custom/touch.png?v=")
+        );
+        assert!(html.contains("property=\"og:site_name\" content=\"Acme Workspace\""));
+        assert!(!html.contains("<script"), "{html}");
+        assert!(!html.contains("<style"), "{html}");
+    }
+
+    // 3. Versioned `/custom/*?v=<hash>` assets receive `immutable` caching, unversioned `/custom/*`
+    // assets receive `stale-while-revalidate`, and missing `/custom/*` paths return 404 (never SPA HTML).
+    let custom_ver = app
+        .clone()
+        .oneshot(get(versioned_icon, None))
+        .await
+        .expect("versioned custom asset answers");
+    assert_eq!(custom_ver.status(), StatusCode::OK);
+    assert_eq!(
+        custom_ver
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("public, max-age=31536000, immutable")
+    );
+    let custom_bytes = custom_ver.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&custom_bytes[..], b"RIFF-webp-light");
+
+    let custom_unver = app
+        .clone()
+        .oneshot(get("/custom/icon.webp", None))
+        .await
+        .expect("unversioned custom asset answers");
+    assert_eq!(custom_unver.status(), StatusCode::OK);
+    assert_eq!(
+        custom_unver
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("public, max-age=3600, stale-while-revalidate=86400")
+    );
+
+    let custom_miss = app
+        .clone()
+        .oneshot(get("/custom/does-not-exist.webp", None))
+        .await
+        .expect("missing custom asset answers");
+    assert_eq!(custom_miss.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        custom_miss
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+
+    // 4. Built-in static files (`boot.css`) continue serving normally, and isolated `body_server`
+    // never exposes `/custom/*`.
+    let boot_css = app
+        .clone()
+        .oneshot(get("/boot.css", None))
+        .await
+        .expect("boot.css answers");
+    assert_eq!(boot_css.status(), StatusCode::OK);
+
+    let body_custom = body_app
+        .oneshot(get("/custom/icon.webp", None))
+        .await
+        .expect("body router answers");
+    assert_eq!(body_custom.status(), StatusCode::NOT_FOUND);
+}

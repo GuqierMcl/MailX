@@ -232,11 +232,42 @@ pub fn router(state: Arc<AppState>) -> Router {
         }
     }
 
-    let api_router = api_router
+    let mut api_router = api_router
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
         .with_state(Arc::clone(&state));
+
+    if let Some(custom_dir) = &state.config.web_branding.custom_static_dir {
+        let custom_router = Router::new()
+            .nest_service(
+                "/custom",
+                ServeDir::new(custom_dir).append_index_html_on_directories(false),
+            )
+            .layer(axum::middleware::from_fn(apply_custom_static_cache_control));
+        api_router = api_router.merge(custom_router);
+    }
+
     if let Some(static_dir) = &state.config.static_dir {
         let index_file = static_dir.join("index.html");
+        if state.branding.has_head_overrides()
+            && let Ok(base_html) = std::fs::read_to_string(&index_file)
+        {
+            let rendered =
+                crate::web_branding::render_branded_index_html(&base_html, &state.branding);
+            let index_svc = crate::web_branding::BrandedIndexService::new(rendered);
+            let api_router = api_router
+                .route_service("/", index_svc.clone())
+                .route_service("/index.html", index_svc.clone());
+            let api_router = if builtin {
+                api_router.route_service("/oauth/authorize", index_svc.clone())
+            } else {
+                api_router
+            };
+            let spa_service = ServeDir::new(static_dir)
+                .append_index_html_on_directories(false)
+                .not_found_service(index_svc);
+            return api_router.fallback_service(spa_service);
+        }
+
         let spa_service = ServeDir::new(static_dir).not_found_service(ServeFile::new(&index_file));
         let api_router = if builtin {
             api_router.route_service("/oauth/authorize", ServeFile::new(&index_file))
@@ -247,6 +278,36 @@ pub fn router(state: Arc<AppState>) -> Router {
     } else {
         api_router
     }
+}
+
+fn has_version_query_param(query: &str) -> bool {
+    url::form_urlencoded::parse(query.as_bytes()).any(|(k, v)| k == "v" && !v.is_empty())
+}
+
+async fn apply_custom_static_cache_control(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let is_read = matches!(*req.method(), Method::GET | Method::HEAD);
+    let versioned = req.uri().query().is_some_and(has_version_query_param);
+    let mut resp = next.run(req).await;
+    if is_read {
+        let value = match resp.status() {
+            StatusCode::OK | StatusCode::NOT_MODIFIED => {
+                if versioned {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "public, max-age=3600, stale-while-revalidate=86400"
+                }
+            }
+            _ => "no-cache",
+        };
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static(value),
+        );
+    }
+    resp
 }
 
 async fn not_found() -> StatusCode {
@@ -457,6 +518,7 @@ async fn build_session_dto(
         body_origin: state.config.body_origin.clone(),
         csrf_token: session.map(|s| s.csrf_token.clone()),
         user: session.map(|s| s.user.clone()),
+        branding: state.branding.dto.clone(),
     })
 }
 
@@ -728,6 +790,11 @@ async fn auth_local_setup(
     {
         return auth_err_response(e);
     }
+    let issuer_label = state
+        .branding
+        .brand_name
+        .clone()
+        .unwrap_or_else(|| "MailX".to_owned());
     let (created, totp_secret, otpauth_uri, recovery_codes) = match state
         .run_auth(move |auth| {
             auth.setup_local_admin(
@@ -735,7 +802,7 @@ async fn auth_local_setup(
                 &req.email,
                 &req.display_name,
                 &req.password,
-                "MailX",
+                &issuer_label,
             )
         })
         .await

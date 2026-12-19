@@ -1025,6 +1025,7 @@
   "webTotpSecretLabel": "TOTP Base32 secret",
   "webRecoveryCodesLabel": "Single-use recovery codes (8)",
   "webEnterMailx": "I have saved them — continue to MailX",
+  "webSuiteLauncherLabel": "Switch apps",
   "webInstanceSecurityTitle": "Instance security settings",
   "webCapabilityEnabled": "Enabled",
   "webCapabilityDisabled": "Disabled",

@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import {
   fetchAuthSession,
   loginLocalAccount,
+  resolveWebBrandName,
   setupLocalAdmin,
   subscribeWebSessionExpired,
   type AuthSessionResponse,
@@ -13,6 +14,7 @@ import {
   type WebAuthUser,
   WebAuthApiError,
 } from './auth-api'
+import { WebBrandMark, WebPublicBrandBar } from './web-branding-chrome'
 
 export function WebAuthGate({
   children,
@@ -137,9 +139,10 @@ export function WebAuthGate({
   }
 
   if (loading && !session) {
+    const initialTitle = (typeof document !== 'undefined' && document.title.trim()) || 'MailX'
     return (
       <div className="flex h-svh items-center justify-center bg-sidebar text-sm text-muted-foreground">
-        MailX…
+        {initialTitle}…
       </div>
     )
   }
@@ -203,11 +206,15 @@ export function WebAuthGate({
   const localEnabled = session?.localEnabled ?? true
   const setupRequired = session?.setupRequired ?? false
 
+  const brandName = resolveWebBrandName(session?.branding)
+
   return (
     <div className="flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground">
+      <WebPublicBrandBar branding={session?.branding} />
       <div className="flex w-full max-w-sm flex-col gap-5 rounded-xl border border-border bg-card p-6 shadow-sm">
-        <div className="flex flex-col gap-1 text-center">
-          <h1 className="text-xl font-semibold tracking-tight">MailX Cloud</h1>
+        <div className="flex flex-col items-center gap-1.5 text-center">
+          <WebBrandMark branding={session?.branding} size="lg" />
+          <h1 className="text-xl font-semibold tracking-tight">{brandName}</h1>
           <p className="text-xs text-muted-foreground">{t('webSignInSubtitle')}</p>
         </div>
 
