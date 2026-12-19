@@ -77,9 +77,9 @@ Under **Settings → Sync & Backup**, you can keep your MailX configuration in s
 
 ## Offline storage
 
-Under **Settings → Mail → Offline storage**, see how much space message bodies saved on this computer take up (content downloaded with a folder's right-click **Offline → Keep this folder offline** or **Download offline bodies now**), including total usage, message count, and usage by folder.
+Under **Settings → Mail → Offline storage**, see how much space all cached remote message bodies on this computer take up (including content cached automatically via **Download messages for offline reading** and content saved with a folder's right-click **Offline → Keep this folder offline** or **Download offline bodies now**), including total usage, message count, and usage by folder.
 
-- **Clear all offline cache**: deletes all downloaded offline bodies and turns off keep-offline for every folder to free local space; the mail itself stays in your mailbox and is not deleted.
+- **Clear all offline cache**: deletes all cached remote message bodies, turns off keep-offline for every folder, and resets **Download messages for offline reading** to **On open only** to free local space; the mail itself stays in your mailbox and is not deleted.
 - The keep-offline switches and offline cache stay on this computer and are not synced to other devices.
 
 ## OpenPGP keys

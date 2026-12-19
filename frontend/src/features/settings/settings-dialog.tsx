@@ -202,7 +202,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                 />
               )}
               {section === 'diagnostics' && supports('diagnosticLogs') && <DiagnosticsPane client={client} />}
-              {section === 'receiving' && <ReceivingPane client={client} />}
+              {section === 'receiving' && <ReceivingPane client={client} onNavigate={selectSection} />}
               {section === 'compose' && <ComposePane client={client} />}
               {section === 'contacts' && <ContactsPane client={client} initialTabRequest={contactsTabRequest} onViewContact={onViewContact} />}
               {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}

@@ -112,6 +112,7 @@ import {
   PinnedAliasDialog,
 } from './folder-dialogs'
 import { ClearFolderOfflineDialog, FolderOfflineDownloadDialog } from './folder-offline-dialogs'
+import { FolderTransferDialog, type FolderTransferRequest } from './folder-transfer-dialog'
 import { useOfflineDownload } from './use-offline-download'
 import { canManageRemoteFolders, isGmailAccount } from './folder-capabilities'
 import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions'
@@ -120,7 +121,7 @@ import { nextTagColor, TAG_COLORS } from './tag-utils'
 import { TagDialog } from './tag-dialog'
 
 /** What the right-click menu can do with a folder. */
-type FolderManageAction = 'import' | 'export' | 'newSubfolder' | 'rename' | 'delete' | 'empty'
+type FolderManageAction = 'import' | 'export' | 'backupToLocal' | 'newSubfolder' | 'rename' | 'delete' | 'empty'
 
 /** Local sidebar preference actions (pin/unpin, alias, hide/unhide, pause/resume sync). */
 type FolderPreferenceAction = 'pin' | 'unpin' | 'pinnedAlias' | 'hide' | 'unhide' | 'pauseSync' | 'resumeSync'
@@ -316,7 +317,7 @@ export function MailSidebar(props: MailSidebarProps) {
   )
 }
 
-function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
+function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false }: MailSidebarProps) {
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { activeMailDrag } = useMailDnd()
@@ -333,7 +334,9 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   const [aliasingFolder, setAliasingFolder] = useState<Folder | null>(null)
   const [offlineDialog, setOfflineDialog] = useState<{ folder: Folder; mode: 'keepOffline' | 'download'; estimate: FolderOfflineEstimate } | null>(null)
   const [clearingOfflineFolder, setClearingOfflineFolder] = useState<Folder | null>(null)
-  const offlineStatuses = useOfflineDownload(client)
+  const [transferRequest, setTransferRequest] = useState<FolderTransferRequest | null>(null)
+  const internalOfflineStatuses = useOfflineDownload(externalOfflineStatuses ? undefined : client)
+  const offlineStatuses = externalOfflineStatuses ?? internalOfflineStatuses
   const [deletingFolder, setDeletingFolder] = useState<Folder | null>(null)
   const [emptyingFolder, setEmptyingFolder] = useState<Folder | null>(null)
   const [busyFolder, setBusyFolder] = useState<string | null>(null)
@@ -391,6 +394,14 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     }
     if (action === 'empty') {
       setEmptyingFolder(folder)
+      return
+    }
+    if (action === 'backupToLocal') {
+      setTransferRequest({ kind: 'backup', folder })
+      return
+    }
+    if (action === 'export' && folder.origin === 'remote') {
+      setTransferRequest({ kind: 'export', folder })
       return
     }
     if (!client || busyFolder) return
@@ -1746,6 +1757,16 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {client && transferRequest && (
+        <FolderTransferDialog
+          key={`${transferRequest.kind}:${transferRequest.folder.id}`}
+          client={client}
+          request={transferRequest}
+          onClose={() => setTransferRequest(null)}
+          onFoldersChanged={onFoldersChanged}
+          onOpenFolder={(folder) => onSelect({ kind: 'folder', folder })}
+        />
+      )}
       {client && offlineDialog && (
         <FolderOfflineDownloadDialog
           mode={offlineDialog.mode}
@@ -1783,6 +1804,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       {client && clearingOfflineFolder && (
         <ClearFolderOfflineDialog
           folder={clearingOfflineFolder}
+          globalOfflineActive={globalOfflineActive}
           onClose={() => setClearingOfflineFolder(null)}
           onConfirm={async () => {
             await client.clearFolderOfflineCache(clearingOfflineFolder.id)
@@ -2070,7 +2092,8 @@ function PinnedFolderItem({
   const junkDot = isJunk && folder.selectable && folder.countsKnown && folder.unreadCount > 0
   const displayName = pinnedFolderLabel(folder)
   const isRemote = account && account.authentication.kind !== 'local'
-  const offlineStatus = offlineStatuses?.[folder.id]
+  const rawOfflineStatus = offlineStatuses?.[folder.id]
+  const offlineStatus = rawOfflineStatus?.windowOnly ? undefined : rawOfflineStatus
   const offlineTooltipText = offlineStatus ? offlineTooltip(offlineStatus) : ''
   const tooltip = [
     isRemote ? `${account.displayName} · ${fullPath}` : `${t('mail:localFolders')} · ${fullPath}`,
@@ -2366,7 +2389,8 @@ function FolderItem({
   // has unread mail, so the signal is not hidden by folding the tree.
   const junkDot = own ? isJunk && folder.selectable && folder.countsKnown && folder.unreadCount > 0 : node.junkUnread
   const fullPath = folderPathLabel(folder, foldersById)
-  const offlineStatus = offlineStatuses?.[folder.id]
+  const rawOfflineStatus = offlineStatuses?.[folder.id]
+  const offlineStatus = rawOfflineStatus?.windowOnly ? undefined : rawOfflineStatus
   const offlineTooltipText = offlineStatus ? offlineTooltip(offlineStatus) : ''
   const tooltip = [
     mutedHidden && folder.parentId ? fullPath : undefined,
@@ -2544,6 +2568,7 @@ function FolderItem({
     const canSub = canManage && !folder.noInferiors
     const canEdit = canManage && folder.role === 'other' && !folder.systemProtected
     const canEmpty = canManage && folder.selectable && (folder.role === 'trash' || folder.role === 'junk')
+    const canExportOrBackup = folder.selectable && !folder.onDemandSync
     const canAssignRole = Boolean(
       onAssignFolderRole
       && canManage
@@ -2554,7 +2579,7 @@ function FolderItem({
       && !folder.virtualSummary
       && (!folder.systemProtected || folder.roleOverridden),
     )
-    if (!canSub && !canEdit && !canEmpty && !canAssignRole) return undefined
+    if (!canSub && !canEdit && !canEmpty && !canAssignRole && !canExportOrBackup) return undefined
     return (
       <>
         {canSub && (
@@ -2563,9 +2588,22 @@ function FolderItem({
             {t('mail:folderMenu.newSubfolder')}
           </ContextMenuItem>
         )}
-        {canEdit && (
+        {canExportOrBackup && (
           <>
             {canSub && <ContextMenuSeparator />}
+            <ContextMenuItem onClick={() => onFolderAction(folder, 'export')}>
+              <HugeiconsIcon icon={FolderExportIcon} />
+              {t('mail:exportFolder')}
+            </ContextMenuItem>
+            <ContextMenuItem onClick={() => onFolderAction(folder, 'backupToLocal')}>
+              <HugeiconsIcon icon={Folder01Icon} />
+              {t('mail:folderMenuBackupToLocal')}
+            </ContextMenuItem>
+          </>
+        )}
+        {canEdit && (
+          <>
+            {(canSub || canExportOrBackup) && <ContextMenuSeparator />}
             <ContextMenuItem onClick={() => onFolderAction(folder, 'rename')}>
               <HugeiconsIcon icon={PencilEdit02Icon} />
               {t('mail:folderMenu.rename')}
@@ -2578,7 +2616,7 @@ function FolderItem({
         )}
         {canAssignRole && (
           <>
-            {(canSub || canEdit) && <ContextMenuSeparator />}
+            {(canSub || canExportOrBackup || canEdit) && <ContextMenuSeparator />}
             <ContextMenuSub>
               <ContextMenuSubTrigger>
                 <HugeiconsIcon icon={Folder01Icon} />
@@ -2613,7 +2651,7 @@ function FolderItem({
         )}
         {canEmpty && (
           <>
-            {(canSub || canEdit || canAssignRole) && <ContextMenuSeparator />}
+            {(canSub || canExportOrBackup || canEdit || canAssignRole) && <ContextMenuSeparator />}
             <ContextMenuItem
               variant="destructive"
               disabled={folder.countsKnown && folder.totalCount === 0}

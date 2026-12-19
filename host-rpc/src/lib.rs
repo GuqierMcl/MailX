@@ -186,9 +186,9 @@ pub trait HostRpcContext: Send + Sync {
     /// (tightening `remote_images` or removing a trusted sender/domain).
     fn on_remote_images_revoked(&self) {}
 
-    /// Called after `settings_update` persists a new snapshot.
-    /// `prefetch_started` is true when `mail.prefetch_inbox_bodies` became enabled.
-    fn on_settings_updated(&self, _snapshot: &SettingsSnapshot, _prefetch_started: bool) {}
+    /// Called after `settings_update` (or settings-mutating commands like
+    /// `folders_offline_clear_all`) persists a new snapshot.
+    fn on_settings_updated(&self, _snapshot: &SettingsSnapshot) {}
 
     /// Called after `assistant_grant_consent`, `assistant_revoke_consent`, or
     /// `compose_assist_grant_consent` changes consent stored in settings.
@@ -229,7 +229,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "accounts_verify_draft_connection",
     "accounts_cancel_draft_verification",
     "accounts_discover_ews_settings",
-    // folders (21)
+    // folders (24)
     "folders_list",
     "folders_create",
     "folders_rename",
@@ -244,6 +244,9 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "folders_offline_clear",
     "folders_offline_clear_all",
     "folders_offline_storage",
+    "folders_export_mbox",
+    "folders_backup_to_local",
+    "folders_transfer_cancel",
     "folders_pinned_reorder",
     "folders_reorder",
     "folders_order_reset",
@@ -498,6 +501,9 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "folders_offline_clear"
         | "folders_offline_clear_all"
         | "folders_offline_storage"
+        | "folders_export_mbox"
+        | "folders_backup_to_local"
+        | "folders_transfer_cancel"
         | "folders_pinned_reorder"
         | "folders_reorder"
         | "folders_order_reset"

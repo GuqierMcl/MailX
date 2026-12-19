@@ -59,6 +59,7 @@ import { RefreshAllButton } from './refresh-all-button'
 import { SyncTasksButton } from './sync-tasks-button'
 import { E2eeSyncTitleIcon } from '@/features/settings/e2ee-sync-title-icon'
 import { useBackfillTasks } from './use-backfill-tasks'
+import { useOfflineDownload } from './use-offline-download'
 import { UNCOUNTED_ROLES } from './folder-tree'
 import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
@@ -228,6 +229,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const syncSnapshots = useRef<Record<string, AccountSyncState>>({})
   const removedAccounts = useRef(new Set<string>())
   const { tasks: backfillTasks, setTasks: setBackfillTasks } = useBackfillTasks(client)
+  const offlineStatuses = useOfflineDownload(client)
   const [loadingOlderFolderId, setLoadingOlderFolderId] = useState<string | null>(null)
   const [loadOlderError, setLoadOlderError] = useState<string | null>(null)
   // The message the reader shows. It is its own state, not "whichever listed message
@@ -239,7 +241,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // another card inside the open thread keeps the same `sessionId` so mounted
   // card iframes never remount.
   const threadSessionSeq = useRef(0)
-  const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string } | null>(null)
+  const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string; preferEntry?: boolean } | null>(null)
   const anchorId = threadSession?.anchorId ?? null
   const [threadMode, setThreadMode] = useState<ThreadMode>('thread')
   const savedThreadStates = useRef(new Map<number, SavedThreadUiState>())
@@ -1324,7 +1326,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         const nextSession = ++threadSessionSeq.current
         savedThreadStates.current.clear()
         lostInSession.current.clear()
-        setThreadSession({ sessionId: nextSession, anchorId: emailId, entryId: emailId })
+        setThreadSession({ sessionId: nextSession, anchorId: emailId, entryId: emailId, preferEntry: true })
         exitSelection()
       })
       // Prefetch an explicitly opened message during startup, then apply the saved
@@ -1768,14 +1770,19 @@ export function Workbench({ client }: { client: MailxClient }) {
     unblockSender,
   ])
   // Every way of opening a message (list click, search result, notification) shows the reader.
-  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction) => {
+  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction, options?: { preferEntry?: boolean }) => {
     leaveInlineFor()
     keepListed(email.id)
     setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId), swipeAction })
     const nextSession = ++threadSessionSeq.current
     savedThreadStates.current.clear()
     lostInSession.current.clear()
-    setThreadSession({ sessionId: nextSession, anchorId: email.id, entryId: email.id })
+    setThreadSession({
+      sessionId: nextSession,
+      anchorId: email.id,
+      entryId: email.id,
+      preferEntry: options?.preferEntry ?? hasActiveSearch,
+    })
     if (readerCollapsed && !singleReading) setReaderCollapsed(false)
     // Opening a message (from search or the palette) ends picking, so the reader can show it.
     exitSelection()
@@ -2549,6 +2556,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     onCreateTag: mailTags.createTag,
     onUpdateTag: mailTags.updateTag,
     onDeleteTag: mailTags.deleteTag,
+    offlineStatuses,
+    globalOfflineActive: (settingsQuery.data?.settings.mail.offlineWindow ?? 'off') !== 'off',
   }
 
   return (
@@ -2651,7 +2660,15 @@ export function Workbench({ client }: { client: MailxClient }) {
         <FailureBoundary area="e2eeSync" onFailure={reportFailureTo(client)}>
           <E2eeSyncTitleIcon client={client} />
         </FailureBoundary>
-        <SyncTasksButton client={client} accounts={accounts} tasks={backfillTasks} onTasksChange={setBackfillTasks} />
+        <SyncTasksButton
+          client={client}
+          accounts={accounts}
+          folders={folders}
+          tasks={backfillTasks}
+          offlineStatuses={offlineStatuses}
+          onTasksChange={setBackfillTasks}
+          onOpenOfflineStorage={() => setSettings({ section: 'offlineStorage' })}
+        />
         <ReaderAddons slots={addons}>{({ translation }) => (
         <CommandPalette
           client={client}
@@ -2719,7 +2736,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               setSlide(null)
             }
             setSearch(next)
-            openEmail(email)
+            openEmail(email, undefined, { preferEntry: true })
           }}
           onCompose={() => void compose.compose()}
           onAskAi={askAi}

@@ -74,6 +74,9 @@ import type {
   MessagesMoved,
   MailStateChanged,
   MailTag,
+  FolderBackupOutcome,
+  FolderExportOutcome,
+  FolderTransferProgress,
   OfflineDownload,
   OfflineStorageSummary,
   CreateMailTagRequest,
@@ -279,6 +282,16 @@ export type BodyImageSource =
   | { kind: 'remote'; index: number }
   | { kind: 'data'; index: number }
 
+export type AttachmentOpenOutcome =
+  | { status: 'opened'; fileName: string }
+  | {
+    status: 'confirmationRequired'
+    fileName: string
+    mimeType: string
+    risk: 'none' | 'binary' | 'script'
+    decrypted: boolean
+  }
+
 export type AttachmentSaveOutcome =
   | {
       status: 'saved'
@@ -381,6 +394,14 @@ export interface MailxClient {
   getOfflineStorage(): Promise<OfflineStorageSummary>
   /** Throttled per-account offline download progress. */
   onOfflineDownload(listener: (progress: OfflineDownload) => void): () => void
+  /** Exports a local or remote folder as an mboxrd archive (fetching missing/partial bodies first). */
+  exportFolderMbox(folderId: string, jobId?: string): Promise<FolderExportOutcome>
+  /** Backs up a remote folder into a newly created top-level local folder. */
+  backupFolderToLocal(folderId: string, jobId?: string): Promise<FolderBackupOutcome>
+  /** Requests cancellation of an active folder export or backup job. */
+  cancelFolderTransfer(jobId: string): Promise<boolean>
+  /** Progress events for active folder export and backup jobs. */
+  onFolderTransfer(listener: (progress: FolderTransferProgress) => void): () => void
   /** Reorders pinned folders while keeping out-of-scope pinned slots intact. */
   reorderPinnedFolders(folderIds: string[]): Promise<void>
   /** Reorders sibling folders under `parentId` (`null` = top level) locally without changing server paths. */
@@ -570,6 +591,10 @@ export interface MailxClient {
   saveAttachment(emailId: string, attachmentId: string, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Reveals a recently saved attachment in the system file manager using an opaque token. */
   revealSavedAttachment(token: string): Promise<void>
+  /** Main window. Opens a stored attachment with the system default program. */
+  openAttachment?(emailId: string, attachmentId: string, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
+  /** Main window. Opens a decrypted OpenPGP attachment with the system default program. */
+  openOpenPgpAttachment?(emailId: string, index: number, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
   /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
@@ -1115,6 +1140,18 @@ export function createDesktopClient(): MailxClient {
     saveAttachment: (emailId, attachmentId, options) =>
       call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentId, prompt: true } : { emailId, attachmentId }),
     revealSavedAttachment: (token) => call<void>('attachments_reveal', { token }),
+    openAttachment: (emailId, attachmentId, options) =>
+      call<AttachmentOpenOutcome>('attachments_open', {
+        emailId,
+        attachmentId,
+        confirm: Boolean(options?.confirm),
+      }),
+    openOpenPgpAttachment: (emailId, index, options) =>
+      call<AttachmentOpenOutcome>('attachments_open', {
+        emailId,
+        decryptedIndex: index,
+        confirm: Boolean(options?.confirm),
+      }),
     async attachmentImagePreview(emailId, attachmentId) {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
       try {

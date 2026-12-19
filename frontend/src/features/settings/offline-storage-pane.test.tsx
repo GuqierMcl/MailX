@@ -30,6 +30,7 @@ describe('offline storage settings', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '清除全部离线缓存' }))
     const dialog = await screen.findByRole('dialog', { name: '清除全部离线缓存？' })
+    expect(within(dialog).getByText(/仅打开时加载/)).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: '清除全部' }))
     await waitFor(() => expect(client.clearAllOfflineCache).toHaveBeenCalledTimes(1))
     expect(toast.success).toHaveBeenCalledWith('已清除全部离线缓存')

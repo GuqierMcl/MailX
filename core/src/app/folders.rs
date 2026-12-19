@@ -590,7 +590,7 @@ impl MailxCore {
         Ok(folder)
     }
 
-    /// Clears all pinned offline bodies and turns off `keep_offline` everywhere.
+    /// Clears all cached remote bodies (`'pinned'` and `'cache'`) and turns off `keep_offline` everywhere.
     pub async fn clear_all_offline_cache(&self) -> Result<OfflineStorageSummary, AppError> {
         let accounts: Vec<String> = self.accounts()?.list()?.into_iter().map(|a| a.id).collect();
         let summary = self.bodies.clear_all_offline_cache().await?;

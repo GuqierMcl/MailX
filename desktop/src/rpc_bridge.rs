@@ -75,10 +75,7 @@ impl HostRpcContext for DesktopRpcContext {
         self.protocol.revoke_remote_images();
     }
 
-    fn on_settings_updated(&self, snapshot: &SettingsSnapshot, prefetch_started: bool) {
-        if prefetch_started && let Ok(core) = self.state.core() {
-            crate::inbox_prefetch::start_synced_accounts(&self.app, &core);
-        }
+    fn on_settings_updated(&self, snapshot: &SettingsSnapshot) {
         crate::commands::emit_settings_changed(&self.app, snapshot);
         crate::lifecycle::settings_changed(&self.app, snapshot);
         crate::updater::settings_changed(&self.app, snapshot);

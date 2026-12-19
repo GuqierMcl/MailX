@@ -1649,6 +1649,76 @@ impl<'de> Deserialize<'de> for SyncWindow {
     }
 }
 
+/// Global background full-message offline download window across regular remote folders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum OfflineWindow {
+    #[default]
+    Off,
+    Days7,
+    Days30,
+    Days90,
+    Year1,
+    All,
+    #[serde(skip)]
+    #[ts(skip)]
+    Invalid,
+}
+
+impl OfflineWindow {
+    pub fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off | Self::Invalid)
+    }
+
+    /// Returns `None` when disabled, `Some(None)` for `All`, or `Some(Some(utc_rfc3339_millis))`.
+    pub fn cutoff_rfc3339(self, now: chrono::DateTime<chrono::Utc>) -> Option<Option<String>> {
+        let days = match self {
+            Self::Off | Self::Invalid => return None,
+            Self::Days7 => 7,
+            Self::Days30 => 30,
+            Self::Days90 => 90,
+            Self::Year1 => 365,
+            Self::All => return Some(None),
+        };
+        Some(Some(
+            (now - chrono::Duration::days(days))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        ))
+    }
+
+    pub fn exceeds_sync_window(self, sync: SyncWindow) -> bool {
+        let offline_rank = match self {
+            Self::Off | Self::Invalid => return false,
+            Self::Days7 => 1,
+            Self::Days30 => 2,
+            Self::Days90 => 3,
+            Self::Year1 => 4,
+            Self::All => 5,
+        };
+        let sync_rank = match sync {
+            SyncWindow::Days30 | SyncWindow::Invalid => 2,
+            SyncWindow::Days90 => 3,
+            SyncWindow::Year1 => 4,
+            SyncWindow::All => 5,
+        };
+        offline_rank > sync_rank
+    }
+}
+
+impl<'de> Deserialize<'de> for OfflineWindow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "off" => Self::Off,
+            serde_json::Value::String(value) if value == "days7" => Self::Days7,
+            serde_json::Value::String(value) if value == "days30" => Self::Days30,
+            serde_json::Value::String(value) if value == "days90" => Self::Days90,
+            serde_json::Value::String(value) if value == "year1" => Self::Year1,
+            serde_json::Value::String(value) if value == "all" => Self::All,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SwipeAction {
@@ -1677,8 +1747,10 @@ pub enum InboxView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MailSettings {
-    /// Fetch small, recently synced inbox messages before they are opened.
-    pub prefetch_inbox_bodies: bool,
+    /// Background full-message offline download window across regular remote folders.
+    #[serde(default)]
+    #[ts(as = "Option<OfflineWindow>", optional)]
+    pub offline_window: OfflineWindow,
     /// Copy newly arrived, unambiguous verification codes to the system clipboard.
     /// Independent of notification delivery; never cleans up the email.
     pub auto_copy_verification_codes: bool,
@@ -1709,7 +1781,7 @@ pub struct MailSettings {
 impl Default for MailSettings {
     fn default() -> Self {
         Self {
-            prefetch_inbox_bodies: false,
+            offline_window: OfflineWindow::default(),
             auto_copy_verification_codes: false,
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
@@ -1867,6 +1939,9 @@ impl AppSettings {
         if self.mail.sync_window == SyncWindow::Invalid {
             return Err(AppError::validation("mail.syncWindow"));
         }
+        if self.mail.offline_window == OfflineWindow::Invalid {
+            return Err(AppError::validation("mail.offlineWindow"));
+        }
         let appearance = self.appearance;
         if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
             .contains(&appearance.interface_font_size)
@@ -2002,6 +2077,10 @@ impl AppSettings {
             mail: MailSettings {
                 sync_window: match self.mail.sync_window {
                     SyncWindow::Invalid => SyncWindow::Days30,
+                    window => window,
+                },
+                offline_window: match self.mail.offline_window {
+                    OfflineWindow::Invalid => OfflineWindow::Off,
                     window => window,
                 },
                 ..self.mail
@@ -2769,7 +2848,6 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
         if let Some(mail) = settings.get_mut("mail") {
             if let Some(mail) = mail.as_object_mut() {
                 for key in [
-                    "prefetchInboxBodies",
                     "autoCopyVerificationCodes",
                     "trashVerificationMailAfterCopy",
                     "autoMarkAsRead",
@@ -2779,6 +2857,22 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);
                     }
+                }
+                let legacy_prefetch = mail
+                    .get("prefetchInboxBodies")
+                    .and_then(serde_json::Value::as_bool);
+                mail.remove("prefetchInboxBodies");
+                if mail.get("offlineWindow").is_some_and(|value| {
+                    matches!(
+                        serde_json::from_value::<OfflineWindow>(value.clone()),
+                        Ok(OfflineWindow::Invalid) | Err(_)
+                    )
+                }) {
+                    mail.remove("offlineWindow");
+                }
+                // Migrate legacy `prefetchInboxBodies: true` when `offlineWindow` is absent.
+                if !mail.contains_key("offlineWindow") && legacy_prefetch == Some(true) {
+                    mail.insert("offlineWindow".into(), serde_json::json!("days30"));
                 }
                 if mail.get("inboxView").is_some_and(|value| {
                     serde_json::from_value::<InboxView>(value.clone()).is_err()

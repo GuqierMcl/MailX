@@ -78,7 +78,7 @@ import { RemoveLocalCopyDialog } from './email-view'
 import type { AddressActions } from './address-popover'
 import { BlockedBannerSlot } from './blocked-sender-banner'
 import { isSenderBlockedSafe } from './use-sender-rules'
-import { displayName, formatListTime, formatScheduledTime, threadSubject } from './format'
+import { displayName, formatFullTime, formatListTime, formatScheduledTime, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
@@ -116,6 +116,8 @@ export type ActiveCardBody = {
 export type ConversationViewProps = {
   page: ConversationPage
   entryId: string
+  /** Whether to anchor on `entryId` (e.g. search hit / notification) instead of the newest message when all messages are read. */
+  preferEntry?: boolean
   activeMessageId: string
   activeBody: ActiveCardBody
   identity: string
@@ -183,6 +185,7 @@ export type ConversationViewProps = {
 export function ConversationView({
   page,
   entryId,
+  preferEntry = true,
   activeMessageId,
   activeBody,
   identity,
@@ -257,7 +260,7 @@ export function ConversationView({
       const valid = savedState.expandedIds.filter((id) => messages.some((m) => m.id === id))
       if (valid.length > 0) return valid
     }
-    return initialExpandedIds(messages, entryId, threadExpand)
+    return initialExpandedIds(messages, entryId, threadExpand, preferEntry)
   })
   const [showAllMiddle, setShowAllMiddle] = useState<boolean>(() => savedState?.showAllMiddle ?? false)
   const messageIdKey = messages.map((m) => m.id).join('|')
@@ -373,11 +376,11 @@ export function ConversationView({
     }
     // Newest-on-top already starts with the newest message in view.
     if (threadOrder === 'newestFirst') return
-    const target = initialScrollTarget(messages, expandedIds, entryId)
+    const target = initialScrollTarget(messages, expandedIds, entryId, preferEntry)
     if (!target) return
     pinnedTargetRef.current = target
     scrollCardToTop(target)
-  }, [entryId, expandedIds, messages, savedState, scrollCardToTop, threadOrder])
+  }, [entryId, expandedIds, messages, preferEntry, savedState, scrollCardToTop, threadOrder])
 
   // Keep the opening target in view while card bodies finish loading, giving way as
   // soon as the user takes over scrolling or clicking.
@@ -919,7 +922,13 @@ function CollapsedRow({
       <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
       {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
-      <time dateTime={message.receivedAt} className="shrink-0 text-xs text-muted-foreground">{time}</time>
+      <time
+        dateTime={message.receivedAt}
+        title={formatFullTime(message.receivedAt)}
+        className="shrink-0 text-xs text-muted-foreground"
+      >
+        {time}
+      </time>
       <span aria-hidden className={cn('size-2 shrink-0 rounded-full', !message.isRead && 'bg-blue-500 dark:bg-blue-400')} />
     </button>
   )
@@ -1235,7 +1244,7 @@ function ExpandedCard({
         client={client}
         report={report}
         mine={mine}
-        timeFormat="list"
+        timeFormat="full"
         showInlineStar
         showCardTags
         accounts={accounts}

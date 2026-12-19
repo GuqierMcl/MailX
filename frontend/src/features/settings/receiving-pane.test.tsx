@@ -41,20 +41,20 @@ describe('receiving settings', () => {
     })
   })
 
-  it('lets desktop users opt in to background inbox downloads and toggles the offline marker', async () => {
-    const client = { ...testClient(), onInboxBodiesCached: () => () => undefined }
-    const { unmount } = show(client)
-    const prefetch = await screen.findByRole('switch', { name: '提前下载近期收件箱邮件' })
+  it('defaults offlineWindow to off, persists range changes, hints when exceeding syncWindow, and toggles the offline marker', async () => {
+    const { client, unmount } = show()
+    const offlineSelect = await screen.findByRole('combobox', { name: '提前下载离线邮件' })
     const offlineMarker = screen.getByRole('switch', { name: '显示离线标记' })
-    await waitFor(() => expect(prefetch).toBeEnabled())
-    expect(prefetch).not.toBeChecked()
+    await waitFor(() => expect(offlineSelect).toBeEnabled())
+    expect(offlineSelect).toHaveTextContent('仅打开时加载')
     expect(offlineMarker).toBeChecked()
 
-    await userEvent.click(prefetch)
-    await waitFor(() => expect(prefetch).toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({
-      mail: { ...DEFAULT_MAIL_SETTINGS, prefetchInboxBodies: true },
-    })
+    await userEvent.click(offlineSelect)
+    await userEvent.click(await screen.findByRole('option', { name: '最近 90 天' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, offlineWindow: 'days90' },
+    }))
+    expect(await screen.findByText(/仅下载各账号已同步到本机的邮件/)).toBeInTheDocument()
 
     await userEvent.click(offlineMarker)
     await waitFor(() => expect(offlineMarker).not.toBeChecked())
@@ -64,7 +64,7 @@ describe('receiving settings', () => {
 
     unmount()
     show(client)
-    await waitFor(() => expect(screen.getByRole('switch', { name: '提前下载近期收件箱邮件' })).toBeChecked())
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '提前下载离线邮件' })).toHaveTextContent('最近 90 天'))
     expect(screen.getByRole('switch', { name: '显示离线标记' })).not.toBeChecked()
   })
 
@@ -166,7 +166,7 @@ describe('receiving settings', () => {
     await screen.findByRole('radiogroup', { name: '附件显示方式' })
     expect(screen.queryByRole('button', { name: '选择文件夹…' })).not.toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: '每次下载前询问保存位置' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('switch', { name: '提前下载近期收件箱邮件' })).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '提前下载离线邮件' })).toBeInTheDocument()
   })
 
   it('shows a centered load error with retry when settings fail to load', async () => {

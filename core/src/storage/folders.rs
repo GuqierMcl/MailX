@@ -4038,7 +4038,7 @@ mod tests {
     }
 
     #[test]
-    fn offline_storage_accounting_pin_and_clear_free_pinned_bodies_only() {
+    fn offline_storage_accounting_and_clear_cover_pinned_and_cached_remote_bodies() {
         let dir = TempDir::new().unwrap();
         let mut service =
             AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
@@ -4086,7 +4086,10 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+        let local_folder = service.create_local_folder("Saved", None).unwrap();
         let hash = "a".repeat(64);
+        let cache_hash = "b".repeat(64);
+        let local_hash = "c".repeat(64);
         {
             let db = &mut service.storage_mut().db;
             db.execute(
@@ -4106,7 +4109,18 @@ mod tests {
                 [&hash],
             )
             .unwrap();
-            // A cache-retained body in another folder is not part of the offline cache.
+            // A header-only missing row must never be counted or cleared.
+            db.execute(
+                "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 body_state, body_retention, sync_link_state)
+                 VALUES ('m-missing', ?1, ?2, ?3, 7, 2, 's', 'x@example.test', '[]', '[]', '[]',
+                 '2026-10-19T00:00:00.000Z', 777, 0, 0, '[]', 0, 'present', 't', 'missing', 'cache', 'linked')",
+                rusqlite::params![account.id, account.mailbox_source_id, inbox.id],
+            )
+            .unwrap();
+            // A cache-retained remote body in another folder IS included in offline storage.
             db.execute(
                 "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
                  subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
@@ -4117,7 +4131,6 @@ mod tests {
                 rusqlite::params![account.id, account.mailbox_source_id, archive.id],
             )
             .unwrap();
-            let cache_hash = "b".repeat(64);
             db.execute(
                 "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text,
                  sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
@@ -4125,13 +4138,50 @@ mod tests {
                 [&cache_hash],
             )
             .unwrap();
+            // An authoritative local-folder body must never be counted or cleared.
+            let (local_account_id, local_source_id): (String, String) = db
+                .query_row(
+                    "SELECT account_id, mailbox_source_id FROM folders WHERE id = ?1",
+                    [&local_folder.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            db.execute(
+                "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 body_state, body_retention, sync_link_state)
+                 VALUES ('m-local', ?1, ?2, ?3, 1, 1, 's', 'x@example.test', '[]', '[]', '[]',
+                 '2026-10-19T00:00:00.000Z', 500, 0, 0, '[]', 0, 'present', 't', 'ready', 'authoritative', 'local_only')",
+                rusqlite::params![local_account_id, local_source_id, local_folder.id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text,
+                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
+                 VALUES ('m-local', ?1, 500, 'body', 1, '[]', 0, 0, 't', 0)",
+                [&local_hash],
+            )
+            .unwrap();
         }
         let summary = service.offline_storage_summary().unwrap();
-        assert_eq!(summary.total_bytes, 1234);
-        assert_eq!(summary.total_messages, 1);
-        assert_eq!(summary.folders.len(), 1);
-        assert_eq!(summary.folders[0].folder_id, inbox.id);
-        assert!(summary.folders[0].keep_offline);
+        assert_eq!(summary.total_bytes, 2134);
+        assert_eq!(summary.total_messages, 2);
+        assert_eq!(summary.folders.len(), 2);
+        let inbox_summary = summary
+            .folders
+            .iter()
+            .find(|f| f.folder_id == inbox.id)
+            .unwrap();
+        assert!(inbox_summary.keep_offline);
+        assert_eq!(inbox_summary.bytes, 1234);
+        let archive_summary = summary
+            .folders
+            .iter()
+            .find(|f| f.folder_id == archive.id)
+            .unwrap();
+        assert!(!archive_summary.keep_offline);
+        assert_eq!(archive_summary.bytes, 900);
 
         let cleared = service.offline_clear_folder(&inbox.id).unwrap();
         assert!(!cleared.keep_offline);
@@ -4161,7 +4211,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(retired, 1);
-        // The non-pinned cache body is untouched by clearing offline cache.
+        let missing_state: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-missing'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(missing_state, ("missing".to_string(), "cache".to_string()));
+        // Other folders and authoritative local content stay untouched.
         let cache_state: (String, String) = db
             .query_row(
                 "SELECT body_state, body_retention FROM messages WHERE id = 'm-cache'",
@@ -4170,6 +4228,69 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cache_state, ("ready".to_string(), "cache".to_string()));
-        assert_eq!(service.offline_storage_summary().unwrap().total_bytes, 0);
+        let local_state: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-local'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            local_state,
+            ("ready".to_string(), "authoritative".to_string())
+        );
+        assert_eq!(service.offline_storage_summary().unwrap().total_bytes, 900);
+
+        let (freed_bytes, freed_messages) = service.offline_clear_all().unwrap();
+        assert_eq!(freed_bytes, 900);
+        assert_eq!(freed_messages, 1);
+        let after_all = service.offline_storage_summary().unwrap();
+        assert_eq!(after_all.total_bytes, 0);
+        assert_eq!(after_all.total_messages, 0);
+        assert!(after_all.folders.is_empty());
+        let db = &service.storage().db;
+        let cache_after: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-cache'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cache_after, ("missing".to_string(), "cache".to_string()));
+        let cache_retired: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM blob_retirements WHERE raw_sha256 = ?1 AND reason = 'offline_cache_cleared_all'",
+                [&cache_hash],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cache_retired, 1);
+        let missing_after: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-missing'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(missing_after, ("missing".to_string(), "cache".to_string()));
+        let local_after: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-local'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            local_after,
+            ("ready".to_string(), "authoritative".to_string())
+        );
+        let local_body_rows: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM message_bodies WHERE message_id = 'm-local'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(local_body_rows, 1);
     }
 }

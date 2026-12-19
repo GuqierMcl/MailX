@@ -8,6 +8,7 @@ import type {
   ConfirmOAuthMailbox,
   CreateOAuthAccount,
   Draft,
+  FolderExportOutcome,
   InlineImage,
   LocalImportReport,
   OAuthSignInResult,
@@ -129,6 +130,17 @@ function triggerBrowserDownload(blob: Blob, filename: string): void {
   link.click()
   document.body.removeChild(link)
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000)
+}
+
+function triggerBrowserStreamingDownload(path: string, filename: string): void {
+  const link = document.createElement('a')
+  link.href = path
+  link.download = filename
+  link.rel = 'noopener'
+  link.style.display = 'none'
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
 }
 
 function pickBrowserFiles(options: { accept?: string; multiple?: boolean }): Promise<File[] | null> {
@@ -649,6 +661,19 @@ export function createHttpClient(): MailxClient {
       )
       triggerBrowserDownload(blob, filename === 'download.bin' ? 'folder.mbox' : filename)
       return 'saved'
+    },
+    async exportFolderMbox(folderId, jobId): Promise<FolderExportOutcome> {
+      const outcome = await rpc<FolderExportOutcome>(
+        'folders_export_mbox',
+        jobId ? { folderId, jobId } : { folderId },
+      )
+      if (outcome.status === 'ready') {
+        triggerBrowserStreamingDownload(
+          `/api/v1/folders/${encodeURIComponent(folderId)}/export`,
+          outcome.filename || 'folder.mbox',
+        )
+      }
+      return outcome
     },
 
     // --- Browser Clipboard Verification Code Copy & Attachment Downloads ---

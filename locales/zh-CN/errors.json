@@ -39,6 +39,7 @@
   "attachmentTooLarge": "附件总大小超过上限。",
   "tooManyAttachments": "附件数量超过上限。",
   "unsupportedImage": "无法作为内嵌图片插入，请改为添加为普通附件。",
+  "attachmentOpenFailed": "无法用系统默认程序打开这个附件。",
   "confirmationRequired": "永久删除前需要确认。",
   "authoritativeDestroyConfirmationRequired": "此操作将永久删除仅保存在本机的邮件副本，请先迁移到本机文件夹或明确确认。",
   "alreadyDeleting": "已开始删除，无法撤销。",
