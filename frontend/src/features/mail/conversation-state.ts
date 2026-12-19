@@ -26,20 +26,22 @@ export function initialExpandedIds(
   messages: EmailSummary[],
   entryId: string,
   threadExpand: ThreadExpand = 'all',
+  preferEntry = true,
 ): string[] {
   if (messages.length === 0) return []
   const hasEntry = messages.some((message) => message.id === entryId)
+  const anchorId = preferEntry && hasEntry ? entryId : messages[messages.length - 1].id
   if (threadExpand === 'unreadAndLatest') {
     const unread = messages.filter((message) => !message.isRead)
     if (unread.length > 0) {
       const ids = new Set<string>()
-      if (hasEntry) ids.add(entryId)
+      ids.add(anchorId)
       for (const message of unread.slice(-DEFAULT_UNREAD_EXPAND_LIMIT)) {
         ids.add(message.id)
       }
       return [...ids]
     }
-    return [hasEntry ? entryId : messages[messages.length - 1].id]
+    return [anchorId]
   }
   // Normal conversations (<= 10 messages) expand completely on open so the full
   // thread reads continuously without extra clicks.
@@ -47,6 +49,7 @@ export function initialExpandedIds(
     return messages.map((message) => message.id)
   }
   const ids = new Set<string>()
+  // Keep the active/entry card expanded alongside the latest 5 messages.
   ids.add(hasEntry ? entryId : messages[messages.length - 1].id)
   // For long (>10) threads, expand latest 5 messages plus up to 5 latest unread messages.
   for (const message of messages.slice(-5)) {
@@ -104,11 +107,12 @@ export function initialScrollTarget(
   messages: EmailSummary[],
   expandedIds: ReadonlySet<string>,
   entryId: string,
+  preferEntry = true,
 ): string | null {
   const expanded = messages.filter((message) => expandedIds.has(message.id))
   const unread = expanded.find((message) => !message.isRead)
   if (unread) return unread.id
-  if (expanded.some((message) => message.id === entryId)) return entryId
+  if (preferEntry && expanded.some((message) => message.id === entryId)) return entryId
   return expanded.at(-1)?.id ?? null
 }
 

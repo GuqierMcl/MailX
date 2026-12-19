@@ -57,7 +57,7 @@ export type MailReaderPaneProps = {
   threaded: boolean
   conversationPending?: boolean
   threadPage: ConversationPage | null
-  threadSession: { sessionId: number; anchorId: string; entryId: string } | null
+  threadSession: { sessionId: number; anchorId: string; entryId: string; preferEntry?: boolean } | null
   threadMode: ThreadMode
   threadOrder: ThreadOrder
   threadExpand?: ThreadExpand
@@ -307,6 +307,7 @@ export function MailReaderPane({
                 attachmentPosition={attachmentPosition}
                 page={threadPage}
                 entryId={threadSession.entryId}
+                preferEntry={threadSession.preferEntry}
                 activeMessageId={opened.id}
                 activeBody={activeBody}
                 identity={identity}
