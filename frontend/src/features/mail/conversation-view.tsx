@@ -674,7 +674,7 @@ export function ConversationView({
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pt-1 pb-6 [overflow-anchor:none]"
       >
         {activeSummary?.snoozedUntil && (
-          <div className="mx-auto flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5 text-foreground">
               <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-primary" aria-hidden="true" />
               <span>{t('mail:snoozedBanner', { time: formatScheduledTime(new Date(activeSummary.snoozedUntil)) })}</span>
@@ -703,7 +703,7 @@ export function ConversationView({
         )}
 
         {/* Thread subject block — rendered once, wraps naturally without clipping. */}
-        <div className="mx-auto flex w-full flex-col gap-1 px-1">
+        <div className="flex w-full flex-col gap-1 px-1">
           <div className="flex items-baseline gap-2.5">
             <h2 className="min-w-0 flex-1 text-base leading-snug font-semibold break-words select-text">{subjectText}</h2>
             <span className="shrink-0 text-xs text-muted-foreground">{t('mail:threadCount', { count: messages.length })}</span>
@@ -713,7 +713,7 @@ export function ConversationView({
           )}
         </div>
 
-        <div ref={contentRef} role="group" aria-label={t('mail:threadMessages')} className="mx-auto flex w-full flex-col gap-3">
+        <div ref={contentRef} role="group" aria-label={t('mail:threadMessages')} className="flex w-full flex-col gap-3">
             {items.map((item) => {
               if (item.kind === 'hidden') {
                 return (
@@ -1494,7 +1494,7 @@ function CardBodyContent({
     )
   }
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-2">
+    <div className="flex flex-col gap-2">
       {body.truncated && <div className="px-4"><Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert></div>}
       {body.hasHtml ? (
         <BodyDocument
