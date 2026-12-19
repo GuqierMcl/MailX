@@ -48,6 +48,7 @@ import {
   type BodyImageGalleryItem,
   type BodyImageOpenPayload,
 } from './body-height'
+import { bodyTokenKey, claimBodyToken, dropBodyToken, parkBodyToken } from './body-document-tokens'
 
 const DevelopmentBody = mockBackend ? lazy(() => import('./development-body')) : null
 const PREPARE_AUTO_RETRY_DELAY_MS = 120
@@ -109,6 +110,7 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
   // Deliberately omit `forceLight` from `key` so toggling light/dark preview swaps
   // only the document URL scheme without re-calling `prepareBody` or resetting scroll.
   return <Reader key={`${emailId}:${version}:${reloadVersion}:${policy}:${dark}:${detect}:${mailTypography}`} client={client} emailId={emailId}
+    generation={`${version}:${reloadVersion}`}
     senderAddress={senderAddress} senderTrusted={senderTrusted} securitySettings={securitySettings}
     policy={policy} dark={dark} forceLight={forceLight}
     hasRemoteImages={hasRemoteImages} sparseText={sparseText} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton} banner={banner} translated={translated}
@@ -116,8 +118,10 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
     onReload={() => setVersion((value) => value + 1)} />
 }
 
-function Reader({ client, emailId, senderAddress, senderTrusted, securitySettings, policy, dark, forceLight, hasRemoteImages, sparseText, autoHeight, immediateSkeleton, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+function Reader({ client, emailId, generation, senderAddress, senderTrusted, securitySettings, policy, dark, forceLight, hasRemoteImages, sparseText, autoHeight, immediateSkeleton, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
   client: MailxClient; emailId: string; senderAddress: string | null; senderTrusted: boolean; securitySettings?: SecuritySettings; policy: RemoteImagePolicy; dark: boolean; forceLight: boolean; hasRemoteImages: boolean; sparseText: boolean; autoHeight: boolean; immediateSkeleton: boolean; banner: ReactNode
+  /** Changes on an explicit reload or a body downloaded again; documents of an older generation are never reused. */
+  generation: string
   translated: BodyTranslation | null
   onDocumentActions?: (items: DetectedActionItem[]) => void
   onActionItemClick?: (item: DetectedActionItem) => void
@@ -294,7 +298,7 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
           />
         )}
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated bilingualStyle={inlineBilingualStyle} autoHeight={autoHeight} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-          <BodySession key={`${allowImages}:${translationKey}`} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
+          <BodySession key={`${allowImages}:${translationKey}`} client={client} emailId={emailId} generation={generation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
             canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
             onGrantRemoteImages={() => setGranted(true)}
             dark={effectiveDark} autoHeight={autoHeight} showing={showTranslated} translation={translated.target} bilingualStyle={inlineBilingualStyle} title={t('mail:htmlBodyTranslated')} onActionItemClick={onActionItemClick} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload}
@@ -303,7 +307,7 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
       <div className={originalClass} inert={!showOriginal}>
         <ImageDetailsSlot.Provider value={stackCompare ? null : headerSlot}>
           {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-            <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
+            <BodySession key={String(allowImages)} client={client} emailId={emailId} generation={generation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
               canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
               onGrantRemoteImages={() => setGranted(true)}
               showing={showOriginal} dark={effectiveDark} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton && !granted} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
@@ -314,12 +318,18 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
 }
 
 /** The host binds this read-only session to either a saved draft revision or an email. */
-export function BodySession({ client, emailId, allowImages = false, hasRemoteImages = false, sparseText = false, canGrantRemoteImages = false, onGrantRemoteImages, showing = true, dark, autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, bilingualStyle, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+export function BodySession({ client, emailId, generation = '', allowImages = false, hasRemoteImages = false, sparseText = false, canGrantRemoteImages = false, onGrantRemoteImages, showing = true, dark, autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, bilingualStyle, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
   client: MailxClient; emailId: string; allowImages?: boolean; hasRemoteImages?: boolean; sparseText?: boolean; canGrantRemoteImages?: boolean; onGrantRemoteImages?: () => void; dark: boolean; autoHeight?: boolean; immediateSkeleton?: boolean; draftRevision?: number
   /** The decrypted HTML of an OpenPGP message, held in memory by the host; never remote images, translation or action items. */
   openpgp?: boolean
   /** Target language of the translated variant of the email body; the original when absent. */
   translation?: string
+  /**
+   * The reader's document generation. A received message's document that was
+   * shown successfully stays reusable for a short while after this session
+   * ends, but only for a session of the same generation and variant.
+   */
+  generation?: string
   /** Inline bilingual comparison style; only present when comparing in inline mode. */
   bilingualStyle?: TranslationComparisonStyle
   showing?: boolean
@@ -352,6 +362,11 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   const retriedFrame = useRef(false)
   const retriedPrepare = useRef(false)
   const currentToken = useRef<string | null>(null)
+  // When the current document was issued, and the one the host confirmed it
+  // served: only a confirmed document is kept for reuse after this session ends.
+  const issuedAt = useRef(0)
+  const deliveredToken = useRef<string | null>(null)
+  const reuseKey = draftRevision === undefined && !openpgp ? bodyTokenKey(emailId, allowImages, translation, generation) : null
   const loaded = useRef(false)
   const active = useRef(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -526,14 +541,27 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
           handleActionClick(event.item)
         })
       : () => undefined
-    const preparation = openpgp
+    // Coming back to a message soon reuses the document its last session
+    // showed. A retry never does: the last attempt failed.
+    const reused = reuseKey !== null && attempt === 0 ? claimBodyToken(client, reuseKey) : null
+    if (reuseKey !== null && attempt > 0) dropBodyToken(client, reuseKey)
+    const preparation = reused
+      ? Promise.resolve({ documentToken: reused.token })
+      : openpgp
       ? client.prepareOpenPgpBody(emailId)
       : draftRevision !== undefined
       ? client.prepareDraftBody(emailId, draftRevision)
       : translation === undefined ? client.prepareBody(emailId, allowImages) : client.prepareBody(emailId, allowImages, translation)
     void preparation.then((prepared) => {
-      if (!live) { release(prepared.documentToken); return }
+      if (!live) {
+        if (reused && reuseKey !== null) parkBodyToken(client, reuseKey, emailId, reused.token, reused.issuedAt)
+        else release(prepared.documentToken)
+        return
+      }
       retriedPrepare.current = false
+      issuedAt.current = reused?.issuedAt ?? Date.now()
+      // A reused document was served before; it stays reusable unless this reload fails.
+      deliveredToken.current = reused ? reused.token : null
       currentToken.current = prepared.documentToken
       setDocumentToken(prepared.documentToken)
     }).catch((failure: unknown) => {
@@ -555,11 +583,16 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       active.current = false
       stop()
       stopAction()
-      if (currentToken.current) release(currentToken.current)
+      const token = currentToken.current
+      if (token) {
+        if (reuseKey !== null && deliveredToken.current === token) parkBodyToken(client, reuseKey, emailId, token, issuedAt.current)
+        else release(token)
+      }
       currentToken.current = null
+      deliveredToken.current = null
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the failure callback is only read when preparing fails
-  }, [client, emailId, allowImages, draftRevision, openpgp, translation, attempt])
+  }, [client, emailId, allowImages, draftRevision, openpgp, translation, reuseKey, attempt])
 
   const reloadFrame = () => {
     loaded.current = false
@@ -661,6 +694,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
 
   const checkDelivery = (token: string) => {
     void client.bodyDelivered(emailId, token).catch(() => false).then((delivered) => {
+      if (currentToken.current === token) deliveredToken.current = delivered ? token : null
       if (delivered || !active.current || currentToken.current !== token) return
       if (retriedFrame.current) setFrameFailed(true)
       else { retriedFrame.current = true; reloadFrame() }
@@ -685,6 +719,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
         return
       }
       currentToken.current = prepared.documentToken
+      issuedAt.current = Date.now()
       loaded.current = false
       guardRef.current.reset()
       setFrameReady(false)

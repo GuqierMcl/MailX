@@ -62,7 +62,7 @@ import { useBackfillTasks } from './use-backfill-tasks'
 import { UNCOUNTED_ROLES } from './folder-tree'
 import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
-import { useEmailBody, type OpenedEmail } from './use-email-body'
+import { useEmailBody, usePrefetchEmail, type OpenedEmail } from './use-email-body'
 import { useMarkOpenedAsRead, useMessageFlags } from './use-message-flags'
 import { MarkScopeReadDialog } from './mark-scope-read-dialog'
 import { useMarkScopeRead } from './use-mark-scope-read'
@@ -971,6 +971,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   useMailStateChanges(client)
   useEmailPreviews(client)
   const requestPreviews = useCallback((ids: string[]) => { void client.requestPreviews(ids).catch(() => undefined) }, [client])
+  const warmBody = useCallback((id: string) => { void client.warmBodySession(id).catch(() => undefined) }, [client])
+  const prefetchEmail = usePrefetchEmail(client, accounts, currentSyncStates)
   // The mail is "opened" once its detail is on screen; a mail the user only
   // moved past stays unread.
   useMarkOpenedAsRead(
@@ -2852,6 +2854,8 @@ export function Workbench({ client }: { client: MailxClient }) {
               canDragEmails={!(activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'drafts')}
               verification={verification ?? undefined}
               onRequestPreviews={requestPreviews}
+              onWarmBody={warmBody}
+              onPrefetchEmail={prefetchEmail}
               title={globalSearchActive ? t('mail:allMail') : contactView ? contactView.name ?? contactView.address : activeCategoryView ? categoryLabel(activeCategoryView) : baseTitle}
               account={globalSearchActive
                 ? (activeProfile ? { displayName: activeProfile.name, emailAddress: activeProfile.name, color: activeProfile.color } : null)

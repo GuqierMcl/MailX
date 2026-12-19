@@ -273,6 +273,14 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
+        "emails_warm_body_session" => Some(
+            async {
+                let args: EmailIdArgs = parse_args(payload)?;
+                ctx.core()?.warm_body_session(args.email_id);
+                Ok(Value::Null)
+            }
+            .await,
+        ),
         "emails_set_flag" => Some(
             async {
                 let args: SetFlagArgs = parse_args(payload)?;

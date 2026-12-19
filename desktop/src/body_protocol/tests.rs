@@ -384,6 +384,36 @@ async fn delivery_is_reported_only_after_the_document_is_served() {
 }
 
 #[tokio::test]
+async fn a_failed_reload_of_a_served_token_is_not_reported_as_delivered() {
+    let (_directory, core, ids, db) = fixture();
+    let protocol = BodyProtocol::new(false);
+    let token = protocol
+        .prepare(&core, ids[0].clone())
+        .await
+        .unwrap()
+        .document_token;
+    let url = format!("{BODY_ORIGIN}/document/{}?token={token}", ids[0]);
+    let (response, _) = protocol
+        .serve(&core, request(Method::GET, &url), APP_ORIGIN)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(protocol.body_delivered(&ids[0], &token).unwrap());
+
+    // The cached body changed after the token was issued: reloading the same
+    // token now fails, and the UI must learn that rather than trust the first load.
+    db.execute(
+        "UPDATE message_bodies SET sanitizer_version = sanitizer_version + 1 WHERE message_id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    let (response, _) = protocol
+        .serve(&core, request(Method::GET, &url), APP_ORIGIN)
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(!protocol.body_delivered(&ids[0], &token).unwrap());
+}
+
+#[tokio::test]
 async fn document_loads_real_png_with_current_message_only_csp_and_new_tokens() {
     let (_directory, core, ids, _db) = fixture();
     let protocol = BodyProtocol::new(false);

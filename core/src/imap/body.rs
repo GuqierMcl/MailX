@@ -123,6 +123,27 @@ impl Session {
         !self.body_poisoned && self.body_guard.as_ref().is_some_and(ReceiveGuard::is_clean)
     }
 
+    /// Sends NOOP on a parked body connection, both to keep the server and any
+    /// NAT or proxy in between from timing it out and to prove that it still
+    /// answers. `limit` bounds the whole exchange; the connection stays
+    /// reusable only when NOOP completed cleanly within it.
+    pub(crate) async fn body_keepalive(&mut self, limit: Duration) -> Result<(), ImapError> {
+        if !self.is_body_reusable() {
+            return Err(protocol());
+        }
+        let guard = self.body_guard.clone().ok_or_else(protocol)?;
+        guard.reset_budget();
+        self.body_poisoned = true;
+        let result = timeout(limit, self.checked_command::<()>("NOOP", |_, _| Ok(None)))
+            .await
+            .map_err(|_| ImapError::Timeout)
+            .and_then(|result| result);
+        if result.is_ok() && guard.is_clean() {
+            self.body_poisoned = false;
+        }
+        result.map(|_| ())
+    }
+
     #[cfg(test)]
     pub(crate) async fn fetch_message_content_reusing(
         &mut self,

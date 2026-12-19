@@ -276,6 +276,48 @@ async fn concurrent_unbound_body_links_join_in_flight_sanitizer_rebuild_without_
     assert!(core.sync_states().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opening_a_cached_body_never_waits_for_the_writer() {
+    let (raw, _) = synthetic_mail([4, 5, 6], "writer-busy", "busy@example.test");
+    let (_directory, core, ids, _db) = fixture(&[&raw]);
+    let id = ids[0].clone();
+    // Synchronization holds this lock for whole write transactions; hold it on
+    // another thread until the reads below finish.
+    let (locked, wait_locked) = std::sync::mpsc::channel();
+    let (release, wait_release) = std::sync::mpsc::channel::<()>();
+    let writer = {
+        let core = core.clone();
+        std::thread::spawn(move || {
+            let _writer = core.accounts().unwrap();
+            locked.send(()).unwrap();
+            let _ = wait_release.recv();
+        })
+    };
+    wait_locked.recv().unwrap();
+    let served = tokio::time::timeout(Duration::from_secs(5), async {
+        let blocked = {
+            let core = core.clone();
+            let id = id.clone();
+            tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id))
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let links = core.body_links(id.clone(), None).await.unwrap();
+        let document = core.body_document_bound(links.binding).await.unwrap();
+        let context = core.email_l1_context(id.clone()).await.unwrap();
+        (blocked, document, context)
+    })
+    .await
+    .expect("reading a cached body must not wait for the writer lock");
+    release.send(()).unwrap();
+    writer.join().unwrap();
+    let (blocked, document, (_, received_at)) = served;
+    assert!(!blocked);
+    assert!(document.html.contains("writer-busy"));
+    assert!(received_at.is_some());
+}
+
 #[tokio::test]
 async fn non_ready_document_reads_cannot_start_a_network_fetch() {
     let (raw, _image) = synthetic_mail([1, 1, 1], "cache", "logo");
