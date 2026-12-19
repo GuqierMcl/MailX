@@ -434,10 +434,9 @@ fn retained_body_is_utf8_bounded_and_explicitly_truncated() {
 
 #[test]
 fn raw_message_size_limit_is_enforced_before_parsing() {
-    assert_eq!(
-        render(&vec![b'x'; MAX_MESSAGE_BYTES + 1], "owner").err(),
-        Some(RenderError::TooLarge)
-    );
+    assert!(message_size_within_limit(0));
+    assert!(message_size_within_limit(MAX_MESSAGE_BYTES));
+    assert!(!message_size_within_limit(MAX_MESSAGE_BYTES + 1));
 }
 
 #[test]

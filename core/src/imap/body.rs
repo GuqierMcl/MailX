@@ -26,7 +26,10 @@ pub(super) const MAX_CONTROL_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_LINE_BYTES: usize = 64 * 1024;
 const MAX_NESTING: usize = 32;
 pub(super) const READ_CHUNK: usize = 8 * 1024;
-const MAX_BODY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Hard timeout for one whole-message FETCH when the size is unknown or the
+/// size-derived budget is larger. Large attachments (up to the message ceiling)
+/// need time to arrive over a slow link.
+const MAX_BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// The dedicated body connection uses the same route, TLS, greeting and login
 /// implementation as synchronization, with a receive gate on every plaintext

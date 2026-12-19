@@ -503,6 +503,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["folders", "folder_preferences", "messages"],
         sql: include_str!("migrations/0074_folder_offline.sql"),
     },
+    Migration {
+        version: 75,
+        description: "retry messages that failed the old 100 MiB size ceiling",
+        required_tables: &["messages", "pop3_uidl_state"],
+        sql: include_str!("migrations/0075_retry_large_messages.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1176,7 +1182,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -2092,7 +2098,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            74
+            75
         );
     }
 
@@ -2319,7 +2325,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2519,7 +2525,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(66)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         db.execute(
             "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
@@ -2564,7 +2570,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2633,7 +2639,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -2676,7 +2682,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -2700,7 +2706,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -2717,7 +2723,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(64)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         for table in [
             "e2ee_sync_state",
             "e2ee_sync_records",
@@ -2747,7 +2753,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         let preserved: (String, String, Option<String>, Option<String>, String) = db
             .query_row(
                 "SELECT address, sender_name_key, sender_name, custom_name, created_at
@@ -2834,7 +2840,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
 
         let direct_route: (u32, String) = db
             .query_row(
@@ -2937,7 +2943,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(69)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         let (not_null, default): (bool, String) = db
             .query_row(
                 "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
@@ -3044,7 +3050,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         db.execute(
             "INSERT INTO folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)
              VALUES ('f-72', 0, 'Tech', 1, 1, 2, '2026-12-16T00:00:00.000Z')",
@@ -3104,7 +3110,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
 
         // keep_offline defaults to 0, accepts 1, and rejects other values.
         db.execute(
@@ -3186,7 +3192,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
 
         // Default local address book is seeded.
         let book_kind: String = db
@@ -3431,5 +3437,80 @@ mod tests {
             ErrorCode::NotFound
         );
         assert_eq!(read_sync(&storage.db), 1);
+    }
+
+    #[test]
+    fn migration_75_retries_messages_that_hit_the_old_size_ceiling() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(68)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at,mail_backend)
+             VALUES ('imap',1,'IMAP','me@example.test','imap-src','t','t','imapSmtp');
+             INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind)
+             VALUES ('pop3',1,'POP3','me@example.test','pop3-src','t','t','imapSmtp','pop3');
+             INSERT INTO auth_profiles(account_id,id,kind,config_version,generation,secret_ref,trusted_endpoints_json)
+             VALUES ('pop3','p','password',1,1,'ref','[]');
+             INSERT INTO pop3_connections(account_id,host,port,tls,username,auth_profile_id)
+             VALUES ('pop3','h',110,'none','u','p');
+             INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,attributes,unread_count,total_count,synced_at,uid_validity)
+             VALUES ('f-imap','imap','imap-src','INBOX','Inbox','inbox',1,'[]',0,0,'t',1),
+                    ('f-pop3','pop3','pop3-src','INBOX','Inbox','inbox',1,'[]',0,0,'t',1);
+             INSERT INTO messages(id,account_id,mailbox_source_id,folder_id,uid_validity,uid,subject,from_address,
+                to_addresses,cc_addresses,reply_to_addresses,received_at,is_read,is_flagged,flags,has_attachment,
+                remote_state,updated_at,body_state,body_failure,sync_link_state,body_retention)
+             VALUES
+                ('m-imap-failed','imap','imap-src','f-imap',1,1,'S','a@example.test','[]','[]','[]','t',0,0,'[]',0,'present','t','failed','tooLarge','linked','cache'),
+                ('m-imap-corrupt','imap','imap-src','f-imap',1,2,'S','a@example.test','[]','[]','[]','t',0,0,'[]',0,'present','t','failed','corrupt','linked','cache'),
+                ('m-pop3-placeholder','pop3','pop3-src','f-pop3',1,1,'S','a@example.test','[]','[]','[]','t',0,0,'[]',0,'present','t','failed','tooLarge','linked','authoritative'),
+                ('m-pop3-corrupt','pop3','pop3-src','f-pop3',1,2,'S','a@example.test','[]','[]','[]','t',0,0,'[]',0,'present','t','failed','corrupt','linked','authoritative');
+             INSERT INTO pop3_uidl_state(id,account_id,mailbox_source_id,uidl,uidl_kind,size,message_id,state,first_seen_at,last_seen_at)
+             VALUES
+                ('l-over-limit','pop3','pop3-src','uidl-1','uidl',120000000,'m-pop3-placeholder','body_skipped','t','t'),
+                ('l-orphan-big','pop3','pop3-src','uidl-2','uidl',200000000,NULL,'body_skipped','t','t'),
+                ('l-orphan-small','pop3','pop3-src','uidl-3','uidl',5000000,NULL,'body_skipped','t','t'),
+                ('l-other-skip','pop3','pop3-src','uidl-4','uidl',1000,'m-pop3-corrupt','body_skipped','t','t'),
+                ('l-fetched','pop3','pop3-src','uidl-5','uidl',1000,NULL,'fetched','t','t');",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+
+        let message = |id: &str| -> Option<(String, Option<String>)> {
+            db.query_row(
+                "SELECT body_state, body_failure FROM messages WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .unwrap()
+        };
+        assert_eq!(
+            message("m-imap-failed"),
+            Some(("missing".into(), None)),
+            "an on-demand body failed only by the old ceiling is retried"
+        );
+        assert_eq!(
+            message("m-imap-corrupt"),
+            Some(("failed".into(), Some("corrupt".into())))
+        );
+        assert_eq!(message("m-pop3-placeholder"), None);
+        assert_eq!(
+            message("m-pop3-corrupt"),
+            Some(("failed".into(), Some("corrupt".into())))
+        );
+
+        let ledger = |id: &str| -> bool {
+            db.query_row(
+                "SELECT count(*) FROM pop3_uidl_state WHERE id = ?1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+                == 1
+        };
+        assert!(!ledger("l-over-limit"));
+        assert!(!ledger("l-orphan-big"));
+        assert!(ledger("l-orphan-small"));
+        assert!(ledger("l-other-skip"));
+        assert!(ledger("l-fetched"));
     }
 }

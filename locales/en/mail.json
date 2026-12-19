@@ -198,7 +198,7 @@
   "addressCardAutoSummary": "Auto-summarize",
   "addressCardSummaryFailed": "Could not update auto-summary settings",
   "receivedAs": "Sent to {{address}}",
-  "messageTooLarge": "Messages larger than 100 MB cannot be downloaded yet",
+  "messageTooLarge": "Messages larger than 1 GB cannot be downloaded yet",
   "bodyCorrupt": "The message body saved on this device is missing or damaged and cannot be loaded.",
   "messageMovedOrDeleted": "The message was moved or deleted, or the mailbox changed. Refresh the list and try again.",
   "mailConnectionFailed": "Could not connect to the mailbox to load this message.",
