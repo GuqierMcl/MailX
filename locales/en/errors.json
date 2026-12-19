@@ -39,6 +39,7 @@
   "attachmentTooLarge": "Attachments exceed the total size limit.",
   "tooManyAttachments": "Too many attachments.",
   "unsupportedImage": "This image can't be inserted inline. Add it as a regular attachment instead.",
+  "attachmentOpenFailed": "Couldn't open this attachment with the system default app.",
   "confirmationRequired": "Deleting forever needs your confirmation first.",
   "authoritativeDestroyConfirmationRequired": "This action will permanently delete messages stored only on this device. Move them to local folders first or confirm deletion.",
   "alreadyDeleting": "Deleting has started and can no longer be undone.",

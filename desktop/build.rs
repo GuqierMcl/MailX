@@ -158,6 +158,7 @@ fn main() {
             "contacts_suggest",
             "attachments_save",
             "attachments_reveal",
+            "attachments_open",
             "attachments_preview_image",
             "emails_preview_body_image",
             "emails_copy_body_image",

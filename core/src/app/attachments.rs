@@ -27,12 +27,18 @@ fn missing() -> AppError {
 }
 
 /// Attachment ids are `<email id>:<part index>`, as the email detail lists them.
-fn part_index(email_id: &str, attachment_id: &str) -> Result<usize, AppError> {
+/// `None` when the id belongs to another message or carries no part number.
+pub fn attachment_part_index(email_id: &str, attachment_id: &str) -> Option<u32> {
     attachment_id
         .strip_prefix(email_id)
         .and_then(|rest| rest.strip_prefix(':'))
         .filter(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|index| index.parse().ok())
+}
+
+fn part_index(email_id: &str, attachment_id: &str) -> Result<usize, AppError> {
+    attachment_part_index(email_id, attachment_id)
+        .map(|index| index as usize)
         .ok_or_else(missing)
 }
 

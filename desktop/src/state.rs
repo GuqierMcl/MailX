@@ -34,6 +34,7 @@ struct Inner {
     failed_hooks: Mutex<Vec<ReadyHook>>,
     attachment_reveals: crate::attachment_save::RevealStore,
     staged_backups: crate::attachment_save::RevealStore,
+    opened_attachments: Mutex<Option<Arc<mailx_core::OpenedAttachmentStore>>>,
 }
 
 type ReadyHook = Arc<dyn Fn() + Send + Sync>;
@@ -64,6 +65,7 @@ impl DesktopState {
             failed_hooks: Mutex::new(Vec::new()),
             attachment_reveals: crate::attachment_save::RevealStore::default(),
             staged_backups: crate::attachment_save::RevealStore::default(),
+            opened_attachments: Mutex::new(None),
         }))
     }
 
@@ -81,6 +83,26 @@ impl DesktopState {
 
     pub(crate) fn resolve_staged_backup(&self, token: &str) -> Option<PathBuf> {
         self.0.staged_backups.resolve(token)
+    }
+
+    pub(crate) fn attachment_store(&self) -> Result<Arc<mailx_core::OpenedAttachmentStore>, AppError> {
+        let mut slot = self
+            .0
+            .opened_attachments
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        if let Some(store) = slot.as_ref() {
+            return Ok(store.clone());
+        }
+        let root = self
+            .0
+            .data_dir
+            .as_ref()
+            .map_err(Clone::clone)?
+            .join(mailx_core::OPENED_ATTACHMENTS_DIR);
+        let store = Arc::new(mailx_core::OpenedAttachmentStore::new(root));
+        *slot = Some(store.clone());
+        Ok(store)
     }
 
     /// Registers work to run whenever the core becomes ready, for services

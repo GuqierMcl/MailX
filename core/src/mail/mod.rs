@@ -6,6 +6,7 @@ use ts_rs::TS;
 
 pub mod action_detect;
 pub mod action_items;
+pub mod attachment_risk;
 pub mod body_source;
 pub mod calendar;
 pub mod category;

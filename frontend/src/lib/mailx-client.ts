@@ -261,6 +261,16 @@ export type BodyImageSource =
   | { kind: 'remote'; index: number }
   | { kind: 'data'; index: number }
 
+export type AttachmentOpenOutcome =
+  | { status: 'opened'; fileName: string }
+  | {
+    status: 'confirmationRequired'
+    fileName: string
+    mimeType: string
+    risk: 'none' | 'binary' | 'script'
+    decrypted: boolean
+  }
+
 export type AttachmentSaveOutcome =
   | {
       status: 'saved'
@@ -552,6 +562,10 @@ export interface MailxClient {
   saveAttachment(emailId: string, attachmentId: string, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Reveals a recently saved attachment in the system file manager using an opaque token. */
   revealSavedAttachment(token: string): Promise<void>
+  /** Main window. Opens a stored attachment with the system default program. */
+  openAttachment?(emailId: string, attachmentId: string, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
+  /** Main window. Opens a decrypted OpenPGP attachment with the system default program. */
+  openOpenPgpAttachment?(emailId: string, index: number, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
   /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
@@ -1093,6 +1107,18 @@ export function createDesktopClient(): MailxClient {
     saveAttachment: (emailId, attachmentId, options) =>
       call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentId, prompt: true } : { emailId, attachmentId }),
     revealSavedAttachment: (token) => call<void>('attachments_reveal', { token }),
+    openAttachment: (emailId, attachmentId, options) =>
+      call<AttachmentOpenOutcome>('attachments_open', {
+        emailId,
+        attachmentId,
+        confirm: Boolean(options?.confirm),
+      }),
+    openOpenPgpAttachment: (emailId, index, options) =>
+      call<AttachmentOpenOutcome>('attachments_open', {
+        emailId,
+        decryptedIndex: index,
+        confirm: Boolean(options?.confirm),
+      }),
     async attachmentImagePreview(emailId, attachmentId) {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
       try {
