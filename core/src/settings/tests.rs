@@ -855,7 +855,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "mutedSenders": [],
                     "trayFlash": false,
                     "priorityOnly": false,
-                    "scope": "all"
+                    "scope": "all",
+                    "actions": ["star", "read", "archive"]
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
@@ -2781,6 +2782,80 @@ fn notification_scope_compat_with_legacy_priority_only_and_main_list() {
     assert_eq!(back_to_all.scope, NotificationScope::All);
     assert_eq!(back_to_all.effective_scope(), NotificationScope::All);
     assert!(!back_to_all.priority_only);
+}
+
+#[test]
+fn notification_actions_default_canonicalize_allow_empty_and_repair_invalid_values() {
+    let default_actions = vec![
+        NotificationAction::Star,
+        NotificationAction::Read,
+        NotificationAction::Archive,
+    ];
+    assert_eq!(NotificationSettings::default().actions, default_actions);
+
+    // Legacy file without `actions` loads the default set.
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"enabled":true}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.notifications.actions,
+        default_actions
+    );
+
+    // Out-of-order duplicates are canonicalized and deduplicated.
+    let saved = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                actions: vec![
+                    NotificationAction::Delete,
+                    NotificationAction::Read,
+                    NotificationAction::Delete,
+                    NotificationAction::Star,
+                ],
+                ..NotificationSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .settings
+        .notifications;
+    assert_eq!(
+        saved.actions,
+        vec![
+            NotificationAction::Star,
+            NotificationAction::Read,
+            NotificationAction::Delete,
+        ]
+    );
+
+    // Explicit empty list stays empty (user hid every button).
+    let cleared = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                actions: Vec::new(),
+                ..saved
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .settings
+        .notifications;
+    assert!(cleared.actions.is_empty());
+
+    // Hand-edited invalid values fall back to the default set without losing other fields.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"enabled":false,"actions":["star","bogus"]}}}"#,
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path()).unwrap();
+    let loaded = repaired.get().unwrap().settings.notifications;
+    assert!(!loaded.enabled);
+    assert_eq!(loaded.actions, default_actions);
 }
 
 #[test]

@@ -159,7 +159,33 @@ describe('notification settings', () => {
     const { dialog } = renderPane(testClient([work, home]), { platform: 'macos', trayFlashAvailable: false })
     await within(dialog).findByRole('switch', { name: '显示角标' })
     expect(within(dialog).queryByRole('switch', { name: '托盘图标闪烁' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('group', { name: '通知快捷操作' })).not.toBeInTheDocument()
     expect(within(dialog).getByText('在应用图标上显示未读邮件数。')).toBeInTheDocument()
+  })
+
+  it('configures Windows notification quick actions with star, read, and archive enabled by default', async () => {
+    const { client, dialog } = renderPane(testClient([work, home]), { platform: 'windows' })
+    const group = await within(dialog).findByRole('group', { name: '通知快捷操作' })
+    const star = within(group).getByRole('checkbox', { name: '星标' })
+    const read = within(group).getByRole('checkbox', { name: '已读' })
+    const archive = within(group).getByRole('checkbox', { name: '归档' })
+    const del = within(group).getByRole('checkbox', { name: '删除' })
+
+    expect(star).toBeChecked()
+    expect(read).toBeChecked()
+    expect(archive).toBeChecked()
+    expect(del).not.toBeChecked()
+
+    await userEvent.click(del)
+    expect(lastNotifications(client)).toEqual({ ...DEFAULT_NOTIFICATIONS, actions: ['star', 'read', 'archive', 'delete'] })
+    await waitFor(() => expect(del).toBeChecked())
+
+    await userEvent.click(archive)
+    expect(lastNotifications(client)).toEqual({ ...DEFAULT_NOTIFICATIONS, actions: ['star', 'read', 'delete'] })
+    await waitFor(() => expect(archive).not.toBeChecked())
+
+    await userEvent.click(within(dialog).getByRole('switch', { name: '收到新邮件时提醒我' }))
+    await waitFor(() => expect(star).toHaveAttribute('aria-disabled', 'true'))
   })
 
   it('sends a test notification and says whether it went out', async () => {

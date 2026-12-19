@@ -25,6 +25,7 @@ Under **Settings → Notifications**:
 - **Focused Inbox and unread count scope**: under **Settings → Mail → Receiving**, toggle **Enable Focused Inbox** (on by default) and optionally turn on **Count only main-list mail in unread badges** (off by default) to exclude folded Notifications and Newsletters from sidebar Inbox unread counts and the app icon badge.
 - **App icon badge**: shows the unified inbox unread count. Turn it off or pick which accounts count under **Settings → Notifications → App icon badge**. On macOS it appears on the Dock icon and on supported Linux desktops on the launcher icon. On Windows it appears on the taskbar button ("9+" past nine), and the tray icon gets a blue dot; hover over it to see the count.
 - **Flash the tray icon (Windows)**: off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window. Windows 11 hides tray icons by default; to see the dot and the flashing at a glance, turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons**.
+- **Notification quick actions (Windows)**: **Star**, **Mark read**, and **Archive** are enabled by default; you can also add **Delete** or uncheck any button. Buttons appear only on single new-mail notifications when **Show notification contents** is enabled (and are previewed by **Send test notification** without touching real mail). **Delete** only moves mail to Trash and never deletes permanently.
 
 ## Network and proxy
 
