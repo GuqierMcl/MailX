@@ -456,6 +456,10 @@ html[data-translucent].dark .app-canvas {
   background-color: var(--mail-selection-accent);
   color: var(--background);
 }
+.mail-avatar-select:hover .mail-avatar-check-picked {
+  background-color: color-mix(in oklab, var(--mail-selection-accent) 78%, var(--background));
+  transform: scale(0.92);
+}
 @media (prefers-reduced-motion: reduce) {
   .mail-pick,
   .mail-avatar-check {

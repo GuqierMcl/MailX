@@ -501,6 +501,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             // not encounter two duplicate toggle controls per row.
             <span
               data-slot="email-avatar-select"
+              title={picked ? t('mail:deselectMessage') : t('mail:selectMessage')}
               className="mail-avatar-select group/avatar-pick relative block cursor-pointer rounded-full"
             >
               <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
