@@ -271,7 +271,8 @@ impl OpenedAttachmentStore {
             let Some(record) = index.entries.get(&key).cloned() else {
                 continue;
             };
-            let is_decrypted = record.decrypted || key.split('/').nth(1).is_some_and(|p| p.starts_with('d'));
+            let is_decrypted =
+                record.decrypted || key.split('/').nth(1).is_some_and(|p| p.starts_with('d'));
             let cutoff = if is_decrypted {
                 decrypted_cutoff
             } else {
@@ -298,7 +299,13 @@ impl OpenedAttachmentStore {
             index.entries.remove(&key);
             remove_empty_dirs(&directory, &self.root);
         }
-        remove_orphan_directories(&self.root, &index.entries, regular_cutoff, decrypted_cutoff, &mut report);
+        remove_orphan_directories(
+            &self.root,
+            &index.entries,
+            regular_cutoff,
+            decrypted_cutoff,
+            &mut report,
+        );
         let _ = self.save(index);
         report
     }

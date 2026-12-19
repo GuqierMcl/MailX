@@ -85,7 +85,9 @@ impl DesktopState {
         self.0.staged_backups.resolve(token)
     }
 
-    pub(crate) fn attachment_store(&self) -> Result<Arc<mailx_core::OpenedAttachmentStore>, AppError> {
+    pub(crate) fn attachment_store(
+        &self,
+    ) -> Result<Arc<mailx_core::OpenedAttachmentStore>, AppError> {
         let mut slot = self
             .0
             .opened_attachments

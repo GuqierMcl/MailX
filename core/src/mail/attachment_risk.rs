@@ -32,9 +32,33 @@ impl AttachmentRisk {
 
 /// Compiled programs and installers of the three desktop platforms.
 const BINARY_EXTENSIONS: &[&str] = &[
-    "app", "appimage", "application", "appref-ms", "bin", "chm", "com", "cpl", "deb", "diagcab",
-    "dll", "dmg", "exe", "gadget", "jar", "jnlp", "lnk", "mpkg", "msi", "msix", "msp", "msu",
-    "pif", "pkg", "rpm", "run", "scr",
+    "app",
+    "appimage",
+    "application",
+    "appref-ms",
+    "bin",
+    "chm",
+    "com",
+    "cpl",
+    "deb",
+    "diagcab",
+    "dll",
+    "dmg",
+    "exe",
+    "gadget",
+    "jar",
+    "jnlp",
+    "lnk",
+    "mpkg",
+    "msi",
+    "msix",
+    "msp",
+    "msu",
+    "pif",
+    "pkg",
+    "rpm",
+    "run",
+    "scr",
 ];
 
 /// Scripts and shortcuts that a file association would execute.
