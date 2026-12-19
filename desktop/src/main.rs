@@ -315,6 +315,13 @@ fn main() {
                             tasks,
                         );
                     }
+                    mailx_core::CoreEvent::OfflineDownload(progress) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            progress,
+                        );
+                    }
                     mailx_core::CoreEvent::E2eeSync(changed) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
@@ -426,6 +433,12 @@ fn main() {
             commands::folders_role_overrides_get,
             commands::folders_role_overrides_set,
             commands::folders_preferences_set,
+            commands::folders_offline_status,
+            commands::folders_offline_estimate,
+            commands::folders_offline_download,
+            commands::folders_offline_clear,
+            commands::folders_offline_clear_all,
+            commands::folders_offline_storage,
             commands::folders_pinned_reorder,
             commands::folders_reorder,
             commands::folders_order_reset,

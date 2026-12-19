@@ -1811,7 +1811,7 @@ async fn failed_full_upgrade_keeps_the_ready_partial_body_available() {
         assert!(service.body_begin(&identity).unwrap());
         assert!(
             service
-                .body_commit_download(&identity, &blob, &rendered, true)
+                .body_commit_download(&identity, &blob, &rendered, true, false)
                 .unwrap()
         );
     }
@@ -1857,7 +1857,7 @@ async fn successful_full_upgrade_replaces_the_stub_with_attachment_bytes() {
         assert!(service.body_begin(&identity).unwrap());
         assert!(
             service
-                .body_commit_download(&identity, &blob, &rendered, true)
+                .body_commit_download(&identity, &blob, &rendered, true, false)
                 .unwrap()
         );
     }
@@ -1916,7 +1916,7 @@ async fn explicit_refetch_on_large_partial_message_fetches_full_mime_and_preserv
         assert!(service.body_begin(&identity).unwrap());
         assert!(
             service
-                .body_commit_download(&identity, &blob, &rendered, true)
+                .body_commit_download(&identity, &blob, &rendered, true, false)
                 .unwrap()
         );
     }

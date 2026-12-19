@@ -49,6 +49,7 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
     let raw_pinned_alias: Option<String> = row.get(9)?;
     let raw_hidden: bool = row.get(10)?;
     let sort_order: Option<u32> = row.get(11)?;
+    let raw_keep_offline: bool = row.get(12)?;
     let pinned_position = if selectable { raw_pinned_pos } else { None };
     let pinned_alias = if pinned_position.is_some() {
         raw_pinned_alias
@@ -56,6 +57,7 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         None
     };
     let hidden = role != FolderRole::Inbox && raw_hidden;
+    let keep_offline = selectable && raw_keep_offline;
     Ok(Folder {
         id: row.get(0)?,
         account_id: account_id.to_owned(),
@@ -80,6 +82,7 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         pinned_alias,
         hidden,
         sync_paused: false,
+        keep_offline,
         sort_order,
     })
 }
@@ -833,7 +836,7 @@ pub(super) fn read_local_folder(conn: &Connection, folder_id: &str) -> Result<Fo
     conn.query_row(
         "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
                 f.account_id, fp.pinned_position, fp.pinned_alias, COALESCE(fp.hidden, 0),
-                fp.sort_order
+                fp.sort_order, COALESCE(fp.keep_offline, 0)
          FROM folders f
          LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
          WHERE f.id = ?1 AND f.origin = 'local'",

@@ -292,6 +292,14 @@ impl MailxCore {
             runtime.clone(),
             events.clone(),
         ));
+        {
+            let weak_bodies = Arc::downgrade(&bodies);
+            sync.set_offline_notifier(Arc::new(move |account_id| {
+                if let Some(bodies) = weak_bodies.upgrade() {
+                    bodies.wake_offline(account_id);
+                }
+            }));
+        }
         let pop3 = Arc::new(crate::sync::pop3::Pop3Manager::new(
             &service,
             runtime.clone(),
@@ -335,11 +343,13 @@ impl MailxCore {
         crate::accounts::lock_service(&service).purge_blank_drafts()?;
         for account in &accounts {
             Self::start_workers(&sync, &pop3, &outbox, account);
+            bodies.notify_offline(&account.id);
         }
         let reconcile_service = service.clone();
         let reconcile_sync = sync.clone();
         let reconcile_pop3 = pop3.clone();
         let reconcile_outbox = outbox.clone();
+        let reconcile_bodies = bodies.clone();
         let e2ee_sync = crate::e2ee_sync::CloudSyncManager::new(
             path,
             service.clone(),
@@ -367,6 +377,7 @@ impl MailxCore {
                         &reconcile_outbox,
                         account,
                     );
+                    reconcile_bodies.notify_offline(&account.id);
                 }
             }),
         );
@@ -511,6 +522,7 @@ impl MailxCore {
         };
         for account in &inheriting {
             Self::start_workers(&self.sync, &self.pop3, &self.outbox, account);
+            self.bodies.notify_offline(&account.id);
             self.outbox.wake(&account.id);
             self.verification.invalidate(&account.id);
         }
@@ -1140,6 +1152,7 @@ impl MailxCore {
     pub fn create_account(&self, request: CreateAccountRequest) -> Result<Account, AppError> {
         let account = self.accounts()?.create(request)?;
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        self.bodies.notify_offline(&account.id);
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::ACCOUNT,
@@ -1220,6 +1233,7 @@ impl MailxCore {
         // The configuration is committed even if resetting a body state fails.
         // Always retire the old header connection before returning that error.
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        self.bodies.notify_offline(&account.id);
         // Queued mail follows the new route and credentials on its next
         // attempt; a changed address fails the unsent items.
         self.outbox.wake(&account.id);
@@ -1254,6 +1268,7 @@ impl MailxCore {
             (account, body_restart)
         };
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        self.bodies.notify_offline(&account.id);
         self.outbox.wake(&account.id);
         self.verification.invalidate(&account.id);
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {

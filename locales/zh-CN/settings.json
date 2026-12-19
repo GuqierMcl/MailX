@@ -1504,5 +1504,22 @@
   "openpgpLookupVerify": "依赖这个公钥之前，请与联系人核对指纹。",
   "openpgpLookupImported": "已导入公钥",
   "openpgpLookupImport": "导入",
-  "openpgpLookupSearch": "搜索"
+  "openpgpLookupSearch": "搜索",
+  "offlineStorageNav": "离线存储",
+  "offlineStorageTitle": "离线缓存",
+  "offlineStorageDescription": "保存在这台电脑上的离线邮件正文占用的空间。清除后会释放空间，并在下次需要时重新下载。",
+  "offlineStorageTotal": "离线缓存总占用",
+  "offlineStorageMessages": "共 {{count}} 封邮件",
+  "offlineStorageFolders": "按文件夹占用",
+  "offlineStorageEmpty": "还没有离线保存的内容。",
+  "offlineStorageKeepBadge": "离线保存中",
+  "offlineStorageFolderSummary": "{{size}} · {{count}} 封",
+  "offlineStorageClearAll": "清除全部离线缓存",
+  "offlineStorageClearAllHint": "同时关闭所有文件夹的离线保存。",
+  "offlineStorageClearConfirmTitle": "清除全部离线缓存？",
+  "offlineStorageClearConfirmDescription": "将删除所有已下载的离线正文并关闭离线保存，释放本地空间。邮件本身不会被删除。",
+  "offlineStorageClearConfirm": "清除全部",
+  "offlineStorageClearedToast": "已清除全部离线缓存",
+  "offlineStorageClearFailed": "无法清除离线缓存",
+  "offlineStorageReadFailed": "无法读取离线缓存占用"
 }

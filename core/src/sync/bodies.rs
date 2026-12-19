@@ -3,7 +3,10 @@
 //! removes the flight under those same locks, including for queued blocking work.
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -30,6 +33,8 @@ use crate::{
     sync::diagnostics::account_alias,
 };
 
+mod offline;
+
 type Outcome = Result<(), AppError>;
 type Waiter = watch::Receiver<Option<FlightOutcome>>;
 const PREFETCH_INBOX_LIMIT: u32 = 20;
@@ -45,12 +50,25 @@ const BODY_SESSION_IDLE_TTL: Duration = Duration::from_secs(30);
 const PREFETCH_PACE: Duration = Duration::from_millis(250);
 #[cfg(test)]
 const PREFETCH_PACE: Duration = Duration::ZERO;
+const OFFLINE_CANDIDATE_BATCH: u32 = 64;
+#[cfg(not(test))]
+const OFFLINE_PACE: Duration = Duration::from_millis(150);
+#[cfg(test)]
+const OFFLINE_PACE: Duration = Duration::ZERO;
+#[cfg(not(test))]
+const OFFLINE_IDLE_RESCAN: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const OFFLINE_IDLE_RESCAN: Duration = Duration::from_millis(40);
+#[cfg(not(test))]
+const OFFLINE_EMIT_INTERVAL: Duration = Duration::from_millis(200);
+#[cfg(test)]
+const OFFLINE_EMIT_INTERVAL: Duration = Duration::ZERO;
 
 #[derive(Clone)]
 enum FlightOutcome {
     Ready,
     /// A download failed and wrote `body_state = 'failed'` to SQLite.
-    RecordedFailure,
+    RecordedFailure(BodyFailureCode),
     /// A forced reload failed while preserving an already-cached ready body.
     PreservedFailure(BodyFailureCode),
     /// Speculative prefetch skipped this message for a message-specific reason
@@ -69,6 +87,9 @@ enum ReadMode {
     CachedOnly,
     Prefetch,
     Neighbor,
+    /// A user-requested offline download: always fetches the complete RFC 5322
+    /// payload, ignores inbox-prefetch caps, and is interruptible by foreground work.
+    Offline,
 }
 
 enum PrefetchTarget {
@@ -85,7 +106,14 @@ struct Token {
     force_reload: bool,
     force_full: bool,
     preserve_ready_cache: bool,
+    offline: bool,
+    /// Set to false when the offline cache is cleared while a flight shared
+    /// with a foreground reader is still running: the reader gets its body
+    /// but the commit must not pin it.
+    offline_pin: Arc<AtomicBool>,
 }
+
+type OfflineWakeHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 struct Flight {
     token: Token,
@@ -93,6 +121,16 @@ struct Flight {
     interruptible: bool,
     result: watch::Sender<Option<FlightOutcome>>,
     abort: AbortHandle,
+}
+
+struct OfflineWorker {
+    run_id: Uuid,
+    wake: Arc<tokio::sync::Notify>,
+    /// Set when a wake arrives; the worker checks it under the flights lock
+    /// before exiting so a notification can never be lost.
+    dirty: Arc<AtomicBool>,
+    abort: AbortHandle,
+    pause_reason: Option<crate::mail::OfflinePauseReason>,
 }
 
 #[derive(Default)]
@@ -104,6 +142,11 @@ struct Flights {
     prefetch_settings_revision: u64,
     prefetch_accounts: HashMap<String, (Uuid, AbortHandle)>,
     prefetch_skipped: HashMap<String, HashSet<String>>,
+    offline_workers: HashMap<String, OfflineWorker>,
+    offline_one_shot: HashMap<String, HashSet<String>>,
+    /// Completed one-shot folders whose permanent failures stay visible until
+    /// cleared or replaced. Display-only: never treated as queued work.
+    offline_one_shot_failures: HashMap<String, HashSet<String>>,
 }
 
 struct IdleBodySession {
@@ -136,6 +179,9 @@ struct Shared {
     rebuild_gate: Arc<Semaphore>,
     diagnostics: Option<DiagnosticSink>,
     events: Option<Events>,
+    /// Installed lazily from `notify_offline` so foreground commits can wake
+    /// an idle offline queue without holding a weak reference at construction.
+    offline_wake: Mutex<Option<OfflineWakeHook>>,
     #[cfg(test)]
     connector: Mutex<Option<TestConnector>>,
     #[cfg(test)]
@@ -154,7 +200,9 @@ struct ProgressReporter {
 impl ProgressReporter {
     fn new(shared: &Shared, token: &Token) -> Self {
         Self {
-            events: (!token.prefetch).then(|| shared.events.clone()).flatten(),
+            events: (!token.prefetch && !token.offline)
+                .then(|| shared.events.clone())
+                .flatten(),
             email_id: token.identity.message_id.clone(),
             last_emit: None,
             last_downloaded: 0,
@@ -371,6 +419,17 @@ fn stale() -> AppError {
     AppError::new(ErrorCode::NotFound)
 }
 
+fn wake_offline_hook(shared: &Shared, account_id: &str) {
+    let hook = shared
+        .offline_wake
+        .lock()
+        .ok()
+        .and_then(|hook| hook.clone());
+    if let Some(hook) = hook {
+        hook(account_id);
+    }
+}
+
 impl BodyManager {
     #[cfg(test)]
     pub(crate) fn set_test_connector(&self, connector: TestConnector) {
@@ -406,6 +465,7 @@ impl BodyManager {
                 rebuild_gate: Arc::new(Semaphore::new(LOCAL_REBUILD_CONCURRENCY)),
                 diagnostics,
                 events: None,
+                offline_wake: Mutex::new(None),
                 #[cfg(test)]
                 connector: Mutex::new(None),
                 #[cfg(test)]
@@ -440,12 +500,12 @@ impl BodyManager {
             match wait_for_body(waiter).await {
                 FlightOutcome::Ready if joined && mode == ReadMode::Full => continue,
                 FlightOutcome::Ready => break,
-                FlightOutcome::RecordedFailure | FlightOutcome::PreservedFailure(_)
+                FlightOutcome::RecordedFailure(_) | FlightOutcome::PreservedFailure(_)
                     if mode == ReadMode::Full =>
                 {
                     return Err(AppError::new(ErrorCode::BodyFetchFailed));
                 }
-                FlightOutcome::RecordedFailure | FlightOutcome::PreservedFailure(_) => break,
+                FlightOutcome::RecordedFailure(_) | FlightOutcome::PreservedFailure(_) => break,
                 FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted if joined => {
                     continue;
                 }
@@ -491,7 +551,7 @@ impl BodyManager {
             .await?
             .ok_or_else(stale)?;
         let preserved_failure = match wait_for_body(waiter).await {
-            FlightOutcome::Ready | FlightOutcome::RecordedFailure => None,
+            FlightOutcome::Ready | FlightOutcome::RecordedFailure(_) => None,
             FlightOutcome::PreservedFailure(code) => Some(code),
             FlightOutcome::Err(error) => return Err(error),
             FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => {
@@ -575,7 +635,7 @@ impl BodyManager {
             .ok_or_else(stale)?;
         match wait_for_body(waiter).await {
             FlightOutcome::Ready
-            | FlightOutcome::RecordedFailure
+            | FlightOutcome::RecordedFailure(_)
             | FlightOutcome::PreservedFailure(_) => Ok(()),
             FlightOutcome::Err(error) => Err(error),
             FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => Err(stale()),
@@ -618,7 +678,7 @@ impl BodyManager {
             let ids: Vec<_> = flights
                 .messages
                 .iter()
-                .filter(|(_, flight)| flight.interruptible)
+                .filter(|(_, flight)| flight.interruptible && flight.token.prefetch)
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in ids {
@@ -803,7 +863,7 @@ impl BodyManager {
                         }
                         FlightOutcome::PrefetchSkipped => continue,
                         FlightOutcome::PrefetchAborted
-                        | FlightOutcome::RecordedFailure
+                        | FlightOutcome::RecordedFailure(_)
                         | FlightOutcome::PreservedFailure(_)
                         | FlightOutcome::Err(_) => break,
                     }
@@ -829,6 +889,11 @@ impl BodyManager {
         if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
             abort.abort();
         }
+        if let Some(worker) = flights.offline_workers.remove(account_id) {
+            worker.abort.abort();
+        }
+        flights.offline_one_shot.remove(account_id);
+        flights.offline_one_shot_failures.remove(account_id);
         flights.idle_sessions.remove(account_id);
         flights.prefetch_skipped.remove(account_id);
         let ids: Vec<_> = flights
@@ -873,6 +938,11 @@ impl BodyManager {
         if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
             abort.abort();
         }
+        if let Some(worker) = flights.offline_workers.remove(account_id) {
+            worker.abort.abort();
+        }
+        flights.offline_one_shot.remove(account_id);
+        flights.offline_one_shot_failures.remove(account_id);
         flights.idle_sessions.remove(account_id);
         flights.prefetch_skipped.remove(account_id);
         flights.messages.retain(|_, flight| {
@@ -901,6 +971,12 @@ impl BodyManager {
                 abort.abort();
                 stopped.push(abort);
             }
+            for (_, worker) in flights.offline_workers.drain() {
+                worker.abort.abort();
+                stopped.push(worker.abort);
+            }
+            flights.offline_one_shot.clear();
+            flights.offline_one_shot_failures.clear();
             for (_, flight) in flights.messages.drain() {
                 flight.abort.abort();
                 flight
@@ -934,12 +1010,36 @@ fn register(
         ReadMode::Foreground | ReadMode::Full | ReadMode::ForceReload => BodyFetchMode::Foreground,
         ReadMode::CachedOnly => BodyFetchMode::Refresh,
         ReadMode::Prefetch | ReadMode::Neighbor => BodyFetchMode::Prefetch,
+        ReadMode::Offline => BodyFetchMode::Offline,
     };
     let mut flights = shared.flights.lock().map_err(|_| internal())?;
     let prefetch = matches!(mode, ReadMode::Prefetch | ReadMode::Neighbor);
+    let offline = mode == ReadMode::Offline;
+    if offline {
+        // Serialize the queue eligibility check with preference changes and
+        // cache clearing under the same service -> flights lock order: a
+        // cleared or paused folder must not start a new offline flight.
+        let one_shot = flights
+            .offline_one_shot
+            .get(&identity.account_id)
+            .is_some_and(|ids| ids.contains(&identity.folder_id));
+        let queued = service
+            .offline_folder_spec(&identity.folder_id)?
+            .is_some_and(|spec| {
+                spec.account_id == identity.account_id
+                    && !spec.sync_paused
+                    && (spec.keep_offline || one_shot)
+            });
+        if !queued {
+            return Ok(None);
+        }
+    }
     let warm_only = mode == ReadMode::Neighbor;
     let force_reload = mode == ReadMode::ForceReload;
-    let force_full = matches!(mode, ReadMode::Full | ReadMode::ForceReload);
+    let force_full = matches!(
+        mode,
+        ReadMode::Full | ReadMode::ForceReload | ReadMode::Offline
+    );
     if prefetch {
         if !flights.prefetch_enabled
             || flights.messages.values().any(|flight| {
@@ -977,6 +1077,41 @@ fn register(
     {
         skipped.remove(id);
     }
+    if offline
+        && let Some(flight) = flights.messages.get(id)
+        && flight.token.prefetch
+        && flight.interruptible
+        && flight.token.identity.same_message(&identity)
+    {
+        // A durable offline download supersedes a speculative prefetch flight
+        // for the same message.
+        if let Some(flight) = flights.messages.remove(id) {
+            flight.abort.abort();
+            flight
+                .result
+                .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
+            service.body_reset(&flight.token.identity)?;
+        }
+    }
+    if matches!(mode, ReadMode::Foreground | ReadMode::CachedOnly)
+        && flights.messages.get(id).is_some_and(|flight| {
+            flight.token.offline && flight.token.identity.same_message(&identity)
+        })
+        && let Some(cached) = service.body_cache(&identity)?
+        && cached.sanitizer_version == SANITIZER_VERSION
+    {
+        // Reading priority: an offline full-MIME upgrade in progress must not
+        // make opening a message with a readable partial cache wait for it.
+        let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
+        drop(tx);
+        if mode == ReadMode::Foreground {
+            let metrics = BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+            drop(flights);
+            drop(service);
+            metrics.emit(&shared, BodyFetchOutcome::CacheHit, None);
+        }
+        return Ok(Some((rx, false)));
+    }
     if let Some(flight) = flights.messages.get_mut(id)
         && flight.token.identity.same_message(&identity)
     {
@@ -1002,7 +1137,9 @@ fn register(
             flight.interruptible = false;
             return Ok(Some((
                 flight.result.subscribe(),
-                flight.token.prefetch || (mode == ReadMode::Full && !flight.token.force_full),
+                flight.token.prefetch
+                    || (matches!(mode, ReadMode::Full | ReadMode::Offline)
+                        && !flight.token.force_full),
             )));
         }
     }
@@ -1065,9 +1202,9 @@ fn register(
             (None, false)
         }
     } else {
-        let upgrading_partial =
-            mode == ReadMode::Full && cached.as_ref().is_some_and(|body| body.is_partial);
-        if mode == ReadMode::Full
+        let upgrading_partial = matches!(mode, ReadMode::Full | ReadMode::Offline)
+            && cached.as_ref().is_some_and(|body| body.is_partial);
+        if matches!(mode, ReadMode::Full | ReadMode::Offline)
             && (cached.is_none() || upgrading_partial)
             && !service.body_can_fetch_remote(&identity)?
         {
@@ -1164,6 +1301,8 @@ fn register(
         force_reload,
         force_full,
         preserve_ready_cache,
+        offline,
+        offline_pin: Arc::new(AtomicBool::new(offline)),
     };
     let (result, waiter) = watch::channel(None);
     let work_token = token.clone();
@@ -1216,7 +1355,7 @@ fn register(
         Flight {
             token,
             cached: is_cached,
-            interruptible: prefetch,
+            interruptible: prefetch || offline,
             result,
             abort: job.abort_handle(),
         },
@@ -1308,6 +1447,16 @@ async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Fli
         return FlightOutcome::PrefetchAborted;
     }
     if token.preserve_ready_cache {
+        if token.offline
+            && !code.is_retryable()
+            && let Err(error) = store(shared, token, move |service, identity| {
+                service.body_offline_skip(identity, code)?;
+                Ok(())
+            })
+            .await
+        {
+            return FlightOutcome::Err(error);
+        }
         return FlightOutcome::PreservedFailure(code);
     }
     match store(shared, token, move |service, identity| {
@@ -1319,7 +1468,7 @@ async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Fli
     })
     .await
     {
-        Ok(()) => FlightOutcome::RecordedFailure,
+        Ok(()) => FlightOutcome::RecordedFailure(code),
         Err(error) => FlightOutcome::Err(error),
     }
 }
@@ -1389,8 +1538,15 @@ async fn run(
                 return fail_and_emit(&shared, &token, code, metrics).await;
             }
         };
+        let pin_offline = token.offline && token.offline_pin.load(Ordering::SeqCst);
         let committed = store(&shared, &token, move |service, identity| {
-            if service.body_commit_download(identity, &updated.0, &updated.1, is_partial)? {
+            if service.body_commit_download(
+                identity,
+                &updated.0,
+                &updated.1,
+                is_partial,
+                pin_offline,
+            )? {
                 Ok(())
             } else {
                 Err(stale())
@@ -1401,6 +1557,9 @@ async fn run(
         return match committed {
             Ok(()) => {
                 metrics.emit(&shared, BodyFetchOutcome::Rebuilt, None);
+                if !token.offline && !token.prefetch {
+                    wake_offline_hook(&shared, &token.identity.account_id);
+                }
                 FlightOutcome::Ready
             }
             Err(error) if error.code == ErrorCode::NotFound => {
@@ -1579,43 +1738,55 @@ async fn run(
         return FlightOutcome::Err(internal());
     };
     match prepared {
-        Ok((blob, rendered)) => match store(&shared, &token, move |service, identity| {
-            if service.body_commit_download(identity, &blob, &rendered, is_partial)? {
-                Ok(())
-            } else {
-                Err(stale())
+        Ok((blob, rendered)) => {
+            let pin_offline = token.offline && token.offline_pin.load(Ordering::SeqCst);
+            match store(&shared, &token, move |service, identity| {
+                if service.body_commit_download(
+                    identity,
+                    &blob,
+                    &rendered,
+                    is_partial,
+                    pin_offline,
+                )? {
+                    Ok(())
+                } else {
+                    Err(stale())
+                }
+            })
+            .await
+            {
+                Ok(()) => {
+                    metrics.process = process_started.elapsed();
+                    progress.finish(
+                        body.bytes_received,
+                        token.preserve_ready_cache && !is_partial,
+                    );
+                    metrics.emit(
+                        &shared,
+                        if is_partial {
+                            BodyFetchOutcome::PartialDownloaded
+                        } else {
+                            BodyFetchOutcome::Downloaded
+                        },
+                        None,
+                    );
+                    if !token.offline && !token.prefetch {
+                        wake_offline_hook(&shared, &token.identity.account_id);
+                    }
+                    FlightOutcome::Ready
+                }
+                Err(error) if error.code == ErrorCode::NotFound => {
+                    metrics.process = process_started.elapsed();
+                    metrics.emit(
+                        &shared,
+                        BodyFetchOutcome::Stale,
+                        Some(BodyFailureCode::Stale),
+                    );
+                    FlightOutcome::Err(error)
+                }
+                Err(error) => FlightOutcome::Err(error),
             }
-        })
-        .await
-        {
-            Ok(()) => {
-                metrics.process = process_started.elapsed();
-                progress.finish(
-                    body.bytes_received,
-                    token.preserve_ready_cache && !is_partial,
-                );
-                metrics.emit(
-                    &shared,
-                    if is_partial {
-                        BodyFetchOutcome::PartialDownloaded
-                    } else {
-                        BodyFetchOutcome::Downloaded
-                    },
-                    None,
-                );
-                FlightOutcome::Ready
-            }
-            Err(error) if error.code == ErrorCode::NotFound => {
-                metrics.process = process_started.elapsed();
-                metrics.emit(
-                    &shared,
-                    BodyFetchOutcome::Stale,
-                    Some(BodyFailureCode::Stale),
-                );
-                FlightOutcome::Err(error)
-            }
-            Err(error) => FlightOutcome::Err(error),
-        },
+        }
         Err(code) => {
             metrics.process = process_started.elapsed();
             fail_and_emit(&shared, &token, code, metrics).await

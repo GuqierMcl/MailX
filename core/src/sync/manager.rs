@@ -204,14 +204,30 @@ impl WorkerToken {
     }
 }
 
+type OfflineNotifier = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub(super) struct Shared {
     service: Weak<Mutex<AccountService>>,
     states: Mutex<HashMap<String, AccountSyncState>>,
     global_sync_window: Mutex<SyncWindow>,
     pub(super) events: Events,
+    /// Notified after a sync round or backfill turn stored headers, so folders
+    /// kept offline can queue newly arrived mail.
+    offline_notifier: Mutex<Option<OfflineNotifier>>,
 }
 
 impl Shared {
+    pub(super) fn notify_offline(&self, account_id: &str) {
+        let notifier = self
+            .offline_notifier
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        if let Some(notifier) = notifier {
+            notifier(account_id);
+        }
+    }
+
     pub(super) fn global_sync_window(&self) -> SyncWindow {
         self.global_sync_window
             .lock()
@@ -603,6 +619,7 @@ impl SyncManager {
                 states: Mutex::new(HashMap::new()),
                 global_sync_window: Mutex::new(SyncWindow::Days30),
                 events,
+                offline_notifier: Mutex::new(None),
             }),
             runtime,
             retired: Mutex::new(HashSet::new()),
@@ -973,6 +990,12 @@ impl SyncManager {
 
     pub(crate) fn set_global_sync_window(&self, window: SyncWindow) {
         self.shared.set_global_sync_window(window);
+    }
+
+    pub(crate) fn set_offline_notifier(&self, notifier: OfflineNotifier) {
+        if let Ok(mut slot) = self.shared.offline_notifier.lock() {
+            *slot = Some(notifier);
+        }
     }
 
     pub(crate) fn global_sync_window(&self) -> SyncWindow {
@@ -1376,6 +1399,11 @@ async fn run(
             .await,
             &mut oauth_rejections,
         );
+        // Notify only after a round that could have stored new headers, so a
+        // failing account's retry cadence cannot bypass offline backoff.
+        if matches!(outcome, Outcome::Synced | Outcome::Partial(_)) {
+            shared.notify_offline(&token.account_id);
+        }
         if let Some(log) = &diagnostics {
             match &outcome {
                 Outcome::Synced if failed_at.take().is_some() => log.recovered(),
@@ -1451,7 +1479,12 @@ async fn run(
             }
         };
         if matches!(pause, Pause::Cadence) && !wake.has_pending_hot_wake() {
-            match backfill::run_budgeted(&shared, &token, &wake).await {
+            let before_backfill = revision_total(&shared, &token);
+            let turn = backfill::run_budgeted(&shared, &token, &wake).await;
+            if revision_total(&shared, &token) != before_backfill {
+                shared.notify_offline(&token.account_id);
+            }
+            match turn {
                 BackfillTurn::Done => {}
                 BackfillTurn::Interrupted => {
                     cadence.reset();
@@ -2967,6 +3000,7 @@ mod tests {
             service: Weak::new(),
             states: Mutex::new(HashMap::new()),
             global_sync_window: Mutex::new(SyncWindow::Days30),
+            offline_notifier: Mutex::new(None),
             events: Arc::new(|_: &CoreEvent| {}),
         };
         let token = WorkerToken {

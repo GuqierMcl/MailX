@@ -75,6 +75,7 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
         service: Arc::downgrade(&service),
         states: Mutex::new(HashMap::new()),
         global_sync_window: Mutex::new(crate::settings::SyncWindow::Days30),
+        offline_notifier: Mutex::new(None),
         events: Arc::new(move |event: &CoreEvent| match event {
             CoreEvent::Sync(state) => observed.lock().unwrap().push(state.clone()),
             CoreEvent::NewMail(mail) => arrived.lock().unwrap().push(mail.clone()),
@@ -92,6 +93,7 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
             | CoreEvent::SnoozeDue(_)
             | CoreEvent::Backfill(_)
             | CoreEvent::E2eeSync(_)
+            | CoreEvent::OfflineDownload(_)
             | CoreEvent::BodyDownloadProgress(_) => {}
         }),
     });
@@ -3518,6 +3520,7 @@ async fn ews_backfill_paginates_cursor_before_and_completes() {
         service: Arc::downgrade(&service),
         states: Mutex::new(HashMap::new()),
         global_sync_window: Mutex::new(crate::settings::SyncWindow::Days90),
+        offline_notifier: Mutex::new(None),
         events,
     });
     let token = WorkerToken {
