@@ -699,3 +699,135 @@ async fn oidc_callback_only_clears_tx_cookie_when_bound_state_is_consumed() {
         "upstream error with matching browser cookie must consume bound state"
     );
 }
+
+#[tokio::test]
+async fn static_routes_emit_tiered_cache_control_headers() {
+    let data = tempfile::tempdir().expect("temp data dir");
+    let static_dir = tempfile::tempdir().expect("temp static dir");
+    let assets_dir = static_dir.path().join("assets");
+    std::fs::create_dir_all(&assets_dir).expect("assets dir");
+    std::fs::write(
+        static_dir.path().join("index.html"),
+        "<!doctype html><html><head><title>MailX</title></head><body><div id=\"root\"></div></body></html>",
+    )
+    .expect("index.html");
+    std::fs::write(assets_dir.join("index-deadbeef.js"), "console.log(1);\n").expect("hashed js");
+    std::fs::write(static_dir.path().join("boot.css"), "html{height:100%}\n").expect("boot.css");
+
+    let data_dir = data.path().to_string_lossy().into_owned();
+    let static_path = static_dir.path().to_string_lossy().into_owned();
+    let config = ServerConfig::from_lookup(|key| {
+        let value = match key {
+            "MAILX_DATA_DIR" => data_dir.clone(),
+            "MAILX_STATIC_DIR" => static_path.clone(),
+            "MAILX_MASTER_KEY" => "ab".repeat(32),
+            "MAILX_PUBLIC_ORIGIN" => PUBLIC_ORIGIN.to_owned(),
+            "MAILX_BODY_ORIGIN" => BODY_ORIGIN.to_owned(),
+            "MAILX_REMOTE_MCP_ENABLED" => "true".to_owned(),
+            "MAILX_MCP_OAUTH_MODE" => "builtin".to_owned(),
+            _ => return None,
+        };
+        Some(value)
+    })
+    .expect("static cache test config is valid");
+    let state = AppState::new(config).expect("app state opens");
+    let app = mailx_server::api::router(Arc::clone(&state));
+
+    let cache_control = |resp: &Response| {
+        resp.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+
+    // 1. SPA HTML entrypoints (`/`, `/index.html`, `/oauth/authorize`) must force revalidation,
+    // including on conditional `304 Not Modified` responses.
+    let root = app.clone().oneshot(get("/", None)).await.unwrap();
+    assert_eq!(root.status(), StatusCode::OK);
+    assert_eq!(cache_control(&root).as_deref(), Some("no-cache"));
+    let root_last_mod = root
+        .headers()
+        .get(header::LAST_MODIFIED)
+        .expect("ServeDir sets Last-Modified")
+        .clone();
+    let root_304 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/")
+                .header(header::IF_MODIFIED_SINCE, root_last_mod)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(root_304.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(cache_control(&root_304).as_deref(), Some("no-cache"));
+
+    let consent = app
+        .clone()
+        .oneshot(get("/oauth/authorize?client_id=test", None))
+        .await
+        .unwrap();
+    assert_eq!(consent.status(), StatusCode::OK);
+    assert_eq!(cache_control(&consent).as_deref(), Some("no-cache"));
+
+    // 2. Content-hashed Vite bundles under `/assets/*` are immutable for 1 year, while a missing
+    // chunk under `/assets/*` that falls back to `index.html` must never be cached as immutable.
+    let hashed = app
+        .clone()
+        .oneshot(get("/assets/index-deadbeef.js", None))
+        .await
+        .unwrap();
+    assert_eq!(hashed.status(), StatusCode::OK);
+    assert_eq!(
+        cache_control(&hashed).as_deref(),
+        Some("public, max-age=31536000, immutable")
+    );
+    let hashed_last_mod = hashed
+        .headers()
+        .get(header::LAST_MODIFIED)
+        .expect("Last-Modified on hashed asset")
+        .clone();
+    let hashed_304 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/assets/index-deadbeef.js")
+                .header(header::IF_MODIFIED_SINCE, hashed_last_mod)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hashed_304.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        cache_control(&hashed_304).as_deref(),
+        Some("public, max-age=31536000, immutable")
+    );
+
+    let missing_chunk = app
+        .clone()
+        .oneshot(get("/assets/obsolete-chunk.js", None))
+        .await
+        .unwrap();
+    assert_eq!(missing_chunk.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        cache_control(&missing_chunk).as_deref(),
+        Some("no-cache"),
+        "missing /assets/* fallback HTML must never receive immutable caching"
+    );
+
+    // 3. Unhashed root static assets (`/boot.css`, icons, manifest) use bounded public caching,
+    // and API endpoints retain `no-store`.
+    let boot_css = app.clone().oneshot(get("/boot.css", None)).await.unwrap();
+    assert_eq!(boot_css.status(), StatusCode::OK);
+    assert_eq!(
+        cache_control(&boot_css).as_deref(),
+        Some("public, max-age=3600, stale-while-revalidate=86400")
+    );
+
+    let health = app.oneshot(get("/api/v1/healthz", None)).await.unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+    assert_eq!(cache_control(&health).as_deref(), Some("no-store"));
+}
