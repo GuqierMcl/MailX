@@ -13,6 +13,7 @@ import {
   type WebAuthUser,
   WebAuthApiError,
 } from './auth-api'
+import { WebPageControls } from './web-page-controls'
 
 export function WebAuthGate({
   children,
@@ -146,7 +147,8 @@ export function WebAuthGate({
 
   if (setupCompleted) {
     return (
-      <div className="flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground">
+      <div className="relative flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground">
+        <WebPageControls persistPreauthChoice />
         <div className="flex w-full max-w-md flex-col gap-4 rounded-xl border border-border bg-card p-6 shadow-sm">
           <h1 className="text-lg font-semibold">{t('webSetupCompleteTitle')}</h1>
           <p className="text-xs text-muted-foreground">{t('webSetupCompleteHint')}</p>
@@ -204,7 +206,8 @@ export function WebAuthGate({
   const setupRequired = session?.setupRequired ?? false
 
   return (
-    <div className="flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground">
+    <div className="relative flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground">
+      <WebPageControls persistPreauthChoice />
       <div className="flex w-full max-w-sm flex-col gap-5 rounded-xl border border-border bg-card p-6 shadow-sm">
         <div className="flex flex-col gap-1 text-center">
           <h1 className="text-xl font-semibold tracking-tight">MailX Cloud</h1>

@@ -30,5 +30,23 @@ export function applyLanguage(locale: SupportedLocale, preference?: LanguagePref
 }
 
 export function initializeLanguage() {
+  if (typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) && window.location?.search) {
+    const raw = new URLSearchParams(window.location.search).get('lang')?.trim().replaceAll('_', '-').toLowerCase()
+    const queryLocale: SupportedLocale | null =
+      raw === 'en' || raw?.startsWith('en-')
+        ? 'en'
+        : raw === 'zh' || raw?.startsWith('zh-')
+          ? 'zh-CN'
+          : null
+    if (queryLocale) {
+      try {
+        sessionStorage.setItem('mailx.preauth.language', queryLocale)
+      } catch {
+        // Optional session bridge.
+      }
+      applyLanguage(queryLocale, queryLocale)
+      return
+    }
+  }
   applyLanguage(cachedLanguage().effectiveLocale)
 }
