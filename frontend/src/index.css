@@ -145,8 +145,8 @@ body { margin: 0; min-width: 320px; }
   --sidebar-border: oklch(0.88 0 0);
 }
 .dark .app-canvas {
-  --sidebar: oklch(0.115 0 0);
-  --sidebar-accent: oklch(0.22 0 0);
+  --sidebar: oklch(0.2 0 0);
+  --sidebar-accent: oklch(0.29 0 0);
   --sidebar-border: oklch(1 0 0 / 8%);
 }
 /* Settings & account dialog navigation: distinct calm tone beside the tinted settings canvas. */
@@ -156,8 +156,8 @@ body { margin: 0; min-width: 320px; }
   --sidebar-border: oklch(0.88 0 0);
 }
 .dark .settings-sidebar {
-  --sidebar: oklch(0.155 0 0);
-  --sidebar-accent: oklch(0.24 0 0);
+  --sidebar: oklch(0.195 0 0);
+  --sidebar-accent: oklch(0.285 0 0);
   --sidebar-border: oklch(1 0 0 / 8%);
 }
 /* With a window material behind the webview the canvas lets it show through; islands stay opaque. */
@@ -171,7 +171,7 @@ html[data-translucent] .app-canvas {
   --sidebar-border: oklch(0 0 0 / 10%);
 }
 html[data-translucent].dark .app-canvas {
-  --sidebar: oklch(0.115 0 0 / 10%);
+  --sidebar: oklch(0.2 0 0 / 10%);
   --sidebar-accent: oklch(1 0 0 / 10%);
   --sidebar-border: oklch(1 0 0 / 8%);
 }
@@ -223,20 +223,20 @@ html[data-translucent].dark .app-canvas {
 
 .dark {
   color-scheme: dark;
-  --background: oklch(0.145 0 0);
+  --background: oklch(0.23 0 0);
   --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
+  --card: oklch(0.26 0 0);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
+  --popover: oklch(0.26 0 0);
   --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.922 0 0);
   --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
+  --secondary: oklch(0.315 0 0);
   --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
+  --muted: oklch(0.315 0 0);
   --muted-foreground: oklch(0.708 0 0);
   --mail-list-background: color-mix(in oklab, var(--muted) 40%, var(--background));
-  --accent: oklch(0.269 0 0);
+  --accent: oklch(0.315 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --mail-selection-accent: var(--color-blue-300);
   --mail-selection: color-mix(in oklab, var(--mail-selection-accent) 22%, var(--background));
@@ -260,16 +260,16 @@ html[data-translucent].dark .app-canvas {
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
+  --sidebar: oklch(0.26 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.922 0 0);
   --sidebar-primary-foreground: oklch(0.205 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent: oklch(0.315 0 0);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
-  --settings-canvas: oklch(0.13 0 0);
-  --settings-card: oklch(0.185 0 0);
+  --settings-canvas: oklch(0.205 0 0);
+  --settings-card: oklch(0.245 0 0);
   --settings-divider: oklch(1 0 0 / 7%);
   --mail-list-divider: oklch(1 0 0 / 9%);
 }
