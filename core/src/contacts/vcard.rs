@@ -109,6 +109,10 @@ fn unfold_lines(input: &str) -> Vec<String> {
             && let Some(last) = out.last_mut()
         {
             last.push_str(rest);
+            if is_quoted_printable_line(last) && last.ends_with('=') {
+                last.pop();
+                qp_continuing = true;
+            }
             continue;
         }
         if is_quoted_printable_line(line)
@@ -123,11 +127,21 @@ fn unfold_lines(input: &str) -> Vec<String> {
     out
 }
 
+fn has_quoted_printable_param<'a>(params: impl IntoIterator<Item = &'a str>) -> bool {
+    params.into_iter().any(|p| {
+        let upper = p.trim().to_ascii_uppercase();
+        let value = upper
+            .strip_prefix("ENCODING=")
+            .map_or(upper.as_str(), |v| v.trim().trim_matches('"'));
+        value == "QUOTED-PRINTABLE" || value == "QP"
+    })
+}
+
 fn is_quoted_printable_line(line: &str) -> bool {
     let Some((head, _)) = split_property_head(line) else {
         return false;
     };
-    head.to_ascii_uppercase().contains("QUOTED-PRINTABLE")
+    has_quoted_printable_param(split_params(head).into_iter().skip(1))
 }
 
 /// Split `NAME;PARAM="a:b":VALUE` at the first unquoted `:`.
@@ -189,9 +203,7 @@ fn parse_single_card(lines: &[String]) -> Option<ParsedVcard> {
             .map_or(raw_name, |(_, name)| name)
             .to_ascii_uppercase();
         let params = &parts[1..];
-        let is_qp = params
-            .iter()
-            .any(|p| p.to_ascii_uppercase().contains("QUOTED-PRINTABLE"));
+        let is_qp = has_quoted_printable_param(params.iter().copied());
 
         let decoded_value = if is_qp {
             decode_quoted_printable_utf8(raw_value)
@@ -773,5 +785,24 @@ END:VCARD\r\n";
         let batch = parse_vcards(vcf).unwrap();
         assert_eq!(batch.cards.len(), 1);
         assert_eq!(batch.cards[0].display_name, "张三");
+    }
+
+    #[test]
+    fn qp_after_rfc_fold_and_abbreviated_encoding_qp_decode_cleanly() {
+        let vcf = concat!(
+            "BEGIN:VCARD\r\n",
+            "VERSION:3.0\r\n",
+            "FN;ENCODING=QP:=E6=9D=8E=E5=9B=9B\r\n",
+            "EMAIL:li@example.test\r\n",
+            "NOTE;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Line=\r\n",
+            "  folded\r\n",
+            " =20=E4=B8=AD=\r\n",
+            " =E6=96=87\r\n",
+            "END:VCARD\r\n",
+        );
+        let batch = parse_vcards(vcf).unwrap();
+        assert_eq!(batch.cards.len(), 1);
+        assert_eq!(batch.cards[0].display_name, "李四");
+        assert_eq!(batch.cards[0].notes, "Line folded 中文");
     }
 }

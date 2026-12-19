@@ -458,6 +458,8 @@ export interface MailxClient {
   importContactsVcard(vcardText: string): Promise<VcardImportResult>
   /** Exports all (or selected) contacts as vCard 4.0 UTF-8 text. */
   exportContactsVcard(contactIds?: string[]): Promise<VcardExportResult>
+  /** Desktop-only: saves contacts directly as a `.vcf` file through the OS save dialog. */
+  saveContactsVcardFile?: (contactIds?: string[]) => Promise<{ status: LocalSaveOutcome; count: number }>
   /** Updates only the compose auto-save-contacts preference fields (safe for composer windows). */
   setContactAutoSavePreference(options: {
     autoSaveContacts?: boolean
@@ -1065,6 +1067,7 @@ export function createDesktopClient(): MailxClient {
     importLocalMessages: (folderId) => call<LocalImportReport | null>('local_import', { folderId }),
     exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
     exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
+    saveContactsVcardFile: (contactIds) => call<{ status: LocalSaveOutcome; count: number }>('contacts_save_vcard_file', contactIds ? { contactIds } : {}),
     copyVerificationCode: (emailId, recognitionId) => call<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId }),
     undoVerificationCodeDelete: (batchId) => call<void>('emails_undo_verification_code_delete', { batchId }),
     saveAttachmentArchive: (emailId, attachmentIds, options) =>

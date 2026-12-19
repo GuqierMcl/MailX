@@ -242,10 +242,17 @@ async fn contacts_search_tool_finds_saved_contacts_by_notes_company_and_group() 
             }],
             company: "Acme Corp".into(),
             title: "CFO".into(),
-            phone: "".into(),
+            phone: "13800009999".into(),
             notes: "负责华东采购发票".into(),
             is_starred: true,
             group_ids: vec![group.id.clone()],
+        })
+        .unwrap();
+    f.core
+        .upsert_contact_group(crate::UpsertContactGroupInput {
+            id: None,
+            name: "Operations".into(),
+            member_contact_ids: None,
         })
         .unwrap();
 
@@ -261,6 +268,12 @@ async fn contacts_search_tool_finds_saved_contacts_by_notes_company_and_group() 
     );
     assert_eq!(by_notes["contacts"][0]["groupNames"], json!(["Finance"]));
 
+    let by_phone = f
+        .call(&mcp(), "contacts_search", json!({"query": "13800009999"}))
+        .unwrap();
+    assert_eq!(by_phone["contacts"].as_array().unwrap().len(), 1);
+    assert_eq!(by_phone["contacts"][0]["id"], contact.id);
+
     let by_group = f
         .call(
             &mcp(),
@@ -269,4 +282,22 @@ async fn contacts_search_tool_finds_saved_contacts_by_notes_company_and_group() 
         )
         .unwrap();
     assert_eq!(by_group["contacts"].as_array().unwrap().len(), 1);
+
+    let limited = f
+        .call(&mcp(), "contacts_search", json!({"limit": 1}))
+        .unwrap();
+    assert_eq!(limited["groups"].as_array().unwrap().len(), 1);
+
+    let bad_group = f
+        .call(&mcp(), "contacts_search", json!({"groupId": "   "}))
+        .unwrap_err();
+    assert_eq!(bad_group.code, ToolErrorCode::InvalidInput);
+
+    let no_accounts = with_grant(
+        mcp(),
+        Grant::new(AccountScope::Only(vec![]), [Action::MailRead]),
+    );
+    let restricted = f.call(&no_accounts, "contacts_search", json!({})).unwrap();
+    assert_eq!(restricted["contacts"].as_array().unwrap().len(), 0);
+    assert_eq!(restricted["groups"].as_array().unwrap().len(), 0);
 }

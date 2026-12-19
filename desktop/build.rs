@@ -141,6 +141,7 @@ fn main() {
             "contacts_set_suppression",
             "contacts_import_vcard",
             "contacts_export_vcard",
+            "contacts_save_vcard_file",
             "contacts_set_auto_save_preference",
             "contacts_list_aggregations",
             "contacts_set_aggregation",

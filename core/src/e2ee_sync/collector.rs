@@ -275,6 +275,10 @@ pub struct ApplyReport {
     pub affected_account_ids: Vec<String>,
     /// Record keys whose `e2ee_sync_records` tracking rows were persisted during apply.
     pub applied_keys: HashSet<String>,
+    /// True when applying remote records merged duplicate local entities (e.g.
+    /// contacts/groups reconciled by natural key), requiring re-collection so the
+    /// merged state and retired-duplicate tombstones publish cleanly.
+    pub recollect_needed: bool,
 }
 
 fn now_rfc3339() -> String {
@@ -327,6 +331,13 @@ pub(super) fn collect_local_records(
         .into_iter()
         .map(|r| (r.record_key.clone(), r))
         .collect();
+    for row in existing_rows.values() {
+        if let Some(parsed) = HlcTimestamp::parse(&row.hlc)
+            && parsed > clock
+        {
+            clock = parsed;
+        }
+    }
 
     let map_account_id = |local_id: &str| -> String {
         account_aliases
@@ -952,7 +963,7 @@ pub(super) fn collect_local_records(
             {
                 continue;
             }
-            let (hlc, deleted_at_ms) = if row.deleted {
+            let (hlc, deleted_at_ms) = if row.deleted && !row.hlc.is_empty() {
                 (row.hlc.clone(), row.deleted_at_ms.or(Some(now_ms)))
             } else {
                 clock = HlcTimestamp::tick(&clock, now_ms, &device_id);
@@ -1150,6 +1161,7 @@ pub(super) fn apply_remote_winners(
             .affected_account_ids
             .extend(replay.affected_account_ids);
         report.applied_keys.extend(replay.applied_keys);
+        report.recollect_needed |= replay.recollect_needed;
     }
 
     Ok(report)
@@ -1173,6 +1185,7 @@ fn apply_remote_winners_inner(
     }
 
     let now = now_rfc3339();
+    let now_ms = Utc::now().timestamp_millis().max(0) as u64;
     let meta_key =
         derive_meta_key(dek, vault_id).map_err(|_| AppError::new(ErrorCode::Internal))?;
 
@@ -1558,9 +1571,10 @@ fn apply_remote_winners_inner(
                 } else {
                     let group: SyncedContactGroupPayload = serde_json::from_slice(plain)
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
-                    service
+                    let merged = service
                         .storage_mut()
-                        .apply_synced_contact_group(&group, &now)?;
+                        .apply_synced_contact_group(&group, &now, now_ms)?;
+                    report.recollect_needed |= merged;
                     report.applied_records += 1;
                 }
             }
@@ -1571,7 +1585,10 @@ fn apply_remote_winners_inner(
                 } else {
                     let contact: SyncedContactPayload = serde_json::from_slice(plain)
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
-                    service.storage_mut().apply_synced_contact(&contact, &now)?;
+                    let merged = service
+                        .storage_mut()
+                        .apply_synced_contact(&contact, &now, now_ms)?;
+                    report.recollect_needed |= merged;
                     report.applied_records += 1;
                 }
             }

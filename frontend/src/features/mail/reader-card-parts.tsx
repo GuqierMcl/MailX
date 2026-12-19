@@ -196,7 +196,7 @@ export function MessageCardHeader({
                   accountId={summary.accountId}
                   address={resolvedSender}
                   originalName={summary.from.name}
-                  {...(mine ? { label: `${t('mail:threadMe')} <${summary.from.address}>` } : {})}
+                  {...(mine ? { label: t('mail:threadMe') } : {})}
                   variant="sender"
                   actions={addressActions}
                   onOpen={onActivate}

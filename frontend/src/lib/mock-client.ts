@@ -2434,6 +2434,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       ].join('\r\n')).join('\r\n') + (list.length ? '\r\n' : '')
       return { vcardText: text, count: list.length }
     },
+    async saveContactsVcardFile(contactIds?: string[]) {
+      const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
+      return { status: 'saved' as const, count: list.length }
+    },
     async setContactAutoSavePreference(options) {
       return this.updateSettings({
         compose: {

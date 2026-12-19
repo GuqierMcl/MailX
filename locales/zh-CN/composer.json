@@ -345,7 +345,7 @@
     "moveToBcc": "移到密送",
     "copy": "复制地址",
     "removeShort": "移除",
-    "groupSuggestion": "分组 · {{count}} 人"
+    "groupSuggestion_other": "分组 · {{count}} 人"
   },
   "inlineImage": {
     "missing": "图片已丢失"

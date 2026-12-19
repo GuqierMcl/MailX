@@ -1291,3 +1291,41 @@ fn contact_book_crud_groups_suggestions_suppressions_and_vcard_work() {
     assert_eq!(reimported.updated, 1);
     assert_eq!(f.service.list_contacts().unwrap().len(), 1);
 }
+
+#[test]
+fn readonly_address_book_rejects_creating_contact_group() {
+    let f = setup();
+    let account_id = f.account.id.clone();
+    let mut f = f;
+    f.db.execute(
+        "INSERT INTO address_books(id, kind, account_id, name, read_only, created_at, updated_at)
+         VALUES ('readonly-book', 'carddav', ?1, 'ReadOnly', 1, '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
+        [account_id],
+    )
+    .unwrap_or_else(|e| panic!("seed read_only address_book failed: {e}"));
+
+    let err = f
+        .service
+        .storage_mut()
+        .upsert_contact_group(crate::storage::contacts_book::ValidatedGroupUpsert {
+            id: None,
+            book_id: "readonly-book".into(),
+            name: "ShouldFail".into(),
+            member_contact_ids: None,
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("bookId"));
+
+    let missing = f
+        .service
+        .storage_mut()
+        .upsert_contact_group(crate::storage::contacts_book::ValidatedGroupUpsert {
+            id: None,
+            book_id: "no-such-book".into(),
+            name: "MissingBook".into(),
+            member_contact_ids: None,
+        })
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::NotFound);
+}

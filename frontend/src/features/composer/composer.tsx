@@ -604,6 +604,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     && hasNewRecipient
   const updateAutoSavePreference = (change: { autoSaveContacts?: boolean; autoSaveContactsPromptDismissed?: boolean }) => {
     updateContactAutoSave.mutate(change, {
+      onSuccess: () => {
+        if (change.autoSaveContacts) toast.success(t('composer:notice.autoSaveContactsOn'))
+      },
       onError: (cause) => toast.error(t('composer:notice.autoSaveContactsFailed'), { description: errorText(cause) }),
     })
   }

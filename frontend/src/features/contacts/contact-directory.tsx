@@ -34,7 +34,7 @@ export function normalizeContactAddress(raw: string | null | undefined): string 
   return (raw ?? '').trim().toLowerCase()
 }
 
-function buildLookup(contacts: readonly Contact[]): ContactLookup {
+function buildLookup(contacts: readonly Contact[], ready: boolean): ContactLookup {
   const byId = new Map<string, Contact>()
   const byAddress = new Map<string, ResolvedContact>()
   for (const contact of contacts) {
@@ -44,7 +44,7 @@ function buildLookup(contacts: readonly Contact[]): ContactLookup {
     }
   }
   return {
-    ready: true,
+    ready,
     contacts,
     contactFor: (address) => byAddress.get(normalizeContactAddress(address))?.contact ?? null,
     nameFor: (address) => byAddress.get(normalizeContactAddress(address))?.contact.displayName ?? null,
@@ -67,7 +67,7 @@ export function ContactDirectoryProvider({ client, children }: { client: MailxCl
     queryFn: () => client.listContacts(),
   })
   const contacts = query.data ?? EMPTY_CONTACTS
-  const value = useMemo(() => buildLookup(contacts), [contacts])
+  const value = useMemo(() => buildLookup(contacts, query.isSuccess), [contacts, query.isSuccess])
   return <ContactDirectoryContext.Provider value={value}>{children}</ContactDirectoryContext.Provider>
 }
 
