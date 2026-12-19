@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, Bug01Icon, CloudSyncIcon, ComputerIcon, FilterHorizontalIcon, GlobalIcon, HardDriveDownloadIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowLeft01Icon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, FilterHorizontalIcon, GlobalIcon, HardDriveDownloadIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -71,7 +71,6 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
         { id: 'now', name: t('settings:now'), icon: SunriseIcon },
         { id: 'shortcuts', name: t('settings:shortcuts'), icon: KeyboardIcon },
         { id: 'notifications', name: t('settings:notifications'), icon: Notification03Icon },
-        ...supports('diagnosticLogs') ? [{ id: 'diagnostics' as const, name: t('settings:diagnosticLogs'), icon: Bug01Icon }] : [],
       ],
     },
     {
@@ -115,7 +114,11 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
     setContactsTabRequest(undefined)
   }
 
-  const sectionName = section === 'about' ? t('settings:about') : GROUPS.flatMap((group) => group.items).find((item) => item.id === section)?.name
+  const sectionName = section === 'about'
+    ? t('settings:about')
+    : section === 'diagnostics'
+      ? t('settings:diagnosticLogs')
+      : GROUPS.flatMap((group) => group.items).find((item) => item.id === section)?.name
   const navRef = useRef<HTMLElement>(null)
   const [fade, setFade] = useState({ top: false, bottom: false })
   const updateFade = () => {
@@ -171,6 +174,16 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
           </Sidebar>
           <main className="flex min-h-0 min-w-0 transform-gpu flex-col overflow-hidden bg-(--settings-canvas) md:col-start-2 md:row-span-2 md:row-start-1">
             <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pr-12 md:pb-4">
+              {section === 'diagnostics' && (
+                <button
+                  type="button"
+                  aria-label={t('settings:about')}
+                  onClick={() => selectSection('about')}
+                  className="-ml-1.5 inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <HugeiconsIcon icon={ArrowLeft01Icon} size={18} strokeWidth={2} aria-hidden />
+                </button>
+              )}
               <h2 className="text-lg font-semibold tracking-tight">{sectionName}</h2>
             </header>
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -219,14 +232,14 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               onClick={() => selectSection('about')}
               className={cn(
                 'group/about flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring',
-                section === 'about' && 'bg-primary text-primary-foreground hover:bg-primary/90',
+                (section === 'about' || section === 'diagnostics') && 'bg-primary text-primary-foreground hover:bg-primary/90',
               )}
             >
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className={cn('text-sm font-medium', section === 'about' ? 'text-primary-foreground' : 'text-sidebar-foreground/80')}>MailX</span>
-                <span className={cn('text-xs break-all tabular-nums', section === 'about' ? 'text-primary-foreground/80' : 'text-muted-foreground')}>{__APP_VERSION__}</span>
+                <span className={cn('text-sm font-medium', (section === 'about' || section === 'diagnostics') ? 'text-primary-foreground' : 'text-sidebar-foreground/80')}>MailX</span>
+                <span className={cn('text-xs break-all tabular-nums', (section === 'about' || section === 'diagnostics') ? 'text-primary-foreground/80' : 'text-muted-foreground')}>{__APP_VERSION__}</span>
               </span>
-              <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden className={cn('size-4 shrink-0', section === 'about' ? 'text-primary-foreground/80' : 'text-muted-foreground')} />
+              <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden className={cn('size-4 shrink-0', (section === 'about' || section === 'diagnostics') ? 'text-primary-foreground/80' : 'text-muted-foreground')} />
             </button>
           </footer>
         </SidebarProvider>

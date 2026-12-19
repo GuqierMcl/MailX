@@ -75,18 +75,20 @@ impl LogFiles {
     }
 }
 
-/// Reads the diagnostic log files that exist, oldest archive first and complete
+/// Visits each existing diagnostic log file, oldest archive first and complete
 /// lines only. A writer may be appending to the active file, so an unfinished
-/// trailing line is left out instead of being exported part-way.
-pub(super) fn read_all(data_dir: &Path) -> io::Result<Vec<Vec<u8>>> {
+/// trailing line is left out instead of being read or exported part-way.
+pub(super) fn for_each_archive(
+    data_dir: &Path,
+    mut visit: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let logs = data_dir.join("logs");
     match fs::symlink_metadata(&logs) {
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     }
     let directory = Directory::open(data_dir)?;
-    let mut files = Vec::new();
     for name in FILES.iter().rev() {
         let Some(bytes) = directory.read(name)? else {
             continue;
@@ -94,9 +96,9 @@ pub(super) fn read_all(data_dir: &Path) -> io::Result<Vec<Vec<u8>>> {
         let Some(last_newline) = bytes.iter().rposition(|&byte| byte == b'\n') else {
             continue;
         };
-        files.push(bytes[..=last_newline].to_vec());
+        visit(&bytes[..=last_newline])?;
     }
-    Ok(files)
+    Ok(())
 }
 
 fn optional(result: io::Result<()>) -> io::Result<()> {

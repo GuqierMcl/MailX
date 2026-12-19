@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
+import { UpdaterProvider } from '@/features/updater/updater-provider'
 import { MailxClientError } from '@/lib/mailx-client'
 import { SettingsDialog, type SettingsSection } from './settings-dialog'
 
@@ -21,14 +22,18 @@ const overview = {
 }
 
 function renderPane(client = testClient(), section: SettingsSection = 'diagnostics') {
-  render(<SettingsDialog client={client} target={{ section }} onClose={() => undefined} />)
+  render(
+    <UpdaterProvider client={client}>
+      <SettingsDialog client={client} target={{ section }} onClose={() => undefined} />
+    </UpdaterProvider>
+  )
   return { client, dialog: screen.getByRole('dialog', { name: '设置' }) }
 }
 
 afterEach(() => vi.restoreAllMocks())
 
 describe('diagnostic logs settings page', () => {
-  it('summarizes recorded events, lists recent errors and states which fields are exported', async () => {
+  it('summarizes recorded events, lists recent errors and discloses exported fields on expand', async () => {
     const client = testClient()
     client.getDiagnosticsOverview.mockResolvedValue(overview)
     const { dialog } = renderPane(client)
@@ -41,7 +46,9 @@ describe('diagnostic logs settings page', () => {
     expect(within(dialog).getByText('界面渲染失败')).toBeInTheDocument()
     expect(within(dialog).getByText('readingPane')).toBeInTheDocument()
 
-    // The export includes a plain-language field list before the user chooses to export.
+    // Field disclosure starts folded with a calm privacy summary, matching MailX settings rhythm.
+    expect(within(dialog).getByText('不含邮件内容、地址与凭据')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: /导出包含的字段/ }))
     expect(within(dialog).getByText('会包含')).toBeInTheDocument()
     expect(within(dialog).getByText(/账号的随机数字编号与收信后端类型/)).toBeInTheDocument()
     expect(within(dialog).getByText('不会包含')).toBeInTheDocument()
@@ -49,14 +56,34 @@ describe('diagnostic logs settings page', () => {
     expect(within(dialog).getByText(/邮件主题、正文、附件与验证码/)).toBeInTheDocument()
   })
 
-  it('opens the diagnostic logs page from the navigation', async () => {
+  it('opens from About and returns to About without adding a top-level navigation item', async () => {
     const client = testClient()
     client.getDiagnosticsOverview.mockResolvedValue(overview)
-    const { dialog } = renderPane(client, 'general')
+    const { dialog } = renderPane(client, 'about')
     const nav = within(dialog).getByRole('navigation', { name: '设置' })
-    await userEvent.click(within(nav).getByRole('button', { name: '诊断日志' }))
+    expect(within(nav).queryByRole('button', { name: '诊断日志' })).not.toBeInTheDocument()
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /诊断日志/ }))
     expect(within(dialog).getByRole('heading', { name: '诊断日志' })).toBeInTheDocument()
     expect(await within(dialog).findByText('诊断事件 5 条 · 报错 2 条')).toBeInTheDocument()
+
+    const header = within(dialog).getByRole('heading', { name: '诊断日志' }).closest('header')!
+    await userEvent.click(within(header).getByRole('button', { name: '关于' }))
+    expect(within(dialog).getByRole('heading', { name: '关于' })).toBeInTheDocument()
+  })
+
+  it('copies a privacy-safe recent error summary to the clipboard', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const client = testClient()
+    client.getDiagnosticsOverview.mockResolvedValue(overview)
+    const { dialog } = renderPane(client)
+
+    await userEvent.click(await within(dialog).findByRole('button', { name: '复制摘要' }))
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText.mock.calls[0][0]).toContain('sync_failure (network)')
+    expect(writeText.mock.calls[0][0]).toContain('ui_failure (readingPane)')
+    expect(await within(dialog).findByText('已复制最近报错摘要。')).toBeInTheDocument()
   })
 
   it('exports through the host save dialog and confirms when the file is saved', async () => {
@@ -95,7 +122,7 @@ describe('diagnostic logs settings page', () => {
     expect(within(dialog).queryByText('已导出诊断日志。')).not.toBeInTheDocument()
   })
 
-  it('offers nothing to export when no diagnostic records exist yet', async () => {
+  it('offers nothing to copy or export when no diagnostic records exist yet', async () => {
     const client = testClient()
     client.getDiagnosticsOverview.mockResolvedValue({
       fileCount: 0, totalBytes: 0, entryCount: 0, errorCount: 0,
@@ -105,6 +132,7 @@ describe('diagnostic logs settings page', () => {
 
     expect(await within(dialog).findByText('暂无诊断记录')).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: '导出诊断日志' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: '复制摘要' })).toBeDisabled()
     expect(within(dialog).getByText('暂无报错记录。')).toBeInTheDocument()
     expect(within(dialog).getByText('暂无')).toBeInTheDocument()
   })

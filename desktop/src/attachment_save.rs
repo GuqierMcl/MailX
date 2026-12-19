@@ -219,20 +219,29 @@ fn write_create_new(destination: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// overwrite. A symbolic link at the destination is refused rather than
 /// followed: the dialog shows the link's name, not where it leads.
 pub(crate) fn write_atomically(destination: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    write_atomically_with_mode(destination, bytes, false)
+    write_atomically_with_mode(destination, false, |file| file.write_all(bytes))
+}
+
+/// Like [`write_atomically`], for streaming writes that avoid buffering the
+/// full payload in memory before saving.
+pub(crate) fn write_atomically_with(
+    destination: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<(), AppError> {
+    write_atomically_with_mode(destination, false, write)
 }
 
 /// Like [`write_atomically`], for files that hold a secret in readable form
 /// (a recovery phrase): on Unix the file is created owner-only, since the
 /// default umask would otherwise leave it group- and world-readable.
 pub(crate) fn write_atomically_private(destination: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    write_atomically_with_mode(destination, bytes, true)
+    write_atomically_with_mode(destination, true, |file| file.write_all(bytes))
 }
 
 fn write_atomically_with_mode(
     destination: &Path,
-    bytes: &[u8],
     owner_only: bool,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
 ) -> Result<(), AppError> {
     let directory = destination.parent().ok_or_else(storage_error)?;
     let name = destination.file_name().ok_or_else(storage_error)?;
@@ -263,7 +272,7 @@ fn write_atomically_with_mode(
         #[cfg(not(unix))]
         let _ = owner_only;
         let mut file = options.open(&temporary)?;
-        file.write_all(bytes)?;
+        write(&mut file)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, destination)

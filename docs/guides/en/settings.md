@@ -113,7 +113,7 @@ To send encrypted or signed mail, see [Writing mail](writing.md#encrypting-and-s
 
 ## Diagnostic logs
 
-Under **Settings → App → Diagnostic logs** (or the Diagnostic logs entry on the **About** page), MailX summarizes the errors it records automatically so you can attach diagnostics to a report:
+Under **Settings → About → Diagnostic logs**, MailX summarizes the errors it records automatically so you can attach diagnostics to a report:
 
 - **Recorded logs and recent errors**: the page shows the number of recorded events, how many are errors, space used, the time of the latest error, and the 10 most recent errors (such as sync failures, message body load failures, interface render failures or internal errors). The exported file holds every record.
 - **Export diagnostic logs**: click **Export diagnostic logs** and choose where to save the `mailx-diagnostics-<date>-<time>.jsonl` file. It contains the current and older diagnostic records in time order and can be attached to a report; cancelling the save dialog writes nothing.

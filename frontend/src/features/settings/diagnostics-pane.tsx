@@ -1,12 +1,12 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { ErrorNotice } from '@/components/error-notice'
 import { i18n } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { MailxClient } from '@/lib/mailx-client'
-import { SETTINGS_CARD_CLASS, SettingsGroup, SettingsPage, SettingsRow } from './settings-layout'
+import type { DiagnosticsOverview, MailxClient } from '@/lib/mailx-client'
+import { SettingsDisclosure, SettingsGroup, SettingsPage, SettingsRow } from './settings-layout'
 
 /** Diagnostic events that the settings page lists as errors, mapped to their message key. */
 const ERROR_EVENT_KEYS = {
@@ -21,6 +21,7 @@ const ERROR_EVENT_KEYS = {
   verification_code_copy_failure: 'verificationCodeCopyFailure',
   inbox_prefetch_failure: 'inboxPrefetchFailure',
   received_as_failure: 'receivedAsFailure',
+  auto_save_contacts_failure: 'autoSaveContactsFailure',
   local_body_unavailable: 'localBodyUnavailable',
   authoritative_body_corrupt: 'authoritativeBodyCorrupt',
   body_fetch: 'bodyFetchFailure',
@@ -50,18 +51,29 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+/** Builds a plain-text summary of the fixed, privacy-safe recent error entries for pasting into an issue report. */
+function formatErrorSummary(data: DiagnosticsOverview): string {
+  const header = `MailX ${__APP_VERSION__} — ${data.entryCount} events, ${data.errorCount} errors`
+  const lines = data.recentErrors.map((entry) => (
+    entry.detail
+      ? `- [${entry.timestamp}] ${entry.event} (${entry.detail})`
+      : `- [${entry.timestamp}] ${entry.event}`
+  ))
+  return [header, ...lines].join('\n')
+}
+
 /**
- * Local diagnostic logs: explains what MailX records, shows recent errors and
- * lets the user export the complete log file to attach to a report. Only typed
- * records already stored under the data directory's `logs/` folder are read or
- * exported, so neither this page nor its export can reveal mail or credentials.
+ * Local diagnostic logs subpage under About: summarizes typed records stored
+ * under `logs/`, lets the user copy a short error summary or export the full
+ * `.jsonl` file via the native save dialog, and folds the field disclosure by
+ * default to match MailX's calm settings rhythm.
  */
 export function DiagnosticsPane({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
-  const id = useId()
   const [exporting, setExporting] = useState(false)
   const [exported, setExported] = useState(false)
   const [exportError, setExportError] = useState<unknown>(null)
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const overview = useQuery({
     queryKey: ['diagnostics', 'overview'],
     queryFn: () => client.getDiagnosticsOverview(),
@@ -74,12 +86,25 @@ export function DiagnosticsPane({ client }: { client: MailxClient }) {
     setExporting(true)
     setExported(false)
     setExportError(null)
+    setCopyState('idle')
     try {
       if (await client.exportDiagnostics() === 'saved') setExported(true)
     } catch (cause) {
       setExportError(cause)
     } finally {
       setExporting(false)
+    }
+  }
+
+  const copySummary = async () => {
+    if (!data || data.recentErrors.length === 0) return
+    setExported(false)
+    setExportError(null)
+    try {
+      await navigator.clipboard.writeText(formatErrorSummary(data))
+      setCopyState('copied')
+    } catch {
+      setCopyState('failed')
     }
   }
 
@@ -121,16 +146,35 @@ export function DiagnosticsPane({ client }: { client: MailxClient }) {
               label={t('diagnosticsPage.exportLabel')}
               description={data.entryCount > 0 ? t('diagnosticsPage.exportDescription') : t('diagnosticsPage.exportEmptyHint')}
             >
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={exporting || data.entryCount === 0}
-                onClick={() => void exportLogs()}
-              >
-                {exporting ? t('diagnosticsPage.exporting') : t('diagnosticsPage.exportAction')}
-              </Button>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={data.recentErrors.length === 0}
+                  onClick={() => void copySummary()}
+                >
+                  {t('diagnosticsPage.copySummary')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={exporting || data.entryCount === 0}
+                  onClick={() => void exportLogs()}
+                >
+                  {exporting ? t('diagnosticsPage.exporting') : t('diagnosticsPage.exportAction')}
+                </Button>
+              </div>
             </SettingsRow>
+            {copyState === 'copied' && (
+              <p role="status" data-settings-notice="" className="text-xs text-emerald-700 dark:text-emerald-400">
+                {t('diagnosticsPage.summaryCopied')}
+              </p>
+            )}
+            {copyState === 'failed' && (
+              <ErrorNotice message={t('diagnosticsPage.copyFailed')} />
+            )}
             {exported && (
               <p role="status" data-settings-notice="" className="text-xs text-emerald-700 dark:text-emerald-400">
                 {t('diagnosticsPage.exported')}
@@ -177,23 +221,23 @@ export function DiagnosticsPane({ client }: { client: MailxClient }) {
         </SettingsGroup>
       )}
 
-      <section aria-labelledby={`${id}-fields`} className="flex flex-col gap-2">
-        <h3 id={`${id}-fields`} className="px-1 text-xs font-medium text-muted-foreground">{t('diagnosticsPage.fieldsTitle')}</h3>
-        <div className={`${SETTINGS_CARD_CLASS} px-4`}>
-          <div className="flex flex-col gap-2 py-3">
-            <p className="text-xs font-medium">{t('diagnosticsPage.includedTitle')}</p>
-            <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-muted-foreground">
-              {INCLUDED_FIELDS.map((key) => <li key={key}>{t(`diagnosticsPage.${key}`)}</li>)}
-            </ul>
-          </div>
-          <div className="flex flex-col gap-2 border-t border-(--settings-divider) py-3">
-            <p className="text-xs font-medium">{t('diagnosticsPage.excludedTitle')}</p>
-            <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-muted-foreground">
-              {EXCLUDED_FIELDS.map((key) => <li key={key}>{t(`diagnosticsPage.${key}`)}</li>)}
-            </ul>
-          </div>
+      <SettingsDisclosure
+        title={t('diagnosticsPage.fieldsTitle')}
+        summary={t('diagnosticsPage.fieldsSummary')}
+      >
+        <div className="flex flex-col gap-2 py-3">
+          <p className="text-xs font-medium">{t('diagnosticsPage.includedTitle')}</p>
+          <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-muted-foreground">
+            {INCLUDED_FIELDS.map((key) => <li key={key}>{t(`diagnosticsPage.${key}`)}</li>)}
+          </ul>
         </div>
-      </section>
+        <div className="flex flex-col gap-2 py-3">
+          <p className="text-xs font-medium">{t('diagnosticsPage.excludedTitle')}</p>
+          <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-muted-foreground">
+            {EXCLUDED_FIELDS.map((key) => <li key={key}>{t(`diagnosticsPage.${key}`)}</li>)}
+          </ul>
+        </div>
+      </SettingsDisclosure>
     </SettingsPage>
   )
 }

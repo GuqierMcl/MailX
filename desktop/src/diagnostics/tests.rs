@@ -325,7 +325,9 @@ fn overview_and_export_read_archives_oldest_first_and_drop_partial_lines() {
     assert_eq!(summary.recent_errors[3].event, "sync_failure");
     assert_eq!(summary.recent_errors[3].detail.as_deref(), Some("network"));
 
-    let exported = String::from_utf8(export_bytes(profile.path()).unwrap()).unwrap();
+    let destination = profile.path().join("exported.jsonl");
+    export_to(profile.path(), &destination).unwrap();
+    let exported = fs::read_to_string(&destination).unwrap();
     let expected = format!("{older}\n{}\n{newest}\n", current.join("\n"));
     assert_eq!(exported, expected);
     assert!(!exported.contains("10:04:00"));
@@ -348,7 +350,9 @@ fn missing_logs_directory_is_reported_empty_without_creating_it() {
             recent_errors: Vec::new(),
         }
     );
-    assert!(export_bytes(profile.path()).unwrap().is_empty());
+    let destination = profile.path().join("empty.jsonl");
+    export_to(profile.path(), &destination).unwrap();
+    assert!(fs::read_to_string(&destination).unwrap().is_empty());
     assert!(!profile.path().join("logs").exists());
 }
 
@@ -397,7 +401,8 @@ fn all_error_events_report_fixed_details_and_informational_events_do_not() {
         serde_json::json!({"event":"startup_failure","timestamp":"2026-12-16T10:00:05.000Z","code":"storageUnavailable"}),
         serde_json::json!({"event":"oauth_sign_in_failure","timestamp":"2026-12-16T10:00:06.000Z","stage":"begin","code":"oauthNetwork"}),
         serde_json::json!({"event":"unread_indicator_failed","timestamp":"2026-12-16T10:00:07.000Z","surface":"tray"}),
-        serde_json::json!({"event":"authoritative_body_corrupt","timestamp":"2026-12-16T10:00:08.000Z"}),
+        serde_json::json!({"event":"auto_save_contacts_failure","timestamp":"2026-12-16T10:00:08.000Z","code":"storageUnavailable"}),
+        serde_json::json!({"event":"authoritative_body_corrupt","timestamp":"2026-12-16T10:00:09.000Z"}),
     ];
     let lines = events
         .iter()
@@ -408,7 +413,7 @@ fn all_error_events_report_fixed_details_and_informational_events_do_not() {
 
     let summary = overview(profile.path()).unwrap();
     assert_eq!(summary.entry_count, events.len());
-    assert_eq!(summary.error_count, 5);
+    assert_eq!(summary.error_count, 6);
     let details: Vec<_> = summary
         .recent_errors
         .iter()
@@ -418,6 +423,7 @@ fn all_error_events_report_fixed_details_and_informational_events_do_not() {
         details,
         vec![
             ("authoritative_body_corrupt", None),
+            ("auto_save_contacts_failure", Some("storageUnavailable")),
             ("unread_indicator_failed", Some("tray")),
             ("oauth_sign_in_failure", Some("oauthNetwork")),
             ("startup_failure", Some("storageUnavailable")),
@@ -460,7 +466,9 @@ fn reading_logs_rejects_a_symlinked_log_directory() {
     let profile = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     symlink(outside.path(), profile.path().join("logs")).unwrap();
+    let destination = profile.path().join("exported.jsonl");
     assert!(overview(profile.path()).is_err());
-    assert!(export_bytes(profile.path()).is_err());
+    assert!(export_to(profile.path(), &destination).is_err());
+    assert!(!destination.exists());
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
