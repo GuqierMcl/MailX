@@ -415,6 +415,52 @@ async fn local_folders_import_handles_mbox_uploads_and_streams_multiple_messages
         exported_text.contains("From beta@example.test "),
         "{exported_text}"
     );
+
+    // Shared RPC `folders_export_mbox` prepares and reports `ready` for streaming download,
+    // `folders_transfer_cancel` accepts canonical UUIDs, and `folders_backup_to_local`
+    // rejects local-container folders.
+    let rpc_export = body_json(
+        harness
+            .send(request_json(
+                Method::POST,
+                "/api/v1/rpc/folders_export_mbox",
+                Some(&user),
+                Some(json!({ "folderId": folder_id })),
+            ))
+            .await,
+    )
+    .await;
+    assert_eq!(rpc_export["ok"], true, "{rpc_export}");
+    assert_eq!(rpc_export["data"]["status"], "ready", "{rpc_export}");
+    assert_eq!(rpc_export["data"]["exportedCount"], 2, "{rpc_export}");
+
+    let rpc_backup = body_json(
+        harness
+            .send(request_json(
+                Method::POST,
+                "/api/v1/rpc/folders_backup_to_local",
+                Some(&user),
+                Some(json!({ "folderId": folder_id })),
+            ))
+            .await,
+    )
+    .await;
+    assert_eq!(rpc_backup["ok"], false, "{rpc_backup}");
+    assert_eq!(rpc_backup["error"]["code"], "unsupported", "{rpc_backup}");
+
+    let cancel_job = uuid::Uuid::new_v4().to_string();
+    let rpc_cancel = body_json(
+        harness
+            .send(request_json(
+                Method::POST,
+                "/api/v1/rpc/folders_transfer_cancel",
+                Some(&user),
+                Some(json!({ "jobId": cancel_job })),
+            ))
+            .await,
+    )
+    .await;
+    assert_eq!(rpc_cancel["ok"], true, "{rpc_cancel}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

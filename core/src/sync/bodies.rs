@@ -396,6 +396,14 @@ type TestEwsFetcher = tokio::sync::mpsc::UnboundedSender<(
     tokio::sync::oneshot::Sender<Result<Option<Vec<u8>>, ImapError>>,
 )>;
 
+/// Outcome of fetching a complete RFC 5322 body for export or backup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FullBodyFetchOutcome {
+    Ready,
+    PermanentFailure(BodyFailureCode),
+    TransientFailure(BodyFailureCode),
+}
+
 /// Why a blocking body download produced no detail. Server text never
 /// travels with it; a failed download itself is recorded on the message.
 #[derive(Debug)]
@@ -486,8 +494,130 @@ impl BodyManager {
         self.fetch_with_mode(id, ReadMode::Foreground).await
     }
 
+    /// Aborts a live `ReadMode::Full` flight for `message_id` when no other
+    /// waiter is subscribed, releasing the account semaphore immediately on
+    /// transfer cancellation while leaving shared or offline flights intact.
+    pub(crate) async fn abort_unshared_flight(&self, message_id: String) {
+        let Some(service) = self.shared.service.upgrade() else {
+            return;
+        };
+        let shared = self.shared.clone();
+        let _ = self
+            .runtime
+            .spawn_blocking(move || {
+                let mut service = crate::accounts::lock_service(&service);
+                let Ok(mut flights) = shared.flights.lock() else {
+                    return;
+                };
+                let can_abort = flights.messages.get(&message_id).is_some_and(|flight| {
+                    flight.token.force_full
+                        && !flight.token.offline
+                        && !flight.token.force_reload
+                        && flight.result.receiver_count() == 0
+                });
+                if can_abort && let Some(flight) = flights.messages.remove(&message_id) {
+                    flight.abort.abort();
+                    flight
+                        .result
+                        .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
+                    if !flight.token.preserve_ready_cache {
+                        let _ = service.body_reset(&flight.token.identity);
+                    }
+                }
+            })
+            .await;
+    }
+
     pub(crate) async fn fetch_full(&self, id: String) -> Result<EmailDetail, AppError> {
         self.fetch_with_mode(id, ReadMode::Full).await
+    }
+
+    /// Fetches the complete RFC 5322 body for folder export or backup,
+    /// reusing active flights (including 4A's offline queue) and preserving
+    /// readable partial caches on failure. Distinguishes permanent per-message
+    /// skips from transient/account-level errors.
+    pub(crate) async fn fetch_full_outcome(
+        &self,
+        id: String,
+    ) -> Result<FullBodyFetchOutcome, AppError> {
+        let started = Instant::now();
+        loop {
+            let registered = match self.register(id.clone(), ReadMode::Full, started).await {
+                Ok(Some(pair)) => pair,
+                Ok(None) => {
+                    return Ok(FullBodyFetchOutcome::PermanentFailure(
+                        BodyFailureCode::Stale,
+                    ));
+                }
+                Err(error)
+                    if matches!(
+                        error.code,
+                        ErrorCode::BodyNotCached | ErrorCode::BodyFetchFailed
+                    ) =>
+                {
+                    let service = self.shared.service.upgrade().ok_or_else(internal)?;
+                    let msg_id = id.clone();
+                    let code = self
+                        .runtime
+                        .spawn_blocking(move || {
+                            let service = crate::accounts::lock_service(&service);
+                            service
+                                .prepare_email_read(&msg_id)
+                                .ok()
+                                .and_then(|read| read.finish().body_failure)
+                                .unwrap_or(BodyFailureCode::Stale)
+                        })
+                        .await
+                        .map_err(|_| internal())?;
+                    return Ok(FullBodyFetchOutcome::PermanentFailure(
+                        if code.is_retryable() {
+                            BodyFailureCode::Stale
+                        } else {
+                            code
+                        },
+                    ));
+                }
+                Err(error) => return Err(error),
+            };
+            let (waiter, joined) = registered;
+            match wait_for_body(waiter).await {
+                FlightOutcome::Ready if joined => continue,
+                FlightOutcome::Ready => break,
+                FlightOutcome::RecordedFailure(code) | FlightOutcome::PreservedFailure(code) => {
+                    return Ok(if code.is_retryable() {
+                        FullBodyFetchOutcome::TransientFailure(code)
+                    } else {
+                        FullBodyFetchOutcome::PermanentFailure(code)
+                    });
+                }
+                FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted if joined => {
+                    continue;
+                }
+                FlightOutcome::Err(error) => return Err(error),
+                _ => return Err(internal()),
+            }
+        }
+        let service = self.shared.service.upgrade().ok_or_else(internal)?;
+        let ready_full = self
+            .runtime
+            .spawn_blocking(move || {
+                let service = crate::accounts::lock_service(&service);
+                let identity = service.body_identity(&id)?;
+                Ok::<_, AppError>(
+                    service
+                        .body_cache(&identity)?
+                        .is_some_and(|cached| !cached.is_partial),
+                )
+            })
+            .await
+            .map_err(|_| internal())??;
+        if ready_full {
+            Ok(FullBodyFetchOutcome::Ready)
+        } else {
+            Ok(FullBodyFetchOutcome::TransientFailure(
+                BodyFailureCode::Protocol,
+            ))
+        }
     }
 
     async fn fetch_with_mode(&self, id: String, mode: ReadMode) -> Result<EmailDetail, AppError> {

@@ -322,6 +322,13 @@ fn main() {
                             progress,
                         );
                     }
+                    mailx_core::CoreEvent::FolderTransfer(progress) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            progress,
+                        );
+                    }
                     mailx_core::CoreEvent::E2eeSync(changed) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
@@ -439,6 +446,9 @@ fn main() {
             commands::folders_offline_clear,
             commands::folders_offline_clear_all,
             commands::folders_offline_storage,
+            commands::folders_export_mbox,
+            commands::folders_backup_to_local,
+            commands::folders_transfer_cancel,
             commands::folders_pinned_reorder,
             commands::folders_reorder,
             commands::folders_order_reset,

@@ -1601,6 +1601,24 @@ diskFreeBytes: number | null,
  */
 historyComplete: boolean, };
 
+export type FolderTransferKind = "export" | "backup";
+
+export type FolderTransferPhase = "preparing" | "downloading" | "writing" | "complete" | "cancelled" | "failed";
+
+export type FolderTransferProgress = { jobId: string, folderId: string, kind: FolderTransferKind, phase: FolderTransferPhase, done: number, total: number, skipped: number, bytes: number, };
+
+export type FolderExportStatus = "saved" | "ready" | "cancelled";
+
+export type FolderExportOutcome = { status: FolderExportStatus, filename: string, totalCount: number, exportedCount: number, skippedCount: number, bytesWritten: number, failureReasons?: Array<OfflineFailureCount>, };
+
+export type FolderBackupStatus = "complete" | "cancelled";
+
+export type FolderBackupOutcome = { status: FolderBackupStatus,
+/**
+ * Target local folder created for this backup (`None` if cancelled before any batch committed).
+ */
+targetFolder: Folder | null, totalCount: number, backedUpCount: number, skippedCount: number, failureReasons?: Array<OfflineFailureCount>, };
+
 export type LocalFolderSave = {
 /**
  * The new messages in the local folder, in input order.

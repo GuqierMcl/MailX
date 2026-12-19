@@ -333,6 +333,102 @@ pub struct FolderOfflineEstimate {
     pub history_complete: bool,
 }
 
+/// Kind of long-running folder transfer operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderTransferKind {
+    Export,
+    Backup,
+}
+
+/// Lifecycle phase of a folder `.mbox` export or backup-to-local job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderTransferPhase {
+    Preparing,
+    Downloading,
+    Writing,
+    Complete,
+    Cancelled,
+    Failed,
+}
+
+/// Progress snapshot emitted for an active folder export or local backup job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderTransferProgress {
+    pub job_id: String,
+    pub folder_id: String,
+    pub kind: FolderTransferKind,
+    pub phase: FolderTransferPhase,
+    #[ts(type = "number")]
+    pub done: u32,
+    #[ts(type = "number")]
+    pub total: u32,
+    #[ts(type = "number")]
+    pub skipped: u32,
+    #[ts(type = "number")]
+    pub bytes: u64,
+}
+
+/// Terminal state of `folders_export_mbox`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderExportStatus {
+    /// Desktop host wrote the `.mbox` file to the user-selected destination.
+    Saved,
+    /// Shared/web host ensured fetchable bodies are ready locally so the host
+    /// can stream the `.mbox` archive from its download endpoint.
+    Ready,
+    /// The user cancelled the save dialog or the running export.
+    Cancelled,
+}
+
+/// Result of exporting a local or remote folder as mboxrd.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderExportOutcome {
+    pub status: FolderExportStatus,
+    pub filename: String,
+    #[ts(type = "number")]
+    pub total_count: u32,
+    #[ts(type = "number")]
+    pub exported_count: u32,
+    #[ts(type = "number")]
+    pub skipped_count: u32,
+    #[ts(type = "number")]
+    pub bytes_written: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<OfflineFailureCount>>", optional)]
+    pub failure_reasons: Vec<OfflineFailureCount>,
+}
+
+/// Terminal state of `folders_backup_to_local`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderBackupStatus {
+    Complete,
+    Cancelled,
+}
+
+/// Result of backing up a remote folder into a newly created local folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderBackupOutcome {
+    pub status: FolderBackupStatus,
+    /// Target local folder created for this backup (`None` if cancelled before any batch committed).
+    pub target_folder: Option<Folder>,
+    #[ts(type = "number")]
+    pub total_count: u32,
+    #[ts(type = "number")]
+    pub backed_up_count: u32,
+    #[ts(type = "number")]
+    pub skipped_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<OfflineFailureCount>>", optional)]
+    pub failure_reasons: Vec<OfflineFailureCount>,
+}
+
 /// One overridable special folder role (`archive`, `sent`, `drafts`, `junk`,
 /// `trash`) on an account, showing both its manual override and auto-detected
 /// server folder.

@@ -74,6 +74,9 @@ import type {
   MessagesMoved,
   MailStateChanged,
   MailTag,
+  FolderBackupOutcome,
+  FolderExportOutcome,
+  FolderTransferProgress,
   OfflineDownload,
   OfflineStorageSummary,
   CreateMailTagRequest,
@@ -363,6 +366,14 @@ export interface MailxClient {
   getOfflineStorage(): Promise<OfflineStorageSummary>
   /** Throttled per-account offline download progress. */
   onOfflineDownload(listener: (progress: OfflineDownload) => void): () => void
+  /** Exports a local or remote folder as an mboxrd archive (fetching missing/partial bodies first). */
+  exportFolderMbox(folderId: string, jobId?: string): Promise<FolderExportOutcome>
+  /** Backs up a remote folder into a newly created top-level local folder. */
+  backupFolderToLocal(folderId: string, jobId?: string): Promise<FolderBackupOutcome>
+  /** Requests cancellation of an active folder export or backup job. */
+  cancelFolderTransfer(jobId: string): Promise<boolean>
+  /** Progress events for active folder export and backup jobs. */
+  onFolderTransfer(listener: (progress: FolderTransferProgress) => void): () => void
   /** Reorders pinned folders while keeping out-of-scope pinned slots intact. */
   reorderPinnedFolders(folderIds: string[]): Promise<void>
   /** Reorders sibling folders under `parentId` (`null` = top level) locally without changing server paths. */

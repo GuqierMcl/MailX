@@ -765,6 +765,7 @@ fn serialize_core_event(event: &CoreEvent) -> Option<(&'static str, Value)> {
         CoreEvent::SnoozeDue(due) => serde_json::to_value(due).ok()?,
         CoreEvent::E2eeSync(changed) => serde_json::to_value(changed).ok()?,
         CoreEvent::OfflineDownload(progress) => serde_json::to_value(progress).ok()?,
+        CoreEvent::FolderTransfer(progress) => serde_json::to_value(progress).ok()?,
     };
     Some((event.wire_name(), payload))
 }
