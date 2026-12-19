@@ -221,22 +221,20 @@ export function MessageCardHeader({
           <div className="flex min-w-0 flex-1 items-start gap-2.5">
             <SenderAvatar sender={resolvedSender} accountId={summary.accountId} size="default" className="mt-0.5" />
             <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <div className="flex min-w-0 max-w-full items-baseline text-sm font-medium">
+              <div className="min-w-0 max-w-full">
                 <AddressBoundary
                   client={client}
                   address={resolvedSender}
-                  label={mine ? `${t('mail:threadMe')} <${summary.from.address}>` : undefined}
                   resetKey={summary.id}
-                  className="min-w-0 [overflow-wrap:anywhere]"
+                  className="min-w-0 break-words [overflow-wrap:anywhere]"
                 >
                   <AddressChip
                     client={client}
                     accountId={summary.accountId}
                     address={resolvedSender}
                     originalName={summary.from.name}
-                    {...(mine ? { label: `${t('mail:threadMe')} <${summary.from.address}>` } : {})}
+                    {...(mine ? { label: t('mail:threadMe') } : {})}
                     variant="sender"
-                    wrap
                     actions={addressActions}
                     onOpen={onActivate}
                   />
