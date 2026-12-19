@@ -603,4 +603,45 @@ describe('http client local folders', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('routes exportFolderMbox through RPC then streaming download only when ready', async () => {
+    const clicked: Array<{ href: string; download: string }> = []
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.getAttribute('href') ?? '', download: this.download })
+    })
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        ok: true,
+        requestId: 'req-1',
+        data: { status: 'ready', filename: 'Archive.mbox', totalCount: 2, exportedCount: 2, skippedCount: 0, bytesWritten: 512 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        ok: true,
+        requestId: 'req-2',
+        data: { status: 'cancelled', filename: 'Archive.mbox', totalCount: 2, exportedCount: 0, skippedCount: 0, bytesWritten: 0 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        ok: true,
+        requestId: 'req-3',
+        data: true,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await expect(client.exportFolderMbox('f-remote', 'job-1')).resolves.toMatchObject({ status: 'ready', exportedCount: 2 })
+      await expect(client.exportFolderMbox('f-remote', 'job-2')).resolves.toMatchObject({ status: 'cancelled' })
+      await expect(client.cancelFolderTransfer('job-2')).resolves.toBe(true)
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/v1/rpc/folders_export_mbox',
+        '/api/v1/rpc/folders_export_mbox',
+        '/api/v1/rpc/folders_transfer_cancel',
+      ])
+      expect(clicked).toEqual([
+        { href: '/api/v1/folders/f-remote/export', download: 'Archive.mbox' },
+      ])
+    } finally {
+      click.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
 })

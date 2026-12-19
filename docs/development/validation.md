@@ -57,6 +57,9 @@
 | 离线队列续传、去重与抢占 | 重启 / 断网后从数据库推导待下载清单继续；同一封前台打开与离线下载共享 flight，前台打开另一封可抢占后台离线任务后队列重试；`sync_paused` 文件夹的离线下载同步暂停并说明原因；信头同步 / 回填新邮件自动入队 |
 | 离线缓存清除 | 显式清除单个文件夹 / 全部离线缓存把 `pinned` 降回 `cache`、删除正文与附件索引行、`blob_retirements` 退役回收，并关闭 `keep_offline`；普通 `cache` 正文与其他文件夹内容不受影响 |
 | 离线下载 RPC 与多宿主一致性 | `folders_offline_*` 在 `host-rpc`、`CoreRpcClient` 与桌面 ACL 白名单一致注册，`guardrails:check` 通过；不向 MCP 或内置 AI 暴露离线下载 / 清除能力；侧栏进度、估算弹窗与设置页存储区块的组件与中英 i18n 校验通过 |
+| 远端文件夹导出 `.mbox` | 远端 / 本地文件夹按 mboxrd 流式导出（每次只缓一封，`From ` / `>From ` 行无损往返，信封地址过滤换行与空白）；缺正文与 `is_partial = 1` 局部缓存自动补齐且不改已读 / 星标；`tooLarge` / `corrupt` / `stale` 单封跳过并汇总原因，断网 / 登录失效中止并清理 `.part` 临时文件；空文件夹生成 0 字节文件；取消后无残留临时文件；桌面保存路径仅来自系统对话框且拒绝符号链接 / 目录，Web 端通过流式 `GET /api/v1/folders/{id}/export` 下载 |
+| 整夹备份到本地文件夹 | 在本地容器顶层新建同名文件夹（不区分大小写重名自动编号 ` (2)` / ` (3)`…），先补齐远端缺失 / 局部正文再分批事务复制为 `local_only` + `authoritative` 并复用 `raw_sha256`，原邮件保持不动且 FTS / 计数准确；空文件夹正常创建空本地文件夹；取消前无批次提交时不留空文件夹，已有批次提交后取消保留已完成部分；本地容器自身与虚拟镜像目录拒绝备份 |
+| 导出与备份 RPC / 权限边界 | `folders_export_mbox`、`folders_backup_to_local`、`folders_transfer_cancel` 在 `host-rpc`、`CoreRpcClient` 与桌面主窗口 ACL 一致注册，`composer` 不可调用，`guardrails:check` 通过；不向 MCP 或内置 AI 暴露；弹窗进度、取消、打开备份文件夹与中英 i18n 校验通过 |
 | 备份缺 WAL / blob、迁移失败、旧版本打开新库 | 拒绝不完整恢复，保留原数据 |
 | Web CSRF、Session 固定、TOTP 恢复、引导抢占 | 拒绝未授权访问并可控恢复 |
 

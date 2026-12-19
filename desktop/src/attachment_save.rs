@@ -274,6 +274,79 @@ fn write_atomically_with_mode(
     result.map_err(|_| storage_error())
 }
 
+/// Streams chunks into a temporary `.part` file next to `destination`, refusing
+/// symlinks and directories. Dropping without calling [`Self::commit`] removes
+/// the temporary file so cancelled or failed exports leave no partial output.
+pub(crate) struct StreamTempFile {
+    destination: PathBuf,
+    temporary: PathBuf,
+    writer: Option<std::io::BufWriter<fs::File>>,
+    committed: bool,
+}
+
+impl StreamTempFile {
+    pub(crate) fn create(destination: PathBuf) -> Result<Self, AppError> {
+        let directory = destination.parent().ok_or_else(storage_error)?;
+        let name = destination.file_name().ok_or_else(storage_error)?;
+        match fs::symlink_metadata(&destination) {
+            Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_dir() => {
+                return Err(storage_error());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(storage_error()),
+        }
+        let temporary = directory.join(format!(
+            ".{}.{}.part",
+            name.to_string_lossy(),
+            Uuid::new_v4()
+        ));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|_| storage_error())?;
+        Ok(Self {
+            destination,
+            temporary,
+            writer: Some(std::io::BufWriter::new(file)),
+            committed: false,
+        })
+    }
+
+    pub(crate) fn write_chunk(&mut self, bytes: &[u8]) -> Result<(), AppError> {
+        let writer = self.writer.as_mut().ok_or_else(storage_error)?;
+        writer.write_all(bytes).map_err(|_| storage_error())
+    }
+
+    pub(crate) fn commit(mut self) -> Result<(), AppError> {
+        let mut writer = self.writer.take().ok_or_else(storage_error)?;
+        let result = (|| -> std::io::Result<()> {
+            writer.flush()?;
+            let file = writer.into_inner().map_err(|err| err.into_error())?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&self.temporary, &self.destination)
+        })();
+        if result.is_ok() {
+            self.committed = true;
+            Ok(())
+        } else {
+            let _ = fs::remove_file(&self.temporary);
+            Err(storage_error())
+        }
+    }
+}
+
+impl Drop for StreamTempFile {
+    fn drop(&mut self) {
+        self.writer.take();
+        if !self.committed {
+            let _ = fs::remove_file(&self.temporary);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,5 +486,43 @@ mod tests {
             store.register(PathBuf::from(format!("/tmp/{index}")));
         }
         assert_eq!(store.resolve(&first), None);
+    }
+
+    #[test]
+    fn stream_temp_file_commits_atomically_and_cleans_up_on_drop() {
+        let directory = TempDir::new().unwrap();
+        let committed = directory.path().join("archive.mbox");
+        let mut writer = StreamTempFile::create(committed.clone()).unwrap();
+        writer.write_chunk(b"From a@example.test\n").unwrap();
+        writer.write_chunk(b"Subject: One\n\nBody\n").unwrap();
+        writer.commit().unwrap();
+        assert_eq!(
+            fs::read(&committed).unwrap(),
+            b"From a@example.test\nSubject: One\n\nBody\n"
+        );
+        assert_eq!(names(directory.path()), ["archive.mbox"]);
+
+        let cancelled = directory.path().join("cancelled.mbox");
+        let mut aborted = StreamTempFile::create(cancelled.clone()).unwrap();
+        aborted.write_chunk(b"partial data").unwrap();
+        drop(aborted);
+        assert!(!cancelled.exists());
+        assert_eq!(names(directory.path()), ["archive.mbox"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stream_temp_file_refuses_symlinks_and_directories() {
+        let directory = TempDir::new().unwrap();
+        let target = directory.path().join("keep.mbox");
+        fs::write(&target, b"keep").unwrap();
+        let link = directory.path().join("link.mbox");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(StreamTempFile::create(link).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+
+        let sub = directory.path().join("subdir");
+        fs::create_dir(&sub).unwrap();
+        assert!(StreamTempFile::create(sub).is_err());
     }
 }

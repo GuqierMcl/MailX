@@ -53,6 +53,7 @@ mod draft_bodies;
 mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 mod flags;
+mod folder_transfer;
 mod folders;
 mod local_files;
 mod oauth;
@@ -149,6 +150,7 @@ pub struct MailxCore {
     settings: Arc<std::sync::RwLock<Arc<SettingsStore>>>,
     e2ee_sync: Arc<crate::e2ee_sync::CloudSyncManager>,
     notification_codes: Arc<verification_codes::NotificationCodes>,
+    folder_transfers: Arc<folder_transfer::FolderTransferRegistry>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
     unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -463,6 +465,7 @@ impl MailxCore {
             settings: shared_settings,
             e2ee_sync,
             notification_codes: Arc::default(),
+            folder_transfers: Arc::default(),
             mark_read_on_archive_or_delete,
             unread_counts_main_list_only,
         })

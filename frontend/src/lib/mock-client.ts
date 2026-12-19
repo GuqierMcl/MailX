@@ -48,6 +48,8 @@ import type {
   EmailSummary,
   EmailUnsubscribe,
   Folder,
+  FolderBackupOutcome,
+  FolderExportOutcome,
   FolderOfflineEstimate,
   FolderOfflineStatus,
   FolderRole,
@@ -2085,6 +2087,46 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async undoLocalImport() { return 0 },
     async exportLocalMessage() { return 'cancelled' as const },
     async exportLocalFolder() { return 'cancelled' as const },
+    async exportFolderMbox(folderId): Promise<FolderExportOutcome> {
+      const folder = folders.find((row) => row.id === folderId)
+      return {
+        status: 'cancelled',
+        filename: `${folder?.name ?? 'folder'}.mbox`,
+        totalCount: folder?.totalCount ?? 0,
+        exportedCount: 0,
+        skippedCount: 0,
+        bytesWritten: 0,
+      }
+    },
+    async backupFolderToLocal(folderId): Promise<FolderBackupOutcome> {
+      const source = folders.find((row) => row.id === folderId)
+      if (!source) throw notFound()
+      const target = await this.createLocalFolder(source.name)
+      const matching = emails.filter((email) => email.summary.folderId === folderId)
+      for (const email of matching) {
+        const copy = structuredClone(email)
+        copy.summary = {
+          ...copy.summary,
+          id: crypto.randomUUID(),
+          accountId: target.accountId,
+          folderId: target.id,
+          localOnly: true,
+          archived: false,
+        }
+        emails.push(copy)
+        target.totalCount += 1
+        if (!copy.summary.isRead) target.unreadCount += 1
+      }
+      return {
+        status: 'complete',
+        targetFolder: { ...target },
+        totalCount: matching.length,
+        backedUpCount: matching.length,
+        skippedCount: 0,
+      }
+    },
+    async cancelFolderTransfer() { return false },
+    onFolderTransfer: () => () => undefined,
     listSyncStates: async () =>
       accounts.map((account) => ({
         accountId: account.id, mailboxSourceId: account.mailboxSourceId, generation: 1, sequence: 1, folderRevision: 1,

@@ -78,6 +78,8 @@ desktop_rpc_commands!(
     folders_offline_clear,
     folders_offline_clear_all,
     folders_offline_storage,
+    folders_backup_to_local,
+    folders_transfer_cancel,
     folders_pinned_reorder,
     folders_reorder,
     folders_order_reset,
@@ -531,6 +533,155 @@ pub(crate) async fn local_export_message(
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
         Ok(SaveOutcome::Saved)
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Streams every message of a local or remote folder as an mboxrd archive
+/// through the native save dialog. Missing or partial bodies are fetched whole
+/// first; cancelling deletes the incomplete `.part` temp file.
+#[tauri::command]
+pub(crate) async fn folders_export_mbox(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::FolderExportOutcome>, ()> {
+    use crate::attachment_save::{StreamTempFile, with_extension_if_missing};
+    use mailx_core::{FolderExportOutcome, FolderExportStatus};
+    use std::sync::{Arc, Mutex};
+    use tauri_plugin_dialog::DialogExt;
+
+    let args = authorize(&window, "folders_export_mbox")
+        .and_then(|_| parse::<mailx_host_rpc::folders::FolderTransferArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let folder_id = args.folder_id.clone();
+        let suggested = state
+            .run(move |core| core.folder_export_filename(&folder_id))
+            .await?;
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_file_name(save_dialog_name(&suggested))
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(FolderExportOutcome {
+                status: FolderExportStatus::Cancelled,
+                filename: suggested,
+                total_count: 0,
+                exported_count: 0,
+                skipped_count: 0,
+                bytes_written: 0,
+                failure_reasons: Vec::new(),
+            });
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination = with_extension_if_missing(destination, "mbox");
+        if let Some(job_id) = args.job_id.as_deref()
+            && core.consume_folder_transfer_cancel(job_id)
+        {
+            return Ok(FolderExportOutcome {
+                status: FolderExportStatus::Cancelled,
+                filename: suggested,
+                total_count: 0,
+                exported_count: 0,
+                skipped_count: 0,
+                bytes_written: 0,
+                failure_reasons: Vec::new(),
+            });
+        }
+        let temp_file =
+            tauri::async_runtime::spawn_blocking(move || StreamTempFile::create(destination))
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        let writer = Arc::new(Mutex::new(Some(temp_file)));
+        let writer_for_chunks = Arc::clone(&writer);
+        let outcome = core
+            .export_folder_mbox_streaming_deferred(
+                &args.folder_id,
+                args.job_id.as_deref(),
+                move |chunk| {
+                    let writer = Arc::clone(&writer_for_chunks);
+                    async move {
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let mut guard = writer
+                                .lock()
+                                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+                            let file = guard
+                                .as_mut()
+                                .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?;
+                            file.write_chunk(&chunk)
+                        })
+                        .await
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?
+                    }
+                },
+            )
+            .await;
+        match outcome {
+            Ok(outcome) if outcome.status == FolderExportStatus::Saved => {
+                let committed = tauri::async_runtime::spawn_blocking(move || {
+                    let file = writer
+                        .lock()
+                        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?
+                        .take()
+                        .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?;
+                    file.commit()
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                if let Err(err) = committed {
+                    if let Some(job_id) = args.job_id.as_deref() {
+                        core.emit_folder_export_final(
+                            job_id,
+                            &args.folder_id,
+                            mailx_core::FolderTransferPhase::Failed,
+                            &outcome,
+                        );
+                    }
+                    return Err(err);
+                }
+                if let Some(job_id) = args.job_id.as_deref() {
+                    core.emit_folder_export_final(
+                        job_id,
+                        &args.folder_id,
+                        mailx_core::FolderTransferPhase::Complete,
+                        &outcome,
+                    );
+                }
+                Ok(outcome)
+            }
+            Ok(outcome) => {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if let Ok(mut guard) = writer.lock() {
+                        drop(guard.take());
+                    }
+                })
+                .await;
+                Ok(outcome)
+            }
+            Err(err) => {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if let Ok(mut guard) = writer.lock() {
+                        drop(guard.take());
+                    }
+                })
+                .await;
+                Err(err)
+            }
+        }
     }
     .await;
     Ok(respond(result))

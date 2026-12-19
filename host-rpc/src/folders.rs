@@ -52,6 +52,20 @@ pub struct FolderIdArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FolderTransferArgs {
+    pub folder_id: String,
+    #[serde(default)]
+    pub job_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CancelFolderTransferArgs {
+    pub job_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetFolderRoleOverrideArgs {
     pub account_id: String,
     pub role: FolderRole,
@@ -229,6 +243,39 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 let _: crate::EmptyArgs = parse_args(payload)?;
                 to_json(
                     ctx.run_core(move |core| core.folder_offline_storage())
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "folders_export_mbox" => Some(
+            async {
+                let args: FolderTransferArgs = parse_args(payload)?;
+                to_json(
+                    ctx.core()?
+                        .prepare_and_fetch_folder_export(&args.folder_id, args.job_id.as_deref())
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "folders_backup_to_local" => Some(
+            async {
+                let args: FolderTransferArgs = parse_args(payload)?;
+                let core = ctx.core()?;
+                let outcome = core
+                    .backup_folder_to_local(&args.folder_id, args.job_id.as_deref())
+                    .await?;
+                ctx.on_badge_changed();
+                to_json(outcome)
+            }
+            .await,
+        ),
+        "folders_transfer_cancel" => Some(
+            async {
+                let args: CancelFolderTransferArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.cancel_folder_transfer(&args.job_id))
                         .await?,
                 )
             }

@@ -107,14 +107,39 @@ impl LocalFolderExportPlan {
     }
 }
 
-fn append_mboxrd_row(out: &mut Vec<u8>, row: &LocalExportRow, raw: &[u8]) {
-    let sender = if row.from_address.trim().is_empty() {
+pub(super) fn safe_mbox_filename(folder_name: &str) -> String {
+    ensure_extension(
+        safe_file_name(Some(folder_name), "application/octet-stream"),
+        "mbox",
+    )
+}
+
+fn safe_envelope_sender(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
         "MAILER-DAEMON"
     } else {
-        row.from_address.as_str()
-    };
-    let envelope = format!("{sender} {}", mbox_date(&row.received_at));
+        trimmed
+    }
+}
+
+pub(super) fn append_mboxrd_entry(
+    out: &mut Vec<u8>,
+    from_address: &str,
+    received_at: &str,
+    raw: &[u8],
+) {
+    let sender = safe_envelope_sender(from_address);
+    let envelope = format!("{sender} {}", mbox_date(received_at));
     write_mboxrd(out, &envelope, raw);
+}
+
+fn append_mboxrd_row(out: &mut Vec<u8>, row: &LocalExportRow, raw: &[u8]) {
+    append_mboxrd_entry(out, &row.from_address, &row.received_at, raw);
 }
 
 impl MailxCore {
@@ -236,23 +261,68 @@ impl MailxCore {
         let name = service.export_folder_name(folder_id)?;
         let rows = service.export_local_folder_rows(folder_id)?;
         Ok(LocalFolderExportPlan {
-            filename: ensure_extension(
-                safe_file_name(Some(&name), "application/octet-stream"),
-                "mbox",
-            ),
+            filename: safe_mbox_filename(&name),
+            rows,
+        })
+    }
+
+    /// Validates any selectable non-virtual folder (local or remote) and
+    /// returns the safe `.mbox` filename without scanning its message rows.
+    pub fn folder_export_filename(&self, folder_id: &str) -> Result<String, AppError> {
+        let name = self.read_accounts()?.export_any_folder_name(folder_id)?;
+        Ok(safe_mbox_filename(&name))
+    }
+
+    /// Validates any selectable non-virtual folder (local or remote) for `.mbox`
+    /// export and collects its currently complete messages in list order.
+    pub fn prepare_folder_export(
+        &self,
+        folder_id: &str,
+    ) -> Result<LocalFolderExportPlan, AppError> {
+        let service = self.read_accounts()?;
+        let (name, rows) = service.export_folder_ready_rows(folder_id)?;
+        Ok(LocalFolderExportPlan {
+            filename: safe_mbox_filename(&name),
             rows,
         })
     }
 
     /// Streams each message in `plan` as an mboxrd entry into `emit`, keeping
-    /// only a single message buffered in memory at a time.
+    /// only a single message buffered in memory at a time. Messages that were
+    /// deleted or evicted after planning are skipped cleanly.
     pub fn stream_local_folder_export<E>(
         &self,
         plan: LocalFolderExportPlan,
         mut emit: impl FnMut(Vec<u8>) -> Result<(), E>,
     ) -> Result<Result<(), E>, AppError> {
         for row in &plan.rows {
-            let raw = self.accounts()?.read_export_blob(&row.blob)?;
+            let blob = {
+                let service = self.read_accounts()?;
+                match service.export_message_blob(&row.message_id) {
+                    Ok(blob) => blob,
+                    Err(err)
+                        if matches!(err.code, ErrorCode::NotFound | ErrorCode::BodyNotCached) =>
+                    {
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                }
+            };
+            let raw = match self.read_accounts()?.read_export_blob(&blob) {
+                Ok(raw) => raw,
+                Err(err) => {
+                    let still_cached = self
+                        .read_accounts()
+                        .and_then(|service| service.export_message_blob(&row.message_id));
+                    if matches!(
+                        still_cached,
+                        Err(ref check) if matches!(check.code, ErrorCode::NotFound | ErrorCode::BodyNotCached)
+                    ) {
+                        continue;
+                    }
+                    return Err(err);
+                }
+            };
             let mut chunk = Vec::with_capacity(raw.len() + 96);
             append_mboxrd_row(&mut chunk, row, &raw);
             if let Err(err) = emit(chunk) {
@@ -260,6 +330,16 @@ impl MailxCore {
             }
         }
         Ok(Ok(()))
+    }
+
+    /// Alias for [`MailxCore::stream_local_folder_export`] matching the
+    /// generalized [`MailxCore::prepare_folder_export`] entry point.
+    pub fn stream_folder_export<E>(
+        &self,
+        plan: LocalFolderExportPlan,
+        emit: impl FnMut(Vec<u8>) -> Result<(), E>,
+    ) -> Result<Result<(), E>, AppError> {
+        self.stream_local_folder_export(plan, emit)
     }
 
     /// Every complete message of a local folder as mboxrd, lossless.

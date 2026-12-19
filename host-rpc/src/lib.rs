@@ -229,7 +229,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "accounts_verify_draft_connection",
     "accounts_cancel_draft_verification",
     "accounts_discover_ews_settings",
-    // folders (21)
+    // folders (24)
     "folders_list",
     "folders_create",
     "folders_rename",
@@ -244,6 +244,9 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "folders_offline_clear",
     "folders_offline_clear_all",
     "folders_offline_storage",
+    "folders_export_mbox",
+    "folders_backup_to_local",
+    "folders_transfer_cancel",
     "folders_pinned_reorder",
     "folders_reorder",
     "folders_order_reset",
@@ -498,6 +501,9 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "folders_offline_clear"
         | "folders_offline_clear_all"
         | "folders_offline_storage"
+        | "folders_export_mbox"
+        | "folders_backup_to_local"
+        | "folders_transfer_cancel"
         | "folders_pinned_reorder"
         | "folders_reorder"
         | "folders_order_reset"

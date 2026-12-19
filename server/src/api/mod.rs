@@ -1968,7 +1968,7 @@ async fn folders_export_local(
             Err(r) => return r,
         };
     let plan = match runtime
-        .run_blocking(move |core| core.prepare_local_folder_export(&folder_id))
+        .run_blocking(move |core| core.prepare_folder_export(&folder_id))
         .await
     {
         Ok(plan) => plan,
@@ -1999,7 +1999,7 @@ async fn folders_export_local(
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
     let core = runtime.core.clone();
     tokio::task::spawn_blocking(move || {
-        if let Err(err) = core.stream_local_folder_export(plan, |chunk| {
+        if let Err(err) = core.stream_folder_export(plan, |chunk| {
             tx.blocking_send(Ok(Bytes::from(chunk))).map_err(|_| ())
         }) {
             let _ = tx.blocking_send(Err(std::io::Error::other(err.message)));
