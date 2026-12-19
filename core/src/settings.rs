@@ -1675,7 +1675,7 @@ pub const DEFAULT_ATTACHMENT_RETENTION_DAYS: u32 = 30;
 /// Size choices the settings page offers for automatic attachment download,
 /// in bytes. The largest supported limit is 200 MiB.
 pub const ATTACHMENT_AUTO_DOWNLOAD_BYTES: [u64; 7] = [
-    1 * 1024 * 1024,
+    1024 * 1024,
     5 * 1024 * 1024,
     10 * 1024 * 1024,
     20 * 1024 * 1024,

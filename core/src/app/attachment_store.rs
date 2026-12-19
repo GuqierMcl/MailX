@@ -252,15 +252,12 @@ impl OpenedAttachmentStore {
         let path = if reusable {
             destination
         } else {
-            match write_copy(
+            write_copy(
                 &directory,
                 request.file_name,
                 request.bytes,
                 request.read_only,
-            ) {
-                Ok(path) => path,
-                Err(error) => return Err(error),
-            }
+            )?
         };
         let file_name = path
             .file_name()
@@ -277,7 +274,7 @@ impl OpenedAttachmentStore {
                 mime_type: request.mime_type.to_owned(),
             },
         );
-        if let Err(error) = self.save(&index) {
+        if let Err(error) = self.save(index) {
             // The open did not happen yet: leave nothing behind that the
             // retention window would not know about.
             if !reusable {
@@ -374,7 +371,7 @@ impl OpenedAttachmentStore {
             remove_empty_dirs(&directory, &self.root);
         }
         remove_legacy_directories(&self.root, retention_days, &mut report);
-        let _ = self.save(&index);
+        let _ = self.save(index);
         report
     }
 
