@@ -140,6 +140,10 @@ const toast = {
   info: (title: string, options?: Options) => show("info", title, options),
   success: (title: string, options?: Options) => show("success", title, options),
   error: (title: string, options?: Options) => show("error", title, options),
+  /** Replaces a live toast's title in place. Its action and dismissal deadline stay. */
+  update: (id: string, title: string) => {
+    toastManager.update(id, { title })
+  },
   close: (id?: string) => {
     if (id === undefined) {
       deadlines.clear()

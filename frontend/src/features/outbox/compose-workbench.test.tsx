@@ -430,6 +430,17 @@ describe('send toasts and notifications', () => {
     await waitFor(() => expect(client.openComposer).toHaveBeenCalledWith('draft-1', false))
   })
 
+  it('counts the undo window down to the instant the queue actually sends', async () => {
+    const { client, listeners } = setup()
+    await screen.findByRole('list', { name: '邮件列表' })
+    const now = Date.now()
+    client.getOutbox.mockResolvedValue(item({ firstQueuedAt: new Date(now).toISOString(), notBefore: new Date(now + 5_000).toISOString() }))
+    await act(async () => listeners.outbox({ accountId: account.id, outboxId: 'out-1', draftId: 'draft-1', state: 'queued', attempts: 0, nextAttemptAt: null, errorReason: null }))
+    expect((await screen.findAllByText('将在 5 秒后发送')).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText('将在 4 秒后发送', undefined, { timeout: 4000 })).length).toBeGreaterThan(0)
+    expect(screen.queryByText('将在 5 秒后发送')).not.toBeInTheDocument()
+  })
+
   it('says it cannot undo once sending has started', async () => {
     const { client, listeners } = setup()
     await screen.findByRole('list', { name: '邮件列表' })

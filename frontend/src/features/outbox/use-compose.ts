@@ -187,10 +187,17 @@ export function useComposeEvents(
   const reopen = useRef(opts.onReopen)
   useEffect(() => { reopen.current = opts.onReopen })
   const undoToasts = useRef(new Map<string, string>())
+  const undoCountdowns = useRef(new Map<string, ReturnType<typeof setInterval>>())
 
   useEffect(() => {
     let alive = true
+    const stopCountdown = (outboxId: string) => {
+      const timer = undoCountdowns.current.get(outboxId)
+      if (timer !== undefined) clearInterval(timer)
+      undoCountdowns.current.delete(outboxId)
+    }
     const forget = (outboxId: string) => {
+      stopCountdown(outboxId)
       const id = undoToasts.current.get(outboxId)
       if (id) toast.close(id)
       undoToasts.current.delete(outboxId)
@@ -218,12 +225,28 @@ export function useComposeEvents(
           }
           // No undo window (the default) means nothing to announce beyond "正在发送".
           if (new Date(item.notBefore).getTime() - new Date(item.firstQueuedAt).getTime() < 1000) return
-          const seconds = Math.ceil((new Date(item.notBefore).getTime() - Date.now()) / 1000)
+          const sendAt = new Date(item.notBefore).getTime()
+          const seconds = Math.ceil((sendAt - Date.now()) / 1000)
           if (seconds <= 0) return
-          undoToasts.current.set(item.id, toast.info(t('composer:toast.sendAfter', { count: seconds }), {
+          const toastId = toast.info(t('composer:toast.sendAfter', { count: seconds }), {
             timeout: seconds * 1000,
             action: { label: t('composer:action.undo'), onClick: () => void undo(item.id, item.draftId) },
-          }))
+          })
+          undoToasts.current.set(item.id, toastId)
+          // The number counts down to the instant the queue actually sends at. It is read
+          // from the clock instead of the toast's dismissal timer, which pauses while hovered.
+          let shown = seconds
+          const timer = setInterval(() => {
+            const remaining = Math.ceil((sendAt - Date.now()) / 1000)
+            if (remaining <= 0) {
+              stopCountdown(item.id)
+              return
+            }
+            if (remaining === shown) return
+            shown = remaining
+            toast.update(toastId, t('composer:toast.sendAfter', { count: remaining }))
+          }, 250)
+          undoCountdowns.current.set(item.id, timer)
         }, () => undefined)
         return
       }
@@ -248,12 +271,15 @@ export function useComposeEvents(
     }
 
     const toasts = undoToasts.current
+    const countdowns = undoCountdowns.current
     return () => {
       alive = false
       offDrafts()
       offOutbox()
       toasts.forEach((id) => toast.close(id))
       toasts.clear()
+      countdowns.forEach((timer) => clearInterval(timer))
+      countdowns.clear()
     }
   }, [client, queryClient])
 }
