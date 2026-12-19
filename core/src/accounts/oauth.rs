@@ -1915,4 +1915,69 @@ pub(crate) mod tests {
         assert!(img_route.proxy.is_some());
         assert!(img_route.image_proxy_dns);
     }
+
+    /// A Graph account has no SMTP endpoint. Its admission must check the
+    /// Graph grant, not report an SMTP plan failure as an expired sign-in that
+    /// would keep every message queued for good.
+    #[test]
+    fn graph_account_send_admission_checks_the_graph_grant() {
+        use crate::accounts::SendAdmission;
+        use crate::auth::{GrantBinding, VerifiedAuthorization};
+        let registration = crate::providers::oauth::lookup("microsoft-personal")
+            .unwrap()
+            .registration()
+            .clone();
+        let request = create_request(
+            &registration,
+            "lin@hotmail.com",
+            route_input(json!({"kind":"inherit"})),
+            new_id(),
+            profile(),
+        );
+        let authorization = VerifiedAuthorization {
+            binding: GrantBinding {
+                provider_id: registration.id.clone(),
+                issuer: "https://login.microsoftonline.com/t/v2.0".into(),
+                client_registration_id: registration.registration_id.clone(),
+                client_id: registration.client_id.clone(),
+                subject: "t/o".into(),
+                mailbox: "lin@hotmail.com".into(),
+                grant_id: new_id(),
+                generation: 1,
+                resource: registration.resource.clone(),
+                scopes: registration.scopes.clone(),
+            },
+            tokens: TokenSet {
+                access_token: SecretValue::new("access".into()),
+                refresh_token: Some(SecretValue::new("refresh".into())),
+                expires_at: u64::MAX,
+                target: None,
+                scopes: registration.scopes.clone(),
+            },
+        };
+        let dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+        let account = service
+            .create_oauth(request, authorization, registration)
+            .unwrap();
+        assert!(account.connection.is_graph());
+        assert!(account.connection.smtp().is_err());
+        let now = chrono::Utc::now();
+        queued(&mut service, &account, now);
+        assert!(matches!(
+            service.oauth_send_admission(&account.id, now).unwrap(),
+            SendAdmission::Ready { revision: 1, .. }
+        ));
+        // A grant that is really gone still asks for reauthorization.
+        let key = service.storage.load(&account.id).unwrap().profiles[0]
+            .secret_ref
+            .clone();
+        service.invalidate_oauth_refs(std::slice::from_ref(&key));
+        secrets.delete(&key).unwrap();
+        assert!(matches!(
+            service.oauth_send_admission(&account.id, now).unwrap(),
+            SendAdmission::Blocked("authorizationRequired")
+        ));
+    }
 }

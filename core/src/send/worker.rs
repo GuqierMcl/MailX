@@ -354,16 +354,18 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>, copy_wa
         let blocked = match admission {
             Ok(SendAdmission::NotRequired) => Ok((None, None)),
             Ok(SendAdmission::Independent(id)) => Ok((None, Some(id))),
-            Ok(SendAdmission::Ready { revision, plan }) => {
-                match plan.login.credential.resolve(&plan.route).await {
-                    Ok(_) => Ok((Some(revision), None)),
-                    Err(
-                        crate::auth::OAuthError::ReauthenticationRequired
-                        | crate::auth::OAuthError::AuthorizationDenied,
-                    ) => Err("authorizationRequired"),
-                    Err(_) => Err("authorizationUnavailable"),
-                }
-            }
+            Ok(SendAdmission::Ready {
+                revision,
+                credential,
+                route,
+            }) => match credential.resolve(&route).await {
+                Ok(_) => Ok((Some(revision), None)),
+                Err(
+                    crate::auth::OAuthError::ReauthenticationRequired
+                    | crate::auth::OAuthError::AuthorizationDenied,
+                ) => Err("authorizationRequired"),
+                Err(_) => Err("authorizationUnavailable"),
+            },
             Ok(SendAdmission::Blocked(reason)) => Err(reason),
             Ok(SendAdmission::Paused) => {
                 drop(service);

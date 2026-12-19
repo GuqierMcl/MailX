@@ -42,10 +42,13 @@ pub(crate) enum SendAdmission {
     NotRequired,
     /// This particular item can proceed independently of the account grant.
     Independent(String),
-    /// Resolve this plan's credential before claiming at this account revision.
+    /// Resolve this credential over this route before claiming at this
+    /// account revision. It is the one the account's own server submits with:
+    /// Microsoft Graph for a Graph account, SMTP for every other.
     Ready {
         revision: u32,
-        plan: crate::smtp::SmtpPlan,
+        credential: crate::auth::credential::ProtocolCredential,
+        route: crate::net::NetRoute,
     },
     /// Keep queued messages waiting with this outbox reason.
     Blocked(&'static str),
@@ -645,10 +648,23 @@ impl AccountService {
                 break;
             }
         }
-        match self.smtp_plan(id) {
-            Ok(plan) => Ok(SendAdmission::Ready {
+        // Check the grant the submission will actually use. A Graph account has
+        // no SMTP endpoint, so asking for an SMTP plan would report it as
+        // needing reauthorization forever and keep its mail queued.
+        let submit = if account.connection.is_graph() {
+            self.graph_plan(id).and_then(|plan| {
+                plan.map(|plan| (plan.credential, plan.route))
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible).into())
+            })
+        } else {
+            self.smtp_plan(id)
+                .map(|plan| (plan.login.credential, plan.route))
+        };
+        match submit {
+            Ok((credential, route)) => Ok(SendAdmission::Ready {
                 revision: account.revision,
-                plan,
+                credential,
+                route,
             }),
             // Missing, undecodable or no longer trusted grants never recover on
             // their own: the user must reauthorize the mailbox.

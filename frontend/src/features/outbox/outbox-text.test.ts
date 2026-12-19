@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { i18n } from '@/i18n'
-import { recipientsPreview, reasonText, STATE_LABELS } from './outbox-text'
+import type { OutboxItem } from '@/generated/accounts'
+import { heldReason, recipientsPreview, reasonText, STATE_LABELS } from './outbox-text'
 
 afterEach(() => { void i18n.changeLanguage('zh-CN') })
 
@@ -17,6 +18,16 @@ describe('outbox display text', () => {
     expect(reasonText('providerPolicy')).toBe('Your organization has turned off this sign-in method for this mailbox. Ask your administrator to allow IMAP / SMTP access.')
     expect(reasonText('constructor')).toBe('Send failed')
     expect(reasonText(null)).toBe('Unknown reason')
+  })
+
+  it('gives a held reason only for a queued message with an error and no retry time', async () => {
+    await i18n.changeLanguage('en')
+    const queued = { state: 'queued', nextAttemptAt: null, error: null } as OutboxItem
+    const blocked = { reason: 'authorizationUnavailable', smtpCode: null, text: null, rejected: [] }
+    expect(heldReason(queued)).toBeNull()
+    expect(heldReason({ ...queued, error: blocked })).toBe("Can't confirm your mailbox sign-in right now. Sending will continue automatically")
+    expect(heldReason({ ...queued, error: blocked, nextAttemptAt: '2026-10-23T12:00:30.000Z' })).toBeNull()
+    expect(heldReason({ ...queued, error: blocked, state: 'failed' })).toBeNull()
   })
 
   it('translates recipient count text while keeping names and their existing separator', async () => {
