@@ -156,11 +156,14 @@ fn main() {
             let settings_handle = app.handle().clone();
             let notification_accounts = Arc::new(notifications::AccountNotifications::default());
             notifications::setup(app.handle(), notification_accounts.clone());
+            let badge_sync = badge::SyncUpdates::default();
             let events: mailx_core::Events =
                 Arc::new(move |event: &mailx_core::CoreEvent| match event {
                     mailx_core::CoreEvent::Sync(sync_state) => {
                         inbox_prefetch::after_sync(&handle, sync_state);
-                        badge::refresh(&handle);
+                        if badge_sync.needs_refresh(sync_state) {
+                            badge::refresh(&handle);
+                        }
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             event.wire_name(),
@@ -244,6 +247,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::AccountRemoved(removed) => {
                         badge::refresh(&handle);
+                        badge_sync.retire(&removed.account_id);
                         notification_accounts.retire(&removed.account_id);
                         notifications::retire_codes(&handle, &removed.account_id);
                         notifications::retire_open_targets(&handle, &removed.account_id);

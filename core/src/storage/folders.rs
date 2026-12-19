@@ -511,6 +511,23 @@ impl Storage {
         account_id: &str,
         main_list_only: bool,
     ) -> Result<Vec<Folder>, AppError> {
+        self.folder_counts(account_id, main_list_only, false)
+    }
+
+    pub(crate) fn badge_inboxes(
+        &self,
+        account_id: &str,
+        main_list_only: bool,
+    ) -> Result<Vec<Folder>, AppError> {
+        self.folder_counts(account_id, main_list_only, true)
+    }
+
+    fn folder_counts(
+        &self,
+        account_id: &str,
+        main_list_only: bool,
+        badge_only: bool,
+    ) -> Result<Vec<Folder>, AppError> {
         let backend = self.account_backend(account_id).ok().map(|row| row.backend);
         let imap_host = if backend == Some(MailBackend::ImapSmtp) {
             imap_host_for_account(&self.db, account_id)?
@@ -540,10 +557,12 @@ impl Storage {
              FROM folders f
              JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
-             WHERE f.account_id = ?1",
+             WHERE f.account_id = ?1
+               AND (NOT ?2 OR (f.role = 'inbox' AND f.selectable = 1 AND f.unread_count > 0
+                    AND (f.origin = 'local' OR f.synced_at <> '')))",
         )?;
         let rows: Vec<(Folder, String)> = query
-            .query_map([account_id], |row| {
+            .query_map(params![account_id, badge_only], |row| {
                 let role = role_from_text(&row.get::<_, String>(3)?);
                 let selectable: bool = row.get(4)?;
                 let origin = FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
@@ -616,6 +635,10 @@ impl Storage {
                 ))
             })?
             .collect::<Result<_, _>>()?;
+        // All subsequent adjustments only subtract from the stored unread count.
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
         let has_archives = match rows.first() {
             Some((_, source_id)) => self
                 .db

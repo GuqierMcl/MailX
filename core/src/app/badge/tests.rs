@@ -166,3 +166,30 @@ async fn unread_counts_main_list_only_excludes_folded_categories_from_folders_an
     assert_eq!(inbox_unread(), 3);
     assert_eq!(core.badge_count(&on).unwrap(), 3);
 }
+
+#[tokio::test]
+async fn badge_query_skips_excluded_accounts_and_empty_or_non_inbox_folders() {
+    let directory = TempDir::new().unwrap();
+    let (core, _) = MailxCore::body_test_fixture(
+        directory.path(),
+        tokio::runtime::Handle::current(),
+        &[b"Content-Type: text/plain\r\n\r\nbody"],
+    )
+    .unwrap();
+    let account = core.account_identities().unwrap()[0].id.clone();
+    let candidates = |excluded: &[String]| {
+        core.accounts()
+            .unwrap()
+            .badge_inboxes(false, excluded)
+            .unwrap()
+    };
+    assert_eq!(candidates(&[]).len(), 1);
+    assert!(candidates(&[account]).is_empty());
+    let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+    db.execute("UPDATE folders SET unread_count = 0", [])
+        .unwrap();
+    assert!(candidates(&[]).is_empty());
+    db.execute("UPDATE folders SET unread_count = 1, role = 'other'", [])
+        .unwrap();
+    assert!(candidates(&[]).is_empty());
+}

@@ -735,6 +735,21 @@ impl AccountService {
         self.all_folders_with_options(false)
     }
 
+    pub(crate) fn badge_inboxes(
+        &self,
+        main_list_only: bool,
+        excluded_accounts: &[String],
+    ) -> Result<Vec<Folder>, AppError> {
+        let mut folders = Vec::new();
+        for id in self.storage.account_ids()? {
+            if !excluded_accounts.contains(&id) {
+                folders.extend(self.storage.badge_inboxes(&id, main_list_only)?);
+            }
+        }
+        Ok(folders)
+    }
+
+    #[cfg(test)]
     pub(crate) fn all_folders_with_options(
         &self,
         main_list_only: bool,
