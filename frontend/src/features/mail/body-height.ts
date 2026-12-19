@@ -15,6 +15,7 @@ export const AUTOSIZE_TIMEOUT_MS = 1500
 /** Feedback-loop constant-step drift must occur within this window to trip (avoids locking on slow multi-image loads). */
 export const DRIFT_WINDOW_MS = 2000
 const MAX_MENU_SELECTION_CHARS = 1_000_000
+const MAX_MENU_SELECTION_HTML_CHARS = 262_144
 const MAX_IMAGE_ALT_CHARS = 200
 const MAX_GALLERY_IMAGES = 50
 const MAX_HEIGHT_CACHE_ENTRIES = 240
@@ -105,6 +106,8 @@ export type BodyContextMenuPayload = {
   x: number
   y: number
   selection: string
+  /** Sanitized markup of the selected reader nodes, for a rich clipboard copy. */
+  selectionHtml?: string
   link: BodyContextMenuLink | null
   image: BodyContextMenuImage | null
   blockedRemoteIndex: number | null
@@ -313,6 +316,7 @@ function onWindowMessage(event: MessageEvent) {
     const y = data.y
     if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) return
     const selection = typeof data.selection === 'string' ? data.selection.slice(0, MAX_MENU_SELECTION_CHARS) : ''
+    const selectionHtml = typeof data.selectionHtml === 'string' ? data.selectionHtml.slice(0, MAX_MENU_SELECTION_HTML_CHARS) : ''
     const link = parseContextMenuLink(data.link)
     const image = parseContextMenuImage(data.image)
     const rawBlocked = data.blockedRemoteIndex
@@ -320,7 +324,7 @@ function onWindowMessage(event: MessageEvent) {
       ? rawBlocked
       : null
     dismissAllBodyMenus(entry)
-    entry.onContextMenu?.({ x, y, selection, link, image, blockedRemoteIndex })
+    entry.onContextMenu?.({ x, y, selection, selectionHtml, link, image, blockedRemoteIndex })
     return
   }
   if (data.type === 'mailx:body-link-menu') {

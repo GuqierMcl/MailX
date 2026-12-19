@@ -40,6 +40,8 @@ export type ActiveBodyContextMenu = {
   x: number
   y: number
   selection: string
+  /** Sanitized markup of the selected reader nodes, when the selection is inside the HTML body. */
+  selectionHtml?: string
   link: { kind: 'link' | 'action'; linkKind?: BodyLinkKind; index: number } | null
   image: BodyContextMenuImage | null
   blockedRemoteIndex: number | null

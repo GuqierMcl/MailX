@@ -978,6 +978,53 @@ describe('auto-height body document and feedback guard', () => {
     }
   })
 
+  it('copies a selection from the HTML body with its markup so pasting keeps the signature rule', async () => {
+    const { client } = setup()
+    const captured: string[] = []
+    const execCommand = vi.fn(() => {
+      captured.push(document.querySelector('[data-mailx-copy-buffer]')?.innerHTML ?? '')
+      return true
+    })
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand })
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const selectionHtml = '<div style="font-size:13.3333px">梁超 产品经理</div><hr color="#b5c4df" size="1" align="left" style="height:1px;width:210px;background-color:rgb(181, 196, 223);border-color:rgb(181, 196, 223)">'
+    try {
+      render(<BodyDocument client={client} emailId="one" />)
+      const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+      const open = () => act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'null',
+          source: iframe.contentWindow,
+          data: {
+            type: 'mailx:body-context-menu', x: 20, y: 20, selection: '梁超 产品经理',
+            selectionHtml, link: null, image: null, blockedRemoteIndex: null,
+          },
+        }))
+      })
+
+      open()
+      fireEvent.click(await screen.findByRole('menuitem', { name: '复制' }))
+      await waitFor(() => expect(execCommand).toHaveBeenCalledWith('copy'))
+      expect(captured[0]).toContain('<hr color="#b5c4df" size="1" align="left"')
+      expect(captured[0]).toContain('梁超 产品经理')
+      expect(writeText).not.toHaveBeenCalled()
+      // The hidden copy buffer is gone once the command returns.
+      expect(document.querySelector('[data-mailx-copy-buffer]')).toBeNull()
+
+      // When the copy command is refused, the plain-text path still puts the selection on the clipboard.
+      execCommand.mockReturnValueOnce(false)
+      open()
+      fireEvent.click(await screen.findByRole('menuitem', { name: '复制' }))
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('梁超 产品经理'))
+    } finally {
+      Reflect.deleteProperty(document, 'execCommand')
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
   it('dismisses an open link menu across sibling body iframes and clears it across translation switches', async () => {
     const { client } = setup()
     const { rerender } = render(
