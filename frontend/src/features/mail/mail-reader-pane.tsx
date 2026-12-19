@@ -360,7 +360,7 @@ export function MailReaderPane({
         ) : waitingThreadResolution ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-1 pb-6">
             {activeSummary && (
-              <div className="mx-auto flex w-full max-w-4xl flex-col gap-1 px-1">
+              <div className="flex w-full flex-col gap-1 px-1">
                 <h2 className="min-w-0 text-base leading-snug font-semibold break-words">
                   {activeSummary.subject || t('mail:noSubject')}
                 </h2>
