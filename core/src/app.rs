@@ -1665,6 +1665,13 @@ impl MailxCore {
         self.bodies.prefetch_neighbors(email_id, on_cached);
     }
 
+    /// Opens an IMAP body connection ahead of a likely download, when this
+    /// message or one next to it still needs its body and the account has no
+    /// usable connection yet. Returns at once; downloads nothing.
+    pub fn warm_body_session(&self, email_id: String) {
+        self.bodies.warm_session(email_id);
+    }
+
     /// Queue a bounded inbox prefetch pass for a successfully synced account.
     pub fn request_inbox_prefetch(
         &self,

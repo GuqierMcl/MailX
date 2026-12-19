@@ -446,6 +446,7 @@ fn main() {
             verification_codes::emails_copy_verification_code,
             verification_codes::emails_undo_verification_code_delete,
             commands::emails_request_previews,
+            commands::emails_warm_body_session,
             commands::emails_prepare_body,
             commands::emails_image_status,
             commands::emails_retry_images,

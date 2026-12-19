@@ -382,6 +382,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     fetchBody: (emailId: string, options?: { force?: boolean }) =>
       call<EmailDetail>('emails_fetch_body', options?.force ? { emailId, force: true } : { emailId }),
     requestPreviews: (emailIds: string[]) => call<void>('emails_request_previews', { emailIds }),
+    warmBodySession: (emailId: string) => call<void>('emails_warm_body_session', { emailId }),
     onEmailPreviews: (listener: (previews: EmailPreviews) => void) =>
       subscribe<EmailPreviews>(HOST_EVENTS.emailPreviews, listener),
     setFlag: (emailId: string, flag: 'read' | 'starred', wanted: boolean) =>

@@ -971,6 +971,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   useMailStateChanges(client)
   useEmailPreviews(client)
   const requestPreviews = useCallback((ids: string[]) => { void client.requestPreviews(ids).catch(() => undefined) }, [client])
+  const warmBody = useCallback((id: string) => { void client.warmBodySession(id).catch(() => undefined) }, [client])
   // The mail is "opened" once its detail is on screen; a mail the user only
   // moved past stays unread.
   useMarkOpenedAsRead(
@@ -2852,6 +2853,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               canDragEmails={!(activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'drafts')}
               verification={verification ?? undefined}
               onRequestPreviews={requestPreviews}
+              onWarmBody={warmBody}
               title={globalSearchActive ? t('mail:allMail') : contactView ? contactView.name ?? contactView.address : activeCategoryView ? categoryLabel(activeCategoryView) : baseTitle}
               account={globalSearchActive
                 ? (activeProfile ? { displayName: activeProfile.name, emailAddress: activeProfile.name, color: activeProfile.color } : null)
