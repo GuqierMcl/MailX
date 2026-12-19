@@ -244,19 +244,14 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                         offline_window: OfflineWindow::Off,
                         ..current.settings.mail
                     };
-                    let updated = ctx
-                        .run_settings(move |store| {
-                            store.patch(SettingsPatch {
-                                mail: Some(next_mail),
-                                ..Default::default()
-                            })
-                        })
-                        .await?;
-                    let rev = updated.revision;
-                    let _ = ctx
-                        .run_core(move |core| core.set_offline_window(OfflineWindow::Off, rev))
-                        .await;
-                    ctx.on_settings_updated(&updated);
+                    crate::settings::apply_settings_patch(
+                        ctx,
+                        SettingsPatch {
+                            mail: Some(next_mail),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
                 } else {
                     let rev = current.revision;
                     let _ = ctx
@@ -522,6 +517,35 @@ mod tests {
             badge_changes: AtomicUsize::new(0),
         };
 
+        dispatch(
+            &ctx,
+            RpcScope::Main,
+            "e2ee_sync_save_config",
+            json!({
+                "request": {
+                    "backend": {
+                        "kind": "webdav",
+                        "url": "https://dav.example.com/mailx",
+                        "remotePath": "vault.json",
+                        "username": "u",
+                        "password": { "action": "keep" }
+                    },
+                    "categories": {
+                        "accounts": true,
+                        "secrets": false,
+                        "composeAssets": true,
+                        "organize": true,
+                        "preferences": true,
+                        "networkRoutes": false
+                    },
+                    "autoSync": false
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx.core.e2ee_sync().status().unwrap().pending_changes, 0);
+
         let result = dispatch(&ctx, RpcScope::Main, "folders_offline_clear_all", json!({}))
             .await
             .unwrap();
@@ -530,10 +554,22 @@ mod tests {
 
         let persisted = ctx.store.get().unwrap();
         assert_eq!(persisted.settings.mail.offline_window, OfflineWindow::Off);
+        assert_eq!(ctx.core.e2ee_sync().status().unwrap().pending_changes, 1);
 
-        let updated = ctx.updated.lock().unwrap();
-        assert_eq!(updated.len(), 1);
-        assert_eq!(updated[0].settings.mail.offline_window, OfflineWindow::Off);
-        assert_eq!(ctx.badge_changes.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.updated.lock().unwrap().len(), 1);
+        assert_eq!(
+            ctx.updated.lock().unwrap()[0].settings.mail.offline_window,
+            OfflineWindow::Off
+        );
+        assert_eq!(ctx.badge_changes.load(Ordering::SeqCst), 2);
+
+        // When offline_window is already Off, clear_all heals core without a spurious settings update.
+        let second = dispatch(&ctx, RpcScope::Main, "folders_offline_clear_all", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(second["totalMessages"], 0);
+        assert_eq!(second["totalBytes"], 0);
+        assert_eq!(ctx.updated.lock().unwrap().len(), 1);
+        assert_eq!(ctx.badge_changes.load(Ordering::SeqCst), 3);
     }
 }

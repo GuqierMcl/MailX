@@ -459,10 +459,6 @@ impl Storage {
                    WHERE m.folder_id = f.id AND m.body_retention = 'pinned'
                      AND m.body_state = 'ready' AND b.is_partial = 0
                  )
-                 OR EXISTS (
-                   SELECT 1 FROM messages m
-                   WHERE m.folder_id = f.id AND m.offline_failure IS NOT NULL
-                 )
                )
              ORDER BY f.account_id, (f.role = 'inbox') DESC, f.name, f.id",
         )?;
@@ -880,9 +876,9 @@ impl Storage {
         Ok((bytes, u32::try_from(rows.len()).unwrap_or(u32::MAX)))
     }
 
-    /// Clears one folder's offline cache (pinned bodies), retires their blobs,
-    /// and turns off `keep_offline` for the folder so it is not immediately
-    /// downloaded again.
+    /// Clears one folder's cached remote bodies (`'pinned'` and `'cache'`),
+    /// retires their blobs, and turns off `keep_offline` for the folder so it
+    /// is not immediately downloaded again.
     pub(crate) fn offline_clear_folder(&mut self, folder_id: &str) -> Result<Folder, AppError> {
         let row: Option<(String, String, String)> = self
             .db

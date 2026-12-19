@@ -495,8 +495,8 @@ impl BodyManager {
         let Ok(statuses) = self.snapshot_offline_statuses(Some(account_id)).await else {
             return;
         };
-        let cached_email_ids = self.take_offline_cached_ids(account_id);
         if let Some(events) = &self.shared.events {
+            let cached_email_ids = self.take_offline_cached_ids(account_id);
             events.emit(&CoreEvent::OfflineDownload(OfflineDownload {
                 account_id: account_id.to_owned(),
                 folders: statuses,
@@ -1938,5 +1938,61 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(detail.summary.body_state, BodyState::Ready);
+    }
+
+    #[tokio::test]
+    async fn window_only_partial_upgrade_failure_does_not_leak_into_visible_offline_statuses() {
+        let mut fixture = fixture(&[Some(RAW.len() as u32)]);
+        let recent = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        {
+            let mut service = fixture.service.lock().unwrap();
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+                    rusqlite::params![recent, fixture.messages[0]],
+                )
+                .unwrap();
+            let identity = service.body_identity(&fixture.messages[0]).unwrap();
+            let blob = service.body_blobs().put(RAW).unwrap();
+            let rendered = crate::mail::render::render(RAW, &identity.message_id).unwrap();
+            assert!(service.body_begin(&identity).unwrap());
+            assert!(
+                service
+                    .body_commit_download(&identity, &blob, &rendered, true, false)
+                    .unwrap()
+            );
+        }
+
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Days30, 1)
+            .unwrap();
+        let request = connection(&mut fixture).await;
+        assert!(request.send(Err(ImapError::TooLarge)).is_ok());
+
+        wait_until(|| {
+            let service = fixture.service.lock().unwrap();
+            let failure: Option<String> = service
+                .storage()
+                .db
+                .query_row(
+                    "SELECT offline_failure FROM messages WHERE id = ?1",
+                    [&fixture.messages[0]],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            failure.is_some()
+        })
+        .await;
+
+        let statuses = fixture.manager.offline_statuses().await.unwrap();
+        assert!(
+            statuses
+                .iter()
+                .all(|status| status.folder_id != fixture.target.folder_id),
+            "window-only partial upgrade failure must not leak into sidebar statuses: {statuses:?}"
+        );
     }
 }
