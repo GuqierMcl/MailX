@@ -1863,11 +1863,16 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     let fg_manager = manager.clone();
     let msg1 = messages[1].clone();
     let full = tokio::spawn(async move { fg_manager.fetch_full(msg1).await });
-    // Drain any idle-reused/stale connection request if prefetch had asked for msg 1, or accept the fg one.
-    let req2 = timeout(Duration::from_secs(5), connections.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    // Skip any stale connection request whose receiver was cancelled when prefetch stopped.
+    let req2 = loop {
+        let req = timeout(Duration::from_secs(5), connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if !req.is_closed() {
+            break req;
+        }
+    };
     let (client2, server2) = tokio::io::duplex(8 * 1024);
     let peer2 = tokio::spawn(async move {
         let mut server = BufReader::new(server2);
