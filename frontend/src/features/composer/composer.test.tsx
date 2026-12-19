@@ -666,7 +666,7 @@ describe('sender picker', () => {
   })
 
   it('saves only a confirmed, valid concrete address from a wildcard', async () => {
-    const { client } = setup(draft({ to: [li], untouchedFingerprint: untouchedFingerprint('', '') }), [account, personal], {
+    const { client } = setup(draft({ to: [li] }), [account, personal], {
       identities: [primary, alias('*@team.example', { accountId: personal.id, isWildcard: true, signature: { mode: 'specific', signatureId: 'team-signature' } })],
     })
     client.applyDraftSignature.mockResolvedValue(draft({ accountId: personal.id, senderAddress: 'Sales+tag@team.example', revision: 3 }))
@@ -785,6 +785,36 @@ describe('sender picker', () => {
     await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
     await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({ senderAddress: 'help@team.test' })))
     expect(client.applyDraftSignature).not.toHaveBeenCalled()
+  })
+
+  it('does not append a default signature when switching sender on an empty-body edit-as-new draft', async () => {
+    const { client } = setup(draft({ subject: 'Attachment only', bodyHtml: '', sourceEmailId: 'mail-1' }), [account], {
+      identities: [primary, alias('help@team.test', { signature: { mode: 'specific', signatureId: 'team-signature' } })],
+      signatures: [{ id: 'team-signature', name: 'Team', bodyHtml: '<p>Team</p>', bodyText: 'Team', editorMode: 'visual', images: [], isDefault: false, createdAt: '', updatedAt: '' }],
+    })
+    await body()
+    await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+    await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({ senderAddress: 'help@team.test' })))
+    expect(client.applyDraftSignature).not.toHaveBeenCalled()
+  })
+
+  it('still applies the switched sender default signature on an empty-body mailto-style draft', async () => {
+    const { client } = setup(draft({ to: [li], subject: 'Inquiry', bodyHtml: '', untouchedFingerprint: null, sourceEmailId: null }), [account], {
+      identities: [primary, alias('help@team.test', { signature: { mode: 'specific', signatureId: 'team-signature' } })],
+      signatures: [{ id: 'team-signature', name: 'Team', bodyHtml: '<p>Team</p>', bodyText: 'Team', editorMode: 'visual', images: [], isDefault: false, createdAt: '', updatedAt: '' }],
+    })
+    client.applyDraftSignature.mockResolvedValue(draft({
+      to: [li],
+      subject: 'Inquiry',
+      senderAddress: 'help@team.test',
+      bodyHtml: '<div data-mailx-signature="team-signature"><p>Team</p></div>',
+      revision: 3,
+    }))
+    await body()
+    await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+    await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
+    await waitFor(() => expect(client.applyDraftSignature).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: 2, signatureId: 'team-signature' }))
   })
 
   it('shows the primary auto-Bcc count and full tooltip only in the expanded header', async () => {

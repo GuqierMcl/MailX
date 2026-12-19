@@ -2031,21 +2031,34 @@ impl MailxCore {
                 source = self.accounts()?.draft_source(&request)?;
             }
         }
-        let (detail, account_address, message_id, raw) = match source {
+        let (detail, account_address, message_id, raw, envelope_recipients) = match source {
             crate::accounts::DraftSource::Existing(draft) => return Ok((*draft, false)),
             crate::accounts::DraftSource::Fresh {
                 detail,
                 account_address,
                 message_id,
                 raw,
-            } => (*detail, account_address, message_id, raw),
+                envelope_recipients,
+            } => (
+                *detail,
+                account_address,
+                message_id,
+                raw,
+                envelope_recipients,
+            ),
         };
         // The raw message is read and parsed without holding the store lock.
         let raw = match raw {
             Some((blobs, blob)) => blobs.read(&blob)?,
             None => Vec::new(),
         };
-        let headers = crate::drafts::compose::parse_headers(&raw, message_id);
+        let mut headers = crate::drafts::compose::parse_headers(&raw, message_id);
+        // For edit-as-new on a `local-sent:` copy, explicit envelope recipients
+        // supply Bcc addresses omitted from the frozen MIME; `compose` fills
+        // To/Cc first so only remaining Bcc addresses are kept.
+        if request.kind == crate::DraftKind::New {
+            headers.bcc.extend(envelope_recipients);
+        }
         // A forward and an edit-as-new draft carry the original files over
         // (sending.md section 16.8). Only this first creation prefills; a
         // replay returned above adds nothing.

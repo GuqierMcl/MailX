@@ -92,7 +92,9 @@ export function PlainAddress({
   if (label !== undefined) {
     return (
       <span className={cn('select-text', className)} title={title || undefined}>
-        {label}
+        {showAngleAddress && trimmedAddress && !label.includes(trimmedAddress)
+          ? `${label} <${trimmedAddress}>`
+          : label}
       </span>
     )
   }
@@ -181,27 +183,42 @@ export function AddressChip({
   }
 
   const name = address.name?.trim()
-  const title = name && name !== trimmedAddress ? formattedAddress(address) : trimmedAddress
+  const hasDistinctName = Boolean(name && name.toLowerCase() !== trimmedAddress.toLowerCase())
+  const title = hasDistinctName ? formattedAddress(address) : trimmedAddress
   const wrapClass = 'break-words [overflow-wrap:anywhere]'
-  const senderNameClass = cn('block max-w-full text-sm leading-snug font-bold', wrapClass)
-  const senderAddressClass = cn('block max-w-full text-xs leading-snug font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70', wrapClass)
-  const displayName = label !== undefined
-    ? label
-    : name && name !== trimmedAddress
-      ? name
-      : trimmedAddress
   const triggerContent = variant === 'sender'
-    ? (
-      <>
-        <span className={cn(senderNameClass, 'text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400')}>
-          {displayName}
-        </span>
-        <span className={senderAddressClass}>{trimmedAddress}</span>
-      </>
-    )
+    ? label !== undefined
+      ? (
+        <>
+          <span className="min-w-0 truncate font-bold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
+            {label}
+          </span>
+          {!label.includes(trimmedAddress) && (
+            <span className="ml-1.5 max-w-full shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+              {trimmedAddress}
+            </span>
+          )}
+        </>
+      )
+      : hasDistinctName
+        ? (
+          <>
+            <span className="min-w-0 truncate font-bold text-foreground">
+              {name}
+            </span>
+            <span className="ml-1.5 max-w-full shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+              {trimmedAddress}
+            </span>
+          </>
+        )
+        : (
+          <span className="max-w-full truncate font-bold text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+            {trimmedAddress}
+          </span>
+        )
     : label !== undefined
       ? <span className="break-words font-semibold">{label}</span>
-      : name
+      : hasDistinctName
         ? (
           <span className={wrapClass}>
             <span className="font-semibold">{name}</span>
@@ -223,7 +240,7 @@ export function AddressChip({
         title={title || undefined}
         className={cn(
           variant === 'sender'
-            ? 'group/address flex min-w-0 cursor-pointer flex-col items-start gap-0.5 rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
+            ? 'group/address inline-flex max-w-full min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
             : 'inline cursor-pointer rounded px-1 py-0.5 -mx-1 -my-0.5 text-left text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:bg-blue-500/8 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12 data-popup-open:underline dark:text-blue-400 dark:decoration-blue-400/70',
           className,
         )}
@@ -460,6 +477,10 @@ function AddressPopoverBody({
   const headingName = savedName ?? name
   const headerOriginal = originalName?.trim() || null
   const showOriginalName = Boolean(resolvedContact && headerOriginal && headerOriginal !== savedName)
+  const orgLine = [resolvedContact?.contact.company.trim(), resolvedContact?.contact.title.trim()]
+    .filter(Boolean)
+    .join(' · ')
+  const contactNotes = resolvedContact?.contact.notes.trim() || null
 
   return (
     <div className="flex flex-col gap-2">
@@ -480,6 +501,11 @@ function AddressPopoverBody({
           {showOriginalName && (
             <div className="truncate text-[11px] text-muted-foreground select-text" title={headerOriginal ?? undefined}>
               {t('mail:addressCardOriginalName', { name: headerOriginal })}
+            </div>
+          )}
+          {orgLine && (
+            <div className="truncate text-[11px] text-muted-foreground select-text" title={orgLine}>
+              {orgLine}
             </div>
           )}
           {canChangeCategory && categoryInfo && (
@@ -555,6 +581,12 @@ function AddressPopoverBody({
           <HugeiconsIcon icon={copied ? Tick02Icon : Copy01Icon} className="size-3.5" />
         </Button>
       </div>
+
+      {contactNotes && !editingContact && (
+        <p className="line-clamp-3 px-1 text-xs whitespace-pre-wrap text-muted-foreground select-text">
+          {contactNotes}
+        </p>
+      )}
 
       {editingContact ? (
         <form

@@ -649,4 +649,48 @@ impl Storage {
             .optional()?
             .flatten())
     }
+
+    /// Explicit envelope recipients (`To` + `Cc` + `Bcc`, excluding automatic
+    /// alias Bcc) recorded on a `local-sent:` outbox row, whose frozen MIME
+    /// deliberately carries no `Bcc` header (sending.md section 8).
+    pub(crate) fn local_sent_explicit_recipients(
+        &self,
+        message_id: &str,
+    ) -> Result<Vec<crate::mail::MailAddress>, AppError> {
+        #[derive(serde::Deserialize)]
+        struct EnvelopeRecipients {
+            #[serde(default)]
+            recipients: Vec<String>,
+            #[serde(default, rename = "explicitRecipientCount")]
+            explicit_recipient_count: Option<usize>,
+        }
+
+        let Some(outbox_id) = message_id.strip_prefix(crate::mail::LOCAL_SENT_PREFIX) else {
+            return Ok(Vec::new());
+        };
+        let Some(raw_envelope) = self
+            .db
+            .query_row(
+                "SELECT envelope FROM outbox WHERE id = ?1",
+                [outbox_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(Vec::new());
+        };
+        let envelope: EnvelopeRecipients = super::decode(&raw_envelope)?;
+        let explicit = envelope
+            .explicit_recipient_count
+            .unwrap_or(envelope.recipients.len());
+        Ok(envelope
+            .recipients
+            .into_iter()
+            .take(explicit)
+            .map(|address| crate::mail::MailAddress {
+                name: None,
+                address,
+            })
+            .collect())
+    }
 }

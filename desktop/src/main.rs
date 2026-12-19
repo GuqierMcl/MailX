@@ -491,6 +491,7 @@ fn main() {
             commands::contacts_set_suppression,
             commands::contacts_import_vcard,
             commands::contacts_export_vcard,
+            commands::contacts_save_vcard_file,
             commands::contacts_set_auto_save_preference,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,

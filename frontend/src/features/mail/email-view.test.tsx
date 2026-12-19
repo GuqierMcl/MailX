@@ -238,7 +238,7 @@ describe('Edit as New entry points', () => {
     expect(screen.queryByRole('button', { name: '再次编辑' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: '再次编辑' }))
-    expect(onRespond).toHaveBeenCalledWith('editAsNew')
+    expect(onRespond).toHaveBeenCalledWith('editAsNew', undefined)
   })
 
   it('treats mail from one of the account own addresses as sent-like', () => {

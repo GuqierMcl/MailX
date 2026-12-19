@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@/test/render'
+import { act, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
@@ -21,6 +21,7 @@ import type {
   Folder,
   MailAddress,
 } from '@/generated/accounts'
+import { i18n } from '@/i18n'
 import { withTitleBar } from '@/test/title-bar'
 import { EmailView } from './email-view'
 import { distinctReplyTo } from './format'
@@ -202,6 +203,7 @@ describe('reader address chips and popovers', () => {
       await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
 
       const fromButtons = screen.getAllByRole('button', { name: 'Alice <alice@example.com>' })
+      expect(fromButtons).toHaveLength(1)
       const fullFromTrigger = fromButtons[0]
       expect(within(fullFromTrigger).getByText('Alice')).toHaveClass('font-bold')
       expect(within(fullFromTrigger).getByText('alice@example.com')).toHaveClass('text-blue-600')
@@ -252,7 +254,7 @@ describe('reader address chips and popovers', () => {
     }
   })
 
-  it('always renders name and address on separate lines, using the address in the name line when the display name is absent or equals the address', () => {
+  it('keeps sender inline without duplicating the address when the display name is absent or equals the address', () => {
     const client = testClient([account])
     const renderView = (from: MailAddress) => (
       <TooltipProvider>
@@ -271,28 +273,28 @@ describe('reader address chips and popovers', () => {
         />
       </TooltipProvider>
     )
-    const lines = (button: HTMLElement) => Array.from(button.children).map((child) => child.textContent)
     const { rerender } = render(renderView(ALICE))
-    expect(lines(screen.getByRole('button', { name: 'Alice <alice@example.com>' }))).toEqual([
+    const namedButton = screen.getByRole('button', { name: 'Alice <alice@example.com>' })
+    expect(Array.from(namedButton.children).map((child) => child.textContent)).toEqual([
       'Alice',
       'alice@example.com',
     ])
 
-    const addressOnly: MailAddress = { name: null, address: 'liangchao5.xj@chinatelecom.cn' }
+    const addressOnly: MailAddress = { name: null, address: 'plain@example.com' }
     rerender(renderView(addressOnly))
-    expect(lines(screen.getByRole('button', { name: addressOnly.address }))).toEqual([
-      addressOnly.address,
+    const addressOnlyButton = screen.getByRole('button', { name: addressOnly.address })
+    expect(Array.from(addressOnlyButton.children).map((child) => child.textContent)).toEqual([
       addressOnly.address,
     ])
 
-    rerender(renderView({ name: addressOnly.address, address: addressOnly.address }))
-    expect(lines(screen.getByRole('button', { name: addressOnly.address }))).toEqual([
-      addressOnly.address,
+    rerender(renderView({ name: 'PLAIN@example.com', address: addressOnly.address }))
+    const duplicateNameButton = screen.getByRole('button', { name: addressOnly.address })
+    expect(Array.from(duplicateNameButton.children).map((child) => child.textContent)).toEqual([
       addressOnly.address,
     ])
   })
 
-  it('shows compact recipient rows with several names and abbreviates only large lists', async () => {
+  it('shows a compact second-row recipient summary with up to five names and accurate remaining counts in zh-CN and en', async () => {
     const client = testClient([account])
     const renderView = (detail: EmailDetail) => (
       <TooltipProvider>
@@ -318,58 +320,32 @@ describe('reader address chips and popovers', () => {
       replyTo: [],
     })))
 
-    expect(screen.getByText('收件人')).toBeInTheDocument()
-    expect(screen.getByText('抄送')).toBeInTheDocument()
-    expect(screen.getByText('Bob，Carol，Alice')).toBeInTheDocument()
-    expect(screen.getByText('Reply Desk')).toBeInTheDocument()
-    expect(screen.getByText('详情')).toBeInTheDocument()
-    expect(screen.queryByText('发件人')).not.toBeInTheDocument()
+    expect(screen.getByText('收件人：')).toBeInTheDocument()
+    expect(screen.getByText('Bob，Carol，Alice，Reply Desk')).toBeInTheDocument()
 
     const many = Array.from({ length: 6 }, (_, index) => ({
       name: `Person ${index + 1}`,
       address: `p${index + 1}@example.com`,
     }))
-    rerender(renderView(makeDetail(makeSummary(), { to: many, cc: [REPLY], replyTo: [] })))
-    expect(screen.getByText('Person 1，Person 2，Person 3，Person 4，Person 5 等 共6人')).toBeInTheDocument()
+    rerender(renderView(makeDetail(makeSummary(), { to: many, cc: [], replyTo: [] })))
+    expect(screen.getByText('Person 1，Person 2，Person 3，Person 4，Person 5 +1 人')).toBeInTheDocument()
+
+    try {
+      await act(async () => { await i18n.changeLanguage('en') })
+      expect(screen.getByText('To:')).toBeInTheDocument()
+      expect(screen.getByText('Person 1, Person 2, Person 3, Person 4, Person 5 +1 more')).toBeInTheDocument()
+    } finally {
+      await act(async () => { await i18n.changeLanguage('zh-CN') })
+    }
 
     await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
-    expect(screen.queryByText(/等 共6人/)).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Person 6 <p6@example.com>' })).toBeInTheDocument()
-    expect(screen.getByText('隐藏')).toBeInTheDocument()
-  })
-
-  it('shows the message size below Cc in expanded details and hides it when unavailable', async () => {
-    const client = testClient([account])
-    const renderView = (detail: EmailDetail) => (
-      <TooltipProvider>
-        <EmailView
-          client={client}
-          email={detail}
-          accounts={[account]}
-          folders={[inbox]}
-          loading={false}
-          error={null}
-          downloading={false}
-          onDownload={vi.fn()}
-          onFlag={vi.fn()}
-          onClose={vi.fn()}
-          onRespond={vi.fn()}
-        />
-      </TooltipProvider>
-    )
-    const user = userEvent.setup()
-    const { rerender } = render(renderView(makeDetail(makeSummary(), {
-      body: { text: 'abc', hasHtml: false, truncated: false, remoteImagesBlocked: 0 },
-      attachments: [{ id: 'a1', filename: 'report.pdf', mimeType: 'application/pdf', size: 2048, isInline: false }],
-    })))
-
-    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
-    const details = screen.getByText('大小').closest('dl')!
-    expect(within(details).getByText('2 KB')).toBeInTheDocument()
-
-    rerender(renderView(makeDetail(makeSummary(), { body: null })))
-    expect(screen.queryByText('大小')).not.toBeInTheDocument()
-    expect(screen.getByText('位置')).toBeInTheDocument()
+    const toggle = screen.getByRole('button', { name: '收起收件人详情' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const details = screen.getByText('位置').closest('dl')!
+    expect(within(details).queryByText(/\+1 人/)).not.toBeInTheDocument()
+    expect(within(details).getByRole('button', { name: 'Person 6 <p6@example.com>' })).toBeInTheDocument()
+    expect(within(details).getByText('收件人')).toBeInTheDocument()
+    expect(within(details).getByText('位置')).toBeInTheDocument()
   })
 
   it('activates inactive ConversationView card on compact sender click and exposes expanded From/To/Cc/Reply-To chips', async () => {
@@ -405,13 +381,16 @@ describe('reader address chips and popovers', () => {
     expect(await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })).toBeInTheDocument()
     expect(screen.getByText('正文 m1').closest('article')).toHaveAttribute('data-active', 'true')
 
-    // Expand m1's recipient summary to reveal clickable From/To/Cc/Reply-To chips.
+    // Expand m1's recipient summary to reveal clickable To/Cc/Reply-To chips, and verify clicking inside details does not collapse the card.
     await user.keyboard('{Escape}')
     const m1Card = screen.getByText('正文 m1').closest('article')!
     await user.click(within(m1Card).getByRole('button', { name: '展开收件人详情' }))
     expect(within(m1Card).getByRole('button', { name: 'Bob <bob@example.com>' })).toBeInTheDocument()
     expect(within(m1Card).getByRole('button', { name: 'Carol <carol@example.com>' })).toBeInTheDocument()
     expect(within(m1Card).getByRole('button', { name: 'Reply Desk <reply@example.com>' })).toBeInTheDocument()
+    await user.click(within(m1Card).getByText('位置'))
+    expect(within(m1Card).getByText('正文 m1')).toBeInTheDocument()
+    expect(within(m1Card).getByRole('button', { name: '收起收件人详情' })).toBeInTheDocument()
   })
 
   it('supports compose (+Shift), view contact, search exit from contact view, group, notifications, auto-summary, and Escape in Workbench', async () => {

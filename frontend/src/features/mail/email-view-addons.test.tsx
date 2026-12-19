@@ -83,7 +83,7 @@ describe('add-ons of the reader', () => {
       render(<TooltipProvider><EmailView client={client} email={email()} providerId={null} loading={false} error={null} downloading={false}
         onDownload={vi.fn()} onFlag={vi.fn()} onClose={vi.fn()} onRespond={vi.fn()} /></TooltipProvider>)
       expect(screen.getByRole('heading', { name: '生日快乐' })).toBeInTheDocument()
-      expect(screen.getAllByText('sender@example.com').length).toBeGreaterThan(0)
+      expect(screen.getByText('sender@example.com')).toBeInTheDocument()
       expect(screen.getByText('今天(11月22日)是你的生日')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: '回复' })).toBeInTheDocument()
       await waitFor(() => {

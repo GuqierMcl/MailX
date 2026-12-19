@@ -328,7 +328,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   } else if (mailbox.kind !== 'now' && nowHandoff) {
     setNowHandoff(false)
   }
-  const assistantShown = assistantOpen && assistant.usable && mailbox.kind !== 'now'
+  const assistantShown = assistantOpen && assistant.usable && mailbox.kind !== 'now' && mailbox.kind !== 'contacts'
   const assistantWidth = clampAssistantWidth(settingsQuery.data?.settings.layout.assistantWidth ?? ASSISTANT_DEFAULT)
   const singleReading = settingsQuery.data?.settings.layout.readingMode === 'single'
   // With the island open, list and reader take turns as in single-pane mode, without touching the saved choice.
@@ -455,7 +455,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // and stays put if that fails. The Now page has no reader, so it waits for the save.
   const showMailbox = useCallback((next: Mailbox) => {
     if (inline.draftId() === null) return switchMailbox(next)
-    if (next.kind === 'now') {
+    if (next.kind === 'now' || next.kind === 'contacts') {
       void leaveInline().then((ok) => { if (ok) switchMailbox(next) })
       return
     }
@@ -633,7 +633,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const explicitLocalFolder = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
   const workspaceAccountIds = explicitLocalFolder ? null : profileAccountIds
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
-  const inlineShown = inline.current !== null && !nowPage
+  const inlineShown = inline.current !== null && !nowPage && mailbox.kind !== 'contacts'
   const underlyingSourceIdentity = JSON.stringify([
     activeProfileId,
     serverArchive ? serverFolders.map(({ id }) => id).sort() : null,
@@ -1582,28 +1582,30 @@ export function Workbench({ client }: { client: MailxClient }) {
   // The assistant: the capsule and Cmd/Ctrl+J open its island beside the mail; on the Now page they
   // go to the page's own input, where the same conversation lives.
   const nowPageShown = mailbox.kind === 'now'
+  const contactsViewShown = mailbox.kind === 'contacts'
   const openAssistant = useCallback(() => {
     if (nowPageShown) {
       setAskToken((token) => token + 1)
       return
     }
+    if (contactsViewShown) return
     setAssistantOpen(true)
     setAssistantFocus((token) => token + 1)
-  }, [nowPageShown])
+  }, [contactsViewShown, nowPageShown])
   const askAi = useCallback(() => {
-    if (nowPageShown || accounts.length === 0) {
+    if (nowPageShown || contactsViewShown || accounts.length === 0) {
       showMailbox({ kind: 'now' })
       setAskToken((token) => token + 1)
     } else {
       openAssistant()
     }
-  }, [accounts.length, nowPageShown, openAssistant, showMailbox])
+  }, [accounts.length, contactsViewShown, nowPageShown, openAssistant, showMailbox])
   const assistantUsable = assistant.usable
   const assistantEnabled = settingsQuery.data?.settings.assistant.enabled ?? true
   const onAssistantKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.code !== 'KeyJ' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
       event.defaultPrevented || event.isComposing) return
-    if (onboarding || accounts.length === 0) return
+    if (onboarding || accounts.length === 0 || contactsViewShown) return
     event.preventDefault()
     if (!assistantUsable) {
       if (!aiSetupOpen && !settings && !accountsTarget && !addingAccount && !paletteOpen) setAiSetupOpen(true)
@@ -2098,8 +2100,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     selectAll: { run: selectionActions.onSelectAll, enabled: !menuBlocked && selectableListVisible && !selectionActions.busy },
     toggleReader: {
       run: () => setReaderCollapsed(!readerCollapsed),
-      enabled: !menuBlocked && accounts.length > 0 && layoutReady && !nowPage && !singlePane,
-      checked: !nowPage && !readerHidden,
+      enabled: !menuBlocked && accounts.length > 0 && layoutReady && !nowPage && activeMailbox.kind !== 'contacts' && !singlePane,
+      checked: !nowPage && activeMailbox.kind !== 'contacts' && !readerHidden,
     },
     toggleAssistant: {
       run: () => {
@@ -2107,7 +2109,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         if (assistantShown) { setAssistantOpen(false); setAssistantPrefill(null) }
         else openAssistant()
       },
-      enabled: !menuBlocked && (assistantUsable || assistantEnabled) && accounts.length > 0,
+      enabled: !menuBlocked && (assistantUsable || assistantEnabled) && accounts.length > 0 && activeMailbox.kind !== 'contacts',
       checked: assistantShown,
     },
     reply: { run: () => { runShortcut('reply') }, enabled: responseEnabled },
@@ -2174,7 +2176,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const selectProfile = (id: string | null) => {
     if (id === activeProfileId || savingProfiles) return
     const preserve = !hasActiveSearch && !contactView && !mailboxAccountId(mailbox)
-      && (mailbox.kind === 'now' || mailbox.kind === 'unified' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'drafts')
+      && (mailbox.kind === 'now' || mailbox.kind === 'unified' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'drafts' || mailbox.kind === 'contacts')
     resetProfileView(preserve ? mailbox : INITIAL_MAILBOX)
     void updateActiveProfile(id)
   }
@@ -2770,6 +2772,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : activeMailbox.kind === 'contacts' ? (
           <ContactsWorkspace
             client={client}
+            accountIds={activeProfileId && profileAccountIds ? profileAccountIds : undefined}
             onComposeTo={(recipient) => {
               const sanitized = sanitizeDraftRecipient(recipient)
               if (!sanitized) return
@@ -2778,6 +2781,17 @@ export function Workbench({ client }: { client: MailxClient }) {
                 prefill: { to: [sanitized] },
               })
             }}
+            onComposeToGroup={(recipients) => {
+              const sanitized = recipients
+                .map((recipient) => sanitizeDraftRecipient(recipient))
+                .filter((recipient): recipient is MailAddress => recipient !== null)
+              if (sanitized.length === 0) return
+              void compose.compose({
+                accountId: selectedAccountId ?? undefined,
+                prefill: { to: sanitized },
+              })
+            }}
+            onOpenEmail={(email) => openOutsideProfile(email.accountId, () => openFromNow(email))}
             onViewContactMail={(person) => {
               // The contact view lives inside the mail panels, so leave the Contacts workspace first.
               setSearch(EMPTY_SEARCH)
@@ -3225,9 +3239,9 @@ export function Workbench({ client }: { client: MailxClient }) {
       </DragOverlay>
       </DragDropProvider>
       </MailDndContext.Provider>
+      {dialog}
       </ContactDirectoryProvider>
       </AvatarSourceProvider>
-      {dialog}
       <ReaderAddonSources
         slots={addons}
         client={client}

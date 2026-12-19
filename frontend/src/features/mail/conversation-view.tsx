@@ -50,7 +50,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
-import type { OpenIntent } from '@/features/outbox/use-compose'
+import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -674,7 +674,7 @@ export function ConversationView({
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pt-1 pb-6 [overflow-anchor:none]"
       >
         {activeSummary?.snoozedUntil && (
-          <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5 text-foreground">
               <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-primary" aria-hidden="true" />
               <span>{t('mail:snoozedBanner', { time: formatScheduledTime(new Date(activeSummary.snoozedUntil)) })}</span>
@@ -703,7 +703,7 @@ export function ConversationView({
         )}
 
         {/* Thread subject block — rendered once, wraps naturally without clipping. */}
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-1 px-1">
+        <div className="flex w-full flex-col gap-1 px-1">
           <div className="flex items-baseline gap-2.5">
             <h2 className="min-w-0 flex-1 text-base leading-snug font-semibold break-words select-text">{subjectText}</h2>
             <span className="shrink-0 text-xs text-muted-foreground">{t('mail:threadCount', { count: messages.length })}</span>
@@ -713,7 +713,7 @@ export function ConversationView({
           )}
         </div>
 
-        <div ref={contentRef} role="group" aria-label={t('mail:threadMessages')} className="mx-auto flex w-full max-w-4xl flex-col gap-3">
+        <div ref={contentRef} role="group" aria-label={t('mail:threadMessages')} className="flex w-full flex-col gap-3">
             {items.map((item) => {
               if (item.kind === 'hidden') {
                 return (
@@ -1277,19 +1277,19 @@ function ExpandedCard({
                 <HugeiconsIcon icon={MoreHorizontalIcon} />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => onRespond('reply')}>
+                <DropdownMenuItem onClick={(event) => onRespond('reply', openIntent(event))}>
                   <HugeiconsIcon icon={MailReply01Icon} />
                   {t('mail:reply')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('replyAll')}>
+                <DropdownMenuItem onClick={(event) => onRespond('replyAll', openIntent(event))}>
                   <HugeiconsIcon icon={MailReplyAll01Icon} />
                   {t('mail:replyAll')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('forward')}>
+                <DropdownMenuItem onClick={(event) => onRespond('forward', openIntent(event))}>
                   <HugeiconsIcon icon={Forward01Icon} />
                   {t('mail:forward')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('editAsNew')}>
+                <DropdownMenuItem onClick={(event) => onRespond('editAsNew', openIntent(event))}>
                   <HugeiconsIcon icon={PencilEdit02Icon} />
                   {t('mail:editAsNew')}
                 </DropdownMenuItem>

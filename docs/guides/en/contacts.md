@@ -20,14 +20,14 @@ Click **Contacts** at the top of the sidebar to open the address book workspace:
 
 ## Groups and vCard
 
-- **Groups** organize contacts and can be used as mailing lists: click **+** in the Groups section to create one, then tick the groups while editing a contact. Typing a group's name in the composer's recipient field expands it into its members at once.
+- **Groups** organize contacts and work as mailing lists: click **+** in the Groups section to create one and tick groups when editing a contact; hover a group row to rename, delete, or **Compose to group** directly. Typing a group's name in the composer expands it into its members at once (and hides groups whose members are already in your recipients).
 - Use the import and export buttons at the top right of the workspace to import vCard files (`.vcf`, versions 2.1 / 3.0 / 4.0) or export your contacts as vCard 4.0. Importing an address that already exists merges into that contact and fills in missing fields instead of creating a duplicate. Extended fields from external vCards that the app does not show are preserved and written back on export.
 
 ## Contact names in mail
 
-- Addresses saved in your address book show your saved contact name in mail lists, the reading pane, conversation cards and composer suggestions, and the avatar initial follows that name too.
-- To prevent spoofing, the reading-pane header and contact card always show the real email address. When the original mail header name differs from your local name, the card notes the **original name**. Unsaved strangers never borrow a saved contact's name.
-- Click a sender address in the reading pane to open their contact card, where you can **Save as contact** or **Edit display name**. **Show correspondence** lists both mail from them and mail you sent to them (including local Sent copies) and can be narrowed to messages with attachments.
+- Addresses saved in your address book show your saved contact name in mail lists, the reading pane, conversation cards, **Now**, command-palette mail search, and composer suggestions, and the avatar initial follows that name too.
+- To prevent spoofing, the reading-pane header and contact card always keep the real email address visible. When the original header name differs from your local name, the card notes the **original name**, along with any saved company, title, and notes. Unsaved strangers never borrow a saved contact's name.
+- Click a sender address in the reading pane to open their contact card, where you can **Save as contact** or **Edit display name**. In a contact's details panel, you can copy any email address directly, click any row under **Correspondence** or **Attachments** to open that message, or choose **Show all** to browse bidirectional mail (including local Sent copies).
 
 ## Automatically adding new recipients
 

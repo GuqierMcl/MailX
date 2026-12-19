@@ -85,5 +85,13 @@
   "groupsManageLabel": "Contact groups",
   "addToGroup": "Add to group",
   "noEmails": "No email addresses yet",
-  "lastInteraction": "Last interaction: {{time}}"
+  "lastInteraction": "Last interaction: {{time}}",
+  "renameGroup": "Rename group",
+  "composeGroup": "Compose to group",
+  "copyEmail": "Copy email address",
+  "emailCopied": "Email address copied",
+  "rulesMuted": "Notifications muted",
+  "rulesGrouped": "Grouped mail",
+  "rulesMainList": "Shown in main list",
+  "groupEmpty": "This group has no members yet"
 }

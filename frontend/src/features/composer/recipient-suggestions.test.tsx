@@ -201,4 +201,25 @@ describe('recipient suggestions', () => {
     expect(addresses()).toBe('张三<zhang@example.com>|Zoe Li<zoe@corp.example>')
     expect(input).toHaveValue('')
   })
+
+  it('hides a group suggestion once all of its members are already added', async () => {
+    const groupSuggestion: ContactSuggestion = {
+      name: '核心团队',
+      address: '',
+      groupId: 'g-1',
+      groupMembers: [{ name: '张三', address: 'zhang@example.com' }, { name: 'Zoe Li', address: 'zoe@corp.example' }],
+      isSaved: true,
+    }
+    const { input } = setup([groupSuggestion], {
+      initial: [{ name: '张三', address: 'zhang@example.com', valid: true }],
+    })
+    await userEvent.type(input, '核心')
+    await listbox()
+    expect(options()[0].textContent).toBe('核心团队分组 · 2 人')
+    // Adding the second member via enter picks the group; adding both manually beforehand hides it.
+    await userEvent.keyboard('{Enter}')
+    await userEvent.type(input, '核心')
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
 })
