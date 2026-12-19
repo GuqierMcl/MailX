@@ -13,6 +13,7 @@ import {
   type McpOAuthAuthorizeContext,
   type WebAuthUser,
 } from './auth-api'
+import { WebPageControls } from './web-page-controls'
 
 export function McpOAuthConsentPage({
   user,
@@ -95,7 +96,8 @@ export function McpOAuthConsentPage({
   }
 
   return (
-    <div className="flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground">
+    <div className="relative flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground">
+      <WebPageControls />
       <div className="flex w-full max-w-md flex-col gap-5 rounded-xl border border-border bg-card p-6 shadow-sm">
         <div className="flex flex-col gap-1">
           <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">

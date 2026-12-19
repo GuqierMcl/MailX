@@ -1,14 +1,17 @@
 import { useEffect } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { consumePreauthLanguage } from '@/features/web-auth/preauth-preferences'
+import { useSettings, useUpdateGeneral } from '@/features/settings/settings-queries'
+import { transport } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { acceptSettingsSnapshot, settingsSession } from '@/lib/settings-cache'
 import { applyLanguage } from './locale'
 import { ensureSettingsWatch, retainSettingsWatch } from './settings-watch'
-import { useSettings } from '@/features/settings/settings-queries'
 
 export function SettingsSync({ client }: { client: MailxClient }) {
   const queryClient = useQueryClient()
   const { data } = useSettings(client)
+  const { mutate: mutateGeneral } = useUpdateGeneral(client)
   useEffect(() => {
     const refresh = () => {
       // Captured before the request: a focus refresh that lands after a logout
@@ -25,7 +28,16 @@ export function SettingsSync({ client }: { client: MailxClient }) {
     }
   }, [client, queryClient])
   useEffect(() => {
-    if (data) applyLanguage(data.effectiveLocale, data.settings.general.language)
-  }, [data])
+    if (!data) return
+    if (transport === 'http') {
+      const preauthLocale = consumePreauthLanguage()
+      if (preauthLocale && data.settings.general.language !== preauthLocale) {
+        applyLanguage(preauthLocale, preauthLocale)
+        mutateGeneral({ ...data.settings.general, language: preauthLocale })
+        return
+      }
+    }
+    applyLanguage(data.effectiveLocale, data.settings.general.language)
+  }, [data, mutateGeneral])
   return null
 }
