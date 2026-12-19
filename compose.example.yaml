@@ -1,6 +1,6 @@
 services:
   mailx:
-    image: ${MAILX_IMAGE:-mailx-server:local}
+    image: ${MAILX_IMAGE:-ghcr.io/guqiermcl/mailx-server:latest}
     build: .
     ports:
       - "127.0.0.1:8080:8080"
