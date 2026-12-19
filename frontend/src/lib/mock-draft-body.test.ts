@@ -34,6 +34,12 @@ describe('mock draft rich formatting', () => {
       .toEqual({ bodyHtml: '<p>Run <code>test</code></p><hr><pre><code>a\nb</code></pre>', bodyText: 'Run test\n---\na\nb' })
   })
 
+  it('keeps the controlled style of a horizontal rule and drops everything else', () => {
+    const body = mockDraftBody('<hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px" data-align="center" style="width:1px"><hr data-rule-color="red" data-rule-width="9000px" data-rule-height="0px"><p>a</p>')
+    expect(body.bodyHtml).toBe('<hr data-align="center" data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px"><hr><p>a</p>')
+    expect(body.bodyText).toBe('---\n---\na')
+  })
+
   it('unwraps invalid color and highlight marks and strips mis-scoped or arbitrary attributes', () => {
     const body = mockDraftBody('<h1 data-align="left" style="text-align:center" onclick="bad()">A</h1><h2 data-align="justify" data-color="red">B</h2><p data-align="RIGHT"><span data-color="#dc2626">C</span><mark data-highlight="orange">D</mark><span class="red">E</span><mark>F</mark></p><span data-color="blue" data-align="right" data-highlight="yellow" style="color:red">G</span><mark data-highlight="gray" data-color="blue" id="x">H</mark>')
     expect(body.bodyHtml).toBe('<h1>A</h1><h2>B</h2><p>CDEF</p><span data-color="blue">G</span><mark data-highlight="gray">H</mark>')
@@ -76,9 +82,10 @@ describe('mock signature blocks', () => {
   })
 
   it('mirrors the core’s source-signature style rules', () => {
-    const body = mockDraftBody(`<div data-mailx-signature="${sourceId}" data-mailx-signature-mode="source"><p style="unicode-bidi:bidi-override;direction:foo;margin-top:-3000px;color:red !important;letter-spacing:-0.2px">x</p></div>`)
+    const body = mockDraftBody(`<div data-mailx-signature="${sourceId}" data-mailx-signature-mode="source"><p style="unicode-bidi:bidi-override;direction:foo;margin-top:-3000px;color:red !important;letter-spacing:-0.2px">x</p><hr style="height:1px;width:210px;background-color:rgb(181, 196, 223)"></div>`)
     expect(body.bodyHtml).toContain('color:red')
     expect(body.bodyHtml).toContain('letter-spacing:-0.2px')
+    expect(body.bodyHtml).toContain('<hr style="height:1px;width:210px;background-color:rgb(181, 196, 223)">')
     expect(body.bodyHtml).not.toContain('unicode-bidi')
     expect(body.bodyHtml).not.toContain('direction:foo')
     expect(body.bodyHtml).not.toContain('margin-top')

@@ -24,7 +24,7 @@ pub(crate) const VOID_TAGS: &[&str] = &["br", "img", "hr", "col"];
 /// their canonical name, so `<b>`, `<i>` and `<del>` (rewritten to `strong`,
 /// `em` and `s`) keep their style too.
 pub(crate) const STYLE_TAGS: &[&str] = &[
-    "div", "p", "h1", "h2", "h3", "span", "table", "td", "th", "tr", "strong", "em", "s", "u",
+    "div", "p", "h1", "h2", "h3", "span", "hr", "table", "td", "th", "tr", "strong", "em", "s", "u",
 ];
 
 const MAX_STYLE_BYTES: usize = 8 * 1024;

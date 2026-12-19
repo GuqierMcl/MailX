@@ -92,3 +92,38 @@ export function parseMailIndent(value: unknown): MailIndent | null {
 export function isMailFirstIndent(value: unknown): value is MailFirstIndent {
   return value === MAIL_FIRST_INDENT
 }
+
+/** A horizontal rule's colour as `#rrggbb`; hex and `rgb()`/`rgba()` are accepted, anything else is dropped. */
+export function normalizeMailRuleColor(value: string | null | undefined): string | null {
+  const text = (value ?? '').trim().toLowerCase()
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(text)
+  if (hex) return `#${hex[1].length === 3 ? [...hex[1]].map((character) => character + character).join('') : hex[1]}`
+  const rgb = /^rgba?\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/.exec(text)
+  if (!rgb) return null
+  const channels = rgb.slice(1, 4).map(Number)
+  if (channels.some((channel) => channel > 255)) return null
+  return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
+}
+
+/** A horizontal rule's length: 1–4096 px (a bare number counts as pixels) or 1–100 %. */
+export function normalizeMailRuleWidth(value: string | null | undefined): string | null {
+  const text = (value ?? '').trim().toLowerCase()
+  const percent = /^(\d+)%$/.exec(text)
+  if (percent) {
+    const number = Number(percent[1])
+    return number >= 1 && number <= 100 ? `${number}%` : null
+  }
+  const pixels = /^(\d+)(?:px)?$/.exec(text)
+  if (!pixels) return null
+  const number = Number(pixels[1])
+  return number >= 1 && number <= 4096 ? `${number}px` : null
+}
+
+/** A horizontal rule's thickness: 1–10 px (a bare number counts as pixels). */
+export function normalizeMailRuleHeight(value: string | null | undefined): string | null {
+  const text = (value ?? '').trim().toLowerCase()
+  const pixels = /^(\d+)(?:px)?$/.exec(text)
+  if (!pixels) return null
+  const number = Number(pixels[1])
+  return number >= 1 && number <= 10 ? `${number}px` : null
+}

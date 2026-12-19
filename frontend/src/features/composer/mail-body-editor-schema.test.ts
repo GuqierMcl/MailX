@@ -319,3 +319,48 @@ describe('source signature images', () => {
     expect(editor.getHTML()).toContain('src="cid:logo@x.test"')
   })
 })
+
+describe('styled horizontal rules', () => {
+  it('keeps the length, colour and thickness of a rule pasted from a mail client', () => {
+    const editor = engine()
+    editor.view.pasteHTML(
+      '<p>before</p><hr color="#b5c4df" size="1" align="left" style="height: 1px; width: 210px; color: rgb(0, 0, 0); background-color: rgb(181, 196, 223); border-color: rgb(181, 196, 223);"><p>after</p>',
+      new Event('paste') as ClipboardEvent,
+    )
+    expect(editor.getHTML()).toBe('<p>before</p><hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px"><p>after</p>')
+    // The displayed line applies its own width and colour through the CSSOM, since the
+    // packaged app's CSP blocks the style attribute.
+    const rule = editor.view.dom.querySelector<HTMLHRElement>('hr')!
+    expect(rule.style.width).toBe('210px')
+    expect(rule.style.borderTopWidth).toBe('1px')
+    expect(rule.style.borderTopColor).toBe('rgb(181, 196, 223)')
+    expect(rule.style.marginLeft).toBe('')
+  })
+
+  it('keeps a bare rule bare and leaves the toolbar rule unstyled', () => {
+    const editor = engine('<p></p>')
+    editor.view.pasteHTML('<hr class="bad" style="border: 5px dotted red">', new Event('paste') as ClipboardEvent)
+    expect(editor.getHTML()).toBe('<hr>')
+    editor.commands.setContent('<p>Text</p>')
+    editor.commands.setTextSelection(2)
+    expect(editor.commands.setHorizontalRule()).toBe(true)
+    expect(editor.getHTML()).toContain('<hr>')
+    expect(editor.getHTML()).not.toContain('data-rule')
+  })
+
+  it('round-trips stored rule attributes and centres or right-aligns a shortened rule', () => {
+    const editor = engine('<hr data-rule-color="#B5C4DF" data-rule-width="50%" data-rule-height="2px" data-align="center"><hr data-rule-width="210px" data-align="right">')
+    expect(editor.getHTML()).toBe('<hr data-rule-color="#b5c4df" data-rule-width="50%" data-rule-height="2px" data-align="center"><hr data-rule-width="210px" data-align="right">')
+    const [centred, right] = Array.from(editor.view.dom.querySelectorAll<HTMLHRElement>('hr'))
+    expect(centred.style.marginLeft).toBe('auto')
+    expect(centred.style.marginRight).toBe('auto')
+    expect(centred.style.borderTopWidth).toBe('2px')
+    expect(right.style.marginLeft).toBe('auto')
+    expect(right.style.marginRight).toBe('')
+  })
+
+  it('drops rule styling the schema does not allow', () => {
+    const editor = engine('<hr data-rule-color="red;position:fixed" data-rule-width="9000px" data-rule-height="99px" data-align="left">')
+    expect(editor.getHTML()).toBe('<hr>')
+  })
+})

@@ -188,6 +188,48 @@ fn alignment(value: &str) -> Option<&str> {
     matches!(value, "center" | "right").then_some(value)
 }
 
+/// A horizontal rule's stored thickness: 1–10 px so a line cannot become a block.
+fn rule_height(value: &str) -> Option<String> {
+    let px = value.trim().strip_suffix("px")?;
+    bounded_digits(px, 1, 10).map(|n| format!("{n}px"))
+}
+
+/// A horizontal rule's stored length: 1–4096 px, or 1–100 % of the available width.
+fn rule_width(value: &str) -> Option<String> {
+    let value = value.trim();
+    if let Some(percent) = value.strip_suffix('%') {
+        return bounded_digits(percent, 1, 100).map(|n| format!("{n}%"));
+    }
+    let px = value.strip_suffix("px")?;
+    bounded_digits(px, 1, 4096).map(|n| format!("{n}px"))
+}
+
+/// The style an outgoing message carries for a horizontal rule. A plain rule keeps
+/// the fixed full-width grey line; a rule pasted with a length, colour, thickness
+/// or alignment writes those out instead.
+fn rule_email_style(
+    color: Option<&str>,
+    width: Option<&str>,
+    height: Option<&str>,
+    align: Option<&str>,
+) -> String {
+    let mut style = format!(
+        "border:none;border-top:{} solid {}",
+        height.unwrap_or("1px"),
+        color.unwrap_or("#d1d5db")
+    );
+    if let Some(width) = width {
+        push_style(&mut style, &format!("width:{width}"));
+    }
+    let margin = match (width, align) {
+        (Some(_), Some("center")) => "margin:12px auto",
+        (Some(_), Some("right")) => "margin:12px 0 12px auto",
+        _ => "margin:12px 0",
+    };
+    push_style(&mut style, margin);
+    style
+}
+
 const MAX_BLOCK_INDENT: u8 = 6;
 
 fn block_indent(value: &str) -> Option<u8> {
@@ -793,6 +835,15 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             ]),
         ),
         ("mark", HashSet::from(["data-highlight"])),
+        (
+            "hr",
+            HashSet::from([
+                "data-align",
+                "data-rule-color",
+                "data-rule-width",
+                "data-rule-height",
+            ]),
+        ),
         ("img", HashSet::from(["src", "alt", "width", "height"])),
     ]
     .into_iter()
@@ -844,6 +895,10 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             ("mark", "data-highlight") if palette_color(HIGHLIGHT_COLORS, value).is_some() => {
                 Some(Cow::Borrowed(value))
             }
+            ("hr", "data-align") => alignment(value).map(Cow::Borrowed),
+            ("hr", "data-rule-color") => clean_color(value).map(Cow::Owned),
+            ("hr", "data-rule-width") => rule_width(value).map(Cow::Owned),
+            ("hr", "data-rule-height") => rule_height(value).map(Cow::Owned),
             ("img", "src") => cid_of(value).map(|_| Cow::Borrowed(value)),
             ("img", "alt") => Some(Cow::Owned(image_alt(value))),
             ("img", "width" | "height") => image_edge(value).map(|n| Cow::Owned(n.to_string())),
@@ -1353,6 +1408,31 @@ fn serialize_nodes(
                         .or_else(|| style_property(style, "text-align").and_then(alignment))
                 })
                 .flatten();
+            // A horizontal rule may carry the length, colour, thickness and alignment
+            // of the line it was pasted as. They are validated again here so only
+            // controlled values reach the outgoing inline style.
+            let rule_color = (tag == "hr")
+                .then(|| {
+                    element
+                        .value()
+                        .attr("data-rule-color")
+                        .and_then(clean_color)
+                })
+                .flatten();
+            let rule_width = (tag == "hr")
+                .then(|| element.value().attr("data-rule-width").and_then(rule_width))
+                .flatten();
+            let rule_height = (tag == "hr")
+                .then(|| {
+                    element
+                        .value()
+                        .attr("data-rule-height")
+                        .and_then(rule_height)
+                })
+                .flatten();
+            let rule_align = (tag == "hr")
+                .then(|| element.value().attr("data-align").and_then(alignment))
+                .flatten();
             let inside_li = matches!(tag, "p" | "h1" | "h2" | "h3")
                 && element
                     .ancestors()
@@ -1601,6 +1681,18 @@ fn serialize_nodes(
                             open.push_str(&format!(" {attribute}=\"{value}\""));
                         }
                     }
+                    if tag == "hr" {
+                        for (attribute, value) in [
+                            ("data-align", rule_align),
+                            ("data-rule-color", rule_color.as_deref()),
+                            ("data-rule-width", rule_width.as_deref()),
+                            ("data-rule-height", rule_height.as_deref()),
+                        ] {
+                            if let Some(value) = value {
+                                open.push_str(&format!(" {attribute}=\"{value}\""));
+                            }
+                        }
+                    }
                 }
                 if mode == Mode::Email {
                     let inside_pre = tag == "code"
@@ -1611,9 +1703,12 @@ fn serialize_nodes(
                     let mut style = match (tag, indent) {
                         ("p", None) => "margin:0".to_owned(),
                         ("p", Some(level)) => format!("margin:0 0 0 {}em", u16::from(level) * 2),
-                        ("hr", _) => {
-                            "border:none;border-top:1px solid #d1d5db;margin:12px 0".to_owned()
-                        }
+                        ("hr", _) => rule_email_style(
+                            rule_color.as_deref(),
+                            rule_width.as_deref(),
+                            rule_height.as_deref(),
+                            rule_align,
+                        ),
                         ("h1", None) => "margin:0;font-size:20px;font-weight:bold".to_owned(),
                         ("h1", Some(level)) => {
                             format!(
@@ -1924,6 +2019,14 @@ fn signature_attribute<'a>(tag: &str, name: &str, value: &'a str) -> Option<Cow<
         ("font", "color") => clean_color(value).map(Cow::Owned),
         ("font", "size") => clean_font_size(value).map(Cow::Owned),
         ("font", "face") => clean_font_family(value).map(Cow::Owned),
+        ("hr", "color") => clean_color(value).map(Cow::Owned),
+        ("hr", "width") => signature_dimension(value).map(Cow::Owned),
+        ("hr", "size") => bounded_digits(value, 1, 10),
+        ("hr", "align") => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "left" | "center" | "right"
+        )
+        .then(|| Cow::Borrowed(value.trim())),
         _ => None,
     }
 }
@@ -2322,6 +2425,27 @@ mod tests {
             normalize_signature(&body.html, SignatureEditorMode::Source).unwrap(),
             body
         );
+    }
+
+    #[test]
+    fn source_signature_keeps_a_styled_horizontal_rule() {
+        let body = normalize_signature(
+            "<hr color=\"#b5c4df\" size=\"1\" align=\"left\" style=\"height: 1px; width: 210px; background-color: rgb(181, 196, 223); border-color: rgb(181, 196, 223)\"><p>Alice</p>",
+            SignatureEditorMode::Source,
+        )
+        .unwrap();
+        for expected in [
+            "align=\"left\"",
+            "color=\"#b5c4df\"",
+            "size=\"1\"",
+            "width:210px",
+            "height:1px",
+            "background-color:rgb(181, 196, 223)",
+        ] {
+            assert!(body.html.contains(expected), "{expected}\n{}", body.html);
+        }
+        assert_eq!(body.text, "---\nAlice");
+        assert_eq!(source_signature(&body.html), body);
     }
 
     #[test]
@@ -2879,6 +3003,60 @@ mod tests {
             normalize("<hr><p>mid</p><hr><hr>").unwrap().text,
             "---\nmid\n---\n---"
         );
+    }
+
+    #[test]
+    fn a_horizontal_rule_keeps_its_length_colour_thickness_and_alignment() {
+        let rule = "<hr data-rule-color='#b5c4df' data-rule-width='210px' data-rule-height='1px'>";
+        let body = normalize(&format!("<p>签名</p>{rule}")).unwrap();
+        assert_eq!(
+            body.html,
+            "<p>签名</p><hr data-rule-color=\"#b5c4df\" data-rule-width=\"210px\" data-rule-height=\"1px\">"
+        );
+        assert_eq!(body.text, "签名\n---");
+        assert_eq!(normalize(&body.html).unwrap(), body);
+
+        let email = email_document(&body.html);
+        assert!(
+            email.contains(
+                "<hr style=\"border:none;border-top:1px solid #b5c4df;width:210px;margin:12px 0\">"
+            ),
+            "{email}"
+        );
+
+        // Alignment only moves a rule that is shorter than the available width.
+        let centred = normalize("<hr data-rule-width='50%' data-align='center'>").unwrap();
+        assert_eq!(
+            centred.html,
+            "<hr data-align=\"center\" data-rule-width=\"50%\">"
+        );
+        let email = email_document(&centred.html);
+        assert!(
+            email.contains(
+                "<hr style=\"border:none;border-top:1px solid #d1d5db;width:50%;margin:12px auto\">"
+            ),
+            "{email}"
+        );
+        let right =
+            normalize("<hr data-rule-width='90px' data-rule-height='2px' data-align='right'>")
+                .unwrap();
+        let email = email_document(&right.html);
+        assert!(
+            email.contains(
+                "<hr style=\"border:none;border-top:2px solid #d1d5db;width:90px;margin:12px 0 12px auto\">"
+            ),
+            "{email}"
+        );
+
+        // Quoted mail drops the sender's rule styling like every other controlled attribute.
+        assert_eq!(quote_source(Some(rule), ""), "<hr>");
+
+        // Values outside the controlled vocabulary are dropped; the rule itself stays.
+        let dropped = normalize(
+            "<hr data-rule-color='url(https://tracker.example/x)' data-rule-width='9000px' data-rule-height='0px' data-align='justify' style='width:10px'>",
+        )
+        .unwrap();
+        assert_eq!(dropped.html, "<hr>");
     }
 
     #[test]

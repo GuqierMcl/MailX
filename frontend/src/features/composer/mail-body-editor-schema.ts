@@ -1,13 +1,13 @@
 import { t } from '@/i18n'
-import { generateHTML, mergeAttributes, Node, type EditorOptions } from '@tiptap/core'
+import { canInsertNode, generateHTML, isNodeSelection, mergeAttributes, Node, type EditorOptions } from '@tiptap/core'
 import HardBreak from '@tiptap/extension-hard-break'
 import Link from '@tiptap/extension-link'
 import { Markdown } from '@tiptap/markdown'
 import { DOMParser, Fragment, Slice } from '@tiptap/pm/model'
-import { Plugin } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { InlineImageNode, type InlineImageController } from './inline-image'
-import { isMailFirstIndent, isMailTextAlign, MAIL_FIRST_INDENT, parseMailIndent } from './mail-body-format'
+import { isMailFirstIndent, isMailTextAlign, MAIL_FIRST_INDENT, normalizeMailRuleColor, normalizeMailRuleHeight, normalizeMailRuleWidth, parseMailIndent } from './mail-body-format'
 import { MailBlockIndent, MailCodeBlock, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
 import { FilledVariableMark, LinkedVariableMark, TemplateVariableNode, type VariableHost } from './template-variable-node'
 import { cleanFallback, isTemplateVariable } from './template-variables'
@@ -27,6 +27,114 @@ export function allowedMailLink(value: string): boolean {
 const MailHardBreak = HardBreak.extend({
   addKeyboardShortcuts() {
     return { 'Shift-Enter': () => this.editor.commands.setHardBreak() }
+  },
+})
+
+/**
+ * The composer's horizontal rule. Beyond the stock rule it keeps the length, colour,
+ * thickness and alignment of a line pasted from another mail client as controlled
+ * `data-` attributes — the same CSP-safe form as alignment and text colours.
+ */
+const MailHorizontalRule = Node.create({
+  name: 'horizontalRule',
+  group: 'block',
+  markdownTokenName: 'hr',
+  addAttributes() {
+    return {
+      color: {
+        default: null,
+        parseHTML: (element) => normalizeMailRuleColor(element.getAttribute('data-rule-color')),
+        renderHTML: (attributes) => (attributes.color ? { 'data-rule-color': attributes.color } : {}),
+      },
+      width: {
+        default: null,
+        parseHTML: (element) => normalizeMailRuleWidth(element.getAttribute('data-rule-width')),
+        renderHTML: (attributes) => (attributes.width ? { 'data-rule-width': attributes.width } : {}),
+      },
+      height: {
+        default: null,
+        parseHTML: (element) => normalizeMailRuleHeight(element.getAttribute('data-rule-height')),
+        renderHTML: (attributes) => (attributes.height ? { 'data-rule-height': attributes.height } : {}),
+      },
+      align: {
+        default: null,
+        parseHTML: (element) => {
+          const align = element.getAttribute('data-align')
+          return isMailTextAlign(align) ? align : null
+        },
+        renderHTML: (attributes) => (isMailTextAlign(attributes.align) ? { 'data-align': attributes.align } : {}),
+      },
+    }
+  },
+  parseHTML() {
+    return [{ tag: 'hr' }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['hr', mergeAttributes(HTMLAttributes)]
+  },
+  parseMarkdown: (_token, helpers) => helpers.createNode('horizontalRule'),
+  renderMarkdown: () => '---',
+  addNodeView() {
+    return ({ node }) => {
+      // The packaged app's CSP blocks a `style` attribute written through markup,
+      // so the line's own length and colour are applied through the CSSOM instead.
+      const dom = document.createElement('hr')
+      let current = node
+      const paint = () => {
+        dom.style.borderTopWidth = current.attrs.height ?? ''
+        dom.style.borderTopColor = current.attrs.color ?? ''
+        dom.style.width = current.attrs.width ?? ''
+        dom.style.marginLeft = current.attrs.width && current.attrs.align ? 'auto' : ''
+        dom.style.marginRight = current.attrs.width && current.attrs.align === 'center' ? 'auto' : ''
+      }
+      paint()
+      return {
+        dom,
+        update(next) {
+          if (next.type !== current.type) return false
+          current = next
+          paint()
+          return true
+        },
+        selectNode() { dom.classList.add('ProseMirror-selectednode') },
+        deselectNode() { dom.classList.remove('ProseMirror-selectednode') },
+        ignoreMutation: () => true,
+      }
+    }
+  },
+  addCommands() {
+    return {
+      setHorizontalRule: () => ({ chain, state }) => {
+        if (!canInsertNode(state, state.schema.nodes[this.name])) return false
+        const { selection } = state
+        const { $to: $originTo } = selection
+        const currentChain = chain()
+        if (isNodeSelection(selection)) currentChain.insertContentAt($originTo.pos, { type: this.name })
+        else currentChain.insertContent({ type: this.name })
+        return currentChain
+          .command(({ state: chainState, tr, dispatch }) => {
+            if (dispatch) {
+              const { $to } = tr.selection
+              const posAfter = $to.end()
+              if ($to.nodeAfter) {
+                if ($to.nodeAfter.isTextblock) tr.setSelection(TextSelection.create(tr.doc, $to.pos + 1))
+                else if ($to.nodeAfter.isBlock) tr.setSelection(NodeSelection.create(tr.doc, $to.pos))
+                else tr.setSelection(TextSelection.create(tr.doc, $to.pos))
+              } else {
+                const nodeType = chainState.schema.nodes.paragraph ?? $to.parent.type.contentMatch.defaultType
+                const appended = nodeType?.create()
+                if (appended) {
+                  tr.insert(posAfter, appended)
+                  tr.setSelection(TextSelection.create(tr.doc, posAfter + 1))
+                }
+              }
+              tr.scrollIntoView()
+            }
+            return true
+          })
+          .run()
+      },
+    }
   },
 })
 
@@ -213,6 +321,39 @@ const MailLink = Link.extend({
   shouldAutoLink: allowedMailLink,
 })
 
+/** One declaration of a pasted `style` attribute, matched by property name. */
+function styleDeclaration(style: string, property: string): string | null {
+  for (const declaration of style.split(';')) {
+    const colon = declaration.indexOf(':')
+    if (colon < 0) continue
+    if (declaration.slice(0, colon).trim().toLowerCase() === property) return declaration.slice(colon + 1).trim()
+  }
+  return null
+}
+
+/** The length, thickness, colour and alignment a copied `<hr>` was drawn with. */
+function clipboardRule(element: Element) {
+  const style = element.getAttribute('style') ?? ''
+  const borderTop = styleDeclaration(style, 'border-top')
+  const shorthandColor = borderTop ? /(#[0-9a-f]{3,6}|rgba?\([^)]*\))/i.exec(borderTop)?.[1] : null
+  const shorthandPixels = borderTop ? /(\d+(?:\.\d+)?)px/i.exec(borderTop)?.[1] : null
+  const color = normalizeMailRuleColor(
+    styleDeclaration(style, 'border-top-color')
+    ?? styleDeclaration(style, 'border-color')
+    ?? styleDeclaration(style, 'background-color')
+    ?? shorthandColor
+    ?? element.getAttribute('color'),
+  )
+  const width = normalizeMailRuleWidth(styleDeclaration(style, 'width') ?? element.getAttribute('width'))
+  const height = normalizeMailRuleHeight(
+    styleDeclaration(style, 'height')
+    ?? (shorthandPixels ? `${shorthandPixels}px` : null)
+    ?? element.getAttribute('size'),
+  )
+  const align = element.getAttribute('align')?.trim().toLowerCase() ?? ''
+  return { color, width, height, align: isMailTextAlign(align) ? align : null }
+}
+
 /**
  * Clipboard HTML is never mounted. Remove active content and all incidental
  * attributes before ProseMirror parses it into the small editing schema. In
@@ -236,6 +377,9 @@ export function filterClipboardHtml(html: string): string {
     const variable = element.tagName === 'SPAN' ? element.getAttribute('data-mailx-var') : null
     const recorded = variable ? element.getAttribute('data-mailx-value') : null
     const value = recorded !== null && recorded === (element.textContent ?? '') ? recorded : null
+    // A pasted horizontal rule keeps the length, colour and thickness it was drawn
+    // with; the copies below turn them into the same controlled attributes as everything else.
+    const rule = element.tagName === 'HR' ? clipboardRule(element) : null
     const fallback = variable ? element.getAttribute('data-fallback') : null
     for (const attribute of Array.from(element.attributes)) element.removeAttribute(attribute.name)
     if (href && allowedMailLink(href.trim())) element.setAttribute('href', href.trim())
@@ -243,6 +387,12 @@ export function filterClipboardHtml(html: string): string {
     if (isMailTextAlign(alignment)) element.setAttribute('data-align', alignment)
     if (indent !== null) element.setAttribute('data-indent', String(indent))
     if (isMailFirstIndent(firstIndent)) element.setAttribute('data-first-indent', MAIL_FIRST_INDENT)
+    if (rule) {
+      if (rule.color) element.setAttribute('data-rule-color', rule.color)
+      if (rule.width) element.setAttribute('data-rule-width', rule.width)
+      if (rule.height) element.setAttribute('data-rule-height', rule.height)
+      if (rule.align) element.setAttribute('data-align', rule.align)
+    }
     if (isTemplateVariable(variable)) {
       element.setAttribute('data-mailx-var', variable)
       if (value !== null) element.setAttribute('data-mailx-value', value)
@@ -294,7 +444,7 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
         heading: { levels: [1, 2, 3] },
         code: {},
         codeBlock: false,
-        horizontalRule: {},
+        horizontalRule: false,
         hardBreak: false,
         link: false,
         // These add no useful behavior to our text-only schema and the drop
@@ -304,6 +454,7 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
         trailingNode: false,
       }),
       MailHardBreak,
+      MailHorizontalRule,
       MailCodeBlock,
       MailListIndent,
       MailLink,

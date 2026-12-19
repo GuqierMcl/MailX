@@ -1,4 +1,4 @@
-import { isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign, parseMailIndent } from '@/features/composer/mail-body-format'
+import { isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign, normalizeMailRuleColor, normalizeMailRuleHeight, normalizeMailRuleWidth, parseMailIndent } from '@/features/composer/mail-body-format'
 
 const BLOCKS = new Set(['P', 'H1', 'H2', 'H3'])
 const ALLOWED = new Set(['P', 'BR', 'HR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'DEL', 'CODE', 'PRE', 'A', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'SPAN', 'MARK', 'IMG'])
@@ -10,7 +10,7 @@ const DROP_CONTENT = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'T
  * attributes and controlled inline styles; a visual one stays inside the composer whitelist.
  */
 const SIGNATURE_TAGS = new Set([...ALLOWED, 'DIV', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'CAPTION', 'COLGROUP', 'COL', 'SMALL', 'FONT', 'CENTER', 'BIG', 'SUB', 'SUP'])
-const SIGNATURE_STYLE_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'SPAN', 'TABLE', 'TD', 'TH', 'TR'])
+const SIGNATURE_STYLE_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'SPAN', 'HR', 'TABLE', 'TD', 'TH', 'TR'])
 const SIGNATURE_STYLE_PROPERTIES = new Set([
   'color', 'background-color', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant',
   'line-height', 'letter-spacing', 'word-spacing', 'text-align', 'text-decoration', 'text-indent',
@@ -106,6 +106,10 @@ function signatureAttribute(tag: string, name: string, value: string): string | 
     case 'TD:nowrap': case 'TH:nowrap': return 'nowrap'
     case 'FONT:size': return /^[+-]?\d{1,2}$/.test(value.trim()) ? value.trim() : null
     case 'FONT:face': return value.trim().slice(0, 128) || null
+    case 'HR:color': return value.trim() || null
+    case 'HR:width': return signatureDimension(value)
+    case 'HR:size': return digits(value, 1, 10)
+    case 'HR:align': return /^(left|center|right)$/i.test(value.trim()) ? value.trim().toLowerCase() : null
     default: return null
   }
 }
@@ -161,6 +165,10 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
     const href = node.tagName === 'A' ? safeHref(node.getAttribute('href') ?? '') : null
     const start = node.tagName === 'OL' ? node.getAttribute('start') : null
     const align = BLOCKS.has(node.tagName) ? node.getAttribute('data-align') : null
+    const ruleAlign = node.tagName === 'HR' ? node.getAttribute('data-align') : null
+    const ruleColor = node.tagName === 'HR' ? normalizeMailRuleColor(node.getAttribute('data-rule-color')) : null
+    const ruleWidth = node.tagName === 'HR' ? normalizeMailRuleWidth(node.getAttribute('data-rule-width')) : null
+    const ruleHeight = node.tagName === 'HR' ? normalizeMailRuleHeight(node.getAttribute('data-rule-height')) : null
     const indent = BLOCKS.has(node.tagName) && !node.closest('li') ? parseMailIndent(node.getAttribute('data-indent')) : null
     const cid = node.tagName === 'IMG' && node.getAttribute('src')?.startsWith('cid:') ? node.getAttribute('src') : null
     const alt = cid ? node.getAttribute('alt') : null
@@ -187,6 +195,10 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
     if (signatureMode) node.setAttribute('data-mailx-signature-mode', signatureMode)
     if (start && /^-?\d+$/.test(start) && Number.isSafeInteger(Number(start))) node.setAttribute('start', String(Number(start)))
     if (isMailTextAlign(align)) node.setAttribute('data-align', align)
+    if (isMailTextAlign(ruleAlign)) node.setAttribute('data-align', ruleAlign)
+    if (ruleColor) node.setAttribute('data-rule-color', ruleColor)
+    if (ruleWidth) node.setAttribute('data-rule-width', ruleWidth)
+    if (ruleHeight) node.setAttribute('data-rule-height', ruleHeight)
     if (indent !== null) node.setAttribute('data-indent', String(indent))
     if (isMailColor(color)) node.setAttribute('data-color', color)
     if (isMailFont(font)) node.setAttribute('data-font', font)
