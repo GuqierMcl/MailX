@@ -11,6 +11,7 @@ import {
   clampMailFontSize,
   defaultInterfaceFonts,
   fontFamilyCss,
+  installCrossTabAppearanceSync,
   parseFontFamilies,
 } from './appearance'
 
@@ -126,5 +127,24 @@ describe('first-paint cache', () => {
   it('falls back to the legacy theme key before settings exist', () => {
     localStorage.setItem('mailx.theme', 'dark')
     expect(cachedAppearance().theme).toBe('dark')
+  })
+})
+
+describe('cross-tab appearance sync', () => {
+  it('updates document theme and appearance on storage changes and stops after cleanup', () => {
+    const stop = installCrossTabAppearanceSync()
+    cacheAppearance({ ...DEFAULT_APPEARANCE, theme: 'dark', accentColor: '#2563eb', interfaceFontSize: 18 })
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mailx.unrelated' }))
+    expect(root()).not.toHaveClass('dark')
+
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mailx.appearance' }))
+    expect(root()).toHaveClass('dark')
+    expect(root().style.getPropertyValue('--primary')).toBe('#2563eb')
+    expect(root().style.fontSize).toBe('18px')
+
+    stop()
+    cacheAppearance(DEFAULT_APPEARANCE)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mailx.appearance' }))
+    expect(root()).toHaveClass('dark')
   })
 })
