@@ -473,6 +473,25 @@ pub enum NotificationScope {
     PriorityOnly,
 }
 
+/// Quick-action buttons offered on single-message Windows notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationAction {
+    Star,
+    Read,
+    Archive,
+    Delete,
+}
+
+impl NotificationAction {
+    pub const DEFAULT_ACTIONS: [Self; 3] = [Self::Star, Self::Read, Self::Archive];
+    pub const ALL: [Self; 4] = [Self::Star, Self::Read, Self::Archive, Self::Delete];
+}
+
+fn default_notification_actions() -> Vec<NotificationAction> {
+    NotificationAction::DEFAULT_ACTIONS.to_vec()
+}
+
 /// The sound of a new-mail notification.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -533,6 +552,11 @@ pub struct NotificationSettings {
     #[serde(default)]
     #[ts(as = "Option<NotificationScope>", optional)]
     pub scope: NotificationScope,
+    /// Quick-action buttons shown on single-message Windows notifications
+    /// (and previewed on test notifications). Defaults to star, read, archive.
+    #[serde(default = "default_notification_actions")]
+    #[ts(as = "Option<Vec<NotificationAction>>", optional)]
+    pub actions: Vec<NotificationAction>,
 }
 
 impl Default for NotificationSettings {
@@ -547,6 +571,7 @@ impl Default for NotificationSettings {
             tray_flash: false,
             priority_only: false,
             scope: NotificationScope::default(),
+            actions: default_notification_actions(),
         }
     }
 }
@@ -591,6 +616,14 @@ impl NotificationSettings {
         senders
     }
 
+    /// Deduplicates configured notification actions in canonical order.
+    pub fn normalized_actions(&self) -> Vec<NotificationAction> {
+        NotificationAction::ALL
+            .into_iter()
+            .filter(|action| self.actions.contains(action))
+            .collect()
+    }
+
     /// Whether new mail from `address` is muted.
     pub fn is_sender_muted(&self, address: &str) -> bool {
         let target = address.trim().to_lowercase();
@@ -612,6 +645,10 @@ fn repair_notifications(value: &mut serde_json::Value) {
         "enabled" | "showPreview" | "whenFocused" | "trayFlash" | "priorityOnly" => v.is_boolean(),
         "sound" => serde_json::from_value::<NotificationSound>(v.clone()).is_ok(),
         "scope" => serde_json::from_value::<NotificationScope>(v.clone()).is_ok(),
+        "actions" => v.as_array().is_some_and(|a| {
+            a.iter()
+                .all(|item| serde_json::from_value::<NotificationAction>(item.clone()).is_ok())
+        }),
         "mutedAccounts" | "mutedSenders" => v
             .as_array()
             .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
@@ -1867,6 +1904,7 @@ impl AppSettings {
                 .ok_or_else(|| AppError::validation("notifications.mutedSenders"))?,
             scope,
             priority_only: scope == NotificationScope::PriorityOnly,
+            actions: self.notifications.normalized_actions(),
             ..self.notifications
         };
         let badge = BadgeSettings {
@@ -1926,6 +1964,7 @@ impl AppSettings {
             muted_senders: self.notifications.sanitized_muted_senders(),
             scope,
             priority_only: scope == NotificationScope::PriorityOnly,
+            actions: self.notifications.normalized_actions(),
             ..self.notifications
         };
         let badge = BadgeSettings {

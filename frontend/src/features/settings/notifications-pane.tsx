@@ -5,15 +5,16 @@ import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { PlayIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Delayed } from '@/components/ui/delayed'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
-import type { Account, NotificationScope, NotificationSound } from '@/generated/accounts'
+import type { Account, NotificationAction, NotificationScope, NotificationSound } from '@/generated/accounts'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
-import { effectiveNotificationScope } from '@/features/notifications/defaults'
+import { ALL_NOTIFICATION_ACTIONS, effectiveNotificationActions, effectiveNotificationScope } from '@/features/notifications/defaults'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -56,10 +57,22 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
 
   const notifications = settings.data.settings.notifications
   const effectiveScope: NotificationScope = effectiveNotificationScope(notifications)
+  const effectiveActions = effectiveNotificationActions(notifications)
+  const selectedActions = new Set(effectiveActions)
   const SCOPES: Record<NotificationScope, string> = {
     all: t('settings:notificationScopeAll'),
     mainList: t('settings:notificationScopeMainList'),
     priorityOnly: t('settings:notificationScopePriorityOnly'),
+  }
+  const ACTION_LABELS: Record<NotificationAction, string> = {
+    star: t('settings:notificationActionStar'),
+    read: t('settings:notificationActionRead'),
+    archive: t('settings:notificationActionArchive'),
+    delete: t('settings:notificationActionDelete'),
+  }
+  const toggleAction = (action: NotificationAction, checked: boolean) => {
+    const next = ALL_NOTIFICATION_ACTIONS.filter((item) => (item === action ? checked : selectedActions.has(item)))
+    update.mutate({ actions: next })
   }
   const orderedAccounts = sortAccountsForDisplay(accounts.data ?? [], settings.data.settings.layout.accountOrder)
   const off = !notifications.enabled
@@ -111,6 +124,26 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
             onCheckedChange={(trayFlash) => update.mutate({ trayFlash })} />
         </SettingsRow>
       )}
+      {windows && (
+        <SettingsRow label={t('settings:notificationActions')} description={t('settings:notificationActionsHint')}>
+          <div className="flex flex-wrap items-center justify-end gap-3" role="group" aria-label={t('settings:notificationActions')}>
+            {ALL_NOTIFICATION_ACTIONS.map((action) => {
+              const id = `notifications.actions.${action}`
+              return (
+                <label key={action} htmlFor={id} className="flex cursor-pointer items-center gap-1.5 text-sm data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-50" data-disabled={off}>
+                  <Checkbox
+                    id={id}
+                    checked={selectedActions.has(action)}
+                    disabled={off}
+                    onCheckedChange={(checked) => toggleAction(action, checked === true)}
+                  />
+                  <span>{ACTION_LABELS[action]}</span>
+                </label>
+              )
+            })}
+          </div>
+        </SettingsRow>
+      )}
       <SettingsRow label={t('settings:sound')} htmlFor="notifications.sound">
         {supports('systemNotification') && OWN_SOUNDS.includes(notifications.sound) && (
           <Button variant="ghost" size="icon-sm" aria-label={t('settings:previewSound')} disabled={off}
@@ -147,7 +180,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           </Button>
         </SettingsRow>
       )}
-      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'sound']} />
+      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'actions', 'sound']} />
     </SettingsGroup>
     {orderedAccounts.length > 0 && (
       <SettingsGroup title={t('settings:byAccount')}>

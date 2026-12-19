@@ -1191,6 +1191,8 @@ export type PreviewLines = "none" | "one" | "two" | "three";
 
 export type MailboxLabel = "name" | "bar" | "icon";
 
+export type NotificationAction = "star" | "read" | "archive" | "delete";
+
 export type NotificationScope = "all" | "mainList" | "priorityOnly";
 
 export type NotificationSound = "system" | "chime" | "ding" | "droplet" | "bubble" | "marimba" | "sparkle" | "knock" | "chord" | "none";
@@ -1226,7 +1228,12 @@ priorityOnly?: boolean,
 /**
  * Scope of new-mail notifications (`all`, `mainList`, `priorityOnly`).
  */
-scope?: NotificationScope, };
+scope?: NotificationScope,
+/**
+ * Quick-action buttons shown on single-message Windows notifications
+ * (and previewed on test notifications). Defaults to star, read, archive.
+ */
+actions?: Array<NotificationAction>, };
 
 export type BadgeSettings = { enabled: boolean,
 /**

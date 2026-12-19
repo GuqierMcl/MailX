@@ -175,6 +175,7 @@ fn main() {
         ListDensity,
         PreviewLines,
         MailboxLabel,
+        NotificationAction,
         NotificationScope,
         NotificationSound,
         NotificationSettings,
