@@ -35,7 +35,7 @@ pub(crate) fn badge_count_in(
         return Ok(0);
     }
     Ok(count_unread(
-        &service.all_folders_with_options(main_list_only)?,
+        &service.badge_inboxes(main_list_only, &settings.excluded_accounts)?,
         settings,
     ))
 }
