@@ -107,6 +107,13 @@ pub(crate) const BUILT_INS: &[BuiltIn] = &[
         false,
     ),
     built_in(
+        "atlascloud",
+        "Atlas Cloud",
+        AiProtocol::OpenaiCompatible,
+        "https://api.atlascloud.ai/v1",
+        false,
+    ),
+    built_in(
         "zhipuai",
         "Zhipu AI",
         AiProtocol::OpenaiCompatible,
