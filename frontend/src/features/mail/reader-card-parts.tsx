@@ -178,25 +178,25 @@ export function MessageCardHeader({
     <>
       <div
         data-card-header="true"
-        className="flex items-start gap-3 px-4 pt-3 pb-2"
+        className="flex items-center gap-3 px-4 pt-3 pb-2"
         onClick={onHeaderClick}
       >
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
-          <SenderAvatar sender={resolvedSender} accountId={summary.accountId} size="default" className="mt-0.5" />
-          <div className="flex min-w-0 flex-1 items-baseline gap-2">
-            <div className="min-w-0 max-w-full">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
+          <SenderAvatar sender={resolvedSender} accountId={summary.accountId} size="default" />
+          <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
+            <div className="flex max-w-[50%] min-w-0 shrink-0 items-baseline text-sm font-medium">
               <AddressBoundary
                 client={client}
                 address={resolvedSender}
                 resetKey={summary.id}
-                className="min-w-0 break-words [overflow-wrap:anywhere]"
+                className="truncate"
               >
                 <AddressChip
                   client={client}
                   accountId={summary.accountId}
                   address={resolvedSender}
                   originalName={summary.from.name}
-                  {...(mine ? { label: t('mail:threadMe') } : {})}
+                  {...(mine ? { label: `${t('mail:threadMe')} <${summary.from.address}>` } : {})}
                   variant="sender"
                   actions={addressActions}
                   onOpen={onActivate}
