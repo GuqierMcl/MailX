@@ -16,7 +16,7 @@
 <br />
 [![AtomGit](https://atomgit.com/GuqierMcl/MailX/star/new_badge.svg)](https://atomgit.com/GuqierMcl/MailX)
 
-[English](README.md) | 简体中文
+[English](README.md) | 简体中文 | [Türkçe](README.tr.md)
 
 [官网](https://mailxapp.com/zh-CN/) · [文档](https://mailxapp.com/zh-CN/docs/) · [发布版本](https://github.com/GuqierMcl/MailX/releases)
 
