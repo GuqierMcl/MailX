@@ -13,6 +13,7 @@ use crate::tenant_manager::TenantManager;
 
 pub struct AppState {
     pub config: Arc<ServerConfig>,
+    pub branding: crate::web_branding::ResolvedWebBranding,
     auth: Arc<AuthStore>,
     pub oidc: Option<Arc<OidcAuthProvider>>,
     pub tenants: Arc<TenantManager>,
@@ -24,6 +25,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: ServerConfig) -> Result<Arc<Self>, String> {
+        let branding = config.web_branding.resolve(&config.public_origin);
         let config = Arc::new(config);
         let oidc = match &config.oidc {
             Some(oidc_cfg) => Some(Arc::new(OidcAuthProvider::new(oidc_cfg.clone())?)),
@@ -38,6 +40,7 @@ impl AppState {
         let tenants = TenantManager::new(Arc::clone(&config))?;
         Ok(Arc::new(Self {
             config,
+            branding,
             auth,
             oidc,
             tenants,

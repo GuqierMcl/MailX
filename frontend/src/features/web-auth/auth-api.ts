@@ -17,6 +17,21 @@ export interface WebInstanceSecurity {
   allowCustomProxies: boolean
 }
 
+export interface WebLauncherLink {
+  name: string
+  description?: string | null
+  descriptionEn?: string | null
+  url: string
+}
+
+export interface WebBrandingMetadata {
+  appTitle?: string | null
+  brandName?: string | null
+  iconUrl?: string | null
+  iconDarkUrl?: string | null
+  launcherLinks?: WebLauncherLink[]
+}
+
 export interface AuthSessionResponse extends WebInstanceSecurity {
   authenticated: boolean
   authMode: string
@@ -27,6 +42,7 @@ export interface AuthSessionResponse extends WebInstanceSecurity {
   bodyOrigin: string
   csrfToken: string | null
   user: WebAuthUser | null
+  branding?: WebBrandingMetadata | null
 }
 
 export interface LocalSetupResult {
@@ -107,9 +123,18 @@ export function setActiveWebBodyOrigin(origin: string | null): void {
   activeBodyOrigin = origin.replace(/\/+$/, '')
 }
 
+export function resolveWebBrandName(branding?: WebBrandingMetadata | null): string {
+  return branding?.brandName?.trim() || 'MailX'
+}
+
 export function applySessionMetadata(session: AuthSessionResponse | null): void {
   setActiveCsrfToken(session?.csrfToken ?? null)
   setActiveWebBodyOrigin(session?.bodyOrigin ?? null)
+  const configuredTitle =
+    session?.branding?.appTitle?.trim() || session?.branding?.brandName?.trim()
+  if (configuredTitle && typeof document !== 'undefined') {
+    document.title = configuredTitle
+  }
 }
 
 export function notifyWebSessionExpired(): void {

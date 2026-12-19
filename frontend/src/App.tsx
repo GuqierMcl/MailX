@@ -40,10 +40,11 @@ import { SettingsSync } from '@/i18n/settings-sync'
 import { createDesktopLifecycleClient, createPreviewLifecycleClient } from '@/features/lifecycle/lifecycle-client'
 import { LifecycleProvider } from '@/features/lifecycle/lifecycle-provider'
 import { ApplicationMenuActions, PreferencesMenuActions } from '@/features/settings/application-menu-actions'
-import type { WebAuthUser } from '@/features/web-auth/auth-api'
+import type { WebAuthUser, WebBrandingMetadata } from '@/features/web-auth/auth-api'
 import { McpOAuthConsentPage } from '@/features/web-auth/mcp-oauth-consent-page'
 import { WebAccountButton } from '@/features/web-auth/web-account-security'
 import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
+import { WebWorkbenchTitleBarBrand } from '@/features/web-auth/web-branding-chrome'
 
 // A plain browser in development gets synthetic data so the UI can be designed without the desktop host.
 // `?composer=<id>` previews a composer window: that tab's own mock has no such draft, so it
@@ -116,6 +117,7 @@ function App() {
             window.location.pathname === '/oauth/authorize' ? (
               <McpOAuthConsentPage
                 user={user}
+                branding={session.branding}
                 onLoggedOut={() => {
                   discardSessionState()
                   onLoggedOut()
@@ -127,6 +129,7 @@ function App() {
                 <AuthenticatedWorkbench
                   key={user.id}
                   webUser={user}
+                  webBranding={session.branding}
                   oidcProviderName={session.oidcProviderName}
                   onWebLoggedOut={() => {
                     discardSessionState()
@@ -166,10 +169,12 @@ function App() {
 
 function AuthenticatedWorkbench({
   webUser,
+  webBranding,
   oidcProviderName,
   onWebLoggedOut,
 }: {
   webUser?: WebAuthUser
+  webBranding?: WebBrandingMetadata | null
   oidcProviderName?: string | null
   onWebLoggedOut?: () => void
 }) {
@@ -185,6 +190,7 @@ function AuthenticatedWorkbench({
           <TooltipProvider>
             <div className="app-canvas flex h-svh flex-col overflow-hidden bg-sidebar text-foreground">
               <TitleBar host={windowHost} />
+              {transport === 'http' && <WebWorkbenchTitleBarBrand branding={webBranding} />}
               {/* Encloses the gate too: Settings → About reads the update state. */}
               <UpdaterProvider client={client}>
                 <UpdaterTitleBar

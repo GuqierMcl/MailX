@@ -1016,6 +1016,7 @@
   "webTotpSecretLabel": "TOTP Base32 密钥",
   "webRecoveryCodesLabel": "一次性恢复码（8 个）",
   "webEnterMailx": "我已妥善保存，进入 MailX",
+  "webSuiteLauncherLabel": "切换应用",
   "webInstanceSecurityTitle": "实例安全设置",
   "webCapabilityEnabled": "已开启",
   "webCapabilityDisabled": "已关闭",
