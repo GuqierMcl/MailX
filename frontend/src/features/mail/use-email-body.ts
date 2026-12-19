@@ -213,6 +213,26 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
 }
 
 /**
+ * Reads a message into the same cache entry the reader uses, so opening it right
+ * after shows its header and cached body without waiting for that read. Never
+ * downloads a body; a message already in the cache is left as it is.
+ */
+export function usePrefetchEmail(client: MailxClient, accounts: Account[], states: Record<string, AccountSyncState>) {
+  const queryClient = useQueryClient()
+  const latest = useRef({ accounts, states })
+  useLayoutEffect(() => { latest.current = { accounts, states } })
+  return useCallback((summary: OpenedEmail) => {
+    const account = latest.current.accounts.find((item) => item.id === summary.accountId)
+    if (!account) return
+    const identity = bodyIdentity(account, latest.current.states[account.id])
+    void queryClient.prefetchQuery({
+      queryKey: [...mailKeys.email(summary.id), identity],
+      queryFn: () => client.getEmail(summary.id),
+    })
+  }, [client, queryClient])
+}
+
+/**
  * Per-card email detail & queued body download hook for the conversation stream.
  * Shares the exact same React Query cache entry as `useEmailBody`, while
  * routing missing-body downloads through the per-account concurrency queue.
