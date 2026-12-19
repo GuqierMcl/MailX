@@ -50,7 +50,7 @@ type Options = {
  */
 export function useSelectionActions({ client, selection, listQuery, folders, archivedView, snoozedView = false, deleteMany, moveMany, canMoveMany, restoreMany, canRestoreMany, saveMany, canSaveMany, archiveMany, snoozeMany, unsnoozeMany, weekStartsOn, flagMany, tags, tagBusy, tagMany, createAndTagMany }: Options): SelectionActions {
   const [busy, setBusy] = useState(false)
-  const selectingUnreadRef = useRef(false)
+  const selectingRef = useRef(false)
   const canArchiveItem = (item: SelectedEmail) => archivedView
     ? item.archived && !item.localOnly
     : !item.archived && canArchive(item, folders)
@@ -75,13 +75,20 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
     archiveMode: archivedView ? 'unarchive' : 'archive',
     canArchiveItem,
     onSelectAll: () => {
-      void selection.selectAll(() => client.selectEmails({ ...listQuery, limit: null, cursor: null })).catch((error: unknown) => {
-        toast.error(t('mail:selectAllFailed'), { description: errorText(error) })
-      })
+      if (selectingRef.current || busy) return
+      selectingRef.current = true
+      void selection
+        .selectAll(() => client.selectEmails({ ...listQuery, limit: null, cursor: null }))
+        .catch((error: unknown) => {
+          toast.error(t('mail:selectAllFailed'), { description: errorText(error) })
+        })
+        .finally(() => {
+          selectingRef.current = false
+        })
     },
     onSelectUnread: listQuery.unread === true ? undefined : () => {
-      if (selectingUnreadRef.current || busy) return
-      selectingUnreadRef.current = true
+      if (selectingRef.current || busy) return
+      selectingRef.current = true
       void selection
         .selectUnread(() => client.selectEmails({ ...listQuery, unread: true, keepIds: [], limit: null, cursor: null }))
         .then((selectedCount) => {
@@ -91,7 +98,7 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
           toast.error(t('mail:selectUnreadFailed'), { description: errorText(error) })
         })
         .finally(() => {
-          selectingUnreadRef.current = false
+          selectingRef.current = false
         })
     },
     onFlag: (flag, wanted) => run(

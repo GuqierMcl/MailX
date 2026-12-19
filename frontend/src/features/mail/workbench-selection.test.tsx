@@ -396,6 +396,11 @@ describe('selecting messages in the list', () => {
       })
 
       await user.click(screen.getByRole('button', { name: '选择' }))
+      emitToolbarWidth(400)
+      expect(toolbar().getByRole('button', { name: '归档' })).toBeInTheDocument()
+      expect(toolbar().queryByRole('button', { name: '选未读' })).not.toBeInTheDocument()
+      expect(toolbar().queryByRole('button', { name: '加星标' })).not.toBeInTheDocument()
+
       emitToolbarWidth(320)
 
       expect(toolbar().getByRole('button', { name: '标为已读' })).toBeInTheDocument()

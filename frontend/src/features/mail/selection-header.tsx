@@ -123,14 +123,14 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
   // `barWidth === 0` (jsdom / before layout): keep all buttons inline.
   const foldSecondary = barWidth > 0 && barWidth < SELECTION_COMPACT_WIDTH
   const foldTight = barWidth > 0 && barWidth < SELECTION_TIGHT_WIDTH
-  const hasOverflow = foldSecondary || foldTight
+  const hasOverflow = foldSecondary
 
   return (
     <div ref={barRef} role="toolbar" aria-label={t('mail:selectionActions')} className="flex min-w-0 flex-1 items-center gap-1">
       <Button variant="ghost" size="sm" className="-ml-2 shrink-0" disabled={actions.busy} onClick={selection.allSelected ? selection.deselectAll : actions.onSelectAll}>
         {selection.allSelected ? t('mail:deselectAll') : t('mail:selectAll')}
       </Button>
-      {actions.onSelectUnread && !foldTight && (
+      {actions.onSelectUnread && !foldSecondary && (
         <Button
           variant="ghost"
           size="sm"
@@ -149,7 +149,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
         <IconButton
           label={anyUnread ? t('mail:markRead') : t('mail:markUnread')}
           disabled={none || changeable === 0}
-          className={!none && changeable > 0 && anyUnread ? 'text-blue-600 hover:text-blue-600 dark:text-blue-400 dark:hover:text-blue-400' : undefined}
+          className={!none && changeable > 0 && anyUnread ? 'text-[var(--mail-selection-accent)] hover:text-[var(--mail-selection-accent)]' : undefined}
           onClick={() => actions.onFlag('read', anyUnread)}
         >
           <HugeiconsIcon icon={anyUnread ? MailOpen01Icon : Mail01Icon} />
@@ -251,7 +251,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
               <TooltipContent>{t('mail:moreActions')}</TooltipContent>
             </Tooltip>
             <DropdownMenuContent align="end" className="w-52">
-              {foldTight && actions.onSelectUnread && (
+              {foldSecondary && actions.onSelectUnread && (
                 <>
                   <DropdownMenuGroup>
                     <DropdownMenuItem
