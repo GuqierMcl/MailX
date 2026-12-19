@@ -301,6 +301,8 @@ pub enum UiArea {
     E2eeSync,
     /// The OpenPGP decryption panel in the reader.
     OpenPgp,
+    /// The S/MIME verification and decryption panel in the reader.
+    Smime,
 }
 
 /// The Windows surfaces that carry the unread number.

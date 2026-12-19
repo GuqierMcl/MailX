@@ -190,6 +190,7 @@ impl Fx {
             client_mutation_id: id(),
             scheduled_at: None,
             openpgp: None,
+            smime: None,
         }
     }
 

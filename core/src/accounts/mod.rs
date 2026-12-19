@@ -25,6 +25,7 @@ pub(crate) mod received_as;
 mod removal;
 pub(crate) mod sent_copies;
 mod signatures;
+mod smime;
 mod snoozes;
 mod templates;
 mod translations;

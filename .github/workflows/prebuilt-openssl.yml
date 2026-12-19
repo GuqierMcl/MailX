@@ -1,0 +1,55 @@
+name: Prebuilt OpenSSL
+
+# Compiling vendored OpenSSL from C sources costs 8-30 minutes per platform on
+# a cold cache and is the main reason the Rust jobs hit their timeout. This
+# workflow builds the OpenSSL install prefix ONCE per platform/version and saves
+# it to the Actions cache. CI and packaging jobs then restore it and point
+# openssl-sys at it via OPENSSL_DIR, skipping the C build entirely.
+#
+# The cache is saved on the default branch so pull requests (which can restore
+# the base branch's cache but never save their own) all benefit. When Cargo.lock
+# changes the openssl-src version, the key changes and a fresh prefix is built.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - Cargo.lock
+      - scripts/prebuilt-openssl.sh
+      - .github/actions/prebuilt-openssl/action.yml
+      - .github/workflows/prebuilt-openssl.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prebuilt-openssl-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  warm:
+    name: Warm (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64-gnu, os: ubuntu-24.04 }
+          - { platform: linux-arm64-gnu, os: ubuntu-24.04-arm }
+          - { platform: macos-arm64, os: macos-26 }
+          - { platform: macos-x64, os: macos-26-intel }
+          - { platform: windows-x64-msvc, os: windows-2025 }
+          - { platform: windows-arm64-msvc, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Restore, build and cache the OpenSSL prefix
+        uses: ./.github/actions/prebuilt-openssl
+        with:
+          platform: ${{ matrix.platform }}
+          mode: build

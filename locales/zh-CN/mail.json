@@ -1,4 +1,18 @@
 {
+  "smime": {
+    "status": "S/MIME 安全状态",
+    "processing": "正在验证或解密 S/MIME…",
+    "processingFailed": "S/MIME 处理失败，原始邮件仍可阅读。",
+    "decrypted": "已在内存中解密，不会保存、建立索引、翻译或发送给 AI",
+    "unsigned": "解密后的邮件没有签名",
+    "valid": "签名有效，证书链受信任",
+    "invalid": "签名无效，内容可能已被篡改",
+    "expired": "签名完整，但证书已过期或尚未生效",
+    "untrusted": "签名完整，但证书链不受信任",
+    "invalidPurpose": "证书用途或邮箱地址不匹配",
+    "unsupported": "不支持或已损坏的 CMS 签名",
+    "signingTime": "签名时间"
+  },
   "attachmentsTotal": "共 {{size}}",
   "hideFiles": "收起",
   "showFiles": "查看全部",

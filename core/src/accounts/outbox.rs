@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 
 use super::openpgp_send::OpenPgpSendMaterial;
+use super::smime::SmimeSendMaterial;
 use super::{AccountService, new_id, validate_uuid};
 use crate::mail::render::{preview, render};
 use crate::openpgp::OpenPgpSendOptions;
@@ -126,6 +127,10 @@ fn canonical(
             "sign": options.sign,
         });
     }
+    if let Some(options) = &request.smime {
+        value["smime"] =
+            serde_json::to_value(options).map_err(|_| AppError::new(ErrorCode::Internal))?;
+    }
     serde_json::to_string(&value).map_err(|_| AppError::new(ErrorCode::Internal))
 }
 
@@ -157,6 +162,8 @@ pub(crate) struct SendBuild {
     now: DateTime<Utc>,
     /// OpenPGP keys when the message is signed or encrypted.
     openpgp: Option<OpenPgpSendMaterial>,
+    /// S/MIME certificate material when the message is signed or encrypted.
+    smime: Option<SmimeSendMaterial>,
 }
 
 /// Phase two: the MIME bytes, already written to the blob store.
@@ -228,8 +235,18 @@ impl SendBuild {
         let encrypted = self
             .openpgp
             .as_ref()
-            .is_some_and(|material| material.options.encrypt);
+            .is_some_and(|material| material.options.encrypt)
+            || self.smime.as_ref().is_some_and(|material| {
+                matches!(
+                    material.options.mode,
+                    crate::smime::SmimeSendMode::Encrypt
+                        | crate::smime::SmimeSendMode::SignAndEncrypt
+                )
+            });
         if let Some(material) = &self.openpgp {
+            built.mime = material.protect(&built.mime)?;
+        }
+        if let Some(material) = &self.smime {
             built.mime = material.protect(&built.mime)?;
         }
         let snapshot = self.blobs.put(&built.mime)?;
@@ -352,10 +369,18 @@ impl AccountService {
         }
         // The draft's sending address must still be one of the account's.
         let sender = self.resolve_sender(&draft.account_id, draft.sender_address.as_deref())?;
+        if request.openpgp.is_some() && request.smime.is_some() {
+            return Err(AppError::validation("smime"));
+        }
         let openpgp = match request.openpgp.filter(OpenPgpSendOptions::any) {
             Some(options) => Some(self.openpgp_send_material(&sender, &draft, options)?),
             None => None,
         };
+        let smime = request
+            .smime
+            .clone()
+            .map(|options| self.smime_send_material(&sender, &draft, options))
+            .transpose()?;
         // Only what will be sent counts: regular attachments and the inline
         // images the body references. A reference without a row is dropped
         // from the sent body in `freeze`.
@@ -393,6 +418,7 @@ impl AccountService {
             scheduled_at,
             now,
             openpgp,
+            smime,
         })))
     }
 
@@ -976,6 +1002,7 @@ mod tests {
             client_mutation_id: id(),
             scheduled_at: None,
             openpgp: None,
+            smime: None,
         }
     }
 

@@ -1,4 +1,18 @@
 {
+  "smime": {
+    "status": "S/MIME security status",
+    "processing": "Verifying or decrypting S/MIME…",
+    "processingFailed": "S/MIME processing failed. The original message remains readable.",
+    "decrypted": "Decrypted in memory — not saved, searched, translated or sent to AI",
+    "unsigned": "Decrypted message has no signature",
+    "valid": "Valid signature from a trusted certificate",
+    "invalid": "Invalid signature — content may have been altered",
+    "expired": "Signature intact, but certificate is expired or not yet valid",
+    "untrusted": "Signature intact, but certificate chain is not trusted",
+    "invalidPurpose": "Certificate purpose or mailbox does not match",
+    "unsupported": "Unsupported or damaged CMS signature",
+    "signingTime": "Signing time"
+  },
   "attachmentsTotal": "{{size}} total",
   "hideFiles": "Collapse",
   "showFiles": "View all",

@@ -4108,8 +4108,10 @@ dependencies = [
  "image",
  "lettre",
  "mail-parser",
+ "mailx-smime-ffi",
  "native-tls",
  "oauth2",
+ "openssl",
  "percent-encoding",
  "pgp",
  "rand 0.8.8",
@@ -4119,6 +4121,7 @@ dependencies = [
  "rusqlite",
  "rustix",
  "rustls",
+ "rustls-native-certs",
  "rustls-platform-verifier",
  "schemars 1.2.3",
  "scraper",
@@ -4294,6 +4297,15 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "mailx-smime-ffi"
+version = "0.9.5"
+dependencies = [
+ "foreign-types 0.3.2",
+ "openssl",
+ "openssl-sys",
 ]
 
 [[package]]

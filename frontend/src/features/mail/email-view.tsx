@@ -33,6 +33,8 @@ import { BodyMenuActionsContext, type BodyMenuActions } from './body-context-men
 import { BodyDocument, BodySkeleton } from './body-document'
 import { DecryptedBody, OpenPgpNotice } from './openpgp/openpgp-panel'
 import { looksOpenPgp, toOpenPgpAttachmentSummaries, useOpenPgpMessage } from './openpgp/use-openpgp-message'
+import { looksSmime, useSmimeMessage } from './smime/use-smime-message'
+import { SignatureStatus, SmimeDecryptedBody, SmimeNotice } from './smime/smime-panel'
 import { ImageDetailsSlot } from './image-status'
 import { formatScheduledTime } from './format'
 import type { AddressActions } from './address-popover'
@@ -542,6 +544,9 @@ function EmailCardContent({
   // Decrypts in memory when the message is OpenPGP-encrypted; ordinary mail never asks.
   const openPgp = useOpenPgpMessage(props.client, email)
   const decrypted = openPgp.data?.status === 'decrypted' ? openPgp.data.message : null
+  // S/MIME plaintext is also transient and only requested for protected mail.
+  const smime = useSmimeMessage(props.client, email)
+  const smimeMessage = smime.data?.status === 'decrypted' ? smime.data.message : null
 
   useLayoutEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0
@@ -585,9 +590,9 @@ function EmailCardContent({
         <div className="flex flex-col gap-2 px-1">
           <h2
             className="text-base leading-snug font-semibold break-words select-text"
-            title={decrypted?.subject || props.translation?.subject ? summary.subject : undefined}
+            title={decrypted?.subject || smimeMessage?.subject || props.translation?.subject ? summary.subject : undefined}
           >
-            {decrypted?.subject ?? props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}
+            {decrypted?.subject ?? smimeMessage?.subject ?? props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}
           </h2>
           <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
             <ReaderTagChips
@@ -671,7 +676,17 @@ function EmailCardContent({
                       onMailto={props.onMailto}
                     />
                   )
-                  // A failing panel falls back to the original, still-encrypted body.
+                  // A failing panel falls back to the original protected body.
+                  if (smimeMessage) {
+                    return (
+                      <FailureBoundary area="smime" onFailure={report} resetKey={summary.id} fallback={() => body}>
+                        <div className="flex flex-col gap-2">
+                          <div className="px-4"><SignatureStatus signature={smimeMessage.signature} /></div>
+                          <SmimeDecryptedBody client={props.client} emailId={summary.id} text={smimeMessage.text} html={smimeMessage.html} attachments={smimeMessage.attachments} subject={smimeMessage.subject} />
+                        </div>
+                      </FailureBoundary>
+                    )
+                  }
                   if (decrypted) {
                     return (
                       <FailureBoundary area="openPgp" onFailure={report} resetKey={summary.id} fallback={() => body}>
@@ -681,6 +696,13 @@ function EmailCardContent({
                   }
                   return (
                     <>
+                      {looksSmime(email) && (
+                        <div className="px-4 empty:hidden">
+                          <FailureBoundary area="smime" onFailure={report} resetKey={summary.id}>
+                            <SmimeNotice query={smime} />
+                          </FailureBoundary>
+                        </div>
+                      )}
                       <div className="px-4 empty:hidden">
                         <FailureBoundary area="openPgp" onFailure={report} resetKey={summary.id}>
                           <OpenPgpNotice query={openPgp} kind={looksOpenPgp(email)} sender={summary.from.address} />

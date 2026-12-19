@@ -1,12 +1,83 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "bodyFetchFailed" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "protocol" | "folderUnavailable" | "folderAlreadyExists" | "folderRejected" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncRecoveryKeyInvalid" | "syncRecoveryKeyVaultMismatch" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncResourceNotFound" | "syncDirectoryMissing" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "openPgpNoKeys" | "openPgpKeyTooLarge" | "openPgpPassphraseRequired" | "openPgpWrongPassphrase" | "openPgpNoSecretKey" | "openPgpDecryptFailed" | "openPgpLookupFailed" | "openPgpRecipientKeyMissing" | "openPgpSenderKeyMissing" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "bodyFetchFailed" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "protocol" | "folderUnavailable" | "folderAlreadyExists" | "folderRejected" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncRecoveryKeyInvalid" | "syncRecoveryKeyVaultMismatch" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncResourceNotFound" | "syncDirectoryMissing" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "smimeFailed" | "smimeWrongPassword" | "smimeCertificateInvalid" | "smimeRecipientCertificateMissing" | "smimePrivateKeyMissing" | "openPgpNoKeys" | "openPgpKeyTooLarge" | "openPgpPassphraseRequired" | "openPgpWrongPassphrase" | "openPgpNoSecretKey" | "openPgpDecryptFailed" | "openPgpLookupFailed" | "openPgpRecipientKeyMissing" | "openPgpSenderKeyMissing" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
 export type AppError = { code: ErrorCode, message: string, field: string | null,
 /**
  * Affected item count for confirmation guards (such as authoritative mail count).
  */
 affectedCount?: number, };
+
+export type SmimeCredentialFormat = "pem" | "der" | "pfx";
+
+export type SmimeSendMode = "sign" | "encrypt" | "signAndEncrypt";
+
+export type SmimeDigest = "sha256" | "sha384" | "sha512";
+
+export type SmimeCipher = "aes128Cbc" | "aes256Cbc";
+
+export type SmimeSendOptions = { mode: SmimeSendMode,
+/**
+ * Personal certificate and private key used to sign and to make the Sent
+ * copy readable when encrypting.
+ */
+identityId: string, digest: SmimeDigest, cipher: SmimeCipher, };
+
+export type SmimeKeySource = { name: string, format: SmimeCredentialFormat,
+/**
+ * PEM certificate chain, DER certificate, or the complete PFX archive.
+ */
+certificateBase64: string,
+/**
+ * Optional PEM/DER private key. Leave absent for public certificates/PFX.
+ */
+privateKeyBase64?: string,
+/**
+ * Import-only password for PFX or an encrypted PEM key. Never persisted.
+ */
+password: string | null,
+/**
+ * Treat this certificate as a trust anchor rather than an identity.
+ */
+trustCa: boolean, };
+
+export type ImportSmimeCertificateRequest = { source: SmimeKeySource, };
+
+export type SmimeCertificateInfo = { id: string, name: string, fingerprintSha256: string, subject: string, issuer: string, notBefore: string, notAfter: string, emailAddresses: Array<string>, hasPrivateKey: boolean, trustCa: boolean, canSign: boolean, canEncrypt: boolean, importedAt: string, };
+
+export type SmimeCertificate = { certificate: SmimeCertificateInfo,
+/**
+ * PEM certificate chain, safe to export (never includes a private key).
+ */
+pemChain: string, };
+
+export type SmimeComposeStatus = { senderIdentityId: string | null, recipients: Array<SmimeRecipientStatus>, };
+
+export type SmimeRecipientStatus = { address: string, certificateId: string | null, canEncrypt: boolean, };
+
+export type SmimeSignatureInfo = { fingerprintSha256: string, subject: string, issuer: string, emailAddresses: Array<string>, signingTime: string | null, digestAlgorithm: string, };
+
+export type SmimeSignatureStatus = { "status": "unsigned" } | { "status": "valid", signer: SmimeSignatureInfo, } | { "status": "expired", signer: SmimeSignatureInfo, } | { "status": "untrusted", signer: SmimeSignatureInfo, } | { "status": "invalidPurpose", signer: SmimeSignatureInfo, } | { "status": "invalid" } | { "status": "unsupported" };
+
+export type SmimeDecryptedAttachment = { fileName: string | null, mimeType: string,
+/**
+ * Transfer-decoded bytes; the host must discard these with the transient result.
+ */
+contentBase64: string, };
+
+export type SmimeDecryptedMessage = {
+/**
+ * Complete decrypted RFC 5322 message. Held in memory by the host only.
+ */
+rawMimeBase64: string, subject: string | null, text: string,
+/**
+ * Sanitized HTML for an isolated, script-free view; remote images removed.
+ */
+html: string | null, attachments: Array<SmimeDecryptedAttachment>, attachmentCount: number, signature: SmimeSignatureStatus, };
+
+export type SmimeMessageResult = { "status": "notSmime" } | { "status": "signed", signature: SmimeSignatureStatus, } | { "status": "decrypted", message: SmimeDecryptedMessage, };
+
+export type SmimeFailure = { "kind": "certificateMissing" } | { "kind": "privateKeyMissing" } | { "kind": "privateKeyMismatch" } | { "kind": "wrongPassword" } | { "kind": "certificateExpired" } | { "kind": "certificateUntrusted" } | { "kind": "certificateInvalid" } | { "kind": "recipientCertificateMissing", address: string, } | { "kind": "decryptFailed" } | { "kind": "signatureInvalid" } | { "kind": "unsupportedAlgorithm" } | { "kind": "invalidMime" };
 
 export type StartupStatus = { "state": "initializing", revision: number, } | { "state": "ready", revision: number, } | { "state": "failed", revision: number, error: AppError, canRetry: boolean, };
 
@@ -2323,7 +2394,11 @@ scheduledAt?: string,
  * Sign and/or encrypt with OpenPGP (docs/architecture/openpgp.md).
  * Absent sends the message as composed.
  */
-openpgp?: OpenPgpSendOptions, };
+openpgp?: OpenPgpSendOptions,
+/**
+ * Optional S/MIME protection (RFC 5751). Mutually exclusive with OpenPGP.
+ */
+smime?: SmimeSendOptions, };
 
 export type ResolveUnknownRequest = { id: string, resolution: UnknownResolution, clientMutationId: string, };
 
@@ -2749,7 +2824,7 @@ export type CachedEmailActionItems = { items: Array<DetectedActionItem>,
  */
 updatedAt: string, };
 
-export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard" | "e2eeSync" | "openPgp";
+export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard" | "e2eeSync" | "openPgp" | "smime";
 
 export type StartRun = { kind: RunKind, };
 

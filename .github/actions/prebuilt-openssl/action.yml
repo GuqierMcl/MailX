@@ -1,0 +1,88 @@
+name: Reuse prebuilt OpenSSL
+description: >-
+  Restore a cached vendored OpenSSL install prefix for this platform and export
+  OPENSSL_* so openssl-sys skips the multi-minute C build. Falls back silently to
+  the normal vendored build when no matching prefix is cached.
+
+inputs:
+  platform:
+    description: >-
+      Platform id, e.g. linux-x64-gnu / macos-arm64 / windows-x64-msvc.
+      Leave empty to auto-detect from RUNNER_OS/RUNNER_ARCH.
+    required: false
+    default: ''
+  mode:
+    description: >-
+      `restore` (CI jobs: read the shared cache only) or `build` (warm-up job:
+      build on a miss and save the prefix for everyone else).
+    required: false
+    default: restore
+  target-dir:
+    description: Cargo target directory to capture the prefix from in build mode.
+    required: false
+    default: target
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve platform and cache key
+      id: meta
+      shell: bash
+      run: |
+        platform="${{ inputs.platform }}"
+        if [ -z "$platform" ]; then
+          platform=$(bash scripts/prebuilt-openssl.sh detect-platform)
+        fi
+        key=$(bash scripts/prebuilt-openssl.sh key "$platform")
+        dir=$(bash scripts/prebuilt-openssl.sh cache-dir "$platform")
+        echo "platform=$platform" >> "$GITHUB_OUTPUT"
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        echo "Prebuilt OpenSSL: platform=$platform key=$key"
+
+    - name: Restore cached prefix (CI)
+      id: cache
+      if: inputs.mode == 'restore'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.meta.outputs.dir }}
+        key: ${{ steps.meta.outputs.key }}
+
+    - name: Restore or build prefix (warm-up)
+      id: cache-rw
+      if: inputs.mode == 'build'
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.meta.outputs.dir }}
+        key: ${{ steps.meta.outputs.key }}
+
+    - name: Build vendored OpenSSL on cache miss
+      if: inputs.mode == 'build' && steps.cache-rw.outputs.cache-hit != 'true'
+      shell: bash
+      run: cargo build -p mailx-smime-ffi --locked
+
+    - name: Capture and verify prefix on cache miss
+      if: inputs.mode == 'build' && steps.cache-rw.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        bash scripts/prebuilt-openssl.sh capture \
+          "${{ steps.meta.outputs.platform }}" \
+          "${{ inputs.target-dir }}" \
+          "${{ steps.meta.outputs.dir }}"
+
+    - name: Export prebuilt OpenSSL env
+      id: activate
+      shell: bash
+      run: |
+        hit="${{ steps.cache.outputs.cache-hit }}"
+        if [ "$hit" != 'true' ]; then
+          hit="${{ steps.cache-rw.outputs.cache-hit }}"
+        fi
+        if [ "$hit" = 'true' ]; then
+          bash scripts/prebuilt-openssl.sh export "${{ steps.meta.outputs.dir }}" >> "$GITHUB_ENV"
+          echo "active=true" >> "$GITHUB_OUTPUT"
+          echo "Using cached OpenSSL prefix; openssl-sys vendored C build skipped."
+        else
+          echo "active=false" >> "$GITHUB_OUTPUT"
+          echo "No cached OpenSSL prefix; falling back to the normal vendored build."
+        fi

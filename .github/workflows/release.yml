@@ -140,6 +140,13 @@ jobs:
         with:
           # Separate Ubuntu 22.04 container builds from host Ubuntu 24.04 caches.
           key: ${{ runner.os == 'Linux' && format('{0}-ubuntu-22.04', matrix.os) || matrix.os }}
+      # Reuse the prebuilt OpenSSL prefix so openssl-sys skips its C build. For
+      # Linux the env is forwarded into the builder container by
+      # build-linux-installers.sh; Windows/macOS consume it directly.
+      - name: Reuse prebuilt OpenSSL
+        uses: ./.github/actions/prebuilt-openssl
+        with:
+          mode: restore
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json

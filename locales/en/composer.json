@@ -1,4 +1,18 @@
 {
+  "smime": {
+    "off": "Off",
+    "sign": "Sign",
+    "encrypt": "Encrypt",
+    "signAndEncrypt": "Sign and encrypt",
+    "menu": "S/MIME: {{state}}",
+    "digest": "Signature digest",
+    "cipher": "Content cipher",
+    "hint": "S/MIME uses local X.509 certificates. Encrypted mail includes your certificate so your Sent copy stays readable.",
+    "missing": "No encryption certificate for: {{addresses}}. Send is blocked; plaintext fallback is not allowed.",
+    "blocked": "S/MIME certificates are incomplete. The message was not sent.",
+    "noIdentity": "This sender has no usable S/MIME signing identity. Import its certificate and private key first.",
+    "statusFailed": "Could not check S/MIME certificate status. Try again."
+  },
   "action": {
     "retry": "Retry",
     "cancel": "Cancel",

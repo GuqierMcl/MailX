@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "host-rpc", "desktop", "mcp-server", "mcp-bridge", "mobile-ffi", "server"]
+members = ["core", "crates/smime-ffi", "host-rpc", "desktop", "mcp-server", "mcp-bridge", "mobile-ffi", "server"]
 resolver = "3"
 
 [workspace.package]

@@ -20,6 +20,11 @@ import type {
   OpenPgpMessageResult,
   OpenPgpState,
   SetOpenPgpSenderKeyRequest,
+  ImportSmimeCertificateRequest,
+  SmimeCertificate,
+  SmimeCertificateInfo,
+  SmimeComposeStatus,
+  SmimeMessageResult,
   ActionItemStatus,
   AiCatalog,
   AiConsent,
@@ -755,6 +760,15 @@ export interface MailxClient {
   saveOpenPgpAttachment(emailId: string, index: number, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Main window. Prepares the decrypted HTML of a PGP/MIME message for the isolated body view. */
   prepareOpenPgpBody(emailId: string): Promise<{ documentToken: string }>
+  /** Main window. Locally stored S/MIME certificate metadata. */
+  smimeState(): Promise<SmimeCertificateInfo[]>
+  importSmimeCertificate(request: ImportSmimeCertificateRequest): Promise<SmimeCertificateInfo>
+  deleteSmimeCertificate(id: string, confirmPrivateKey: boolean): Promise<null>
+  exportSmimeCertificate(id: string): Promise<SmimeCertificate>
+  /** Both windows. Checks the sender identity and recipient certificates. */
+  smimeComposeStatus(request: { accountId: string; senderAddress?: string | null; recipients: string[] }): Promise<SmimeComposeStatus>
+  /** Main window. Verifies/decrypts in memory; the original message stays readable on failure. */
+  processSmimeMessage(emailId: string): Promise<SmimeMessageResult>
   /** Main window. Generates a key for one of the user's addresses; it becomes the personal key when the address has none. */
   generateOpenPgpKey(request: GenerateOpenPgpKeyRequest): Promise<OpenPgpGenerateResult>
   /** Main window. Moves the expiry of a key whose secret key is stored. */
