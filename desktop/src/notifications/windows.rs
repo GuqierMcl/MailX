@@ -10,6 +10,7 @@
 //! for this launch; a cold launch for open starts MailX normally.
 
 use std::{
+    fs,
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -31,6 +32,8 @@ const GROUP: &str = "mailx-verification-codes";
 const UNDO_GROUP: &str = "mailx-verification-code-undo";
 /// Ordinary notifications: new mail, send results and the settings sample.
 const MAIL_GROUP: &str = "mailx-mail";
+const NOTIFICATION_ICON_FILE: &str = "notification-icon.png";
+const NOTIFICATION_ICON_PNG: &[u8] = include_bytes!("../../icons/128x128@2x.png");
 
 struct Native {
     scheme: String,
@@ -60,7 +63,9 @@ pub(super) fn setup(app: &AppHandle, handler: CodeActionHandler) -> Result<(), (
     open.set_value("", &command).map_err(|_| ())?;
 
     // The installed app already has an AUMID shortcut. Register its display
-    // name too, so an isolated developer executable has its own attribution.
+    // name and icon too, so Windows shows MailX's tile next to toasts instead
+    // of a blank icon (including isolated developer executables that have no
+    // shortcut). Failure to write the icon leaves notifications working.
     let (identity, _) = classes
         .create_subkey(format!(r"Software\Classes\AppUserModelId\{identifier}"))
         .map_err(|_| ())?;
@@ -70,6 +75,12 @@ pub(super) fn setup(app: &AppHandle, handler: CodeActionHandler) -> Result<(), (
             &app.config().product_name.as_deref().unwrap_or("MailX"),
         )
         .map_err(|_| ())?;
+    if let Ok(local_data_dir) = app.path().app_local_data_dir()
+        && let Some(icon_path) = ensure_notification_icon(&local_data_dir, NOTIFICATION_ICON_PNG)
+    {
+        let _ = identity.set_value("IconUri", &icon_path);
+        let _ = identity.set_value("IconBackgroundColor", &"0");
+    }
 
     let app_id = HSTRING::from(identifier);
     // Only this feature's group is removed. Ordinary mail notifications keep
@@ -247,6 +258,24 @@ pub(super) fn show_plain(
     ToastNotificationManager::CreateToastNotifierWithId(&native.app_id)
         .and_then(|notifier| notifier.Show(&toast))
         .map_err(|_| ())
+}
+
+fn ensure_notification_icon(dir: &Path, icon_bytes: &[u8]) -> Option<String> {
+    fs::create_dir_all(dir).ok()?;
+    let target = dir.join(NOTIFICATION_ICON_FILE);
+    if fs::read(&target).ok().as_deref() != Some(icon_bytes) {
+        let temp = dir.join(format!("{NOTIFICATION_ICON_FILE}.{}.tmp", Uuid::new_v4()));
+        if fs::write(&temp, icon_bytes).is_err() {
+            let _ = fs::remove_file(&temp);
+            return None;
+        }
+        if fs::rename(&temp, &target).is_err() {
+            let _ = fs::remove_file(&temp);
+            return None;
+        }
+    }
+    let path = dunce::simplified(&target).to_str()?;
+    (!path.is_empty() && !path.contains(['\r', '\n'])).then(|| path.to_owned())
 }
 
 fn scheme(identifier: &str) -> Option<String> {
@@ -446,5 +475,35 @@ mod tests {
         assert!(xml.contains(&format!("undo/{TOKEN}")));
         assert!(xml.contains(&format!("open/{TOKEN}")));
         assert!(!xml.contains("copy/"));
+    }
+
+    #[test]
+    fn notification_icon_is_written_atomically_updated_and_reused() {
+        assert!(NOTIFICATION_ICON_PNG.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = ensure_notification_icon(dir.path(), NOTIFICATION_ICON_PNG).unwrap();
+        assert!(!path.starts_with(r"\\?\"));
+        assert!(path.ends_with(NOTIFICATION_ICON_FILE));
+        let target = Path::new(&path);
+        assert_eq!(fs::read(target).unwrap(), NOTIFICATION_ICON_PNG);
+
+        // Stale contents are replaced cleanly with no leftover temp files.
+        fs::write(target, b"stale").unwrap();
+        assert_eq!(
+            ensure_notification_icon(dir.path(), NOTIFICATION_ICON_PNG).as_deref(),
+            Some(path.as_str())
+        );
+        assert_eq!(fs::read(target).unwrap(), NOTIFICATION_ICON_PNG);
+
+        // Identical contents succeed without leaving any temp files behind.
+        assert_eq!(
+            ensure_notification_icon(dir.path(), NOTIFICATION_ICON_PNG).as_deref(),
+            Some(path.as_str())
+        );
+        let names = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, [NOTIFICATION_ICON_FILE]);
     }
 }
