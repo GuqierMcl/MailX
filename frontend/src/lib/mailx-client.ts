@@ -611,6 +611,13 @@ export interface MailxClient {
    * preview are ignored.
    */
   requestPreviews(emailIds: string[]): Promise<void>
+  /**
+   * Hints that this message's body, or one next to it, is likely to be opened
+   * soon, so the core may open the mail connection ahead of time. Returns at
+   * once and downloads nothing; the core decides whether a connection is
+   * needed and ignores ids it cannot use.
+   */
+  warmBodySession(emailId: string): Promise<void>
   onEmailPreviews(listener: (previews: EmailPreviews) => void): () => void
   /** Throttled byte progress of an active foreground or full body download. */
   onBodyDownloadProgress?(listener: (progress: BodyDownloadProgress) => void): () => void

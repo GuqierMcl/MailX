@@ -1981,6 +1981,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       })),
     onSyncState: () => () => undefined,
     onResync: () => () => undefined,
+    // The mock has no mail connections to open ahead of time.
+    async warmBodySession() {},
     async requestPreviews(emailIds) {
       const wanted = emails.filter((email) => emailIds.includes(email.summary.id) && email.summary.previewState === 'missing')
       if (!wanted.length) return

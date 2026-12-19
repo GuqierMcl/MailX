@@ -91,6 +91,7 @@ fn main() {
             "emails_copy_verification_code",
             "emails_undo_verification_code_delete",
             "emails_request_previews",
+            "emails_warm_body_session",
             "emails_prepare_body",
             "emails_release_body",
             "emails_body_delivered",
