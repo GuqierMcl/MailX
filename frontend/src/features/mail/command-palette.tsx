@@ -174,7 +174,8 @@ function PaletteBody({
   const assistant = useAssistantUsable(client)
   const updateAppearance = useUpdateAppearance(client)
   const updateMailSettings = useUpdateMailSettings(client)
-  const focusedInboxEnabled = settings.data?.settings.mail.focusedInbox ?? true
+  const inboxView = settings.data?.settings.mail.inboxView ?? 'focused'
+  const focusedInboxEnabled = inboxView === 'focused'
   const theme = settings.data?.settings.appearance.theme
   const appearance = settings.data?.settings.appearance
   const weekStartsOn = appearance?.weekStartsOn ?? 'monday'
@@ -406,7 +407,7 @@ function PaletteBody({
       title: focusedInboxEnabled ? t('mail:switchToClassicInboxCommand') : t('mail:switchToFocusedInboxCommand'),
       keywords: 'focused inbox simple classic category 聚焦 收件箱 简洁 经典 列表 分类',
       icon: InboxIcon,
-      run: () => updateMailSettings.mutate({ focusedInbox: !focusedInboxEnabled }),
+      run: () => updateMailSettings.mutate({ inboxView: focusedInboxEnabled ? 'simple' : 'focused' }),
     }] : []),
     { id: 'cmd:settings', title: t('mail:openSettings'), keywords: 'settings 偏好', icon: Settings01Icon, run: () => onOpenSettings({ section: 'general' }) },
     ...updateCommand,

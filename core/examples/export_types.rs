@@ -203,6 +203,7 @@ fn main() {
         NetworkTestFailureKind,
         NetworkTestStepResult,
         NetworkRouteTestResult,
+        InboxView,
         SwipeAction,
         MailSettings,
         MailProfile,

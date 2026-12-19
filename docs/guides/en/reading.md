@@ -9,7 +9,7 @@ Once your mailboxes are added, MailX syncs your recent mail and brings everythin
 
 **Now**, at the top of the sidebar, gives you a quick overview of your day: anything that needs attention, local drafts, verification codes from the last 15 minutes, new mail and recent activity. Everything on this page is worked out on your computer and never sent anywhere.
 
-- Click any item to jump straight to that email or draft; hover over an unread row to star, mark read or archive in place, or use the per-account unread pills to jump directly into an account's inbox. When Focused Inbox is enabled, unread rows prioritize main-list mail alongside clickable **Notifications** and **Newsletters** unread pills.
+- Click any item to jump straight to that email or draft; hover over an unread row to star, mark read or archive in place, or use the per-account unread pills to jump directly into an account's inbox. When using Focused List, unread rows prioritize main-list mail alongside clickable **Notifications** and **Newsletters** unread pills.
 - Click **···** at the right of a section's title to **Hide for today** (it comes back automatically when there is something new) or **Don't show again**.
 - Under **Settings → Now**, choose or preview the backdrop's ambient scene (Classic fine-line scenes that follow the time of day, or Seasonal minimalist scenes that adapt locally to your time zone's holidays, solar terms, and seasons, with static-only and off options; the backdrop's motion pauses to save power while the window is minimized or you are using another app), turn hidden sections back on, or switch the order from Automatic to Fixed and drag sections into the order you prefer.
 - Prefer to open straight into your inbox? Change it under **Settings → General → Open at startup**.
@@ -52,12 +52,12 @@ From the main window, press **Ctrl+K** (**⌘K** on Mac), type the full command 
 
 Local folders can be opened from any profile. Your accounts keep syncing and sending queued mail in the background, and alerts follow your existing notification settings. Opening an alert for another account switches the view to **All Accounts**. In a custom profile, the assistant can still use all accounts you've authorized for it.
 
-## Focused Inbox and smart categories
+## Inbox views and smart categories
 
 MailX automatically sorts incoming Inbox mail into **Personal**, **Notifications**, and **Newsletters** completely locally on your computer, without uploading anything.
 
-- **Switch modes anytime**: in the unified Inbox or an account's Inbox, click the header title (**Inbox ▾**) to switch between **Focused Inbox** (default) and **Simple list**. You can also toggle it in **Settings → Mail → Receiving** or via `Cmd/Ctrl + K`.
-- **Important mail stays in the main list**: in Focused Inbox, **Notifications** and **Newsletters** fold into at most two summary rows ordered by their newest arrival, while the following messages always remain directly in the main list without being double-counted:
+- **Switch modes anytime**: in the unified Inbox or an account's Inbox, click the header title (**Inbox ▾**) to preview and switch between **Focused List** (default) and **Simple List**. You can also click the gear button in the popover to open **Settings → Mail → Receiving**, or switch via `Cmd/Ctrl + K`.
+- **Important mail stays in the main list**: in Focused List, **Notifications** and **Newsletters** fold into at most two summary rows ordered by their newest arrival, while the following messages always remain directly in the main list without being double-counted:
   - **Personal** messages;
   - Messages from senders marked **Show in main list** or **Priority sender**;
   - Awakened **Snoozed** reminders awaiting attention;
@@ -104,7 +104,7 @@ Hover over a message (or right-click it) for quick actions:
 - **Bulk actions**: click a sender's avatar, click **Select** above the list, press `Cmd/Ctrl + A` to select all in the current list, or `Cmd/Ctrl`-click / `Shift`-click to pick up to 500 messages at once, then mark read, star, tag, archive, snooze, move or delete them together.
 
 :::note
-**Focused Inbox category rules**, **Local tags**, **Archive**, **Snooze**, **Group mail from this contact**, **Priority senders**, and **Local sender blocking** apply on this computer only and do not move or alter messages in webmail or other apps.
+**Focused List category rules**, **Local tags**, **Archive**, **Snooze**, **Group mail from this contact**, **Priority senders**, and **Local sender blocking** apply on this computer only and do not move or alter messages in webmail or other apps.
 :::
 
 ## One-click verification codes

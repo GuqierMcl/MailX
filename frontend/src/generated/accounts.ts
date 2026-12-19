@@ -1388,6 +1388,8 @@ httpStatus: number | null, };
 
 export type NetworkRouteTestResult = { ok: boolean, targetHost: string, targetPort: number, checkedSystemProxy: boolean, detectedSystemProxy: DetectedSystemProxy | null, steps: Array<NetworkTestStepResult>, };
 
+export type InboxView = "focused" | "simple";
+
 export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 
 export type MailSettings = {
@@ -1430,9 +1432,9 @@ autoMarkAsRead: boolean,
  */
 markReadOnArchiveOrDelete: boolean,
 /**
- * Fold Notifications and Newsletters into summary rows in Inbox views.
+ * Inbox list presentation mode (`focused`, `simple`).
  */
-focusedInbox?: boolean,
+inboxView?: InboxView,
 /**
  * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
  */
