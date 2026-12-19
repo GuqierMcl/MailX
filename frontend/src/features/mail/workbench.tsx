@@ -239,7 +239,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // another card inside the open thread keeps the same `sessionId` so mounted
   // card iframes never remount.
   const threadSessionSeq = useRef(0)
-  const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string } | null>(null)
+  const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string; preferEntry?: boolean } | null>(null)
   const anchorId = threadSession?.anchorId ?? null
   const [threadMode, setThreadMode] = useState<ThreadMode>('thread')
   const savedThreadStates = useRef(new Map<number, SavedThreadUiState>())
@@ -1324,7 +1324,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         const nextSession = ++threadSessionSeq.current
         savedThreadStates.current.clear()
         lostInSession.current.clear()
-        setThreadSession({ sessionId: nextSession, anchorId: emailId, entryId: emailId })
+        setThreadSession({ sessionId: nextSession, anchorId: emailId, entryId: emailId, preferEntry: true })
         exitSelection()
       })
       // Prefetch an explicitly opened message during startup, then apply the saved
@@ -1768,14 +1768,19 @@ export function Workbench({ client }: { client: MailxClient }) {
     unblockSender,
   ])
   // Every way of opening a message (list click, search result, notification) shows the reader.
-  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction) => {
+  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction, options?: { preferEntry?: boolean }) => {
     leaveInlineFor()
     keepListed(email.id)
     setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId), swipeAction })
     const nextSession = ++threadSessionSeq.current
     savedThreadStates.current.clear()
     lostInSession.current.clear()
-    setThreadSession({ sessionId: nextSession, anchorId: email.id, entryId: email.id })
+    setThreadSession({
+      sessionId: nextSession,
+      anchorId: email.id,
+      entryId: email.id,
+      preferEntry: options?.preferEntry ?? hasActiveSearch,
+    })
     if (readerCollapsed && !singleReading) setReaderCollapsed(false)
     // Opening a message (from search or the palette) ends picking, so the reader can show it.
     exitSelection()
@@ -2719,7 +2724,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               setSlide(null)
             }
             setSearch(next)
-            openEmail(email)
+            openEmail(email, undefined, { preferEntry: true })
           }}
           onCompose={() => void compose.compose()}
           onAskAi={askAi}
