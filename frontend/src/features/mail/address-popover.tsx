@@ -175,36 +175,30 @@ export function AddressChip({
   useTranslation()
   const [open, setOpen] = useState(false)
   const trimmedAddress = address.address.trim()
-  const title = formattedAddress(address)
 
   if (!trimmedAddress) {
     return <PlainAddress address={address} label={label} className={className} />
   }
 
   const name = address.name?.trim()
+  const title = name && name !== trimmedAddress ? formattedAddress(address) : trimmedAddress
+  const wrapClass = 'break-words [overflow-wrap:anywhere]'
+  const senderNameClass = cn('block max-w-full text-sm leading-snug font-bold', wrapClass)
+  const senderAddressClass = cn('block max-w-full text-xs leading-snug font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70', wrapClass)
+  const displayName = label !== undefined
+    ? label
+    : name && name !== trimmedAddress
+      ? name
+      : trimmedAddress
   const triggerContent = variant === 'sender'
-    ? label !== undefined
-      ? (
-        <span className="truncate font-bold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
-          {label}
+    ? (
+      <>
+        <span className={cn(senderNameClass, 'text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400')}>
+          {displayName}
         </span>
-      )
-      : name
-        ? (
-          <>
-            <span className="max-w-full shrink-0 truncate font-bold text-foreground">
-              {name}
-            </span>
-            <span className="ml-1.5 min-w-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
-              {trimmedAddress}
-            </span>
-          </>
-        )
-        : (
-          <span className="max-w-full truncate font-bold text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
-            {trimmedAddress}
-          </span>
-        )
+        <span className={senderAddressClass}>{trimmedAddress}</span>
+      </>
+    )
     : label !== undefined
       ? <span className="break-words font-semibold">{label}</span>
       : name
@@ -229,7 +223,7 @@ export function AddressChip({
         title={title || undefined}
         className={cn(
           variant === 'sender'
-            ? 'group/address inline-flex max-w-full min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
+            ? 'group/address flex min-w-0 cursor-pointer flex-col items-start gap-0.5 rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
             : 'inline cursor-pointer rounded px-1 py-0.5 -mx-1 -my-0.5 text-left text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:bg-blue-500/8 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12 data-popup-open:underline dark:text-blue-400 dark:decoration-blue-400/70',
           className,
         )}

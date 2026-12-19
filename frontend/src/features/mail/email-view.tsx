@@ -355,7 +355,7 @@ export function EmailView({
     }
     if (loading) {
       return showSkeleton ? (
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-4" role="status" aria-label={t('mail:loadingMail')}>
+        <div className="flex w-full flex-col gap-3 p-4" role="status" aria-label={t('mail:loadingMail')}>
           <Skeleton className="h-6 w-2/3" />
           <Skeleton className="h-4 w-1/3" />
           <Skeleton className="h-40 w-full rounded-xl" />
@@ -549,7 +549,7 @@ function EmailCardContent({
 
   return (
     <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-1 pb-6">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
+      <div className="mx-auto flex w-full flex-col gap-3">
         <BlockedBannerSlot summary={summary} actions={props.addressActions} report={report} className="mx-0" />
         {error && <ErrorNotice message={error} />}
         {summary.snoozedUntil && (
@@ -768,7 +768,7 @@ function Body({
     )
   }
   return (
-    <div className="flex flex-col gap-2">
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-2">
       {body.truncated && <div className="px-4"><Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert></div>}
       {body.hasHtml ? (
         <BodyDocument

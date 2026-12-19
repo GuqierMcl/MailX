@@ -250,6 +250,46 @@ describe('reader address chips and popovers', () => {
     }
   })
 
+  it('always renders name and address on separate lines, using the address in the name line when the display name is absent or equals the address', () => {
+    const client = testClient([account])
+    const renderView = (from: MailAddress) => (
+      <TooltipProvider>
+        <EmailView
+          client={client}
+          email={makeDetail(makeSummary({ from }))}
+          accounts={[account]}
+          folders={[inbox]}
+          loading={false}
+          error={null}
+          downloading={false}
+          onDownload={vi.fn()}
+          onFlag={vi.fn()}
+          onClose={vi.fn()}
+          onRespond={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    const lines = (button: HTMLElement) => Array.from(button.children).map((child) => child.textContent)
+    const { rerender } = render(renderView(ALICE))
+    expect(lines(screen.getByRole('button', { name: 'Alice <alice@example.com>' }))).toEqual([
+      'Alice',
+      'alice@example.com',
+    ])
+
+    const addressOnly: MailAddress = { name: null, address: 'liangchao5.xj@chinatelecom.cn' }
+    rerender(renderView(addressOnly))
+    expect(lines(screen.getByRole('button', { name: addressOnly.address }))).toEqual([
+      addressOnly.address,
+      addressOnly.address,
+    ])
+
+    rerender(renderView({ name: addressOnly.address, address: addressOnly.address }))
+    expect(lines(screen.getByRole('button', { name: addressOnly.address }))).toEqual([
+      addressOnly.address,
+      addressOnly.address,
+    ])
+  })
+
   it('activates inactive ConversationView card on compact sender click and exposes expanded From/To/Cc/Reply-To chips', async () => {
     const client = testClient([account])
     const m1 = makeSummary({ id: 'm1', receivedAt: '2026-10-18T08:00:00.000Z' })
