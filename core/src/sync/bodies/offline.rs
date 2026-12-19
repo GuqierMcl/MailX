@@ -155,6 +155,13 @@ fn build_folder_status(
     }
 }
 
+#[derive(Default)]
+struct OfflineRuntimeSnapshot {
+    pauses: HashMap<String, Option<OfflinePauseReason>>,
+    one_shot: HashMap<String, HashSet<String>>,
+    window: OfflineWindow,
+}
+
 impl BodyManager {
     /// Wakes the account's offline queue (or starts it) after a preference
     /// change, a folder change, or newly synced headers. Cheap when no folder
@@ -368,16 +375,9 @@ impl BodyManager {
         }
     }
 
-    fn offline_runtime_snapshot(
-        &self,
-        account_filter: Option<&str>,
-    ) -> (
-        HashMap<String, Option<OfflinePauseReason>>,
-        HashMap<String, HashSet<String>>,
-        OfflineWindow,
-    ) {
+    fn offline_runtime_snapshot(&self, account_filter: Option<&str>) -> OfflineRuntimeSnapshot {
         let Ok(flights) = self.shared.flights.lock() else {
-            return (HashMap::new(), HashMap::new(), OfflineWindow::Off);
+            return OfflineRuntimeSnapshot::default();
         };
         let pauses = flights
             .offline_workers
@@ -400,7 +400,11 @@ impl BodyManager {
                 .or_default()
                 .extend(set.iter().cloned());
         }
-        (pauses, one_shot, flights.offline_window)
+        OfflineRuntimeSnapshot {
+            pauses,
+            one_shot,
+            window: flights.offline_window,
+        }
     }
 
     fn record_offline_cached_id(&self, account_id: &str, message_id: &str) {
@@ -425,7 +429,11 @@ impl BodyManager {
         &self,
         account_filter: Option<&str>,
     ) -> Result<Vec<FolderOfflineStatus>, AppError> {
-        let (pauses, one_shot, window) = self.offline_runtime_snapshot(account_filter);
+        let OfflineRuntimeSnapshot {
+            pauses,
+            one_shot,
+            window,
+        } = self.offline_runtime_snapshot(account_filter);
         let cutoff = window.cutoff_rfc3339(chrono::Utc::now());
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let filter = account_filter.map(str::to_owned);

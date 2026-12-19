@@ -369,23 +369,34 @@ impl Storage {
              HAVING total - done - failed > 0
              ORDER BY f.account_id, (f.role = 'inbox') DESC, (f.role = 'sent') DESC, f.name, f.id",
         )?;
-        let rows: Vec<(String, String, String, String, i64, i64, i64, i64, i64)> = stmt
+        struct WindowActiveRow {
+            folder_id: String,
+            account_id: String,
+            attributes: String,
+            raw_role: String,
+            total: i64,
+            done: i64,
+            failed: i64,
+            bytes: i64,
+            estimated_bytes: i64,
+        }
+        let rows: Vec<WindowActiveRow> = stmt
             .query_map(params![account_id, cutoff_after], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                ))
+                Ok(WindowActiveRow {
+                    folder_id: row.get(0)?,
+                    account_id: row.get(1)?,
+                    attributes: row.get(2)?,
+                    raw_role: row.get(3)?,
+                    total: row.get(4)?,
+                    done: row.get(5)?,
+                    failed: row.get(6)?,
+                    bytes: row.get(7)?,
+                    estimated_bytes: row.get(8)?,
+                })
             })?
             .collect::<Result<_, _>>()?;
         let mut out = Vec::new();
-        for (
+        for WindowActiveRow {
             folder_id,
             account_id,
             attributes,
@@ -395,7 +406,7 @@ impl Storage {
             failed,
             bytes,
             estimated_bytes,
-        ) in rows
+        } in rows
         {
             if !is_offline_folder(&self.db, &account_id, &attributes)? {
                 continue;

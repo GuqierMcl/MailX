@@ -435,7 +435,7 @@ describe('settings dialog', () => {
   it('lets the user configure the global default history sync window', async () => {
     const client = testClient()
     renderDialog(client, { section: 'receiving' })
-    const select = await screen.findByRole('combobox', { name: '默认同步范围' })
+    const select = await screen.findByRole('combobox', { name: '邮件列表同步范围' })
     expect(select).toHaveTextContent('最近 30 天')
     await userEvent.click(select)
     await userEvent.click(await screen.findByRole('option', { name: '最近 90 天' }))
