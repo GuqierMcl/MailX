@@ -352,7 +352,8 @@
     "moveToBcc": "Move to Bcc",
     "copy": "Copy address",
     "removeShort": "Remove",
-    "groupSuggestion": "Group · {{count}} people"
+    "groupSuggestion_one": "Group · {{count}} person",
+    "groupSuggestion_other": "Group · {{count}} people"
   },
   "inlineImage": {
     "missing": "Image missing"

@@ -5,6 +5,7 @@ import { t } from '@/i18n'
 import type { RecentAttachment } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { displayName } from '@/features/mail/format'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { rowClass } from '../mail-row-card'
 import { relativeTime } from '../relative-time'
 import type { NowRenderEnv } from './types'
@@ -36,6 +37,7 @@ export function AttachmentsView({ attachments, language, minute, onOpenEmail }: 
   minute: number
   onOpenEmail: NowRenderEnv['actions']['onOpenEmail']
 }) {
+  const contactDirectory = useContactDirectory()
   const [open, setOpen] = useState(readOpen)
   const toggle = () => {
     writeOpen(!open)
@@ -64,7 +66,7 @@ export function AttachmentsView({ attachments, language, minute, onOpenEmail }: 
                     {fileNames[0] ?? t('now:attachment')}
                     {fileNames.length > 1 && <span className="text-muted-foreground"> {t('now:moreFiles', { count: fileNames.length - 1 })}</span>}
                   </span>
-                  <span className="block truncate text-xs text-muted-foreground">{displayName(email.from)}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{displayName(withContactName(contactDirectory, email.from))}</span>
                 </span>
                 <span className="shrink-0 text-xs text-muted-foreground">{relativeTime(email.receivedAt, language, minute)}</span>
               </button>

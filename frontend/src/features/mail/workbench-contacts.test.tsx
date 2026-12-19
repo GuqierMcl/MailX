@@ -99,4 +99,18 @@ describe('Contacts workspace entry', () => {
     expect((await screen.findAllByRole('button', { name: '张总 <stranger@example.com>' })).length).toBeGreaterThan(0)
     expect(screen.queryByRole('button', { name: '张总 <alice@example.com>' })).not.toBeInTheDocument()
   })
+
+  it('opens a clicked correspondence email directly from the contacts workspace', async () => {
+    const zhang = savedContact('张总', 'zhang@corp.test')
+    const { client } = await setup([email('z1', { name: 'Zhang San', address: 'zhang@corp.test' })], [zhang])
+
+    const nav = screen.getByRole('navigation', { name: '邮箱导航' })
+    await userEvent.click(within(nav).getByRole('button', { name: '联系人' }))
+    const list = await screen.findByRole('list', { name: '联系人列表' })
+    await userEvent.click(within(list).getByText('张总'))
+
+    await userEvent.click(await screen.findByRole('button', { name: /主题 z1/ }))
+    await waitFor(() => expect(client.getEmail).toHaveBeenCalledWith('z1'))
+    expect(screen.queryByRole('heading', { level: 1, name: '联系人' })).not.toBeInTheDocument()
+  })
 })

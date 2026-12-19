@@ -576,6 +576,80 @@ pub(crate) async fn local_export_folder(
     Ok(respond(result))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ContactsSaveVcardArgs {
+    #[serde(default)]
+    contact_ids: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VcardSaveOutcome {
+    pub status: crate::attachment_save::SaveOutcome,
+    pub count: u32,
+}
+
+/// Exports saved contacts (all or selected IDs) as a `.vcf` file through the native save dialog.
+#[tauri::command]
+pub(crate) async fn contacts_save_vcard_file(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<VcardSaveOutcome>, ()> {
+    use crate::attachment_save::{SaveOutcome, with_extension_if_missing, write_atomically};
+    use tauri_plugin_dialog::DialogExt;
+    let args = authorize(&window, "contacts_save_vcard_file")
+        .and_then(|_| parse::<ContactsSaveVcardArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let exported = match state.core() {
+            Ok(core) => core.export_contacts_vcard(args.contact_ids.as_deref())?,
+            Err(error) => return Err(error),
+        };
+        if exported.count == 0 {
+            return Ok(VcardSaveOutcome {
+                status: SaveOutcome::Saved,
+                count: 0,
+            });
+        }
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_file_name("mailx-contacts.vcf")
+            .add_filter("vCard", &["vcf"])
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(VcardSaveOutcome {
+                status: SaveOutcome::Cancelled,
+                count: 0,
+            });
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination = with_extension_if_missing(destination, "vcf");
+        let bytes = exported.vcard_text.into_bytes();
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(VcardSaveOutcome {
+            status: SaveOutcome::Saved,
+            count: exported.count,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PrepareBodyArgs {

@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, GlobalIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, FilterHorizontalIcon, GlobalIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -78,7 +78,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
         { id: 'compose', name: t('settings:compose'), icon: PencilEdit02Icon },
         { id: 'mailEnhancements', name: t('settings:mailEnhancements'), icon: MagicWand01Icon },
         { id: 'translation', name: t('settings:translation'), icon: LanguagesIcon },
-        { id: 'contacts', name: t('settings:contacts'), icon: UserMultiple02Icon },
+        { id: 'contacts', name: t('settings:contacts'), icon: FilterHorizontalIcon },
         { id: 'tags', name: t('settings:tags'), icon: Tag01Icon },
         { id: 'localFolders', name: t('settings:localFolders'), icon: HardDriveIcon },
         { id: 'security', name: t('settings:security'), icon: Shield01Icon },

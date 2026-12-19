@@ -229,6 +229,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     setSuggestionSuppression: vi.fn<MailxClient['setSuggestionSuppression']>().mockResolvedValue(undefined),
     importContactsVcard: vi.fn<MailxClient['importContactsVcard']>().mockResolvedValue({ imported: 0, updated: 0, skipped: 0 }),
     exportContactsVcard: vi.fn<MailxClient['exportContactsVcard']>().mockResolvedValue({ vcardText: '', count: 0 }),
+    saveContactsVcardFile: vi.fn<NonNullable<MailxClient['saveContactsVcardFile']>>().mockResolvedValue({ status: 'saved', count: 0 }),
     setContactAutoSavePreference: vi.fn<MailxClient['setContactAutoSavePreference']>().mockImplementation(async (options) => {
       settingsRevision += 1
       preferences = {

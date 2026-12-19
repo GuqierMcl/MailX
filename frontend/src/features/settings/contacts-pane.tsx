@@ -18,6 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
 import { ContactAggregationDialog, RenameAggregationDialog } from '@/features/mail/contact-aggregation-dialog'
 import { avatarHue, formatListTime, initials } from '@/features/mail/format'
+import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { defaultRuleName, effectiveRuleName, ruleKey } from '@/features/mail/use-contact-aggregation'
 import { isExactSenderAddress, normalizeSenderAddress, useSenderRules } from '@/features/mail/use-sender-rules'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -84,6 +85,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   })
   const settings = useSettings(client)
   const updateNotifications = useUpdateNotifications(client)
+  const contactDirectory = useContactDirectory()
 
   const trimmedDraft = draft.trim()
   const suggestions = useQuery({
@@ -96,27 +98,31 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
     const map = new Map<string, { name: string | null; messageCount: number; latestReceivedAt: string | null }>()
     for (const rule of aggregations.data ?? []) {
       if (rule.senderName) continue
+      const saved = contactDirectory.nameFor(rule.address)
       map.set(normalizeSenderAddress(rule.address), {
-        name: rule.name?.trim() || null,
+        name: saved ?? (rule.name?.trim() || null),
         messageCount: rule.messageCount,
         latestReceivedAt: rule.latestReceivedAt,
       })
     }
     for (const rule of senderRules.rules) {
       const key = normalizeSenderAddress(rule.address)
+      const saved = contactDirectory.nameFor(rule.address)
       const prev = map.get(key)
       if (!prev) {
         map.set(key, {
-          name: rule.name?.trim() || null,
+          name: saved ?? (rule.name?.trim() || null),
           messageCount: rule.messageCount,
           latestReceivedAt: rule.latestReceivedAt,
         })
+      } else if (saved) {
+        prev.name = saved
       } else if (!prev.name && rule.name?.trim()) {
         prev.name = rule.name.trim()
       }
     }
     return map
-  }, [aggregations.data, senderRules.rules])
+  }, [aggregations.data, contactDirectory, senderRules.rules])
 
   if (senderRules.isLoading && aggregations.isPending) {
     return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
@@ -355,7 +361,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
             ) : (
               <ul className="-mx-2 flex flex-col">
                 {priorityList.map((rule) => {
-                  const name = rule.name?.trim() || null
+                  const name = contactDirectory.nameFor(rule.address) ?? (rule.name?.trim() || null)
                   return (
                     <ContactRuleRow
                       key={rule.address}
@@ -394,7 +400,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
             ) : (
               <ul className="-mx-2 flex flex-col">
                 {categorizedList.map((rule) => {
-                  const name = rule.name?.trim() || null
+                  const name = contactDirectory.nameFor(rule.address) ?? (rule.name?.trim() || null)
                   const label = name ?? rule.address
                   const effective: MailCategory = rule.categoryOverride ?? rule.detectedCategory ?? 'personal'
                   const showMainSwitch = effective !== 'personal'
@@ -478,7 +484,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
             ) : (
               <ul className="-mx-2 flex flex-col">
                 {ruleList.map((rule) => {
-                  const label = effectiveRuleName(rule)
+                  const label = rule.customName?.trim() || (!rule.senderName ? contactDirectory.nameFor(rule.address) : null) || effectiveRuleName(rule)
                   const nameForRow = label === rule.address ? null : label
                   const key = ruleKey(rule.address, rule.senderName)
                   const secondaryLine = rule.senderName
@@ -614,7 +620,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
             ) : (
               <ul className="-mx-2 flex flex-col">
                 {blockedList.map((rule) => {
-                  const name = rule.name?.trim() || null
+                  const name = contactDirectory.nameFor(rule.address) ?? (rule.name?.trim() || null)
                   return (
                     <ContactRuleRow
                       key={rule.address}
