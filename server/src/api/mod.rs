@@ -238,15 +238,79 @@ pub fn router(state: Arc<AppState>) -> Router {
     if let Some(static_dir) = &state.config.static_dir {
         let index_file = static_dir.join("index.html");
         let spa_service = ServeDir::new(static_dir).not_found_service(ServeFile::new(&index_file));
-        let api_router = if builtin {
-            api_router.route_service("/oauth/authorize", ServeFile::new(&index_file))
-        } else {
-            api_router
-        };
-        api_router.fallback_service(spa_service)
+        let mut static_router = Router::new().fallback_service(spa_service);
+        if builtin {
+            static_router =
+                static_router.route_service("/oauth/authorize", ServeFile::new(&index_file));
+        }
+        let static_router =
+            static_router.layer(axum::middleware::from_fn(apply_static_cache_control));
+        api_router.merge(static_router)
     } else {
         api_router
     }
+}
+
+const CACHE_NO_CACHE: &str = "no-cache";
+const CACHE_IMMUTABLE_ASSET: &str = "public, max-age=31536000, immutable";
+const CACHE_PUBLIC_STATIC: &str = "public, max-age=3600, stale-while-revalidate=86400";
+
+fn is_html_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.trim_start()
+                .get(..9)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("text/html"))
+        })
+}
+
+fn is_html_entry_path(path: &str) -> bool {
+    path == "/"
+        || path == "/oauth/authorize"
+        || path.ends_with('/')
+        || path
+            .rsplit('/')
+            .next()
+            .and_then(|seg| seg.rsplit_once('.'))
+            .is_some_and(|(_, ext)| {
+                ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")
+            })
+}
+
+async fn apply_static_cache_control(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let is_read = matches!(*req.method(), Method::GET | Method::HEAD);
+    let path = req.uri().path().to_owned();
+    let mut resp = next.run(req).await;
+    if !is_read || resp.headers().contains_key(header::CACHE_CONTROL) {
+        return resp;
+    }
+
+    let policy = match resp.status() {
+        StatusCode::OK | StatusCode::NOT_MODIFIED => {
+            if is_html_entry_path(&path) || is_html_content_type(resp.headers()) {
+                Some(CACHE_NO_CACHE)
+            } else if path.starts_with("/assets/") {
+                Some(CACHE_IMMUTABLE_ASSET)
+            } else {
+                Some(CACHE_PUBLIC_STATIC)
+            }
+        }
+        _ if is_html_content_type(resp.headers()) => Some(CACHE_NO_CACHE),
+        _ => None,
+    };
+
+    if let Some(value) = policy {
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static(value),
+        );
+    }
+    resp
 }
 
 async fn not_found() -> StatusCode {
