@@ -50,7 +50,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
-import type { OpenIntent } from '@/features/outbox/use-compose'
+import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -1277,19 +1277,19 @@ function ExpandedCard({
                 <HugeiconsIcon icon={MoreHorizontalIcon} />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => onRespond('reply')}>
+                <DropdownMenuItem onClick={(event) => onRespond('reply', openIntent(event))}>
                   <HugeiconsIcon icon={MailReply01Icon} />
                   {t('mail:reply')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('replyAll')}>
+                <DropdownMenuItem onClick={(event) => onRespond('replyAll', openIntent(event))}>
                   <HugeiconsIcon icon={MailReplyAll01Icon} />
                   {t('mail:replyAll')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('forward')}>
+                <DropdownMenuItem onClick={(event) => onRespond('forward', openIntent(event))}>
                   <HugeiconsIcon icon={Forward01Icon} />
                   {t('mail:forward')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('editAsNew')}>
+                <DropdownMenuItem onClick={(event) => onRespond('editAsNew', openIntent(event))}>
                   <HugeiconsIcon icon={PencilEdit02Icon} />
                   {t('mail:editAsNew')}
                 </DropdownMenuItem>

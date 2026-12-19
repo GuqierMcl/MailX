@@ -4272,6 +4272,7 @@ async fn edit_as_new_works_for_a_local_sent_copy() {
     assert_eq!(draft.subject, "Sent subject");
     assert_eq!(draft.to[0].address, "ann@example.com");
     assert_eq!(draft.cc[0].address, "cc@example.com");
+    assert!(draft.bcc.is_empty());
     assert_eq!(draft.sender_address.as_deref(), Some("own@example.com"));
     assert!(draft.source_email_id.is_none());
     assert!(draft.in_reply_to.is_none());
@@ -4282,6 +4283,83 @@ async fn edit_as_new_works_for_a_local_sent_copy() {
     };
     assert_eq!(file.file_name, "note.txt");
     assert_eq!(file.origin, AttachmentOrigin::User);
+}
+
+#[tokio::test]
+async fn edit_as_new_restores_explicit_bcc_from_local_sent_envelope_only() {
+    let f = fixture(&[plain("x")]);
+    let (email, outbox_id) = local_sent(&f, &sent_raw(false));
+    // Outgoing MIME carries no Bcc header; explicit Bcc sits in the envelope
+    // before `explicitRecipientCount`, while automatic alias Bcc sits after it.
+    // Also verify resilience when `fromWildcard` was stored as SQLite integer 1.
+    let envelope = serde_json::json!({
+        "from": "own@example.com",
+        "fromWildcard": 1,
+        "recipients": [
+            "ann@example.com",
+            "cc@example.com",
+            "secret@example.com",
+            "auto-audit@example.com"
+        ],
+        "explicitRecipientCount": 3
+    })
+    .to_string();
+    f.db.execute(
+        "UPDATE outbox SET envelope = ?1 WHERE id = ?2",
+        params![envelope, outbox_id],
+    )
+    .unwrap();
+
+    let draft = f
+        .core
+        .create_draft_from(CreateDraftFromRequest {
+            sender_address: None,
+            email_id: email,
+            kind: DraftKind::New,
+            client_mutation_id: id(),
+            signature: None,
+            template: None,
+            quoted_text: None,
+        })
+        .unwrap();
+    let to: Vec<&str> = draft.to.iter().map(|a| a.address.as_str()).collect();
+    let cc: Vec<&str> = draft.cc.iter().map(|a| a.address.as_str()).collect();
+    let bcc: Vec<&str> = draft.bcc.iter().map(|a| a.address.as_str()).collect();
+    assert_eq!(to, ["ann@example.com"]);
+    assert_eq!(cc, ["cc@example.com"]);
+    assert_eq!(bcc, ["secret@example.com"]);
+
+    // Legacy envelopes without `explicitRecipientCount` treat every recipient
+    // as explicit, still filtering out To and Cc.
+    let (legacy_email, legacy_outbox_id) = local_sent(&f, &sent_raw(false));
+    let legacy_envelope = serde_json::json!({
+        "from": "own@example.com",
+        "recipients": ["ann@example.com", "cc@example.com", "legacy-bcc@example.com"]
+    })
+    .to_string();
+    f.db.execute(
+        "UPDATE outbox SET envelope = ?1 WHERE id = ?2",
+        params![legacy_envelope, legacy_outbox_id],
+    )
+    .unwrap();
+    let legacy_draft = f
+        .core
+        .create_draft_from(CreateDraftFromRequest {
+            sender_address: None,
+            email_id: legacy_email,
+            kind: DraftKind::New,
+            client_mutation_id: id(),
+            signature: None,
+            template: None,
+            quoted_text: None,
+        })
+        .unwrap();
+    let legacy_bcc: Vec<&str> = legacy_draft
+        .bcc
+        .iter()
+        .map(|a| a.address.as_str())
+        .collect();
+    assert_eq!(legacy_bcc, ["legacy-bcc@example.com"]);
 }
 
 #[path = "variable_tests.rs"]
