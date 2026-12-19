@@ -129,6 +129,7 @@ type EmailPage = {
 | `copyBodyImageUrl({ emailId, documentToken, index })`（桌面可选） | `emails_copy_body_image_url`，`{ emailId, documentToken, index }`（仅 main 窗口） | `null`；仅从本地净化缓存解析指定远程图片槽位的原始 `http(s)` 地址并写入系统剪贴板，不发起网络请求（拦截占位块亦可用） |
 | `copyText(text)`（桌面可选） | `clipboard_write_text`，`{ text }`（仅 main 窗口） | `null`；将纯文本（非空且不超过 2 MiB）写入系统剪贴板 |
 | `attachmentImagePreview(emailId, attachmentId)`（桌面可选） | `attachments_preview_image`，`{ emailId, attachmentId }`（仅 main 窗口） | 经过栅格解码校验的静态 JPEG/PNG 图像二进制响应（`ArrayBuffer`），拒绝 SVG、HTML 与脚本伪装文件 |
+| `openAttachment(emailId, attachmentId, { confirm? })` / `openOpenPgpAttachment(emailId, index, { confirm? })`（桌面可选） | `attachments_open`，`{ emailId, attachmentId \| decryptedIndex, confirm }`（仅 main 窗口） | `{ status: 'opened', fileName }` 或 `{ status: 'confirmationRequired', fileName, mimeType, risk, decrypted }`；前端不传路径。宿主先从核心读取并校验字节（元数据先于任何写盘），再用系统默认程序打开临时只读副本（写入宿主数据目录 `opened-attachments/<emailId>/<p{partIndex} \| d{index}>/<filename>`，不同邮件与解密附件互不覆盖，拒绝符号链接）。可执行类型（综合扩展名、MIME 与文件签名）或 OpenPGP 解密附件在写盘前返回 `confirmationRequired`，前端确认后带 `confirm: true` 再调用；取消则不写盘、不打开。启动及每小时检查并自动清理过期副本（普通副本 30 天，解密明文副本 1 天） |
 | `requestLink(identity)` | `links_request`，`{ emailId, index, documentToken }` | null；旧编号兼容入口，生产模式拒绝 |
 | `openLink(grant)` | `links_open`，`{ emailId, index, documentToken, requestId }` | null |
 | `copyLink(identity)` | `links_copy`，`{ emailId, index, documentToken }` | null；仅主窗口可调用，按活跃文档令牌解析真实 http / https / mailto 地址并写入系统剪贴板 |

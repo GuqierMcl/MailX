@@ -4,6 +4,7 @@ mod action_items;
 mod app_menu;
 mod assistant;
 mod attachment_save;
+mod attachment_storage;
 mod auto_copy;
 mod autostart;
 mod badge;
@@ -380,6 +381,7 @@ fn main() {
             let tray_app = app.handle().clone();
             state.add_ready_hook(move || tray::refresh(&tray_app));
             state.start_initialization();
+            attachment_storage::schedule(app.handle());
             notifications::on_click(app.handle());
             let login_launch = autostart::is_login_launch(std::env::args());
             let cold_mailto_hide = mailto::can_start_hidden_for_mailto(std::env::args());
@@ -530,6 +532,7 @@ fn main() {
             commands::emails_acknowledge_snooze,
             commands::attachments_save,
             commands::attachments_reveal,
+            commands::attachments_open,
             commands::attachments_preview_image,
             commands::emails_preview_body_image,
             commands::emails_copy_body_image,

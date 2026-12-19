@@ -1266,6 +1266,112 @@ struct AttachmentRevealArgs {
     token: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentOpenArgs {
+    email_id: String,
+    #[serde(default)]
+    attachment_id: Option<String>,
+    #[serde(default)]
+    decrypted_index: Option<u32>,
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum AttachmentOpenOutcome {
+    Opened {
+        #[serde(rename = "fileName")]
+        file_name: String,
+    },
+    ConfirmationRequired {
+        #[serde(rename = "fileName")]
+        file_name: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+        risk: mailx_core::AttachmentRisk,
+        decrypted: bool,
+    },
+}
+
+/// Opens one attachment with the system default program.
+///
+/// The webview names only the attachment identifier — never a path or file
+/// name — so a compromised page cannot point `open_path` at arbitrary files.
+/// Bytes are fetched and validated from the core before anything touches disk.
+/// Risky files (by extension, MIME or magic signature) and decrypted OpenPGP
+/// attachments require explicit confirmation before writing a temporary copy
+/// into MailX's own `opened-attachments` folder.
+#[tauri::command]
+pub(crate) async fn attachments_open(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<AttachmentOpenOutcome>, ()> {
+    use mailx_core::{AttachmentCopyKey, StageRequest, attachment_part_index};
+    use tauri_plugin_opener::OpenerExt;
+    let args = authorize(&window, "attachments_open")
+        .and_then(|_| parse::<AttachmentOpenArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let (key, decrypted) = match (&args.attachment_id, args.decrypted_index) {
+            (Some(attachment_id), None) => {
+                let part = attachment_part_index(&args.email_id, attachment_id)
+                    .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+                (AttachmentCopyKey::regular(&args.email_id, part)?, false)
+            }
+            (None, Some(index)) => (AttachmentCopyKey::decrypted(&args.email_id, index)?, true),
+            _ => return Err(AppError::validation("attachmentId")),
+        };
+        let file = match (&args.attachment_id, args.decrypted_index) {
+            (Some(attachment_id), None) => {
+                core.attachment_content(args.email_id.clone(), attachment_id.clone())
+                    .await?
+            }
+            (None, Some(index)) => {
+                core.openpgp_decrypted_attachment(args.email_id.clone(), index)
+                    .await?
+            }
+            _ => return Err(AppError::validation("attachmentId")),
+        };
+        let risk =
+            mailx_core::attachment_risk(&file.info.file_name, &file.info.mime_type, &file.bytes);
+        if (risk.is_risky() || decrypted) && !args.confirm {
+            return Ok(AttachmentOpenOutcome::ConfirmationRequired {
+                file_name: file.info.file_name,
+                mime_type: file.info.mime_type,
+                risk,
+                decrypted,
+            });
+        }
+        let store = state.attachment_store()?;
+        let file_name = file.info.file_name;
+        let outcome_name = file_name.clone();
+        let bytes = file.bytes;
+        let staged = tauri::async_runtime::spawn_blocking(move || {
+            store.stage(StageRequest {
+                key: &key,
+                file_name: &file_name,
+                bytes: &bytes,
+                opened_at: mailx_core::unix_now(),
+            })
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        app.opener()
+            .open_path(staged.path.to_string_lossy().as_ref(), None::<&str>)
+            .map_err(|_| AppError::new(ErrorCode::AttachmentOpenFailed))?;
+        Ok(AttachmentOpenOutcome::Opened {
+            file_name: outcome_name,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
 /// Saves one attachment or ZIP archive to either the host-configured default
 /// download folder or a destination chosen in the native save dialog.
 /// The request carries no path, so a compromised page can never pick arbitrary

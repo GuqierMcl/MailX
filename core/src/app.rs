@@ -43,6 +43,7 @@ use crate::sync::previews::PreviewManager;
 
 mod action_items;
 mod ai;
+mod attachment_store;
 mod attachments;
 mod avatars;
 mod badge;
@@ -74,7 +75,11 @@ pub use ai::{
     AiConnectionState, AiHeaderInput, AiService, AiState, RemoveAiModel, SaveAiConnection,
     SaveAiModel, SavedAiConnection,
 };
-pub use attachments::{AttachmentFile, AttachmentInfo};
+pub use attachment_store::{
+    AttachmentCopyKey, CleanupReport, DECRYPTED_RETENTION_DAYS, OPENED_ATTACHMENTS_DIR,
+    OpenedAttachmentStore, REGULAR_RETENTION_DAYS, StageRequest, StagedCopy, unix_now,
+};
+pub use attachments::{AttachmentFile, AttachmentInfo, attachment_part_index};
 pub use avatars::{AvatarImage, AvatarKind};
 pub use bodies::{BodyBinding, BodyDocument, BodyLinks, RemoteImageStatus};
 pub use draft_bodies::DraftBodyBinding;

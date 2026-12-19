@@ -72,7 +72,7 @@ core 使用纯 Rust 的 [rPGP](https://github.com/rpgp/rpgp)（crate `pgp`，MIT
 
 ## 9. 阅读
 
-**按需、只在内存。** 同步时照常保存原始邮件并渲染加密的外层（正文为空、附件为 `encrypted.asc`），不解密。用户打开邮件时，前端先用廉价规则判断（附件中有 `application/pgp-encrypted` 或 `application/pgp-signature` 部分，或纯文本正文含 `-----BEGIN PGP MESSAGE-----` / `-----BEGIN PGP SIGNED MESSAGE-----`），再调用 `openpgp_decrypt_message`。核心从本机原始邮件重新解密，结果只放在返回值里：不写数据库、正文缓存、全文索引或日志，也不进入翻译、摘要、AI 与 MCP 的输入；前端查询在邮件关闭后即丢弃（`gcTime: 0`）。每次打开或保存附件都重新解密。
+**按需、只在内存。** 同步时照常保存原始邮件并渲染加密的外层（正文为空、附件为 `encrypted.asc`），不解密。用户打开邮件时，前端先用廉价规则判断（附件中有 `application/pgp-encrypted` 或 `application/pgp-signature` 部分，或纯文本正文含 `-----BEGIN PGP MESSAGE-----` / `-----BEGIN PGP SIGNED MESSAGE-----`），再调用 `openpgp_decrypt_message`。核心从本机原始邮件重新解密，结果只放在返回值里：不写数据库、正文缓存、全文索引或日志，也不进入翻译、摘要、AI 与 MCP 的输入；前端查询在邮件关闭后即丢弃（`gcTime: 0`）。每次打开或保存附件都重新解密；桌面端直接用系统默认程序打开解密附件时，会先提示用户并仅在确认后写入数据目录 `opened-attachments/<emailId>/d<index>/` 作为临时只读明文副本，24 小时后由定时清理自动删除。
 
 **识别。** 根部为 `multipart/encrypted` 时取其中 `application/octet-stream` 部分为加密数据（RFC 3156）；否则在第一个纯文本正文中找 armor 块，块前后的文字原样保留。转发等嵌套位置中的加密或签名部分不处理。
 
