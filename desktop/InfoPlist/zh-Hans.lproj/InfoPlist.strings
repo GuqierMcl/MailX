@@ -1,0 +1,5 @@
+/* Permission prompts macOS shows for MailX (EventKit calendar and reminders access). */
+"NSCalendarsUsageDescription" = "MailX 会将你在邮件中明确确认的日程保存到 Apple 日历。";
+"NSCalendarsWriteOnlyAccessUsageDescription" = "MailX 只会写入日历，用来保存你在邮件中明确确认的日程，不会读取你已有的日程。";
+"NSRemindersUsageDescription" = "MailX 会将你在邮件中明确确认的任务保存到 Apple 提醒事项。";
+"NSRemindersFullAccessUsageDescription" = "MailX 会将你在邮件中明确确认的任务保存到 Apple 提醒事项。";
