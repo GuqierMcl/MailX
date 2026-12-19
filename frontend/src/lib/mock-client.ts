@@ -4173,6 +4173,18 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return { state: 'removed', agent: structuredClone(mcpAgents.find((item) => item.id === id)!) }
     },
     reportUiFailure: async () => undefined,
+    getDiagnosticsOverview: async () => ({
+      fileCount: 1,
+      totalBytes: 642,
+      entryCount: 3,
+      errorCount: 1,
+      lastRecordedAt: '2026-12-16T10:00:03.000Z',
+      lastErrorAt: '2026-12-16T10:00:02.000Z',
+      recentErrors: [
+        { timestamp: '2026-12-16T10:00:02.000Z', event: 'sync_failure', detail: 'network' },
+      ],
+    }),
+    exportDiagnostics: async () => 'saved',
     diagnoseMcp: async () => mcpStatus.state === 'running' ? { ok: true, code: 'ready', toolCount: 25 } : { ok: false, code: 'disabled' },
     onMcpStatus(listener) { mcpListeners.add(listener); return () => { mcpListeners.delete(listener) } },
     e2eeSyncStatus: async () => structuredClone(e2eeSyncStatusState),

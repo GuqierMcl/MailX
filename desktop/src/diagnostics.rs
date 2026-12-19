@@ -16,6 +16,7 @@ use self::files::LogFiles;
 
 const QUEUE_CAPACITY: usize = 256;
 const LINE_LIMIT: usize = 2048;
+const RECENT_ERROR_LIMIT: usize = 10;
 const REPEAT_CAPACITY: usize = 64;
 const REPEAT_INTERVAL: Duration = Duration::from_secs(30);
 const DISK_RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -102,6 +103,260 @@ pub(crate) fn record(app: &tauri::AppHandle, event: DiagnosticEvent) {
     if let Some(logs) = app.try_state::<Diagnostics>() {
         (logs.sink())(event);
     }
+}
+
+/// One error record from the diagnostic log, newest first in
+/// [`DiagnosticsOverview::recent_errors`]. Only fixed event names, timestamps
+/// and a fixed detail code/area/location are returned; never mail or credentials.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DiagnosticsErrorSummary {
+    timestamp: String,
+    event: String,
+    detail: Option<String>,
+}
+
+/// What the settings page shows about the local diagnostic logs.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DiagnosticsOverview {
+    file_count: usize,
+    total_bytes: u64,
+    entry_count: usize,
+    error_count: usize,
+    last_recorded_at: Option<String>,
+    last_error_at: Option<String>,
+    recent_errors: Vec<DiagnosticsErrorSummary>,
+}
+
+/// Lightweight borrowed view of one diagnostic JSONL record for overview
+/// aggregation without building a full `serde_json::Value` tree per line.
+/// Keep the classified events in sync with `mailx_core::diagnostics::DiagnosticEvent`.
+#[derive(serde::Deserialize)]
+struct LogLineView<'a> {
+    #[serde(borrow)]
+    timestamp: Option<&'a str>,
+    #[serde(borrow)]
+    event: Option<&'a str>,
+    #[serde(borrow)]
+    code: Option<&'a str>,
+    #[serde(borrow)]
+    command: Option<&'a str>,
+    #[serde(borrow)]
+    location: Option<&'a str>,
+    #[serde(borrow)]
+    area: Option<&'a str>,
+    #[serde(borrow)]
+    surface: Option<&'a str>,
+    #[serde(borrow)]
+    outcome: Option<&'a str>,
+    #[serde(borrow)]
+    failure: Option<&'a str>,
+}
+
+/// Summarizes the diagnostic log files the user can export. Only typed records
+/// already written under `logs/` are read; each archive is scanned one file at
+/// a time without buffering all archives together.
+pub(crate) fn overview(data_dir: &Path) -> std::io::Result<DiagnosticsOverview> {
+    let mut summary = DiagnosticsOverview {
+        file_count: 0,
+        total_bytes: 0,
+        entry_count: 0,
+        error_count: 0,
+        last_recorded_at: None,
+        last_error_at: None,
+        recent_errors: Vec::new(),
+    };
+    files::for_each_archive(data_dir, |bytes| {
+        summary.file_count += 1;
+        summary.total_bytes += bytes.len() as u64;
+        for line in bytes
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let Ok(record) = serde_json::from_slice::<LogLineView<'_>>(line) else {
+                continue;
+            };
+            summary.entry_count += 1;
+            if let Some(timestamp) = record.timestamp {
+                summary.last_recorded_at = Some(timestamp.to_owned());
+            }
+            let Some(event) = record.event else {
+                continue;
+            };
+            let Some(detail) = error_detail(event, &record) else {
+                continue;
+            };
+            summary.error_count += 1;
+            if let Some(timestamp) = record.timestamp {
+                summary.last_error_at = Some(timestamp.to_owned());
+            }
+            summary.recent_errors.insert(
+                0,
+                DiagnosticsErrorSummary {
+                    timestamp: record.timestamp.unwrap_or_default().to_owned(),
+                    event: event.to_owned(),
+                    detail,
+                },
+            );
+            summary.recent_errors.truncate(RECENT_ERROR_LIMIT);
+        }
+        Ok(())
+    })?;
+    Ok(summary)
+}
+
+/// Streams existing log archives (oldest first, complete lines only) directly
+/// into an atomic file write at `destination`.
+pub(crate) fn export_to(data_dir: &Path, destination: &Path) -> Result<(), mailx_core::AppError> {
+    use std::io::Write;
+
+    crate::attachment_save::write_atomically_with(destination, |file| {
+        files::for_each_archive(data_dir, |bytes| file.write_all(bytes))
+    })
+}
+
+/// Allowed client-generated IMAP verbs reported in folder failure summaries.
+fn is_known_imap_command(verb: &str) -> bool {
+    matches!(
+        verb,
+        "STATUS"
+            | "EXAMINE"
+            | "SELECT"
+            | "LIST"
+            | "UID SEARCH"
+            | "UID FETCH"
+            | "UID STORE"
+            | "UID COPY"
+            | "UID MOVE"
+            | "APPEND"
+            | "CAPABILITY"
+            | "NOOP"
+            | "IDLE"
+            | "LOGIN"
+            | "LOGOUT"
+    )
+}
+
+/// Classifies one record. `None` means the event is informational; `Some(detail)`
+/// is an error with its fixed detail (code, area, surface, location), if any.
+fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>> {
+    let owned = |value: Option<&str>| value.map(str::to_owned);
+    let detail = match event {
+        "startup_failure"
+        | "window_build_failed"
+        | "sync_failure"
+        | "verification_code_copy_failure"
+        | "inbox_prefetch_failure"
+        | "received_as_failure"
+        | "auto_save_contacts_failure"
+        | "oauth_sign_in_failure" => owned(record.code),
+        // A folder failure also names the operation that broke, so the report
+        // says where to look. Only client-generated IMAP verbs in the allowlist
+        // are shown; folder names and server text are never included.
+        "sync_folder_failure" => {
+            let command = record.command.filter(|verb| is_known_imap_command(verb));
+            match (record.code, command) {
+                (Some(code), Some(command)) => Some(format!("{code} · {command}")),
+                (code, _) => owned(code),
+            }
+        }
+        "panic" => owned(record.location),
+        "ui_failure" => owned(record.area),
+        "unread_indicator_failed" => owned(record.surface),
+        "window_load_stalled"
+        | "window_load_failed"
+        | "close_without_ui"
+        | "local_body_unavailable"
+        | "authoritative_body_corrupt" => None,
+        "body_fetch" => {
+            if record.outcome != Some("failed") && record.failure.is_none() {
+                return None;
+            }
+            owned(record.failure)
+        }
+        _ => return None,
+    };
+    Some(detail)
+}
+
+fn storage_failure() -> mailx_core::AppError {
+    mailx_core::AppError::new(mailx_core::ErrorCode::StorageUnavailable)
+}
+
+/// Summarizes the local diagnostic logs for the settings page.
+#[tauri::command]
+pub(crate) async fn diagnostics_overview(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::state::DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<mailx_core::ApiResult<DiagnosticsOverview>, ()> {
+    let args = crate::commands::authorize(&window, "diagnostics_overview")
+        .and_then(|_| crate::commands::parse::<crate::commands::EmptyArgs>(request.body()));
+    let result = match args {
+        Err(error) => Err(error),
+        Ok(_) => match state.data_dir() {
+            Err(error) => Err(error),
+            Ok(data_dir) => tauri::async_runtime::spawn_blocking(move || overview(&data_dir))
+                .await
+                .map_err(|_| mailx_core::AppError::new(mailx_core::ErrorCode::Internal))
+                .and_then(|result| result.map_err(|_| storage_failure())),
+        },
+    };
+    Ok(crate::commands::respond(result))
+}
+
+/// Exports the local diagnostic logs through the native save dialog. The
+/// webview passes no path and cannot choose what is written: the dialog opens
+/// first (cancelling reads nothing from disk), then complete archives under
+/// `logs/` are streamed atomically to the chosen destination.
+#[tauri::command]
+pub(crate) async fn diagnostics_export(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, crate::state::DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<mailx_core::ApiResult<crate::attachment_save::SaveOutcome>, ()> {
+    use crate::attachment_save::{SaveOutcome, with_extension_if_missing};
+    use mailx_core::{AppError, ErrorCode};
+    use tauri_plugin_dialog::DialogExt;
+
+    let args = crate::commands::authorize(&window, "diagnostics_export")
+        .and_then(|_| crate::commands::parse::<crate::commands::EmptyArgs>(request.body()));
+    let result = async {
+        args?;
+        let data_dir = state.data_dir()?;
+        let default_name = format!(
+            "mailx-diagnostics-{}.jsonl",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        );
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("MailX Diagnostics", &["jsonl"])
+            .set_file_name(default_name)
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(SaveOutcome::Cancelled);
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination = with_extension_if_missing(destination, "jsonl");
+        tauri::async_runtime::spawn_blocking(move || export_to(&data_dir, &destination))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(SaveOutcome::Saved)
+    }
+    .await;
+    Ok(crate::commands::respond(result))
 }
 
 #[derive(serde::Deserialize)]

@@ -244,6 +244,24 @@ export type NativeAddOutcome = 'added' | 'permissionDenied' | 'unavailable' | 'u
 /** The host's native save dialog for an exported file. */
 export type LocalSaveOutcome = 'saved' | 'cancelled'
 
+/** One error record in the local diagnostic log, newest first in the overview. */
+export interface DiagnosticsErrorSummary {
+  timestamp: string
+  event: string
+  detail: string | null
+}
+
+/** Summary of the typed diagnostic logs kept in the local data directory. */
+export interface DiagnosticsOverview {
+  fileCount: number
+  totalBytes: number
+  entryCount: number
+  errorCount: number
+  lastRecordedAt: string | null
+  lastErrorAt: string | null
+  recentErrors: DiagnosticsErrorSummary[]
+}
+
 /** Current-user OS login registration, managed only by the desktop host. */
 export interface AutostartSnapshot {
   enabled: boolean
@@ -989,6 +1007,10 @@ export interface MailxClient {
   diagnoseMcp(): Promise<McpDiagnostic>
   /** Logs that an area of the interface failed to render; only its name is sent. */
   reportUiFailure(area: UiArea): Promise<void>
+  /** Summarizes the diagnostic logs kept on this device; fields only, never metadata. */
+  getDiagnosticsOverview(): Promise<DiagnosticsOverview>
+  /** Exports the local diagnostic logs through the host's save dialog. */
+  exportDiagnostics(): Promise<LocalSaveOutcome>
   /** Status changes: connections coming and going, start failures, stop. */
   onMcpStatus(listener: (status: McpStatus) => void): () => void
   /** Every change of the update state. */
@@ -1311,6 +1333,8 @@ export function createDesktopClient(): MailxClient {
     removeMcpAgent: (id) => call<McpSetupResult>('mcp_agent_remove', { id }),
     diagnoseMcp: () => call<McpDiagnostic>('mcp_diagnose'),
     reportUiFailure: (area) => call<void>('diagnostics_report_ui_failure', { area }),
+    getDiagnosticsOverview: () => call<DiagnosticsOverview>('diagnostics_overview'),
+    exportDiagnostics: () => call<LocalSaveOutcome>('diagnostics_export'),
     onMcpStatus: (listener) => subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
 
     // --- Desktop Native Encrypted Backup Dialogs ---
