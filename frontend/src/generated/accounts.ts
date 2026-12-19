@@ -1390,13 +1390,15 @@ export type NetworkRouteTestResult = { ok: boolean, targetHost: string, targetPo
 
 export type InboxView = "focused" | "simple";
 
+export type OfflineWindow = "off" | "days7" | "days30" | "days90" | "year1" | "all";
+
 export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 
 export type MailSettings = {
 /**
- * Fetch small, recently synced inbox messages before they are opened.
+ * Background full-message offline download window across regular remote folders.
  */
-prefetchInboxBodies: boolean,
+offlineWindow?: OfflineWindow,
 /**
  * Copy newly arrived, unambiguous verification codes to the system clipboard.
  * Independent of notification delivery; never cleans up the email.
@@ -1563,7 +1565,13 @@ export type OfflinePauseReason = "syncPaused" | "network" | "authentication" | "
 
 export type OfflineFailureCount = { code: BodyFailureCode, count: number, };
 
-export type FolderOfflineStatus = { folderId: string, accountId: string, keepOffline: boolean, phase: FolderOfflinePhase, pauseReason?: OfflinePauseReason,
+export type FolderOfflineStatus = { folderId: string, accountId: string, keepOffline: boolean,
+/**
+ * True when this folder is only participating because of the global
+ * `offlineWindow` setting (not an explicit per-folder `keep_offline` or
+ * one-shot download). Hidden from the sidebar folder tree.
+ */
+windowOnly?: boolean, phase: FolderOfflinePhase, pauseReason?: OfflinePauseReason,
 /**
  * Messages whose complete RFC 5322 payload is stored locally.
  */
@@ -1585,7 +1593,11 @@ bytes: number,
  */
 estimatedBytes: number, failureReasons?: Array<OfflineFailureCount>, };
 
-export type OfflineDownload = { accountId: string, folders: Array<FolderOfflineStatus>, };
+export type OfflineDownload = { accountId: string, folders: Array<FolderOfflineStatus>,
+/**
+ * Message IDs newly cached/pinned since the previous event for this account.
+ */
+cachedEmailIds?: Array<string>, };
 
 export type FolderOfflineStorage = { folderId: string, accountId: string, folderName: string, accountName: string, keepOffline?: boolean, bytes: number, messages: number, };
 

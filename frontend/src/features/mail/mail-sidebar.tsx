@@ -317,7 +317,7 @@ export function MailSidebar(props: MailSidebarProps) {
   )
 }
 
-function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
+function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false }: MailSidebarProps) {
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { activeMailDrag } = useMailDnd()
@@ -335,7 +335,8 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   const [offlineDialog, setOfflineDialog] = useState<{ folder: Folder; mode: 'keepOffline' | 'download'; estimate: FolderOfflineEstimate } | null>(null)
   const [clearingOfflineFolder, setClearingOfflineFolder] = useState<Folder | null>(null)
   const [transferRequest, setTransferRequest] = useState<FolderTransferRequest | null>(null)
-  const offlineStatuses = useOfflineDownload(client)
+  const internalOfflineStatuses = useOfflineDownload(externalOfflineStatuses ? undefined : client)
+  const offlineStatuses = externalOfflineStatuses ?? internalOfflineStatuses
   const [deletingFolder, setDeletingFolder] = useState<Folder | null>(null)
   const [emptyingFolder, setEmptyingFolder] = useState<Folder | null>(null)
   const [busyFolder, setBusyFolder] = useState<string | null>(null)
@@ -1803,6 +1804,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       {client && clearingOfflineFolder && (
         <ClearFolderOfflineDialog
           folder={clearingOfflineFolder}
+          globalOfflineActive={globalOfflineActive}
           onClose={() => setClearingOfflineFolder(null)}
           onConfirm={async () => {
             await client.clearFolderOfflineCache(clearingOfflineFolder.id)
@@ -2090,7 +2092,8 @@ function PinnedFolderItem({
   const junkDot = isJunk && folder.selectable && folder.countsKnown && folder.unreadCount > 0
   const displayName = pinnedFolderLabel(folder)
   const isRemote = account && account.authentication.kind !== 'local'
-  const offlineStatus = offlineStatuses?.[folder.id]
+  const rawOfflineStatus = offlineStatuses?.[folder.id]
+  const offlineStatus = rawOfflineStatus?.windowOnly ? undefined : rawOfflineStatus
   const offlineTooltipText = offlineStatus ? offlineTooltip(offlineStatus) : ''
   const tooltip = [
     isRemote ? `${account.displayName} · ${fullPath}` : `${t('mail:localFolders')} · ${fullPath}`,
@@ -2386,7 +2389,8 @@ function FolderItem({
   // has unread mail, so the signal is not hidden by folding the tree.
   const junkDot = own ? isJunk && folder.selectable && folder.countsKnown && folder.unreadCount > 0 : node.junkUnread
   const fullPath = folderPathLabel(folder, foldersById)
-  const offlineStatus = offlineStatuses?.[folder.id]
+  const rawOfflineStatus = offlineStatuses?.[folder.id]
+  const offlineStatus = rawOfflineStatus?.windowOnly ? undefined : rawOfflineStatus
   const offlineTooltipText = offlineStatus ? offlineTooltip(offlineStatus) : ''
   const tooltip = [
     mutedHidden && folder.parentId ? fullPath : undefined,

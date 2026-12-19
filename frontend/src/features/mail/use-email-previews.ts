@@ -61,6 +61,19 @@ export function useEmailPreviews(client: MailxClient) {
       },
     })
   }), [client, queryClient])
+  useEffect(() => client.onOfflineDownload?.((progress) => {
+    if (!progress.cachedEmailIds?.length) return
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    const cached = new Set(progress.cachedEmailIds)
+    void queryClient.invalidateQueries({
+      queryKey: mailKeys.emailDetails(),
+      predicate: ({ queryKey }) => {
+        const id = mailKeys.emailIdFromDetailKey(queryKey)
+        return id !== null && cached.has(id)
+      },
+    })
+  }), [client, queryClient])
   useEffect(() => client.onBodyDownloadProgress?.((event) => {
     if (!event.done || event.downloadedBytes === 0) return
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })

@@ -118,9 +118,10 @@ fn build_folder_status(
         .total
         .saturating_sub(metrics.done)
         .saturating_sub(metrics.failed);
-    let queued = spec.keep_offline || one_shot;
+    let window_only = spec.is_window_only() && !spec.keep_offline && !one_shot;
+    let queued = spec.keep_offline || one_shot || (window_only && pending > 0 && !spec.sync_paused);
     let (phase, pause_reason) = if pending == 0 {
-        let phase = if queued || metrics.done > 0 || metrics.failed > 0 {
+        let phase = if !window_only && (queued || metrics.done > 0 || metrics.failed > 0) {
             FolderOfflinePhase::Complete
         } else {
             FolderOfflinePhase::Idle
@@ -142,6 +143,7 @@ fn build_folder_status(
         folder_id: spec.folder_id.clone(),
         account_id: spec.account_id.clone(),
         keep_offline: spec.keep_offline,
+        window_only,
         phase,
         pause_reason,
         done: metrics.done,
@@ -151,6 +153,13 @@ fn build_folder_status(
         estimated_bytes: metrics.estimated_bytes,
         failure_reasons: metrics.failure_reasons,
     }
+}
+
+#[derive(Default)]
+struct OfflineRuntimeSnapshot {
+    pauses: HashMap<String, Option<OfflinePauseReason>>,
+    one_shot: HashMap<String, HashSet<String>>,
+    window: OfflineWindow,
 }
 
 impl BodyManager {
@@ -196,10 +205,11 @@ impl BodyManager {
                     worker.wake.notify_one();
                     return;
                 }
-                flights
-                    .offline_one_shot
-                    .get(account_id)
-                    .is_some_and(|ids| !ids.is_empty())
+                flights.offline_window.is_enabled()
+                    || flights
+                        .offline_one_shot
+                        .get(account_id)
+                        .is_some_and(|ids| !ids.is_empty())
             }
             Err(_) => return,
         };
@@ -365,24 +375,9 @@ impl BodyManager {
         }
     }
 
-    fn has_offline_one_shot(&self, account_id: &str, folder_id: &str) -> bool {
-        self.shared.flights.lock().ok().is_some_and(|flights| {
-            flights
-                .offline_one_shot
-                .get(account_id)
-                .is_some_and(|set| set.contains(folder_id))
-        })
-    }
-
-    fn offline_runtime_snapshot(
-        &self,
-        account_filter: Option<&str>,
-    ) -> (
-        HashMap<String, Option<OfflinePauseReason>>,
-        HashMap<String, HashSet<String>>,
-    ) {
+    fn offline_runtime_snapshot(&self, account_filter: Option<&str>) -> OfflineRuntimeSnapshot {
         let Ok(flights) = self.shared.flights.lock() else {
-            return (HashMap::new(), HashMap::new());
+            return OfflineRuntimeSnapshot::default();
         };
         let pauses = flights
             .offline_workers
@@ -405,14 +400,41 @@ impl BodyManager {
                 .or_default()
                 .extend(set.iter().cloned());
         }
-        (pauses, one_shot)
+        OfflineRuntimeSnapshot {
+            pauses,
+            one_shot,
+            window: flights.offline_window,
+        }
+    }
+
+    fn record_offline_cached_id(&self, account_id: &str, message_id: &str) {
+        if let Ok(mut map) = self.shared.offline_cached_ids.lock() {
+            let list = map.entry(account_id.to_owned()).or_default();
+            if !list.iter().any(|existing| existing == message_id) {
+                list.push(message_id.to_owned());
+            }
+        }
+    }
+
+    fn take_offline_cached_ids(&self, account_id: &str) -> Vec<String> {
+        self.shared
+            .offline_cached_ids
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(account_id))
+            .unwrap_or_default()
     }
 
     async fn snapshot_offline_statuses(
         &self,
         account_filter: Option<&str>,
     ) -> Result<Vec<FolderOfflineStatus>, AppError> {
-        let (pauses, one_shot) = self.offline_runtime_snapshot(account_filter);
+        let OfflineRuntimeSnapshot {
+            pauses,
+            one_shot,
+            window,
+        } = self.offline_runtime_snapshot(account_filter);
+        let cutoff = window.cutoff_rfc3339(chrono::Utc::now());
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let filter = account_filter.map(str::to_owned);
         self.runtime
@@ -439,12 +461,25 @@ impl BodyManager {
                 }
                 let mut statuses = Vec::with_capacity(folders.len());
                 for spec in folders {
-                    let metrics = service.offline_folder_metrics(&spec.folder_id)?;
+                    let metrics = service.offline_folder_metrics_scoped(&spec)?;
                     let one = one_shot
                         .get(&spec.account_id)
                         .is_some_and(|ids| ids.contains(&spec.folder_id));
                     let pause = pauses.get(&spec.account_id).copied().flatten();
                     statuses.push(build_folder_status(&spec, metrics, one, pause));
+                }
+                if let Some(cutoff_after) = cutoff {
+                    let active_window = service.offline_window_active_metrics(
+                        filter.as_deref(),
+                        cutoff_after.as_deref(),
+                    )?;
+                    for (spec, metrics) in active_window {
+                        if seen.contains(&spec.folder_id) {
+                            continue;
+                        }
+                        let pause = pauses.get(&spec.account_id).copied().flatten();
+                        statuses.push(build_folder_status(&spec, metrics, false, pause));
+                    }
                 }
                 Ok::<_, AppError>(statuses)
             })
@@ -461,14 +496,16 @@ impl BodyManager {
             return;
         };
         if let Some(events) = &self.shared.events {
+            let cached_email_ids = self.take_offline_cached_ids(account_id);
             events.emit(&CoreEvent::OfflineDownload(OfflineDownload {
                 account_id: account_id.to_owned(),
                 folders: statuses,
+                cached_email_ids,
             }));
         }
     }
 
-    fn emit_offline_status_async(self: &Arc<Self>, account_id: String) {
+    pub(super) fn emit_offline_status_async(self: &Arc<Self>, account_id: String) {
         let manager = self.clone();
         self.runtime.spawn(async move {
             manager.emit_offline_status_now(&account_id).await;
@@ -491,17 +528,27 @@ impl BodyManager {
         self: &Arc<Self>,
         account_id: &str,
     ) -> Result<Vec<OfflineFolderSpec>, AppError> {
-        let one_shot = self
+        let (one_shot, window) = self
             .shared
             .flights
             .lock()
             .ok()
-            .and_then(|flights| flights.offline_one_shot.get(account_id).cloned())
+            .map(|flights| {
+                (
+                    flights
+                        .offline_one_shot
+                        .get(account_id)
+                        .cloned()
+                        .unwrap_or_default(),
+                    flights.offline_window,
+                )
+            })
             .unwrap_or_default();
+        let cutoff = window.cutoff_rfc3339(chrono::Utc::now());
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let account = account_id.to_owned();
         let snapshot = one_shot.clone();
-        let (folders, valid) = self
+        let (mut folders, valid) = self
             .runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
@@ -522,10 +569,26 @@ impl BodyManager {
                         folders.push(spec);
                     }
                 }
+                if let Some(cutoff_after) = cutoff {
+                    for spec in
+                        service.offline_window_folders(Some(&account), cutoff_after.as_deref())?
+                    {
+                        if seen.insert(spec.folder_id.clone()) {
+                            folders.push(spec);
+                        }
+                    }
+                }
                 Ok::<_, AppError>((folders, valid))
             })
             .await
             .map_err(|_| internal())??;
+        folders.sort_by_key(|spec| {
+            (
+                spec.role != FolderRole::Inbox,
+                spec.is_window_only(),
+                spec.role != FolderRole::Sent,
+            )
+        });
         if let Ok(mut flights) = self.shared.flights.lock()
             && let Some(set) = flights.offline_one_shot.get_mut(account_id)
         {
@@ -546,21 +609,40 @@ impl BodyManager {
     async fn offline_folder_queued(
         &self,
         account_id: &str,
-        folder_id: &str,
+        spec: &OfflineFolderSpec,
     ) -> Result<bool, AppError> {
-        let one_shot = self.has_offline_one_shot(account_id, folder_id);
+        let (one_shot, window_on) = self
+            .shared
+            .flights
+            .lock()
+            .ok()
+            .map(|flights| {
+                (
+                    flights
+                        .offline_one_shot
+                        .get(account_id)
+                        .is_some_and(|ids| ids.contains(&spec.folder_id)),
+                    flights.offline_window.is_enabled(),
+                )
+            })
+            .unwrap_or((false, false));
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
-        let folder = folder_id.to_owned();
+        let folder = spec.folder_id.clone();
         let account = account_id.to_owned();
+        let pin = spec.pin();
         self.runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
-                let Some(spec) = service.offline_folder_spec(&folder)? else {
+                let Some(db_spec) = service.offline_folder_spec(&folder)? else {
                     return Ok(false);
                 };
-                Ok(spec.account_id == account
-                    && !spec.sync_paused
-                    && (spec.keep_offline || one_shot))
+                Ok(db_spec.account_id == account
+                    && !db_spec.sync_paused
+                    && if pin {
+                        db_spec.keep_offline || one_shot
+                    } else {
+                        window_on && db_spec.eligible_for_window
+                    })
             })
             .await
             .map_err(|_| internal())?
@@ -568,26 +650,38 @@ impl BodyManager {
 
     async fn offline_folder_metrics(
         &self,
-        folder_id: &str,
+        spec: &OfflineFolderSpec,
     ) -> Result<OfflineFolderMetrics, AppError> {
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
-        let folder = folder_id.to_owned();
+        let spec = spec.clone();
         self.runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
-                service.offline_folder_metrics(&folder)
+                service.offline_folder_metrics_scoped(&spec)
             })
             .await
             .map_err(|_| internal())?
     }
 
-    async fn offline_candidates(&self, folder_id: &str) -> Result<Vec<String>, AppError> {
+    async fn offline_candidates(&self, spec: &OfflineFolderSpec) -> Result<Vec<String>, AppError> {
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
-        let folder = folder_id.to_owned();
+        let spec = spec.clone();
         self.runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
-                service.offline_pending_candidates(&folder, OFFLINE_CANDIDATE_BATCH)
+                service.offline_pending_candidates_scoped(&spec, OFFLINE_CANDIDATE_BATCH)
+            })
+            .await
+            .map_err(|_| internal())?
+    }
+
+    async fn offline_verify_window_complete(&self, message_id: &str) -> Result<bool, AppError> {
+        let service = self.shared.service.upgrade().ok_or_else(internal)?;
+        let id = message_id.to_owned();
+        self.runtime
+            .spawn_blocking(move || {
+                let service = crate::accounts::lock_service(&service);
+                service.offline_verify_window_complete(&id)
             })
             .await
             .map_err(|_| internal())?
@@ -640,11 +734,16 @@ impl BodyManager {
     async fn offline_download_one(
         &self,
         account_id: &str,
-        folder_id: &str,
+        spec: &OfflineFolderSpec,
         message_id: &str,
     ) -> OfflineDownloadOutcome {
+        let pin = spec.pin();
         let result = self
-            .register(message_id.to_owned(), ReadMode::Offline, Instant::now())
+            .register(
+                message_id.to_owned(),
+                ReadMode::Offline { pin },
+                Instant::now(),
+            )
             .await;
         let outcome = match result {
             Ok(Some((waiter, _))) => wait_for_body(waiter).await,
@@ -652,17 +751,33 @@ impl BodyManager {
             Err(error) => return Self::offline_error_outcome(error),
         };
         match outcome {
-            FlightOutcome::Ready => match self
-                .offline_pin_full(account_id, folder_id, message_id)
-                .await
-            {
-                Ok(true) => OfflineDownloadOutcome::Ready,
-                // Joined a flight that only stored a partial body (for
-                // example a concurrent foreground read): rescan so a full
-                // upgrade is requested instead of counting it as done.
-                Ok(false) => OfflineDownloadOutcome::Preempted,
-                Err(error) => Self::offline_error_outcome(error),
-            },
+            FlightOutcome::Ready => {
+                if pin {
+                    match self
+                        .offline_pin_full(account_id, &spec.folder_id, message_id)
+                        .await
+                    {
+                        Ok(true) => {
+                            self.record_offline_cached_id(account_id, message_id);
+                            OfflineDownloadOutcome::Ready
+                        }
+                        // Joined a flight that only stored a partial body (for
+                        // example a concurrent foreground read): rescan so a full
+                        // upgrade is requested instead of counting it as done.
+                        Ok(false) => OfflineDownloadOutcome::Preempted,
+                        Err(error) => Self::offline_error_outcome(error),
+                    }
+                } else {
+                    match self.offline_verify_window_complete(message_id).await {
+                        Ok(true) => {
+                            self.record_offline_cached_id(account_id, message_id);
+                            OfflineDownloadOutcome::Ready
+                        }
+                        Ok(false) => OfflineDownloadOutcome::Preempted,
+                        Err(error) => Self::offline_error_outcome(error),
+                    }
+                }
+            }
             FlightOutcome::RecordedFailure(code) | FlightOutcome::PreservedFailure(code) => {
                 if code.is_retryable() {
                     OfflineDownloadOutcome::Transient(code)
@@ -691,7 +806,11 @@ impl BodyManager {
         };
         let mut failures = 0u32;
         let mut last_emit: Option<Instant> = None;
+        let mut skipped_in_pass: HashSet<String> = HashSet::new();
         'outer: loop {
+            if dirty.swap(false, Ordering::SeqCst) {
+                skipped_in_pass.clear();
+            }
             let folders = match self.offline_work_folders(&account_id).await {
                 Ok(folders) => folders,
                 Err(_) => {
@@ -715,19 +834,21 @@ impl BodyManager {
                 }
                 let mut attempts_in_folder = 0u32;
                 'folder: loop {
-                    match self
-                        .offline_folder_queued(&account_id, &folder.folder_id)
-                        .await
-                    {
+                    match self.offline_folder_queued(&account_id, &folder).await {
                         Ok(true) => {}
                         _ => break 'folder,
                     }
-                    let candidates = match self.offline_candidates(&folder.folder_id).await {
-                        Ok(ids) => ids,
+                    let candidates: Vec<String> = match self.offline_candidates(&folder).await {
+                        Ok(ids) => ids
+                            .into_iter()
+                            .filter(|id| !skipped_in_pass.contains(id))
+                            .collect(),
                         Err(_) => break 'folder,
                     };
                     if candidates.is_empty() {
-                        if let Ok(metrics) = self.offline_folder_metrics(&folder.folder_id).await {
+                        if folder.pin()
+                            && let Ok(metrics) = self.offline_folder_metrics(&folder).await
+                        {
                             self.finish_offline_one_shot(
                                 &account_id,
                                 &folder.folder_id,
@@ -737,10 +858,7 @@ impl BodyManager {
                         break 'folder;
                     }
                     for message_id in candidates {
-                        match self
-                            .offline_folder_queued(&account_id, &folder.folder_id)
-                            .await
-                        {
+                        match self.offline_folder_queued(&account_id, &folder).await {
                             Ok(true) => {}
                             _ => break 'folder,
                         }
@@ -749,7 +867,7 @@ impl BodyManager {
                         }
                         attempts_in_folder = attempts_in_folder.saturating_add(1);
                         let outcome = self
-                            .offline_download_one(&account_id, &folder.folder_id, &message_id)
+                            .offline_download_one(&account_id, &folder, &message_id)
                             .await;
                         match outcome {
                             OfflineDownloadOutcome::Ready | OfflineDownloadOutcome::Permanent => {
@@ -770,13 +888,17 @@ impl BodyManager {
                                 last_emit = None;
                                 continue 'outer;
                             }
-                            OfflineDownloadOutcome::Preempted | OfflineDownloadOutcome::Skipped => {
+                            OfflineDownloadOutcome::Preempted => {
                                 #[cfg(test)]
                                 let delay = Duration::from_millis(2);
                                 #[cfg(not(test))]
                                 let delay = Duration::from_millis(150);
                                 wait_offline_wake(&wake, delay).await;
                                 continue 'outer;
+                            }
+                            OfflineDownloadOutcome::Skipped => {
+                                skipped_in_pass.insert(message_id);
+                                continue;
                             }
                         }
                     }
@@ -800,13 +922,9 @@ impl BodyManager {
                 if folder.sync_paused {
                     continue;
                 }
-                match self.offline_folder_metrics(&folder.folder_id).await {
-                    Ok(metrics) => {
-                        let pending = metrics
-                            .total
-                            .saturating_sub(metrics.done)
-                            .saturating_sub(metrics.failed);
-                        if pending > 0 {
+                match self.offline_candidates(folder).await {
+                    Ok(ids) => {
+                        if ids.iter().any(|id| !skipped_in_pass.contains(id)) {
                             idle = false;
                             break;
                         }
@@ -903,9 +1021,11 @@ impl BodyManager {
                 let mut service = crate::accounts::lock_service(&service);
                 let mut flights = shared.flights.lock().map_err(|_| internal())?;
                 let mut accounts: HashSet<String> = service
-                    .offline_accounts_with_pinned()?
+                    .list()?
                     .into_iter()
+                    .map(|account| account.id)
                     .collect();
+                accounts.extend(service.offline_accounts_with_pinned()?);
                 accounts.extend(service.offline_accounts_with_keep_folders()?);
                 accounts.extend(flights.offline_workers.keys().cloned());
                 accounts.extend(flights.offline_one_shot.keys().cloned());
@@ -959,7 +1079,7 @@ mod tests {
 
     use super::*;
     use crate::mail::{FolderOfflinePhase, FolderPreferencePatch, OfflineFailureCount};
-    use crate::sync::bodies::tests::{Fixture, RAW, connection, fixture, session};
+    use crate::sync::bodies::tests::{Fixture, RAW, connection, fixture, session, wait_until};
     use tokio::time::timeout;
 
     fn enable_keep_offline(fixture: &Fixture) {
@@ -1433,7 +1553,7 @@ mod tests {
 
         fixture
             .manager
-            .set_prefetch_enabled(false, u64::MAX)
+            .set_offline_window(OfflineWindow::Off, u64::MAX)
             .unwrap();
         release.send(()).unwrap();
         server.await.unwrap();
@@ -1528,22 +1648,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offline_download_does_not_abort_a_prefetch_joined_by_a_foreground_reader() {
+    async fn offline_download_does_not_abort_a_window_flight_joined_by_a_foreground_reader() {
         let mut fixture = fixture(&[Some(RAW.len() as u32)]);
-        {
-            let mut flights = fixture.manager.shared.flights.lock().unwrap();
-            flights.prefetch_enabled = true;
-        }
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Days30, 1)
+            .unwrap();
         let started = Instant::now();
-        let prefetch = super::super::register(
+        let window_flight = super::super::register(
             fixture.manager.shared.clone(),
             fixture.manager.runtime.clone(),
             &fixture.messages[0],
-            ReadMode::Prefetch,
+            ReadMode::Offline { pin: false },
             started,
         )
         .unwrap();
-        assert!(prefetch.is_some());
+        assert!(window_flight.is_some());
         let request = connection(&mut fixture).await;
         let (body_session, release, server) = session(1, 7, RAW).await;
         assert!(request.send(Ok(body_session)).is_ok());
@@ -1683,5 +1803,196 @@ mod tests {
         let (state_one, _, _, is_partial_one) = message_flags(&fixture, 1);
         assert_eq!(state_one, "ready");
         assert!(!is_partial_one);
+    }
+
+    #[tokio::test]
+    async fn offline_window_downloads_full_cache_skips_old_and_hides_window_only_when_complete() {
+        let mut fixture = fixture(&[Some(RAW.len() as u32), Some(RAW.len() as u32)]);
+        // Message 0 is recent; message 1 is older than 30 days.
+        let recent = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let old = (chrono::Utc::now() - chrono::Duration::days(60))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        {
+            let service = fixture.service.lock().unwrap();
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+                    rusqlite::params![recent, fixture.messages[0]],
+                )
+                .unwrap();
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+                    rusqlite::params![old, fixture.messages[1]],
+                )
+                .unwrap();
+        }
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Days30, 1)
+            .unwrap();
+        let request = connection(&mut fixture).await;
+        let (body_session, release, server) = session(1, 7, RAW).await;
+        assert!(request.send(Ok(body_session)).is_ok());
+        release.send(()).unwrap();
+        server.await.unwrap();
+
+        wait_until(|| {
+            let (state, _, _, _) = message_flags(&fixture, 0);
+            state == "ready"
+        })
+        .await;
+        let (state_zero, retention_zero, _, is_partial_zero) = message_flags(&fixture, 0);
+        assert_eq!(state_zero, "ready");
+        assert_eq!(retention_zero, "cache");
+        assert!(!is_partial_zero);
+        let (state_one, _, _, _) = message_flags(&fixture, 1);
+        assert_eq!(state_one, "missing");
+
+        // Completed window-only folder is omitted from offline_statuses.
+        let statuses = fixture.manager.offline_statuses().await.unwrap();
+        assert!(
+            statuses
+                .iter()
+                .all(|s| s.folder_id != fixture.target.folder_id),
+            "completed window-only folder must be omitted: {statuses:?}"
+        );
+
+        // Storage summary counts remote 'cache' bodies and clear_all clears them
+        // without sweeping header-only missing rows.
+        let summary = fixture
+            .service
+            .lock()
+            .unwrap()
+            .offline_storage_summary()
+            .unwrap();
+        assert_eq!(summary.total_messages, 1);
+        assert!(summary.total_bytes > 0);
+        let cleared = fixture.manager.clear_all_offline_cache().await.unwrap();
+        assert_eq!(cleared.total_messages, 0);
+        assert_eq!(cleared.total_bytes, 0);
+        let (after_zero, _, _, _) = message_flags(&fixture, 0);
+        let (after_one, _, _, _) = message_flags(&fixture, 1);
+        assert_eq!(after_zero, "missing");
+        assert_eq!(after_one, "missing");
+    }
+
+    #[tokio::test]
+    async fn turning_offline_window_off_preserves_foreground_joined_flight() {
+        let mut fixture = fixture(&[Some(RAW.len() as u32)]);
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Days30, 1)
+            .unwrap();
+        let started = Instant::now();
+        let window_flight = super::super::register(
+            fixture.manager.shared.clone(),
+            fixture.manager.runtime.clone(),
+            &fixture.messages[0],
+            ReadMode::Offline { pin: false },
+            started,
+        )
+        .unwrap();
+        assert!(window_flight.is_some());
+        let request = connection(&mut fixture).await;
+        let (body_session, release, server) = session(1, 7, RAW).await;
+        assert!(request.send(Ok(body_session)).is_ok());
+
+        let id = fixture.messages[0].clone();
+        let manager = fixture.manager.clone();
+        let foreground = tokio::spawn(async move { manager.fetch(id).await });
+        timeout(Duration::from_secs(2), async {
+            loop {
+                let joined = fixture
+                    .manager
+                    .shared
+                    .flights
+                    .lock()
+                    .unwrap()
+                    .messages
+                    .values()
+                    .any(|flight| !flight.interruptible);
+                if joined {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Turning the window off must NOT abort the joined foreground read.
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Off, 2)
+            .unwrap();
+        release.send(()).unwrap();
+        server.await.unwrap();
+        let detail = timeout(Duration::from_secs(3), foreground)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.summary.body_state, BodyState::Ready);
+    }
+
+    #[tokio::test]
+    async fn window_only_partial_upgrade_failure_does_not_leak_into_visible_offline_statuses() {
+        let mut fixture = fixture(&[Some(RAW.len() as u32)]);
+        let recent = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        {
+            let mut service = fixture.service.lock().unwrap();
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+                    rusqlite::params![recent, fixture.messages[0]],
+                )
+                .unwrap();
+            let identity = service.body_identity(&fixture.messages[0]).unwrap();
+            let blob = service.body_blobs().put(RAW).unwrap();
+            let rendered = crate::mail::render::render(RAW, &identity.message_id).unwrap();
+            assert!(service.body_begin(&identity).unwrap());
+            assert!(
+                service
+                    .body_commit_download(&identity, &blob, &rendered, true, false)
+                    .unwrap()
+            );
+        }
+
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Days30, 1)
+            .unwrap();
+        let request = connection(&mut fixture).await;
+        assert!(request.send(Err(ImapError::TooLarge)).is_ok());
+
+        wait_until(|| {
+            let service = fixture.service.lock().unwrap();
+            let failure: Option<String> = service
+                .storage()
+                .db
+                .query_row(
+                    "SELECT offline_failure FROM messages WHERE id = ?1",
+                    [&fixture.messages[0]],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            failure.is_some()
+        })
+        .await;
+
+        let statuses = fixture.manager.offline_statuses().await.unwrap();
+        assert!(
+            statuses
+                .iter()
+                .all(|status| status.folder_id != fixture.target.folder_id),
+            "window-only partial upgrade failure must not leak into sidebar statuses: {statuses:?}"
+        );
     }
 }

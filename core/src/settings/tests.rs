@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -2791,6 +2791,134 @@ fn inbox_view_and_unread_count_scope_defaults_migrate_repair_and_persist() {
     let serialized = serde_json::to_value(&reloaded).unwrap();
     assert_eq!(serialized["settings"]["mail"]["inboxView"], "simple");
     assert!(serialized["settings"]["mail"].get("focusedInbox").is_none());
+}
+
+#[test]
+fn offline_window_defaults_migrates_legacy_prefetch_repairs_and_persists() {
+    let defaults = MailSettings::default();
+    assert_eq!(defaults.offline_window, OfflineWindow::Off);
+    assert!(!defaults.offline_window.is_enabled());
+    assert!(OfflineWindow::Days90.exceeds_sync_window(SyncWindow::Days30));
+    assert!(!OfflineWindow::Days30.exceeds_sync_window(SyncWindow::Days30));
+    assert!(OfflineWindow::All.exceeds_sync_window(SyncWindow::Year1));
+
+    // Legacy `prefetchInboxBodies: true` migrates to `days30`.
+    let legacy_on = TempDir::new().unwrap();
+    fs::write(
+        legacy_on.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": { "mail": { "prefetchInboxBodies": true } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let migrated = SettingsStore::open(legacy_on.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(migrated.settings.mail.offline_window, OfflineWindow::Days30);
+    let serialized = serde_json::to_value(&migrated).unwrap();
+    assert!(
+        serialized["settings"]["mail"]
+            .get("prefetchInboxBodies")
+            .is_none()
+    );
+
+    // Legacy `prefetchInboxBodies: false` and non-bool values stay `off`.
+    for raw in [serde_json::json!(false), serde_json::json!("bad")] {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({
+                "version": 1,
+                "settings": { "mail": { "prefetchInboxBodies": raw } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            SettingsStore::open(dir.path())
+                .unwrap()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            OfflineWindow::Off
+        );
+    }
+
+    // Explicit `offlineWindow` wins over legacy `prefetchInboxBodies`.
+    let explicit = TempDir::new().unwrap();
+    fs::write(
+        explicit.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": { "mail": { "offlineWindow": "days7", "prefetchInboxBodies": true } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        SettingsStore::open(explicit.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .offline_window,
+        OfflineWindow::Days7
+    );
+
+    // Invalid `offlineWindow` is repaired to `off` on load and rejected on patch.
+    let invalid = TempDir::new().unwrap();
+    fs::write(
+        invalid.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": { "mail": { "offlineWindow": "forever" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let store = SettingsStore::open(invalid.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.mail.offline_window,
+        OfflineWindow::Off
+    );
+    let err = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                offline_window: OfflineWindow::Invalid,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.field.as_deref(), Some("mail.offlineWindow"));
+
+    // Persistence round-trip.
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                offline_window: OfflineWindow::All,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.settings.mail.offline_window, OfflineWindow::All);
+    assert_eq!(
+        SettingsStore::open(invalid.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .offline_window,
+        OfflineWindow::All
+    );
 }
 
 #[test]

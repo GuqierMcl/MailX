@@ -204,6 +204,7 @@ fn main() {
         NetworkTestStepResult,
         NetworkRouteTestResult,
         InboxView,
+        OfflineWindow,
         SwipeAction,
         MailSettings,
         MailProfile,

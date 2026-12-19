@@ -1,6 +1,9 @@
 //! Folder listing, unified local/remote folder management, and local import undo commands.
 
-use mailx_core::{AppError, DeleteFolderStrategy, FolderPreferencePatch, FolderRole};
+use mailx_core::{
+    AppError, DeleteFolderStrategy, FolderPreferencePatch, FolderRole, MailSettings, OfflineWindow,
+    SettingsPatch,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -232,6 +235,29 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         "folders_offline_clear_all" => Some(
             async {
                 let _: crate::EmptyArgs = parse_args(payload)?;
+                // Reset global `offline_window` to `Off` BEFORE clearing cache
+                // so the worker cannot immediately refill folders; also heal
+                // any stale in-memory window if settings already say `Off`.
+                let current = ctx.run_settings(|store| store.get()).await?;
+                if current.settings.mail.offline_window != OfflineWindow::Off {
+                    let next_mail = MailSettings {
+                        offline_window: OfflineWindow::Off,
+                        ..current.settings.mail
+                    };
+                    crate::settings::apply_settings_patch(
+                        ctx,
+                        SettingsPatch {
+                            mail: Some(next_mail),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                } else {
+                    let rev = current.revision;
+                    let _ = ctx
+                        .run_core(move |core| core.set_offline_window(OfflineWindow::Off, rev))
+                        .await;
+                }
                 let summary = ctx.core()?.clear_all_offline_cache().await?;
                 ctx.on_badge_changed();
                 to_json(summary)
@@ -359,5 +385,191 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             .await,
         ),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use mailx_core::secrets::{SecretStore, SecretStoreError, SecretValue};
+    use mailx_core::{
+        AiService, AppError, Assistant, ErrorCode, MailSettings, MailxCore, OfflineWindow,
+        SettingsPatch, SettingsSnapshot, SettingsStore,
+    };
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use crate::{HostRpcContext, RpcScope, dispatch};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("mailx-host-rpc-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Default)]
+    struct MemorySecrets(Mutex<HashMap<String, SecretValue>>);
+
+    impl SecretStore for MemorySecrets {
+        fn get(&self, key: &str) -> Result<Option<SecretValue>, SecretStoreError> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+
+        fn set(&self, key: &str, value: &SecretValue) -> Result<(), SecretStoreError> {
+            self.0.lock().unwrap().insert(key.into(), value.clone());
+            Ok(())
+        }
+
+        fn delete(&self, key: &str) -> Result<(), SecretStoreError> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    struct TestCtx {
+        core: MailxCore,
+        store: SettingsStore,
+        updated: Mutex<Vec<SettingsSnapshot>>,
+        badge_changes: AtomicUsize,
+    }
+
+    impl HostRpcContext for TestCtx {
+        fn core(&self) -> Result<MailxCore, AppError> {
+            Ok(self.core.clone())
+        }
+
+        async fn run_core<T, F>(&self, op: F) -> Result<T, AppError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&MailxCore) -> Result<T, AppError> + Send + 'static,
+        {
+            op(&self.core)
+        }
+
+        async fn run_settings<T, F>(&self, op: F) -> Result<T, AppError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&SettingsStore) -> Result<T, AppError> + Send + 'static,
+        {
+            op(&self.store)
+        }
+
+        fn ai(&self) -> Result<Arc<AiService>, AppError> {
+            Err(AppError::new(ErrorCode::StorageUnavailable))
+        }
+
+        fn assistant(&self) -> Result<Assistant, AppError> {
+            Err(AppError::new(ErrorCode::StorageUnavailable))
+        }
+
+        fn on_settings_updated(&self, snapshot: &SettingsSnapshot) {
+            self.updated.lock().unwrap().push(snapshot.clone());
+        }
+
+        fn on_badge_changed(&self) {
+            self.badge_changes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn folders_offline_clear_all_resets_offline_window_and_notifies_host() {
+        let dir = TempDir::new();
+        let store = SettingsStore::open(&dir.0).unwrap();
+        let core = MailxCore::open(
+            &dir.0,
+            Arc::new(MemorySecrets::default()),
+            tokio::runtime::Handle::current(),
+            Arc::new(|_: &mailx_core::CoreEvent| {}),
+        )
+        .unwrap();
+
+        let initial = store.get().unwrap();
+        let enabled = store
+            .patch(SettingsPatch {
+                mail: Some(MailSettings {
+                    offline_window: OfflineWindow::Days30,
+                    ..initial.settings.mail
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        core.set_offline_window(OfflineWindow::Days30, enabled.revision)
+            .unwrap();
+
+        let ctx = TestCtx {
+            core,
+            store,
+            updated: Mutex::new(Vec::new()),
+            badge_changes: AtomicUsize::new(0),
+        };
+
+        dispatch(
+            &ctx,
+            RpcScope::Main,
+            "e2ee_sync_save_config",
+            json!({
+                "request": {
+                    "backend": {
+                        "kind": "webdav",
+                        "url": "https://dav.example.com/mailx",
+                        "remotePath": "vault.json",
+                        "username": "u",
+                        "password": { "action": "keep" }
+                    },
+                    "categories": {
+                        "accounts": true,
+                        "secrets": false,
+                        "composeAssets": true,
+                        "organize": true,
+                        "preferences": true,
+                        "networkRoutes": false
+                    },
+                    "autoSync": false
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx.core.e2ee_sync().status().unwrap().pending_changes, 0);
+
+        let result = dispatch(&ctx, RpcScope::Main, "folders_offline_clear_all", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(result["totalMessages"], 0);
+        assert_eq!(result["totalBytes"], 0);
+
+        let persisted = ctx.store.get().unwrap();
+        assert_eq!(persisted.settings.mail.offline_window, OfflineWindow::Off);
+        assert_eq!(ctx.core.e2ee_sync().status().unwrap().pending_changes, 1);
+
+        assert_eq!(ctx.updated.lock().unwrap().len(), 1);
+        assert_eq!(
+            ctx.updated.lock().unwrap()[0].settings.mail.offline_window,
+            OfflineWindow::Off
+        );
+        assert_eq!(ctx.badge_changes.load(Ordering::SeqCst), 2);
+
+        // When offline_window is already Off, clear_all heals core without a spurious settings update.
+        let second = dispatch(&ctx, RpcScope::Main, "folders_offline_clear_all", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(second["totalMessages"], 0);
+        assert_eq!(second["totalBytes"], 0);
+        assert_eq!(ctx.updated.lock().unwrap().len(), 1);
+        assert_eq!(ctx.badge_changes.load(Ordering::SeqCst), 3);
     }
 }
