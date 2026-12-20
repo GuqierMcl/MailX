@@ -54,6 +54,7 @@ describe('diagnostic logs settings page', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /导出包含的字段/ }))
     expect(within(dialog).getByText('会包含')).toBeInTheDocument()
     expect(within(dialog).getByText(/账号的随机数字编号与收信后端类型/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Content-Type 白名单值/)).toBeInTheDocument()
     expect(within(dialog).getByText('不会包含')).toBeInTheDocument()
     expect(within(dialog).getByText(/密码、授权码、同步口令与 AI 密钥/)).toBeInTheDocument()
     expect(within(dialog).getByText(/邮件主题、正文、附件与验证码/)).toBeInTheDocument()

@@ -670,12 +670,13 @@ async fn a_failed_remote_image_records_one_sanitized_diagnostic_event() {
     )
     .unwrap();
     let binding = core.body_document(ids[0].clone()).await.unwrap().binding;
-    binding
-        .remote_images
-        .lock()
-        .unwrap()
-        .failures
-        .insert(url.to_owned(), ImageFetchError::UnsupportedType);
+    binding.remote_images.lock().unwrap().failures.insert(
+        url.to_owned(),
+        ImageFetchFailure {
+            code: ImageFetchError::UnsupportedType,
+            content_type: Some(crate::net::images::RemoteImageContentType::Heic),
+        },
+    );
     assert!(matches!(
         core.body_remote_image_detailed(binding.clone(), 0).await,
         Err(ImageFetchError::UnsupportedType)
@@ -691,14 +692,32 @@ async fn a_failed_remote_image_records_one_sanitized_diagnostic_event() {
         DiagnosticEvent::RemoteImageFailure {
             code: ImageFetchError::UnsupportedType,
             role: RemoteImageRole::Important,
+            content_type: Some(crate::net::images::RemoteImageContentType::Heic),
         }
     ));
-    // Fixed fields only: no URL, no message content.
+    // Fixed fields only: no URL, no message content or raw response headers.
     let line = serde_json::to_string(failures[0]).unwrap();
     assert!(line.contains("\"event\":\"remote_image_failure\""));
     assert!(line.contains("\"code\":\"unsupportedType\""));
+    assert!(line.contains("\"content_type\":\"image/heic\""));
     assert!(!line.contains("private-marker"));
     assert!(!line.contains("images.example.invalid"));
+}
+
+#[tokio::test]
+async fn hidden_remote_images_do_not_fetch_or_report_failures() {
+    let raw = br#"Content-Type: text/html
+
+<img width="1" height="1" style="display:none" src="https://127.0.0.1/private-pixel">"#;
+    let (_directory, core, ids, _db) = fixture(&[raw]);
+    let binding = core.body_document(ids[0].clone()).await.unwrap().binding;
+    let image = core
+        .body_remote_image_detailed(binding.clone(), 0)
+        .await
+        .unwrap();
+    assert_eq!(image.mime_type, "image/png");
+    assert_eq!(image.bytes, HIDDEN_REMOTE_PIXEL_PNG);
+    assert!(core.body_image_status(binding).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -818,7 +837,7 @@ async fn retry_keeps_successes_without_disk_and_reopens_only_failed_resources() 
         .lock()
         .unwrap()
         .failures
-        .insert(failed_url.into(), ImageFetchError::Connect);
+        .insert(failed_url.into(), ImageFetchError::Connect.into());
     assert!(matches!(
         core.body_remote_image_detailed(binding.clone(), 1).await,
         Err(ImageFetchError::Connect)
@@ -896,8 +915,8 @@ async fn document_image_budget_rejects_successes_it_cannot_retain_for_retry() {
     let cache = binding.remote_images.lock().unwrap();
     assert_eq!(cache.images.len(), 1);
     assert_eq!(
-        cache.failures.get("overflow"),
-        Some(&ImageFetchError::TooLarge)
+        cache.failures.get("overflow").map(|failure| failure.code),
+        Some(ImageFetchError::TooLarge)
     );
 }
 

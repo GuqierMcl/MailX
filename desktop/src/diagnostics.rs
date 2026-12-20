@@ -141,6 +141,8 @@ struct LogLineView<'a> {
     #[serde(borrow)]
     code: Option<&'a str>,
     #[serde(borrow)]
+    content_type: Option<&'a str>,
+    #[serde(borrow)]
     command: Option<&'a str>,
     #[serde(borrow)]
     location: Option<&'a str>,
@@ -216,6 +218,33 @@ pub(crate) fn export_to(data_dir: &Path, destination: &Path) -> Result<(), mailx
     })
 }
 
+/// Mirrors the fixed response media type allowlist in core. A manually edited
+/// or older log must not be able to expose arbitrary response header text in
+/// the settings summary.
+fn is_known_remote_image_content_type(value: &str) -> bool {
+    matches!(
+        value,
+        "image/png"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/webp"
+            | "image/avif"
+            | "image/heic"
+            | "image/heif"
+            | "image/jxl"
+            | "image/svg+xml"
+            | "image/bmp"
+            | "image/tiff"
+            | "image/x-icon"
+            | "application/octet-stream"
+            | "text/html"
+            | "text/plain"
+            | "application/json"
+            | "application/xml"
+            | "unknown"
+    )
+}
+
 /// Allowed client-generated IMAP verbs reported in folder failure summaries.
 fn is_known_imap_command(verb: &str) -> bool {
     matches!(
@@ -262,7 +291,15 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
             }
         }
         "panic" => owned(record.location),
-        "remote_image_failure" => owned(record.code),
+        "remote_image_failure" => {
+            let content_type = record
+                .content_type
+                .filter(|value| is_known_remote_image_content_type(value));
+            match (record.code, content_type) {
+                (Some(code), Some(content_type)) => Some(format!("{code} · {content_type}")),
+                (code, _) => owned(code),
+            }
+        }
         "ui_failure" => owned(record.area),
         "unread_indicator_failed" => owned(record.surface),
         "window_load_stalled"
