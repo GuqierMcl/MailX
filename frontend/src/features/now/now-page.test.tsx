@@ -73,7 +73,7 @@ function Harness({ client, accounts, handlers, props, requested }: HarnessProps)
   )
 }
 
-function setup({ overview = empty, unread = [], listEmails, accounts = [account], props = {}, statuses = {}, now }: {
+function setup({ overview = empty, unread = [], listEmails, accounts = [account], props = {}, statuses = {}, now, configure }: {
   /** Saved module preferences. */
   now?: Partial<NowSettings>
   overview?: MailOverview
@@ -83,6 +83,7 @@ function setup({ overview = empty, unread = [], listEmails, accounts = [account]
   accounts?: Account[]
   props?: Partial<NowPageProps>
   statuses?: Record<string, Omit<VerificationCodeStatus, 'emailId'>>
+  configure?: (client: ReturnType<typeof testClient>) => void
 } = {}) {
   const client = testClient(accounts)
   client.getMailOverview.mockResolvedValue(overview)
@@ -90,6 +91,7 @@ function setup({ overview = empty, unread = [], listEmails, accounts = [account]
   else client.listEmails.mockResolvedValue(page(unread))
   if (now) void client.updateSettings({ now: { arrangement: 'auto', order: [], hidden: [], ...now } })
   client.getVerificationCode.mockImplementation(async (emailId) => ({ emailId, ...(statuses[emailId] ?? { state: 'notFound', code: null, recognitionId: null }) }))
+  configure?.(client)
   const handlers = { onSelectMailbox: vi.fn(), onOpenAccount: vi.fn(), onOpenEmail: vi.fn(), onOpenUnread: vi.fn(), onOpenPriority: vi.fn(), onOpenContact: vi.fn() }
   const requested = vi.fn<(targets: VerificationTarget[]) => void>()
   render(
@@ -939,6 +941,153 @@ describe('Now page', () => {
       expect(onOpenCategory).toHaveBeenCalledWith('notifications')
       await userEvent.click(within(section).getByRole('button', { name: '订阅，2 封未读' }))
       expect(onOpenCategory).toHaveBeenCalledWith('newsletters')
+    })
+
+    it('uses the active profile default sender name in the greeting', async () => {
+      const second = exampleAccount({ id: 'acc-2', displayName: '项目邮箱', senderName: '陈默' })
+      setup({
+        accounts: [account, second],
+        props: { accountIds: [account.id, second.id], profileDefaultSenderId: second.id },
+      })
+      const heading = await screen.findByRole('heading', { level: 1 })
+      expect(heading).toHaveTextContent('陈默')
+    })
+
+    it('surfaces E2EE sync errors and locked vault alerts in Needs attention', async () => {
+      const onOpenSettings = vi.fn()
+      setup({
+        props: { onOpenSettings },
+        configure: (client) => {
+          client.e2eeSyncStatus.mockResolvedValue({
+            phase: 'error',
+            autoSync: true,
+            categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true, networkRoutes: false },
+            backend: { kind: 'webdav', url: 'https://dav.example.test', remotePath: '/mailx', username: 'alice', credentialConfigured: true, allowInsecureHttp: false, trustedCertificate: null },
+            route: { kind: 'inherit' },
+            routePasswordConfigured: false,
+            deviceId: 'dev-1',
+            vaultId: 'vault-1',
+            remoteAppVersion: null,
+            remoteUpdatedByDevice: null,
+            pendingChanges: 0,
+            lastSyncAt: null,
+            lastError: { code: 'network', field: null, message: 'offline' },
+            accountsNeedingOauth: [],
+            accountsNeedingSecurityConfirmation: [],
+            skippedAttachmentsCount: 0,
+          })
+        },
+      })
+      const section = await screen.findByRole('region', { name: '需要处理' })
+      await userEvent.click(within(section).getByRole('button', { name: '云同步与备份遇到问题' }))
+      expect(onOpenSettings).toHaveBeenCalledWith({ section: 'syncBackup' })
+    })
+
+    it('surfaces a locked E2EE vault alert when autoSync is enabled and stays usable if status query fails', async () => {
+      const onOpenSettings = vi.fn()
+      setup({
+        props: { onOpenSettings },
+        configure: (client) => {
+          client.e2eeSyncStatus.mockResolvedValue({
+            phase: 'locked',
+            autoSync: true,
+            categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true, networkRoutes: false },
+            backend: { kind: 'webdav', url: 'https://dav.example.test', remotePath: '/mailx', username: 'alice', credentialConfigured: true, allowInsecureHttp: false, trustedCertificate: null },
+            route: { kind: 'inherit' },
+            routePasswordConfigured: false,
+            deviceId: 'dev-1',
+            vaultId: 'vault-1',
+            remoteAppVersion: null,
+            remoteUpdatedByDevice: null,
+            pendingChanges: 0,
+            lastSyncAt: null,
+            lastError: null,
+            accountsNeedingOauth: [],
+            accountsNeedingSecurityConfirmation: [],
+            skippedAttachmentsCount: 0,
+          })
+        },
+      })
+      const section = await screen.findByRole('region', { name: '需要处理' })
+      await userEvent.click(within(section).getByRole('button', { name: '云同步待输入密码解锁' }))
+      expect(onOpenSettings).toHaveBeenCalledWith({ section: 'syncBackup' })
+
+      cleanup()
+      setup({
+        configure: (client) => {
+          client.e2eeSyncStatus.mockRejectedValue(new Error('sync status unavailable'))
+        },
+      })
+      await loaded()
+      expect(screen.queryByRole('region', { name: '需要处理' })).not.toBeInTheDocument()
+    })
+
+    it('lists up to three recent drafts and opens one directly on click', async () => {
+      const onOpenDraft = vi.fn()
+      const drafts = Array.from({ length: 4 }, (_, index) => ({
+        id: `draft-${index}`,
+        accountId: account.id,
+        senderAddress: null,
+        kind: 'new' as const,
+        sourceEmailId: null,
+        to: [{ name: `收件人 ${index}`, address: `to${index}@example.com` }],
+        subject: `草稿主题 ${index}`,
+        preview: '',
+        updatedAt: new Date(Date.now() - index * 60_000).toISOString(),
+        revision: 1,
+        origin: 'user' as const,
+      }))
+      const { onSelectMailbox } = setup({ props: { draftCount: 4, drafts, onOpenDraft } })
+      const section = await screen.findByRole('region', { name: '草稿' })
+      expect(within(section).getByText('草稿主题 0')).toBeInTheDocument()
+      expect(within(section).getByText('草稿主题 2')).toBeInTheDocument()
+      expect(within(section).queryByText('草稿主题 3')).not.toBeInTheDocument()
+      await userEvent.click(within(section).getByRole('button', { name: /草稿主题 0/ }))
+      expect(onOpenDraft).toHaveBeenCalledWith('draft-0', undefined)
+      await userEvent.click(within(section).getByRole('button', { name: '查看全部 4 份草稿' }))
+      expect(onSelectMailbox).toHaveBeenCalledWith({ kind: 'drafts' })
+    })
+
+    it('renders local tag pills and snooze quick action on Now unread rows', async () => {
+      const taggedMail = email('t1', { subject: '合同确认', tagIds: ['tag-1'] })
+      setup({
+        unread: [taggedMail],
+        props: { folders: [inbox(1)] },
+        configure: (client) => {
+          client.listMailTags.mockResolvedValue([
+            { id: 'tag-1', name: '待回复', color: '#f59e0b', sortOrder: 0, unreadCount: 1, totalCount: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+          ])
+        },
+      })
+      const section = await screen.findByRole('region', { name: '收件箱' })
+      expect(await within(section).findByText('待回复')).toBeInTheDocument()
+      expect(within(section).getByRole('button', { name: '延后' })).toBeInTheDocument()
+    })
+
+    it('keeps unread rows readable and clickable when tag add-on rendering fails', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const taggedMail = email('t-err', { subject: '故障隔离测试邮件', tagIds: ['bad-tag'] })
+      const { client, onOpenEmail } = setup({
+        unread: [taggedMail],
+        props: { folders: [inbox(1)] },
+        configure: (client) => {
+          // A malformed tag entry whose color throws when inspected triggers FailureBoundary.
+          client.listMailTags.mockResolvedValue([
+            Object.defineProperty(
+              { id: 'bad-tag', name: '坏标签', sortOrder: 0, unreadCount: 1, totalCount: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+              'color',
+              { get() { throw new Error('broken tag addon') }, enumerable: true },
+            ) as never,
+          ])
+        },
+      })
+      const section = await screen.findByRole('region', { name: '收件箱' })
+      const row = within(section).getByRole('button', { name: /故障隔离测试邮件/ })
+      expect(row).toBeInTheDocument()
+      await waitFor(() => expect(client.reportUiFailure).toHaveBeenCalledWith('readingPane'))
+      await userEvent.click(row)
+      expect(onOpenEmail).toHaveBeenCalledWith(taggedMail)
+      errorSpy.mockRestore()
     })
   })
 })

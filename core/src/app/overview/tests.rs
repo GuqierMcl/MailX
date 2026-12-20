@@ -1273,3 +1273,47 @@ fn priority_unread_and_blocked_exclusion_in_overview() {
             .all(|sender| sender.address != blocked)
     );
 }
+
+#[test]
+fn overview_lists_attach_tags_and_snoozes() {
+    let mut f = setup();
+    let ids = f.put(
+        0,
+        "INBOX",
+        &[Mail {
+            attachment: true,
+            ..mail("tagged-and-woken", 5)
+        }],
+    );
+    let tag = f
+        .service
+        .create_mail_tag(&crate::mail::CreateMailTagRequest {
+            name: "Follow up".into(),
+            color: "#f59e0b".into(),
+        })
+        .unwrap();
+    f.service
+        .set_email_tags(
+            &crate::mail::SetEmailTagsRequest {
+                email_ids: ids.clone(),
+                add_tag_ids: vec![tag.id.clone()],
+                remove_tag_ids: vec![],
+            },
+            false,
+        )
+        .unwrap();
+    let now = Utc::now();
+    let due = stamp(now + Duration::minutes(10));
+    f.service.change_snooze(&ids, Some(&due), false).unwrap();
+    let woken_at = stamp(now + Duration::minutes(11));
+    f.service.wake_due_snoozes(&woken_at).unwrap();
+
+    let overview = f.overview(Some(60));
+    assert_eq!(overview.focused_unread.len(), 1);
+    assert_eq!(overview.focused_unread[0].tag_ids, vec![tag.id.clone()]);
+    assert_eq!(overview.focused_unread[0].snooze_pending, Some(true));
+    assert_eq!(overview.new_mail.latest.len(), 1);
+    assert_eq!(overview.new_mail.latest[0].tag_ids, vec![tag.id.clone()]);
+    assert_eq!(overview.recent_attachments.len(), 1);
+    assert_eq!(overview.recent_attachments[0].email.tag_ids, vec![tag.id]);
+}

@@ -44,10 +44,12 @@ export type NowSummary = {
  * refresh (or that retry) starts another, and it asks the host to skip its cache. The finished sentence is kept here, because the run hook
  * clears its text whenever it starts a run.
  */
-export function useNowSummary({ client, enabled = true, ready, since, dayStarts }: { client: MailxClient; enabled?: boolean; ready: boolean; since: string; dayStarts: string[] }): NowSummary {
+export function useNowSummary({ client, enabled = true, ready, since, dayStarts, accountIds }: { client: MailxClient; enabled?: boolean; ready: boolean; since: string; dayStarts: string[]; accountIds?: string[] | null }): NowSummary {
   const settings = useSettings(client)
   const assistant = settings.data?.settings.assistant
-  const on = enabled && assistant?.enabled === true
+  const excludedAccounts = assistant?.excludedAccounts ?? []
+  const scopeAllowed = accountIds == null || accountIds.some((id) => !excludedAccounts.includes(id))
+  const on = enabled && assistant?.enabled === true && scopeAllowed
   const ai = useAiState(client, on)
   const chatTarget = on ? assistantTarget(ai.data, assistant) : null
   const target = on ? summaryTarget(ai.data, assistant) : null
@@ -55,62 +57,80 @@ export function useNowSummary({ client, enabled = true, ready, since, dayStarts 
   const usable = target !== null
   const { start, cancel, state, text, finishedAt, error } = useAssistantRun(client)
   const { i18n } = useTranslation()
-  // What the page is showing now; a refresh asks about the same period, not a later one.
-  const latest = useRef({ since, dayStarts, language: i18n.language, enabled })
-  useEffect(() => { latest.current = { since, dayStarts, language: i18n.language, enabled } })
+  const scopeKey = JSON.stringify(accountIds ?? null)
+  const [runScope, setRunScope] = useState<string | null>(null)
+  // What the page is showing now; a refresh asks about the same period and profile scope, not a later one.
+  const latest = useRef({ since, dayStarts, accountIds, language: i18n.language, on, scopeKey })
+  useEffect(() => { latest.current = { since, dayStarts, accountIds, language: i18n.language, on, scopeKey } })
   const begin = useCallback((fresh: boolean) => {
-    const { since, dayStarts, language } = latest.current
+    const { since, dayStarts, accountIds, language, scopeKey: startedScope } = latest.current
+    setRunScope(startedScope)
     // What today is, by the same rules as the preset line. A closed id the host turns into a fact, never text.
     const found = occasionOn(new Date(), language)
     const occasion = found ? (found.kind === 'holiday' ? found.holiday : found.term) : undefined
-    void start({ type: 'nowSummary', since, dayStarts, fresh, ...(occasion ? { occasion } : {}) }).then(() => {
-      // A run can receive its ID after the profile switch has already tried to cancel it.
-      if (!latest.current.enabled) cancel()
+    void start({
+      type: 'nowSummary',
+      since,
+      dayStarts,
+      ...(accountIds != null ? { accountIds } : {}),
+      fresh,
+      ...(occasion ? { occasion } : {}),
+    }).then((snapshot) => {
+      // A run can receive its ID after a profile switch or disable has already tried to cancel it.
+      // Only cancel that stale snapshot ID so we never abort a newer profile's run.
+      if (snapshot && (!latest.current.on || latest.current.scopeKey !== startedScope)) {
+        void client.assistantCancel(snapshot.runId).catch(() => undefined)
+      }
     })
-  }, [start, cancel])
+  }, [client, start])
   const refresh = useCallback(() => begin(true), [begin])
-  const started = useRef(false)
+  const startedScope = useRef<string | null>(null)
   useEffect(() => {
-    if (!enabled && started.current) {
-      started.current = false
+    if ((!on || startedScope.current !== scopeKey) && startedScope.current !== null) {
+      startedScope.current = null
       cancel()
     }
-  }, [enabled, cancel])
+  }, [on, scopeKey, cancel])
   useEffect(() => {
-    if (!usable || !ready || started.current) return
-    started.current = true
+    if (!usable || !ready || startedScope.current === scopeKey) return
+    startedScope.current = scopeKey
     begin(false)
-  }, [usable, ready, begin])
+  }, [usable, ready, scopeKey, begin])
   // Consent given elsewhere (the chat, another window) while this line waits for it: try again once.
   const consented = separateConsent ? (assistant?.summaryConsented ?? assistant?.consented ?? null) : (assistant?.consented ?? null)
   const waitingFor = useRef<typeof consented | undefined>(undefined)
+  const forCurrentScope = runScope === scopeKey
+  const scopedState = forCurrentScope ? state : 'idle'
   useEffect(() => {
-    if (!enabled || state !== 'awaitingConsent') { waitingFor.current = undefined; return }
+    if (!on || scopedState !== 'awaitingConsent') { waitingFor.current = undefined; return }
     if (waitingFor.current === undefined) { waitingFor.current = consented; return }
     if (consented && consented !== waitingFor.current) {
       waitingFor.current = consented
       begin(false)
     }
-  }, [enabled, state, consented, begin])
+  }, [on, scopedState, consented, begin])
 
-  const live = usable && (state === 'completed' || state === 'running' || state === 'awaitingConfirmation') ? text.trim() : ''
-  const running = usable && (state === 'running' || state === 'awaitingConfirmation')
-  const finished = usable && state === 'completed' && live !== ''
-  // The last finished sentence and its time.
-  const [kept, setKept] = useState<{ text: string; at: Date | null } | null>(null)
-  if (finished && (kept?.text !== live || kept.at !== finishedAt)) setKept({ text: live, at: finishedAt })
-  const holding = usable && kept !== null
+  const live = usable && forCurrentScope && (scopedState === 'completed' || scopedState === 'running' || scopedState === 'awaitingConfirmation') ? text.trim() : ''
+  const running = usable && forCurrentScope && (scopedState === 'running' || scopedState === 'awaitingConfirmation')
+  const finished = usable && forCurrentScope && scopedState === 'completed' && live !== ''
+  // The last finished sentence and its time, keyed to the active profile scope so switching profiles never flashes the previous one.
+  const [kept, setKept] = useState<{ scopeKey: string; text: string; at: Date | null } | null>(null)
+  if (finished && (kept?.scopeKey !== scopeKey || kept.text !== live || kept.at !== finishedAt)) {
+    setKept({ scopeKey, text: live, at: finishedAt })
+  }
+  const activeKept = kept?.scopeKey === scopeKey ? kept : null
+  const holding = usable && activeKept !== null
   // A refused start (assistant off, no model) is not worth a retry.
-  const failed = usable && !holding && state === 'failed' && error !== 'assistantDisabled' && error !== 'aiNotConfigured'
-  const busy = usable && (state === 'starting' || running)
+  const failed = usable && forCurrentScope && !holding && scopedState === 'failed' && error !== 'assistantDisabled' && error !== 'aiNotConfigured'
+  const busy = usable && forCurrentScope && (scopedState === 'starting' || running)
   return {
     // A refresh changes the line only when it completes (see SummaryLine); until then the kept sentence stays.
-    text: finished ? live : holding ? kept.text : live,
+    text: finished ? live : holding ? activeKept.text : live,
     working: running || (holding && busy),
     refreshing: holding && busy,
-    completedAt: finished ? finishedAt : holding ? kept.at : null,
+    completedAt: finished ? finishedAt : holding ? activeKept.at : null,
     failed,
-    needsConsent: usable && state === 'awaitingConsent',
+    needsConsent: usable && forCurrentScope && scopedState === 'awaitingConsent',
     service: target?.connection.name ?? '',
     separateConsent,
     refresh,

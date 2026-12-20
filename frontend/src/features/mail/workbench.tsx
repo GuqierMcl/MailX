@@ -1834,14 +1834,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     setSearch(EMPTY_SEARCH)
     setFilter('priority')
   }
-  // A person on the Now page: all of their mail across accounts, from the unified inbox.
+  // A person on the Now page: all of their mail across accounts, from the unified inbox,
+  // reusing contact aggregation rules so shared relay addresses stay scoped by sender name.
   const openContactFromNow = (person: { address: string; name: string | null }) => {
-    contactOpenSeq.current += 1
     showMailbox({ kind: 'unified', role: 'inbox' })
     setSearch(EMPTY_SEARCH)
     setFilter('all')
     savedScroll.current = 0
-    setContact({ address: person.address.trim(), senderName: null, name: person.name?.trim() || null, accountId: null })
+    openContactView({ address: person.address.trim(), name: person.name?.trim() || null })
   }
   const openCategoryFromNow = (category: 'notifications' | 'newsletters') => {
     showMailbox({ kind: 'unified', role: 'inbox' })
@@ -2238,12 +2238,12 @@ export function Workbench({ client }: { client: MailxClient }) {
       onSelect={selectProfile} onNew={newProfile} onManage={manageProfiles} />
   ) : undefined
 
-  const openAssistantDraft = (id: string) => {
+  const openAssistantDraft = (id: string, intent?: OpenIntent) => {
     const accountId = drafts.data?.find((draft) => draft.id === id)?.accountId
-    if (accountId) openOutsideProfile(accountId, () => void compose.openDraft(id))
-    else if (activeProfileId === null) void compose.openDraft(id)
+    if (accountId) openOutsideProfile(accountId, () => void compose.openDraft(id, intent))
+    else if (activeProfileId === null) void compose.openDraft(id, intent)
     else void client.getDraft(id).then(
-      (draft) => openOutsideProfile(draft.accountId, () => void compose.openDraft(id)),
+      (draft) => openOutsideProfile(draft.accountId, () => void compose.openDraft(id, intent)),
       (cause: unknown) => toast.error(t('composer:toast.openFailed'), { description: errorText(cause) }),
     )
   }
@@ -2800,9 +2800,11 @@ export function Workbench({ client }: { client: MailxClient }) {
             client={client}
             accounts={profileAccounts}
             accountIds={profileAccountIds}
+            profileDefaultSenderId={activeProfile?.defaultSenderAccountId ?? null}
             folders={profileFolders}
             syncStates={currentSyncStates}
             draftCount={draftCount}
+            drafts={visibleDrafts ?? []}
             outbox={visibleOutbox ?? []}
             onSelectMailbox={(next) => {
               if (isMailView(next)) setSearch(EMPTY_SEARCH)
@@ -2815,6 +2817,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             onOpenAccount={(accountId) => setAccountsTarget({ accountId })}
             onOpenEmail={(email) => openOutsideProfile(email.accountId, () => openFromNow(email))}
             onOpenDraft={openAssistantDraft}
+            onOpenSettings={setSettings}
             onConnectAi={() => setAiSetupOpen(true)}
             focusInputToken={askToken}
             openConversation={nowHandoff}
