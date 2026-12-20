@@ -17,6 +17,29 @@ pub type MailxHostStringFreeCallback = extern "C" fn(*mut c_char);
 pub const SECRET_STATUS_OK: i32 = 0;
 pub const SECRET_STATUS_LOCKED: i32 = 1;
 pub const SECRET_STATUS_UNAVAILABLE: i32 = 2;
+pub const SECRET_STATUS_FAILED: i32 = 3;
+
+/// Decodes the status-prefixed secret string returned across JNI from Android:
+/// - `None` -> `(SECRET_STATUS_OK, None)` (absent)
+/// - `Some("0:<secret>")` -> `(SECRET_STATUS_OK, Some("<secret>"))`
+/// - `Some("1:")` -> `(SECRET_STATUS_LOCKED, None)`
+/// - `Some("2:")` -> `(SECRET_STATUS_UNAVAILABLE, None)`
+/// - anything else -> `(SECRET_STATUS_FAILED, None)`
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn decode_encoded_secret_get(encoded: Option<&str>) -> (i32, Option<&str>) {
+    let Some(raw) = encoded else {
+        return (SECRET_STATUS_OK, None);
+    };
+    if let Some(secret) = raw.strip_prefix("0:") {
+        (SECRET_STATUS_OK, Some(secret))
+    } else if raw == "1:" {
+        (SECRET_STATUS_LOCKED, None)
+    } else if raw == "2:" {
+        (SECRET_STATUS_UNAVAILABLE, None)
+    } else {
+        (SECRET_STATUS_FAILED, None)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct SecretCallbacks {

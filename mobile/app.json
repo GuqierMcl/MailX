@@ -28,7 +28,8 @@
     },
     "plugins": [
       "expo-router",
-      "expo-localization"
+      "expo-localization",
+      "./plugins/with-mailx-android"
     ],
     "experiments": {
       "typedRoutes": true
