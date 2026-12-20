@@ -233,6 +233,12 @@ pub enum DiagnosticEvent {
     VerificationCodeCopyFailure {
         code: crate::ErrorCode,
     },
+    /// A remote image in the reader could not be loaded. Only the fixed reason
+    /// code and the image's presentation role — never a URL, sender or mail text.
+    RemoteImageFailure {
+        code: crate::net::images::ImageFetchError,
+        role: crate::mail::render::RemoteImageRole,
+    },
     /// An optional inbox download failed; records only the fixed reason code.
     InboxPrefetchFailure {
         code: crate::mail::BodyFailureCode,

@@ -277,6 +277,22 @@ fn rejects_symlinks_and_uses_private_permissions() {
 }
 
 #[test]
+fn remote_image_failures_are_listed_with_their_fixed_reason() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir(&logs).unwrap();
+    let line = r#"{"timestamp":"2026-12-16T10:05:00.000Z","event":"remote_image_failure","code":"unsupportedType","role":"important"}"#;
+    fs::write(logs.join("diagnostics.jsonl"), format!("{line}\n")).unwrap();
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(summary.error_count, 1);
+    assert_eq!(summary.recent_errors[0].event, "remote_image_failure");
+    assert_eq!(
+        summary.recent_errors[0].detail.as_deref(),
+        Some("unsupportedType")
+    );
+}
+
+#[test]
 fn overview_and_export_read_archives_oldest_first_and_drop_partial_lines() {
     let profile = tempfile::tempdir().unwrap();
     let logs = profile.path().join("logs");

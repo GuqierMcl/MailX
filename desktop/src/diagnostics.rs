@@ -262,6 +262,7 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
             }
         }
         "panic" => owned(record.location),
+        "remote_image_failure" => owned(record.code),
         "ui_failure" => owned(record.area),
         "unread_indicator_failed" => owned(record.surface),
         "window_load_stalled"

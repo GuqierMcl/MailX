@@ -492,6 +492,24 @@ impl MailxCore {
         // Released bindings cannot regain status through a late completion.
         binding.finish_image(index, result.as_ref().err().copied());
         guard.finished = true;
+        // One record per failed image group (later copies of the same URL share
+        // the first slot's outcome); never a URL or any other remote detail.
+        if let Some(code) = result.as_ref().err().copied()
+            && code != ImageFetchError::Cancelled
+        {
+            let role = binding.remote_images.lock().ok().and_then(|cache| {
+                cache
+                    .statuses
+                    .get(&index)
+                    .filter(|status| status.group == index)
+                    .map(|status| status.role)
+            });
+            if let Some(role) = role
+                && let Some(sink) = self.events.diagnostics()
+            {
+                sink(crate::diagnostics::DiagnosticEvent::RemoteImageFailure { code, role });
+            }
+        }
         result
     }
 

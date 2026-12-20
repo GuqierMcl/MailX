@@ -11,13 +11,14 @@ vi.mock('@/lib/host', async (importOriginal) => ({ ...(await importOriginal<type
 const overview = {
   fileCount: 2,
   totalBytes: 2048,
-  entryCount: 5,
-  errorCount: 2,
+  entryCount: 6,
+  errorCount: 3,
   lastRecordedAt: '2026-12-16T10:03:00.000Z',
   lastErrorAt: '2026-12-16T10:02:00.000Z',
   recentErrors: [
     { timestamp: '2026-12-16T10:02:00.000Z', event: 'sync_failure', detail: 'network' },
     { timestamp: '2026-12-16T10:01:00.000Z', event: 'ui_failure', detail: 'readingPane' },
+    { timestamp: '2026-12-16T10:00:30.000Z', event: 'remote_image_failure', detail: 'unsupportedType' },
   ],
 }
 
@@ -39,12 +40,14 @@ describe('diagnostic logs settings page', () => {
     const { dialog } = renderPane(client)
 
     expect(within(dialog).getByRole('heading', { name: '诊断日志' })).toBeInTheDocument()
-    expect(await within(dialog).findByText('诊断事件 5 条 · 报错 2 条')).toBeInTheDocument()
+    expect(await within(dialog).findByText('诊断事件 6 条 · 报错 3 条')).toBeInTheDocument()
     expect(within(dialog).getByText(/当前占用 2\.0 KB/)).toBeInTheDocument()
     expect(within(dialog).getByText('同步失败')).toBeInTheDocument()
     expect(within(dialog).getByText('network')).toBeInTheDocument()
     expect(within(dialog).getByText('界面渲染失败')).toBeInTheDocument()
     expect(within(dialog).getByText('readingPane')).toBeInTheDocument()
+    expect(within(dialog).getByText('图片加载失败')).toBeInTheDocument()
+    expect(within(dialog).getByText('unsupportedType')).toBeInTheDocument()
 
     // Field disclosure starts folded with a calm privacy summary, matching MailX settings rhythm.
     expect(within(dialog).getByText('不含邮件内容、地址与凭据')).toBeInTheDocument()
@@ -65,7 +68,7 @@ describe('diagnostic logs settings page', () => {
 
     await userEvent.click(within(dialog).getByRole('button', { name: /诊断日志/ }))
     expect(within(dialog).getByRole('heading', { name: '诊断日志' })).toBeInTheDocument()
-    expect(await within(dialog).findByText('诊断事件 5 条 · 报错 2 条')).toBeInTheDocument()
+    expect(await within(dialog).findByText('诊断事件 6 条 · 报错 3 条')).toBeInTheDocument()
 
     const header = within(dialog).getByRole('heading', { name: '诊断日志' }).closest('header')!
     await userEvent.click(within(header).getByRole('button', { name: '关于' }))
@@ -83,6 +86,7 @@ describe('diagnostic logs settings page', () => {
     expect(writeText).toHaveBeenCalledTimes(1)
     expect(writeText.mock.calls[0][0]).toContain('sync_failure (network)')
     expect(writeText.mock.calls[0][0]).toContain('ui_failure (readingPane)')
+    expect(writeText.mock.calls[0][0]).toContain('remote_image_failure (unsupportedType)')
     expect(await within(dialog).findByText('已复制最近报错摘要。')).toBeInTheDocument()
   })
 
@@ -142,7 +146,7 @@ describe('diagnostic logs settings page', () => {
     client.getDiagnosticsOverview.mockResolvedValue({ ...overview, errorCount: 12 })
     const { dialog } = renderPane(client)
 
-    expect(await within(dialog).findByText('仅显示最近 2 条报错，导出的文件包含全部诊断记录。')).toBeInTheDocument()
+    expect(await within(dialog).findByText('仅显示最近 3 条报错，导出的文件包含全部诊断记录。')).toBeInTheDocument()
   })
 
   it('shows a readable failure and retries reading the logs', async () => {
@@ -152,7 +156,7 @@ describe('diagnostic logs settings page', () => {
 
     expect(await within(dialog).findByText('无法读取诊断日志')).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: '重试' }))
-    expect(await within(dialog).findByText('诊断事件 5 条 · 报错 2 条')).toBeInTheDocument()
+    expect(await within(dialog).findByText('诊断事件 6 条 · 报错 3 条')).toBeInTheDocument()
     expect(client.getDiagnosticsOverview).toHaveBeenCalledTimes(2)
   })
 })

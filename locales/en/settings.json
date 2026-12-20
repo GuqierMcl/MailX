@@ -128,6 +128,7 @@
       "panic": "Internal error",
       "uiFailure": "Interface area failed to render",
       "verificationCodeCopyFailure": "Verification code copy failed",
+      "remoteImageFailure": "Image failed to load",
       "inboxPrefetchFailure": "Inbox pre-download failed",
       "receivedAsFailure": "Delivered-to address detection failed",
       "autoSaveContactsFailure": "Auto-save contact failed",

@@ -127,6 +127,7 @@
       "panic": "程序内部出错",
       "uiFailure": "界面渲染失败",
       "verificationCodeCopyFailure": "验证码复制失败",
+      "remoteImageFailure": "图片加载失败",
       "inboxPrefetchFailure": "收件箱预下载失败",
       "receivedAsFailure": "收件地址识别失败",
       "autoSaveContactsFailure": "联系人自动保存失败",
