@@ -59,6 +59,10 @@ pub const MAX_DATA_IMAGE_URL_BYTES: usize = 4 * 1024 * 1024;
 /// because the stub exists precisely for attachments that cannot be downloaded
 /// whole.
 const MAX_DEFERRED_ATTACHMENT_ESTIMATE: u64 = 16 * 1024 * 1024 * 1024;
+/// Upper bound for one on-demand deferred attachment section. It sits above
+/// the whole-message bound because a deferred stub exists precisely for
+/// attachments that cannot be downloaded together with the whole message.
+pub const MAX_ATTACHMENT_SECTION_BYTES: usize = 256 * 1024 * 1024;
 
 /// Deliberately no Debug/Serialize: message contents are not diagnostics or IPC.
 #[derive(Clone, PartialEq, Eq)]
@@ -241,6 +245,105 @@ pub fn partial_text(raw: &[u8]) -> Result<String, RenderError> {
             .unwrap_or_default(),
     };
     Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// A deferred attachment stub inside a cached partial body: where the raw
+/// part lives on the IMAP server and the MIME headers needed to decode it.
+pub struct DeferredAttachment {
+    /// The IMAP `BODY[...]` section path of the part, e.g. `1.2`.
+    pub section: String,
+    /// The transfer-encoded size the stub estimated, used as a timeout hint.
+    pub size: Option<u64>,
+    /// `Content-*` headers of the stub, already terminated by a blank line.
+    pub headers: Vec<u8>,
+}
+
+/// Reads the deferred stub of one listed attachment, when the cached body is a
+/// partial plan and the part's bytes have not been downloaded yet.
+pub fn deferred_attachment(raw: &[u8], part_index: usize) -> Option<DeferredAttachment> {
+    let message = parse(raw).ok()?;
+    let entities = entities(&message).ok()?;
+    let entity = entities
+        .into_iter()
+        .find(|entity| entity.index == part_index)?;
+    if !listed_attachment(&entity) {
+        return None;
+    }
+    let header = |name: &str| -> Option<&str> {
+        entity
+            .part
+            .headers()
+            .iter()
+            .find(|header| header.name().eq_ignore_ascii_case(name))
+            .and_then(|header| header.value().as_text())
+    };
+    let section = header("X-MailX-Section").map(str::trim)?;
+    if section.is_empty()
+        || !section
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    let size = header("X-MailX-Deferred-Attachment")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|size| *size <= MAX_DEFERRED_ATTACHMENT_ESTIMATE);
+    // The section fetch returns only the part's body, so the MIME headers that
+    // describe its encoding travel with the stub. mail-parser keeps Content-Type
+    // structured, so it is written back out here.
+    let mut headers = Vec::new();
+    if let Some(content_type) = entity.part.content_type() {
+        let mut line = format!(
+            "Content-Type: {}/{}",
+            content_type.ctype(),
+            content_type.subtype().unwrap_or("octet-stream")
+        );
+        if let Some(attributes) = content_type.attributes() {
+            for attribute in attributes {
+                let value = attribute
+                    .value
+                    .replace(['\r', '\n'], " ")
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"");
+                line.push_str(&format!("; {}=\"{value}\"", attribute.name));
+            }
+        }
+        line.push_str("\r\n");
+        headers.extend_from_slice(line.as_bytes());
+    }
+    if let Some(encoding) = entity.part.content_transfer_encoding() {
+        headers.extend_from_slice(format!("Content-Transfer-Encoding: {encoding}\r\n").as_bytes());
+    }
+    headers.extend_from_slice(b"\r\n");
+    Some(DeferredAttachment {
+        section: section.to_owned(),
+        size,
+        headers,
+    })
+}
+
+/// Decodes one fetched MIME section with the stub's MIME headers: the same
+/// transfer-decoded payload a complete body would have yielded for that part.
+pub fn decode_deferred_attachment(
+    deferred: &DeferredAttachment,
+    encoded: &[u8],
+) -> Result<Vec<u8>, RenderError> {
+    let total = deferred.headers.len().saturating_add(encoded.len());
+    if total > MAX_ATTACHMENT_SECTION_BYTES {
+        return Err(RenderError::TooLarge);
+    }
+    let mut raw = Vec::with_capacity(total);
+    raw.extend_from_slice(&deferred.headers);
+    raw.extend_from_slice(encoded);
+    let message = MessageParser::default()
+        .parse(&raw)
+        .ok_or(RenderError::Protocol)?;
+    let entities = entities(&message)?;
+    let entity = entities
+        .into_iter()
+        .next()
+        .ok_or(RenderError::MissingPart)?;
+    Ok(part_bytes(entity.part).to_vec())
 }
 
 /// A single-line list excerpt, counted in Unicode scalar values rather than

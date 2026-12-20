@@ -1691,3 +1691,34 @@ fn bind_stamps_blocked_remote_and_inline_data_image_indices_and_strips_forged_at
     assert_eq!((rgba.width, rgba.height), (1, 1));
     assert_eq!(rgba.rgba.len(), 4);
 }
+
+#[test]
+fn deferred_attachment_exposes_the_section_and_the_headers_its_fetch_needs() {
+    const PARTIAL: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <stub@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n--outer\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: 8BIT\r\n\r\nsynthetic body\r\n--outer\r\nContent-Type: application/pdf; name=\"big.pdf\"\r\nContent-Disposition: attachment; filename=\"big.pdf\"\r\nContent-Transfer-Encoding: BASE64\r\nX-MailX-Deferred-Attachment: 12\r\nX-MailX-Section: 2\r\n\r\n\r\n--outer--\r\n";
+    let rendered = render_stored(PARTIAL, "stub-message", true).unwrap();
+    let pdf = rendered
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("big.pdf"))
+        .expect("deferred attachment is listed");
+    let deferred = deferred_attachment(PARTIAL, pdf.part_index).expect("deferred stub");
+    assert_eq!(deferred.section, "2");
+    assert_eq!(deferred.size, Some(12));
+    let decoded = decode_deferred_attachment(&deferred, b"UERGIGRhdGE=").unwrap();
+    assert_eq!(decoded, b"PDF data");
+
+    // The text body and a complete (non-deferred) attachment carry no section.
+    assert!(deferred_attachment(PARTIAL, 0).is_none());
+    assert!(deferred_attachment(PARTIAL, 1).is_none());
+    let complete_raw = String::from_utf8(PARTIAL.to_vec()).unwrap().replace(
+        "X-MailX-Deferred-Attachment: 12\r\nX-MailX-Section: 2\r\n\r\n\r\n",
+        "\r\nUERGIGRhdGE=\r\n",
+    );
+    let complete = render_stored(complete_raw.as_bytes(), "complete", true).unwrap();
+    let pdf = complete
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("big.pdf"))
+        .unwrap();
+    assert!(deferred_attachment(complete_raw.as_bytes(), pdf.part_index).is_none());
+}

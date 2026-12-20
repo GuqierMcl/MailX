@@ -73,10 +73,12 @@ impl MailxCore {
         .map_err(|_| AppError::new(ErrorCode::Internal))?
     }
 
-    /// The decoded content, read from the local raw copy: no network. The body
-    /// must still be the one that was read when the bytes are returned, so an
-    /// attachment of a message that was deleted or re-synced meanwhile is never
-    /// handed out.
+    /// The decoded content of one listed attachment. Normally it comes from the
+    /// local raw copy without touching the network; the deferred attachment of
+    /// an oversize partial body has no local bytes and fetches only its MIME
+    /// section on demand. The body must still be the one that was read when the
+    /// bytes are returned, so an attachment of a message that was deleted or
+    /// re-synced meanwhile is never handed out.
     pub async fn attachment_content(
         &self,
         email_id: String,
@@ -162,16 +164,38 @@ impl MailxCore {
         attachment_id: &str,
     ) -> Result<AttachmentFile, AppError> {
         let index = part_index(email_id, attachment_id)?;
-        let (identity, partial, part) = {
+        let (identity, partial, blob, part) = {
             let service = self.read_accounts()?;
             let identity = service.body_identity(email_id)?;
             let partial = service.body_is_partial(&identity)?;
-            let (_, part) = service
+            let (blob, part) = service
                 .body_attachment(&identity, index)?
                 .ok_or_else(missing)?;
-            (identity, partial, part)
+            (identity, partial, blob, part)
         };
         if partial && !part.is_inline {
+            // A deferred attachment lives only on the server. When the message
+            // is above the whole-message bound the body can never be upgraded,
+            // so read just that MIME section instead; otherwise the existing
+            // whole-body upgrade keeps the cache complete.
+            let cannot_upgrade = identity
+                .size
+                .is_none_or(|size| size > render::MAX_MESSAGE_BYTES as u64);
+            if cannot_upgrade
+                && let Some(bytes) = self.deferred_attachment_blocking(email_id, index)?
+            {
+                let unchanged = self
+                    .read_accounts()?
+                    .body_stamp(&identity)?
+                    .is_some_and(|(current, _)| current == blob);
+                if !unchanged {
+                    return Err(missing());
+                }
+                return Ok(AttachmentFile {
+                    info: info(&part),
+                    bytes,
+                });
+            }
             self.ensure_full_body_blocking(email_id)?;
         }
         let (raw, blobs, part) = {
@@ -187,6 +211,30 @@ impl MailxCore {
             info: info(&part),
             bytes: content.bytes,
         })
+    }
+
+    /// Reads one deferred attachment of a partial body from the server.
+    /// `Ok(None)` means this body has no deferred stub to fetch on demand.
+    fn deferred_attachment_blocking(
+        &self,
+        email_id: &str,
+        part_index: usize,
+    ) -> Result<Option<Vec<u8>>, AppError> {
+        self.bodies
+            .fetch_deferred_attachment_blocking(
+                email_id.to_owned(),
+                part_index,
+                std::time::Duration::from_secs(600),
+            )
+            .map_err(|error| match error {
+                crate::sync::bodies::BlockingFetchError::App(error) => error,
+                crate::sync::bodies::BlockingFetchError::Timeout => {
+                    AppError::new(ErrorCode::BodyFetchFailed)
+                }
+                crate::sync::bodies::BlockingFetchError::Unavailable => {
+                    AppError::new(ErrorCode::Internal)
+                }
+            })
     }
 
     fn read_attachment_snapshot(

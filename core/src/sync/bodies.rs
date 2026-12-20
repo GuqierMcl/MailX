@@ -757,6 +757,104 @@ impl BodyManager {
         }
     }
 
+    /// Fetches one deferred attachment of a cached partial body by reading
+    /// only that MIME section from the IMAP server. Returns `Ok(None)` when the
+    /// cached body is not a partial plan, the part is not a deferred stub, or
+    /// the account cannot read a section on demand; the caller then keeps its
+    /// usual full-body path.
+    pub(crate) async fn fetch_deferred_attachment(
+        &self,
+        email_id: String,
+        part_index: usize,
+    ) -> Result<Option<Vec<u8>>, AppError> {
+        let service = self.shared.service.upgrade().ok_or_else(internal)?;
+        let prepared = self
+            .runtime
+            .spawn_blocking(move || {
+                let service = crate::accounts::lock_service(&service);
+                let identity = service.body_identity(&email_id)?;
+                if service.account_backend(&identity.account_id)? != MailBackend::ImapSmtp {
+                    return Ok::<_, AppError>(None);
+                }
+                if !service.body_is_partial(&identity)?
+                    || !service.body_can_refetch_remote(&identity)?
+                {
+                    return Ok(None);
+                }
+                let Some((blob, _)) = service.body_attachment(&identity, part_index)? else {
+                    return Ok(None);
+                };
+                let blobs = service.body_blobs();
+                let raw = blobs.read(&blob).map_err(|_| internal())?;
+                let Some(deferred) = render::deferred_attachment(&raw, part_index) else {
+                    return Ok(None);
+                };
+                let plan = match service.sync_plan(&identity.account_id) {
+                    Ok(plan) => plan,
+                    Err(error) => return Err(plan_error(error)),
+                };
+                Ok(Some(DeferredAttachmentRead {
+                    identity,
+                    deferred,
+                    plan,
+                }))
+            })
+            .await
+            .map_err(|_| internal())??;
+        let Some(read) = prepared else {
+            return Ok(None);
+        };
+        let mut attempt = 1u32;
+        loop {
+            let error = match connect(&self.shared, &read.plan).await {
+                Ok(mut session) => match read_deferred_section(&mut session, &read).await {
+                    Ok(section) => {
+                        return render::decode_deferred_attachment(&read.deferred, &section)
+                            .map(Some)
+                            .map_err(|_| AppError::new(ErrorCode::BodyFetchFailed));
+                    }
+                    Err(error) => error,
+                },
+                Err(error) => error,
+            };
+            if attempt >= MAX_BODY_FETCH_ATTEMPTS || !retryable(&error) {
+                return Err(body_failure_error(imap_failure(error)));
+            }
+            retry_pause(attempt, Uuid::new_v4()).await;
+            attempt += 1;
+        }
+    }
+
+    /// Blocking variant of [`Self::fetch_deferred_attachment`] for callers on
+    /// a thread that may block.
+    pub(crate) fn fetch_deferred_attachment_blocking(
+        self: &Arc<Self>,
+        email_id: String,
+        part_index: usize,
+        timeout: std::time::Duration,
+    ) -> Result<Option<Vec<u8>>, BlockingFetchError> {
+        if Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread
+        }) {
+            return Err(BlockingFetchError::Unavailable);
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let manager = self.clone();
+        self.runtime.spawn(async move {
+            let result = tokio::time::timeout(
+                timeout,
+                manager.fetch_deferred_attachment(email_id, part_index),
+            )
+            .await;
+            let _ = sender.send(result);
+        });
+        match receiver.recv() {
+            Ok(Ok(result)) => result.map_err(BlockingFetchError::App),
+            Ok(Err(_)) => Err(BlockingFetchError::Timeout),
+            Err(_) => Err(BlockingFetchError::Unavailable),
+        }
+    }
+
     /// Protocol reads can rebuild an older sanitizer result but never start a
     /// missing message's network download merely because a URL was requested.
     pub(crate) async fn refresh(&self, id: String) -> Outcome {
@@ -2282,6 +2380,54 @@ impl Drop for Completion {
     fn drop(&mut self) {
         complete(&self.shared, &self.token, FlightOutcome::Err(internal()));
     }
+}
+
+/// One deferred attachment stub of a cached partial body, resolved enough to
+/// read its MIME section from the server.
+struct DeferredAttachmentRead {
+    identity: BodyIdentity,
+    deferred: render::DeferredAttachment,
+    plan: crate::accounts::sync_plan::SyncPlan,
+}
+
+async fn read_deferred_section(
+    session: &mut imap::Session,
+    read: &DeferredAttachmentRead,
+) -> Result<Vec<u8>, ImapError> {
+    let mailbox = session.examine(&read.identity.remote_name).await?;
+    if mailbox.uid_validity != read.identity.uid_validity {
+        return Err(ImapError::Protocol("folder generation changed".into()));
+    }
+    session
+        .fetch_section(
+            read.identity.uid,
+            &read.deferred.section,
+            read.deferred.size,
+        )
+        .await?
+        .ok_or_else(|| ImapError::Protocol("attachment section vanished".into()))
+}
+
+fn plan_error(error: PlanError) -> AppError {
+    match error {
+        PlanError::Account(error) => error,
+        PlanError::CredentialMissing => AppError::new(ErrorCode::CredentialMissing),
+        PlanError::CredentialUntrusted => AppError::new(ErrorCode::CredentialUntrusted),
+    }
+}
+
+fn body_failure_error(code: BodyFailureCode) -> AppError {
+    let error_code = match code {
+        BodyFailureCode::Authentication => ErrorCode::Authentication,
+        BodyFailureCode::ProviderPolicy => ErrorCode::ProviderPolicy,
+        BodyFailureCode::Network => ErrorCode::Network,
+        BodyFailureCode::Storage => ErrorCode::StorageUnavailable,
+        BodyFailureCode::TooLarge
+        | BodyFailureCode::Corrupt
+        | BodyFailureCode::Stale
+        | BodyFailureCode::Protocol => ErrorCode::BodyFetchFailed,
+    };
+    AppError::new(error_code)
 }
 
 fn plan_failure(error: PlanError) -> BodyFailureCode {

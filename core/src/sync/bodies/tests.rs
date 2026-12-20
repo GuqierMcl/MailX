@@ -609,6 +609,150 @@ async fn oversize_message_is_read_through_a_body_structure_partial_plan() {
     assert!(service.body_is_partial(&identity).unwrap());
 }
 
+/// The deferred attachment of an oversize message is read on demand through
+/// its own MIME section: the whole message is never downloaded.
+#[tokio::test]
+async fn deferred_attachment_reads_only_its_mime_section() {
+    const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+    const ENCODED: &[u8] = b"UERGIGRhdGE="; // base64("PDF data")
+    const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <oversize@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+    let structure = format!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 14 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+    );
+    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
+    let mut fixture = fixture(&[Some(oversize)]);
+
+    // 1. Opening the message caches a partial body that defers the attachment.
+    let job = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            assert!(line.contains(verb), "expected {verb}, got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(line.contains("(UID BODYSTRUCTURE)"), "got {line}");
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        server
+            .get_mut()
+            .write_all(
+                format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 1)\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let line = read_command(&mut server).await.unwrap();
+        assert!(
+            line.contains("(UID BODY.PEEK[HEADER] BODY.PEEK[1])"),
+            "got {line}"
+        );
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply =
+            format!("* 1 FETCH (UID 1 BODY[HEADER] {{{}}}\r\n", HEADER.len()).into_bytes();
+        reply.extend_from_slice(HEADER);
+        reply.extend_from_slice(
+            format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+        );
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let detail = finished(job).await.unwrap();
+    peer.await.unwrap();
+    let attachment = detail
+        .attachments
+        .iter()
+        .find(|attachment| attachment.filename == "big.pdf")
+        .expect("deferred attachment is listed");
+    let part_index =
+        crate::app::attachment_part_index(&fixture.messages[0], &attachment.id).unwrap() as usize;
+
+    // 2. Asking for the attachment fetches only section 2 on its own.
+    let manager = fixture.manager.clone();
+    let email_id = fixture.messages[0].clone();
+    let read = tokio::spawn(async move {
+        manager
+            .fetch_deferred_attachment(email_id, part_index)
+            .await
+    });
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            assert!(line.contains(verb), "expected {verb}, got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(
+            line.contains("(UID BODY.PEEK[2])"),
+            "only the attachment section may be fetched, got {line}"
+        );
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply = format!("* 1 FETCH (UID 1 BODY[2] {{{}}}\r\n", ENCODED.len()).into_bytes();
+        reply.extend_from_slice(ENCODED);
+        reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let decoded = timeout(Duration::from_secs(3), read)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    peer.await.unwrap();
+
+    assert_eq!(decoded, b"PDF data");
+}
+
+fn fixture_login() -> ImapLogin {
+    ImapLogin {
+        host: "imap.example.test".into(),
+        port: 993,
+        tls: crate::accounts::types::TlsMode::Implicit,
+        username: "fixture".into(),
+        credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+            "synthetic-password".into(),
+        )),
+        trusted_certificate: None,
+    }
+}
+
 #[tokio::test]
 async fn connection_failures_persist_only_controlled_codes_and_retry_can_succeed() {
     let mut fixture = fixture(&[None, None]);

@@ -193,6 +193,7 @@ impl Session {
                                 &format!("MAILXB{}", self.body_tag),
                                 uid,
                                 &plan.sections,
+                                Limits::default(),
                             ),
                         )
                         .await
@@ -315,6 +316,46 @@ impl Session {
             self.body_poisoned = false;
         }
         checked
+    }
+
+    /// Fetches one MIME section (a deferred attachment stub) of the message on
+    /// an EXAMINE'd body session without requesting `BODY.PEEK[]`. Returns
+    /// `Ok(None)` when the UID vanished from the folder.
+    pub(crate) async fn fetch_section(
+        &mut self,
+        uid: u32,
+        section: &str,
+        size_hint: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, ImapError> {
+        if !self.is_body_reusable() || uid == 0 {
+            return Err(protocol());
+        }
+        let guard = self.body_guard.clone().ok_or_else(protocol)?;
+        self.body_tag = self.body_tag.wrapping_add(1).max(1);
+        let tag = format!("MAILXB{}", self.body_tag);
+        guard.reset_budget();
+        self.body_poisoned = true;
+        let limits = Limits {
+            payload: crate::mail::render::MAX_ATTACHMENT_SECTION_BYTES,
+            ..Limits::default()
+        };
+        let result = timeout(
+            body_timeout(size_hint),
+            fetch_sections(
+                self.inner.get_mut(),
+                &tag,
+                uid,
+                &[section.to_owned()],
+                limits,
+            ),
+        )
+        .await
+        .map_err(|_| ImapError::Timeout)?;
+        let checked = guard.check(result);
+        if matches!(checked, Ok(_) | Err(ImapError::Rejected)) && guard.is_clean() {
+            self.body_poisoned = false;
+        }
+        checked.map(|sections| sections.and_then(|mut parts| parts.remove(section)))
     }
 }
 
@@ -720,6 +761,7 @@ async fn fetch_sections<S: AsyncRead + AsyncWrite + Unpin>(
     tag: &str,
     uid: u32,
     sections: &[String],
+    limits: Limits,
 ) -> Result<Option<HashMap<String, Vec<u8>>>, ImapError> {
     let requested = sections
         .iter()
@@ -735,7 +777,7 @@ async fn fetch_sections<S: AsyncRead + AsyncWrite + Unpin>(
     let mut budget = Budget::default();
     let mut bodies = HashMap::new();
     loop {
-        let raw = read_response(&mut reader, &mut budget, Limits::default()).await?;
+        let raw = read_response(&mut reader, &mut budget, limits).await?;
         match classify_sections(&raw, tag, uid)? {
             SectionReply::Bodies(values) => {
                 for (section, range, quoted) in values {
@@ -996,6 +1038,9 @@ fn parse_mime_node(
     }
     if let Some(size) = deferred_size {
         headers.push_str(&format!("\r\nX-MailX-Deferred-Attachment: {size}"));
+        // The section path lets an on-demand fetch ask the server for just
+        // this part later instead of downloading the whole message.
+        headers.push_str(&format!("\r\nX-MailX-Section: {section}"));
     }
     Ok(MimeNode::Leaf {
         section,
@@ -1281,7 +1326,10 @@ fn synthesize_partial(
                     raw.extend_from_slice(format!("{disposition_line}\r\n").as_bytes());
                 }
                 raw.extend_from_slice(
-                    format!("X-MailX-Deferred-Attachment: {size}\r\n\r\n").as_bytes(),
+                    format!(
+                        "X-MailX-Deferred-Attachment: {size}\r\nX-MailX-Section: {section}\r\n\r\n"
+                    )
+                    .as_bytes(),
                 );
             } else {
                 raw.extend_from_slice(parts.get(section).ok_or_else(protocol)?);

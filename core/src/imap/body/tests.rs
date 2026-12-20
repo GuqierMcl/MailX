@@ -26,6 +26,11 @@ fn bodystructure_plans_sections_and_synthesizes_a_readable_partial_mime_tree() {
     );
     parts.insert("1.2".to_owned(), b"aW5saW5l\r\n".to_vec());
     let raw = synthesize_partial(&plan, &parts).unwrap();
+    assert!(
+        raw.windows(18)
+            .any(|window| window == b"X-MailX-Section: 2"),
+        "deferred stubs name their section for an on-demand fetch"
+    );
     let partial = crate::mail::render::render_stored(&raw, "synthetic-message", true).unwrap();
     assert_eq!(partial.plain_text.as_deref(), Some("plain body"));
     let image = partial
@@ -997,6 +1002,38 @@ async fn mid_stream_section_protocol_error_poisons_session_and_requests_fresh_fa
     assert_eq!(err, ContentFetchError::FallbackFreshSession);
     assert!(!session.is_body_reusable());
     drop(session);
+    peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn section_fetch_requests_only_the_named_section() {
+    let payload = b"UERGIGRhdGE=";
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        authenticated_peer(&mut server).await;
+        let tag = command(&mut server, "EXAMINE").await;
+        server
+            .get_mut()
+            .write_all(format!("* OK [UIDVALIDITY 7]\r\n{tag} OK [READ-ONLY]\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = command(&mut server, "UID FETCH 42 (UID BODY.PEEK[1.2])").await;
+        let mut reply =
+            format!("* 1 FETCH (UID 42 BODY[1.2] {{{}}}\r\n", payload.len()).into_bytes();
+        reply.extend_from_slice(payload);
+        reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let mut session = test_body_session(Box::new(client), &login()).await.unwrap();
+    session.examine("INBOX").await.unwrap();
+    let section = session
+        .fetch_section(42, "1.2", Some(payload.len() as u64))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(section, payload);
+    assert!(session.is_body_reusable());
     peer.await.unwrap();
 }
 
