@@ -198,6 +198,7 @@ describe('NetworkPane', () => {
     expect(screen.getByText('2 ms')).toBeInTheDocument()
     expect(screen.getByText('连通测试目标（github.com:443）')).toBeInTheDocument()
     expect(screen.getByText('88 ms')).toBeInTheDocument()
+    expect(screen.getByText(/此测试只验证 HTTPS 443/)).toBeInTheDocument()
 
     client.testNetworkRoute.mockResolvedValueOnce({
       ok: true,

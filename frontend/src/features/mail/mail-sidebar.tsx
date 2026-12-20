@@ -97,6 +97,7 @@ import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
+import { syncFailureHint, syncFailureHintText } from '@/features/accounts/sync-guidance'
 import { formatFullTime } from './format'
 import { useManualSync } from './use-manual-sync'
 import { openIntent } from '@/features/outbox/use-compose'
@@ -1260,7 +1261,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                       onRefresh={() => onRefresh(account.id)}
                       className={cn(failure && 'right-7')}
                     />
-                    {failure && <SyncFailureAction failure={failure} />}
+                    {failure && <SyncFailureAction failure={failure} account={account} />}
                   </>
                 )
                 const avatar = <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-[18px] text-[10px]" />
@@ -2759,8 +2760,9 @@ function FolderItem({
   )
 }
 
-function SyncFailureAction({ failure }: { failure: SyncFailure }) {
+function SyncFailureAction({ failure, account }: { failure: SyncFailure; account: Account }) {
   useTranslation()
+  const hint = syncFailureHint(failure, account)
   return (
     <Tooltip>
       <TooltipTrigger render={<SidebarMenuAction aria-label={t('mail:syncFailure', { reason: errorText(failure) })} className="text-destructive" />}>
@@ -2768,6 +2770,7 @@ function SyncFailureAction({ failure }: { failure: SyncFailure }) {
       </TooltipTrigger>
       <TooltipContent side="right" className="max-w-72">
         <p>{errorText(failure)}</p>
+        {hint && <p className="mt-1 opacity-70">{syncFailureHintText(hint)}</p>}
         {failure.detail && <p className="mt-1 opacity-70">{failure.detail}</p>}
         <p className="mt-1 opacity-70">{failure.willRetry ? t('mail:willRetryAutomatically') : failure.code === 'providerPolicy' ? t('mail:retryAfterProviderPolicy') : failure.code === 'signInRequired' ? t('mail:retryAfterSignIn') : t('mail:retryAfterAccountChange')}</p>
       </TooltipContent>

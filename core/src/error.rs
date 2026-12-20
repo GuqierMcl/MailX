@@ -225,7 +225,7 @@ impl AppError {
             ErrorCode::Unsupported => "当前版本尚不支持此认证方式。",
             ErrorCode::Network => "网络连接失败，请稍后重试。",
             ErrorCode::Proxy => "代理连接失败，请检查代理设置。",
-            ErrorCode::Tls => "无法建立安全连接，请检查服务器的加密配置。",
+            ErrorCode::Tls => "无法建立安全连接，请检查网络、代理或服务器加密配置。",
             ErrorCode::Certificate => {
                 "邮件服务器的证书无法验证，请到账号设置里验证连接，查看证书后决定是否信任。"
             }

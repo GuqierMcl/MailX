@@ -26,7 +26,7 @@
   "credentialMissing": "Account credentials are missing. Enter them again in account settings.",
   "network": "The network connection failed. Try again later.",
   "proxy": "The proxy connection failed. Check proxy settings.",
-  "tls": "Could not establish a secure connection. Check server encryption settings.",
+  "tls": "Could not establish a secure connection (TLS handshake failed). The network or a proxy may have interrupted the connection, or the server encryption settings may be incompatible. If you use a proxy, check that its node allows mail ports (993/465) and that routing rules are correct.",
   "certificate": "The mail server's certificate can't be verified. Verify the connection in account settings to view it and decide whether to trust it.",
   "timeout": "The connection timed out. Try again later.",
   "protocol": "The mail server returned an unrecognized response.",

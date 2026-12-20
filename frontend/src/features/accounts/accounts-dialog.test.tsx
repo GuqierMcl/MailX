@@ -334,6 +334,37 @@ describe('accounts dialog', () => {
     expect(within(stopped.dialog).getAllByRole('button', { name: '修改连接' })).toHaveLength(1)
   })
 
+  it('explains a Gmail proxy TLS failure and offers connection and route actions', async () => {
+    const account = exampleAccount({
+      emailAddress: 'me@gmail.com',
+      providerId: 'gmail',
+      imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: 'me@gmail.com' },
+      smtp: { host: 'smtp.gmail.com', port: 465, tls: 'implicit', username: 'me@gmail.com' },
+      route: {
+        kind: 'custom',
+        proxyKind: 'socks5',
+        host: '127.0.0.1',
+        port: 7897,
+        dns: 'proxy',
+        imageProxyDns: false,
+        authentication: null,
+      },
+    })
+    const sync = exampleSyncState({
+      phase: 'failed',
+      failure: { code: 'tls', message: '', detail: null, willRetry: true },
+      failureSince: FAILING_SINCE,
+    })
+    const client = testClient([account])
+    const { dialog, view } = renderDialog([account], {}, client, { [account.id]: sync })
+    expect(await within(dialog).findByText(/当前通过 SOCKS5 127\.0\.0\.1:7897 连接/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '检查连接' }))
+    await waitFor(() => expect(client.verifyAccountConnection).toHaveBeenCalledOnce())
+    await userEvent.click(within(dialog).getByRole('button', { name: '修改网络路由' }))
+    expect(await within(dialog).findByRole('button', { name: '保存路由' })).toBeInTheDocument()
+    view.unmount()
+  })
+
   it('lists each account with its address and marks the ones that have a problem', async () => {
     const failing = (willRetry: boolean) => exampleSyncState({ accountId: second.id, phase: 'failed', failure: { code: 'network', message: '', detail: null, willRetry }, failureSince: FAILING_SINCE })
     const { dialog, view } = renderDialog([exampleAccount(), second], {}, testClient([exampleAccount(), second]), { [second.id]: failing(true) })
