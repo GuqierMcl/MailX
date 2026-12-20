@@ -152,6 +152,7 @@ describe('mock provider help', () => {
         lark: 'https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client',
         aliyun: 'https://help.aliyun.com/zh/document_detail/36576.html',
         'aliyun-qiye': 'https://help.aliyun.com/zh/document_detail/36576.html',
+        '189': 'https://help.189.cn/client/client.html',
         yahoo: 'https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html',
         yandex: 'https://yandex.com/support/yandex-360/customers/mail/en/mail-clients/others',
       }
@@ -161,12 +162,13 @@ describe('mock provider help', () => {
       }
       for (const providerId of [
         'https://example.com', 'constructor', 'netease', '139.com', '139/../', 'icloud.com', 'icloud/../', 'ICLOUD', 'gmail.com', 'GMAIL', 'google', '',
+        '189.cn', '189/../', '189.com', 'MAIL189',
         'SINA', 'sina.com', 'fastmail', 'Fastmail', 'fastmail.com', 'fastmail ',
         'FEISHU', 'feishu/../', 'feishu-intl', 'lark-cn', 'LARK', 'larksuite',
         'ALIYUN', 'aliyun.com', 'qiye.aliyun.com', 'aliyun_qiye',
         'YAHOO', 'yahoo.com', 'yahoo.co.jp', 'ymail.com',
         'YANDEX', 'yandex.com', 'yandex.ru', 'ya.ru',
-        helpUrls.sina, helpUrls.feishu, helpUrls.lark, helpUrls.aliyun, helpUrls.yahoo, helpUrls.yandex,
+        helpUrls.sina, helpUrls.feishu, helpUrls.lark, helpUrls.aliyun, helpUrls['189'], helpUrls.yahoo, helpUrls.yandex,
       ]) {
         await expect(client.openProviderHelp(providerId)).rejects.toMatchObject({ failure: { code: 'validation', field: 'providerId' } })
       }

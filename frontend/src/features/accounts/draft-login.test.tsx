@@ -5,7 +5,7 @@ import { toast } from '@/components/ui/toast'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { i18n } from '@/i18n'
 import { AddAccountDialog } from './add-account-dialog'
-import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GENERIC_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, YAHOO_PROVIDER, YANDEX_PROVIDER, type MailProvider } from './providers'
+import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GENERIC_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, YAHOO_PROVIDER, YANDEX_PROVIDER, type MailProvider } from './providers'
 import { testClient } from './test-fixtures'
 
 vi.mock('@/components/ui/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), close: vi.fn() } }))
@@ -40,7 +40,9 @@ async function select(provider: MailProvider) {
 }
 
 function credentialLabel(provider: MailProvider) {
-  return provider.setup?.credentialKind === 'appPassword' ? '应用专用密码' : provider.setup ? '授权码' : '收发密码'
+  if (provider.setup?.credentialKind === 'appPassword') return '应用专用密码'
+  if (provider.setup?.credentialKind === 'clientPassword') return '客户端专用密码'
+  return provider.setup ? '授权码' : '收发密码'
 }
 
 function defaultDomain(provider: MailProvider) {
@@ -67,7 +69,7 @@ describe('testing a connection before saving an account', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it.each([
-    ...[QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER, GENERIC_PROVIDER]
+    ...[QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, GENERIC_PROVIDER]
       .map((provider) => ({ provider, domain: defaultDomain(provider), serverDomain: defaultDomain(provider) })),
     { provider: SINA_PROVIDER, domain: 'SINA.COM', serverDomain: 'sina.com' },
     { provider: SINA_PROVIDER, domain: 'SINA.CN', serverDomain: 'sina.cn' },
@@ -187,6 +189,7 @@ describe('testing a connection before saving an account', () => {
 
   it.each([
     { provider: SINA_PROVIDER, serverDomain: 'sina.com', code: 'authentication', advice: /确认 IMAP4\/SMTP 已开启/, help: '如何获取授权码' },
+    { provider: MAIL_189_PROVIDER, serverDomain: '189.cn', code: 'authentication', advice: /确认 189 邮箱网页端已开启 IMAP\/SMTP 服务/, help: '如何获取客户端专用密码' },
     { provider: FEISHU_PROVIDER, serverDomain: 'feishu.cn', code: 'providerPolicy', advice: /请联系飞书管理员/, help: '查看官方帮助' },
     { provider: LARK_PROVIDER, serverDomain: 'larksuite.com', code: 'providerPolicy', advice: /^请联系 Lark 管理员/, help: '查看官方帮助' },
   ] as const)('sends one test to $serverDomain and opens only $provider.id help on failure', async ({ provider, serverDomain, code, advice, help }) => {

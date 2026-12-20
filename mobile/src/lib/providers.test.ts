@@ -30,6 +30,11 @@ describe("mobile core helpers", () => {
     expect(yandex.servers?.imap.host).toBe("imap.yandex.com");
     expect(yandex.servers?.smtp.host).toBe("smtp.yandex.com");
 
+    const mail189 = findMobileProvider("189");
+    expect(mail189.credentialKind).toBe("clientPassword");
+    expect(mail189.servers?.imap.host).toBe("imap.189.cn");
+    expect(mail189.servers?.smtp.host).toBe("smtp.189.cn");
+
     const generic = findMobileProvider(null);
     expect(generic.id).toBeNull();
     expect(generic.servers).toBeUndefined();

@@ -59,6 +59,12 @@
 - 直接保留 APK 内 PNG 原文件，没有裁切、缩放、补画、去背景或改色；核验日期：2026-11-11。
 - PNG 原文件 SHA-256：`837435be15ce7c6d53d6fb52f830bbbae9e3b42a9fe51e2a7cdd2a138cf3f2b1`。
 
+## 中国电信 189 邮箱
+
+- 文件：`mail-189.png`，256 × 256 RGBA PNG，10,629 字节。完整保留官方蓝色圆角方块与白色 `189` 标识，用于 `189`（中国电信 189 个人邮箱）入口；不用于中国电信企业邮箱。
+- 来源链：[189 邮箱官网](https://mail.189.cn/)的 `link[rel="shortcut icon"]` 直接引用[官方 favicon.ico](https://189mail.dlife.cn/web/189mail/source/img/fav.ico)（256 × 256、32 位 ICO）。核验日期：2026-12-20。
+- 原 ICO 保留 256 × 256 RGBA 像素与透明度，因 React Native 端需打包 PNG，仅做忠实的 ICO → PNG 栅格转换；解码后 262,144 字节 RGBA 与原图逐像素一致，未裁切、缩放、去背景、改色或重画。原 ICO SHA-256：`31903fe739058f44aee44da6a495bfe7be652295b855c77301a790fd5fc57222`；本地 PNG SHA-256：`035bae21488c681be4911a17ae0e20e2cbe71f737e01bfb752ed022d846ce4b0`。
+
 ## iCloud Mail
 
 - 文件：`icloud-mail.png`，240 × 240 PNG，直接保存 Apple 官方浅色版原文件；统一用于浅深主题，保留蓝色圆角背景、白色信封及信封上的细小文字，没有裁切、改色或格式转换。
@@ -137,7 +143,7 @@
 
 ## 文件核验与维护
 
-QQ 邮箱与网易邮箱的核验日期：2026-10-30；中国移动 139 邮箱的核验日期：2026-11-11；iCloud Mail 的核验日期：2026-11-06；Gmail 的核验日期：2026-11-08；Microsoft Outlook 与 Microsoft 标识的核验日期：2026-11-10；Exchange 的核验日期：2026-11-16。下表记录本地文件的 SHA-256，用于发现素材更新或意外修改。
+QQ 邮箱与网易邮箱的核验日期：2026-10-30；中国移动 139 邮箱的核验日期：2026-11-11；中国电信 189 邮箱的核验日期：2026-12-20；iCloud Mail 的核验日期：2026-11-06；Gmail 的核验日期：2026-11-08；Microsoft Outlook 与 Microsoft 标识的核验日期：2026-11-10；Exchange 的核验日期：2026-11-16。下表记录本地文件的 SHA-256，用于发现素材更新或意外修改。
 
 | 文件 | SHA-256 |
 | --- | --- |
@@ -146,6 +152,7 @@ QQ 邮箱与网易邮箱的核验日期：2026-10-30；中国移动 139 邮箱�
 | `netease-126.png` | `7a938c619dbeca51d4ece451d4f8b02107435638be5ab6e98fa3ed8c3d694b2d` |
 | `netease-yeah.png` | `77f34d1b7c3ac5477cf9a1e79e8c601a990332e9186aeab428e0dd3a82d4fc86` |
 | `mail-139.png` | `837435be15ce7c6d53d6fb52f830bbbae9e3b42a9fe51e2a7cdd2a138cf3f2b1` |
+| `mail-189.png` | `035bae21488c681be4911a17ae0e20e2cbe71f737e01bfb752ed022d846ce4b0` |
 | `icloud-mail.png` | `eb04a20229ea2fe673b7b78bf84213176a8ae765bf5c5ec88ac5c2458585f869` |
 | `gmail.svg` | `0a242131424b796a26247a8edd41d66fa294da6d177897526a19b7e81aedfdb8` |
 | `outlook.svg` | `81bfb24bb128298a9ed0ea6fe8d9ba8cff703b26d6a7cbd18cc4314cecba8f1f` |

@@ -6,6 +6,7 @@ import netease163Logo from '@/assets/providers/netease-163.png'
 import netease126Logo from '@/assets/providers/netease-126.png'
 import neteaseYeahLogo from '@/assets/providers/netease-yeah.png'
 import mail139Logo from '@/assets/providers/mail-139.png'
+import mail189Logo from '@/assets/providers/mail-189.png'
 import sinaMailLogo from '@/assets/providers/sina-mail.png'
 import feishuLogo from '@/assets/providers/feishu.png'
 import larkLogo from '@/assets/providers/lark.png'
@@ -38,7 +39,7 @@ export type ProviderPreset = PresetServers & (
 
 /** Guidance for a preset that signs in with a provider-issued client secret. */
 export type ProviderSetup = {
-  credentialKind: 'authorizationCode' | 'appPassword'
+  credentialKind: 'authorizationCode' | 'appPassword' | 'clientPassword'
   title: string
   description: string
   emailHint: string
@@ -223,6 +224,34 @@ export const MAIL_139_PROVIDER: MailProvider = {
       emailRequired: t('accounts:providerEmailRequired', { domains: '@139.com' }),
       credentialHint: t('accounts:mail139AuthorizationCodeHint'),
       authenticationHelp: t('accounts:mail139AuthenticationHelp'),
+    }
+  },
+}
+
+export const MAIL_189_PROVIDER: MailProvider = {
+  id: '189',
+  get name() { return t('accounts:mail189ProviderName') },
+  domain: '189.cn',
+  get description() { return t('accounts:mail189ProviderDescription') },
+  searchAliases: ['189', '189邮箱', '中国电信', '电信邮箱', '天翼邮箱', '天翼', 'China Telecom', 'Telecom', 'mail.189.cn'],
+  logo: mail189Logo,
+  icon: Mail01Icon,
+  preset: {
+    domains: ['189.cn'],
+    imap: { host: 'imap.189.cn', port: 993, tls: 'implicit' },
+    smtp: { host: 'smtp.189.cn', port: 465, tls: 'implicit' },
+  },
+  get setup(): ProviderSetup {
+    return {
+      credentialKind: 'clientPassword',
+      title: t('accounts:mail189SetupTitle'),
+      description: t('accounts:mail189SetupDescription'),
+      emailHint: t('accounts:mail189EmailHint'),
+      emailPlaceholder: 'you@189.cn',
+      emailRequired: t('accounts:providerEmailRequired', { domains: '@189.cn' }),
+      credentialHint: t('accounts:mail189ClientPasswordHint'),
+      authenticationHelp: t('accounts:mail189AuthenticationHelp'),
+      providerPolicyHelp: t('accounts:mail189ProviderPolicyHelp'),
     }
   },
 }
@@ -538,7 +567,7 @@ export const MICROSOFT_WORK_PROVIDER: MailProvider = {
 
 export const PROVIDERS: MailProvider[] = [
   GMAIL_PROVIDER, ICLOUD_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER,
-  QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER,
+  QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER,
   SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER, ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER,
   YAHOO_PROVIDER, YANDEX_PROVIDER,
   EXCHANGE_PROVIDER, POP3_PROVIDER, GENERIC_PROVIDER,
@@ -556,6 +585,10 @@ const CREDENTIAL_TEXT_KEYS = {
   appPassword: {
     shared: 'accounts:appPassword', incoming: 'accounts:incomingAppPassword', outgoing: 'accounts:outgoingAppPassword',
     placeholder: 'accounts:enterAppPassword', help: 'accounts:getAppPassword',
+  },
+  clientPassword: {
+    shared: 'accounts:clientPasswordLabel', incoming: 'accounts:incomingClientPassword', outgoing: 'accounts:outgoingClientPassword',
+    placeholder: 'accounts:enterClientPassword', help: 'accounts:getClientPassword',
   },
 } as const
 

@@ -116,9 +116,11 @@ import { cachedLanguage, systemLocale } from '@/i18n/locale'
 const IS_TEST_ENV = import.meta.env.MODE === 'test'
 const NETEASE_HELP = 'https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b'
 const ALIYUN_HELP = 'https://help.aliyun.com/zh/document_detail/36576.html'
+const MAIL_189_HELP = 'https://help.189.cn/client/client.html'
 const PROVIDER_HELP_URLS = new Map<string, string>([
   ['qq', 'https://help.mail.qq.com/detail/0/1087'],
   ['139', 'https://help.mail.10086.cn/statichtml/22/Content/1234606.html'],
+  ['189', MAIL_189_HELP],
   ['icloud', 'https://support.apple.com/en-us/102654'],
   ['gmail', 'https://support.google.com/accounts/answer/185833'],
   ['netease163', NETEASE_HELP], ['netease126', NETEASE_HELP], ['neteaseYeah', NETEASE_HELP],
