@@ -104,11 +104,20 @@ jobs:
 
           github_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
 
+          manifest_digest() {
+            local raw
+            raw=$({ docker buildx imagetools inspect "$1" --raw 2>/dev/null || true; })
+            if [ -n "$raw" ]; then
+              printf '%s' "$raw" | sha256sum | awk '{print $1}'
+            fi
+          }
+
           # Withdrawal / demotion path: reverting a published release to Draft,
           # demoting a formal release to Pre-release (`changes.prerelease != null`),
           # or deleting it never builds draft code; it only restores `:latest`
-          # (and `:X.Y`) to GitHub's current Latest tag. Plain text edits on an
-          # existing Pre-release do not set `CHANGED_PRERELEASE` and stay a no-op.
+          # (and `:X.Y`) to GitHub's current Latest tag when GHCR differs. Plain
+          # text edits on an existing Pre-release do not set `CHANGED_PRERELEASE`
+          # and stay a no-op.
           if [ "$EVENT_NAME" = "release" ] && {
             [ "$EVENT_ACTION" = "deleted" ] ||
             [ "$EVENT_ACTION" = "unpublished" ] ||
@@ -118,8 +127,12 @@ jobs:
             mode="noop"
             restore_tag=""
             if [ -n "$github_latest" ] && [ "$github_latest" != "$TAG" ]; then
-              mode="restore-latest"
-              restore_tag="$github_latest"
+              target_digest=$(manifest_digest "ghcr.io/guqiermcl/mailx-server:${github_latest#v}")
+              latest_digest=$(manifest_digest "ghcr.io/guqiermcl/mailx-server:latest")
+              if [ -n "$target_digest" ] && [ "$target_digest" != "$latest_digest" ]; then
+                mode="restore-latest"
+                restore_tag="$github_latest"
+              fi
             fi
             {
               echo "mode=$mode"
@@ -136,11 +149,8 @@ jobs:
           git fetch origin main "refs/tags/${TAG}:refs/tags/${TAG}"
           git checkout --detach "refs/tags/${TAG}"
           revision=$(git rev-parse HEAD)
-          pkg_version=$(bun -e 'console.log(JSON.parse(require("fs").readFileSync("package.json", "utf8")).version)')
-          if [ "$TAG" != "v${pkg_version}" ]; then
-            echo "::error::Tag '$TAG' does not match package.json version 'v${pkg_version}'."
-            exit 1
-          fi
+          bun scripts/check-version.mjs --release --tag "$TAG"
+          pkg_version="${TAG#v}"
 
           should_push="false"
           is_prerelease="true"
@@ -193,11 +203,14 @@ jobs:
 
           # Fast-path for `released` / Pre-release -> formal Release promotion:
           # if `published` already built and pushed `:<version>` to GHCR, avoid
-          # a duplicate multi-arch Rust rebuild and only promote `:X.Y`/`:latest`.
+          # a duplicate multi-arch Rust rebuild and only promote `:X.Y`/`:latest`
+          # when `:latest` does not already point to `:<version>`'s manifest digest.
           mode="build"
           if [ "$EVENT_NAME" = "release" ] && [ "$EVENT_ACTION" != "published" ]; then
-            if docker buildx imagetools inspect "ghcr.io/guqiermcl/mailx-server:${pkg_version}" >/dev/null 2>&1; then
-              if [ "$make_latest" = "true" ]; then
+            ver_digest=$(manifest_digest "ghcr.io/guqiermcl/mailx-server:${pkg_version}")
+            if [ -n "$ver_digest" ]; then
+              latest_digest=$(manifest_digest "ghcr.io/guqiermcl/mailx-server:latest")
+              if [ "$make_latest" = "true" ] && [ "$ver_digest" != "$latest_digest" ]; then
                 mode="promote-latest"
               else
                 mode="noop"
@@ -252,18 +265,17 @@ jobs:
             org.opencontainers.image.version=${{ needs.plan.outputs.version }}
             org.opencontainers.image.revision=${{ needs.plan.outputs.revision }}
             org.opencontainers.image.licenses=Apache-2.0
-      - name: Smoke-check CLI and HTTP healthcheck before push
+      - name: Smoke-check zero-config startup and HTTP healthcheck before push
         run: |
           set -euo pipefail
           docker run --rm mailx-server:verify --help >/dev/null
-          smoke_key="$(openssl rand -hex 32)"
-          cid="$(docker run -d -e "MAILX_MASTER_KEY=${smoke_key}" mailx-server:verify serve)"
+          cid="$(docker run -d -p 127.0.0.1:18080:8080 mailx-server:verify)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           ok=0
-          for _ in $(seq 1 20); do
+          for _ in $(seq 1 30); do
             if [ "$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || echo false)" != "true" ]; then
               docker logs "$cid" >&2 || true
-              echo "::error::mailx-server container exited unexpectedly during smoke check."
+              echo "::error::mailx-server container exited unexpectedly during zero-config smoke check."
               exit 1
             fi
             if docker exec "$cid" /app/mailx-server healthcheck >/dev/null 2>&1; then
@@ -274,9 +286,13 @@ jobs:
           done
           if [ "$ok" -ne 1 ]; then
             docker logs "$cid" >&2 || true
-            echo "::error::mailx-server failed healthcheck within 20s."
+            echo "::error::mailx-server failed healthcheck within 30s."
             exit 1
           fi
+          test "$(docker exec "$cid" stat -c '%u:%g %a' /data/auth/master.key)" = "10001:10001 600"
+          docker logs "$cid" 2>&1 | grep -q "ONE-TIME ADMIN SETUP TOKEN"
+          curl -fsS http://127.0.0.1:18080/api/v1/auth/session | grep -q '"setupRequired":true'
+          curl -fsS http://127.0.0.1:18080/ | grep -qi '<!doctype html'
       - name: Log in to GitHub Container Registry
         if: needs.plan.outputs.push == 'true'
         uses: docker/login-action@v3
