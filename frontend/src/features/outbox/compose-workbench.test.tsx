@@ -332,6 +332,22 @@ describe('outbox items', () => {
     await waitFor(() => expect(client.retryOutboxNow).toHaveBeenCalledWith('out-1'))
   })
 
+  it('queued but held for sign-in shows why in the list and the detail instead of a send time', async () => {
+    const reason = '邮箱登录已过期，请在账号设置中重新登录，之后会自动继续发送'
+    await openOutbox(item({
+      scheduledAt: '2026-10-23T12:00:10.000Z',
+      error: { reason: 'authorizationRequired', smtpCode: null, text: null, rejected: [] },
+    }))
+    const listed = screen.getByTitle(reason)
+    expect(listed).toHaveTextContent('等待发送')
+    expect(listed).toHaveClass('text-amber-600')
+    expect(screen.getByText(reason)).toBeInTheDocument()
+    expect(screen.queryByText(/预计发送时间|将在 .* 自动发出/)).not.toBeInTheDocument()
+    expect(screen.queryByText('定时发送')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '立即发送' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '立即重试' })).not.toBeInTheDocument()
+  })
+
   it('failed: shows rejected recipients and the Chinese reason, and 编辑并重新发送 opens the draft', async () => {
     const { client } = await openOutbox(item({
       state: 'failed', attempts: 1,

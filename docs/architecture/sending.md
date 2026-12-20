@@ -202,7 +202,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 
 ### 第 3 步的实现（`core/src/send/`、`core/src/storage/outbox.rs`、`core/src/accounts/outbox.rs`）
 
-- OAuth 发送在领取队列项与增加 `attempts` 前取得有效 token；需要重新授权或授权网络暂时不可用时保持 `queued`，记录 `authorizationRequired` / `authorizationUnavailable` 并等待唤醒或有界重试，不消耗 SMTP 尝试次数。只在该账号确有到期项时才检查授权，退出暂停领取期间不刷新 token；凭证缺失、无法解码或不再受信记为 `authorizationRequired`，只有本机存储 / 凭据库暂时故障或授权服务网络不可用才记为 `authorizationUnavailable`。领取后才发现需要重新授权的竞态按可重试失败处理，不让邮件永久失败。恢复授权会发出解除阻塞事件，授权等待时长不计入已开始的 24 小时重试预算。用户主动“立即重试”会重启该预算；明确重新发送创建新行，启动恢复保留原窗口及未结束的授权暂停时段。
+- OAuth 发送在领取队列项与增加 `attempts` 前取得有效 token；需要重新授权或授权网络暂时不可用时保持 `queued`，记录 `authorizationRequired` / `authorizationUnavailable` 并等待唤醒或有界重试，不消耗 SMTP 尝试次数。只在该账号确有到期项时才检查授权，退出暂停领取期间不刷新 token；凭证缺失、无法解码或不再受信记为 `authorizationRequired`，只有本机存储 / 凭据库暂时故障或授权服务网络不可用才记为 `authorizationUnavailable`。领取后才发现需要重新授权的竞态按可重试失败处理，不让邮件永久失败。恢复授权会发出解除阻塞事件，授权等待时长不计入已开始的 24 小时重试预算。用户主动“立即重试”会重启该预算；明确重新发送创建新行，启动恢复保留原窗口及未结束的授权暂停时段。预检使用账号自身投递通道的授权：Microsoft Graph 账号检查 Graph 授权，其余账号检查 SMTP 授权；Graph 账号没有 SMTP 端点，不能因此被判为需要重新授权。因授权暂停的项保留 `queued` 且没有 `nextAttemptAt`，发件箱据其 `error` 显示原因。
 - **每账号一个串行 worker**（`send::worker::OutboxManager`）：循环为“取下一项并解析登录计划（持锁、短事务）→ 不持锁发送 → 短事务记录结果”。启动时、新入队、撤销、立即重试、账号连接更新时唤醒；没有到期项时睡到最早的 `max(not_before, next_attempt_at)`，最长睡 60 秒（系统时钟被调整时不会长期滞留）。账号被删除时 worker 退出。
 - **竞争点是一条带条件的 `UPDATE`**：worker 的 `queued → sending` 与 `cancel` 的 `queued → canceled` 都带 `WHERE state = 'queued'`，同一行只能有一个成功；输家得到 `alreadySending`（撤销时已在发送）或 `conflict`（已处于其他状态）。取走时 `attempts` 加一。
 - **`DataStarted` 钩子**在 `spawn_blocking` 里写 `data_started_at`，提交后才返回 `Ok`；写失败或该行已不是 `sending` 时返回 `Err`，会话按 `dataMarkFailed` 在正文前停止。

@@ -64,6 +64,7 @@ If the address you send from has a personal OpenPGP key (see [Settings](settings
 
 - **Outbox**: shows messages that are queued, scheduled to send later, failed or have an uncertain outcome.
 - A message that failed to send can be edited and sent again. If you no longer want to send it, choose **Delete**: the message and its draft are deleted together.
+- If a message keeps showing **Waiting to send** in a highlighted color, MailX can't confirm that mailbox's sign-in right now. Select the message to see why. If the sign-in has expired, choose **Sign in again** in account settings and the message continues sending on its own. You don't need to write it again.
 - If a message shows an **uncertain outcome**, the connection dropped at a critical moment and your server may already have accepted it. MailX will not resend it on its own — check with the recipient or your provider's webmail Sent folder before retrying manually.
 - **Sent**: right after sending, MailX shows a local copy. Once your provider's saved copy syncs back, MailX merges them automatically so you don't see duplicates.
 
