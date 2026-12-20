@@ -16,7 +16,7 @@ export const attachmentsModule: NowModule = {
   score: () => 90,
   signature: ({ attachments }) => attachments.map(({ email }) => email.id).join('|'),
   hasContent: ({ attachments }) => attachments.length > 0,
-  render: ({ data, language, minute, actions }) => (
-    <AttachmentsView attachments={data.attachments} language={language} minute={minute} onOpenEmail={actions.onOpenEmail} />
+  render: ({ data, client, excludedAiAccounts, language, minute, actions }) => (
+    <AttachmentsView client={client} attachments={data.attachments} excludedAiAccounts={excludedAiAccounts} language={language} minute={minute} onOpenEmail={actions.onOpenEmail} onAskAi={actions.onAskAi} />
   ),
 }
