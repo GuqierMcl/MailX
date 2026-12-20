@@ -357,6 +357,42 @@ impl Session {
         }
         checked.map(|sections| sections.and_then(|mut parts| parts.remove(section)))
     }
+
+    /// Fetches one MIME section (a deferred attachment stub) and hands its
+    /// literal to `sink` while it arrives, without buffering the payload.
+    pub(crate) async fn fetch_section_streaming(
+        &mut self,
+        uid: u32,
+        section: &str,
+        size_hint: Option<u64>,
+        sink: &mut (dyn FnMut(&[u8]) -> Result<(), crate::AppError> + Send),
+    ) -> Result<(), ImapError> {
+        if !self.is_body_reusable() || uid == 0 {
+            return Err(protocol());
+        }
+        let guard = self.body_guard.clone().ok_or_else(protocol)?;
+        self.body_tag = self.body_tag.wrapping_add(1).max(1);
+        let tag = format!("MAILXB{}", self.body_tag);
+        guard.reset_budget();
+        self.body_poisoned = true;
+        // The sink bounds what it accepts: the payload is never buffered, so
+        // no payload budget applies beyond integer safety.
+        let limits = Limits {
+            payload: usize::MAX,
+            ..Limits::default()
+        };
+        let result = timeout(
+            body_timeout(size_hint),
+            fetch_section_streaming(self.inner.get_mut(), &tag, uid, section, limits, sink),
+        )
+        .await
+        .map_err(|_| ImapError::Timeout)?;
+        let checked = guard.check(result);
+        if matches!(checked, Ok(_) | Err(ImapError::Rejected)) && guard.is_clean() {
+            self.body_poisoned = false;
+        }
+        checked
+    }
 }
 
 pub(crate) trait BodyProgress: Send {
@@ -800,6 +836,109 @@ async fn fetch_sections<S: AsyncRead + AsyncWrite + Unpin>(
             SectionReply::Unsolicited => {}
         }
     }
+}
+
+/// Reads one section response and hands the literal to `sink` while it
+/// arrives; the payload is never buffered.
+async fn fetch_section_streaming<S>(
+    stream: &mut S,
+    tag: &str,
+    uid: u32,
+    section: &str,
+    limits: Limits,
+    sink: &mut (dyn FnMut(&[u8]) -> Result<(), crate::AppError> + Send),
+) -> Result<(), ImapError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    stream
+        .write_all(format!("{tag} UID FETCH {uid} (UID BODY.PEEK[{section}])\r\n").as_bytes())
+        .await
+        .map_err(|_| network())?;
+    stream.flush().await.map_err(|_| network())?;
+    let mut reader = BufReader::with_capacity(READ_CHUNK, stream);
+    let mut budget = Budget::default();
+    let mut nesting = 0usize;
+    let mut chunk = [0u8; READ_CHUNK];
+    let mut delivered = false;
+    loop {
+        let line = read_line(&mut reader, &mut budget, limits).await?;
+        if let Some(length) = literal_length(&line, &mut nesting)? {
+            if delivered {
+                return Err(protocol());
+            }
+            // Only the requested section may carry the payload: validate the
+            // response head before a single byte reaches the sink.
+            probe_section_literal(&line, tag, uid, section)?;
+            budget.declared = budget
+                .declared
+                .checked_add(length)
+                .filter(|value| *value <= limits.payload)
+                .ok_or(ImapError::TooLarge)?;
+            let mut remaining = length;
+            while remaining > 0 {
+                let requested = remaining.min(chunk.len());
+                let received = reader
+                    .read(&mut chunk[..requested])
+                    .await
+                    .map_err(|_| network())?;
+                if received == 0 {
+                    return Err(protocol());
+                }
+                budget.received = budget
+                    .received
+                    .checked_add(received)
+                    .filter(|value| *value <= limits.payload)
+                    .ok_or(ImapError::TooLarge)?;
+                sink(&chunk[..received]).map_err(|_| protocol())?;
+                remaining -= received;
+            }
+            delivered = true;
+            continue;
+        }
+        if line.starts_with(tag.as_bytes()) && line.get(tag.len()) == Some(&b' ') {
+            return match classify_sections(&line, tag, uid)? {
+                SectionReply::Complete if delivered => Ok(()),
+                _ => Err(protocol()),
+            };
+        }
+        if line.starts_with(b"* ") {
+            match classify_sections(&line, tag, uid)? {
+                SectionReply::Unsolicited => {}
+                _ => return Err(protocol()),
+            }
+        }
+        // Anything else is the tail of the FETCH response just streamed (for
+        // example its closing parenthesis): it carries no payload.
+    }
+}
+
+/// Checks that a literal head line describes exactly the requested section:
+/// the literal is replaced by an empty one and closed like a FETCH response,
+/// then classified by the same parser a buffered fetch uses. A server may put
+/// `UID` before or after the section, so both shapes are probed.
+fn probe_section_literal(line: &[u8], tag: &str, uid: u32, section: &str) -> Result<(), ImapError> {
+    let marker = line
+        .iter()
+        .rposition(|byte| *byte == b'{')
+        .ok_or_else(protocol)?;
+    for trailing_uid in [None, Some(uid)] {
+        let mut probe = Vec::with_capacity(line.len() + 32);
+        probe.extend_from_slice(&line[..marker]);
+        probe.extend_from_slice(b"{0}\r\n");
+        if let Some(uid) = trailing_uid {
+            probe.extend_from_slice(format!(" UID {uid}").as_bytes());
+        }
+        probe.extend_from_slice(b")\r\n");
+        if let Ok(SectionReply::Bodies(values)) = classify_sections(&probe, tag, uid)
+            && values.len() == 1
+            && values[0].0 == section
+            && values[0].1.is_empty()
+        {
+            return Ok(());
+        }
+    }
+    Err(protocol())
 }
 
 enum SectionReply {

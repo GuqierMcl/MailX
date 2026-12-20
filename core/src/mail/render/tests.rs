@@ -1722,3 +1722,44 @@ fn deferred_attachment_exposes_the_section_and_the_headers_its_fetch_needs() {
         .unwrap();
     assert!(deferred_attachment(complete_raw.as_bytes(), pdf.part_index).is_none());
 }
+
+#[test]
+fn deferred_section_decoder_streams_base64_across_chunk_boundaries() {
+    const PARTIAL: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <stub@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n--outer\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: 8BIT\r\n\r\nsynthetic body\r\n--outer\r\nContent-Type: application/pdf; name=\"big.pdf\"\r\nContent-Disposition: attachment; filename=\"big.pdf\"\r\nContent-Transfer-Encoding: BASE64\r\nX-MailX-Deferred-Attachment: 12\r\nX-MailX-Section: 2\r\n\r\n\r\n--outer--\r\n";
+    let rendered = render_stored(PARTIAL, "stub-message", true).unwrap();
+    let pdf = rendered
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("big.pdf"))
+        .unwrap();
+    let deferred = deferred_attachment(PARTIAL, pdf.part_index).unwrap();
+    assert_eq!(deferred.encoding.as_deref(), Some("base64"));
+    assert!(!deferred.is_text);
+    let mut decoder = DeferredSectionDecoder::for_deferred(&deferred).expect("base64 streams");
+    let mut out = Vec::new();
+    for chunk in b"UERGIGRhdGE=".chunks(3) {
+        decoder
+            .push(chunk, &mut |bytes| {
+                out.extend_from_slice(bytes);
+                Ok(())
+            })
+            .unwrap();
+    }
+    decoder
+        .finish(&mut |bytes| {
+            out.extend_from_slice(bytes);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out, b"PDF data");
+
+    // A text part keeps the buffered path for its charset conversion.
+    let text = DeferredAttachment {
+        section: "1".into(),
+        size: None,
+        headers: Vec::new(),
+        encoding: Some("base64".into()),
+        is_text: true,
+    };
+    assert!(DeferredSectionDecoder::for_deferred(&text).is_none());
+}

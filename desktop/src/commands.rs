@@ -1372,6 +1372,83 @@ pub(crate) async fn attachments_open(
     Ok(respond(result))
 }
 
+/// Streams one attachment into a temporary file in `directory` and commits it
+/// under `name`, numbering collisions without overwriting anything.
+async fn write_attachment_unique(
+    core: mailx_core::MailxCore,
+    email_id: String,
+    attachment_id: String,
+    directory: std::path::PathBuf,
+    name: String,
+) -> Result<std::path::PathBuf, AppError> {
+    let temp = tauri::async_runtime::spawn_blocking({
+        let directory = directory.clone();
+        move || crate::attachment_save::StreamTempFile::create_in(&directory)
+    })
+    .await
+    .map_err(|_| AppError::new(ErrorCode::Internal))??;
+    let writer = std::sync::Arc::new(std::sync::Mutex::new(Some(temp)));
+    let sink_writer = writer.clone();
+    core.attachment_content_streaming(email_id, attachment_id, move |chunk| {
+        let mut guard = sink_writer
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        guard
+            .as_mut()
+            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?
+            .write_chunk(chunk)
+    })
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let temp = writer
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?
+            .take()
+            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?;
+        temp.commit_unique(&directory, &name)
+    })
+    .await
+    .map_err(|_| AppError::new(ErrorCode::Internal))?
+}
+
+/// Writes one attachment to the destination the user picked in the save
+/// dialog, streaming its payload straight to the temporary file.
+async fn write_attachment_to(
+    core: mailx_core::MailxCore,
+    email_id: String,
+    attachment_id: String,
+    destination: std::path::PathBuf,
+) -> Result<(), AppError> {
+    let temp = tauri::async_runtime::spawn_blocking({
+        let destination = destination.clone();
+        move || crate::attachment_save::StreamTempFile::create(destination)
+    })
+    .await
+    .map_err(|_| AppError::new(ErrorCode::Internal))??;
+    let writer = std::sync::Arc::new(std::sync::Mutex::new(Some(temp)));
+    let sink_writer = writer.clone();
+    core.attachment_content_streaming(email_id, attachment_id, move |chunk| {
+        let mut guard = sink_writer
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        guard
+            .as_mut()
+            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?
+            .write_chunk(chunk)
+    })
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let temp = writer
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?
+            .take()
+            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?;
+        temp.commit()
+    })
+    .await
+    .map_err(|_| AppError::new(ErrorCode::Internal))?
+}
+
 /// Saves one attachment or ZIP archive to either the host-configured default
 /// download folder or a destination chosen in the native save dialog.
 /// The request carries no path, so a compromised page can never pick arbitrary
@@ -1388,22 +1465,46 @@ pub(crate) async fn attachments_save(
         write_unique_in_dir,
     };
     use tauri_plugin_dialog::DialogExt;
+
+    /// What a save writes: decoded bytes already in hand (archive, decrypted
+    /// attachment, secret), or one attachment whose payload streams straight
+    /// to the file from its source.
+    enum PendingSave {
+        Bytes {
+            bytes: Vec<u8>,
+            private: bool,
+        },
+        Attachment {
+            email_id: String,
+            attachment_id: String,
+        },
+    }
+
     let args = authorize(&window, "attachments_save")
         .and_then(|_| parse::<AttachmentArgs>(request.body()));
     let result = async {
         let args = args?;
         let core = state.core()?;
-        // Reads the local copy; the metadata is checked before any dialog opens.
-        // `private` marks bytes that are a secret in readable form, written
-        // owner-only on Unix.
-        let (name, bytes, force_prompt, private) = match args {
+        // Metadata is checked before any dialog opens.
+        let (name, content, force_prompt) = match args {
             AttachmentArgs::Single {
                 email_id,
                 attachment_id,
                 prompt,
             } => {
-                let file = core.attachment_content(email_id, attachment_id).await?;
-                (file.info.file_name, file.bytes, prompt, false)
+                // Only the metadata is loaded here; the payload is streamed
+                // when the save actually writes the file.
+                let info = core
+                    .attachment_info(email_id.clone(), attachment_id.clone())
+                    .await?;
+                (
+                    info.file_name,
+                    PendingSave::Attachment {
+                        email_id,
+                        attachment_id,
+                    },
+                    prompt,
+                )
             }
             AttachmentArgs::Archive {
                 email_id,
@@ -1411,9 +1512,11 @@ pub(crate) async fn attachments_save(
                 prompt,
             } => (
                 "attachments.zip".to_owned(),
-                core.attachment_archive(email_id, attachment_ids).await?,
+                PendingSave::Bytes {
+                    bytes: core.attachment_archive(email_id, attachment_ids).await?,
+                    private: false,
+                },
                 prompt,
-                false,
             ),
             AttachmentArgs::Decrypted {
                 email_id,
@@ -1423,12 +1526,21 @@ pub(crate) async fn attachments_save(
                 let file = core
                     .openpgp_decrypted_attachment(email_id, decrypted_index)
                     .await?;
-                (file.info.file_name, file.bytes, prompt, false)
+                (
+                    file.info.file_name,
+                    PendingSave::Bytes {
+                        bytes: file.bytes,
+                        private: false,
+                    },
+                    prompt,
+                )
             }
             AttachmentArgs::SyncRecoveryKey { text } => (
                 "MailX-sync-recovery-key.txt".to_owned(),
-                text.into_bytes(),
-                true,
+                PendingSave::Bytes {
+                    bytes: text.into_bytes(),
+                    private: true,
+                },
                 true,
             ),
             AttachmentArgs::OpenPgpBackup { request } => {
@@ -1439,7 +1551,14 @@ pub(crate) async fn attachments_save(
                         .map_err(|_| {
                             mailx_core::AppError::new(mailx_core::ErrorCode::Internal)
                         })??;
-                (file.info.file_name, file.bytes, true, true)
+                (
+                    file.info.file_name,
+                    PendingSave::Bytes {
+                        bytes: file.bytes,
+                        private: true,
+                    },
+                    true,
+                )
             }
         };
         let (configured_dir, ask_location) = state
@@ -1457,12 +1576,29 @@ pub(crate) async fn attachments_save(
         if !force_prompt && !ask_location && configured_dir.is_some() {
             if let Some(dir) = usable_dir.clone() {
                 let direct_name = name.clone();
-                let direct_bytes = bytes.clone();
-                let saved = tauri::async_runtime::spawn_blocking(move || {
-                    write_unique_in_dir(&dir, &direct_name, &direct_bytes)
-                })
-                .await
-                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                let saved = match &content {
+                    PendingSave::Bytes { bytes, .. } => {
+                        let direct_bytes = bytes.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            write_unique_in_dir(&dir, &direct_name, &direct_bytes)
+                        })
+                        .await
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?
+                    }
+                    PendingSave::Attachment {
+                        email_id,
+                        attachment_id,
+                    } => {
+                        write_attachment_unique(
+                            core.clone(),
+                            email_id.clone(),
+                            attachment_id.clone(),
+                            dir.clone(),
+                            direct_name.clone(),
+                        )
+                        .await
+                    }
+                };
                 match saved {
                     Ok(destination) => {
                         let token = state.register_attachment_reveal(destination);
@@ -1506,15 +1642,25 @@ pub(crate) async fn attachments_save(
             .into_path()
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
         let saved_path = destination.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            if private {
-                write_atomically_private(&destination, &bytes)
-            } else {
-                write_atomically(&destination, &bytes)
+        match content {
+            PendingSave::Bytes { bytes, private } => {
+                tauri::async_runtime::spawn_blocking(move || {
+                    if private {
+                        write_atomically_private(&destination, &bytes)
+                    } else {
+                        write_atomically(&destination, &bytes)
+                    }
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))??;
             }
-        })
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+            PendingSave::Attachment {
+                email_id,
+                attachment_id,
+            } => {
+                write_attachment_to(core.clone(), email_id, attachment_id, destination).await?;
+            }
+        }
         let token = state.register_attachment_reveal(saved_path);
         Ok(AttachmentSaveOutcome::Saved {
             reveal_token: Some(token),

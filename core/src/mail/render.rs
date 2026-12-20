@@ -256,6 +256,112 @@ pub struct DeferredAttachment {
     pub size: Option<u64>,
     /// `Content-*` headers of the stub, already terminated by a blank line.
     pub headers: Vec<u8>,
+    /// The lower-cased `Content-Transfer-Encoding` the stub declared.
+    pub encoding: Option<String>,
+    /// A text part needs the MIME parser's charset conversion, so it keeps
+    /// the buffered decode path instead of streaming.
+    pub is_text: bool,
+}
+
+/// Decodes a deferred attachment's transferred bytes while they stream in.
+///
+/// Only payloads that need no MIME parsing stream: a text part keeps the
+/// buffered path for its charset conversion, and quoted-printable stays
+/// buffered as well. Base64 decodes incrementally with the same rules the
+/// MIME parser applies (whitespace is skipped, `=` flushes, anything else is
+/// a protocol error).
+pub struct DeferredSectionDecoder {
+    base64: Option<Base64State>,
+}
+
+struct Base64State {
+    chunk: u32,
+    count: u8,
+}
+
+impl DeferredSectionDecoder {
+    /// `None` when this part must take the buffered decode path.
+    pub fn for_deferred(deferred: &DeferredAttachment) -> Option<Self> {
+        if deferred.is_text {
+            return None;
+        }
+        match deferred
+            .encoding
+            .as_deref()
+            .unwrap_or("7bit")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "base64" => Some(Self {
+                base64: Some(Base64State { chunk: 0, count: 0 }),
+            }),
+            "7bit" | "8bit" | "binary" => Some(Self { base64: None }),
+            _ => None,
+        }
+    }
+
+    /// Decodes one chunk and hands whatever it completes to `sink`.
+    pub fn push(
+        &mut self,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), crate::AppError>,
+    ) -> Result<(), crate::AppError> {
+        let Some(state) = self.base64.as_mut() else {
+            return sink(bytes);
+        };
+        let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 3);
+        for &byte in bytes {
+            if let Some(value) = base64_value(byte) {
+                state.chunk = (state.chunk << 6) | u32::from(value);
+                state.count = (state.count + 1) & 3;
+                if state.count == 0 {
+                    out.extend_from_slice(&state.chunk.to_be_bytes()[1..]);
+                }
+            } else if byte == b'=' {
+                flush_base64(state, &mut out);
+            } else if matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
+            } else {
+                return Err(crate::AppError::new(crate::ErrorCode::Protocol));
+            }
+        }
+        if out.is_empty() { Ok(()) } else { sink(&out) }
+    }
+
+    /// Flushes a final incomplete group and ends the stream.
+    pub fn finish(
+        mut self,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), crate::AppError>,
+    ) -> Result<(), crate::AppError> {
+        if let Some(state) = self.base64.as_mut() {
+            let mut out = Vec::new();
+            flush_base64(state, &mut out);
+            if !out.is_empty() {
+                sink(&out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn base64_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn flush_base64(state: &mut Base64State, out: &mut Vec<u8>) {
+    match state.count {
+        2 => out.push((state.chunk >> 4) as u8),
+        3 => out.extend_from_slice(&[(state.chunk >> 10) as u8, (state.chunk >> 2) as u8]),
+        _ => {}
+    }
+    state.count = 0;
 }
 
 /// Reads the deferred stub of one listed attachment, when the cached body is a
@@ -292,6 +398,11 @@ fn deferred_attachment_of(entity: &Entity<'_>) -> Option<DeferredAttachment> {
     let size = header("X-MailX-Deferred-Attachment")
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|size| *size <= MAX_DEFERRED_ATTACHMENT_ESTIMATE);
+    let encoding = entity
+        .part
+        .content_transfer_encoding()
+        .map(|value| value.trim().to_ascii_lowercase());
+    let is_text = mime_type(entity.part).starts_with("text/");
     // The section fetch returns only the part's body, so the MIME headers that
     // describe its encoding travel with the stub. mail-parser keeps Content-Type
     // structured, so it is written back out here.
@@ -323,6 +434,8 @@ fn deferred_attachment_of(entity: &Entity<'_>) -> Option<DeferredAttachment> {
         section: section.to_owned(),
         size,
         headers,
+        encoding,
+        is_text,
     })
 }
 

@@ -757,19 +757,17 @@ impl BodyManager {
         }
     }
 
-    /// Fetches one deferred attachment of a cached partial body by reading
-    /// only that MIME section from the IMAP server. Returns `Ok(None)` when the
-    /// cached body is not a partial plan, the part is not a deferred stub, or
-    /// the account cannot read a section on demand; the caller then keeps its
-    /// usual full-body path.
-    pub(crate) async fn fetch_deferred_attachment(
+    /// Resolves a deferred attachment stub of a cached partial body into what
+    /// an on-demand section fetch needs. `None` when the body is not a partial
+    /// plan, the part is not a deferred stub, or the account cannot read a
+    /// section on demand; the caller then keeps its usual full-body path.
+    async fn prepare_deferred_attachment(
         &self,
         email_id: String,
         part_index: usize,
-    ) -> Result<Option<Vec<u8>>, AppError> {
+    ) -> Result<Option<DeferredAttachmentRead>, AppError> {
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
-        let prepared = self
-            .runtime
+        self.runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
                 let identity = service.body_identity(&email_id)?;
@@ -800,8 +798,23 @@ impl BodyManager {
                 }))
             })
             .await
-            .map_err(|_| internal())??;
-        let Some(read) = prepared else {
+            .map_err(|_| internal())?
+    }
+
+    /// Fetches one deferred attachment of a cached partial body by reading
+    /// only that MIME section from the IMAP server. Returns `Ok(None)` when the
+    /// cached body is not a partial plan, the part is not a deferred stub, or
+    /// the account cannot read a section on demand; the caller then keeps its
+    /// usual full-body path.
+    pub(crate) async fn fetch_deferred_attachment(
+        &self,
+        email_id: String,
+        part_index: usize,
+    ) -> Result<Option<Vec<u8>>, AppError> {
+        let Some(read) = self
+            .prepare_deferred_attachment(email_id, part_index)
+            .await?
+        else {
             return Ok(None);
         };
         let mut attempt = 1u32;
@@ -817,6 +830,66 @@ impl BodyManager {
                 },
                 Err(error) => error,
             };
+            if attempt >= MAX_BODY_FETCH_ATTEMPTS || !retryable(&error) {
+                return Err(body_failure_error(imap_failure(error)));
+            }
+            retry_pause(attempt, Uuid::new_v4()).await;
+            attempt += 1;
+        }
+    }
+
+    /// Streams one deferred attachment of a cached partial body to `sink`,
+    /// decoding it while the IMAP section arrives instead of buffering the
+    /// payload. Returns `Ok(false)` when the part cannot stream (not a
+    /// deferred stub, a text part that needs the MIME parser's charset
+    /// conversion, or a transfer encoding that is only decoded buffered).
+    pub(crate) async fn stream_deferred_attachment(
+        &self,
+        email_id: String,
+        part_index: usize,
+        sink: &mut (dyn FnMut(&[u8]) -> Result<(), AppError> + Send),
+    ) -> Result<bool, AppError> {
+        let Some(read) = self
+            .prepare_deferred_attachment(email_id, part_index)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let Some(mut decoder) = render::DeferredSectionDecoder::for_deferred(&read.deferred) else {
+            return Ok(false);
+        };
+        let mut attempt = 1u32;
+        let mut sink_error: Option<AppError> = None;
+        loop {
+            let error = match connect(&self.shared, &read.plan).await {
+                Ok(mut session) => {
+                    let outcome = {
+                        let mut feed = |chunk: &[u8]| -> Result<(), AppError> {
+                            match decoder.push(chunk, &mut *sink) {
+                                Ok(()) => Ok(()),
+                                Err(error) => {
+                                    sink_error = Some(error);
+                                    Err(AppError::new(ErrorCode::Internal))
+                                }
+                            }
+                        };
+                        read_deferred_section_streaming(&mut session, &read, &mut feed).await
+                    };
+                    match outcome {
+                        Ok(()) => {
+                            return match decoder.finish(&mut *sink) {
+                                Ok(()) => Ok(true),
+                                Err(error) => Err(error),
+                            };
+                        }
+                        Err(error) => error,
+                    }
+                }
+                Err(error) => error,
+            };
+            if let Some(error) = sink_error.take() {
+                return Err(error);
+            }
             if attempt >= MAX_BODY_FETCH_ATTEMPTS || !retryable(&error) {
                 return Err(body_failure_error(imap_failure(error)));
             }
@@ -2388,6 +2461,25 @@ struct DeferredAttachmentRead {
     identity: BodyIdentity,
     deferred: render::DeferredAttachment,
     plan: crate::accounts::sync_plan::SyncPlan,
+}
+
+async fn read_deferred_section_streaming(
+    session: &mut imap::Session,
+    read: &DeferredAttachmentRead,
+    feed: &mut (dyn FnMut(&[u8]) -> Result<(), AppError> + Send),
+) -> Result<(), ImapError> {
+    let mailbox = session.examine(&read.identity.remote_name).await?;
+    if mailbox.uid_validity != read.identity.uid_validity {
+        return Err(ImapError::Protocol("folder generation changed".into()));
+    }
+    session
+        .fetch_section_streaming(
+            read.identity.uid,
+            &read.deferred.section,
+            read.deferred.size,
+            feed,
+        )
+        .await
 }
 
 async fn read_deferred_section(

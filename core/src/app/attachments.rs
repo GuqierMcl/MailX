@@ -158,6 +158,69 @@ impl MailxCore {
     }
 
     /// Synchronous equivalent for the shared blocking tool layer.
+    /// Streams one listed attachment to `sink` in chunks.
+    ///
+    /// A normal attachment is decoded from the local copy and handed over as
+    /// one chunk. The deferred attachment of an oversize partial body is
+    /// streamed straight from its IMAP section fetch, so the payload is never
+    /// held in memory; parts that need the MIME parser (a text part's charset
+    /// conversion) keep the buffered path and arrive as one chunk.
+    pub async fn attachment_content_streaming(
+        &self,
+        email_id: String,
+        attachment_id: String,
+        mut sink: impl FnMut(&[u8]) -> Result<(), AppError> + Send,
+    ) -> Result<AttachmentInfo, AppError> {
+        let index = part_index(&email_id, &attachment_id)?;
+        let (identity, partial, blob, part) = {
+            let service = self.read_accounts()?;
+            let identity = service.body_identity(&email_id)?;
+            let partial = service.body_is_partial(&identity)?;
+            let (blob, part) = service
+                .body_attachment(&identity, index)?
+                .ok_or_else(missing)?;
+            (identity, partial, blob, part)
+        };
+        if partial && !part.is_inline {
+            let cannot_upgrade = identity
+                .size
+                .is_none_or(|size| size > render::MAX_MESSAGE_BYTES as u64);
+            if cannot_upgrade {
+                let deferred = {
+                    let service = self.read_accounts()?;
+                    let blobs = service.body_blobs();
+                    let raw = blobs.read(&blob).map_err(|_| missing())?;
+                    render::deferred_attachment(&raw, index)
+                };
+                if let Some(deferred) = deferred
+                    && let Some(mut decoder) =
+                        render::DeferredSectionDecoder::for_deferred(&deferred)
+                {
+                    let streamed = {
+                        let mut feed = |chunk: &[u8]| decoder.push(chunk, &mut sink);
+                        self.bodies
+                            .stream_deferred_attachment(email_id.clone(), index, &mut feed)
+                            .await?
+                    };
+                    if streamed {
+                        decoder.finish(&mut sink)?;
+                        let unchanged = self
+                            .read_accounts()?
+                            .body_stamp(&identity)?
+                            .is_some_and(|(current, _)| current == blob);
+                        if !unchanged {
+                            return Err(missing());
+                        }
+                        return Ok(info(&part));
+                    }
+                }
+            }
+        }
+        let file = self.attachment_content(email_id, attachment_id).await?;
+        sink(&file.bytes)?;
+        Ok(file.info)
+    }
+
     pub(crate) fn attachment_content_blocking(
         &self,
         email_id: &str,

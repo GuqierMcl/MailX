@@ -754,17 +754,76 @@ async fn deferred_attachment_reads_only_its_mime_section() {
         outcome,
         FullBodyFetchOutcome::PermanentFailure(BodyFailureCode::TooLarge)
     );
-    let service = fixture.service.lock().unwrap();
-    let identity = service.body_identity(&fixture.messages[0]).unwrap();
-    assert!(service.body_is_partial(&identity).unwrap());
-    assert_eq!(
-        service
-            .get_email(&fixture.messages[0])
-            .unwrap()
-            .summary
-            .body_state,
-        BodyState::Ready
-    );
+    {
+        let service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        assert!(service.body_is_partial(&identity).unwrap());
+        assert_eq!(
+            service
+                .get_email(&fixture.messages[0])
+                .unwrap()
+                .summary
+                .body_state,
+            BodyState::Ready
+        );
+    }
+
+    // 3. Streaming decodes the payload as the section arrives.
+    let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink_buffer = received.clone();
+    let manager = fixture.manager.clone();
+    let email_id = fixture.messages[0].clone();
+    let stream = tokio::spawn(async move {
+        let mut sink = |chunk: &[u8]| {
+            sink_buffer.lock().unwrap().extend_from_slice(chunk);
+            Ok(())
+        };
+        manager
+            .stream_deferred_attachment(email_id, part_index, &mut sink)
+            .await
+    });
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            assert!(line.contains(verb), "expected {verb}, got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(line.contains("(UID BODY.PEEK[2])"), "got {line}");
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply = format!("* 1 FETCH (UID 1 BODY[2] {{{}}}\r\n", ENCODED.len()).into_bytes();
+        reply.extend_from_slice(ENCODED);
+        reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let streamed = timeout(Duration::from_secs(3), stream)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    peer.await.unwrap();
+    assert!(streamed);
+    assert_eq!(*received.lock().unwrap(), b"PDF data");
 }
 
 fn fixture_login() -> ImapLogin {

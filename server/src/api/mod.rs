@@ -1680,19 +1680,36 @@ async fn emails_download_attachment(
             Ok(p) => p,
             Err(r) => return r,
         };
-    match runtime
+    // The file name goes into the headers, so the metadata is read first and
+    // the payload streams straight from its source afterwards.
+    let info = match runtime
         .core
-        .attachment_content(email_id, attachment_id)
+        .attachment_info(email_id.clone(), attachment_id.clone())
         .await
     {
-        Ok(file) => binary_response(
-            StatusCode::OK,
-            "application/octet-stream",
-            file.bytes,
-            Some(&file.info.file_name),
-        ),
-        Err(err) => api_err(StatusCode::NOT_FOUND, err),
-    }
+        Ok(info) => info,
+        Err(err) => return api_err(StatusCode::NOT_FOUND, err),
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    let core = runtime.core.clone();
+    let done = tx.clone();
+    tokio::spawn(async move {
+        let streamed = core
+            .attachment_content_streaming(email_id, attachment_id, move |chunk| {
+                tx.blocking_send(Ok(Bytes::from(chunk.to_vec())))
+                    .map_err(|_| AppError::new(ErrorCode::Internal))
+            })
+            .await;
+        if let Err(err) = streamed {
+            let _ = done.send(Err(std::io::Error::other(err.message))).await;
+        }
+    });
+    binary_body_response(
+        StatusCode::OK,
+        "application/octet-stream",
+        Body::from_stream(ReceiverStream::new(rx)),
+        Some(&info.file_name),
+    )
 }
 
 /// An attachment inside an OpenPGP-encrypted message, decrypted for this
