@@ -83,6 +83,65 @@ describe('createCoreRpcMethods', () => {
     ])
   })
 
+  it('forwards scheduledAt and openpgp protection options in queueSend without adding absent fields', async () => {
+    const { transport, call } = createMockTransport()
+    call.mockResolvedValue(undefined)
+    const rpc = createCoreRpcMethods(transport)
+
+    await rpc.queueSend({ draftId: 'd-1', expectedRevision: 1, clientMutationId: 'm-1' })
+    await rpc.queueSend({
+      draftId: 'd-1',
+      expectedRevision: 1,
+      clientMutationId: 'm-2',
+      scheduledAt: '2027-01-01T00:00:00.000Z',
+    })
+    await rpc.queueSend({
+      draftId: 'd-1',
+      expectedRevision: 1,
+      clientMutationId: 'm-3',
+      openpgp: { encrypt: true, sign: true },
+    })
+    await rpc.queueSend({
+      draftId: 'd-1',
+      expectedRevision: 1,
+      clientMutationId: 'm-4',
+      scheduledAt: '2027-01-01T00:00:00.000Z',
+      openpgp: { encrypt: true, sign: false },
+    })
+
+    expect(call.mock.calls).toEqual([
+      ['outbox_queue_send', { draftId: 'd-1', expectedRevision: 1, clientMutationId: 'm-1' }],
+      [
+        'outbox_queue_send',
+        {
+          draftId: 'd-1',
+          expectedRevision: 1,
+          clientMutationId: 'm-2',
+          scheduledAt: '2027-01-01T00:00:00.000Z',
+        },
+      ],
+      [
+        'outbox_queue_send',
+        {
+          draftId: 'd-1',
+          expectedRevision: 1,
+          clientMutationId: 'm-3',
+          openpgp: { encrypt: true, sign: true },
+        },
+      ],
+      [
+        'outbox_queue_send',
+        {
+          draftId: 'd-1',
+          expectedRevision: 1,
+          clientMutationId: 'm-4',
+          scheduledAt: '2027-01-01T00:00:00.000Z',
+          openpgp: { encrypt: true, sign: false },
+        },
+      ],
+    ])
+  })
+
   it('forwards AbortSignal and cancels saved account and alias SMTP verification attempts', async () => {
     const { transport, call } = createMockTransport()
     let finishVerify!: (value: unknown) => void
