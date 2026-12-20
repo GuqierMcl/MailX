@@ -149,22 +149,64 @@ pub(crate) fn forwarded_files(
     decoded
         .into_iter()
         .map(|part| {
-            // Same cleanup as an added file, so a forwarded name stays the
-            // sender's; only a nameless part gets a name from its type.
-            let file_name = part
-                .file_name
-                .as_deref()
-                .and_then(sanitize_file_name)
-                .unwrap_or_else(|| safe_file_name(None, &part.mime_type));
-            let media_type = sniff_media_type(&part.bytes, &file_name);
-            Ok(ForwardedFile {
-                file_name,
-                media_type,
-                blob: blobs.put(&part.bytes)?,
-                content_id: None,
-            })
+            forwarded_file(
+                part.file_name.as_deref(),
+                &part.mime_type,
+                &part.bytes,
+                blobs,
+            )
         })
         .collect()
+}
+
+/// Like [`forwarded_files`], for a partial body whose whole-message upgrade is
+/// impossible: a deferred attachment has no local bytes, so `fetch` reads just
+/// its MIME section from the server.
+pub(crate) fn forwarded_files_with_deferred(
+    raw: &[u8],
+    blobs: &BlobStore,
+    mut fetch: impl FnMut(usize) -> Result<Option<Vec<u8>>, AppError>,
+) -> Result<Vec<ForwardedFile>, AppError> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let listed = render::listed_attachments(raw)
+        .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+    let mut files = Vec::with_capacity(listed.len());
+    for attachment in listed {
+        let bytes = match attachment.deferred {
+            Some(_) => fetch(attachment.part_index)?
+                .ok_or_else(|| AppError::new(ErrorCode::BodyFetchFailed))?,
+            None => attachment.bytes,
+        };
+        files.push(forwarded_file(
+            attachment.file_name.as_deref(),
+            &attachment.mime_type,
+            &bytes,
+            blobs,
+        )?);
+    }
+    Ok(files)
+}
+
+/// Same cleanup as an added file, so a forwarded name stays the sender's; only
+/// a nameless part gets a name from its type.
+fn forwarded_file(
+    file_name: Option<&str>,
+    mime_type: &str,
+    bytes: &[u8],
+    blobs: &BlobStore,
+) -> Result<ForwardedFile, AppError> {
+    let file_name = file_name
+        .and_then(sanitize_file_name)
+        .unwrap_or_else(|| safe_file_name(None, mime_type));
+    let media_type = sniff_media_type(bytes, &file_name);
+    Ok(ForwardedFile {
+        file_name,
+        media_type,
+        blob: blobs.put(bytes)?,
+        content_id: None,
+    })
 }
 
 /// The original's inline resources a forward keeps (sending.md 16.11.11):
@@ -348,6 +390,25 @@ fn by_extension(file_name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_attachment_stubs_are_filled_by_the_on_demand_section_fetch() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let blobs = BlobStore::open(directory.path()).unwrap();
+        const PARTIAL: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <stub@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n--outer\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: 8BIT\r\n\r\nsynthetic body\r\n--outer\r\nContent-Type: application/pdf; name=\"big.pdf\"\r\nContent-Disposition: attachment; filename=\"big.pdf\"\r\nContent-Transfer-Encoding: BASE64\r\nX-MailX-Deferred-Attachment: 12\r\nX-MailX-Section: 2\r\n\r\n\r\n--outer--\r\n";
+        let files = forwarded_files_with_deferred(PARTIAL, &blobs, |part_index| {
+            assert_eq!(part_index, 2);
+            Ok(Some(b"%PDF-1.7 from the server".to_vec()))
+        })
+        .unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].file_name, "big.pdf");
+        assert_eq!(files[0].media_type, "application/pdf");
+        assert_eq!(
+            blobs.read(&files[0].blob).unwrap(),
+            b"%PDF-1.7 from the server"
+        );
+    }
 
     #[test]
     fn the_server_size_becomes_a_rounded_down_attachment_hint() {

@@ -269,6 +269,10 @@ pub fn deferred_attachment(raw: &[u8], part_index: usize) -> Option<DeferredAtta
     if !listed_attachment(&entity) {
         return None;
     }
+    deferred_attachment_of(&entity)
+}
+
+fn deferred_attachment_of(entity: &Entity<'_>) -> Option<DeferredAttachment> {
     let header = |name: &str| -> Option<&str> {
         entity
             .part
@@ -475,21 +479,49 @@ pub struct DecodedAttachment {
     pub bytes: Vec<u8>,
 }
 
-/// Every listed attachment of a message, in one parse, for a caller that wants
-/// them all (a forward carries them over). Inline resources and the body are
-/// left out, exactly as `render` lists a message's attachments.
-pub fn attachment_contents(raw: &[u8]) -> Result<Vec<DecodedAttachment>, RenderError> {
+/// One listed attachment of a message: its decoded bytes and, for a deferred
+/// stub in a partial body, where the bytes still live on the server.
+pub struct ListedAttachment {
+    pub part_index: usize,
+    pub file_name: Option<String>,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    /// `Some` when the cached body is a partial plan and this part was not
+    /// downloaded with it; `bytes` is empty then.
+    pub deferred: Option<DeferredAttachment>,
+}
+
+/// Every listed attachment of a message, in one parse, with the part index and
+/// deferred stub information of each. Inline resources and the body are left
+/// out, exactly as `render` lists a message's attachments.
+pub fn listed_attachments(raw: &[u8]) -> Result<Vec<ListedAttachment>, RenderError> {
     let message = parse(raw)?;
     Ok(entities(&message)?
         .into_iter()
         .filter(listed_attachment)
         .map(|entity| {
             let mime_type = mime_type(entity.part);
-            DecodedAttachment {
+            ListedAttachment {
+                part_index: entity.index,
                 file_name: part_filename(entity.part, &mime_type),
                 mime_type,
                 bytes: part_bytes(entity.part).to_vec(),
+                deferred: deferred_attachment_of(&entity),
             }
+        })
+        .collect())
+}
+
+/// Every listed attachment of a message, in one parse, for a caller that wants
+/// them all (a forward carries them over). Inline resources and the body are
+/// left out, exactly as `render` lists a message's attachments.
+pub fn attachment_contents(raw: &[u8]) -> Result<Vec<DecodedAttachment>, RenderError> {
+    Ok(listed_attachments(raw)?
+        .into_iter()
+        .map(|attachment| DecodedAttachment {
+            file_name: attachment.file_name,
+            mime_type: attachment.mime_type,
+            bytes: attachment.bytes,
         })
         .collect())
 }

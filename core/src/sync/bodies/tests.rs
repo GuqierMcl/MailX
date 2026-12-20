@@ -738,6 +738,33 @@ async fn deferred_attachment_reads_only_its_mime_section() {
     peer.await.unwrap();
 
     assert_eq!(decoded, b"PDF data");
+
+    // A complete download cannot succeed above the bound: export and backup
+    // treat the message as a permanent skip and keep the readable partial body.
+    let outcome = timeout(
+        Duration::from_secs(3),
+        fixture
+            .manager
+            .fetch_full_outcome(fixture.messages[0].clone()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        outcome,
+        FullBodyFetchOutcome::PermanentFailure(BodyFailureCode::TooLarge)
+    );
+    let service = fixture.service.lock().unwrap();
+    let identity = service.body_identity(&fixture.messages[0]).unwrap();
+    assert!(service.body_is_partial(&identity).unwrap());
+    assert_eq!(
+        service
+            .get_email(&fixture.messages[0])
+            .unwrap()
+            .summary
+            .body_state,
+        BodyState::Ready
+    );
 }
 
 fn fixture_login() -> ImapLogin {

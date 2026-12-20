@@ -2032,6 +2032,7 @@ impl MailxCore {
         intro_html: Option<&str>,
     ) -> Result<(Draft, bool), AppError> {
         let mut source = self.accounts()?.draft_source(&request)?;
+        let mut deferred_attachments = false;
         // A forward and an edit-as-new draft carry the original's attachments
         // and inline images, which a partial body cache does not hold.
         if matches!(source, crate::accounts::DraftSource::Fresh { .. })
@@ -2040,15 +2041,23 @@ impl MailxCore {
                 crate::DraftKind::Forward | crate::DraftKind::New
             )
         {
-            let should_upgrade = {
+            let (partial, cannot_upgrade) = {
                 let service = self.read_accounts()?;
                 let identity = service.body_identity(&request.email_id)?;
-                service.body_is_partial(&identity)?
+                (
+                    service.body_is_partial(&identity)?,
+                    identity
+                        .size
+                        .is_none_or(|size| size > crate::mail::render::MAX_MESSAGE_BYTES as u64),
+                )
             };
-            if should_upgrade {
+            if partial && !cannot_upgrade {
                 self.ensure_full_body_blocking(&request.email_id)?;
                 source = self.accounts()?.draft_source(&request)?;
             }
+            // Above the bound a whole-message upgrade cannot succeed: forward
+            // from the partial body and fetch its deferred attachments below.
+            deferred_attachments = partial && cannot_upgrade;
         }
         let (detail, account_address, message_id, raw, envelope_recipients) = match source {
             crate::accounts::DraftSource::Existing(draft) => return Ok((*draft, false)),
@@ -2084,7 +2093,16 @@ impl MailxCore {
         let forwarded = match request.kind {
             crate::DraftKind::Forward | crate::DraftKind::New => {
                 let blobs = self.accounts()?.body_blobs();
-                let mut files = crate::drafts::attachments::forwarded_files(&raw, &blobs)?;
+                let mut files = if deferred_attachments {
+                    let email_id = request.email_id.clone();
+                    crate::drafts::attachments::forwarded_files_with_deferred(
+                        &raw,
+                        &blobs,
+                        |part_index| self.deferred_attachment_blocking(&email_id, part_index),
+                    )?
+                } else {
+                    crate::drafts::attachments::forwarded_files(&raw, &blobs)?
+                };
                 // The images it referenced come along too, under new IDs
                 // (sending.md 16.11.11).
                 let address = account_address.clone();

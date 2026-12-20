@@ -215,7 +215,7 @@ impl MailxCore {
 
     /// Reads one deferred attachment of a partial body from the server.
     /// `Ok(None)` means this body has no deferred stub to fetch on demand.
-    fn deferred_attachment_blocking(
+    pub(crate) fn deferred_attachment_blocking(
         &self,
         email_id: &str,
         part_index: usize,
