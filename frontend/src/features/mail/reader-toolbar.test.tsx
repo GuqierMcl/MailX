@@ -5,6 +5,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { EmailSummary } from '@/generated/accounts'
 import { ReaderToolbar } from './reader-toolbar'
+import { labelTextPx, labelledSlotPx, pickLabelMode } from './reader-toolbar-metrics'
 import type { EmailSummaryState } from './summary/use-email-summary'
 import type { EmailTranslation } from './translation/use-email-translation'
 
@@ -296,6 +297,56 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(onRespond).toHaveBeenLastCalledWith('editAsNew', undefined)
   })
 
+
+  it('labels the reply actions first once the row is wide enough, then every core action', () => {
+    const onRespond = vi.fn()
+    render(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={onRespond}
+          onArchive={vi.fn()}
+          onSnooze={vi.fn()}
+          onDelete={vi.fn()}
+          threadControls={{
+            canExpandAll: true,
+            allExpanded: false,
+            onToggleExpandAll: vi.fn(),
+          }}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    const text = (name: string) => screen.getByRole('button', { name }).textContent
+
+    // Width 0 (before layout / jsdom): icons only.
+    expect(text('回复')).toBe('')
+    expect(text('归档')).toBe('')
+
+    // 456px of icons + reply labels plus the 40px `···` trigger: reply / reply all /
+    // forward carry names, the rest stays icon-only.
+    fireToolbarWidth(496)
+    expect(text('回复')).toBe('回复')
+    expect(text('全部回复')).toBe('全部回复')
+    expect(text('转发')).toBe('转发')
+    expect(text('归档')).toBe('')
+    expect(text('删除')).toBe('')
+
+    // 580px once archive, snooze, delete and the star are labelled too.
+    fireToolbarWidth(620)
+    expect(text('归档')).toBe('归档')
+    expect(text('延后')).toBe('延后')
+    expect(text('删除')).toBe('删除')
+    expect(text('加星标')).toBe('加星标')
+
+    // Back to a narrow row: labels go away before any tier folds.
+    fireToolbarWidth(400)
+    expect(text('回复')).toBe('')
+    expect(text('归档')).toBe('')
+  })
+
   it('reserves overflow trigger width for received mail even without refetchBody', () => {
     render(
       <TooltipProvider>
@@ -324,5 +375,30 @@ describe('ReaderToolbar responsive overflow', () => {
     fireToolbarWidth(388)
     expect(screen.getByRole('button', { name: '全部展开' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '更多操作' })).toBeInTheDocument()
+  })
+})
+
+describe('ReaderToolbar label metrics', () => {
+  it('measures CJK names at full width and Latin names at about half', () => {
+    expect(labelTextPx('回复')).toBe(24)
+    expect(labelTextPx('Reply')).toBe(Math.ceil(5 * 6.3))
+    expect(labelledSlotPx('回复')).toBe(36 + 4 + 24)
+  })
+
+  it('picks the label mode from the room the row has, keeping the overflow trigger in the budget', () => {
+    const widths = {
+      none: { 1: 36, 2: 84, 3: 72, 4: 156 },
+      respond: { 1: 36, 2: 84, 3: 152, 4: 184 },
+      all: { 1: 36, 2: 124, 3: 152, 4: 268 },
+    }
+    expect(pickLabelMode(0, widths)).toBe('none')
+    expect(pickLabelMode(455, widths)).toBe('none')
+    expect(pickLabelMode(456, widths)).toBe('respond')
+    expect(pickLabelMode(579, widths)).toBe('respond')
+    expect(pickLabelMode(580, widths)).toBe('all')
+    // With the overflow trigger always present, 40px of the width is reserved for it.
+    expect(pickLabelMode(496, widths, true)).toBe('respond')
+    expect(pickLabelMode(619, widths, true)).toBe('respond')
+    expect(pickLabelMode(620, widths, true)).toBe('all')
   })
 })

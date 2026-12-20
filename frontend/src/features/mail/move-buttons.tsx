@@ -11,7 +11,7 @@ import type { MoveMenu } from './email-menu-actions'
  * to inbox" in Trash, "move to…" wherever the message can move, and "save to
  * local folder…" wherever a copy can be kept on this device.
  */
-export function MoveButtons({ summary, moving }: { summary: EmailSummary | null; moving?: MoveMenu }) {
+export function MoveButtons({ summary, moving, showLabel = false }: { summary: EmailSummary | null; moving?: MoveMenu; showLabel?: boolean }) {
   useTranslation()
   const canMove = Boolean(moving?.onMove && summary && !summary.localOnly)
   const canSave = Boolean(summary && moving?.onSaveToLocal && (moving.canSaveToLocal?.(summary) ?? true))
@@ -21,13 +21,14 @@ export function MoveButtons({ summary, moving }: { summary: EmailSummary | null;
   return (
     <>
       {toInbox && (
-        <IconButton label={t('mail:moveToInbox')} onClick={() => moving?.onMoveToInbox?.(summary)}>
+        <IconButton label={t('mail:moveToInbox')} showLabel={showLabel} onClick={() => moving?.onMoveToInbox?.(summary)}>
           <HugeiconsIcon icon={InboxIcon} />
         </IconButton>
       )}
       {canMove && (
         <IconButton
           label={t('mail:moveTo')}
+          showLabel={showLabel}
           disabled={!summary || !moving?.canMove?.(summary)}
           onClick={() => summary && moving?.onMove?.(summary)}
         >
@@ -35,12 +36,12 @@ export function MoveButtons({ summary, moving }: { summary: EmailSummary | null;
         </IconButton>
       )}
       {canSave && (
-        <IconButton label={t('mail:saveToLocal')} onClick={() => summary && moving?.onSaveToLocal?.(summary)}>
+        <IconButton label={t('mail:saveToLocal')} showLabel={showLabel} onClick={() => summary && moving?.onSaveToLocal?.(summary)}>
           <HugeiconsIcon icon={Folder01Icon} />
         </IconButton>
       )}
       {canExport && (
-        <IconButton label={t('mail:exportEml')} onClick={() => summary && moving?.onExportLocal?.(summary)}>
+        <IconButton label={t('mail:exportEml')} showLabel={showLabel} onClick={() => summary && moving?.onExportLocal?.(summary)}>
           <HugeiconsIcon icon={File01Icon} />
         </IconButton>
       )}
