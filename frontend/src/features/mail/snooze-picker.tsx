@@ -307,6 +307,8 @@ export type SnoozePopoverProps = {
   trigger?: ReactElement
   buttonSize?: 'icon' | 'icon-sm' | 'icon-xs'
   buttonClassName?: string
+  /** Draws the name next to the clock instead of only in the tooltip. */
+  showLabel?: boolean
 }
 
 /**
@@ -327,6 +329,7 @@ export function SnoozePopover({
   trigger,
   buttonSize = 'icon',
   buttonClassName,
+  showLabel = false,
 }: SnoozePopoverProps) {
   useTranslation()
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
@@ -351,13 +354,14 @@ export function SnoozePopover({
               <Button
                 type="button"
                 variant="ghost"
-                size={buttonSize}
+                size={showLabel ? 'icon-label' : buttonSize}
                 disabled
                 aria-label={accessibleLabel}
                 className={cn(currentUntil && 'text-primary hover:text-primary', buttonClassName)}
                 onClick={(event) => event.stopPropagation()}
               >
                 <HugeiconsIcon icon={Clock01Icon} />
+                {showLabel && <span className="whitespace-nowrap">{accessibleLabel}</span>}
               </Button>
             </TooltipTrigger>
           ) : (
@@ -368,7 +372,7 @@ export function SnoozePopover({
                     <Button
                       type="button"
                       variant="ghost"
-                      size={buttonSize}
+                      size={showLabel ? 'icon-label' : buttonSize}
                       aria-label={accessibleLabel}
                       className={cn(currentUntil && 'text-primary hover:text-primary', buttonClassName)}
                       onClick={(event) => event.stopPropagation()}
@@ -378,6 +382,7 @@ export function SnoozePopover({
               )}
             >
               <HugeiconsIcon icon={Clock01Icon} />
+              {showLabel && <span className="whitespace-nowrap">{accessibleLabel}</span>}
             </TooltipTrigger>
           )}
           <TooltipContent>{tooltipText}</TooltipContent>

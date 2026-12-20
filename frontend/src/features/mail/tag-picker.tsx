@@ -241,6 +241,7 @@ export function TagPickerPopover({
   align = 'end',
   open: controlledOpen,
   onOpenChange: controlledOnOpenChange,
+  showLabel = false,
 }: TagPickerBodyProps & {
   trigger?: ReactElement
   disabled?: boolean
@@ -251,6 +252,8 @@ export function TagPickerPopover({
   align?: 'start' | 'center' | 'end'
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** Draws the name next to the tag icon instead of only in the tooltip. */
+  showLabel?: boolean
 }) {
   useTranslation()
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
@@ -275,13 +278,14 @@ export function TagPickerPopover({
               <Button
                 type="button"
                 variant="ghost"
-                size={buttonSize}
+                size={showLabel ? 'icon-label' : buttonSize}
                 disabled
                 aria-label={accessibleLabel}
                 className={buttonClassName}
                 onClick={(event) => event.stopPropagation()}
               >
                 <HugeiconsIcon icon={Tag01Icon} />
+                {showLabel && <span className="whitespace-nowrap">{accessibleLabel}</span>}
               </Button>
             </TooltipTrigger>
           ) : (
@@ -292,7 +296,7 @@ export function TagPickerPopover({
                     <Button
                       type="button"
                       variant="ghost"
-                      size={buttonSize}
+                      size={showLabel ? 'icon-label' : buttonSize}
                       aria-label={accessibleLabel}
                       className={cn(hasAnyTag && 'text-primary hover:text-primary', buttonClassName)}
                       onClick={(event) => event.stopPropagation()}
@@ -302,6 +306,7 @@ export function TagPickerPopover({
               )}
             >
               <HugeiconsIcon icon={Tag01Icon} />
+              {showLabel && <span className="whitespace-nowrap">{accessibleLabel}</span>}
             </TooltipTrigger>
           )}
           <TooltipContent>{tooltipText}</TooltipContent>
