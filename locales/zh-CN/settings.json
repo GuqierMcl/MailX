@@ -124,6 +124,8 @@
       "windowLoadFailed": "主窗口加载失败",
       "syncFailure": "同步失败",
       "syncFolderFailure": "文件夹同步失败",
+      "imapDeletionFailure": "邮件删除同步失败",
+      "imapDeletionGivenBack": "邮件删除未执行并恢复显示",
       "panic": "程序内部出错",
       "uiFailure": "界面渲染失败",
       "verificationCodeCopyFailure": "验证码复制失败",

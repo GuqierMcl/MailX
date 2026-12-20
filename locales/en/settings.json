@@ -125,6 +125,8 @@
       "windowLoadFailed": "Main window failed to load",
       "syncFailure": "Sync failed",
       "syncFolderFailure": "Folder sync failed",
+      "imapDeletionFailure": "Message deletion sync failed",
+      "imapDeletionGivenBack": "Message deletion reverted",
       "panic": "Internal error",
       "uiFailure": "Interface area failed to render",
       "verificationCodeCopyFailure": "Verification code copy failed",
