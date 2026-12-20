@@ -107,6 +107,86 @@ export function folderSubtreeHasInbox(node: FolderNode): boolean {
   return node.folder.role === 'inbox' || node.children.some(folderSubtreeHasInbox)
 }
 
+/**
+ * Display-only options for building a folder tree. None of them changes the
+ * stored folders, their ids or their server names.
+ */
+export type FolderTreeOptions = {
+  /**
+   * Gmail IMAP accounts: hide the provider-managed `[Gmail]` / `[Google Mail]`
+   * namespace container and show its direct children at the container's place
+   * (the account root). The folder objects keep their real `parentId`.
+   */
+  flattenGmailNamespace?: boolean
+}
+
+/** IMAP namespace names Gmail uses to group its system folders. */
+const GMAIL_NAMESPACE_NAMES: ReadonlySet<string> = new Set(['[gmail]', '[google mail]'])
+
+/**
+ * Whether a folder is Gmail's virtual namespace container rather than a
+ * mailbox: named `[Gmail]` / `[Google Mail]`, `\Noselect` (`selectable` is
+ * false), protected as a provider namespace container by the core, and really
+ * grouping at least one child (`\HasChildren`). Whether the account is a
+ * Gmail account is decided by the caller from the account's IMAP endpoint.
+ */
+export function isGmailNamespaceContainer(folder: Folder, children: readonly Folder[]): boolean {
+  return !folder.selectable
+    && Boolean(folder.systemProtected)
+    && GMAIL_NAMESPACE_NAMES.has(folder.name.trim().toLowerCase())
+    && children.length > 0
+}
+
+/**
+ * Groups folders under the parent they are displayed below. That is the stored
+ * `parentId` (missing parents fall back to the root), except for a Gmail
+ * account with `flattenGmailNamespace`: its virtual namespace container leaves
+ * the tree and the container's direct children are grouped at the container's
+ * own place instead. The folder records themselves are never modified.
+ */
+function groupFoldersByDisplayParent(folders: Folder[], flattenGmailNamespace: boolean): Map<string | null, Folder[]> {
+  const ids = new Set(folders.map((folder) => folder.id))
+  const storedParent = new Map<string, string | null>()
+  for (const folder of folders) {
+    storedParent.set(folder.id, folder.parentId && ids.has(folder.parentId) ? folder.parentId : null)
+  }
+  const flattened = new Set<string>()
+  if (flattenGmailNamespace) {
+    const childrenByParent = new Map<string, Folder[]>()
+    for (const folder of folders) {
+      const parent = storedParent.get(folder.id)
+      if (parent) childrenByParent.set(parent, [...(childrenByParent.get(parent) ?? []), folder])
+    }
+    for (const folder of folders) {
+      if (isGmailNamespaceContainer(folder, childrenByParent.get(folder.id) ?? [])) flattened.add(folder.id)
+    }
+  }
+  const byParent = new Map<string | null, Folder[]>()
+  for (const folder of folders) {
+    if (flattened.has(folder.id)) continue
+    let parent = storedParent.get(folder.id) ?? null
+    // A lifted child takes the container's place; nested containers (if any) unwrap too.
+    const seen = new Set<string>()
+    while (parent && flattened.has(parent) && !seen.has(parent)) {
+      seen.add(parent)
+      parent = storedParent.get(parent) ?? null
+    }
+    byParent.set(parent, [...(byParent.get(parent) ?? []), folder])
+  }
+  return byParent
+}
+
+/**
+ * Whether every node in a displayed sibling list shares one stored parent.
+ * Drag reordering rewrites `sort_order` for one real sibling group, so a list
+ * that mixes folders with different real parents (Gmail's lifted namespace
+ * children beside the account's own root folders) must not offer it.
+ */
+export function siblingsShareStoredParent(nodes: readonly FolderNode[]): boolean {
+  const first = nodes[0]?.folder.parentId ?? null
+  return nodes.every((node) => (node.folder.parentId ?? null) === first)
+}
+
 export type PartitionedFolderTree = {
   /** Visible folder hierarchy; unread totals exclude hidden folders and their subtrees. */
   visible: FolderNode[]
@@ -121,13 +201,8 @@ export type PartitionedFolderTree = {
  * promoting children of a hidden parent to the account root, and ensures
  * hidden subtrees never inflate collapsed parent or account unread totals.
  */
-export function partitionFolderTree(folders: Folder[]): PartitionedFolderTree {
-  const ids = new Set(folders.map((folder) => folder.id))
-  const byParent = new Map<string | null, Folder[]>()
-  for (const folder of folders) {
-    const parent = folder.parentId && ids.has(folder.parentId) ? folder.parentId : null
-    byParent.set(parent, [...(byParent.get(parent) ?? []), folder])
-  }
+export function partitionFolderTree(folders: Folder[], options?: FolderTreeOptions): PartitionedFolderTree {
+  const byParent = groupFoldersByDisplayParent(folders, Boolean(options?.flattenGmailNamespace))
   const hasInboxInSubtree = (folder: Folder): boolean =>
     folder.role === 'inbox' || (byParent.get(folder.id) ?? []).some(hasInboxInSubtree)
   const buildFull = (folder: Folder): FolderNode => {
@@ -169,13 +244,8 @@ export function partitionFolderTree(folders: Folder[]): PartitionedFolderTree {
  * then user folders by name. A folder whose parent is missing is shown at the
  * top level rather than dropped.
  */
-export function buildFolderTree(folders: Folder[]): FolderNode[] {
-  const ids = new Set(folders.map((folder) => folder.id))
-  const byParent = new Map<string | null, Folder[]>()
-  for (const folder of folders) {
-    const parent = folder.parentId && ids.has(folder.parentId) ? folder.parentId : null
-    byParent.set(parent, [...(byParent.get(parent) ?? []), folder])
-  }
+export function buildFolderTree(folders: Folder[], options?: FolderTreeOptions): FolderNode[] {
+  const byParent = groupFoldersByDisplayParent(folders, Boolean(options?.flattenGmailNamespace))
   const build = (parent: string | null): FolderNode[] =>
     (byParent.get(parent) ?? []).sort(compareFolders).map((folder) => {
       const children = build(folder.id)

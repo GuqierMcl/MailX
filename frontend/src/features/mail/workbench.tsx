@@ -110,7 +110,7 @@ import { pinnedFolderLabel } from './folder-tree'
 import { ROLE_ICONS } from './sidebar-shared'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
 import { EmptyFolderDialog } from './folder-dialogs'
-import { canManageRemoteFolders } from './folder-capabilities'
+import { canManageRemoteFolders, isGmailAccount } from './folder-capabilities'
 import { useSaveToLocal } from './use-save-to-local'
 import { SaveToLocalDialog } from './save-to-local-dialog'
 import type { MoveMenu } from './email-menu-actions'
@@ -3332,6 +3332,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         {...moveEmail.picker}
         folders={folders}
         ability={moveAbilityOf(moveEmail.picker.request?.items.find((item) => !item.localOnly)?.accountId ?? '')}
+        flattenGmailNamespace={isGmailAccount(accounts.find((account) => account.id === (moveEmail.picker.request?.items.find((item) => !item.localOnly)?.accountId ?? '')))}
         onCreateFolder={(() => {
           const targetAccountId = moveEmail.picker.request?.items.find((item) => !item.localOnly)?.accountId ?? ''
           const targetAccount = accounts.find((account) => account.id === targetAccountId)

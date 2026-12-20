@@ -21,6 +21,8 @@ type MoveToFolderDialogProps = {
   onCancel: () => void
   /** Creates a new folder for the messages' account and picks it immediately. */
   onCreateFolder?: (name: string) => Promise<Folder>
+  /** Gmail accounts: hide the `[Gmail]` namespace container and list its children at the root. */
+  flattenGmailNamespace?: boolean
 }
 
 /** The folder tree in display order, each with its depth; containers that cannot take mail stay as headings. */
@@ -40,7 +42,7 @@ function emptyTargetsText(ability: MoveAbility): string {
  * first, then its whole folder tree. Type to filter, arrows to choose, Enter to
  * move, Esc to close. See `useMoveEmail`.
  */
-export function MoveToFolderDialog({ request, folders, ability, onPick, onCancel, onCreateFolder }: MoveToFolderDialogProps) {
+export function MoveToFolderDialog({ request, folders, ability, onPick, onCancel, onCreateFolder, flattenGmailNamespace = false }: MoveToFolderDialogProps) {
   useTranslation()
   const [creating, setCreating] = useState(false)
   const items = request?.items.filter((item) => !item.localOnly) ?? []
@@ -51,7 +53,7 @@ export function MoveToFolderDialog({ request, folders, ability, onPick, onCancel
     const folder = accountFolders.find((item) => item.id === id)
     return folder && targets.has(id) ? [folder] : []
   }) : []
-  const tree = flatten(buildFolderTree(accountFolders))
+  const tree = flatten(buildFolderTree(accountFolders, { flattenGmailNamespace }))
     // A container with nothing movable below it is noise.
     .filter(({ folder }) => targets.has(folder.id) || accountFolders.some((child) => child.parentId === folder.id))
   const row = (folder: Folder, depth: number, prefix: string) => (

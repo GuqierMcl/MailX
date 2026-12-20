@@ -37,6 +37,7 @@ import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
 import { buildFolderTree, countedUnread, type FolderNode } from './folder-tree'
+import { isGmailAccount } from './folder-capabilities'
 import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
@@ -258,7 +259,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
       <div data-profile-swap={swapPhase ?? undefined} className="mt-3 flex min-h-0 w-full flex-1 flex-col items-stretch gap-1 overflow-y-auto py-1 [scrollbar-width:none]">
         {accounts.filter((account) => account.authentication.kind !== 'local').map((account) => {
           const own = folders.filter((folder) => folder.accountId === account.id)
-          const tree = buildFolderTree(own)
+          const tree = buildFolderTree(own, { flattenGmailNamespace: isGmailAccount(account) })
           const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
           const countsKnown = tree.every((node) => node.countsKnown)
           const accountArchivedUnread = own

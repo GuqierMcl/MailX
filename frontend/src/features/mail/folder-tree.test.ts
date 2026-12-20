@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Folder } from '@/generated/accounts'
-import { buildFolderTree, countedUnread, countsUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded } from './folder-tree'
+import { buildFolderTree, countedUnread, countsUnread, isGmailNamespaceContainer, loadCollapsed, loadExpanded, partitionFolderTree, saveCollapsed, saveExpanded, siblingsShareStoredParent, type FolderNode } from './folder-tree'
 
 function folder(id: string, overrides: Partial<Folder> = {}): Folder {
   return {
@@ -181,5 +181,120 @@ describe('uncounted system roles (trash, drafts, sent, junk)', () => {
     // Right-clicking the [Gmail] container skips virtualSummary children; right-clicking All Mail directly still targets it.
     expect(folderMarkReadStats(gmailRoot)).toBeNull()
     expect(folderMarkReadStats(allMail)).toEqual({ unreadCount: 15, countsKnown: true })
+  })
+})
+
+describe('Gmail namespace flattening (display only)', () => {
+  const container = (overrides: Partial<Folder> = {}) => folder('gmail-root', {
+    name: '[Gmail]', selectable: false, countsKnown: false, systemProtected: true, noInferiors: true, ...overrides,
+  })
+  const children = () => [
+    folder('gmail-drafts', { parentId: 'gmail-root', name: '草稿', role: 'drafts' }),
+    folder('gmail-sent', { parentId: 'gmail-root', name: '已发邮件', role: 'sent' }),
+    folder('gmail-junk', { parentId: 'gmail-root', name: '垃圾邮件', role: 'junk' }),
+    folder('gmail-trash', { parentId: 'gmail-root', name: '已删除邮件', role: 'trash' }),
+    folder('gmail-all', { parentId: 'gmail-root', name: '所有邮件', virtualSummary: true, onDemandSync: true, systemProtected: true }),
+    folder('gmail-starred', { parentId: 'gmail-root', name: '已加星标', virtualSummary: true, onDemandSync: true, systemProtected: true }),
+    folder('gmail-important', { parentId: 'gmail-root', name: '重要', virtualSummary: true, onDemandSync: true, systemProtected: true }),
+  ]
+  const gmailFolders = () => [folder('inbox', { role: 'inbox' }), container(), ...children()]
+  const unreadOf = (nodes: FolderNode[]) => nodes.reduce((sum, node) => sum + node.unreadWithChildren, 0)
+
+  it('recognizes only the protected, non-selectable [Gmail] container that groups children', () => {
+    expect(isGmailNamespaceContainer(container(), children())).toBe(true)
+    expect(isGmailNamespaceContainer(container({ name: '[Google Mail]' }), children())).toBe(true)
+    // A selectable [Gmail] folder is an ordinary folder.
+    expect(isGmailNamespaceContainer(container({ selectable: true }), children())).toBe(false)
+    // The name alone is not enough: the provider namespace protection is required.
+    expect(isGmailNamespaceContainer(container({ systemProtected: false }), children())).toBe(false)
+    // Nothing to lift when the container really has no children.
+    expect(isGmailNamespaceContainer(container(), [])).toBe(false)
+    // Other Noselect containers are never Gmail's namespace.
+    expect(isGmailNamespaceContainer(container({ name: 'Projects' }), children())).toBe(false)
+  })
+
+  it('hides [Gmail], lifts its children to the root and leaves every folder record untouched', () => {
+    const folders = gmailFolders()
+    const tree = buildFolderTree(folders, { flattenGmailNamespace: true })
+    expect(tree.map((node) => node.folder.id)).toEqual([
+      'inbox', 'gmail-drafts', 'gmail-sent', 'gmail-junk', 'gmail-trash', 'gmail-all', 'gmail-starred', 'gmail-important',
+    ])
+    expect(tree.some((node) => node.folder.id === 'gmail-root')).toBe(false)
+    // Lifted children are the same objects carrying the stored identity.
+    const sent = tree.find((node) => node.folder.id === 'gmail-sent')!.folder
+    expect(sent).toBe(folders.find((item) => item.id === 'gmail-sent'))
+    expect(sent.parentId).toBe('gmail-root')
+    expect(sent.name).toBe('已发邮件')
+    expect(sent.role).toBe('sent')
+    // Account-level unread math is unchanged by the display-only transform.
+    expect(unreadOf(tree)).toBe(unreadOf(buildFolderTree(gmailFolders())))
+  })
+
+  it('flattens the [Google Mail] namespace the same way', () => {
+    const folders = [
+      folder('inbox', { role: 'inbox' }),
+      container({ name: '[Google Mail]' }),
+      folder('google-sent', { parentId: 'gmail-root', name: 'Sent', role: 'sent' }),
+    ]
+    expect(buildFolderTree(folders, { flattenGmailNamespace: true }).map((node) => node.folder.id)).toEqual(['inbox', 'google-sent'])
+  })
+
+  it('leaves the tree alone for accounts that are not Gmail', () => {
+    const tree = buildFolderTree(gmailFolders())
+    expect(tree.map((node) => node.folder.id)).toEqual(['inbox', 'gmail-root'])
+    expect(tree[1]!.children).toHaveLength(7)
+  })
+
+  it('keeps a plain IMAP Noselect container nested', () => {
+    const folders = [
+      folder('container', { selectable: false, countsKnown: false }),
+      folder('child', { parentId: 'container' }),
+    ]
+    const tree = buildFolderTree(folders, { flattenGmailNamespace: true })
+    expect(tree.map((node) => node.folder.id)).toEqual(['container'])
+    expect(tree[0]!.children.map((node) => node.folder.id)).toEqual(['child'])
+  })
+
+  it('does not hide a folder named [Gmail] that is selectable or not provider-protected', () => {
+    expect(buildFolderTree([container({ selectable: true }), ...children()], { flattenGmailNamespace: true })[0]!.folder.id).toBe('gmail-root')
+    expect(buildFolderTree([container({ systemProtected: false }), ...children()], { flattenGmailNamespace: true })[0]!.folder.id).toBe('gmail-root')
+  })
+
+  it('keeps same-named folders apart after flattening', () => {
+    const folders = [
+      container(),
+      folder('gmail-project', { parentId: 'gmail-root', name: 'Project' }),
+      folder('root-project', { name: 'Project' }),
+    ]
+    const tree = buildFolderTree(folders, { flattenGmailNamespace: true })
+    expect(tree.map((node) => node.folder.id).sort()).toEqual(['gmail-project', 'root-project'])
+    expect(new Set(tree.map((node) => node.folder.id)).size).toBe(2)
+  })
+
+  it('hides only a hidden lifted folder and its own subtree', () => {
+    const folders = [
+      folder('inbox', { role: 'inbox' }),
+      container(),
+      folder('gmail-drafts', { parentId: 'gmail-root', name: '草稿', role: 'drafts', hidden: true }),
+      folder('gmail-draft-sub', { parentId: 'gmail-drafts', name: '子目录' }),
+      folder('gmail-sent', { parentId: 'gmail-root', name: '已发邮件', role: 'sent' }),
+    ]
+    const partitioned = partitionFolderTree(folders, { flattenGmailNamespace: true })
+    expect(partitioned.visible.map((node) => node.folder.id)).toEqual(['inbox', 'gmail-sent'])
+    expect(partitioned.hidden.map((node) => node.folder.id)).toEqual(['gmail-drafts'])
+    expect(partitioned.hidden[0]!.children.map((node) => node.folder.id)).toEqual(['gmail-draft-sub'])
+    expect(partitioned.hiddenCount).toBe(1)
+  })
+
+  it('produces the same tree whenever the folder list refreshes', () => {
+    const first = buildFolderTree(gmailFolders(), { flattenGmailNamespace: true })
+    const refreshed = buildFolderTree(gmailFolders().map((item) => ({ ...item })), { flattenGmailNamespace: true })
+    expect(refreshed.map((node) => node.folder.id)).toEqual(first.map((node) => node.folder.id))
+    expect(refreshed.every((node) => node.children.length === 0)).toBe(true)
+  })
+
+  it('stops sibling drag sorting for a list that mixes stored parents', () => {
+    expect(siblingsShareStoredParent(buildFolderTree(gmailFolders(), { flattenGmailNamespace: true }))).toBe(false)
+    expect(siblingsShareStoredParent(buildFolderTree([folder('a'), folder('b')]))).toBe(true)
   })
 })

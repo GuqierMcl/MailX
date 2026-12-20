@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { Account, Folder } from '@/generated/accounts'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { expandAccount } from '@/test/sidebar'
 import { MailSidebar } from './mail-sidebar'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
 import { EmailList } from './email-list'
@@ -108,7 +109,7 @@ describe('mailbox folder operations', () => {
     expect(screen.queryByRole('menuitem', { name: '新建文件夹…' })).not.toBeInTheDocument()
   })
 
-  it('allows managing user \\Noselect containers while protecting [Gmail]', async () => {
+  it('allows managing user \\Noselect containers while hiding the [Gmail] namespace container', async () => {
     const folders = [
       makeFolder({ id: 'gmail-inbox', accountId: gmailAccount.id, name: 'INBOX', role: 'inbox' }),
       makeFolder({ id: 'gmail-root', accountId: gmailAccount.id, name: '[Gmail]', selectable: false, noInferiors: true, systemProtected: true }),
@@ -152,11 +153,72 @@ describe('mailbox folder operations', () => {
     expect(within(dialog).queryByText('直接永久删除文件夹及其中所有邮件')).not.toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: '取消' }))
 
-    // Protected [Gmail] container has no create/rename/delete items.
-    fireEvent.contextMenu(screen.getByRole('button', { name: '[Gmail]' }))
-    expect(screen.queryByRole('menuitem', { name: '新建子文件夹…' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: '重命名…' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: '删除文件夹…' })).not.toBeInTheDocument()
+    // The provider-managed [Gmail] container is hidden; its child sits at the account root.
+    expect(screen.queryByRole('button', { name: '[Gmail]' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'All Mail' })).toBeInTheDocument()
+  })
+
+  it('shows lifted Gmail folders at the root and keeps their stored ids for select, rename and delete', async () => {
+    const inbox = makeFolder({ id: 'gmail-inbox', accountId: gmailAccount.id, name: 'INBOX', role: 'inbox' })
+    const container = makeFolder({ id: 'gmail-root', accountId: gmailAccount.id, name: '[Gmail]', selectable: false, countsKnown: false, systemProtected: true, noInferiors: true })
+    const drafts = makeFolder({ id: 'gmail-drafts', accountId: gmailAccount.id, parentId: 'gmail-root', name: '草稿', role: 'drafts' })
+    const sent = makeFolder({ id: 'gmail-sent', accountId: gmailAccount.id, parentId: 'gmail-root', name: '已发邮件', role: 'sent' })
+    const project = makeFolder({ id: 'gmail-project', accountId: gmailAccount.id, parentId: 'gmail-root', name: 'Project' })
+    const folders = [inbox, container, drafts, sent, project]
+    const before = JSON.stringify(folders)
+    const client = testClient([gmailAccount])
+    const onSelect = vi.fn()
+    render(
+      <TooltipProvider>
+        <MailSidebar
+          accounts={[gmailAccount]}
+          folders={folders}
+          loading={false}
+          syncStates={{}}
+          mailbox={{ kind: 'folder', folder: sent }}
+          onSelect={onSelect}
+          onOpenAccounts={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onCompose={vi.fn()}
+          draftCount={0}
+          outboxCount={0}
+          onRefresh={vi.fn().mockResolvedValue(undefined)}
+          client={client}
+          onFoldersChanged={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+
+    await expandAccount('Gmail')
+    const accountRow = screen.getByRole('button', { name: 'Gmail' }).closest('li')!
+    // The namespace container is gone; its children show at the account root.
+    expect(within(accountRow).queryByRole('button', { name: '[Gmail]' })).not.toBeInTheDocument()
+    expect(within(accountRow).getByRole('button', { name: '草稿' })).toBeInTheDocument()
+    expect(within(accountRow).getByRole('button', { name: '已发送' })).toBeInTheDocument()
+    expect(within(accountRow).getByRole('button', { name: 'Project' })).toBeInTheDocument()
+
+    await userEvent.click(within(accountRow).getByRole('button', { name: '草稿' }))
+    expect(onSelect).toHaveBeenLastCalledWith({ kind: 'folder', folder: drafts })
+
+    // Rename targets the lifted folder's own id, not a display path.
+    fireEvent.contextMenu(within(accountRow).getByRole('button', { name: 'Project' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '重命名…' }))
+    const renameDialog = await screen.findByRole('dialog', { name: '重命名文件夹' })
+    const input = within(renameDialog).getByRole('textbox', { name: '文件夹名称' })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Projects')
+    await userEvent.click(within(renameDialog).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.renameFolder).toHaveBeenCalledWith('gmail-project', 'Projects'))
+
+    // Delete targets that same id and leaves the other Gmail folders alone.
+    fireEvent.contextMenu(within(accountRow).getByRole('button', { name: 'Project' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '删除文件夹…' }))
+    const deleteDialog = await screen.findByRole('dialog', { name: '删除「Project」？' })
+    await userEvent.click(within(deleteDialog).getByRole('button', { name: '删除文件夹' }))
+    await waitFor(() => expect(client.deleteFolder).toHaveBeenCalledWith('gmail-project', 'moveToTrash'))
+
+    // Display flattening never rewrote the folder records themselves.
+    expect(JSON.stringify(folders)).toBe(before)
   })
 
   it('falls back to Inbox when the active folder is deleted and supports Empty Trash', async () => {
@@ -223,6 +285,24 @@ describe('mailbox folder operations', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '新建' }))
     await waitFor(() => expect(onCreateFolder).toHaveBeenCalledWith('发票'))
     expect(onPick).toHaveBeenCalledWith(created)
+  })
+
+  it('flattens the Gmail namespace in MoveToFolderDialog', async () => {
+    const inbox = makeFolder({ id: 'g-inbox', accountId: gmailAccount.id, name: 'INBOX', role: 'inbox' })
+    const container = makeFolder({ id: 'g-root', accountId: gmailAccount.id, name: '[Gmail]', selectable: false, countsKnown: false, systemProtected: true, noInferiors: true })
+    const archive = makeFolder({ id: 'g-archive', accountId: gmailAccount.id, parentId: 'g-root', name: '历史归档', role: 'archive' })
+    render(
+      <MoveToFolderDialog
+        request={{ items: [{ id: 'm1', accountId: gmailAccount.id, folderId: inbox.id }] }}
+        folders={[inbox, container, archive]}
+        ability="server"
+        flattenGmailNamespace
+        onPick={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    )
+    expect(await screen.findByText('历史归档')).toBeInTheDocument()
+    expect(screen.queryByText('[Gmail]')).not.toBeInTheDocument()
   })
 
   it('renders Empty Trash action in EmailList header when viewing Trash', async () => {

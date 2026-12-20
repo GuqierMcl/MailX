@@ -81,7 +81,7 @@ import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
-import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, folderPathLabel, folderSubtreeHasInbox, loadCollapsed, loadExpanded, partitionFolderTree, pinnedFolderLabel, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
+import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, folderPathLabel, folderSubtreeHasInbox, loadCollapsed, loadExpanded, partitionFolderTree, pinnedFolderLabel, saveCollapsed, saveExpanded, siblingsShareStoredParent, type FolderNode } from './folder-tree'
 import {
   MAIL_DND_ACTIVATION,
   MAIL_DRAG_TYPE,
@@ -561,11 +561,17 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   const selectedId = mailbox.kind === 'folder' ? mailbox.folder.id : null
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
   const fullAccountTrees = useMemo(
-    () => new Map(accounts.map((account) => [account.id, buildFolderTree(folders.filter((folder) => folder.accountId === account.id))])),
+    () => new Map(accounts.map((account) => [account.id, buildFolderTree(
+      folders.filter((folder) => folder.accountId === account.id),
+      { flattenGmailNamespace: isGmailAccount(account) },
+    )])),
     [accounts, folders],
   )
   const partitionedTrees = useMemo(
-    () => new Map(accounts.map((account) => [account.id, partitionFolderTree(folders.filter((folder) => folder.accountId === account.id))])),
+    () => new Map(accounts.map((account) => [account.id, partitionFolderTree(
+      folders.filter((folder) => folder.accountId === account.id),
+      { flattenGmailNamespace: isGmailAccount(account) },
+    )])),
     [accounts, folders],
   )
   const accountTrees = fullAccountTrees
@@ -1356,7 +1362,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                               index={index}
                               siblingGroupKey={rootGroupKey}
                               siblingParentId={null}
-                              siblingSortable={Boolean(client) && tree.length > 1}
+                              siblingSortable={Boolean(client) && tree.length > 1 && siblingsShareStoredParent(tree)}
                               orderSiblings={orderSiblings}
                               reducedMotion={reducedMotion}
                               foldersById={foldersById}
@@ -2739,7 +2745,7 @@ function FolderItem({
                   index={childIndex}
                   siblingGroupKey={mutedHidden ? '' : childGroupKey}
                   siblingParentId={folder.id}
-                  siblingSortable={!mutedHidden && Boolean(onFolderPreference) && children.length > 1}
+                  siblingSortable={!mutedHidden && Boolean(onFolderPreference) && children.length > 1 && siblingsShareStoredParent(children)}
                   orderSiblings={orderSiblings}
                   reducedMotion={reducedMotion}
                   foldersById={foldersById}
