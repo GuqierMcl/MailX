@@ -42,10 +42,13 @@ const WINDOW_WIDTH: f64 = 760.0;
 const WINDOW_HEIGHT: f64 = 680.0;
 const MIN_WIDTH: f64 = 520.0;
 const MIN_HEIGHT: f64 = 420.0;
-/// Offset of each further composer from the main window, in logical pixels.
+/// Offset of each later composer from the centred position, in logical pixels.
 const CASCADE_STEP: f64 = 32.0;
 /// Composers cascade over this many positions, then start again.
 const CASCADE_SLOTS: usize = 8;
+/// Space kept between the composer and the app window's edge when the app
+/// window is smaller than the preferred size, in logical pixels.
+const CENTER_MARGIN: f64 = 24.0;
 
 /// Window acknowledgements and explicit quit attempts share one generation space.
 #[derive(Default)]
@@ -539,19 +542,27 @@ fn composer_windows(app: &AppHandle) -> Vec<WebviewWindow> {
         .collect()
 }
 
-/// Top-left of the next composer in physical pixels: offset from the main
-/// window by one cascade step per slot, kept inside the monitor when it fits.
+/// Top-left of the next composer in physical pixels: the middle of `anchor`
+/// (the app window's outer position and size), moved one cascade step per
+/// already-open composer so stacked windows stay distinguishable, and kept
+/// inside `monitor` when the middle would hang off it. The window is a normal
+/// movable one, so this is only where it first appears.
 /// `monitor` is `(position, size)`; `size` is the composer's physical size.
-pub(crate) fn cascade_position(
-    main: (i32, i32),
+pub(crate) fn centered_position(
+    anchor: ((i32, i32), (i32, i32)),
     step: i32,
     slot: usize,
     size: (i32, i32),
     monitor: Option<((i32, i32), (i32, i32))>,
 ) -> (i32, i32) {
-    let offset = step.saturating_mul(i32::try_from(slot % CASCADE_SLOTS).unwrap_or(0) + 1);
-    let mut x = main.0.saturating_add(offset);
-    let mut y = main.1.saturating_add(offset);
+    let ((anchor_x, anchor_y), (anchor_width, anchor_height)) = anchor;
+    let offset = step.saturating_mul(i32::try_from(slot % CASCADE_SLOTS).unwrap_or(0));
+    let mut x = anchor_x
+        .saturating_add(anchor_width.saturating_sub(size.0) / 2)
+        .saturating_add(offset);
+    let mut y = anchor_y
+        .saturating_add(anchor_height.saturating_sub(size.1) / 2)
+        .saturating_add(offset);
     if let Some((origin, extent)) = monitor {
         // `max` last: a window larger than the monitor starts at its corner.
         x = x
@@ -562,6 +573,26 @@ pub(crate) fn cascade_position(
             .max(origin.1);
     }
     (x, y)
+}
+
+/// Physical size of a new composer: the preferred size, reduced to leave a
+/// margin inside a smaller app window but never below the window's minimum.
+/// `app` is the app window's physical size; the other arguments are physical
+/// pixels too.
+pub(crate) fn centered_size(
+    app: (i32, i32),
+    preferred: (i32, i32),
+    minimum: (i32, i32),
+    margin: i32,
+) -> (i32, i32) {
+    let fit = |extent: i32, want: i32, at_least: i32| {
+        let room = extent.saturating_sub(margin.saturating_mul(2));
+        want.min(room).max(at_least)
+    };
+    (
+        fit(app.0, preferred.0, minimum.0),
+        fit(app.1, preferred.1, minimum.1),
+    )
 }
 
 /// Page of a composer window; `fresh` marks a draft created for it.
@@ -607,10 +638,11 @@ fn open_composer(
     let slot = composer_windows(app).len();
     let navigation_app = app.clone();
     let url = composer_url(draft_id, fresh, scheduled_at);
+    let placed = placement(app, slot);
     let builder = window_chrome::style_builder(
         WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
             .title(composer_title(app, subject))
-            .inner_size(WINDOW_WIDTH, WINDOW_HEIGHT)
+            .inner_size(placed.size.0, placed.size.1)
             .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
             .visible(false)
             // Nothing may navigate a composer away from the app page; its
@@ -620,7 +652,7 @@ fn open_composer(
                     && crate::body_protocol::navigation(&navigation_app, url)
             }),
     );
-    let builder = match placement(app, slot) {
+    let builder = match placed.position {
         Some((x, y)) => builder.position(x, y),
         None => builder.center(),
     };
@@ -634,21 +666,61 @@ fn open_composer(
     window.set_focus()
 }
 
-fn should_cascade_from_main(visible: bool, minimized: bool) -> bool {
+fn should_center_on_main(visible: bool, minimized: bool) -> bool {
     visible && !minimized
 }
 
-/// Logical position for the next composer, relative to the main window.
-fn placement(app: &AppHandle, slot: usize) -> Option<(f64, f64)> {
-    let main = app.get_webview_window(MAIN_WINDOW)?;
-    if !should_cascade_from_main(
+/// Where the next composer window first appears, in logical pixels.
+struct Placement {
+    size: (f64, f64),
+    position: Option<(f64, f64)>,
+}
+
+/// Logical size and position for the next composer: the middle of the main
+/// window's actual outer rectangle, whatever size the app window has right
+/// now, shrunk to fit when the app window is smaller than the preferred size.
+/// `position` is `None` when the main window cannot anchor it (hidden,
+/// minimised, or released to the background); the platform then centres the
+/// window on the screen. The user can still move or resize the window.
+fn placement(app: &AppHandle, slot: usize) -> Placement {
+    let fallback = Placement {
+        size: (WINDOW_WIDTH, WINDOW_HEIGHT),
+        position: None,
+    };
+    let Some(main) = app.get_webview_window(MAIN_WINDOW) else {
+        return fallback;
+    };
+    if !should_center_on_main(
         main.is_visible().unwrap_or(false),
         main.is_minimized().unwrap_or(false),
     ) {
-        return None;
+        return fallback;
     }
-    let scale = main.scale_factor().ok()?;
-    let origin = main.outer_position().ok()?;
+    let Ok(scale) = main.scale_factor() else {
+        return fallback;
+    };
+    if !(scale.is_finite() && scale > 0.0) {
+        return fallback;
+    }
+    let (Ok(origin), Ok(outer)) = (main.outer_position(), main.outer_size()) else {
+        return fallback;
+    };
+    let app_size = (
+        i32::try_from(outer.width).unwrap_or(i32::MAX),
+        i32::try_from(outer.height).unwrap_or(i32::MAX),
+    );
+    let size = centered_size(
+        app_size,
+        (
+            (WINDOW_WIDTH * scale).round() as i32,
+            (WINDOW_HEIGHT * scale).round() as i32,
+        ),
+        (
+            (MIN_WIDTH * scale).round() as i32,
+            (MIN_HEIGHT * scale).round() as i32,
+        ),
+        (CENTER_MARGIN * scale).round() as i32,
+    );
     let monitor = main.current_monitor().ok().flatten().map(|monitor| {
         let position = monitor.position();
         let size = monitor.size();
@@ -661,12 +733,11 @@ fn placement(app: &AppHandle, slot: usize) -> Option<(f64, f64)> {
         )
     });
     let step = (CASCADE_STEP * scale).round() as i32;
-    let size = (
-        (WINDOW_WIDTH * scale).round() as i32,
-        (WINDOW_HEIGHT * scale).round() as i32,
-    );
-    let (x, y) = cascade_position((origin.x, origin.y), step, slot, size, monitor);
-    Some((f64::from(x) / scale, f64::from(y) / scale))
+    let (x, y) = centered_position(((origin.x, origin.y), app_size), step, slot, size, monitor);
+    Placement {
+        size: (f64::from(size.0) / scale, f64::from(size.1) / scale),
+        position: Some((f64::from(x) / scale, f64::from(y) / scale)),
+    }
 }
 
 /// Installs close handling on a window: composers hand the close to their
@@ -914,42 +985,72 @@ mod tests {
     }
 
     #[test]
-    fn cascade_offsets_each_slot_and_wraps() {
+    fn each_composer_opens_centred_on_the_app_window_and_later_ones_cascade() {
+        // A 1180x800 app window at scale 2 is 2360x1600 physical; the
+        // 760x680 composer is 1520x1360.
+        let anchor = ((100, 200), (2360, 1600));
         let size = (1520, 1360);
         let screen = Some(((0, 0), (5120, 2880)));
+        // Slot 0 sits exactly in the middle: 100 + (2360 - 1520) / 2 = 520,
+        // 200 + (1600 - 1360) / 2 = 320.
+        assert_eq!(centered_position(anchor, 64, 0, size, screen), (520, 320));
+        // The next composer steps away from that middle, then the slots wrap.
+        assert_eq!(centered_position(anchor, 64, 1, size, screen), (584, 384));
         assert_eq!(
-            cascade_position((100, 100), 64, 0, size, screen),
-            (164, 164)
+            centered_position(anchor, 64, CASCADE_SLOTS, size, screen),
+            (520, 320)
         );
-        assert_eq!(
-            cascade_position((100, 100), 64, 1, size, screen),
-            (228, 228)
-        );
-        assert_eq!(
-            cascade_position((100, 100), 64, CASCADE_SLOTS, size, screen),
-            (164, 164)
-        );
-        assert_eq!(cascade_position((100, 100), 64, 0, size, None), (164, 164));
+        // Without a monitor the middle is used as is.
+        assert_eq!(centered_position(anchor, 64, 0, size, None), (520, 320));
     }
 
     #[test]
-    fn cascade_stays_inside_the_monitor() {
+    fn a_composer_centred_on_the_app_window_stays_inside_the_monitor() {
         let size = (1520, 1360);
-        // Near the bottom-right corner of a 2560x1600 monitor.
+        // The app window hangs off the bottom-right of a 2560x1600 monitor:
+        // its middle would put the composer there too, so it is pulled back.
         let screen = Some(((0, 0), (2560, 1600)));
         assert_eq!(
-            cascade_position((2400, 1500), 64, 0, size, screen),
+            centered_position(((2400, 1500), (2360, 1600)), 64, 0, size, screen),
             (2560 - 1520, 1600 - 1360)
         );
         // A second monitor to the left (negative origin).
         let left = Some(((-1920, 0), (1920, 1080)));
-        let (x, y) = cascade_position((-100, 50), 64, 0, (1520, 1360), left);
+        let (x, y) = centered_position(((-100, 50), (2360, 1600)), 64, 0, size, left);
         // Pulled back to the right edge (0 - 1520), and to the top because
         // the window is taller than this monitor.
         assert_eq!((x, y), (-1520, 0));
         // Never left or above the monitor's own corner.
-        let (x, y) = cascade_position((-5000, -5000), 64, 0, size, screen);
+        let (x, y) = centered_position(((-5000, -5000), (2360, 1600)), 64, 0, size, screen);
         assert_eq!((x, y), (0, 0));
+    }
+
+    #[test]
+    fn a_composer_keeps_its_preferred_size_inside_a_roomy_app_window() {
+        // Default 1180x800 app window at scale 2, 24 logical px margin each side.
+        assert_eq!(
+            centered_size((2360, 1600), (1520, 1360), (1040, 840), 48),
+            (1520, 1360)
+        );
+        // At scale 1 the preferred size is the 760x680 logical size.
+        assert_eq!(
+            centered_size((1180, 800), (760, 680), (520, 420), 24),
+            (760, 680)
+        );
+    }
+
+    #[test]
+    fn a_composer_shrinks_to_fit_a_smaller_app_window_but_keeps_its_minimum() {
+        // Minimum 900x600 app window at scale 2 leaves 1704x1104 after margins.
+        assert_eq!(
+            centered_size((1800, 1200), (1520, 1360), (1040, 840), 48),
+            (1520, 1104)
+        );
+        // An app window smaller than the composer's minimum keeps the minimum.
+        assert_eq!(
+            centered_size((800, 600), (1520, 1360), (1040, 840), 48),
+            (1040, 840)
+        );
     }
 
     #[test]
@@ -1053,10 +1154,10 @@ mod tests {
     }
 
     #[test]
-    fn only_visible_unminimized_main_window_anchors_composer_cascade() {
-        assert!(should_cascade_from_main(true, false));
-        assert!(!should_cascade_from_main(true, true));
-        assert!(!should_cascade_from_main(false, false));
-        assert!(!should_cascade_from_main(false, true));
+    fn only_a_visible_unminimized_main_window_anchors_a_composer() {
+        assert!(should_center_on_main(true, false));
+        assert!(!should_center_on_main(true, true));
+        assert!(!should_center_on_main(false, false));
+        assert!(!should_center_on_main(false, true));
     }
 }
