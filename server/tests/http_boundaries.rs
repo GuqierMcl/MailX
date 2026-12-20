@@ -831,3 +831,243 @@ async fn static_routes_emit_tiered_cache_control_headers() {
     assert_eq!(health.status(), StatusCode::OK);
     assert_eq!(cache_control(&health).as_deref(), Some("no-store"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn zero_config_single_port_auto_key_opaque_sandbox_two_step_setup_and_dynamic_origin() {
+    let data = tempfile::tempdir().expect("temp data dir");
+    let data_dir = data.path().to_string_lossy().into_owned();
+
+    // Only MAILX_DATA_DIR is set: no MAILX_MASTER_KEY, no MAILX_PUBLIC_ORIGIN, no MAILX_BODY_ORIGIN.
+    let config =
+        ServerConfig::from_lookup(|key| (key == "MAILX_DATA_DIR").then(|| data_dir.clone()))
+            .expect("zero-config server configuration succeeds");
+    assert!(!config.separate_body_listener);
+    assert!(!config.public_origin_explicit);
+    assert!(config.body_origin.is_empty());
+    assert!(data.path().join("auth").join("master.key").is_file());
+
+    let state = AppState::new(config).expect("app state opens");
+    let app = mailx_server::api::router(Arc::clone(&state));
+
+    // 1. Single-port `/body/*` is mounted on the main router with opaque `sandbox` (no `allow-same-origin`).
+    let body_miss = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/body/{}/{}", Uuid::new_v4(), "0".repeat(64)))
+                .header(header::HOST, "192.168.1.50:8080")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_miss.status(), StatusCode::NOT_FOUND);
+    let csp = body_miss
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .expect("CSP is present on single-port body route");
+    assert!(csp.contains("script-src 'none'"), "{csp}");
+    assert!(csp.contains("frame-ancestors 'self'"), "{csp}");
+    assert!(csp.ends_with("; sandbox"), "{csp}");
+    assert!(!csp.contains("allow-same-origin"), "{csp}");
+    assert!(
+        csp.contains("img-src https://192.168.1.50:8080 http://192.168.1.50:8080 data: blob:"),
+        "{csp}"
+    );
+
+    // 2. Two-step anti-lockout admin setup: prepare validates token without deleting it.
+    let setup_token = std::fs::read_to_string(state.setup_token_path())
+        .expect("setup token exists")
+        .trim()
+        .to_owned();
+    let prepare_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/local/setup/prepare")
+                .header(header::HOST, "192.168.1.50:8080")
+                .header(header::ORIGIN, "http://192.168.1.50:8080")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "setupToken": setup_token,
+                        "email": "nas-admin@example.com",
+                        "displayName": "NAS Admin",
+                        "password": "StrongPassword!123",
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prepare_resp.status(), StatusCode::OK);
+    assert!(
+        state.setup_token_path().is_file(),
+        "setup token must remain until TOTP is verified"
+    );
+    let prepare_json = body_json(prepare_resp).await;
+    let prepare_token = prepare_json["data"]["prepareToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let totp_secret = prepare_json["data"]["totpSecret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Wrong 6-digit TOTP code is rejected and keeps setup token intact.
+    let wrong_totp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/local/setup/complete")
+                .header(header::HOST, "192.168.1.50:8080")
+                .header(header::ORIGIN, "http://192.168.1.50:8080")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "prepareToken": prepare_token,
+                        "totpCode": "000000",
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_totp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(error_code(&body_json(wrong_totp).await), "invalid_totp");
+    assert!(state.setup_token_path().is_file());
+
+    // Valid live TOTP code completes setup, consumes setup token, and sets Path=/api cookie.
+    let valid_code = mailx_server::auth::totp::compute_totp_at(
+        &totp_secret,
+        chrono::Utc::now().timestamp().max(0) as u64,
+    )
+    .unwrap();
+    let complete_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/local/setup/complete")
+                .header(header::HOST, "192.168.1.50:8080")
+                .header(header::ORIGIN, "http://192.168.1.50:8080")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "prepareToken": prepare_token,
+                        "totpCode": valid_code,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(complete_resp.status(), StatusCode::OK);
+    let set_cookie = complete_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(set_cookie.contains("Path=/api"), "{set_cookie}");
+    assert!(
+        !set_cookie.contains("Secure"),
+        "LAN HTTP login omits Secure flag: {set_cookie}"
+    );
+    assert!(!state.setup_token_path().exists());
+
+    let cookie = cookie_from(&complete_resp);
+    let complete_json = body_json(complete_resp).await;
+    let csrf = complete_json["data"]["session"]["csrfToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(complete_json["data"]["session"]["bodyOrigin"], "");
+
+    // 3. Zero-config dynamic Origin checks:
+    // - Same-Host HTTPS reverse-proxy / FN Connect origin succeeds.
+    let fn_connect_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/settings")
+                .header(header::HOST, "my-nas.fnid.5ddd.com")
+                .header(header::ORIGIN, "https://my-nas.fnid.5ddd.com")
+                .header(header::COOKIE, format!("mailx_web_session={cookie}"))
+                .header("x-csrf-token", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fn_connect_ok.status(), StatusCode::OK);
+
+    // - Cross-site origin and opaque iframe `Origin: null` are both rejected with 403 csrf_invalid.
+    for bad_origin in ["https://evil.example", "null"] {
+        let rejected = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/v1/settings")
+                    .header(header::HOST, "my-nas.fnid.5ddd.com")
+                    .header(header::ORIGIN, bad_origin)
+                    .header(header::COOKIE, format!("mailx_web_session={cookie}"))
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN, "{bad_origin}");
+        assert_eq!(error_code(&body_json(rejected).await), "csrf_invalid");
+    }
+
+    // - Logout over HTTPS origin marks clear cookies as Secure and clears both /api and legacy /.
+    let logout = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/logout")
+                .header(header::HOST, "my-nas.fnid.5ddd.com")
+                .header(header::ORIGIN, "https://my-nas.fnid.5ddd.com")
+                .header(header::COOKIE, format!("mailx_web_session={cookie}"))
+                .header("x-csrf-token", &csrf)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), StatusCode::OK);
+    let clear_cookies: Vec<&str> = logout
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    assert!(
+        clear_cookies
+            .iter()
+            .any(|c| c.contains("Path=/api") && c.contains("Secure")),
+        "{clear_cookies:?}"
+    );
+    assert!(
+        clear_cookies
+            .iter()
+            .any(|c| c.contains("Path=/;") && c.contains("Secure")),
+        "{clear_cookies:?}"
+    );
+}

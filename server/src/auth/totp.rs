@@ -54,8 +54,8 @@ pub fn build_otpauth_uri(issuer: &str, account_email: &str, secret_base32: &str)
     )
 }
 
-#[cfg(test)]
-pub(crate) fn compute_totp_at(secret_base32: &str, unix_secs: u64) -> Result<String, String> {
+#[doc(hidden)]
+pub fn compute_totp_at(secret_base32: &str, unix_secs: u64) -> Result<String, String> {
     let secret = base32_decode(secret_base32)?;
     let counter = unix_secs / TOTP_STEP_SECS;
     hotp_sha1(&secret, counter)

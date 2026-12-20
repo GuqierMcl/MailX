@@ -29,6 +29,14 @@ export interface AuthSessionResponse extends WebInstanceSecurity {
   user: WebAuthUser | null
 }
 
+export interface PreparedLocalSetup {
+  prepareToken: string
+  email: string
+  displayName: string
+  totpSecret: string
+  otpauthUri: string
+}
+
 export interface LocalSetupResult {
   session: AuthSessionResponse
   totpSecret: string
@@ -171,6 +179,30 @@ export async function fetchAuthSession(): Promise<AuthSessionResponse> {
   const session = await authRequest<AuthSessionResponse>('/api/v1/auth/session')
   applySessionMetadata(session)
   return session
+}
+
+export async function prepareLocalAdminSetup(input: {
+  setupToken: string
+  email: string
+  displayName: string
+  password: string
+}): Promise<PreparedLocalSetup> {
+  return authRequest<PreparedLocalSetup>('/api/v1/auth/local/setup/prepare', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function completeLocalAdminSetup(input: {
+  prepareToken: string
+  totpCode: string
+}): Promise<LocalSetupResult> {
+  const result = await authRequest<LocalSetupResult>('/api/v1/auth/local/setup/complete', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+  applySessionMetadata(result.session)
+  return result
 }
 
 export async function setupLocalAdmin(input: {
