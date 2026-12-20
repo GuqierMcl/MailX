@@ -329,6 +329,7 @@ describe('outbox items', () => {
     expect(screen.getByText(reason)).toBeInTheDocument()
     expect(screen.queryByText(/预计发送时间|将在 .* 自动发出/)).not.toBeInTheDocument()
     expect(screen.queryByText('定时发送')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '立即发送' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '立即重试' })).not.toBeInTheDocument()
   })
 

@@ -328,7 +328,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
             <IconButton label={t('composer:schedule.cancel')} disabled={act.isPending} onClick={cancelScheduled}>
               <HugeiconsIcon icon={Cancel01Icon} />
             </IconButton>
-            {!canRetry && (
+            {!canRetry && !held && (
               <IconButton label={t('composer:schedule.sendNow')} disabled={act.isPending} onClick={() => act.mutate({ run: () => client.sendOutboxNow(item.id), sendNow: true })}>
                 <HugeiconsIcon icon={SentIcon} />
               </IconButton>

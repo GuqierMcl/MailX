@@ -44,7 +44,7 @@ pub(crate) enum SendAdmission {
     Independent(String),
     /// Resolve this credential over this route before claiming at this
     /// account revision. It is the one the account's own server submits with:
-    /// Microsoft Graph for a Graph account, SMTP for every other.
+    /// Microsoft Graph for a Graph account, SMTP for IMAP/POP3 accounts.
     Ready {
         revision: u32,
         credential: crate::auth::credential::ProtocolCredential,
@@ -648,17 +648,21 @@ impl AccountService {
                 break;
             }
         }
-        // Check the grant the submission will actually use. A Graph account has
-        // no SMTP endpoint, so asking for an SMTP plan would report it as
-        // needing reauthorization forever and keep its mail queued.
-        let submit = if account.connection.is_graph() {
-            self.graph_plan(id).and_then(|plan| {
+        // Check the grant the submission will actually use. Exhaustively match
+        // `MailBackend` so adding or changing a backend forces revisiting send
+        // admission instead of silently falling back to `smtp_plan`.
+        use crate::accounts::backend::MailBackend;
+        let submit = match account.connection.backend() {
+            MailBackend::Graph => self.graph_plan(id).and_then(|plan| {
                 plan.map(|plan| (plan.credential, plan.route))
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible).into())
-            })
-        } else {
-            self.smtp_plan(id)
-                .map(|plan| (plan.login.credential, plan.route))
+            }),
+            MailBackend::ImapSmtp | MailBackend::Pop3 => self
+                .smtp_plan(id)
+                .map(|plan| (plan.login.credential, plan.route)),
+            MailBackend::Ews | MailBackend::Local => {
+                Err(AppError::new(ErrorCode::Unsupported).into())
+            }
         };
         match submit {
             Ok((credential, route)) => Ok(SendAdmission::Ready {
