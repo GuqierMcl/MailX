@@ -160,6 +160,12 @@ describe('official Tiptap Markdown integration', () => {
     expect(editor.getHTML()).toBe('<p># 标题</p><p>**原文**</p><p>https://example.com</p>')
   })
 
+  it('pastes CJK Markdown bold with fullwidth punctuation, quotes and percentages without literal stars', () => {
+    const editor = engine()
+    paste(editor, '**2. 智能体：**知识库\n\n请点击**“确认”**按钮，提升**20%**效率')
+    expect(editor.getHTML()).toBe('<p><strong>2. 智能体：</strong>知识库</p><p>请点击<strong>“确认”</strong>按钮，提升<strong>20%</strong>效率</p>')
+  })
+
   it('retains Tiptap URL-on-selection behavior', () => {
     const editor = engine('<p>文档</p>')
     editor.commands.selectAll()
