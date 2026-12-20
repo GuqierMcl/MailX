@@ -225,7 +225,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
   const undo = () => act.mutate({
     run: async () => {
       await client.cancelOutbox(item.id)
-      if (item.draftId) await client.openComposer(item.draftId)
+      if (item.draftId) onEdit(item.draftId)
     },
   })
   const editScheduled = (intent?: OpenIntent) => act.mutate({

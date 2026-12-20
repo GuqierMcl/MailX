@@ -1940,6 +1940,31 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     let persisted: serde_json::Value =
         serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
     assert_eq!(persisted["settings"]["compose"]["openMode"], "inline");
+
+    let floating = ComposeSettings {
+        default_account_id: "account-1".into(),
+        undo_send_seconds: 20,
+        open_mode: ComposeOpenMode::Floating,
+        ..ComposeSettings::default()
+    };
+    let saved = store
+        .patch(SettingsPatch {
+            compose: Some(floating),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(saved.settings.compose.open_mode, ComposeOpenMode::Floating);
+    let reloaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        reloaded.settings.compose.open_mode,
+        ComposeOpenMode::Floating
+    );
+    let persisted: serde_json::Value =
+        serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
+    assert_eq!(persisted["settings"]["compose"]["openMode"], "floating");
 }
 
 #[test]
@@ -2007,12 +2032,13 @@ fn hand_edited_invalid_compose_values_fall_back_to_defaults() {
 
 #[test]
 fn compose_open_mode_rejects_unknown_input_and_repairs_hand_edited_files() {
-    // Client input: only the two modes, reported as `compose.openMode`.
+    // Client input: only the three modes, reported as `compose.openMode`.
     let directory = TempDir::new().unwrap();
     let store = SettingsStore::open(directory.path()).unwrap();
     for value in [
         serde_json::json!("tab"),
         serde_json::json!("Window"),
+        serde_json::json!("Floating"),
         serde_json::json!(""),
         serde_json::json!(1),
         serde_json::json!(null),
@@ -2041,6 +2067,7 @@ fn compose_open_mode_rejects_unknown_input_and_repairs_hand_edited_files() {
     // Stored files: unknown values fall back to a window, the rest is kept.
     for (value, expected) in [
         (serde_json::json!("inline"), ComposeOpenMode::Inline),
+        (serde_json::json!("floating"), ComposeOpenMode::Floating),
         (serde_json::json!("window"), ComposeOpenMode::Window),
         (serde_json::json!("sheet"), ComposeOpenMode::Window),
         (serde_json::json!(7), ComposeOpenMode::Window),

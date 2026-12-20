@@ -1477,6 +1477,8 @@ pub enum ComposeOpenMode {
     /// A composer window of its own.
     #[default]
     Window,
+    /// A draggable, minimizable floating card inside the main window.
+    Floating,
     /// In the main window's reading pane.
     Inline,
     /// Any other stored or submitted value, kept only until validation:
@@ -1494,6 +1496,7 @@ impl<'de> Deserialize<'de> for ComposeOpenMode {
         // `compose.openMode` and a hand-edited file loses only this field.
         Ok(match serde_json::Value::deserialize(deserializer)? {
             serde_json::Value::String(value) if value == "window" => Self::Window,
+            serde_json::Value::String(value) if value == "floating" => Self::Floating,
             serde_json::Value::String(value) if value == "inline" => Self::Inline,
             _ => Self::Invalid,
         })

@@ -87,7 +87,7 @@ const TEXT_ENTRY = [
  * chip): the main window's inline composer must never archive or reply instead.
  * So does the assistant's island beside the mail.
  */
-const COMPOSER = '[data-slot="composer"], [data-slot="inline-composer"], [data-slot="assistant-island"]'
+const COMPOSER = '[data-slot="composer"], [data-slot="inline-composer"], [data-slot="floating-composer"], [data-slot="assistant-island"]'
 
 /** An open dialog, menu, popover or popup owns the keyboard while it is up. */
 const OPEN_LAYER = '[role="dialog"][data-open], [data-slot="popover-content"][data-open], [role="alertdialog"][data-open], [role="dialog"][open], [role="menu"], [role="listbox"]'
