@@ -846,6 +846,11 @@ pub struct EmailSummary {
     pub is_read: bool,
     pub is_starred: bool,
     pub has_attachment: bool,
+    /// Full message size in bytes: the server's `RFC822.SIZE` (IMAP / EWS / POP3)
+    /// or the locally stored MIME length. `None` when the source did not report one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub size_bytes: Option<u64>,
     pub body_state: BodyState,
     pub preview_state: PreviewState,
     /// Derived offline availability (`offlineReady | headersOnly | bodyUnavailable`).

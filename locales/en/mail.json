@@ -170,6 +170,7 @@
   "ccDetailLabel": "Cc",
   "replyToDetailLabel": "Reply-To",
   "locationDetailLabel": "Location",
+  "sizeDetailLabel": "Size",
   "addressSeparator": ", ",
   "composeToAddress": "Compose email",
   "copyEmailAddress": "Copy email address",

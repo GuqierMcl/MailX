@@ -439,7 +439,12 @@ preview: string,
 /**
  * RFC 3339 timestamp.
  */
-receivedAt: string, isRead: boolean, isStarred: boolean, hasAttachment: boolean, bodyState: BodyState, previewState: PreviewState,
+receivedAt: string, isRead: boolean, isStarred: boolean, hasAttachment: boolean,
+/**
+ * Full message size in bytes: the server's `RFC822.SIZE` (IMAP / EWS / POP3)
+ * or the locally stored MIME length. `None` when the source did not report one.
+ */
+sizeBytes?: number, bodyState: BodyState, previewState: PreviewState,
 /**
  * Derived offline availability (`offlineReady | headersOnly | bodyUnavailable`).
  */

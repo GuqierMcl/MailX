@@ -167,12 +167,14 @@ fn repeated_uid_keeps_local_id_and_reopens_with_header_only_detail() {
         .unwrap()
         .items
         .remove(0);
+    assert_eq!(first.size_bytes, Some(400));
     let mut updated = record(5);
     updated.subject = "Updated".into();
     updated.is_read = true;
     put(&mut f, &[updated]);
     let second = f.service.get_email(&first.id).unwrap();
     assert_eq!(second.summary.id, first.id);
+    assert_eq!(second.summary.size_bytes, Some(400));
     assert_eq!(second.summary.subject, "Updated");
     assert!(second.summary.is_read);
     assert!(second.summary.preview.is_empty());

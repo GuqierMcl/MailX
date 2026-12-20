@@ -170,6 +170,7 @@
   "ccDetailLabel": "抄送",
   "replyToDetailLabel": "回复给",
   "locationDetailLabel": "位置",
+  "sizeDetailLabel": "大小",
   "addressSeparator": "，",
   "composeToAddress": "撰写邮件",
   "copyEmailAddress": "复制邮箱地址",

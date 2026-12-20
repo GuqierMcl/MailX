@@ -20,7 +20,7 @@ import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } fro
 import { HeaderAttachmentButton, type SaveOneAttachment } from './attachment-list'
 import { PriorityMarkerSlot } from './blocked-sender-banner'
 import type { RespondKind } from './email-menu-actions'
-import { distinctReplyTo, formatFullTime, formatListTime } from './format'
+import { distinctReplyTo, formatFullTime, formatListTime, formatSize } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
 import { ReceivedAs } from './received-as'
 import { SenderAvatar } from './sender-avatar'
@@ -195,11 +195,11 @@ export function MessageCardHeader({
         className="flex items-start gap-3 px-4 pt-3 pb-2"
         onClick={onHeaderClick}
       >
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
-          <SenderAvatar sender={resolvedSender} accountId={summary.accountId} size="default" className="mt-0.5" />
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <div className="flex min-w-0 items-baseline gap-2">
-              <div className="flex min-w-0 max-w-full items-baseline text-sm font-medium">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <SenderAvatar sender={resolvedSender} accountId={summary.accountId} size="default" />
+            <div className="flex min-w-0 flex-1 items-baseline gap-2">
+              <div className="flex min-w-0 flex-1 items-baseline text-sm font-medium">
                 <AddressBoundary
                   client={client}
                   address={resolvedSender}
@@ -234,9 +234,10 @@ export function MessageCardHeader({
               )}
               {localOnly && <LocalOnlyMarker />}
             </div>
+          </div>
 
             {canExpandDetails ? (
-              <div className="flex min-w-0 items-center">
+              <div className="flex min-w-0 items-center pl-[42px]">
                 <button
                   type="button"
                   aria-expanded={recipientsOpen}
@@ -265,15 +266,14 @@ export function MessageCardHeader({
                 </button>
               </div>
             ) : recipientsText ? (
-              <div className="flex min-w-0 items-center gap-1 text-xs leading-4 text-muted-foreground">
+              <div className="flex min-w-0 items-center gap-1 pl-[42px] text-xs leading-4 text-muted-foreground">
                 <span className="shrink-0">{t('mail:toLabel')}</span>
                 <span className="min-w-0 truncate" title={recipientsText}>{recipientsText}</span>
               </div>
             ) : null}
-          </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex h-8 shrink-0 items-center gap-1">
           {showInlineStar && summary.isStarred && !localOnly && (
             <HugeiconsIcon icon={StarIcon} fill="currentColor" aria-hidden="true" className="mr-0.5 size-3.5 shrink-0 text-amber-500" />
           )}
@@ -368,6 +368,13 @@ export function MessageCardHeader({
                 resetKey={summary.id}
               />
               <ReceivedAs email={email} client={client} detail />
+              {/* The server's own RFC822.SIZE (core `sizeBytes`); absent when the source has none. */}
+              {summary.sizeBytes !== undefined && summary.sizeBytes > 0 && (
+                <>
+                  <dt className="shrink-0">{t('mail:sizeDetailLabel')}</dt>
+                  <dd className="tabular-nums">{formatSize(summary.sizeBytes)}</dd>
+                </>
+              )}
               {location && (
                 <>
                   <dt className="shrink-0">{t('mail:locationDetailLabel')}</dt>

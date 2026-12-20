@@ -2341,15 +2341,15 @@ const SUMMARY_COLUMNS: &str = concat!(
     blocked_sql!(),
     ", ",
     effective_category_sql!(),
-    ", EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1)"
+    ", EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1), m.size"
 );
-const SUMMARY_LEN: usize = 25;
+const SUMMARY_LEN: usize = 26;
 /// Same 25 columns for a local Sent copy; `to` is the stored recipient preview
 /// (plain addresses) and the id carries the `local-sent:` prefix.
 const LOCAL_SUMMARY_COLUMNS: &str = concat!(
     "'local-sent:' || o.id, o.account_id, f.id, o.subject, json_extract(o.envelope, '$.fromName'), json_extract(o.envelope, '$.from'), o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), o.recipient_count), 1, 0, 0, NULL, 'local_only', ",
     local_priority_sql!(),
-    ", 0, 'personal', 0"
+    ", 0, 'personal', 0, NULL"
 );
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
 const SELECTED_COLUMNS: &str = concat!(
@@ -2471,6 +2471,7 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
         return Ok(Err(AppError::new(ErrorCode::StorageIncompatible)));
     };
     let is_partial = row.get::<_, bool>(24)?;
+    let size_bytes = row.get::<_, Option<u32>>(25)?.map(u64::from);
     let (offline_state, anomaly) =
         OfflineState::derive(state, is_partial, failure, sync_link_state);
     Ok(Ok((
@@ -2488,6 +2489,7 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
             is_read: row.get(7)?,
             is_starred: row.get(8)?,
             has_attachment: row.get(9)?,
+            size_bytes,
             preview: row.get(10)?,
             body_state: state,
             pending_changes: row.get(12)?,

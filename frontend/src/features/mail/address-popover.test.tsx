@@ -279,6 +279,9 @@ describe('reader address chips and popovers', () => {
       'Alice',
       'alice@example.com',
     ])
+    // The sender row's flex-1 wrapper gives the chip the row's real width, so the name and
+    // the address stay on one line instead of squeezing the address into an ellipsis.
+    expect(namedButton.parentElement?.className).toContain('flex-1')
 
     const addressOnly: MailAddress = { name: null, address: 'plain@example.com' }
     rerender(renderView(addressOnly))
@@ -346,6 +349,39 @@ describe('reader address chips and popovers', () => {
     expect(within(details).getByRole('button', { name: 'Person 6 <p6@example.com>' })).toBeInTheDocument()
     expect(within(details).getByText('收件人')).toBeInTheDocument()
     expect(within(details).getByText('位置')).toBeInTheDocument()
+  })
+
+  it('shows the message size the core reports, and nothing when the source has none', async () => {
+    const client = testClient([account])
+    const renderView = (detail: EmailDetail) => (
+      <TooltipProvider>
+        <EmailView
+          client={client}
+          email={detail}
+          accounts={[account]}
+          folders={[inbox]}
+          loading={false}
+          error={null}
+          downloading={false}
+          onDownload={vi.fn()}
+          onFlag={vi.fn()}
+          onClose={vi.fn()}
+          onRespond={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    const user = userEvent.setup()
+    const { rerender } = render(renderView(makeDetail(makeSummary({ sizeBytes: 1_258_291 }))))
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+    const details = screen.getByText('位置').closest('dl')!
+    const sizeLabel = within(details).getByText('大小')
+    expect(within(details).getByText('1.2 MB')).toBeInTheDocument()
+    // The size row sits above the location row.
+    const locationLabel = within(details).getByText('位置')
+    expect(sizeLabel.compareDocumentPosition(locationLabel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    rerender(renderView(makeDetail(makeSummary())))
+    expect(within(screen.getByText('位置').closest('dl')!).queryByText('大小')).not.toBeInTheDocument()
   })
 
   it('activates inactive ConversationView card on compact sender click and exposes expanded From/To/Cc/Reply-To chips', async () => {
