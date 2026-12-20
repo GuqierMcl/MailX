@@ -690,13 +690,14 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<TemplatesState>(HOST_EVENTS.templatesChanged, listener),
 
     // --- Outbox ---
-    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt }: QueueSendRequest) =>
-      call<OutboxItem>(
-        'outbox_queue_send',
-        scheduledAt != null
-          ? { draftId, expectedRevision, clientMutationId, scheduledAt }
-          : { draftId, expectedRevision, clientMutationId },
-      ),
+    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt, openpgp }: QueueSendRequest) =>
+      call<OutboxItem>('outbox_queue_send', {
+        draftId,
+        expectedRevision,
+        clientMutationId,
+        ...(scheduledAt != null ? { scheduledAt } : {}),
+        ...(openpgp != null ? { openpgp } : {}),
+      }),
     listOutbox: ({ accountId = null, includeAll = false }: { accountId?: string | null; includeAll?: boolean } = {}) =>
       call<OutboxItem[]>('outbox_list', { accountId, includeAll }),
     getOutbox: (id: string) => call<OutboxItem>('outbox_get', { id }),
