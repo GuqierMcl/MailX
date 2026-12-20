@@ -22,7 +22,10 @@ import { accountIssues, accountProblem } from '@/features/accounts/account-statu
 import { signInNeeded } from '@/features/accounts/sign-in-state'
 import { emailQuery } from '@/features/mail/format'
 import type { Mailbox } from '@/features/mail/mailbox'
+import { MarkScopeReadDialog } from '@/features/mail/mark-scope-read-dialog'
+import { useArchiveInboxCategory } from '@/features/mail/use-archive-email'
 import { useMailTags } from '@/features/mail/use-mail-tags'
+import { useMarkScopeRead } from '@/features/mail/use-mark-scope-read'
 import { useSnoozeEmail } from '@/features/mail/use-snooze-email'
 import { readyVerificationCode, type VerificationCodes, type VerificationTarget } from '@/features/mail/use-verification-codes'
 import type { OpenIntent } from '@/features/outbox/use-compose'
@@ -90,6 +93,8 @@ export type NowPageProps = {
   onOpenDraft?: (draftId: string, intent?: OpenIntent) => void
   /** Opens a settings pane (e.g. Sync & Backup from attention alerts). */
   onOpenSettings?: (target: SettingsTarget) => void
+  /** Opens a prefilled composer draft for a `mailto:` link (e.g. unsubscribe). */
+  onMailto?: (mailtoUrl: string, accountId?: string | null) => void
   /** Opens the quick AI connection dialog when the user clicks the gentle setup strip. */
   onConnectAi?: () => void
   /** Changes when something outside (the command palette) asks to start typing to the assistant. */
@@ -112,7 +117,7 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(NOW_AI_PROMPT_DISMISSED_KEY) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onOpenSettings, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
   const ambientContext = useAmbientContext()
   const { now, language, segment } = ambientContext
   const minute = useMinuteClock()
@@ -178,6 +183,10 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   })
   const { tagsById } = useMailTags(client)
   const snoozeAction = useSnoozeEmail(client)
+  const markScopeRead = useMarkScopeRead(client)
+  const archiveInboxCategory = useArchiveInboxCategory(client)
+  const [queuedPrompt, setQueuedPrompt] = useState<{ text: string | null; id: number }>({ text: null, id: 0 })
+  const queueAiPrompt = (text: string) => setQueuedPrompt((prev) => ({ text, id: prev.id + 1 }))
   const freshCodes = useFreshCodes(data?.verificationCodes ?? [])
   const freshCandidates = useFreshCodes(data?.codeCandidates ?? [])
   useCodeTargets(verification, [...freshCodes, ...freshCandidates])
@@ -302,6 +311,10 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     })
   }
   const accountsById = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts])
+  const excludedAiAccounts = useMemo(
+    () => new Set(settings.data?.settings.assistant.excludedAccounts ?? []),
+    [settings.data?.settings.assistant.excludedAccounts],
+  )
   const env: NowRenderEnv = {
     data: moduleData,
     language,
@@ -311,6 +324,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     verification,
     contactAccountId: accounts[0]?.id ?? '',
     accountsById,
+    excludedAiAccounts,
     tagsById,
     mailboxLabel: settings.data?.settings.appearance.mailboxLabel ?? 'name',
     weekStartsOn: settings.data?.settings.appearance.weekStartsOn,
@@ -318,7 +332,30 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     client,
     folders,
     mailActions,
-    actions: { onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft },
+    actions: {
+      onSelectMailbox,
+      onOpenUnread,
+      onOpenPriority,
+      onOpenCategory,
+      onMarkCategoryRead: (category, unreadCount) => markScopeRead.requestMarkScopeRead({
+        scope: { kind: 'inboxCategory', category, accountId: null, focusedOnly: true },
+        accountIds: accountIds ?? undefined,
+        label: t(category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters'),
+        unreadCount,
+        countsKnown: true,
+      }),
+      onArchiveCategory: (category) => void archiveInboxCategory({
+        category,
+        ...(accountIds != null ? { accountIds } : {}),
+        focusedOnly: true,
+      }),
+      onOpenContact,
+      onOpenAccount,
+      onOpenEmail,
+      onOpenDraft,
+      onMailto,
+      onAskAi: chatOn ? queueAiPrompt : undefined,
+    },
   }
   // A failed overview is reported once, where its first module would be.
   const overviewFailed = overview.isError && data === undefined
@@ -404,6 +441,8 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
         onSelectMailbox={onSelectMailbox}
         focusToken={focusInputToken}
         openConversation={openConversation}
+        queuedPrompt={queuedPrompt.text !== null ? { text: queuedPrompt.text, id: queuedPrompt.id } : null}
+        onQueuedPromptHandled={() => setQueuedPrompt((prev) => ({ ...prev, text: null }))}
       >
       <div className="relative h-full overflow-y-auto">
         {/* The column sits between two spacers that share the free height 2:3, so a
@@ -466,6 +505,12 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
         </div>
       </div>
       </NowChatShell>
+      <MarkScopeReadDialog
+        pending={markScopeRead.pending}
+        busy={markScopeRead.busy}
+        onCancel={markScopeRead.cancel}
+        onConfirm={markScopeRead.confirm}
+      />
     </div>
   )
 }

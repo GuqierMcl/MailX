@@ -1317,3 +1317,61 @@ fn overview_lists_attach_tags_and_snoozes() {
     assert_eq!(overview.recent_attachments.len(), 1);
     assert_eq!(overview.recent_attachments[0].email.tag_ids, vec![tag.id]);
 }
+
+#[test]
+fn overview_unread_senders_include_unsubscribe_and_attachments_include_metadata() {
+    let mut f = setup();
+    let ids = f.put(
+        0,
+        "INBOX",
+        &[
+            Mail {
+                attachment: true,
+                ..mail("digest-1", 5)
+            },
+            mail("digest-2", 4),
+            mail("digest-3", 3),
+        ],
+    );
+    for id in &ids {
+        f.db.execute(
+            "UPDATE messages SET from_address = 'news@example.test', from_name = 'Weekly Digest' WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+    }
+    f.db.execute(
+        "UPDATE messages SET list_unsubscribe = '<https://example.test/unsub>, <mailto:unsub@example.test>' WHERE id = ?1",
+        params![ids[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_parts (message_id, part_index, content_id, filename, mime_type, size, is_inline)
+         VALUES (?1, 1, NULL, 'report.pdf', 'application/pdf', 4096, 0)",
+        params![ids[0]],
+    )
+    .unwrap();
+
+    let overview = f.overview(Some(60));
+    assert_eq!(overview.unread_senders.len(), 1);
+    let sender = &overview.unread_senders[0];
+    assert_eq!(sender.address, "news@example.test");
+    assert_eq!(
+        sender.sample_account_id.as_deref(),
+        Some(f.accounts[0].id.as_str())
+    );
+    let unsub = sender.unsubscribe.as_ref().expect("unsubscribe present");
+    assert_eq!(unsub.web_url.as_deref(), Some("https://example.test/unsub"));
+    assert_eq!(
+        unsub.mailto_url.as_deref(),
+        Some("mailto:unsub@example.test")
+    );
+
+    assert_eq!(overview.recent_attachments.len(), 1);
+    let att = &overview.recent_attachments[0];
+    assert_eq!(att.file_names, vec!["report.pdf"]);
+    assert_eq!(att.attachments.len(), 1);
+    assert_eq!(att.attachments[0].id, format!("{}:1", ids[0]));
+    assert_eq!(att.attachments[0].mime_type, "application/pdf");
+    assert_eq!(att.attachments[0].size, 4096);
+}

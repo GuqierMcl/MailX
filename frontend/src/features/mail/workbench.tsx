@@ -2818,6 +2818,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             onOpenEmail={(email) => openOutsideProfile(email.accountId, () => openFromNow(email))}
             onOpenDraft={openAssistantDraft}
             onOpenSettings={setSettings}
+            onMailto={handleMailto}
             onConnectAi={() => setAiSetupOpen(true)}
             focusInputToken={askToken}
             openConversation={nowHandoff}

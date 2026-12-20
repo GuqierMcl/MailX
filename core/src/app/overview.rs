@@ -20,7 +20,8 @@ use crate::{
         validate_uuid,
     },
     mail::{
-        BodyState, CategoryUnreadCounts, EmailSummary, MailAddress,
+        AttachmentSummary, BodyState, CategoryUnreadCounts, EmailSummary, EmailUnsubscribe,
+        MailAddress,
         verification_code::{self, Detection},
     },
 };
@@ -132,6 +133,16 @@ pub struct OverviewSender {
     /// Untrusted text.
     pub name: Option<String>,
     pub count: u32,
+    /// Validated `List-Unsubscribe` targets from the newest matching message
+    /// that carries them, when available in SQLite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unsubscribe: Option<EmailUnsubscribe>,
+    /// Owning account id of a recent matching message (preferring the one that
+    /// carries `unsubscribe`), used when opening a `mailto:` unsubscribe draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sample_account_id: Option<String>,
 }
 
 impl From<TopSender> for OverviewSender {
@@ -140,6 +151,8 @@ impl From<TopSender> for OverviewSender {
             address: group.address,
             name: group.name,
             count: group.count,
+            unsubscribe: group.unsubscribe,
+            sample_account_id: group.sample_account_id,
         }
     }
 }
@@ -202,6 +215,11 @@ pub struct RecentAttachment {
     /// Names of the non-inline attachments, known once the body has been
     /// downloaded; empty before that. Untrusted text from the sender.
     pub file_names: Vec<String>,
+    /// Metadata of the non-inline attachments (`id`, `filename`, `mimeType`,
+    /// `size`), known once the body has been downloaded; empty before that.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<AttachmentSummary>>", optional)]
+    pub attachments: Vec<AttachmentSummary>,
 }
 
 impl MailxCore {
@@ -339,7 +357,18 @@ pub(crate) fn overview_at(
     let recent_attachments = service
         .overview_attachments(scope, &attachment_since, OVERVIEW_ATTACHMENTS)?
         .into_iter()
-        .map(|(email, file_names)| RecentAttachment { email, file_names })
+        .map(|(email, attachments)| {
+            let file_names = attachments
+                .iter()
+                .filter(|att| !att.filename.is_empty())
+                .map(|att| att.filename.clone())
+                .collect();
+            RecentAttachment {
+                email,
+                file_names,
+                attachments,
+            }
+        })
         .collect();
     Ok(MailOverview {
         new_mail,

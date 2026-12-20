@@ -65,6 +65,8 @@ export type NowRenderEnv = {
   contactAccountId: string
   /** Accounts currently in scope, indexed by id. */
   accountsById?: ReadonlyMap<string, Account>
+  /** Accounts excluded from the AI assistant in settings; never send their subjects/filenames to AI. */
+  excludedAiAccounts?: ReadonlySet<string>
   tagsById?: ReadonlyMap<string, MailTag>
   mailboxLabel?: MailboxLabel
   weekStartsOn?: WeekStartsOn
@@ -84,11 +86,15 @@ export type NowRenderEnv = {
     onOpenUnread: () => void
     onOpenPriority?: () => void
     onOpenCategory?: (category: 'notifications' | 'newsletters') => void
+    onMarkCategoryRead?: (category: 'notifications' | 'newsletters', unreadCount: number) => void
+    onArchiveCategory?: (category: 'notifications' | 'newsletters') => void
     /** One person's mail across folders and accounts. */
     onOpenContact: (contact: { address: string; name: string | null }) => void
     onOpenAccount: (accountId: string) => void
     onOpenEmail: (email: { id: string; accountId: string }) => void
     onOpenDraft?: (draftId: string, intent?: OpenIntent) => void
+    onMailto?: (mailtoUrl: string, accountId?: string | null) => void
+    onAskAi?: (prompt: string) => void
   }
 }
 
