@@ -69,6 +69,19 @@ export type WebComposerOpenRequest = {
 const webComposerOpenListeners = new Set<(request: WebComposerOpenRequest) => void>()
 const webNotificationOpenListeners = new Set<(request: NotificationOpen) => void>()
 const httpClientSseHubs = new WeakMap<MailxClient, SseHub>()
+const MAX_WEB_BACKUP_BYTES = 64 * 1024 * 1024
+
+function generateBackupToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
 
 export function dispatchWebNotificationOpen(request: NotificationOpen): void {
   webNotificationOpenListeners.forEach((listener) => listener(request))
@@ -445,6 +458,7 @@ export class SseHub {
 export function createHttpClient(): MailxClient {
   const sse = new SseHub()
   const canceledOAuthSessions = new Set<string>()
+  const stagedBackups = new Map<string, File>()
 
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const method = (init?.method ?? 'GET').toUpperCase()
@@ -995,10 +1009,63 @@ export function createHttpClient(): MailxClient {
     getDiagnosticsOverview: () => unsupportedInWeb<DiagnosticsOverview>(),
     exportDiagnostics: () => unsupportedInWeb<LocalSaveOutcome>(),
     onMcpStatus: (listener) => sse.subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
-    e2eeBackupExport: () => unsupportedInWeb(),
-    e2eeBackupPick: () => unsupportedInWeb(),
-    e2eeBackupPreview: () => unsupportedInWeb(),
-    e2eeBackupImport: () => unsupportedInWeb(),
+    async e2eeBackupExport(request): Promise<LocalSaveOutcome> {
+      const { blob, filename } = await requestBinary('/api/v1/e2ee/backup/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      })
+      triggerBrowserDownload(blob, filename || 'mailx-backup.mailxbak')
+      return 'saved'
+    },
+    async e2eeBackupPick() {
+      const files = await pickBrowserFiles({ accept: '.mailxbak,application/octet-stream', multiple: false })
+      const file = files?.[0]
+      if (!file) return null
+      if (file.size > MAX_WEB_BACKUP_BYTES) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'backup' })
+      }
+      stagedBackups.clear()
+      const backupToken = generateBackupToken()
+      stagedBackups.set(backupToken, file)
+      return {
+        backupToken,
+        fileName: file.name || 'backup.mailxbak',
+        sizeBytes: file.size,
+      }
+    },
+    async e2eeBackupPreview(request) {
+      const file = stagedBackups.get(request.backupToken)
+      if (!file) {
+        throw new MailxClientError({ code: 'notFound', message: '', field: 'backupToken' })
+      }
+      const form = new FormData()
+      form.append('file', file, file.name || 'backup.mailxbak')
+      form.append('request', JSON.stringify({
+        ...(request.passphrase !== undefined ? { passphrase: request.passphrase } : {}),
+        ...(request.recoveryKey !== undefined ? { recoveryKey: request.recoveryKey } : {}),
+      }))
+      return requestJson('/api/v1/e2ee/backup/preview', { method: 'POST', body: form })
+    },
+    async e2eeBackupImport(request) {
+      const file = stagedBackups.get(request.backupToken)
+      if (!file) {
+        throw new MailxClientError({ code: 'notFound', message: '', field: 'backupToken' })
+      }
+      const form = new FormData()
+      form.append('file', file, file.name || 'backup.mailxbak')
+      form.append('request', JSON.stringify({
+        ...(request.passphrase !== undefined ? { passphrase: request.passphrase } : {}),
+        ...(request.recoveryKey !== undefined ? { recoveryKey: request.recoveryKey } : {}),
+        ...(request.strategy !== undefined ? { strategy: request.strategy } : {}),
+      }))
+      const outcome = await requestJson<Awaited<ReturnType<MailxClient['e2eeBackupImport']>>>(
+        '/api/v1/e2ee/backup/import',
+        { method: 'POST', body: form },
+      )
+      stagedBackups.delete(request.backupToken)
+      return outcome
+    },
     // The phrase never leaves the page here: it is already on screen, so the
     // browser writes the same text to a download the user keeps.
     async saveSyncRecoveryKey(text: string): Promise<LocalSaveOutcome> {

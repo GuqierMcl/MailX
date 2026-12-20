@@ -31,10 +31,12 @@ use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
 use crate::auth::{
-    AuthError, AuthSessionResponse, CreateMcpTokenRequest, LocalLoginRequest, LocalSetupRequest,
-    LocalSetupResult, OIDC_TX_COOKIE_NAME, SESSION_COOKIE_NAME, ValidatedSession,
+    AuthError, AuthSessionResponse, CreateMcpTokenRequest, LocalLoginRequest,
+    LocalSetupCompleteRequest, LocalSetupRequest, LocalSetupResult, OIDC_TX_COOKIE_NAME,
+    SESSION_COOKIE_NAME, ValidatedSession, build_clear_legacy_root_session_cookie,
     build_clear_oidc_tx_cookie, build_clear_session_cookie, build_oidc_tx_set_cookie,
-    build_session_set_cookie, extract_cookie, random_url_token, verify_csrf_and_origin,
+    build_session_set_cookie, effective_cookie_secure, extract_cookie, random_url_token,
+    verify_csrf_and_origin_for_config,
 };
 use crate::mcp_http;
 use crate::mcp_oauth_http;
@@ -52,6 +54,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/auth/logout", post(auth_logout))
         .route("/api/v1/auth/oidc/login", get(auth_oidc_login))
         .route("/api/v1/auth/oidc/callback", get(auth_oidc_callback))
+        .route(
+            "/api/v1/auth/local/setup/prepare",
+            post(auth_local_setup_prepare),
+        )
+        .route(
+            "/api/v1/auth/local/setup/complete",
+            post(auth_local_setup_complete),
+        )
         .route("/api/v1/auth/local/setup", post(auth_local_setup))
         .route("/api/v1/auth/local/login", post(auth_local_login))
         .route("/api/v1/auth/totp/status", get(auth_totp_status))
@@ -140,6 +150,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/v1/openpgp/keys/backup",
             post(openpgp_download_secret_key_backup),
         )
+        // Encrypted `.mailxbak` backup export / preview / import for Web
+        .route("/api/v1/e2ee/backup/export", post(e2ee_backup_export))
+        .route("/api/v1/e2ee/backup/preview", post(e2ee_backup_preview))
+        .route("/api/v1/e2ee/backup/import", post(e2ee_backup_import))
         // Calendar ICS download & Signature / Template staged binary endpoints
         .route("/api/v1/action-items/ics", post(action_items_download_ics))
         .route("/api/v1/signatures/images", post(signatures_upload_images))
@@ -232,9 +246,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         }
     }
 
-    let api_router = api_router
+    let mut api_router = api_router
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
         .with_state(Arc::clone(&state));
+    if !state.config.separate_body_listener {
+        api_router = api_router
+            .merge(crate::body_server::body_routes().with_state(Arc::clone(&state.tenants)));
+    }
     if let Some(static_dir) = &state.config.static_dir {
         let index_file = static_dir.join("index.html");
         let spa_service = ServeDir::new(static_dir).not_found_service(ServeFile::new(&index_file));
@@ -448,13 +466,8 @@ pub(crate) async fn require_authenticated_runtime(
         .map_err(auth_err_response)?
         .ok_or_else(|| auth_err_response(AuthError::Unauthenticated))?;
 
-    verify_csrf_and_origin(
-        method,
-        headers,
-        &state.config.public_origin,
-        Some(&session.csrf_token),
-    )
-    .map_err(auth_err_response)?;
+    verify_csrf_and_origin_for_config(method, headers, &state.config, Some(&session.csrf_token))
+        .map_err(auth_err_response)?;
 
     let runtime = state
         .tenants
@@ -478,13 +491,8 @@ pub(crate) async fn require_authenticated_session_only(
         .map_err(|e| Box::new(auth_err_response(e)))?
         .ok_or_else(|| Box::new(auth_err_response(AuthError::Unauthenticated)))?;
 
-    verify_csrf_and_origin(
-        method,
-        headers,
-        &state.config.public_origin,
-        Some(&session.csrf_token),
-    )
-    .map_err(|e| Box::new(auth_err_response(e)))?;
+    verify_csrf_and_origin_for_config(method, headers, &state.config, Some(&session.csrf_token))
+        .map_err(|e| Box::new(auth_err_response(e)))?;
 
     Ok(session)
 }
@@ -577,7 +585,11 @@ async fn auth_session(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
     }
 }
 
-async fn auth_logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+async fn auth_logout(
+    State(state): State<Arc<AppState>>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
     let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
@@ -591,11 +603,17 @@ async fn auth_logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     if let Some(rt) = state.tenants.get_if_open(&session.user.id) {
         rt.body_store.revoke_all();
     }
+    let secure = effective_cookie_secure(
+        &headers,
+        peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr),
+        &state.config,
+    );
     let mut resp = api_ok(json!({ "loggedOut": true }));
-    if let Ok(hv) =
-        header::HeaderValue::from_str(&build_clear_session_cookie(state.config.cookie_secure))
-    {
-        resp.headers_mut().insert(header::SET_COOKIE, hv);
+    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_session_cookie(secure)) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_legacy_root_session_cookie(secure)) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
     }
     resp
 }
@@ -619,6 +637,8 @@ fn redirect_found(location: &str) -> Response {
 
 async fn auth_oidc_login(
     State(state): State<Arc<AppState>>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Query(query): Query<OidcLoginQuery>,
 ) -> Response {
     let Some(oidc) = state.oidc.as_ref() else {
@@ -638,13 +658,18 @@ async fn auth_oidc_login(
                 .into_response();
         }
     };
+    let secure = effective_cookie_secure(
+        &headers,
+        peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr),
+        &state.config,
+    );
     match oidc
         .begin_login_bound(&state, query.return_to.as_deref(), Some(&browser_token))
         .await
     {
         Ok(redirect_url) => {
             let mut resp = redirect_found(&redirect_url);
-            let tx_cookie = build_oidc_tx_set_cookie(&browser_token, state.config.cookie_secure);
+            let tx_cookie = build_oidc_tx_set_cookie(&browser_token, secure);
             if let Ok(hv) = header::HeaderValue::from_str(&tx_cookie) {
                 resp.headers_mut().append(header::SET_COOKIE, hv);
             }
@@ -679,6 +704,7 @@ fn attach_clear_oidc_tx_cookie(mut resp: Response, secure: bool) -> Response {
 
 async fn auth_oidc_callback(
     State(state): State<Arc<AppState>>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Query(query): Query<OidcCallbackQuery>,
 ) -> Response {
@@ -686,6 +712,11 @@ async fn auth_oidc_callback(
         return redirect_found("/?auth_error=oidc_disabled");
     };
 
+    let secure = effective_cookie_secure(
+        &headers,
+        peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr),
+        &state.config,
+    );
     let browser_token = extract_cookie(&headers, OIDC_TX_COOKIE_NAME);
 
     // Consume state even on upstream error so pending transaction cannot be replayed,
@@ -709,7 +740,7 @@ async fn auth_oidc_callback(
         let _ = &query.error_description;
         let resp = redirect_found(&format!("/?{encoded_query}"));
         return if tx_consumed {
-            attach_clear_oidc_tx_cookie(resp, state.config.cookie_secure)
+            attach_clear_oidc_tx_cookie(resp, secure)
         } else {
             resp
         };
@@ -725,7 +756,7 @@ async fn auth_oidc_callback(
         Err(err) => {
             let resp = redirect_found("/?auth_error=oidc_verification_failed");
             return if err.tx_consumed {
-                attach_clear_oidc_tx_cookie(resp, state.config.cookie_secure)
+                attach_clear_oidc_tx_cookie(resp, secure)
             } else {
                 resp
             };
@@ -750,36 +781,34 @@ async fn auth_oidc_callback(
         Err(AuthError::AccountDisabled) => {
             return attach_clear_oidc_tx_cookie(
                 redirect_found("/?auth_error=account_disabled"),
-                state.config.cookie_secure,
+                secure,
             );
         }
         Err(_) => {
             return attach_clear_oidc_tx_cookie(
                 redirect_found("/?auth_error=oidc_login_failed"),
-                state.config.cookie_secure,
+                secure,
             );
         }
     };
 
     // Eagerly initialize the user's isolated runtime directory (`mailx.sqlite3`, etc.) on login.
     if state.tenants.get_or_open(&created.user.id).await.is_err() {
-        return attach_clear_oidc_tx_cookie(
-            redirect_found("/?auth_error=server_busy"),
-            state.config.cookie_secure,
-        );
+        return attach_clear_oidc_tx_cookie(redirect_found("/?auth_error=server_busy"), secure);
     }
 
-    let cookie_header =
-        build_session_set_cookie(&created.cookie_value, state.config.cookie_secure, 12 * 3600);
-    let mut resp =
-        attach_clear_oidc_tx_cookie(redirect_found(&return_to), state.config.cookie_secure);
+    let cookie_header = build_session_set_cookie(&created.cookie_value, secure, 12 * 3600);
+    let mut resp = attach_clear_oidc_tx_cookie(redirect_found(&return_to), secure);
     if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_legacy_root_session_cookie(secure)) {
         resp.headers_mut().append(header::SET_COOKIE, hv);
     }
     resp
 }
 
-async fn auth_local_setup(
+async fn auth_local_setup_prepare(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<LocalSetupRequest>,
@@ -787,8 +816,92 @@ async fn auth_local_setup(
     if !state.config.auth_mode.allows_local() {
         return auth_err_response(AuthError::SetupUnavailable);
     }
-    if let Err(e) =
-        verify_csrf_and_origin(&Method::POST, &headers, &state.config.public_origin, None)
+    if let Err(e) = verify_csrf_and_origin_for_config(&Method::POST, &headers, &state.config, None)
+    {
+        return auth_err_response(e);
+    }
+    match state
+        .run_auth(move |auth| {
+            auth.prepare_local_admin_setup(
+                &req.setup_token,
+                &req.email,
+                &req.display_name,
+                &req.password,
+                "MailX",
+            )
+        })
+        .await
+    {
+        Ok(prepared) => api_ok(prepared),
+        Err(e) => auth_err_response(e),
+    }
+}
+
+async fn auth_local_setup_complete(
+    State(state): State<Arc<AppState>>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(req): Json<LocalSetupCompleteRequest>,
+) -> Response {
+    if !state.config.auth_mode.allows_local() {
+        return auth_err_response(AuthError::SetupUnavailable);
+    }
+    if let Err(e) = verify_csrf_and_origin_for_config(&Method::POST, &headers, &state.config, None)
+    {
+        return auth_err_response(e);
+    }
+    let (created, totp_secret, otpauth_uri, recovery_codes) = match state
+        .run_auth(move |auth| auth.complete_local_admin_setup(&req.prepare_token, &req.totp_code))
+        .await
+    {
+        Ok(res) => res,
+        Err(e) => return auth_err_response(e),
+    };
+
+    if let Err(e) = state.tenants.get_or_open(&created.user.id).await {
+        return tenant_err_response(e);
+    }
+
+    let validated = ValidatedSession {
+        csrf_token: created.csrf_token.clone(),
+        user: created.user.clone(),
+    };
+    let session_dto = match build_session_dto(&state, Some(&validated)).await {
+        Ok(d) => d,
+        Err(e) => return auth_err_response(e),
+    };
+
+    let mut resp = api_ok(LocalSetupResult {
+        session: session_dto,
+        totp_secret,
+        otpauth_uri,
+        recovery_codes,
+    });
+    let secure = effective_cookie_secure(
+        &headers,
+        peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr),
+        &state.config,
+    );
+    let cookie_header = build_session_set_cookie(&created.cookie_value, secure, 12 * 3600);
+    if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_legacy_root_session_cookie(secure)) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    resp
+}
+
+async fn auth_local_setup(
+    State(state): State<Arc<AppState>>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(req): Json<LocalSetupRequest>,
+) -> Response {
+    if !state.config.auth_mode.allows_local() {
+        return auth_err_response(AuthError::SetupUnavailable);
+    }
+    if let Err(e) = verify_csrf_and_origin_for_config(&Method::POST, &headers, &state.config, None)
     {
         return auth_err_response(e);
     }
@@ -827,10 +940,17 @@ async fn auth_local_setup(
         otpauth_uri,
         recovery_codes,
     });
-    let cookie_header =
-        build_session_set_cookie(&created.cookie_value, state.config.cookie_secure, 12 * 3600);
+    let secure = effective_cookie_secure(
+        &headers,
+        peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr),
+        &state.config,
+    );
+    let cookie_header = build_session_set_cookie(&created.cookie_value, secure, 12 * 3600);
     if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
-        resp.headers_mut().insert(header::SET_COOKIE, hv);
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_legacy_root_session_cookie(secure)) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
     }
     resp
 }
@@ -867,19 +987,19 @@ pub(crate) fn extract_client_ip(
 
 async fn auth_local_login(
     State(state): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(req): Json<LocalLoginRequest>,
 ) -> Response {
     if !state.config.auth_mode.allows_local() {
         return auth_err_response(AuthError::InvalidCredentials);
     }
-    if let Err(e) =
-        verify_csrf_and_origin(&Method::POST, &headers, &state.config.public_origin, None)
+    if let Err(e) = verify_csrf_and_origin_for_config(&Method::POST, &headers, &state.config, None)
     {
         return auth_err_response(e);
     }
-    let client_ip = extract_client_ip(&headers, Some(peer), &state.config);
+    let peer_addr = peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr);
+    let client_ip = extract_client_ip(&headers, peer_addr, &state.config);
     let prev_cookie = extract_cookie(&headers, SESSION_COOKIE_NAME);
 
     let created = match state
@@ -912,10 +1032,13 @@ async fn auth_local_login(
     };
 
     let mut resp = api_ok(session_dto);
-    let cookie_header =
-        build_session_set_cookie(&created.cookie_value, state.config.cookie_secure, 12 * 3600);
+    let secure = effective_cookie_secure(&headers, peer_addr, &state.config);
+    let cookie_header = build_session_set_cookie(&created.cookie_value, secure, 12 * 3600);
     if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
-        resp.headers_mut().insert(header::SET_COOKIE, hv);
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_legacy_root_session_cookie(secure)) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
     }
     resp
 }
@@ -1622,6 +1745,174 @@ async fn openpgp_download_secret_key_backup(
             file.bytes,
             Some(&file.info.file_name),
         ),
+        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WebBackupPreviewMeta {
+    #[serde(default)]
+    passphrase: Option<mailx_core::secrets::SecretValue>,
+    #[serde(default)]
+    recovery_key: Option<mailx_core::secrets::SecretValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WebBackupImportMeta {
+    #[serde(default)]
+    passphrase: Option<mailx_core::secrets::SecretValue>,
+    #[serde(default)]
+    recovery_key: Option<mailx_core::secrets::SecretValue>,
+    #[serde(default)]
+    strategy: mailx_core::E2eeMergeStrategy,
+}
+
+async fn read_backup_multipart(mut multipart: Multipart) -> Result<(Vec<u8>, String), AppError> {
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut meta_json: Option<String> = None;
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| AppError::validation("backup"))?
+    {
+        match field.name() {
+            Some("file") => {
+                let mut buf = Vec::new();
+                while let Some(chunk) = field
+                    .chunk()
+                    .await
+                    .map_err(|_| AppError::validation("backup"))?
+                {
+                    if (buf.len() as u64).saturating_add(chunk.len() as u64)
+                        > mailx_core::MAX_BACKUP_FILE_BYTES
+                    {
+                        return Err(AppError::validation("backup"));
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                file_bytes = Some(buf);
+            }
+            Some("request") => {
+                let mut buf = Vec::new();
+                while let Some(chunk) = field
+                    .chunk()
+                    .await
+                    .map_err(|_| AppError::validation("request"))?
+                {
+                    if buf.len().saturating_add(chunk.len()) > 64 * 1024 {
+                        return Err(AppError::validation("request"));
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                let text = String::from_utf8(buf).map_err(|_| AppError::validation("request"))?;
+                meta_json = Some(text);
+            }
+            _ => {}
+        }
+    }
+    let bytes = file_bytes.ok_or_else(|| AppError::validation("backup"))?;
+    let meta = meta_json.ok_or_else(|| AppError::validation("request"))?;
+    Ok((bytes, meta))
+}
+
+async fn e2ee_backup_export(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<mailx_core::E2eeBackupExportRequest>,
+) -> Response {
+    let (_session, runtime) =
+        match require_authenticated_runtime(&state, &Method::POST, &headers).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+    match runtime
+        .run_blocking(move |c| {
+            c.e2ee_sync()
+                .export_backup(&req.passphrase, req.include_secrets)
+        })
+        .await
+    {
+        Ok(bytes) => {
+            let filename = format!(
+                "mailx-backup-{}.mailxbak",
+                chrono::Utc::now().format("%Y%m%d-%H%M%S")
+            );
+            binary_response(
+                StatusCode::OK,
+                "application/octet-stream",
+                bytes,
+                Some(&filename),
+            )
+        }
+        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn e2ee_backup_preview(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Response {
+    let (_session, runtime) =
+        match require_authenticated_runtime(&state, &Method::POST, &headers).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+    let (bytes, meta_json) = match read_backup_multipart(multipart).await {
+        Ok(pair) => pair,
+        Err(err) => return api_err(StatusCode::BAD_REQUEST, err),
+    };
+    let meta: WebBackupPreviewMeta = match serde_json::from_str(&meta_json) {
+        Ok(m) => m,
+        Err(_) => return api_err(StatusCode::BAD_REQUEST, AppError::validation("request")),
+    };
+    match runtime
+        .run_blocking(move |c| {
+            c.e2ee_sync().preview_backup(
+                &bytes,
+                meta.passphrase.as_ref(),
+                meta.recovery_key.as_ref(),
+            )
+        })
+        .await
+    {
+        Ok(preview) => api_ok(preview),
+        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn e2ee_backup_import(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Response {
+    let (_session, runtime) =
+        match require_authenticated_runtime(&state, &Method::POST, &headers).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+    let (bytes, meta_json) = match read_backup_multipart(multipart).await {
+        Ok(pair) => pair,
+        Err(err) => return api_err(StatusCode::BAD_REQUEST, err),
+    };
+    let meta: WebBackupImportMeta = match serde_json::from_str(&meta_json) {
+        Ok(m) => m,
+        Err(_) => return api_err(StatusCode::BAD_REQUEST, AppError::validation("request")),
+    };
+    match runtime
+        .run_blocking(move |c| {
+            c.e2ee_sync().import_backup(
+                &bytes,
+                meta.passphrase.as_ref(),
+                meta.recovery_key.as_ref(),
+                meta.strategy,
+            )
+        })
+        .await
+    {
+        Ok(outcome) => api_ok(outcome),
         Err(err) => api_err(StatusCode::BAD_REQUEST, err),
     }
 }

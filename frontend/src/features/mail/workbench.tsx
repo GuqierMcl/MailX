@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
 import { Accessibility, PointerSensor } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -136,7 +136,14 @@ import { invokeAppMenuCommand, menuModalSelector, useAppMenuCommands } from '@/f
 import { NowPage } from '@/features/now/now-page'
 import { ContactsWorkspace } from '@/features/contacts/contacts-workspace'
 import { OnboardingStage, type OnboardingAct, type OnboardingMode } from '@/features/onboarding/onboarding-stage'
-import { hasOnboardingPreviewParam, isOnboardingCompleted, markOnboardingCompleted } from '@/features/onboarding/onboarding-storage'
+import {
+  clearPendingWebPostSetupOnboarding,
+  hasOnboardingPreviewParam,
+  hasPendingWebPostSetupOnboarding,
+  isOnboardingCompleted,
+  markOnboardingCompleted,
+} from '@/features/onboarding/onboarding-storage'
+import { WebUserSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { AssistantChatProvider } from '@/features/ai/assistant-chat-provider'
 import { AssistantCapsule, AssistantIsland, type AssistantView } from '@/features/ai/assistant-island'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
@@ -190,10 +197,15 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [senderChoice, setSenderChoice] = useState<{ intent?: OpenIntent } | null>(null)
   const [addingAccount, setAddingAccount] = useState(false)
   const [aiSetupOpen, setAiSetupOpen] = useState(false)
+  const webSession = useContext(WebUserSessionContext)
+  const webUserId = webSession?.user.id ?? null
   const [hadAccounts, setHadAccounts] = useState(false)
   const [onboarding, setOnboarding] = useState<{ mode: OnboardingMode; initialAct: OnboardingAct } | null>(() => (
     hasOnboardingPreviewParam() ? { mode: 'replay', initialAct: 'welcome' } : null
   ))
+  useEffect(() => {
+    if (onboarding) clearPendingWebPostSetupOnboarding()
+  }, [onboarding])
   const [onboardingLeaving, setOnboardingLeaving] = useState(false)
   const [navEntrance, setNavEntrance] = useState(false)
   const onboardingExitTimer = useRef<number | null>(null)
@@ -360,8 +372,9 @@ export function Workbench({ client }: { client: MailxClient }) {
     setHadAccounts(true)
   }
   if (!treeLoading && !tree.isError && accounts.length === 0 && !onboarding) {
-    const mode: OnboardingMode = hadAccounts || isOnboardingCompleted() ? 'readd' : 'firstRun'
-    setOnboarding({ mode, initialAct: mode === 'firstRun' ? 'welcome' : 'account' })
+    const mode: OnboardingMode = hadAccounts || isOnboardingCompleted(webUserId) ? 'readd' : 'firstRun'
+    const skipWelcome = mode === 'firstRun' && hasPendingWebPostSetupOnboarding()
+    setOnboarding({ mode, initialAct: mode === 'firstRun' && !skipWelcome ? 'welcome' : 'account' })
   }
   const accountOrder = settingsQuery.data?.settings.layout.accountOrder
   const displayAccounts = useMemo(() => sortAccountsForDisplay(accounts, accountOrder ?? []), [accounts, accountOrder])
@@ -2157,7 +2170,8 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   const refreshAccounts = () => queryClient.invalidateQueries({ queryKey: mailKeys.all })
   const finishOnboarding = useCallback(() => {
-    markOnboardingCompleted()
+    clearPendingWebPostSetupOnboarding()
+    markOnboardingCompleted(webUserId)
     navigationHistory.reset()
     if (onboarding?.mode === 'firstRun' && settingsQuery.data?.settings.general.startupView !== 'inbox') {
       setMailbox({ kind: 'now' })
@@ -2180,7 +2194,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         setNavEntrance(false)
       }, 460)
     }, 420)
-  }, [navigationHistory, onboarding?.mode, reducedMotion, settingsQuery.data?.settings.general.startupView])
+  }, [navigationHistory, onboarding?.mode, reducedMotion, settingsQuery.data?.settings.general.startupView, webUserId])
 
   const resetProfileView = (next: Mailbox) => {
     navigationHistory.reset()
@@ -2420,7 +2434,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     </>
   )
   const activeOnboarding = onboarding ?? (!treeLoading && !tree.isError && accounts.length === 0
-    ? { mode: (hadAccounts || isOnboardingCompleted() ? 'readd' : 'firstRun') as OnboardingMode, initialAct: (hadAccounts || isOnboardingCompleted() ? 'account' : 'welcome') as OnboardingAct }
+    ? (() => {
+        const mode: OnboardingMode = hadAccounts || isOnboardingCompleted(webUserId) ? 'readd' : 'firstRun'
+        const skipWelcome = mode === 'firstRun' && hasPendingWebPostSetupOnboarding()
+        return { mode, initialAct: (mode === 'firstRun' && !skipWelcome ? 'welcome' : 'account') as OnboardingAct }
+      })()
     : null)
   if (activeOnboarding) {
     return (
@@ -2432,6 +2450,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           accounts={displayAccounts}
           syncStates={currentSyncStates}
           leaving={onboardingLeaving}
+          webUserId={webUserId}
           onAccountCreated={() => { refreshAccounts() }}
           onOpenSettings={setSettings}
           onComplete={finishOnboarding}

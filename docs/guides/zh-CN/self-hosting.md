@@ -1,50 +1,65 @@
 ---
 title: 自托管 MailX Server
-description: 构建并运行 MailX Server，配置两个 HTTPS 源，备份和恢复实例数据。
+description: 零配置单端口启动 MailX Server，完成首次初始化与备份恢复，或按需启用双域名加固部署。
 sidebar:
   label: 自托管
 ---
 
-MailX Server 为多个用户提供浏览器工作台，每位用户拥有各自的邮件存储（含服务端持久化的本地文件夹、`.eml`/`.mbox` 上传导入与 `.eml`/`.mbox` 流式导出，单次上传最多 100 个文件、总大小不超过 64 MiB，注意 Nginx/Caddy 反代请求体上限同步放行至 64 MiB 以上）。请在具备持久本地存储的机器上运行一个实例，并配置两个 HTTPS 源，分别用于工作台和隔离的邮件正文。
+MailX Server 为单个或多个用户提供浏览器工作台，每位用户拥有独立的邮件存储（含服务端持久化的本地文件夹、`.eml`/`.mbox` 浏览器上传导入与流式导出，单次上传最多 100 个文件、总大小不超过 64 MiB，注意 Nginx/Caddy 反代请求体上限同步放行至 64 MiB 以上）。请在具备持久本地存储的机器或 NAS 上运行实例。
 
-## 使用 Compose 部署
+默认情况下，MailX Server 支持**单端口（`8080`）零环境变量直接启动**：首次启动会自动生成持久主密钥并在容器日志打印一次性初始化令牌，邮件正文在同一端口下以隔离沙箱渲染；如需更高强度的跨源隔离，也可随时启用可选的双域名模式。
 
-在 Linux 宿主机的仓库根目录准备挂载路径。容器以 UID 和 GID 10001 运行。主密钥只生成一次，并另存一份受保护的备份。
+## 快速开始（零配置单端口）
+
+无需预先生成密钥、无需修改宿主机目录属主，也不用填写任何环境变量，一条命令即可启动：
 
 ```sh
-umask 077
-mkdir -p mailx-data secrets
-(set -C; openssl rand -hex 32 > secrets/mailx-master-key)
-sudo chown 10001:10001 mailx-data secrets/mailx-master-key
-sudo chmod 0400 secrets/mailx-master-key
+docker build -t mailx-server:local .
+docker run -d --name mailx -p 8080:8080 -v mailx-data:/data mailx-server:local
+docker logs mailx
 ```
 
-在 `compose.example.yaml` 同目录创建 `.env`，填写两个源和容器实际看到的代理对端地址。下方地址是示例，请替换为真实值。代理运行在宿主机时，对端可能是 Docker 网桥网关。只在反向代理对外开放 80 和 443。
-
-```dotenv
-MAILX_PUBLIC_ORIGIN=https://mail.example.com
-MAILX_BODY_ORIGIN=https://mail-body.example.net
-MAILX_TRUSTED_PROXIES=172.17.0.1/32
-```
+或直接使用仓库根目录的 `compose.example.yaml`：
 
 ```sh
 docker compose -f compose.example.yaml up -d --build
-docker compose -f compose.example.yaml ps
-docker compose -f compose.example.yaml exec mailx cat /data/auth/local-setup.token
+docker compose -f compose.example.yaml logs mailx
 ```
 
-开启本地登录时，在工作台初始化页输入一次性令牌，并保存 TOTP 恢复码。本地模式只创建一个管理员账号：令牌用掉后无法再添加本地账号，多用户托管需要使用 OIDC。使用 OIDC 时，在身份提供商登记 `https://mail.example.com/api/v1/auth/oidc/callback`，配置签发者和客户端 ID。下列变量可添加到 `mailx` 服务的 `environment`，修改后重新创建容器。
+1. **查看一次性 Setup Token**：首次启动时，容器会在标准错误日志中醒目打印一次性初始化令牌（同时保存在 `/data/auth/local-setup.token`，完成后自动删除）。在飞牛 fnOS、群晖、Unraid 等 NAS 面板中直接打开容器日志即可复制。
+2. **完成首次引导**：在浏览器打开 `http://<你的设备地址>:8080`，按统一引导流程输入 Setup Token 创建管理员账号、使用验证器应用扫码并校验 6 位动态验证码、下载或保存 8 个一次性恢复码。
+3. **连接邮箱或一键恢复桌面端备份**：管理员初始化完成后会自动衔接邮箱连接步骤；如果已有 MailX 桌面端或其他实例导出的 `.mailxbak` 加密备份，可直接点击页面下方的**从 `.mailxbak` 备份恢复**一键迁移邮箱账号、签名、标签与规则。
+
+> 本地模式只创建一个管理员账号：令牌使用后无法再新增本地账号，多用户托管请配置 OIDC。容器默认在 `/data/auth/master.key` 自动生成并持久化 32 字节主密钥（权限 `0600`），请将其与 `/data` 一同纳入备份策略。
+
+### NAS 宿主机挂载与 `PUID` / `PGID`
+
+在飞牛 fnOS、群晖、Unraid 等 NAS 上使用宿主机目录挂载时，容器入口脚本会在启动时自动对齐 `/data` 目录权限，然后通过 `gosu` 降权到指定 UID/GID（默认 `10001:10001`）运行服务进程，无需手动 `chown`：
+
+```sh
+docker run -d --name mailx \
+  -p 8080:8080 \
+  -e PUID=1000 -e PGID=1000 \
+  -v /vol1/docker/mailx:/data \
+  mailx-server:local
+```
+
+若使用 `docker run --user <uid>:<gid>` 直接以非 root 用户运行容器，入口脚本会跳过权限调整并直接启动服务进程。
 
 ## 环境变量
 
+绝大多数场景保持默认即可。以下变量均为可选项，修改后重建容器生效。
+
 | 变量 | 用途与默认值 |
 | --- | --- |
-| `MAILX_BIND`、`MAILX_BODY_BIND` | 默认分别监听 `0.0.0.0:8080` 和 `0.0.0.0:8081`。Compose 将两个端口映射到宿主机回环地址。 |
-| `MAILX_PUBLIC_ORIGIN`、`MAILX_BODY_ORIGIN` | 两个不同的公网 HTTPS 源，只填写协议、主机及可选端口。二进制默认使用 HTTP 回环地址和监听端口。 |
-| `MAILX_TRUSTED_PROXIES` | 允许提供 `X-Forwarded-For` 的对端 IP 或 CIDR，以逗号分隔，默认信任回环地址。采用最窄范围，并由公网代理覆盖传入的转发头。 |
+| `PUID`、`PGID` | 容器内运行服务的 UID 与 GID，默认 `10001`。挂载 NAS 宿主机目录时设为对应用户 ID 即可自动对齐权限。 |
+| `MAILX_BIND`、`MAILX_BODY_BIND` | 默认主端口监听 `0.0.0.0:8080`。仅在显式设置 `MAILX_BODY_ORIGIN` 开启双域名加固模式时，才额外监听 `MAILX_BODY_BIND`（默认 `0.0.0.0:8081`）。 |
+| `MAILX_PUBLIC_ORIGIN`、`MAILX_PUBLIC_ORIGINS` | 可选的显式公网访问源（支持单个或逗号分隔多个，仅填写协议、主机及可选端口）。留空时按请求 `Host` 动态校验同源并自动适配局域网 HTTP、Tailscale 与 HTTPS 反向代理（如飞牛 FN Connect）同时访问。 |
+| `MAILX_BODY_ORIGIN` | 可选的独立邮件正文源（用于双域名跨源加固）。留空时默认单端口运行，在主端口 `/body/*` 下通过无 `allow-same-origin` 的不透明沙箱渲染正文。 |
+| `MAILX_TRUSTED_PROXIES` | 允许提供 `X-Forwarded-For` / `X-Forwarded-Proto` 的对端 IP 或 CIDR，以逗号分隔，默认信任回环地址。采用最窄范围，并由公网代理覆盖传入的转发头。 |
 | `MAILX_DATA_DIR`、`MAILX_STATIC_DIR` | 持久数据和前端构建产物的路径。镜像分别使用 `/data` 和 `/app/static`。 |
-| `MAILX_MASTER_KEY_FILE` 或 `MAILX_MASTER_KEY` | 必填的 32 字节主密钥，支持十六进制、Base64 或 Base64url。文件方式从 `/data` 之外挂载的只读 secret 读取。 |
-| `MAILX_AUTH_MODE` | `local`、`oidc` 或 `both`。默认 `local`，配置 OIDC 后默认 `both`。`local` 只创建一个管理员账号，之后无法再创建本地账号；多用户托管需要 OIDC。 |
+| `MAILX_MASTER_KEY_FILE` 或 `MAILX_MASTER_KEY` | 可选的 32 字节主密钥（十六进制、Base64 或 Base64url）。留空时自动生成并保存到 `/data/auth/master.key`；追求密钥与数据分离时，可通过只读 secret 挂载到 `/data` 之外。 |
+| `MAILX_AUTH_MODE` | `local`、`oidc` 或 `both`。默认 `local`，配置 OIDC 后默认 `both`。`local` 只创建一个管理员账号；多用户托管需要 OIDC。 |
 | `MAILX_OIDC_ISSUER`、`MAILX_OIDC_CLIENT_ID`、`MAILX_OIDC_CLIENT_SECRET_FILE` | HTTPS 签发者、客户端 ID 和可选的客户端密钥文件。也可用 `MAILX_OIDC_CLIENT_SECRET` 直接提供密钥。 |
 | `MAILX_OIDC_REDIRECT_URI`、`MAILX_OIDC_SCOPES` | 默认是主站源加 `/api/v1/auth/oidc/callback`，以及 `openid profile email`。 |
 | `MAILX_OIDC_PROVIDER_NAME`、`MAILX_OIDC_ROLE_CLAIM`、`MAILX_OIDC_ALLOWED_SUBS` | 界面显示名、可选角色声明及逗号分隔的 subject 允许名单。名单为空时准入该签发者的身份。 |
@@ -69,11 +84,13 @@ docker compose -f compose.example.yaml exec mailx cat /data/auth/local-setup.tok
 
 代理提供 SOCKS5 或 HTTP CONNECT 入口时，推荐把它配置到相应账号或服务上，由代理解析域名，不必依赖 fake-IP 网段。
 
-## 配置两个 HTTPS 源
+## 反向代理与可选双域名加固
 
-将两个 DNS 名称指向反向代理，并分别转发到各自的端口。不要跨源共享 Cookie、记录含临时令牌的正文 URL，或移除 MailX 设置的隔离响应头。两站均使用 HTTPS，并保留转发请求的主机和协议。
+### 单域名反向代理（推荐多数场景）
 
-### Caddy
+只需将一个 HTTPS 域名反代到 `127.0.0.1:8080`，保留 `Host`、`X-Forwarded-Proto` 和 `X-Forwarded-For`，并为实时事件流关闭缓冲。不要记录含临时令牌的 `/body/` URL，也不要移除 MailX 返回的隔离响应头。
+
+#### Caddy
 
 ```caddyfile
 mail.example.com {
@@ -81,18 +98,9 @@ mail.example.com {
         header_up X-Forwarded-For {http.request.remote.host}
     }
 }
-
-mail-body.example.net {
-    log {
-        output discard
-    }
-    reverse_proxy 127.0.0.1:8081
-}
 ```
 
-### Nginx
-
-通过证书管理工具为两个域名准备证书。
+#### Nginx
 
 ```nginx
 server {
@@ -112,25 +120,30 @@ server {
         proxy_read_timeout 3600s;
     }
 }
+```
 
-server {
-    listen 443 ssl;
-    server_name mail-body.example.net;
-    ssl_certificate /etc/letsencrypt/live/mail-body.example.net/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/mail-body.example.net/privkey.pem;
-    access_log off;
+### 双域名加固模式（可选）
 
-    location / {
-        proxy_pass http://127.0.0.1:8081;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto https;
+面向公网多用户部署且希望将邮件正文彻底隔离到独立源时，可在环境变量中同时配置 `MAILX_PUBLIC_ORIGIN=https://mail.example.com` 与 `MAILX_BODY_ORIGIN=https://mail-body.example.net`（并映射 `8081` 端口，以及按需通过 `MAILX_MASTER_KEY_FILE` 将主密钥挂载在 `/data` 之外）：
+
+```caddyfile
+mail.example.com {
+    reverse_proxy 127.0.0.1:8080 {
+        header_up X-Forwarded-For {http.request.remote.host}
     }
+}
+
+mail-body.example.net {
+    log {
+        output discard
+    }
+    reverse_proxy 127.0.0.1:8081
 }
 ```
 
 ## 备份与恢复
 
-停止 MailX 后复制整个 `/data`，使 SQLite、附件和凭证处于同一时点。包括 `auth/mailx-auth.sqlite3`、各个 `users/<UUID>/mailx.sqlite3`、配对的 `vault.enc` 及 `/data` 下的其余文件。将与数据配对的主密钥备份到另一处受保护位置。SQLite 的 `.backup` 可以在线备份单个数据库，但不包含附件，也不提供整实例快照。避免在写入期间直接拷贝单个数据库文件。
+停止 MailX 后复制整个 `/data`，使 SQLite、附件、凭证与自动生成的主密钥处于同一时点。包括 `auth/mailx-auth.sqlite3`、`auth/master.key`（如未外置密钥文件）、各个 `users/<UUID>/mailx.sqlite3`、配对的 `vault.enc` 及 `/data` 下的其余文件。若使用了外置 `MAILX_MASTER_KEY_FILE`，请将其单独备份到受保护位置。SQLite 的 `.backup` 可以在线备份单个数据库，但不包含附件，也不提供整实例快照。避免在写入期间直接拷贝单个数据库文件。
 
 ```sh
 docker compose -f compose.example.yaml stop mailx
@@ -139,7 +152,9 @@ sudo chmod 0600 mailx-data-backup.tar.gz
 docker compose -f compose.example.yaml start mailx
 ```
 
-恢复时停止目标实例，将归档解压到空数据路径，恢复 UID/GID 10001 的所有权，并挂载与归档配对的主密钥。保留租户目录名称，将认证库与租户数据一起恢复。启动后核对登录、已知邮件及其附件，并测试邮箱连接。
+恢复时停止目标实例，将归档解压到空数据路径，保留租户目录名称并将认证库、主密钥与租户数据一起恢复。启动后容器会自动对齐数据目录权限；随后核对登录、已知邮件及其附件，并测试邮箱连接。
+
+若仅需在桌面端与自托管实例之间迁移个人邮箱账号、签名、标签与规则，也可直接在设置中的**同步与备份**页导出或恢复 `.mailxbak` 加密备份。
 
 ## 构建 amd64 和 arm64 镜像
 

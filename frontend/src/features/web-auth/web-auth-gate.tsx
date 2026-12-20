@@ -6,14 +6,13 @@ import { Input } from '@/components/ui/input'
 import {
   fetchAuthSession,
   loginLocalAccount,
-  setupLocalAdmin,
   subscribeWebSessionExpired,
   type AuthSessionResponse,
-  type LocalSetupResult,
   type WebAuthUser,
   WebAuthApiError,
 } from './auth-api'
 import { WebAuthControls } from './web-auth-controls'
+import { WebServerSetupStage } from './web-server-setup-stage'
 
 export function WebAuthGate({
   children,
@@ -33,14 +32,10 @@ export function WebAuthGate({
       ? t('webAuthAccessDenied')
       : `${t('webAuthFailed')}: ${authErr}`
   })
-  const [setupCompleted, setSetupCompleted] = useState<LocalSetupResult | null>(null)
-
   // Local login form state
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [totpCode, setTotpCode] = useState('')
-  const [displayName, setDisplayName] = useState('')
-  const [setupToken, setSetupToken] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
   const refreshSession = useCallback(async () => {
@@ -85,7 +80,6 @@ export function WebAuthGate({
       // Cached mail and settings belong to the ended session; a later login in
       // this tab must start from a clean client.
       onSessionExpired?.()
-      setSetupCompleted(null)
       setSession((prev) => (prev ? { ...prev, authenticated: false, user: null, csrfToken: null } : null))
     })
   }, [onSessionExpired])
@@ -110,28 +104,6 @@ export function WebAuthGate({
       } else {
         setError(t('webAuthFailed'))
       }
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const handleLocalSetup = async (ev: FormEvent) => {
-    ev.preventDefault()
-    if (submitting) return
-    setSubmitting(true)
-    setError(null)
-    try {
-      const res = await setupLocalAdmin({
-        setupToken: setupToken.trim(),
-        email: email.trim(),
-        displayName: displayName.trim(),
-        password,
-      })
-      setPassword('')
-      setSetupToken('')
-      setSetupCompleted(res)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('webAuthFailed'))
     } finally {
       setSubmitting(false)
     }
@@ -164,68 +136,6 @@ export function WebAuthGate({
     )
   }
 
-  if (setupCompleted) {
-    return (
-      <div
-        data-slot="web-auth-setup-complete"
-        className="app-canvas relative flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground"
-      >
-        <WebAuthControls recordPreauth />
-        <div
-          data-slot="web-auth-card"
-          className="flex w-full max-w-md flex-col gap-4 rounded-2xl bg-card p-6 shadow-sm ring-1 ring-foreground/10 sm:p-7"
-        >
-          <div className="flex items-center gap-2.5">
-            <img
-              src={`${import.meta.env.BASE_URL}logo.svg`}
-              alt=""
-              width={28}
-              height={28}
-              draggable={false}
-              className="size-7 shrink-0 select-none"
-            />
-            <span className="text-sm font-semibold tracking-tight">MailX</span>
-          </div>
-          <h1 className="text-lg font-semibold">{t('webSetupCompleteTitle')}</h1>
-          <p className="text-xs text-muted-foreground">{t('webSetupCompleteHint')}</p>
-
-          <div className="flex flex-col gap-1 text-xs">
-            <span className="font-medium">{t('webTotpSecretLabel')}</span>
-            <code className="break-all rounded bg-muted p-2 font-mono select-all">
-              {setupCompleted.totpSecret}
-            </code>
-          </div>
-
-          <div className="flex flex-col gap-1 text-xs">
-            <span className="font-medium">OTPAuth URI</span>
-            <code className="break-all rounded bg-muted p-2 font-mono text-[11px] select-all">
-              {setupCompleted.otpauthUri}
-            </code>
-          </div>
-
-          <div className="flex flex-col gap-1 text-xs">
-            <span className="font-medium">{t('webRecoveryCodesLabel')}</span>
-            <div className="grid grid-cols-2 gap-1.5 rounded bg-muted p-2.5 font-mono select-all">
-              {setupCompleted.recoveryCodes.map((code) => (
-                <span key={code}>{code}</span>
-              ))}
-            </div>
-          </div>
-
-          <Button
-            onClick={() => {
-              const nextSession = setupCompleted.session
-              setSetupCompleted(null)
-              setSession(nextSession)
-            }}
-          >
-            {t('webEnterMailx')}
-          </Button>
-        </div>
-      </div>
-    )
-  }
-
   if (session?.authenticated && session.user) {
     return (
       <WebInstanceSecurityContext.Provider value={session}>
@@ -240,6 +150,17 @@ export function WebAuthGate({
   const oidcProviderName = session?.oidcProviderName?.trim() || 'OIDC'
   const localEnabled = session?.localEnabled ?? true
   const setupRequired = session?.setupRequired ?? false
+
+  if (localEnabled && setupRequired) {
+    return (
+      <WebServerSetupStage
+        oidcEnabled={oidcEnabled}
+        oidcProviderName={oidcProviderName}
+        initialError={error}
+        onCompleted={(nextSession) => setSession(nextSession)}
+      />
+    )
+  }
 
   return (
     <div
@@ -300,46 +221,7 @@ export function WebAuthGate({
           </div>
         )}
 
-        {localEnabled && setupRequired && (
-          <form className="flex flex-col gap-3" onSubmit={(ev) => void handleLocalSetup(ev)}>
-            <span className="text-xs font-medium">{t('webSetupAdminTitle')}</span>
-            <Input
-              required
-              placeholder={t('webSetupTokenPlaceholder')}
-              value={setupToken}
-              onChange={(e) => setSetupToken(e.target.value)}
-              autoComplete="off"
-            />
-            <Input
-              required
-              type="email"
-              placeholder={t('webEmailPlaceholder')}
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              autoComplete="username"
-            />
-            <Input
-              placeholder={t('webDisplayNamePlaceholder')}
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              autoComplete="name"
-            />
-            <Input
-              required
-              type="password"
-              minLength={8}
-              placeholder={t('webPasswordPlaceholder')}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="new-password"
-            />
-            <Button type="submit" variant={oidcEnabled ? 'outline' : 'default'} disabled={submitting}>
-              {submitting ? t('mcpAgentWorking') : t('webSetupSubmit')}
-            </Button>
-          </form>
-        )}
-
-        {localEnabled && !setupRequired && (
+        {localEnabled && (
           <form className="flex flex-col gap-3" onSubmit={(ev) => void handleLocalLogin(ev)}>
             <Input
               required
