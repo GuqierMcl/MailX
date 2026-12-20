@@ -40,6 +40,7 @@
     "release:collect": "bun scripts/collect-release-changes.mjs",
     "release:notes": "bun scripts/release-notes.mjs",
     "release:assets": "bun scripts/release-assets.mjs",
+    "sensitive:check": "bun scripts/check-sensitive-info.mjs",
     "types:generate": "bun scripts/generate-types.mjs",
     "types:check": "bun scripts/generate-types.mjs --check",
     "otp:probe": "cargo run -p mailx-core --locked --example verification_code_probe --",

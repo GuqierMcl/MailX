@@ -164,6 +164,17 @@ PR 上只编译不测试的平台，测试失败要到合入 main 后才会发�
 
 Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建，构建后检查主程序与 MCP sidecar 为 ARM64（PE `Machine` 为 `0xAA64`）。自动检查只证明能构建且架构正确；安装、启动、托盘、开机自启、通知、收发邮件与应用内更新须在 ARM64 Windows 真机上确认。
 
+<a id="pr-敏感信息检查"></a>
+
+### PR 敏感信息检查
+
+每次开 PR（含 draft）都要做一次敏感信息检查；它是 PR 验证的一部分，结果单独汇报，不能用 CI 通过代替。
+
+- 检查对象：PR 的完整 diff（尤其新增行、新增文档与测试数据）、提交信息、PR 标题与正文、附带的截图与日志。
+- 必须剔除：真实邮箱地址与手机号、真实邮件主题 / 正文 / 附件内容、凭证 / token / 私钥、带用户名的本机路径（`/Users/<name>/…`、`/home/<name>/…`、`C:\Users\<name>\…`），以及任何能定位到具体个人或机器的信息。测试与示例使用 `example.com` / `example.test` 等合成地址，以及 `test`、`runner`、`example` 一类的占位用户名。
+- 自动检查：`bun run sensitive:check`（即 `bun scripts/check-sensitive-info.mjs [base] [head]`，默认 `origin/main...HEAD`）扫描新增行；PR 的 `sensitive` CI 任务对 base..head 的 diff 与 PR 标题 / 正文运行同一脚本。命中时只列出文件与行号，**不回显匹配到的原文**（CI 日志公开）。脚本只覆盖高置信度模式——本机用户路径、token / 私钥、疑似手机号；邮箱地址、邮件内容等仍需人工复核；`bun.lock`、`Cargo.lock` 不扫描。新增的占位常量要加进 `scripts/lib/sensitive-info.mjs` 的允许列表并在测试里说明。
+- 通过标准：自动检查无命中，且人工复核 diff、提交信息与 PR 文本没有上述内容。发现敏感信息时先修复再推送；已经推上去的改写提交后重新推送，并把命中的位置与处理结果单独汇报给用户，不要写进公开的 PR 评论。
+
 <a id="body-native-validation"></a>
 
 ### 正文的原生隔离验证

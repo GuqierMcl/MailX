@@ -42,3 +42,4 @@ The repository is [GuqierMcl/MailX](https://github.com/GuqierMcl/MailX), license
 
 - Report security issues privately as described in [SECURITY.md](SECURITY.md); do not open a public issue.
 - Never paste real credentials, real mail content or full logs containing real addresses into issues, pull requests, logs or screenshots. Reproduce with synthetic data.
+- Every pull request is checked for sensitive information before it is opened: run `bun run sensitive:check`, then review the diff, commit messages and the PR title and body for real email addresses, phone numbers, credentials or tokens, mail content and local paths that expose a user name (such as `/Users/<name>/…`). The `sensitive` CI job runs the same script on the PR diff and text; it only catches high-confidence patterns, so the rest stays a manual checklist item in the PR template. Keep test data synthetic and tell the maintainers privately if something was found instead of posting it in a public comment.
