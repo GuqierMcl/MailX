@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import type { Account, CategoryUnreadCounts, EmailSummary, Folder, OverviewActivity, OverviewCode, OverviewSender, RecentAttachment } from '@/generated/accounts'
+import type { Account, CategoryUnreadCounts, DraftSummary, EmailSummary, Folder, MailTag, MailboxLabel, OverviewActivity, OverviewCode, OverviewSender, RecentAttachment, WeekStartsOn } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { VerificationCodes, ReadyVerificationCode } from '@/features/mail/use-verification-codes'
 import type { Mailbox } from '@/features/mail/mailbox'
+import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { EntranceMode } from '../motion'
 
 /** The modules the page knows (now-page.md 4.3); the registry lists them in this default order. */
@@ -24,9 +25,11 @@ export type AccountInboxUnread = { account: Account; folder: Folder; unread: num
 
 /** What the page knows right now, shaped for the modules. */
 export type NowData = {
-  /** Stopped accounts and unfinished sends that went wrong; never drafts. */
+  /** Stopped accounts, sync issues and unfinished sends that went wrong; never drafts. */
   attention: AttentionItem[]
   draftCount: number
+  /** Recent unfinished drafts in the current scope, newest first when available. */
+  drafts?: DraftSummary[]
   codes: ShownCode[]
   inbox: { newMail: number; unread: number; starredUnread: number; priorityUnread?: number; categoryUnread?: CategoryUnreadCounts; rows: EmailSummary[]; accountUnread?: AccountInboxUnread[] }
   attachments: RecentAttachment[]
@@ -60,6 +63,11 @@ export type NowRenderEnv = {
   verification: VerificationCodes
   /** Any account; avatars are looked up by address. */
   contactAccountId: string
+  /** Accounts currently in scope, indexed by id. */
+  accountsById?: ReadonlyMap<string, Account>
+  tagsById?: ReadonlyMap<string, MailTag>
+  mailboxLabel?: MailboxLabel
+  weekStartsOn?: WeekStartsOn
   client: MailxClient
   accountIds?: string[] | null
   folders: Folder[]
@@ -67,6 +75,8 @@ export type NowRenderEnv = {
     markRead: (email: EmailSummary) => void
     toggleStar: (email: EmailSummary) => void
     archive: (email: EmailSummary) => void
+    snooze?: (email: EmailSummary, until: Date) => void
+    snoozeBusy?: boolean
     busy: ReadonlySet<string>
   }
   actions: {
@@ -78,6 +88,7 @@ export type NowRenderEnv = {
     onOpenContact: (contact: { address: string; name: string | null }) => void
     onOpenAccount: (accountId: string) => void
     onOpenEmail: (email: { id: string; accountId: string }) => void
+    onOpenDraft?: (draftId: string, intent?: OpenIntent) => void
   }
 }
 

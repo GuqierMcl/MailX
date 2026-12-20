@@ -26,6 +26,7 @@ export function useMailTags(client: MailxClient, enabled = true, accountIds: str
     void queryClient.invalidateQueries({ queryKey: tagKeys.all })
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
     void queryClient.invalidateQueries({
       queryKey: mailKeys.all,
       predicate: (item) => item.queryKey[1] === 'email',

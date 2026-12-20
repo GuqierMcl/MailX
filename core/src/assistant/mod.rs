@@ -301,10 +301,11 @@ impl Assistant {
             RunKind::NowSummary {
                 since,
                 day_starts,
+                account_ids,
                 fresh,
                 occasion,
             } => {
-                self.start_summary(*ready, since, day_starts, fresh, occasion)
+                self.start_summary(*ready, since, day_starts, account_ids, fresh, occasion)
                     .await
             }
             RunKind::EmailSummary {
@@ -541,28 +542,53 @@ impl Assistant {
         ready: Ready,
         since: Option<String>,
         day_starts: Option<Vec<String>>,
+        account_ids: Option<Vec<String>>,
         fresh: bool,
         occasion: Option<Occasion>,
     ) -> Result<RunSnapshot, AppError> {
         let inner = &self.inner;
+        let scoped_ids = match account_ids {
+            Some(ids) => {
+                for id in &ids {
+                    crate::accounts::validate_uuid(id, "accountIds")?;
+                }
+                let mut filtered: Vec<String> = ids
+                    .into_iter()
+                    .filter(|id| !ready.settings.excluded_accounts.contains(id))
+                    .collect();
+                filtered.sort();
+                filtered.dedup();
+                if filtered.is_empty() {
+                    return Err(AppError::new(ErrorCode::AssistantDisabled));
+                }
+                Some(filtered)
+            }
+            None => None,
+        };
         let query = MailOverviewQuery {
             since: since.clone(),
             day_starts,
-            account_ids: None,
+            account_ids: scoped_ids.clone(),
         };
         let core = inner.core.clone();
         let overview = tokio::task::spawn_blocking(move || core.mail_overview(&query))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
-        let input = summary::build_input(
-            &overview,
-            &ready.settings.excluded_accounts,
-            since.as_deref(),
-            occasion,
+        let hidden: &[String] = if scoped_ids.is_some() {
+            &[]
+        } else {
+            &ready.settings.excluded_accounts
+        };
+        let input = summary::build_input(&overview, hidden, since.as_deref(), occasion);
+        // The key is made from the facts alone (plus explicit profile scope when
+        // scoped): the lines shown lately are added when the model is asked, and
+        // must not change what is cached.
+        let key = SummaryCache::key_scoped(
+            &input,
+            scoped_ids.as_deref(),
+            &ready.target.model_id,
+            ready.locale,
         );
-        // The key is made from the facts alone: the lines shown lately are
-        // added when the model is asked, and must not change what is cached.
-        let key = SummaryCache::key(&input, &ready.target.model_id, ready.locale);
         // A refresh asks the model again; its answer replaces the cached one.
         if !fresh && let Some((text, completed_at)) = inner.summaries.get(&key) {
             return Ok(inner

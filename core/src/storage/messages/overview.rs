@@ -141,11 +141,14 @@ impl Storage {
             "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND {INBOX} AND m.received_at > ?1 {filter}
              ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
         ))?;
-        let items = statement
+        let mut items = statement
             .query_map(params![since, latest, scope.json], summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
+        drop(statement);
+        self.attach_snoozes(&mut items)?;
+        self.attach_tags(&mut items)?;
         Ok((counts, items))
     }
 
@@ -295,11 +298,14 @@ impl Storage {
              ORDER BY m.received_at DESC, m.id DESC LIMIT ?2",
             in_main_list_sql!(),
         ))?;
-        let items = statement
+        let mut items = statement
             .query_map(params![code_cutoff, limit, scope.json], summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
+        drop(statement);
+        self.attach_snoozes(&mut items)?;
+        self.attach_tags(&mut items)?;
         Ok(items)
     }
 
@@ -404,12 +410,14 @@ impl Storage {
             "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.has_attachment = 1
              AND m.received_at >= ?1 ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
         ))?;
-        let items = statement
+        let mut items = statement
             .query_map(params![after, limit, scope.json], summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
         drop(statement);
+        self.attach_snoozes(&mut items)?;
+        self.attach_tags(&mut items)?;
         let mut names = self.db.prepare_cached(
             "SELECT filename FROM message_parts
              WHERE message_id = ?1 AND is_inline = 0 AND filename IS NOT NULL AND filename <> ''

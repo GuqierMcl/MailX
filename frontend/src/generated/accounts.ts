@@ -2835,6 +2835,11 @@ export type StartRun = { kind: RunKind, };
 
 export type RunKind = { "type": "nowSummary", since: string | null, dayStarts?: Array<string>,
 /**
+ * Optional profile/account scope. Omitted or null includes all
+ * assistant-visible accounts.
+ */
+accountIds?: Array<string> | null,
+/**
  * Skip the cached answer and ask the model again (the refresh
  * button); the new answer replaces the cached one.
  */

@@ -1,11 +1,13 @@
 import { HugeiconsIcon } from '@hugeicons/react'
 import { News01Icon, Notification03Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
+import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { accountColorStyle } from '@/features/accounts/account-color'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { canArchive } from '@/features/mail/use-archive-email'
+import { canSnoozeEmail } from '@/features/mail/use-snooze-email'
 import { MailRowCard } from '../mail-row-card'
 import { StatButton, ViewAllUnread } from './inbox-view'
 import type { NowModule } from './types'
@@ -25,11 +27,12 @@ export const inboxModule: NowModule = {
   score: ({ data }) => (data.inbox.newMail >= BUSY_NEW_MAIL ? 295 : 260),
   signature: ({ inbox }) => `${inbox.newMail}|${inbox.unread}|${inbox.starredUnread}|${inbox.priorityUnread ?? 0}|${inbox.categoryUnread?.notifications ?? 0}|${inbox.categoryUnread?.newsletters ?? 0}`,
   hasContent: ({ inbox }) => inbox.newMail > 0 || inbox.unread > 0 || inbox.starredUnread > 0 || (inbox.priorityUnread ?? 0) > 0 || (inbox.categoryUnread?.notifications ?? 0) > 0 || (inbox.categoryUnread?.newsletters ?? 0) > 0 || inbox.rows.length > 0,
-  render: ({ data, language, minute, mode, sinceTime, folders, mailActions, actions }) => {
+  render: ({ data, language, minute, mode, sinceTime, folders, accountsById, tagsById, mailboxLabel, weekStartsOn, client, mailActions, actions }) => {
     const { newMail, unread, starredUnread, priorityUnread = 0, categoryUnread, rows, accountUnread = [] } = data.inbox
     const activeAccounts = accountUnread.filter((item) => item.unread > 0)
     const notifUnread = categoryUnread?.notifications ?? 0
     const newsUnread = categoryUnread?.newsletters ?? 0
+    const multiAccount = (accountsById?.size ?? 0) > 1 || accountUnread.length > 1
     return (
       <>
         <div className="flex flex-wrap items-center gap-2">
@@ -107,8 +110,8 @@ export const inboxModule: NowModule = {
         {rows.length > 0 && (
           <ul className="flex flex-col">
             {rows.map((email) => {
-              const owner = accountUnread.length > 1
-                ? accountUnread.find((item) => item.account.id === email.accountId)?.account
+              const owner = multiAccount
+                ? (accountsById?.get(email.accountId) ?? accountUnread.find((item) => item.account.id === email.accountId)?.account)
                 : undefined
               return (
                 <li key={email.id}>
@@ -116,14 +119,20 @@ export const inboxModule: NowModule = {
                     email={email}
                     language={language}
                     now={minute}
+                    account={owner}
                     accountColor={owner?.color}
                     accountName={owner?.displayName}
+                    mailboxLabel={mailboxLabel}
+                    tagsById={tagsById}
+                    weekStartsOn={weekStartsOn}
+                    onReportFailure={reportFailureTo(client)}
                     isNew={Date.parse(email.receivedAt) > sinceTime}
                     onOpen={actions.onOpenEmail}
                     quickActions={mailActions && !email.localOnly ? {
-                      busy: mailActions.busy.has(email.id),
+                      busy: mailActions.busy.has(email.id) || Boolean(mailActions.snoozeBusy),
                       onMarkRead: () => void mailActions.markRead(email),
                       onToggleStar: () => void mailActions.toggleStar(email),
+                      onSnooze: mailActions.snooze && canSnoozeEmail(email, folders) ? (until) => void mailActions.snooze?.(email, until) : undefined,
                       onArchive: canArchive(email, folders) ? () => void mailActions.archive(email) : undefined,
                     } : undefined}
                   />
