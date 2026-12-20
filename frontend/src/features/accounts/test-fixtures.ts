@@ -395,6 +395,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     unsnoozeEmails: vi.fn<MailxClient['unsnoozeEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'unsnooze-1', skippedIds: [] }),
     undoSnooze: vi.fn<MailxClient['undoSnooze']>().mockResolvedValue(undefined),
     acknowledgeSnooze: vi.fn<MailxClient['acknowledgeSnooze']>().mockResolvedValue(undefined),
+    setReplyDismissed: vi.fn<MailxClient['setReplyDismissed']>().mockResolvedValue(undefined),
     onSnoozeDue: vi.fn<MailxClient['onSnoozeDue']>().mockReturnValue(() => undefined),
     onMailStateChanged: vi.fn<MailxClient['onMailStateChanged']>().mockReturnValue(() => undefined),
     onDeletions: vi.fn<MailxClient['onDeletions']>().mockReturnValue(() => undefined),

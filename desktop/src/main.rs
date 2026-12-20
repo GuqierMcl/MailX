@@ -543,6 +543,7 @@ fn main() {
             commands::emails_unsnooze,
             commands::emails_undo_snooze,
             commands::emails_acknowledge_snooze,
+            commands::emails_set_reply_dismissed,
             commands::attachments_save,
             commands::attachments_reveal,
             commands::attachments_open,

@@ -162,6 +162,13 @@ pub struct AcknowledgeSnoozeArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetReplyDismissedArgs {
+    pub email_ids: Vec<String>,
+    pub dismissed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarkScopeReadArgs {
     pub scope: MarkReadScope,
     pub account_ids: Option<Vec<String>>,
@@ -468,6 +475,17 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 let args: AcknowledgeSnoozeArgs = parse_args(payload)?;
                 ctx.run_core(move |core| core.acknowledge_email_snooze(&args.email_ids))
                     .await?;
+                Ok(Value::Null)
+            }
+            .await,
+        ),
+        "emails_set_reply_dismissed" => Some(
+            async {
+                let args: SetReplyDismissedArgs = parse_args(payload)?;
+                ctx.run_core(move |core| {
+                    core.set_email_reply_dismissed(&args.email_ids, args.dismissed)
+                })
+                .await?;
                 Ok(Value::Null)
             }
             .await,

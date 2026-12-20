@@ -357,6 +357,9 @@ mod tests {
             verification_codes: vec![],
             code_candidates: vec![],
             recent_attachments: vec![],
+            snoozes: None,
+            action_items: vec![],
+            awaiting_replies: vec![],
             activity,
             generated_at: "2026-11-18T06:00:00.000Z".into(),
         }

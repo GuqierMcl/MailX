@@ -608,6 +608,7 @@ export interface MailxClient {
   undoSnooze(undoToken: string): Promise<void>
   /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
   acknowledgeSnooze(emailIds: string[]): Promise<void>
+  setReplyDismissed(emailIds: string[], dismissed: boolean): Promise<void>
   /** Fires when one or more snoozed emails reach their reminder time. */
   onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */

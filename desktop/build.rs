@@ -130,6 +130,7 @@ fn main() {
             "emails_unsnooze",
             "emails_undo_snooze",
             "emails_acknowledge_snooze",
+            "emails_set_reply_dismissed",
             "emails_set_flags",
             "emails_set_tags",
             "emails_mark_scope_read",

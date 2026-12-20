@@ -5,6 +5,7 @@ import { Alert02Icon, Cancel01Icon, CheckmarkCircle02Icon, CloudIcon, LockPasswo
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, AccountSyncState, CodeCandidate, DraftSummary, Folder, OutboxItem, OverviewCode } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { AiMark } from '@/features/ai/ai-mark'
@@ -14,6 +15,7 @@ import { errorDetail } from '@/i18n/errors'
 import { latestSettingsSnapshot } from '@/lib/settings-cache'
 import type { MailxClient } from '@/lib/mailx-client'
 import { e2eeSyncKeys, mailKeys } from '@/lib/query-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { useSettings, useUpdateNow } from '@/features/settings/settings-queries'
 import type { SettingsTarget } from '@/features/settings/settings-dialog'
@@ -61,7 +63,7 @@ const UNREAD_QUERY = emailQuery({ folderRole: 'inbox', archive: 'exclude', unrea
 /** Unread priority mail in the unified inbox, surfaced ahead of general unread mail. */
 const PRIORITY_UNREAD_QUERY = emailQuery({ folderRole: 'inbox', archive: 'exclude', unread: true, priority: true, limit: UNREAD_ROWS })
 /** Compact secondary modules that can pair side-by-side on wide screens when adjacent. */
-const PAIRABLE_MODULES = new Set<NowModuleId>(['drafts', 'attachments'])
+const PAIRABLE_MODULES = new Set<NowModuleId>(['drafts', 'schedule', 'attachments'])
 
 export type NowPageProps = {
   client: MailxClient
@@ -89,6 +91,8 @@ export type NowPageProps = {
   onOpenAccount: (accountId: string) => void
   /** Shows the message in the reader, in the view it belongs to. */
   onOpenEmail: (email: { id: string; accountId: string }) => void
+  /** Starts a reply composer for the given message. */
+  onReplyEmail?: (emailId: string, intent?: OpenIntent) => void
   /** Opens a draft (from drafts list or assistant) in the compose window or inline composer. */
   onOpenDraft?: (draftId: string, intent?: OpenIntent) => void
   /** Opens a settings pane (e.g. Sync & Backup from attention alerts). */
@@ -117,7 +121,7 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(NOW_AI_PROMPT_DISMISSED_KEY) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
   const ambientContext = useAmbientContext()
   const { now, language, segment } = ambientContext
   const minute = useMinuteClock()
@@ -243,6 +247,15 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   const priorityUnread = data?.priorityUnread ?? 0
   const newMail = data?.newMail.total ?? 0
   const attachments = data?.recentAttachments ?? []
+  const scheduledOutbox = useMemo(
+    () => outbox
+      .filter((item) => item.state === 'queued' && item.scheduledAt !== null)
+      .sort((a, b) => Date.parse(a.scheduledAt ?? a.notBefore) - Date.parse(b.scheduledAt ?? b.notBefore)),
+    [outbox],
+  )
+  const snoozes = data?.snoozes
+  const actionItems = data?.actionItems ?? []
+  const awaitingReplies = data?.awaitingReplies ?? []
   const moduleData: NowData = {
     attention,
     draftCount,
@@ -253,6 +266,10 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     activity: data?.activity,
     away: { sinceTime: Date.parse(since), ms: now.getTime() - Date.parse(since), total: newMail, senders: data?.newMail.senders ?? [] },
     unreadSenders: data?.unreadSenders ?? [],
+    snoozes,
+    scheduledOutbox,
+    actionItems,
+    awaitingReplies,
   }
   const sync = syncSummary(accounts, syncStates)
 
@@ -260,15 +277,24 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   const [ambientScene] = useNowAmbientScene()
   const [inConversation, setInConversation] = useState(openConversation)
   const baseMailActions = useNowMailActions(client)
-  const mailActions = useMemo(() => ({
-    ...baseMailActions,
-    snooze: (email: { id: string }, until: Date) => void snoozeAction.snooze([email.id], until),
-    snoozeBusy: snoozeAction.busy,
-  }), [baseMailActions, snoozeAction])
+  const [workflowBusyIds, setWorkflowBusyIds] = useState<ReadonlySet<string>>(() => new Set())
+  const mailActions = useMemo(() => {
+    const busy = workflowBusyIds.size === 0
+      ? baseMailActions.busy
+      : new Set([...baseMailActions.busy, ...workflowBusyIds])
+    return {
+      ...baseMailActions,
+      busy,
+      snooze: (email: { id: string }, until: Date) => void snoozeAction.snooze([email.id], until),
+      snoozeBusy: snoozeAction.busy,
+    }
+  }, [baseMailActions, snoozeAction, workflowBusyIds])
   const context = lineContext(now, language, { attention: urgent, newMail, unread })
   const nothingPending = data !== undefined && attention.length === 0 && draftCount === 0 && newMail === 0 && unread === 0
     && starredUnread === 0 && priorityUnread === 0 && (categoryUnread?.notifications ?? 0) === 0 && (categoryUnread?.newsletters ?? 0) === 0
     && codes.length === 0 && attachments.length === 0
+    && (snoozes?.awakened.length ?? 0) === 0 && (snoozes?.activeCount ?? 0) === 0 && scheduledOutbox.length === 0
+    && actionItems.length === 0 && awaitingReplies.length === 0
 
   const defaultId = settings.data?.settings.compose.defaultAccountId
   const greetingAccount = (profileDefaultSenderId ? accounts.find((account) => account.id === profileDefaultSenderId) : undefined)
@@ -309,6 +335,52 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     toast.info(t('now:hiddenToday', { module: module.title() }), {
       action: { label: t('now:undo'), onClick: () => restore(module.id) },
     })
+  }
+  const setWorkflowBusy = (emailId: string, active: boolean) => {
+    setWorkflowBusyIds((current) => {
+      if (active) {
+        if (current.has(emailId)) return current
+        return new Set(current).add(emailId)
+      }
+      if (!current.has(emailId)) return current
+      const next = new Set(current)
+      next.delete(emailId)
+      return next
+    })
+  }
+  const acknowledgeSnooze = (emailId: string) => {
+    if (workflowBusyIds.has(emailId)) return
+    setWorkflowBusy(emailId, true)
+    void client.acknowledgeSnooze([emailId])
+      .then(() => {
+        void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+      })
+      .catch((error) => toast.error(t('now:snoozeAcknowledgeFailed'), { description: errorDetail(error) }))
+      .finally(() => setWorkflowBusy(emailId, false))
+  }
+  const dismissReply = (emailId: string) => {
+    if (workflowBusyIds.has(emailId)) return
+    setWorkflowBusy(emailId, true)
+    void client.setReplyDismissed([emailId], true)
+      .then(() => {
+        void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+        toast.info(t('now:replyDismissed'), {
+          action: {
+            label: t('now:undo'),
+            onClick: () => {
+              void client.setReplyDismissed([emailId], false)
+                .then(() => { void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() }) })
+                .catch((error) => toast.error(t('now:replyUndoFailed'), { description: errorDetail(error) }))
+            },
+          },
+        })
+      })
+      .catch((error) => toast.error(t('now:replyDismissFailed'), { description: errorDetail(error) }))
+      .finally(() => setWorkflowBusy(emailId, false))
   }
   const accountsById = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts])
   const excludedAiAccounts = useMemo(
@@ -352,6 +424,9 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
       onOpenContact,
       onOpenAccount,
       onOpenEmail,
+      onReplyEmail,
+      onAcknowledgeSnooze: acknowledgeSnooze,
+      onDismissReply: dismissReply,
       onOpenDraft,
       onMailto,
       onAskAi: chatOn ? queueAiPrompt : undefined,
@@ -374,7 +449,9 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     if (module.hasContent(moduleData)) visibleModules.push(module)
   }
   // Adjacent compact modules pair into two columns on wide screens without changing order.
-  const isPairable = (id: NowModuleId) => PAIRABLE_MODULES.has(id) && (id !== 'drafts' || (drafts?.length ?? 0) <= 1)
+  const isPairable = (id: NowModuleId) => PAIRABLE_MODULES.has(id)
+    && (id !== 'drafts' || (drafts?.length ?? 0) <= 1)
+    && (id !== 'schedule' || (snoozes?.awakened.length ?? 0) === 0)
   const paired = new Set<NowModuleId>()
   for (let i = 0; i < visibleModules.length - 1; i += 1) {
     const current = visibleModules[i]
@@ -396,7 +473,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
         </div>,
       )
     }
-    blocks.push(
+    const section = (
       <ModuleSection
         key={module.id}
         title={module.title()}
@@ -407,7 +484,16 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
         menu={module.hideable ? { onHideToday: () => hideToday(module), onHideForever: () => hideForever(module) } : undefined}
       >
         {module.render(env)}
-      </ModuleSection>,
+      </ModuleSection>
+    )
+    blocks.push(
+      module.id === 'actions'
+        ? (
+          <FailureBoundary key={module.id} area="actionItems" onFailure={reportFailureTo(client)} resetKey={module.signature(moduleData)}>
+            {section}
+          </FailureBoundary>
+        )
+        : section,
     )
   }
   if (overviewReported && !errorRendered) {

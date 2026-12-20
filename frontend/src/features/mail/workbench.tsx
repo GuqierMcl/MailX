@@ -2883,6 +2883,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             onOpenContact={openContactFromNow}
             onOpenAccount={(accountId) => setAccountsTarget({ accountId })}
             onOpenEmail={(email) => openOutsideProfile(email.accountId, () => openFromNow(email))}
+            onReplyEmail={(emailId, intent) => { void compose.respond(emailId, 'reply', intent) }}
             onOpenDraft={openAssistantDraft}
             onOpenSettings={setSettings}
             onMailto={handleMailto}

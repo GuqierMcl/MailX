@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive02Icon, FlashIcon, MailOpen01Icon, StarIcon } from '@hugeicons/core-free-icons'
+import { Archive02Icon, FlashIcon, MailOpen01Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import type { Account, EmailSummary, MailTag, MailboxLabel, UiArea, WeekStartsOn } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
@@ -31,6 +31,7 @@ export type MailRowQuickActions = {
   onToggleStar: () => void
   onArchive?: () => void
   onSnooze?: (until: Date) => void
+  onAcknowledgeSnooze?: () => void
   busy?: boolean
 }
 
@@ -179,6 +180,17 @@ export function MailRowCard({ email, language, now, account, accountColor = null
           snoozeOpen && 'pointer-events-auto opacity-100',
         )}
       >
+        {quickActions.onAcknowledgeSnooze && (
+          <IconButton
+            label={t('now:snoozeAcknowledge')}
+            size="icon-xs"
+            disabled={quickActions.busy}
+            className="text-muted-foreground hover:text-foreground"
+            onClick={(event) => { event.stopPropagation(); quickActions.onAcknowledgeSnooze?.() }}
+          >
+            <HugeiconsIcon icon={Tick02Icon} className="size-3.5" />
+          </IconButton>
+        )}
         <IconButton
           label={email.isStarred ? t('mail:unstar') : t('mail:star')}
           size="icon-xs"

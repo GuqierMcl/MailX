@@ -90,9 +90,9 @@ pub use organize::{
     ArchiveOutcome, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome,
 };
 pub use overview::{
-    AccountMailCount, CodeCandidate, DayActivity, MailOverview, MailOverviewQuery, NewMailOverview,
-    OverviewActivity, OverviewCode, OverviewContact, OverviewSender, RecentAttachment,
-    TodayActivity,
+    AccountMailCount, AwaitingReplyItem, CodeCandidate, DayActivity, MailOverview,
+    MailOverviewQuery, NewMailOverview, OverviewActionItem, OverviewActivity, OverviewCode,
+    OverviewContact, OverviewSender, OverviewSnoozes, RecentAttachment, TodayActivity,
 };
 pub use snooze::SnoozeOutcome;
 pub use translation::{

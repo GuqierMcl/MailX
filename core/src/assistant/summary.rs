@@ -392,6 +392,9 @@ mod tests {
             verification_codes: vec![],
             code_candidates: vec![],
             recent_attachments: vec![],
+            snoozes: None,
+            action_items: vec![],
+            awaiting_replies: vec![],
             activity: Some(OverviewActivity {
                 days: days
                     .iter()

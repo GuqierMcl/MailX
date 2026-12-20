@@ -3511,6 +3511,17 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         for (const listener of mailStateListeners) listener(event)
       }
     },
+    async setReplyDismissed(emailIds) {
+      const event: MailStateChanged = {
+        accountIds: accounts.map((a) => a.id),
+        emailIds,
+        source: 'user',
+        kind: 'flags',
+        changedCount: emailIds.length,
+        undoToken: null,
+      }
+      for (const listener of mailStateListeners) listener(event)
+    },
     onSnoozeDue(listener) {
       snoozeDueListeners.add(listener)
       return () => { snoozeDueListeners.delete(listener) }

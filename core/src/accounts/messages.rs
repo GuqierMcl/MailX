@@ -261,6 +261,44 @@ impl AccountService {
         self.storage.overview_own_addresses()
     }
 
+    pub(crate) fn overview_snoozes(
+        &self,
+        scope: &OverviewScope<'_>,
+        today_end: &str,
+        limit: u32,
+    ) -> Result<crate::storage::messages::SnoozeOverviewRows, AppError> {
+        self.storage.overview_snoozes(scope, today_end, limit)
+    }
+
+    pub(crate) fn overview_action_items(
+        &self,
+        scope: &OverviewScope<'_>,
+        since_14d: &str,
+        today_start_dt: chrono::DateTime<chrono::Utc>,
+        today_end_dt: chrono::DateTime<chrono::Utc>,
+        upcoming_end_dt: chrono::DateTime<chrono::Utc>,
+        limit: usize,
+    ) -> Result<Vec<(EmailSummary, crate::mail::action_items::DetectedActionItem)>, AppError> {
+        self.storage.overview_action_items(
+            scope,
+            since_14d,
+            today_start_dt,
+            today_end_dt,
+            upcoming_end_dt,
+            limit,
+        )
+    }
+
+    pub(crate) fn overview_awaiting_replies(
+        &self,
+        scope: &OverviewScope<'_>,
+        since_14d: &str,
+        limit: u32,
+    ) -> Result<Vec<(EmailSummary, Option<String>)>, AppError> {
+        self.storage
+            .overview_awaiting_replies(scope, since_14d, limit)
+    }
+
     /// The first [`MAX_SELECTION`] messages `list_emails` would show for the
     /// query, in the same order; its `limit` and `cursor` are ignored.
     pub fn select_emails(&self, query: &EmailListQuery) -> Result<EmailSelection, AppError> {
