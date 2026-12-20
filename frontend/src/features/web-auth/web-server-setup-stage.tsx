@@ -25,19 +25,22 @@ import { cn } from '@/lib/utils'
 import {
   completeLocalAdminSetup,
   prepareLocalAdminSetup,
+  resolveWebBrandName,
   WebAuthApiError,
   type AuthSessionResponse,
   type LocalSetupResult,
   type PreparedLocalSetup,
+  type WebBrandingMetadata,
 } from './auth-api'
 import { TotpQrCode } from './totp-qr-code'
 import { WebAuthControls } from './web-auth-controls'
+import { WebBrandMark } from './web-branding-chrome'
 
 type SetupPhase = 'credentials' | 'verifyTotp' | 'recoveryCodes'
 
-function downloadRecoveryCodesFile(email: string, codes: readonly string[]) {
+function downloadRecoveryCodesFile(brandName: string, email: string, codes: readonly string[]) {
   const lines = [
-    'MailX Server — Two-Factor Recovery Codes',
+    `${brandName} Server — Two-Factor Recovery Codes`,
     `Account: ${email}`,
     `Generated: ${new Date().toISOString()}`,
     '',
@@ -66,14 +69,17 @@ function downloadRecoveryCodesFile(email: string, codes: readonly string[]) {
 export function WebServerSetupStage({
   oidcEnabled,
   oidcProviderName,
+  branding,
   initialError,
   onCompleted,
 }: {
   oidcEnabled: boolean
   oidcProviderName: string
+  branding?: WebBrandingMetadata | null
   initialError?: string | null
   onCompleted: (session: AuthSessionResponse) => void
 }) {
+  const brandName = resolveWebBrandName(branding)
   const { t } = useTranslation(['settings', 'onboarding', 'now'])
   const ambientContext = useAmbientContext()
   const { segment } = ambientContext
@@ -179,15 +185,13 @@ export function WebServerSetupStage({
 
         <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 px-4 sm:px-6 select-none">
           <div data-slot="web-auth-brand" className="flex items-center gap-2.5">
-            <img
-              src={`${import.meta.env.BASE_URL}logo.svg`}
-              alt=""
+            <WebBrandMark
+              branding={branding}
               width={24}
               height={24}
-              draggable={false}
-              className="size-6 shrink-0"
+              className="size-6 rounded-[6px]"
             />
-            <span className="text-sm font-semibold tracking-tight">MailX</span>
+            <span className="text-sm font-semibold tracking-tight">{brandName}</span>
           </div>
 
           <nav
@@ -436,6 +440,7 @@ export function WebServerSetupStage({
                       className="flex-1 gap-1.5"
                       onClick={() => {
                         downloadRecoveryCodesFile(
+                          brandName,
                           completed.session.user?.email ?? email,
                           completed.recoveryCodes,
                         )

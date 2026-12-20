@@ -69,6 +69,8 @@ Defaults work out of the box for most deployments. All variables below are optio
 | `MAILX_MCP_OAUTH_DCR_ENABLED`, `MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` | DCR is off by default. Enabling it requires remote MCP, built-in OAuth and a nonempty comma-separated list of exact callback hosts. |
 | `MAILX_ALLOWED_PRIVATE_HOSTS`, `MAILX_ALLOW_PRIVATE_OUTBOUND` | Exact hostnames or IPs allowed to reach private addresses, and a broad private-network opt-in. Default to an empty list and `false`. Link-local and known EC2 IPv6 metadata addresses remain blocked. |
 | `MAILX_ALLOW_CUSTOM_PROXIES` | Defaults to `false`. Enable it for trusted SOCKS5 or HTTP CONNECT proxies configured on the relevant account or service. A private proxy also needs a private host exception. |
+| `MAILX_BRAND_NAME`, `MAILX_APP_TITLE`, `MAILX_APP_DESCRIPTION` | Optional instance brand name (shown on setup, sign-in, OAuth consent, the browser title bar, Web notifications, and TOTP issuer labels), document title (defaults to the brand name), and meta description. |
+| `MAILX_CUSTOM_STATIC_DIR`, `MAILX_CUSTOM_ICON_URL`, `MAILX_CUSTOM_ICON_DARK_URL`, `MAILX_CUSTOM_APPLE_TOUCH_ICON_URL`, `MAILX_CUSTOM_OG_IMAGE_URL` | Optional read-only `/custom/*` directory on the main origin (mount as `:ro` in containers) and same-origin icon / social card paths; local files receive automatic `?v=` content hashes at startup for immutable caching. |
 
 ### Enable optional access
 

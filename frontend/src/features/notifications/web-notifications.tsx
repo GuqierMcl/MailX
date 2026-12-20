@@ -1,8 +1,10 @@
-import { useEffect, useRef } from 'react'
+import { useContext, useEffect, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { NotificationSettings } from '@/generated/accounts'
 import { loadMailTree } from '@/features/mail/mail-tree'
 import { useSettings } from '@/features/settings/settings-queries'
+import { resolveWebAppTitle } from '@/features/web-auth/auth-api'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { dispatchWebNotificationOpen, subscribeWebNewMail } from '@/lib/http-client'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -28,12 +30,12 @@ function shouldDeliverNow(settings: NotificationSettings): boolean {
   return true
 }
 
-function showBrowserNotification(payload: WebNotificationPayload): void {
+function showBrowserNotification(payload: WebNotificationPayload, iconUrl: string): void {
   if (typeof window === 'undefined' || !('Notification' in window)) return
   try {
     const notification = new window.Notification(payload.title, {
       body: payload.body,
-      icon: `${import.meta.env.BASE_URL}apple-touch-icon.png`,
+      icon: iconUrl,
       tag: payload.tag,
     })
     notification.onclick = () => {
@@ -64,32 +66,39 @@ export function WebNotificationsSync({ client }: { client: MailxClient }) {
     notificationsRef.current = notificationSettings
   }, [notificationSettings])
 
+  const branding = useContext(WebInstanceSecurityContext)?.branding
+  const baseTitle = resolveWebAppTitle(branding)
+  const notificationIcon =
+    branding?.appleTouchIconUrl?.trim() ||
+    branding?.iconUrl?.trim() ||
+    `${import.meta.env.BASE_URL}apple-touch-icon.png`
+
   const unreadCount = tree ? computeWebBadgeCount(tree.folders, badgeSettings) : 0
   useEffect(() => {
-    document.title = unreadCount > 0 ? `(${unreadCount}) MailX` : 'MailX'
+    document.title = unreadCount > 0 ? `(${unreadCount}) ${baseTitle}` : baseTitle
     return () => {
-      document.title = 'MailX'
+      document.title = baseTitle
     }
-  }, [unreadCount])
+  }, [unreadCount, baseTitle])
 
   useEffect(() => {
     const stopNewMail = subscribeWebNewMail(client, (mail) => {
       const current = notificationsRef.current
       if (!shouldDeliverNow(current)) return
       const payload = formatWebNewMailNotification(mail, current)
-      if (payload) showBrowserNotification(payload)
+      if (payload) showBrowserNotification(payload, notificationIcon)
     })
     const stopSnooze = client.onSnoozeDue((due) => {
       const current = notificationsRef.current
       if (!shouldDeliverNow(current)) return
       const payload = formatWebSnoozeNotification(due, current)
-      if (payload) showBrowserNotification(payload)
+      if (payload) showBrowserNotification(payload, notificationIcon)
     })
     return () => {
       stopNewMail()
       stopSnooze()
     }
-  }, [client])
+  }, [client, notificationIcon])
 
   return null
 }

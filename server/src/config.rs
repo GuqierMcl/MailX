@@ -180,6 +180,7 @@ pub struct ServerConfig {
     pub cookie_secure: bool,
     pub data_dir: PathBuf,
     pub static_dir: Option<PathBuf>,
+    pub web_branding: crate::web_branding::WebBrandingConfig,
     pub master_key: Zeroizing<[u8; 32]>,
     pub auth_mode: AuthMode,
     pub oidc: Option<OidcConfig>,
@@ -382,6 +383,18 @@ impl ServerConfig {
     /// Resolves the vault master key for CLI maintenance commands:
     /// explicit `MAILX_MASTER_KEY(_FILE)` wins; otherwise reads `<data_dir>/auth/master.key`
     /// when present (failing closed if the file exists but is malformed).
+    pub fn resolve_brand_issuer_for_cli() -> Result<String, String> {
+        let map = collect_process_env()?;
+        match map
+            .get("MAILX_BRAND_NAME")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => crate::web_branding::validate_plain_text(raw, "MAILX_BRAND_NAME", 128),
+            None => Ok("MailX".to_owned()),
+        }
+    }
+
     pub fn resolve_master_key_for_cli(
         data_dir: &Path,
     ) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
@@ -465,6 +478,7 @@ impl ServerConfig {
             .unwrap_or_else(|| "data".to_owned())
             .into();
         let static_dir: Option<PathBuf> = get_trimmed("MAILX_STATIC_DIR").map(Into::into);
+        let web_branding = crate::web_branding::WebBrandingConfig::from_lookup(&get_trimmed)?;
 
         let master_key = match get_trimmed("MAILX_MASTER_KEY") {
             Some(raw_master) => parse_key_32(&raw_master)?,
@@ -567,6 +581,7 @@ impl ServerConfig {
             cookie_secure,
             data_dir,
             static_dir,
+            web_branding,
             master_key,
             auth_mode,
             oidc: auth_mode.allows_oidc().then_some(oidc).flatten(),

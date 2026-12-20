@@ -1071,3 +1071,154 @@ async fn zero_config_single_port_auto_key_opaque_sandbox_two_step_setup_and_dyna
         "{clear_cookies:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn declarative_web_branding_serves_fingerprinted_custom_assets_manifest_and_totp_issuer() {
+    for (k, v, has_dir) in [
+        ("MAILX_CUSTOM_ICON_URL", "/assets/logo.png", true),
+        ("MAILX_CUSTOM_ICON_URL", "/custom/../secret.png", true),
+        ("MAILX_CUSTOM_ICON_URL", "/custom/logo.png?x=1", true),
+        ("MAILX_CUSTOM_ICON_URL", "/custom/logo.png", false),
+        ("MAILX_BRAND_NAME", "Acme\nInjected", true),
+    ] {
+        let (d, c) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let res = ServerConfig::from_lookup(|key| match key {
+            "MAILX_DATA_DIR" => Some(d.path().to_string_lossy().into_owned()),
+            "MAILX_CUSTOM_STATIC_DIR" if has_dir => Some(c.path().to_string_lossy().into_owned()),
+            _ if key == k => Some(v.to_owned()),
+            _ => None,
+        });
+        assert!(res.is_err(), "{k}={v}");
+    }
+
+    let (data, static_dir, custom_dir) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    std::fs::write(
+        static_dir.path().join("index.html"),
+        "<!doctype html><html><head><link rel=\"icon\" href=\"/favicon.ico\" /><link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon.png\" /><title>MailX</title></head><body><img src=\"/logo.svg\" class=\"boot-splash-logo\" /></body></html>",
+    ).unwrap();
+    std::fs::write(
+        static_dir.path().join("site.webmanifest"),
+        r#"{"name":"MailX","short_name":"MailX","icons":[]}"#,
+    )
+    .unwrap();
+    for (f, b) in [
+        ("icon.webp", b"l"),
+        ("dark.webp", b"d"),
+        ("touch.png", b"t"),
+        ("og.png", b"o"),
+    ] {
+        std::fs::write(custom_dir.path().join(f), b).unwrap();
+    }
+
+    let cfg = ServerConfig::from_lookup(|k| match k {
+        "MAILX_DATA_DIR" => Some(data.path().to_string_lossy().into_owned()),
+        "MAILX_STATIC_DIR" => Some(static_dir.path().to_string_lossy().into_owned()),
+        "MAILX_CUSTOM_STATIC_DIR" => Some(custom_dir.path().to_string_lossy().into_owned()),
+        "MAILX_PUBLIC_ORIGIN" => Some("https://mail.acme.test".to_owned()),
+        "MAILX_BODY_ORIGIN" => Some(BODY_ORIGIN.to_owned()),
+        "MAILX_BRAND_NAME" => Some("Acme Mail".to_owned()),
+        "MAILX_APP_TITLE" => Some("Acme Mail & Co".to_owned()),
+        "MAILX_APP_DESCRIPTION" => Some("Team mail".to_owned()),
+        "MAILX_CUSTOM_ICON_URL" => Some("/custom/icon.webp".to_owned()),
+        "MAILX_CUSTOM_ICON_DARK_URL" => Some("/custom/dark.webp".to_owned()),
+        "MAILX_CUSTOM_APPLE_TOUCH_ICON_URL" => Some("/custom/touch.png".to_owned()),
+        "MAILX_CUSTOM_OG_IMAGE_URL" => Some("/custom/og.png".to_owned()),
+        _ => None,
+    })
+    .unwrap();
+    let state = AppState::new(cfg).unwrap();
+    let app = mailx_server::api::router(Arc::clone(&state));
+    let body_app = mailx_server::body_server::router(Arc::clone(&state.tenants));
+
+    let sess = body_json(
+        app.clone()
+            .oneshot(get("/api/v1/auth/session", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let icon_url = sess["data"]["branding"]["iconUrl"].as_str().unwrap();
+    assert!(icon_url.starts_with("/custom/icon.webp?v="), "{icon_url}");
+
+    let asset = app.clone().oneshot(get(icon_url, None)).await.unwrap();
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert_eq!(
+        asset.headers()[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(get("/custom/missing.png", None))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        body_app
+            .oneshot(
+                Request::builder()
+                    .uri(icon_url)
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let index = app.clone().oneshot(get("/", None)).await.unwrap();
+    assert_eq!(index.headers()[header::CACHE_CONTROL], "no-cache");
+    let html = String::from_utf8(
+        index
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        html.contains("<title>Acme Mail &amp; Co</title>")
+            && html.contains(icon_url)
+            && html.contains("https://mail.acme.test/custom/og.png?v=")
+    );
+    assert!(!html.contains("<script") && !html.contains("<style"));
+
+    let manifest = body_json(
+        app.clone()
+            .oneshot(get("/site.webmanifest", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(manifest["short_name"], "Acme Mail");
+    assert!(
+        manifest["icons"][0]["src"]
+            .as_str()
+            .unwrap()
+            .starts_with("/custom/touch.png?v=")
+    );
+
+    let tok = std::fs::read_to_string(state.setup_token_path())
+        .unwrap()
+        .trim()
+        .to_owned();
+    let prep = body_json(app.oneshot(
+        Request::builder().method("POST").uri("/api/v1/auth/local/setup/prepare")
+            .header(header::ORIGIN, "https://mail.acme.test").header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"setupToken": tok, "email": "a@acme.test", "displayName": "A", "password": "StrongPassword!123"}).to_string())).unwrap(),
+    ).await.unwrap()).await;
+    assert!(
+        prep["data"]["otpauthUri"]
+            .as_str()
+            .unwrap()
+            .contains("issuer=Acme%20Mail")
+    );
+}

@@ -113,7 +113,14 @@ fn run_reset_local_admin(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match AuthStore::reset_local_admin_cli_with_key(&dir, &addr, "MailX", master_key.as_deref()) {
+    let issuer = match ServerConfig::resolve_brand_issuer_for_cli() {
+        Ok(label) => label,
+        Err(err) => {
+            eprintln!("reset-local-admin failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match AuthStore::reset_local_admin_cli_with_key(&dir, &addr, &issuer, master_key.as_deref()) {
         Ok((temp_password, totp_secret, otpauth_uri, recovery_codes)) => {
             println!("Local administrator reset completed for {addr}.");
             println!("All existing web sessions have been revoked.");
