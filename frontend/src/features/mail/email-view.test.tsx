@@ -1,10 +1,11 @@
-import { act, render, screen } from '@/test/render'
+import { act, render, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { EmailDetail, Folder } from '@/generated/accounts'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { EmailView } from './email-view'
+import { DEFAULT_MAIL_SETTINGS } from './mail-defaults'
 import { i18n } from '@/i18n'
 
 function setup() {
@@ -157,6 +158,45 @@ describe('local-only sent copy', () => {
   })
 })
 
+describe('bottom quick reply bar', () => {
+  function detail(): EmailDetail {
+    return {
+      summary: {
+        senderGroup: null,
+        id: 'quick-mail', accountId: 'a', folderId: 'inbox', subject: 'Quick reply',
+        from: { name: null, address: 'lin@example.com' }, receivedAt: '2026-10-28T00:00:00Z',
+        isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null,
+        to: { addresses: [{ name: null, address: 'you@example.com' }], total: 2 }, localOnly: false, archived: false,
+        hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', preview: '',
+      },
+      to: [{ name: null, address: 'you@example.com' }, { name: null, address: 'boss@example.com' }], cc: [], replyTo: [], attachments: [],
+      body: { kind: 'text', text: 'hi' } as never, receivedAs: null, bodyFailure: null,
+    }
+  }
+
+  it('stays hidden by default and appears once the setting is turned on', async () => {
+    const client = testClient([exampleAccount()])
+    const view = () => (
+      <TooltipProvider>
+        <EmailView client={client} email={detail()} providerId={null} loading={false} error={null} downloading={false}
+          onDownload={vi.fn()} onFlag={vi.fn()} onClose={vi.fn()} onRespond={vi.fn()} />
+      </TooltipProvider>
+    )
+
+    const first = render(view())
+    await waitFor(() => expect(client.getSettings).toHaveBeenCalled())
+    expect(screen.queryByRole('button', { name: '回复此邮件' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '全部回复此邮件' })).not.toBeInTheDocument()
+    first.unmount()
+
+    await client.updateSettings({ mail: { ...DEFAULT_MAIL_SETTINGS, quickReplyBar: true } })
+    render(view())
+    expect(await screen.findByRole('button', { name: '回复此邮件' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '全部回复此邮件' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '转发此邮件' })).toBeInTheDocument()
+  })
+})
+
 describe('local archive button', () => {
   function detail(archived: boolean, folderId = 'inbox'): EmailDetail {
     return {
@@ -219,16 +259,18 @@ describe('Edit as New entry points', () => {
     }
   }
   function mount(detail: EmailDetail, options: { onRespond?: (kind: string, intent?: unknown) => void; isOwnSender?: (email: EmailDetail['summary']) => boolean } = {}) {
-    render(<TooltipProvider><EmailView client={testClient([exampleAccount()])} email={detail} folders={folders} isOwnSender={options.isOwnSender} providerId={null} loading={false} error={null} downloading={false}
+    const client = testClient([exampleAccount()])
+    // The bottom quick reply bar is off by default; this suite covers the card bar's Edit as New entry.
+    void client.updateSettings({ mail: { ...DEFAULT_MAIL_SETTINGS, quickReplyBar: true } })
+    render(<TooltipProvider><EmailView client={client} email={detail} folders={folders} isOwnSender={options.isOwnSender} providerId={null} loading={false} error={null} downloading={false}
       onDownload={vi.fn()} onFlag={vi.fn()} onClose={vi.fn()} onRespond={options.onRespond ?? vi.fn()} /></TooltipProvider>)
   }
 
   it('offers Edit as New in the card bar and toolbar for sent-folder mail', async () => {
     const onRespond = vi.fn()
     mount(email('sent'), { onRespond })
-    const pills = screen.getAllByRole('button', { name: '再次编辑' })
-    expect(pills.length).toBeGreaterThanOrEqual(2)
-    await userEvent.click(pills[0])
+    await waitFor(() => expect(screen.getAllByRole('button', { name: '再次编辑' })).toHaveLength(2))
+    await userEvent.click(screen.getAllByRole('button', { name: '再次编辑' })[0])
     expect(onRespond).toHaveBeenCalledWith('editAsNew', undefined)
   })
 
@@ -241,8 +283,8 @@ describe('Edit as New entry points', () => {
     expect(onRespond).toHaveBeenCalledWith('editAsNew', undefined)
   })
 
-  it('treats mail from one of the account own addresses as sent-like', () => {
+  it('treats mail from one of the account own addresses as sent-like', async () => {
     mount(email('inbox', 'me@example.com'), { isOwnSender: () => true })
-    expect(screen.getAllByRole('button', { name: '再次编辑' }).length).toBeGreaterThanOrEqual(2)
+    await waitFor(() => expect(screen.getAllByRole('button', { name: '再次编辑' })).toHaveLength(2))
   })
 })

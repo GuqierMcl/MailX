@@ -97,6 +97,7 @@ import { readyVerificationCode, type VerificationCodes } from './use-verificatio
 import { VerificationCodeBar } from './verification-code-bar'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, ReaderStatusBand } from './reader-card-parts'
+import { useSettings } from '@/features/settings/settings-queries'
 
 /** Reading this close to the top with newest-on-top means new mail may move the view. */
 const NEW_MAIL_TOP_OFFSET = 120
@@ -1041,6 +1042,8 @@ function ExpandedCard({
 }) {
   useTranslation()
   const report = reportFailureTo(client)
+  const settings = useSettings(client)
+  const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? false
   const articleRef = useRef<HTMLElement | null>(null)
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const [bodyMounted, setBodyMounted] = useState(() => isActive || typeof IntersectionObserver !== 'function')
@@ -1429,12 +1432,14 @@ function ExpandedCard({
         <AttachmentList mode={attachmentDisplay} position="bottom" client={client} emailId={summary.id} attachments={email.attachments} />
       )}
 
-      <CardQuickReplyBar
-        variant={isLastExpanded ? 'pills' : 'icons'}
-        recipientCount={recipientCount}
-        onRespond={onRespond}
-        editAsNew={isSentLikeEmail(summary, folders, isOwnSender)}
-      />
+      {showQuickReplyBar && (
+        <CardQuickReplyBar
+          variant={isLastExpanded ? 'pills' : 'icons'}
+          recipientCount={recipientCount}
+          onRespond={onRespond}
+          editAsNew={isSentLikeEmail(summary, folders, isOwnSender)}
+        />
+      )}
     </article>
   )
 }

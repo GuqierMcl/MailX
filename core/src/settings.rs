@@ -1761,6 +1761,8 @@ pub struct MailSettings {
     pub sync_window: SyncWindow,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
+    /// Show the reply / reply all / forward strip at the bottom of a message card in the reader.
+    pub quick_reply_bar: bool,
     /// Action for a left swipe on a message in the mail list. Defaults to archive.
     pub swipe_left: SwipeAction,
     /// Action for a right swipe on a message in the mail list. Defaults to toggling read status.
@@ -1786,6 +1788,7 @@ impl Default for MailSettings {
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             detect_action_items: true,
+            quick_reply_bar: false,
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,

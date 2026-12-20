@@ -63,6 +63,7 @@ import type { VerificationCodes } from './use-verification-codes'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, MessageCardSurface, ReaderStatusBand } from './reader-card-parts'
+import { useSettings } from '@/features/settings/settings-queries'
 
 export function RemoveLocalCopyDialog({ open, onOpenChange, onConfirm }: { open: boolean; onOpenChange: (open: boolean) => void; onConfirm: () => void }) {
   return (
@@ -536,6 +537,8 @@ function EmailCardContent({
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const report = reportFailureTo(props.client)
+  const settings = useSettings(props.client)
+  const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? false
   const senderBlocked = isSenderBlockedSafe(summary, props.addressActions)
   const attachments = email?.attachments ?? []
   const recipientCount = email ? email.to.length + email.cc.length : summary.to.total
@@ -697,12 +700,14 @@ function EmailCardContent({
               <AttachmentList key={summary.id} mode={props.attachmentDisplay} position="bottom" client={props.client} emailId={summary.id} attachments={attachments} />
             )}
 
-            <CardQuickReplyBar
-              variant="pills"
-              recipientCount={recipientCount}
-              onRespond={onRespond}
-              editAsNew={editAsNew}
-            />
+            {showQuickReplyBar && (
+              <CardQuickReplyBar
+                variant="pills"
+                recipientCount={recipientCount}
+                onRespond={onRespond}
+                editAsNew={editAsNew}
+              />
+            )}
           </MessageCardSurface>
         </article>
       </div>
