@@ -1005,5 +1005,15 @@
   "folderTransferBackupPartialCancelled": "已取消备份；已完成的 {{count}} 封邮件保留在本地文件夹「{{name}}」",
   "folderTransferBackupOpenFolder": "打开备份文件夹",
   "folderTransferExportFailed": "导出文件夹失败",
-  "folderTransferBackupFailed": "备份文件夹失败"
+  "folderTransferBackupFailed": "备份文件夹失败",
+  "replied": "已回复",
+  "repliedTip": "你已回复此邮件",
+  "forwarded": "已转发",
+  "forwardedTip": "你已转发此邮件",
+  "repliedAndForwarded": "已回复并转发",
+  "repliedAndForwardedTip": "你已回复并转发此邮件",
+  "readerReplied": "你已回复此邮件",
+  "readerForwarded": "你已转发此邮件",
+  "readerRepliedAndForwarded": "你已回复并转发此邮件",
+  "readerViewConversation": "查看对话"
 }

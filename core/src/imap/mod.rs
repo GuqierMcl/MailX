@@ -342,17 +342,21 @@ pub(crate) struct WritableMailbox {
 }
 
 impl WritableMailbox {
-    /// Whether `flag` (e.g. `\\Flagged`) can be stored here. A server that
-    /// sends no `PERMANENTFLAGS` at all makes no promise, which reads as
-    /// "unknown" rather than "no".
+    /// Whether `flag` (e.g. `\\Flagged`, `\\Answered`, or a custom keyword like
+    /// `$Forwarded`) can be stored here. Per RFC 3501 section 7.1, `\\*` in
+    /// `PERMANENTFLAGS` permits creating keywords (non-system flags not
+    /// starting with `\\`), whereas system flags must appear explicitly.
+    /// A server that sends no `PERMANENTFLAGS` at all makes no promise, which
+    /// reads as "unknown" rather than "no".
     pub(crate) fn keeps(&self, flag: &str) -> Option<bool> {
         if self.permanent_flags.is_empty() {
             return None;
         }
+        let is_keyword = !flag.starts_with('\\');
         Some(
             self.permanent_flags
                 .iter()
-                .any(|kept| kept.eq_ignore_ascii_case(flag)),
+                .any(|kept| kept.eq_ignore_ascii_case(flag) || (is_keyword && kept == "\\*")),
         )
     }
 }
@@ -1296,7 +1300,7 @@ impl Session {
         validate_uids(&[uid])?;
         // Only the two flags this client manages are ever sent, and never built
         // from anything the server said.
-        if !matches!(flag, "\\Seen" | "\\Flagged") {
+        if !matches!(flag, "\\Seen" | "\\Flagged" | "\\Answered" | "$Forwarded") {
             return Err(ImapError::Protocol("unsupported flag".into()));
         }
         let command = format!(
@@ -1349,7 +1353,7 @@ impl Session {
         set: bool,
     ) -> Result<HashSet<u32>, ImapError> {
         let set_str = nonempty_uid_set(uids)?;
-        if !matches!(flag, "\\Seen" | "\\Flagged") {
+        if !matches!(flag, "\\Seen" | "\\Flagged" | "\\Answered" | "$Forwarded") {
             return Err(ImapError::Protocol("unsupported flag".into()));
         }
         let command = format!(

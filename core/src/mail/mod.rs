@@ -845,6 +845,12 @@ pub struct EmailSummary {
     pub received_at: String,
     pub is_read: bool,
     pub is_starred: bool,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_replied: bool,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_forwarded: bool,
     pub has_attachment: bool,
     pub body_state: BodyState,
     pub preview_state: PreviewState,
