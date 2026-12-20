@@ -321,7 +321,7 @@ describe('outbox items', () => {
     expect(screen.queryByRole('button', { name: '立即重试' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '撤销' }))
     await waitFor(() => expect(client.cancelOutbox).toHaveBeenCalledWith('out-1'))
-    await waitFor(() => expect(client.openComposer).toHaveBeenCalledWith('draft-1'))
+    await waitFor(() => expect(client.openComposer).toHaveBeenCalledWith('draft-1', false))
   })
 
   it('queued with a scheduled retry offers 立即重试', async () => {

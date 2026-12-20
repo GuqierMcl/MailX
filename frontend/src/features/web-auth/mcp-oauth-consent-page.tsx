@@ -4,6 +4,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import type { MailxClient } from '@/lib/mailx-client'
 import {
   fetchMcpOAuthAuthorizeContext,
   logoutWebSession,
@@ -13,13 +14,16 @@ import {
   type McpOAuthAuthorizeContext,
   type WebAuthUser,
 } from './auth-api'
+import { WebAuthControls } from './web-auth-controls'
 
 export function McpOAuthConsentPage({
   user,
   onLoggedOut,
+  client,
 }: {
   user: WebAuthUser
   onLoggedOut: () => void
+  client?: MailxClient
 }) {
   const { t } = useTranslation('settings')
   const [ctx, setCtx] = useState<McpOAuthAuthorizeContext | null>(null)
@@ -97,16 +101,27 @@ export function McpOAuthConsentPage({
   return (
     <div
       data-slot="mcp-oauth-consent"
-      className="flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground"
+      className="app-canvas relative flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground"
     >
+      <WebAuthControls client={client} />
       <div
         data-slot="mcp-oauth-card"
-        className="flex w-full max-w-md flex-col gap-5 rounded-xl border border-border bg-card p-6 shadow-sm"
+        className="flex w-full max-w-md flex-col gap-5 rounded-2xl bg-card p-6 shadow-sm ring-1 ring-foreground/10 sm:p-7"
       >
-        <div data-slot="mcp-oauth-brand" className="flex flex-col gap-1">
-          <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            MailX Cloud
-          </span>
+        <div data-slot="mcp-oauth-brand" className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <img
+              src={`${import.meta.env.BASE_URL}logo.svg`}
+              alt=""
+              width={22}
+              height={22}
+              draggable={false}
+              className="size-5.5 shrink-0 select-none"
+            />
+            <span className="text-xs font-semibold tracking-tight text-muted-foreground">
+              MailX
+            </span>
+          </div>
           <h1 className="text-lg font-semibold tracking-tight">{t('webMcpOAuthTitle')}</h1>
           {ctx && (
             <p className="text-xs text-muted-foreground">

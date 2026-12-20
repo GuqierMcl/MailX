@@ -35,6 +35,8 @@ export type MailSidebarProps = {
   onSelect: (mailbox: Mailbox) => void
   onOpenAccounts: (accountId?: string) => void
   onOpenSettings: () => void
+  /** Opens the Web-only Account & Security settings pane from the sidebar user menu. */
+  onOpenWebAccount?: () => void
   /** Shift-click passes `{ flip: true }`: this once, the other open mode. */
   onCompose: (intent?: OpenIntent) => void
   /** Unfinished drafts; the entry is always there. */

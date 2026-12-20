@@ -5,6 +5,7 @@ import { Cancel01Icon, SquareArrowUpRightIcon } from '@hugeicons/core-free-icons
 import type { Account } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Composer } from '@/features/composer/composer'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { InlineComposer } from './use-inline-composer'
 
@@ -23,7 +24,7 @@ export function InlineComposerPane({ client, accounts, inline, onAskAi }: {
 }) {
   useTranslation()
   const draft = inline.current
-  if (!draft) return null
+  if (!draft || draft.surface !== 'inline') return null
   return (
     <div
       key={draft.key}
@@ -36,14 +37,17 @@ export function InlineComposerPane({ client, accounts, inline, onAskAi }: {
         draftId={draft.draftId}
         accounts={accounts}
         controllerRef={inline.controllerRef}
+        initialScheduledAt={draft.initialScheduledAt ?? null}
         onSent={inline.close}
         onDiscarded={inline.close}
         onAskAi={onAskAi}
         headerActions={(
           <>
-            <IconButton label={t('mail:inlineComposePopOut')} onClick={() => void inline.popOut()}>
-              <HugeiconsIcon icon={SquareArrowUpRightIcon} />
-            </IconButton>
+            {supports('windowChrome') && (
+              <IconButton label={t('mail:inlineComposePopOut')} onClick={() => void inline.popOut()}>
+                <HugeiconsIcon icon={SquareArrowUpRightIcon} />
+              </IconButton>
+            )}
             <IconButton label={t('mail:inlineComposeClose')} onClick={() => void inline.leave()}>
               <HugeiconsIcon icon={Cancel01Icon} />
             </IconButton>

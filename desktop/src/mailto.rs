@@ -210,7 +210,10 @@ async fn process_urls(app: AppHandle, urls: Vec<String>) {
         return;
     };
     let compose_settings = state.compose_settings().unwrap_or_default();
-    if compose_settings.open_mode == ComposeOpenMode::Inline {
+    if matches!(
+        compose_settings.open_mode,
+        ComposeOpenMode::Inline | ComposeOpenMode::Floating
+    ) {
         for url in urls {
             crate::lifecycle::dispatch_mailto_to_main(&app, url);
         }

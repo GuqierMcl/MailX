@@ -48,7 +48,7 @@ import { canSend } from '@/features/accounts/account-status'
 import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateMailSettings, useUpdateProfiles } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
 import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
-import { isMac, onDesktopShell } from '@/lib/host'
+import { isMac, onDesktopShell, supports } from '@/lib/host'
 import { useControlProfileShortcuts, useProfileMenuCommands } from '@/features/app-menu/profile-commands'
 import { ProfileSwitcher } from './profile-switcher'
 import { profileSender, narrowAccountIds } from './profile-scope'
@@ -128,6 +128,8 @@ import { DraftDetail, DraftPlaceholder, OutboxDetail } from '@/features/outbox/c
 import { useComposeActions, useComposeEvents, useDrafts, useOutbox, type OpenIntent } from '@/features/outbox/use-compose'
 import { useInlineComposer } from '@/features/outbox/use-inline-composer'
 import { InlineComposerPane } from '@/features/outbox/inline-composer'
+import { FloatingComposer } from '@/features/outbox/floating-composer'
+import { subscribeWebComposerOpen } from '@/lib/http-client'
 import { clearRemovedAccount } from './account-removal'
 import { useDesktopActions } from '@/features/lifecycle/use-desktop-actions'
 import { invokeAppMenuCommand, menuModalSelector, useAppMenuCommands } from '@/features/app-menu/commands'
@@ -452,11 +454,23 @@ export function Workbench({ client }: { client: MailxClient }) {
     onContinue: (draftId) => void composeActions.current?.openDraft(draftId),
   })
   const leaveInline = inline.leave
-  // Navigating away from the inline composer saves it first (`leave`). The list and
-  // sidebar answer at once; the composer stays on screen until its draft is written,
-  // and stays put if that fails. The Now page has no reader, so it waits for the save.
+  useEffect(() => {
+    if (supports('windowChrome')) return
+    return subscribeWebComposerOpen(({ draftId, fresh, scheduledAt }) => {
+      if (inline.draftId() === draftId) {
+        if (inline.surface() === 'floating') inline.reveal()
+        else void inline.switchSurface('floating')
+        return
+      }
+      void inline.leave().then((ok) => {
+        if (ok) inline.show(draftId, fresh, 'floating', scheduledAt ?? null)
+      })
+    })
+  }, [inline])
+  // Navigating away from the reading-pane inline composer saves it first (`leave`).
+  // A floating composer stays open across emails, folders, Now and Contacts.
   const showMailbox = useCallback((next: Mailbox) => {
-    if (inline.draftId() === null) return switchMailbox(next)
+    if (inline.surface() !== 'inline') return switchMailbox(next)
     if (next.kind === 'now' || next.kind === 'contacts') {
       void leaveInline().then((ok) => { if (ok) switchMailbox(next) })
       return
@@ -464,7 +478,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     void leaveInline()
     switchMailbox(next)
   }, [inline, leaveInline, switchMailbox])
-  const leaveInlineFor = useCallback(() => { if (inline.draftId() !== null) void leaveInline() }, [inline, leaveInline])
+  const leaveInlineFor = useCallback(() => { if (inline.surface() === 'inline') void leaveInline() }, [inline, leaveInline])
   const scopedOutboxCount = mailbox.kind === 'outbox' && mailbox.accountId ? (outboxCountsByAccount[mailbox.accountId] ?? 0) : outboxCount
   const outboxGone = mailbox.kind === 'outbox' && outbox.isSuccess && scopedOutboxCount === 0
   const selectOutboxItem = useCallback((outboxId: string, accountId: string) => {
@@ -635,7 +649,9 @@ export function Workbench({ client }: { client: MailxClient }) {
   const explicitLocalFolder = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
   const workspaceAccountIds = explicitLocalFolder ? null : profileAccountIds
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
-  const inlineShown = inline.current !== null && !nowPage && mailbox.kind !== 'contacts'
+  const inlineSurface = inline.current?.surface === 'inline'
+  const floatingShown = inline.current?.surface === 'floating'
+  const inlineShown = inlineSurface && !nowPage && mailbox.kind !== 'contacts'
   const underlyingSourceIdentity = JSON.stringify([
     activeProfileId,
     serverArchive ? serverFolders.map(({ id }) => id).sort() : null,
@@ -2460,8 +2476,9 @@ export function Workbench({ client }: { client: MailxClient }) {
   // What the next message to the assistant is about: the draft being written, the emails picked in
   // the list, the draft previewed, or the email open in the reader (ai-chat-ui.md 5.1).
   const draftSubject = (id: string) => drafts.data?.find((draft) => draft.id === id)?.subject.trim() || t('mail:noSubject')
-  const assistantView: AssistantView | null = inlineShown && inline.current
-    ? { context: { type: 'draft', draftId: inline.current.draftId }, label: draftSubject(inline.current.draftId) }
+  const activeComposerDraft = (inlineShown || (floatingShown && !inline.minimized)) ? inline.current : null
+  const assistantView: AssistantView | null = activeComposerDraft
+    ? { context: { type: 'draft', draftId: activeComposerDraft.draftId }, label: draftSubject(activeComposerDraft.draftId) }
     : selecting && selection.items.length > 0
       ? { context: { type: 'emails', emailIds: selection.items.slice(0, 20).map((item) => item.id) }, label: t('ai:island.selected', { count: selection.items.length }) }
       : activeMailbox.kind === 'drafts'
@@ -2469,8 +2486,8 @@ export function Workbench({ client }: { client: MailxClient }) {
         : mailView && opened && !readerHidden
           ? { context: { type: 'email', emailId: opened.id }, label: body.email?.summary.subject.trim() || t('mail:noSubject') }
           : null
-  // The inline composer has its own AI button and the capsule would cover its attachments, so it steps aside.
-  const capsuleShown = assistant.usable && !nowPage && activeMailbox.kind !== 'contacts' && !assistantShown && layoutReady && !inlineShown
+  // The inline and floating composers have their own AI button and sit at the bottom-right, so the capsule steps aside.
+  const capsuleShown = assistant.usable && !nowPage && activeMailbox.kind !== 'contacts' && !assistantShown && layoutReady && !inlineShown && !floatingShown
   // What the capsule's suggestions may name: the sender of the open email, else of the newest unread one listed.
   const capsuleFacts = {
     sender: assistantView?.context.type === 'email'
@@ -2541,6 +2558,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onSelect: selectMailbox,
     onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),
     onOpenSettings: () => setSettings({ section: 'general' }),
+    onOpenWebAccount: () => setSettings({ section: 'webAccount' }),
     onCompose: (intent?: OpenIntent) => void compose.compose(intent),
     draftCount,
     draftCountsByAccount,
@@ -3258,6 +3276,12 @@ export function Workbench({ client }: { client: MailxClient }) {
       </DragOverlay>
       </DragDropProvider>
       </MailDndContext.Provider>
+      <FloatingComposer
+        client={client}
+        accounts={displayAccounts}
+        inline={inline}
+        onAskAi={assistant.usable ? () => { inline.setMinimized(false); openAssistant() } : undefined}
+      />
       {dialog}
       </ContactDirectoryProvider>
       </AvatarSourceProvider>
