@@ -203,7 +203,11 @@
     "noOutboxDescription": "正在发送、定时发送、发送失败或需要确认的邮件会出现在这里。",
     "scheduledAt": "定时 · {{date}}",
     "noRecipients": "（无收件人）",
-    "noSubject": "（无主题）"
+    "noSubject": "（无主题）",
+    "selectionActions": "所选草稿的操作",
+    "deleteDraftsTitle_other": "删除 {{count}} 份草稿？",
+    "deleteDraftsDescription": "选中的草稿会从这台电脑上删除，无法恢复。",
+    "deleteDraftsFailed_other": "有 {{count}} 份草稿未能删除"
   },
   "detail": {
     "actions": "操作",

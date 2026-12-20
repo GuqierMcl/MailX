@@ -2893,6 +2893,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 listDividers={listDividers}
                 mailboxLabel={mailboxLabel}
                 onSelect={(id) => { leaveInlineFor(); setDraftChoice(id); if (readerCollapsed) setReaderCollapsed(false) }}
+                client={client}
               />
             ) : activeMailbox.kind === 'outbox' ? (
               <OutboxList

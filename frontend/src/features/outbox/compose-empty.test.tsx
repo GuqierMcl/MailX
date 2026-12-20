@@ -1,5 +1,5 @@
 import type { DraftSummary, OutboxItem } from '@/generated/accounts'
-import { exampleAccount } from '@/features/accounts/test-fixtures'
+import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { render, screen } from '@/test/render'
 import { describe, expect, it } from 'vitest'
 import { DraftPlaceholder, OutboxPlaceholder } from './compose-details'
@@ -15,7 +15,7 @@ function fillsPane(node: HTMLElement) {
 
 describe('empty states fill their pane', () => {
   it('keeps the 草稿 title above a centred empty state', () => {
-    render(<DraftList drafts={[]} loading={false} error={null} accounts={[]} selectedId={null} onSelect={() => undefined} />)
+    render(<DraftList client={testClient()} drafts={[]} loading={false} error={null} accounts={[]} selectedId={null} onSelect={() => undefined} />)
     expect(screen.getByRole('heading', { name: '草稿' })).toBeInTheDocument()
     fillsPane(screen.getByText('没有草稿'))
   })
@@ -27,7 +27,7 @@ describe('empty states fill their pane', () => {
   })
 
   it('keeps the title above a load error', () => {
-    render(<DraftList drafts={undefined} loading={false} error="坏了" accounts={[]} selectedId={null} onSelect={() => undefined} />)
+    render(<DraftList client={testClient()} drafts={undefined} loading={false} error="坏了" accounts={[]} selectedId={null} onSelect={() => undefined} />)
     expect(screen.getByRole('heading', { name: '草稿' })).toBeInTheDocument()
     fillsPane(screen.getByText('无法加载草稿'))
   })
@@ -85,7 +85,7 @@ describe('compose lists follow list density', () => {
     ['comfortable', 'gap-2', 'py-3'],
   ] as const)('applies %s spacing to DraftList and OutboxList', (listDensity, listGap, rowPadding) => {
     const { rerender } = render(
-      <DraftList drafts={[draft]} loading={false} error={null} accounts={null} selectedId={null} listDensity={listDensity} onSelect={() => undefined} />,
+      <DraftList client={testClient()} drafts={[draft]} loading={false} error={null} accounts={null} selectedId={null} listDensity={listDensity} onSelect={() => undefined} />,
     )
     expect(screen.getByRole('list', { name: '草稿列表' })).toHaveClass(listGap)
     expect(screen.getByRole('listitem')).toHaveAttribute('data-density', listDensity)
@@ -102,13 +102,13 @@ describe('compose lists follow list density', () => {
   it('shows account ownership in DraftList and OutboxList across name, bar, and icon modes', () => {
     const account = exampleAccount({ id: 'acc-1', displayName: '工作邮箱', emailAddress: 'work@example.com', color: '#2563eb' })
     const { container, rerender } = render(
-      <DraftList drafts={[draft]} loading={false} error={null} accounts={[account]} selectedId={null} mailboxLabel="name" onSelect={() => undefined} />,
+      <DraftList client={testClient()} drafts={[draft]} loading={false} error={null} accounts={[account]} selectedId={null} mailboxLabel="name" onSelect={() => undefined} />,
     )
     expect(container.querySelector('[data-slot="account-tag"]')).toHaveStyle({ '--account-color': '#2563eb' })
     expect(screen.getByText('工作邮箱')).toBeInTheDocument()
 
     rerender(
-      <DraftList drafts={[draft]} loading={false} error={null} accounts={[account]} selectedId={null} mailboxLabel="bar" onSelect={() => undefined} />,
+      <DraftList client={testClient()} drafts={[draft]} loading={false} error={null} accounts={[account]} selectedId={null} mailboxLabel="bar" onSelect={() => undefined} />,
     )
     expect(container.querySelector('[data-slot="mailbox-bar"]')).toHaveStyle({ '--account-color': '#2563eb' })
     expect(screen.getByText('所属邮箱：工作邮箱 <work@example.com>')).toHaveClass('sr-only')
@@ -125,12 +125,12 @@ describe('compose lists follow list density', () => {
     const dividers = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="mail-list-divider"]'))
 
     const { rerender } = render(
-      <DraftList drafts={drafts} loading={false} error={null} accounts={null} selectedId={null} onSelect={() => undefined} />,
+      <DraftList client={testClient()} drafts={drafts} loading={false} error={null} accounts={null} selectedId={null} onSelect={() => undefined} />,
     )
     expect(dividers()).toHaveLength(0)
 
     rerender(
-      <DraftList drafts={drafts} loading={false} error={null} accounts={null} selectedId="draft-1" listDensity="comfortable" listDividers onSelect={() => undefined} />,
+      <DraftList client={testClient()} drafts={drafts} loading={false} error={null} accounts={null} selectedId="draft-1" listDensity="comfortable" listDividers onSelect={() => undefined} />,
     )
     expect(screen.getByRole('list', { name: '草稿列表' })).toHaveClass('gap-2')
     expect(dividers()).toHaveLength(2)

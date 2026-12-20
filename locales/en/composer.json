@@ -207,7 +207,13 @@
     "noOutboxDescription": "Messages being sent, scheduled sends, failed sends, and messages needing confirmation appear here.",
     "scheduledAt": "Scheduled · {{date}}",
     "noRecipients": "(No recipients)",
-    "noSubject": "(No subject)"
+    "noSubject": "(No subject)",
+    "selectionActions": "Actions for selected drafts",
+    "deleteDraftsTitle_one": "Delete this draft?",
+    "deleteDraftsTitle_other": "Delete {{count}} drafts?",
+    "deleteDraftsDescription": "The selected drafts will be permanently deleted from this computer.",
+    "deleteDraftsFailed_one": "1 draft couldn’t be deleted",
+    "deleteDraftsFailed_other": "{{count}} drafts couldn’t be deleted"
   },
   "detail": {
     "actions": "Actions",
