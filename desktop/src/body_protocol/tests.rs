@@ -1484,6 +1484,29 @@ async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css()
     assert!(auto_html.contains("color:blue"));
 }
 
+#[test]
+fn autosize_reported_height_adds_document_box_chrome_once() {
+    // Message CSS often pads the real `body`. The root's own box misses that
+    // padding and `html.scrollHeight` only reveals it while the frame is too
+    // short, so the report used to depend on the frame's current height and
+    // flip-flop with the reading pane scrollbar. The box chrome is added once
+    // for scaled and unscaled roots alike; the scroll fallback stays a maximum
+    // on top of it because `scrollHeight` already includes that chrome.
+    assert!(AUTOSIZE_SCRIPT.contains(
+        "h+=boxChrome(b,viewW)+boxChrome(de,viewW);if(scaledNatW===0&&de.scrollHeight>de.clientHeight)h=Math.max(h,de.scrollHeight);"
+    ));
+    assert_eq!(AUTOSIZE_SCRIPT.matches("boxChrome(b,viewW)").count(), 1);
+    assert_eq!(AUTOSIZE_SCRIPT.matches("boxChrome(de,viewW)").count(), 1);
+    // Vertical box only, from computed styles; percentages resolve against
+    // the viewport width and anything but a positive length contributes zero.
+    assert!(AUTOSIZE_SCRIPT.contains(
+        "return v('marginTop')+v('borderTopWidth')+v('paddingTop')+v('paddingBottom')+v('borderBottomWidth')+v('marginBottom');"
+    ));
+    assert!(AUTOSIZE_SCRIPT.contains("getCompStyle.call(window,el)"));
+    assert!(AUTOSIZE_SCRIPT.contains("return s.indexOf('%')>0?n*baseW/100:n;"));
+    assert!(AUTOSIZE_SCRIPT.contains("if(!(n>0))return 0;"));
+}
+
 #[tokio::test]
 async fn resolve_link_returns_real_url_only_for_active_bound_documents() {
     let (_directory, core, ids, _db) = fixture();
