@@ -4,7 +4,7 @@
 
 ## 宿主生命周期与租户隔离
 
-`mailx-server serve` 先校验配置和主密钥，再初始化认证库、租户管理器和两个 Axum 监听器。主监听器提供静态工作台、`/api/v1`、SSE 事件和可选的远程 MCP。健康和就绪探针位于主监听器。进程关闭时停止接收新连接，排空租户运行时。
+`mailx-server serve` 先校验配置和主密钥，再初始化认证库、租户管理器和两个 Axum 监听器。主监听器提供静态工作台（对 `index.html`、`/oauth/authorize` 及 SPA 回退 HTML 返回 `Cache-Control: no-cache`，对带内容指纹的 `/assets/*` 返回 `public, max-age=31536000, immutable`，对其余根级静态图标与 manifest 返回 `public, max-age=3600, stale-while-revalidate=86400`）、`/api/v1`、SSE 事件和可选的远程 MCP。健康和就绪探针位于主监听器。进程关闭时停止接收新连接，排空租户运行时。
 
 认证数据库位于 `/data/auth/mailx-auth.sqlite3`，保存 Web 用户、会话和 MCP 授权记录。经认证的用户 ID 决定 `/data/users/<UUID>/` 下的租户目录，目录边界校验拒绝路径穿越和越界符号链接。每个租户独占自己的 SQLite、附件、设置、凭证库、同步与发送队列、事件和正文令牌。服务按需初始化租户，限制同时活跃的运行时数，回收满足条件的空闲运行时。当前部署使用单实例和本地磁盘。
 
