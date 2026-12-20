@@ -531,12 +531,6 @@ impl Storage {
         main_list_only: bool,
         badge_only: bool,
     ) -> Result<Vec<Folder>, AppError> {
-        let backend = self.account_backend(account_id).ok().map(|row| row.backend);
-        let imap_host = if backend == Some(MailBackend::ImapSmtp) {
-            imap_host_for_account(&self.db, account_id)?
-        } else {
-            None
-        };
         let mut query = self.db.prepare_cached(
             "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
              (f.selectable = 1 AND (f.origin = 'local' OR f.synced_at <> '')),
@@ -565,86 +559,100 @@ impl Storage {
                AND (NOT ?2 OR (f.role = 'inbox' AND f.selectable = 1 AND f.unread_count > 0
                     AND (f.origin = 'local' OR f.synced_at <> '')))",
         )?;
-        let rows: Vec<(Folder, String)> = query
-            .query_map(params![account_id, badge_only], |row| {
-                let role = role_from_text(&row.get::<_, String>(3)?);
-                let selectable: bool = row.get(4)?;
-                let origin = FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
-                    .unwrap_or(FolderOrigin::Remote);
-                let remote_name: String = row.get(10)?;
-                let delimiter: Option<String> = row.get(11)?;
-                let attributes_json: String = row.get(12)?;
-                let role_overridden: bool = row.get(13)?;
-                let detected_role = role_from_text(&row.get::<_, String>(14)?);
-                let raw_pinned_position: Option<u32> = row.get(15)?;
-                let raw_pinned_alias: Option<String> = row.get(16)?;
-                let raw_hidden: bool = row.get(17)?;
-                let raw_sync_paused: bool = row.get(18)?;
-                let sort_order: Option<u32> = row.get(19)?;
-                let raw_keep_offline: bool = row.get(20)?;
-                let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
-                    compute_folder_flags(
-                        backend,
-                        origin,
-                        role,
-                        detected_role,
-                        &remote_name,
-                        delimiter.as_deref(),
-                        &attributes_json,
-                        imap_host.as_deref(),
-                    );
-                let pinned_position = if selectable {
-                    raw_pinned_position
-                } else {
-                    None
-                };
-                let pinned_alias = if pinned_position.is_some() {
-                    raw_pinned_alias
-                } else {
-                    None
-                };
-                let hidden = role != FolderRole::Inbox && raw_hidden;
-                let sync_paused = origin == FolderOrigin::Remote
-                    && selectable
-                    && role != FolderRole::Inbox
-                    && !on_demand_sync
-                    && raw_sync_paused;
-                let keep_offline = origin == FolderOrigin::Remote
-                    && selectable
-                    && !on_demand_sync
-                    && raw_keep_offline;
-                Ok((
-                    Folder {
-                        id: row.get(0)?,
-                        account_id: account_id.to_owned(),
-                        parent_id: row.get(1)?,
-                        name: row.get(2)?,
-                        role,
-                        selectable,
-                        unread_count: row.get(5)?,
-                        total_count: row.get(6)?,
-                        counts_known: row.get(7)?,
-                        archived_count: 0,
-                        archived_unread_count: 0,
-                        snoozed_count: None,
-                        snoozed_unread_count: None,
-                        origin,
-                        no_inferiors,
-                        system_protected,
-                        virtual_summary,
-                        on_demand_sync,
-                        role_overridden,
-                        pinned_position,
-                        pinned_alias,
-                        hidden,
-                        sync_paused,
-                        keep_offline,
-                        sort_order,
-                    },
-                    row.get(8)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
+        let mut backend_host: Option<(Option<MailBackend>, Option<String>)> = None;
+        let mut raw_rows = query.query(params![account_id, badge_only])?;
+        let mut rows: Vec<(Folder, String)> = Vec::new();
+        while let Some(row) = raw_rows.next()? {
+            let (backend, imap_host) = match &backend_host {
+                Some((backend, host)) => (*backend, host.as_deref()),
+                None => {
+                    let backend = self.account_backend(account_id).ok().map(|row| row.backend);
+                    let host = if backend == Some(MailBackend::ImapSmtp) {
+                        imap_host_for_account(&self.db, account_id)?
+                    } else {
+                        None
+                    };
+                    let (_, host_ref) = backend_host.insert((backend, host));
+                    (backend, host_ref.as_deref())
+                }
+            };
+            let role = role_from_text(&row.get::<_, String>(3)?);
+            let selectable: bool = row.get(4)?;
+            let origin = FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
+                .unwrap_or(FolderOrigin::Remote);
+            let remote_name: String = row.get(10)?;
+            let delimiter: Option<String> = row.get(11)?;
+            let attributes_json: String = row.get(12)?;
+            let role_overridden: bool = row.get(13)?;
+            let detected_role = role_from_text(&row.get::<_, String>(14)?);
+            let raw_pinned_position: Option<u32> = row.get(15)?;
+            let raw_pinned_alias: Option<String> = row.get(16)?;
+            let raw_hidden: bool = row.get(17)?;
+            let raw_sync_paused: bool = row.get(18)?;
+            let sort_order: Option<u32> = row.get(19)?;
+            let raw_keep_offline: bool = row.get(20)?;
+            let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
+                compute_folder_flags(
+                    backend,
+                    origin,
+                    role,
+                    detected_role,
+                    &remote_name,
+                    delimiter.as_deref(),
+                    &attributes_json,
+                    imap_host,
+                );
+            let pinned_position = if selectable {
+                raw_pinned_position
+            } else {
+                None
+            };
+            let pinned_alias = if pinned_position.is_some() {
+                raw_pinned_alias
+            } else {
+                None
+            };
+            let hidden = role != FolderRole::Inbox && raw_hidden;
+            let sync_paused = origin == FolderOrigin::Remote
+                && selectable
+                && role != FolderRole::Inbox
+                && !on_demand_sync
+                && raw_sync_paused;
+            let keep_offline =
+                origin == FolderOrigin::Remote && selectable && !on_demand_sync && raw_keep_offline;
+            rows.push((
+                Folder {
+                    id: row.get(0)?,
+                    account_id: account_id.to_owned(),
+                    parent_id: row.get(1)?,
+                    name: row.get(2)?,
+                    role,
+                    selectable,
+                    unread_count: row.get(5)?,
+                    total_count: row.get(6)?,
+                    counts_known: row.get(7)?,
+                    archived_count: 0,
+                    archived_unread_count: 0,
+                    snoozed_count: None,
+                    snoozed_unread_count: None,
+                    origin,
+                    no_inferiors,
+                    system_protected,
+                    virtual_summary,
+                    on_demand_sync,
+                    role_overridden,
+                    pinned_position,
+                    pinned_alias,
+                    hidden,
+                    sync_paused,
+                    keep_offline,
+                    sort_order,
+                },
+                row.get(8)?,
+            ));
+        }
+        drop(raw_rows);
+        drop(query);
         // All subsequent adjustments only subtract from the stored unread count.
         if rows.is_empty() {
             return Ok(Vec::new());
@@ -750,7 +758,7 @@ impl Storage {
         };
         let code_cutoff = main_list_only.then(verification_code_cutoff);
         let mut folded_unread_stmt = if main_list_only {
-            Some(self.db.prepare(&format!(
+            Some(self.db.prepare_cached(&format!(
                 "SELECT COUNT(*)
                  FROM messages m
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id

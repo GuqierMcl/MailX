@@ -21,11 +21,37 @@ pub(crate) struct SyncUpdates {
     accounts: std::sync::Mutex<std::collections::HashMap<String, Revision>>,
 }
 
-#[derive(PartialEq)]
 struct Revision {
     generation: u32,
+    sequence: u32,
     listing: u32,
-    folders: Vec<u32>,
+    folders: Vec<(String, u32)>,
+}
+
+impl Revision {
+    fn from_sync(sync: &mailx_core::AccountSyncState) -> Self {
+        Self {
+            generation: sync.generation,
+            sequence: sync.sequence,
+            listing: sync.folder_revision,
+            folders: sync
+                .folders
+                .iter()
+                .map(|f| (f.folder_id.clone(), f.data_revision))
+                .collect(),
+        }
+    }
+
+    fn matches(&self, sync: &mailx_core::AccountSyncState) -> bool {
+        self.generation == sync.generation
+            && self.listing == sync.folder_revision
+            && self.folders.len() == sync.folders.len()
+            && self
+                .folders
+                .iter()
+                .zip(&sync.folders)
+                .all(|((id, rev), f)| id == &f.folder_id && *rev == f.data_revision)
+    }
 }
 
 impl SyncUpdates {
@@ -33,15 +59,19 @@ impl SyncUpdates {
         let Ok(mut accounts) = self.accounts.lock() else {
             return true;
         };
-        let revision = Revision {
-            generation: sync.generation,
-            listing: sync.folder_revision,
-            folders: sync.folders.iter().map(|f| f.data_revision).collect(),
-        };
-        if accounts.get(&sync.account_id) == Some(&revision) {
-            return sync.phase != mailx_core::SyncPhase::Syncing;
+        if let Some(previous) = accounts.get_mut(&sync.account_id) {
+            // Reject stale out-of-order deliveries within the same worker generation.
+            if sync.generation == previous.generation && sync.sequence < previous.sequence {
+                return false;
+            }
+            if previous.matches(sync) {
+                previous.sequence = sync.sequence;
+                return sync.phase != mailx_core::SyncPhase::Syncing;
+            }
+            *previous = Revision::from_sync(sync);
+            return true;
         }
-        accounts.insert(sync.account_id.clone(), revision);
+        accounts.insert(sync.account_id.clone(), Revision::from_sync(sync));
         true
     }
 
@@ -410,11 +440,22 @@ mod tests {
         sync.sequence += 1;
         sync.folders[0].phase = FolderSyncPhase::Syncing;
         assert!(!updates.needs_refresh(&sync));
+        // Out-of-order older snapshots in the same generation are ignored.
+        let mut stale = sync.clone();
+        stale.sequence = 1;
+        stale.folders[0].data_revision = 99;
+        assert!(!updates.needs_refresh(&stale));
         sync.folders[0].data_revision += 1;
+        assert!(updates.needs_refresh(&sync));
+        // A different folder id with the same data_revision still refreshes.
+        sync.sequence += 1;
+        sync.folders[0].folder_id = "inbox-v2".into();
         assert!(updates.needs_refresh(&sync));
         sync.folder_revision += 1;
         assert!(updates.needs_refresh(&sync));
+        // New generation resets sequence to 1 and must still refresh.
         sync.generation += 1;
+        sync.sequence = 1;
         assert!(updates.needs_refresh(&sync));
         updates.retire("a");
         assert!(updates.needs_refresh(&sync));
