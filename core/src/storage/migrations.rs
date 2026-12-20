@@ -509,6 +509,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["message_deletions"],
         sql: include_str!("migrations/0075_deletion_trash_copy.sql"),
     },
+    Migration {
+        version: 76,
+        description: "retry IMAP message bodies previously rejected as too large",
+        required_tables: &["accounts", "messages"],
+        sql: include_str!("migrations/0076_retry_oversize_bodies.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1182,7 +1188,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -2098,7 +2104,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            75
+            76
         );
     }
 
@@ -2325,7 +2331,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2525,7 +2531,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(66)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         db.execute(
             "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
@@ -2570,7 +2576,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2639,7 +2645,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -2682,7 +2688,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -2706,7 +2712,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -2723,7 +2729,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(64)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         for table in [
             "e2ee_sync_state",
             "e2ee_sync_records",
@@ -2753,7 +2759,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         let preserved: (String, String, Option<String>, Option<String>, String) = db
             .query_row(
                 "SELECT address, sender_name_key, sender_name, custom_name, created_at
@@ -2840,7 +2846,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
 
         let direct_route: (u32, String) = db
             .query_row(
@@ -2943,7 +2949,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(69)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         let (not_null, default): (bool, String) = db
             .query_row(
                 "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
@@ -3050,7 +3056,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         db.execute(
             "INSERT INTO folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)
              VALUES ('f-72', 0, 'Tech', 1, 1, 2, '2026-12-16T00:00:00.000Z')",
@@ -3076,6 +3082,68 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remaining, 0);
+        // Re-applying migrations on an up-to-date schema is idempotent.
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn retry_oversize_bodies_migration_clears_only_imap_too_large_failures() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(74)).unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id,
+                 created_at, updated_at, protocol_kind, mail_backend)
+             VALUES ('acct-imap', 1, 'IMAP', 'a@example.test', 'src-imap', 't', 't', 'imapSmtp', 'imapSmtp'),
+                    ('acct-ews', 1, 'EWS', 'b@example.test', 'src-ews', 't', 't', 'ews', 'ews');
+             INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role, selectable,
+                 attributes, unread_count, total_count, synced_at, origin, detected_role)
+             VALUES ('f-imap', 'acct-imap', 'src-imap', 'INBOX', 'INBOX', 'inbox', 1,
+                 '[]', 0, 0, 't', 'remote', 'inbox'),
+                    ('f-ews', 'acct-ews', 'src-ews', 'INBOX', 'INBOX', 'inbox', 1,
+                 '[]', 0, 0, 't', 'remote', 'inbox');
+             INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 body_state, body_failure)
+             VALUES ('imap-too-large', 'acct-imap', 'src-imap', 'f-imap', 7, 1, 's', 'x@example.test',
+                 '[]', '[]', '[]', 't', 0, 0, '[]', 0, 'present', 't', 'failed', 'tooLarge'),
+                ('imap-corrupt', 'acct-imap', 'src-imap', 'f-imap', 7, 2, 's', 'x@example.test',
+                 '[]', '[]', '[]', 't', 0, 0, '[]', 0, 'present', 't', 'failed', 'corrupt'),
+                ('imap-network', 'acct-imap', 'src-imap', 'f-imap', 7, 3, 's', 'x@example.test',
+                 '[]', '[]', '[]', 't', 0, 0, '[]', 0, 'present', 't', 'failed', 'network'),
+                ('ews-too-large', 'acct-ews', 'src-ews', 'f-ews', 7, 1, 's', 'x@example.test',
+                 '[]', '[]', '[]', 't', 0, 0, '[]', 0, 'present', 't', 'failed', 'tooLarge');",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+
+        let state_of = |id: &str| -> (String, Option<String>) {
+            db.query_row(
+                "SELECT body_state, body_failure FROM messages WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+        };
+        // IMAP reads an oversize message through its partial plan, so the old
+        // terminal marker is cleared and the reader retries it on demand.
+        assert_eq!(state_of("imap-too-large"), ("missing".into(), None));
+        // Everything else is left exactly as it was.
+        assert_eq!(
+            state_of("imap-corrupt"),
+            ("failed".into(), Some("corrupt".into()))
+        );
+        assert_eq!(
+            state_of("imap-network"),
+            ("failed".into(), Some("network".into()))
+        );
+        assert_eq!(
+            state_of("ews-too-large"),
+            ("failed".into(), Some("tooLarge".into()))
+        );
+
         // Re-applying migrations on an up-to-date schema is idempotent.
         apply(&mut db, MIGRATIONS).unwrap();
     }
@@ -3110,7 +3178,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
 
         // keep_offline defaults to 0, accepts 1, and rejects other values.
         db.execute(
@@ -3192,7 +3260,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
 
         // Default local address book is seeded.
         let book_kind: String = db
@@ -3298,7 +3366,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 76);
         let (trash_copy, attempts): (i64, i64) = db
             .query_row(
                 "SELECT trash_copy, attempts FROM message_deletions WHERE message_id = 'm-73'",

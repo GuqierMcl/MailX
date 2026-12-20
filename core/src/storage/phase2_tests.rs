@@ -472,7 +472,7 @@ async fn offline_state_truth_table_and_authoritative_corrupt_protection_prevent_
         service.get_email(&m2).unwrap().summary.offline_state,
         OfflineState::HeadersOnly
     );
-    for non_retryable in ["tooLarge", "corrupt", "stale"] {
+    for non_retryable in ["corrupt", "stale"] {
         db.execute(
             "UPDATE messages SET body_state = 'failed', body_failure = ?2 WHERE id = ?1",
             params![m2, non_retryable],
@@ -487,6 +487,27 @@ async fn offline_state_truth_table_and_authoritative_corrupt_protection_prevent_
         assert!(!service.body_can_fetch_remote(&id2).unwrap());
         assert!(!service.body_begin(&id2).unwrap());
     }
+    // IMAP reads a message above the whole-message bound through its
+    // BODYSTRUCTURE partial plan, so `tooLarge` stays open to an on-demand
+    // reading attempt even though no complete offline body is available.
+    db.execute(
+        "UPDATE messages SET body_state = 'failed', body_failure = 'tooLarge' WHERE id = ?1",
+        [&m2],
+    )
+    .unwrap();
+    assert_eq!(
+        service.get_email(&m2).unwrap().summary.offline_state,
+        OfflineState::BodyUnavailable
+    );
+    let id2 = service.body_identity(&m2).unwrap();
+    assert!(service.body_can_fetch_remote(&id2).unwrap());
+    assert!(service.body_begin(&id2).unwrap());
+    // Back to a terminal failure for the network-quiet check further down.
+    db.execute(
+        "UPDATE messages SET body_state = 'failed', body_failure = 'stale' WHERE id = ?1",
+        [&m2],
+    )
+    .unwrap();
 
     // m3: `detached` with `missing` -> `BodyUnavailable`; `local_only` with `missing`
     //     -> `BodyUnavailable` + `DiagnosticEvent::LocalBodyUnavailable`.

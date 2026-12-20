@@ -1185,10 +1185,17 @@ fn register(
     }
     let warm_only = mode == ReadMode::Neighbor;
     let force_reload = mode == ReadMode::ForceReload;
-    let force_full = matches!(
-        mode,
-        ReadMode::Full | ReadMode::ForceReload | ReadMode::Offline { .. }
-    );
+    // Above the whole-message bound a complete MIME download can never
+    // succeed. An explicit reload then keeps the reading strategy
+    // (BODYSTRUCTURE partial plan) instead of forcing an impossible transfer.
+    let oversize = identity
+        .size
+        .is_some_and(|size| size > MAX_MESSAGE_BYTES as u64);
+    let force_full = match mode {
+        ReadMode::Full | ReadMode::Offline { .. } => true,
+        ReadMode::ForceReload => !oversize,
+        _ => false,
+    };
     if prefetch {
         if !flights.offline_window.is_enabled()
             || flights.messages.values().any(|flight| {
@@ -1727,11 +1734,16 @@ async fn run(
             Err(error) => FlightOutcome::Err(error),
         };
     }
-    if token
+    // A message above the whole-message bound cannot be downloaded in one
+    // piece. A complete download (`force_full`) stops here, while the reading
+    // path keeps going: IMAP reads it through its BODYSTRUCTURE partial plan,
+    // and the complete fallback refuses the oversize size before any transfer.
+    // EWS and Graph only return the complete MIME, so they still stop below.
+    let oversize = token
         .identity
         .size
-        .is_some_and(|size| size > MAX_MESSAGE_BYTES as u64)
-    {
+        .is_some_and(|size| size > MAX_MESSAGE_BYTES as u64);
+    if oversize && token.force_full {
         return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics).await;
     }
     enum DirectReadPlan {
@@ -1768,6 +1780,9 @@ async fn run(
     let mut progress = ProgressReporter::new(&shared, &token);
     let fetched = match direct {
         Ok(DirectReadPlan::Ews(plan, item)) => {
+            if oversize {
+                return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics).await;
+            }
             let limit = if token.prefetch {
                 PREFETCH_MAX_BYTES
             } else {
@@ -1798,6 +1813,9 @@ async fn run(
             result.map(|raw| raw.map(complete_body))
         }
         Ok(DirectReadPlan::Graph(plan, item)) => {
+            if oversize {
+                return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics).await;
+            }
             let limit = if token.prefetch {
                 PREFETCH_MAX_BYTES
             } else {

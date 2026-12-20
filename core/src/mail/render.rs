@@ -53,6 +53,12 @@ pub const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_MIME_DEPTH: usize = 30;
 pub const MAX_INLINE_IMAGE_BYTES: usize = 50 * 1024 * 1024;
 pub const MAX_DATA_IMAGE_URL_BYTES: usize = 4 * 1024 * 1024;
+/// Upper bound on the size estimate a deferred attachment stub may carry. The
+/// estimate comes from `BODYSTRUCTURE` octets through a synthetic header, so a
+/// message could claim any value; it sits well above the whole-message bound
+/// because the stub exists precisely for attachments that cannot be downloaded
+/// whole.
+const MAX_DEFERRED_ATTACHMENT_ESTIMATE: u64 = 16 * 1024 * 1024 * 1024;
 
 /// Deliberately no Debug/Serialize: message contents are not diagnostics or IPC.
 #[derive(Clone, PartialEq, Eq)]
@@ -185,7 +191,7 @@ pub(crate) fn render_stored(
                 })
                 .and_then(|header| header.value().as_text())
                 .and_then(|value| value.trim().parse::<u64>().ok())
-                .filter(|size| *size <= MAX_MESSAGE_BYTES as u64)
+                .filter(|size| *size <= MAX_DEFERRED_ATTACHMENT_ESTIMATE)
         {
             size = estimate;
         }

@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::{Storage, decode, encode, messages::LOCAL_COPIES};
 use crate::{
     AppError, ErrorCode,
+    accounts::backend::MailBackend,
     mail::{
         BodyFailureCode, BodyRetention, LOCAL_SENT_PREFIX, SyncLinkState,
         render::{MAX_MESSAGE_BYTES, Rendered, RenderedPart, SANITIZER_VERSION, preview},
@@ -734,12 +735,22 @@ fn can_fetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<boo
             Some(raw) => {
                 let code = BodyFailureCode::from_db_str(&raw)
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
-                Ok(code.is_retryable())
+                Ok(code.is_retryable()
+                    || (code == BodyFailureCode::TooLarge && retry_too_large(&profile)))
             }
         },
         "ready" => body_is_partial_in(conn, identity),
         _ => Ok(false),
     }
+}
+
+/// Whether a `tooLarge` failure stays open to another on-demand attempt.
+///
+/// IMAP reads a message above the whole-message bound through its
+/// `BODYSTRUCTURE` partial plan, so a previous `tooLarge` is not terminal for
+/// reading. EWS and Graph only return the complete MIME, so it stays permanent.
+fn retry_too_large(profile: &super::AccountBackend) -> bool {
+    profile.backend == MailBackend::ImapSmtp
 }
 
 fn can_refetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<bool, AppError> {
@@ -953,12 +964,13 @@ impl Storage {
     }
 
     pub(crate) fn body_begin(&mut self, identity: &BodyIdentity) -> Result<bool, AppError> {
-        if !self
-            .account_capabilities(&identity.account_id)?
-            .supports_on_demand_body
-        {
+        let profile = self.account_backend(&identity.account_id)?;
+        if !profile.capabilities.supports_on_demand_body {
             return Ok(false);
         }
+        // `tooLarge` is only terminal where a complete MIME download is the
+        // only way to read the message; IMAP can still read it partially.
+        let allow_too_large = i32::from(retry_too_large(&profile));
         let tx = self.db.transaction()?;
         if !current(&tx, identity)? {
             return Ok(false);
@@ -972,8 +984,9 @@ impl Storage {
                AND (body_state = 'missing'
                     OR (body_state = 'failed'
                         AND (body_failure IS NULL
-                             OR body_failure NOT IN ('tooLarge', 'corrupt', 'stale'))))",
-            [&identity.message_id],
+                             OR (body_failure NOT IN ('corrupt', 'stale')
+                                 AND (body_failure <> 'tooLarge' OR ?2 = 1)))))",
+            params![identity.message_id, allow_too_large],
         )? > 0;
         tx.commit()?;
         Ok(changed)

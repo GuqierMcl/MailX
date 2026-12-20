@@ -36,11 +36,11 @@
 ## 已实现：按需正文
 
 - 打开缺少正文的邮件时，按账号路由建立只读正文会话并 EXAMINE 目录、核对 UIDVALIDITY，不改变已读标记。同账号正文请求仍由 `Semaphore(1)` 串行，健康会话在完成后最多空闲保留 30 秒；来源或账号 revision 不匹配、超时或连接不可用时丢弃。复用会话中已选中同一目录与代际时跳过重复 EXAMINE；空闲断连立即新建会话，不占用新连接的三次重试预算。
-- 普通邮件直接用 `UID FETCH <uid> (UID BODY.PEEK[])` 下载完整 MIME。带附件且大小至少 96 KiB，或任何邮件大小至少 256 KiB 时，先读取 `BODYSTRUCTURE`；只有可延迟附件的编码体积合计至少 64 KiB，才合并抓取根头、正文和内联部件并把大附件写成内部占位（合成前先经 MIME 解析校验，异常立即回退完整原文）。被拒绝、语法不支持、嵌套 `MESSAGE/RFC822` / `MESSAGE/GLOBAL`、`MULTIPART/ENCRYPTED` / `MULTIPART/SIGNED` 与 PGP / S/MIME 加密签名载荷或可延迟附件不足阈值时，同一会话回退完整原文。用户显式触发重新拉取正文时始终拉取完整原文；按需缓存中的附件、OpenPGP 解密验签与 `.eml` 导出、转发和本地复制在需要完整原文时自动升级（升级失败时复用 `preserve_ready_cache` 保留已有可读局部缓存，已脱离远端的局部缓存拒绝导出或转发 0 字节占位附件），正文读取、内联图片与搜索无需等待大附件。前台与完整补齐下载期间通过 `CoreEvent::BodyDownloadProgress`（`mailx://body-download-progress`）节流推送字节进度与完成标记，后台预取保持静默。
+- 普通邮件直接用 `UID FETCH <uid> (UID BODY.PEEK[])` 下载完整 MIME。带附件且大小至少 96 KiB，或任何邮件大小至少 256 KiB 时，先读取 `BODYSTRUCTURE`；只有可延迟附件的编码体积合计至少 64 KiB，才合并抓取根头、正文和内联部件并把大附件写成内部占位（合成前先经 MIME 解析校验，异常立即回退完整原文）。整封超过 `MAX_MESSAGE_BYTES`（100 MiB）的 IMAP 邮件同样先走这条 `BODYSTRUCTURE` 局部计划——完整回退在发出 `BODY.PEEK[]` 之前就按已知大小拒绝——因此大附件邮件仍能读到正文与附件元数据；EWS / Graph 只能下载完整 MIME，超限时直接记为 `tooLarge`。被拒绝、语法不支持、嵌套 `MESSAGE/RFC822` / `MESSAGE/GLOBAL`、`MULTIPART/ENCRYPTED` / `MULTIPART/SIGNED` 与 PGP / S/MIME 加密签名载荷或可延迟附件不足阈值时，同一会话回退完整原文。用户显式触发重新拉取正文时始终拉取完整原文；按需缓存中的附件、OpenPGP 解密验签与 `.eml` 导出、转发和本地复制在需要完整原文时自动升级（升级失败时复用 `preserve_ready_cache` 保留已有可读局部缓存，已脱离远端的局部缓存拒绝导出或转发 0 字节占位附件），正文读取、内联图片与搜索无需等待大附件。前台与完整补齐下载期间通过 `CoreEvent::BodyDownloadProgress`（`mailx://body-download-progress`）节流推送字节进度与完成标记，后台预取保持静默。
 - 其他连接写回已读状态时，服务器可能在正文前后单独推送 FLAGS。下载连接跳过这类通知，继续等待目标 UID 的完整正文和匹配的成功响应。如果只收到标记通知就结束，保留可重试的协议错误。
 - 同一邮件的请求共享结果。来源、账号 revision、可选目录、UIDVALIDITY、present 与任务代际在开始、提交和读取时验证；账号修改会取消旧任务。网络、MIME 解析和 blob I/O 不持全局服务锁。
-- 已知 RFC822.SIZE 超过 100 MiB 时不发 FETCH；接收层在超限 literal 预分配前拒绝，累计 payload 同样受限。正文 FETCH 预算为 `max(30s, size / 64 KiB/s)`，最多 10 分钟；未知大小用 10 分钟硬上限，其余命令仍为 30 秒。
-- 下载完成后净化并缓存正文、附件元数据和摘要，HTML 只经隔离协议提供。失败持久化受控原因码（包括 `providerPolicy`），界面保留手动重试；升级客户端不会自动重试此前失败的正文。缓存、图片与隔离边界见[存储设计](storage-search.md)和[网络安全](network-security.md)。
+- 已知 RFC822.SIZE 超过 100 MiB 时，EWS / Graph 与需要完整原文的 IMAP 请求不发 FETCH；IMAP 的正文读取按上一段的 `BODYSTRUCTURE` 局部计划进行，完整回退在 `BODY.PEEK[]` 之前按已知大小拒绝。接收层在超限 literal 预分配前拒绝，累计 payload 同样受限。正文 FETCH 预算为 `max(30s, size / 64 KiB/s)`，最多 10 分钟；未知大小用 10 分钟硬上限，其余命令仍为 30 秒。
+- 下载完成后净化并缓存正文、附件元数据和摘要，HTML 只经隔离协议提供。失败持久化受控原因码（包括 `providerPolicy`），界面保留手动重试；升级客户端不会自动重试此前失败的正文，唯一例外是 IMAP 的 `tooLarge`：它不再是终态，打开邮件时仍会尝试 `BODYSTRUCTURE` 局部读取（迁移 0076 清掉旧版本留下的 `tooLarge` 标记，让这些邮件重新按需拉取）。EWS / Graph 只能下载完整 MIME，`tooLarge` 仍为永久失败。缓存、图片与隔离边界见[存储设计](storage-search.md)和[网络安全](network-security.md)。
 
 ### 全局提前下载离线邮件与按文件夹离线保存
 

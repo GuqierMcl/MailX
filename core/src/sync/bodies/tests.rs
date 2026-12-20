@@ -508,14 +508,105 @@ async fn restart_settles_waiters_and_old_completion_cannot_replace_new_body() {
     new_server.await.unwrap();
 }
 
+/// A message above the whole-message bound is still readable on IMAP: the
+/// reader asks for `BODYSTRUCTURE`, keeps the text parts and defers the large
+/// attachment as a stub instead of downloading (and refusing) the whole MIME.
 #[tokio::test]
-async fn known_oversize_is_persisted_without_opening_any_connection() {
-    let mut fixture = fixture(&[Some(MAX_MESSAGE_BYTES as u32 + 1)]);
-    let result = finished(fetch(&fixture, 0)).await.unwrap();
-    assert_eq!(result.summary.body_state, BodyState::Failed);
-    assert_eq!(result.body_failure, Some(BodyFailureCode::TooLarge));
-    assert!(result.body.is_none());
-    assert!(fixture.connections.try_recv().is_err());
+async fn oversize_message_is_read_through_a_body_structure_partial_plan() {
+    // Above the 100 MiB bound on its own: the full MIME can never be downloaded.
+    const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+    const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <oversize@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+    let structure = format!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 13 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+    );
+    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
+    let mut fixture = fixture(&[Some(oversize)]);
+    let job = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            assert!(line.contains(verb), "expected {verb}, got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(
+            line.contains("(UID BODYSTRUCTURE)"),
+            "expected a BODYSTRUCTURE query, got {line}"
+        );
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        server
+            .get_mut()
+            .write_all(
+                format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 1)\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let line = read_command(&mut server).await.unwrap();
+        assert!(
+            line.contains("(UID BODY.PEEK[HEADER] BODY.PEEK[1])"),
+            "only the header and the text part may be fetched, got {line}"
+        );
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply =
+            format!("* 1 FETCH (UID 1 BODY[HEADER] {{{}}}\r\n", HEADER.len()).into_bytes();
+        reply.extend_from_slice(HEADER);
+        reply.extend_from_slice(
+            format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+        );
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+
+    let session = imap::test_body_session(
+        Box::new(client),
+        &ImapLogin {
+            host: "imap.example.test".into(),
+            port: 993,
+            tls: crate::accounts::types::TlsMode::Implicit,
+            username: "fixture".into(),
+            credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+                "synthetic-password".into(),
+            )),
+            trusted_certificate: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let detail = finished(job).await.unwrap();
+    peer.await.unwrap();
+
+    assert_eq!(detail.summary.body_state, BodyState::Ready);
+    assert_eq!(detail.body_failure, None);
+    assert_eq!(
+        detail.body.as_ref().and_then(|body| body.text.as_deref()),
+        Some("synthetic body")
+    );
+    let attachment = detail
+        .attachments
+        .iter()
+        .find(|attachment| attachment.filename == "big.pdf")
+        .expect("deferred attachment is still listed");
+    assert_eq!(attachment.size, ATTACHMENT_OCTETS * 3 / 4);
+    let service = fixture.service.lock().unwrap();
+    let identity = service.body_identity(&fixture.messages[0]).unwrap();
+    assert!(service.body_is_partial(&identity).unwrap());
 }
 
 #[tokio::test]
@@ -568,7 +659,8 @@ async fn connection_failures_persist_only_controlled_codes_and_retry_can_succeed
                 .contains("private-marker")
         );
     }
-    // Permanent failures (`tooLarge`) never open a retry connection.
+    // `tooLarge` stays retryable for IMAP: the reader uses the partial plan,
+    // so a later attempt may still deliver a readable body.
     let oversize_job = fetch(&fixture, 1);
     assert!(
         connection(&mut fixture)
@@ -579,9 +671,13 @@ async fn connection_failures_persist_only_controlled_codes_and_retry_can_succeed
     let oversize = finished(oversize_job).await.unwrap();
     assert_eq!(oversize.summary.body_state, BodyState::Failed);
     assert_eq!(oversize.body_failure, Some(BodyFailureCode::TooLarge));
-    let no_retry = finished(fetch(&fixture, 1)).await.unwrap();
-    assert_eq!(no_retry.body_failure, Some(BodyFailureCode::TooLarge));
-    assert!(fixture.connections.try_recv().is_err());
+    let retry_job = fetch(&fixture, 1);
+    let request = connection(&mut fixture).await;
+    let (retry_session, release, retry_server) = session(2, 7, RAW).await;
+    assert!(request.send(Ok(retry_session)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(retry_job).await.unwrap());
+    retry_server.await.unwrap();
 
     {
         let events = fixture.diagnostics.lock().unwrap();
