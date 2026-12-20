@@ -12,6 +12,7 @@ import { daySegment, localDay } from './greeting'
 import { ENTRANCE_KEY, LAST_VISIT_KEY } from './visit'
 import { NOW_AMBIENT_KEY, NOW_AMBIENT_SCENE_KEY } from './ambient/preference'
 import { ATTACHMENTS_OPEN_KEY } from './modules/attachments-view'
+import { isWeeklyWindow } from './modules/weekly'
 import { dayStarts } from './activity'
 import { NowPage, type NowPageProps } from './now-page'
 import { SNOOZED_KEY } from './modules/snooze'
@@ -770,7 +771,10 @@ describe('Now page', () => {
     it('shows drafts as their own module right after the codes', async () => {
       setup(everything)
       await screen.findByRole('region', { name: '草稿' })
-      await waitFor(() => expect(regions()).toEqual(['验证码', '草稿', '收件箱', '近况', '最近的附件']))
+      const expected = isWeeklyWindow(new Date())
+        ? ['验证码', '草稿', '收件箱', '近况', '本周回顾', '最近的附件']
+        : ['验证码', '草稿', '收件箱', '近况', '最近的附件']
+      await waitFor(() => expect(regions()).toEqual(expected))
     })
 
     it('gives only the modules that can be hidden a menu, shown to the keyboard', async () => {
@@ -831,13 +835,19 @@ describe('Now page', () => {
     it('leaves out the modules the settings hide', async () => {
       setup({ ...everything, now: { hidden: ['codes', 'activity', 'future'] } })
       await screen.findByRole('region', { name: '草稿' })
-      await waitFor(() => expect(regions()).toEqual(['草稿', '收件箱', '最近的附件']))
+      const expected = isWeeklyWindow(new Date())
+        ? ['草稿', '收件箱', '本周回顾', '最近的附件']
+        : ['草稿', '收件箱', '最近的附件']
+      await waitFor(() => expect(regions()).toEqual(expected))
     })
 
     it('follows a fixed order from the settings, with attention first, and appends the unplaced ones', async () => {
       setup({ ...everything, now: { arrangement: 'fixed', order: ['activity', 'inbox'] }, props: { ...everything.props, outbox: [{ id: 'o1', state: 'failed' } as OutboxItem] } })
       await screen.findByRole('region', { name: '近况' })
-      await waitFor(() => expect(regions()).toEqual(['需要处理', '近况', '收件箱', '验证码', '草稿', '最近的附件']))
+      const expected = isWeeklyWindow(new Date())
+        ? ['需要处理', '近况', '收件箱', '验证码', '草稿', '本周回顾', '最近的附件']
+        : ['需要处理', '近况', '收件箱', '验证码', '草稿', '最近的附件']
+      await waitFor(() => expect(regions()).toEqual(expected))
     })
 
     it('reports a failed overview once, where its first module would be, and retries', async () => {
@@ -1346,6 +1356,107 @@ describe('Now page', () => {
       await waitFor(() => expect(client.setReplyDismissed).toHaveBeenCalledWith(['rep-1'], true))
       await userEvent.click(await screen.findByRole('button', { name: '撤销' }))
       await waitFor(() => expect(client.setReplyDismissed).toHaveBeenCalledWith(['rep-1'], false))
+    })
+
+    it('expands the AI daily briefing only on demand and renders clickable email citations', async () => {
+      const cited = email('cited-1', { subject: '项目进度同步' })
+      const { client, onOpenEmail } = setup({
+        overview: { ...empty, focusedUnread: [cited] },
+        configure: (c) => {
+          c.aiState.mockResolvedValue({
+            connections: [{
+              id: 'conn-1',
+              providerId: 'openai',
+              name: 'OpenAI',
+              protocol: 'openaiCompatible',
+              baseUrl: 'https://api.example.test',
+              useProxy: false,
+              hasKey: true,
+            }],
+            defaultModel: { connectionId: 'conn-1', modelId: 'gpt-4o-mini', name: 'GPT-4o mini', contextLength: null, outputLength: null },
+            translationModel: null,
+            route: { kind: 'direct' },
+            proxyPasswordSet: false,
+          })
+          c.getEmail.mockResolvedValue({
+            summary: cited,
+            to: [],
+            cc: [],
+            receivedAs: null,
+            replyTo: [],
+            body: null,
+            bodyFailure: null,
+            attachments: [],
+          })
+          c.assistantStart.mockImplementation(async (req) => ({
+            runId: req.kind.type === 'nowBriefing' ? 'brief-1' : 'sum-1',
+            kind: req.kind.type === 'nowBriefing' ? 'nowBriefing' : 'nowSummary',
+            state: 'completed',
+            seq: 1,
+            text: req.kind.type === 'nowBriefing'
+              ? '- 重点关注：[项目进度同步](mailx://email/cited-1)'
+              : '今天很平静。',
+            reasoning: [],
+            tools: [],
+            pending: null,
+            conversationId: null,
+            error: null,
+            finishedReason: 'stop',
+            completedAt: '2026-12-20T09:00:00.000Z',
+            toolsAvailable: false,
+          }))
+        },
+      })
+      const toggle = await screen.findByRole('button', { name: '展开今日简报' })
+      // Never starts nowBriefing before clicking the toggle.
+      expect(client.assistantStart.mock.calls.some(([req]) => req.kind.type === 'nowBriefing')).toBe(false)
+
+      await userEvent.click(toggle)
+      await waitFor(() => expect(client.assistantStart).toHaveBeenCalledWith(expect.objectContaining({
+        kind: expect.objectContaining({ type: 'nowBriefing', fresh: false }),
+      })))
+      const panel = await screen.findByText(/重点关注/)
+      expect(panel).toBeInTheDocument()
+      const briefingPanel = document.querySelector('[data-slot="now-briefing-panel"]') as HTMLElement
+      const refButton = await within(briefingPanel).findByRole('button', { name: /项目进度同步/ })
+      await userEvent.click(refButton)
+      expect(onOpenEmail).toHaveBeenCalledWith({ id: 'cited-1', accountId: account.id })
+
+      await userEvent.click(screen.getByRole('button', { name: '收起简报' }))
+      expect(screen.queryByText(/重点关注/)).not.toBeInTheDocument()
+    })
+
+    it('shows the Weekly review module on Monday and opens top contact with raw name', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      vi.setSystemTime(new Date(2026, 10, 23, 9, 0, 0)) // Monday 09:00 local
+      try {
+        const days = Array.from({ length: 14 }, (_, i) => ({
+          start: new Date(2026, 10, 10 + i, 0, 0, 0).toISOString(),
+          received: i === 12 ? 9 : 2,
+        }))
+        const { onOpenContact } = setup({
+          overview: {
+            ...empty,
+            activity: {
+              days,
+              receivedLastWeek: 21,
+              receivedPreviousWeek: 14,
+              sentLastWeek: 6,
+              sentPreviousWeek: 4,
+              previousWeekComplete: true,
+              topContacts: [{ address: 'alice@example.test', name: 'Alice', count: 5 }],
+              today: { received: 2, unread: 1 },
+            },
+          },
+        })
+        const section = await screen.findByRole('region', { name: '本周回顾' })
+        expect(within(section).getByText('21')).toBeInTheDocument()
+        expect(within(section).getByText('较上周多 7 封')).toBeInTheDocument()
+        await userEvent.click(within(section).getByRole('button', { name: /Alice/ }))
+        expect(onOpenContact).toHaveBeenCalledWith({ address: 'alice@example.test', name: 'Alice' })
+      } finally {
+        vi.useRealTimers()
+      }
     })
   })
 })

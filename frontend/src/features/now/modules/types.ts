@@ -8,7 +8,7 @@ import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { EntranceMode } from '../motion'
 
 /** The modules the page knows (now-page.md 4.3); the registry lists them in this default order. */
-export type NowModuleId = 'attention' | 'codes' | 'drafts' | 'actions' | 'replies' | 'away' | 'inbox' | 'schedule' | 'cleanup' | 'activity' | 'attachments'
+export type NowModuleId = 'attention' | 'codes' | 'drafts' | 'actions' | 'replies' | 'away' | 'inbox' | 'schedule' | 'cleanup' | 'activity' | 'weekly' | 'attachments'
 
 /**
  * A module's zone sets the base of its score (act 300, flow 200, review 100); the automatic
@@ -47,6 +47,8 @@ export type NowData = {
   actionItems?: OverviewActionItem[]
   /** Recent read personal emails sent directly to the user with no reply yet. */
   awaitingReplies?: AwaitingReplyItem[]
+  /** Local clock used by time-gated modules such as weekly review. */
+  now?: Date
 }
 
 /** What decides the automatic arrangement besides a module's own data. */

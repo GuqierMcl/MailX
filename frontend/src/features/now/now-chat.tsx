@@ -9,6 +9,7 @@ import { AiConsentDialog } from '@/features/ai/ai-consent-dialog'
 import { ChatEnvContext, type ChatEnv } from '@/features/ai/chat-env'
 import { ChatHistory } from '@/features/ai/chat-history'
 import { ChatInput } from '@/features/ai/chat-input'
+import type { ChatMentionSources } from '@/features/ai/chat-mention-utils'
 import { ChatMessages } from '@/features/ai/chat-messages'
 import type { AssistantChat } from '@/features/ai/use-assistant-chat'
 import { toast } from '@/components/ui/toast'
@@ -18,6 +19,7 @@ import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { Account, Folder } from '@/generated/accounts'
 import type { Mailbox } from '@/features/mail/mailbox'
 import type { MailxClient } from '@/lib/mailx-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import type { NowSuggestion } from './now-suggestions'
 import { useViewSwap } from './use-view-swap'
@@ -58,7 +60,7 @@ function Pill({ onClick, children, className }: { onClick: () => void; children:
  * views (`useViewSwap`); reduced motion swaps at once. The input is mounted once outside both, so its
  * text and focus ride through the change.
  */
-export function NowChatShell({ client, chat, usable, globalMailScope, service, summary, suggestions = [], onConversationChange, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, focusToken = 0, openConversation = false, queuedPrompt, onQueuedPromptHandled, children }: {
+export function NowChatShell({ client, chat, usable, globalMailScope, service, summary, suggestions = [], mentionSources, onConversationChange, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, focusToken = 0, openConversation = false, queuedPrompt, onQueuedPromptHandled, children }: {
   client: MailxClient
   /** Null where no conversation is kept (no provider): the page is then just the overview. */
   chat: AssistantChat | null
@@ -70,6 +72,8 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   summary: string
   /** Local prompt suggestions offered on hover/focus of the input while on the overview. */
   suggestions?: NowSuggestion[]
+  /** Local mention candidates for `@` lookup in the chat input. */
+  mentionSources?: ChatMentionSources
   /** Notifies the host page when the conversation view opens or closes, so the backdrop can recede. */
   onConversationChange?: (active: boolean) => void
   onOpenEmail: (email: { id: string; accountId: string }) => void
@@ -99,6 +103,7 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   const [restore, setRestore] = useState<{ text: string; key: number } | null>(null)
   const [cardShown, setCardShown] = useState(false)
   const [typing, setTyping] = useState(false)
+  const [mentionOpen, setMentionOpen] = useState(false)
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const inputArea = useRef<HTMLDivElement | null>(null)
@@ -235,7 +240,7 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   }, [accounts, chat, client, continueReply, editMessage, focusInput, folders, onOpenDraft, onOpenEmail, onSelectMailbox, regenerate])
 
   const showConfirmPill = chat?.pending && (!conversation || !cardShown)
-  const canSuggest = !conversation && !hasMessages && !showConfirmPill && !typing && suggestions.length > 0
+  const canSuggest = !conversation && !hasMessages && !showConfirmPill && !typing && !mentionOpen && suggestions.length > 0
   const showSuggestions = canSuggest && suggestionsOpen
 
   const openSuggestions = () => {
@@ -395,7 +400,17 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
                   }
                 }}
               >
-                <ChatInput working={busy} onSend={(message) => { setTyping(false); setSuggestionsOpen(false); send(message) }} onStop={chat.stop} onEscape={leave} inputRef={setInput} restore={restore} />
+                <ChatInput
+                  working={busy}
+                  onSend={(message) => { setTyping(false); setSuggestionsOpen(false); send(message) }}
+                  onStop={chat.stop}
+                  onEscape={leave}
+                  inputRef={setInput}
+                  restore={restore}
+                  mentionSources={mentionSources}
+                  onReportFailure={reportFailureTo(client)}
+                  onMentionOpenChange={setMentionOpen}
+                />
               </div>
             </div>
             {globalMailScope && chat.toolsAvailable && <p className="px-4 pt-2 text-xs text-muted-foreground">{t('now:assistantAllAccounts')}</p>}

@@ -4360,3 +4360,112 @@ async fn mail_tags_confirms_and_reports_tag_undo() {
         other => panic!("expected Changed summary with ToolUndo::Tags, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn now_briefing_respects_consent_exclusions_scope_and_cache() {
+    let fx = Fx::new().await;
+    let second = fx.other_account();
+    // 1. Revoke consent: NowBriefing returns AwaitingConsent without calling the model.
+    fx.assistant.revoke_consent().unwrap();
+    let blocked = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowBriefing {
+                since: None,
+                day_starts: None,
+                account_ids: None,
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(blocked.kind, RunKindTag::NowBriefing);
+    assert_eq!(blocked.state, RunState::AwaitingConsent);
+    assert_eq!(fx.requests(), 0);
+
+    // 2. Grant summary consent, exclude `second`, and run scoped briefing for `fx.account`.
+    fx.assistant.grant_consent().await.unwrap();
+    fx.configure(|a| a.excluded_accounts = vec![second.clone()]);
+    fx.model(vec![
+        say(&format!(
+            "- Review [hello world](mailx://email/{})",
+            fx.emails[0]
+        )),
+        say("- Refreshed briefing"),
+    ]);
+
+    let first = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowBriefing {
+                since: None,
+                day_starts: None,
+                account_ids: Some(vec![fx.account.clone()]),
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap();
+    let done = fx.finished(&first.run_id).await;
+    assert_eq!(done.state, RunState::Completed);
+    assert_eq!(done.kind, RunKindTag::NowBriefing);
+    assert!(done.text.contains(&fx.emails[0]));
+    let prompt_json = fx.request(0).to_string();
+    assert!(prompt_json.contains("<briefing_facts>"));
+    assert!(prompt_json.contains(&fx.emails[0]));
+
+    // 3. Second call with same scope hits cache (no new model request).
+    let cached = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowBriefing {
+                since: None,
+                day_starts: None,
+                account_ids: Some(vec![fx.account.clone()]),
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(cached.state, RunState::Completed);
+    assert_eq!(cached.text, done.text);
+    assert_eq!(fx.requests(), 1);
+
+    // 4. `fresh: true` bypasses cache and calls the model again.
+    let refreshed = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowBriefing {
+                since: None,
+                day_starts: None,
+                account_ids: Some(vec![fx.account.clone()]),
+                fresh: true,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap();
+    let done2 = fx.finished(&refreshed.run_id).await;
+    assert_eq!(done2.state, RunState::Completed);
+    assert_eq!(done2.text, "- Refreshed briefing");
+    assert_eq!(fx.requests(), 2);
+
+    // 5. All-excluded profile scope returns AssistantDisabled without calling the model.
+    let err = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowBriefing {
+                since: None,
+                day_starts: None,
+                account_ids: Some(vec![second]),
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::AssistantDisabled);
+}

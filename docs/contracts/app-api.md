@@ -983,6 +983,7 @@ type AiProviderIcon = { mimeType: "image/svg+xml"; data: string }; // data 为 S
 type StartRun = { kind: RunKind };
 type RunKind =
   | { type: "nowSummary"; since: string | null; dayStarts?: string[]; accountIds?: string[] | null; fresh?: boolean; occasion?: Occasion }  // 参数同 emails_overview（传入 accountIds 时在核心侧与助手排除账号取交集并参与缓存键区分，交集为空时返回 assistantDisabled）；邮件概况由核心自己算，界面不传邮件内容。fresh 为 true（「重新生成」）时跳过 30 分钟缓存、重新请求模型，新答案替换缓存项；省略为 false。occasion 是今天的节日或节气（可省略），界面按预设句的同一规则算出：节日按界面语言，节气只在中文界面发送；核心把它变成一行事实，缓存键随之不同
+  | { type: "nowBriefing"; since: string | null; dayStarts?: string[]; accountIds?: string[] | null; fresh?: boolean; occasion?: Occasion }  // 按需展开的「此刻」今日简报，参数与隐私/范围过滤规则同 nowSummary，复用 Summary 同意与 30 分钟独立命名空间缓存；仅发送本地概况元数据（不含正文、附件与验证码），流式返回 3–5 条 Markdown 要点并可内联 [主题](mailx://email/<id>) 引用
   | { type: "chat"; conversationId?: string; message: string;          // 不带 conversationId 即新对话；message 1–20000 字符
       context?: ChatContext;                                           // 用户正在看的内容，只用于本次运行
       regenerate?: boolean; continuation?: boolean;                    // 见下方“重做、继续与编辑”：两者都要 conversationId，且 message 必须为空
@@ -1013,7 +1014,7 @@ type Occasion =
   | "xiaoshu" | "dashu" | "liqiu" | "chushu" | "bailu" | "qiufen" | "hanlu" | "shuangjiang" | "lidong" | "xiaoxue" | "daxue" | "dongzhi";
 type RunState = "awaitingConsent" | "running" | "awaitingConfirmation" | "completed" | "failed" | "canceled";
 type RunSnapshot = {
-  runId: string; kind: RunKindTag; state: RunState;   // RunKindTag = "nowSummary" | "chat" | "emailSummary" | "composeAssist"
+  runId: string; kind: RunKindTag; state: RunState;   // RunKindTag = "nowSummary" | "nowBriefing" | "chat" | "emailSummary" | "composeAssist" | "extractActionItems"
   text: string;                     // 模型到目前为止写的全部文字
   tools: ToolActivity[];            // 按调用顺序，同一 callId 只留最新一条
   reasoning: RunReasoning[];        // 模型的思考，一段一段按顺序（每轮模型请求可有一段，例如工具调用前后各一段）

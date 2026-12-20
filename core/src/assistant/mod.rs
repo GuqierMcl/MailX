@@ -19,6 +19,7 @@
 //! request, so a revocation also stops runs that are already going.
 mod action_items;
 mod agent;
+mod briefing;
 mod compose;
 mod confirm;
 mod contact_signature;
@@ -269,10 +270,11 @@ impl Assistant {
                 }
                 None
             }
-            RunKind::NowSummary { .. } => None,
+            RunKind::NowSummary { .. } | RunKind::NowBriefing { .. } => None,
         };
         let tag = match request.kind {
             RunKind::NowSummary { .. } => RunKindTag::NowSummary,
+            RunKind::NowBriefing { .. } => RunKindTag::NowBriefing,
             RunKind::Chat { .. } => RunKindTag::Chat,
             RunKind::EmailSummary { .. } => RunKindTag::EmailSummary,
             RunKind::ComposeAssist { .. } => RunKindTag::ComposeAssist,
@@ -285,6 +287,7 @@ impl Assistant {
         let purpose = match tag {
             RunKindTag::Chat => AssistantPurpose::Chat,
             RunKindTag::NowSummary
+            | RunKindTag::NowBriefing
             | RunKindTag::EmailSummary
             | RunKindTag::ComposeAssist
             | RunKindTag::ExtractActionItems => AssistantPurpose::Summary,
@@ -297,6 +300,7 @@ impl Assistant {
                         conversation_id, ..
                     } => conversation_id.clone(),
                     RunKind::NowSummary { .. }
+                    | RunKind::NowBriefing { .. }
                     | RunKind::EmailSummary { .. }
                     | RunKind::ComposeAssist { .. }
                     | RunKind::ExtractActionItems { .. } => None,
@@ -319,6 +323,16 @@ impl Assistant {
                 occasion,
             } => {
                 self.start_summary(*ready, since, day_starts, account_ids, fresh, occasion)
+                    .await
+            }
+            RunKind::NowBriefing {
+                since,
+                day_starts,
+                account_ids,
+                fresh,
+                occasion,
+            } => {
+                self.start_briefing(*ready, since, day_starts, account_ids, fresh, occasion)
                     .await
             }
             RunKind::EmailSummary {
@@ -612,6 +626,70 @@ impl Assistant {
             .runs
             .create(RunKindTag::NowSummary, None, RunState::Running)?;
         let task = tokio::spawn(agent::summary(inner.clone(), run_id.clone(), input, key));
+        inner.runs.set_abort(&run_id, task.abort_handle());
+        inner.runs.snapshot(&run_id)
+    }
+
+    async fn start_briefing(
+        &self,
+        ready: Ready,
+        since: Option<String>,
+        day_starts: Option<Vec<String>>,
+        account_ids: Option<Vec<String>>,
+        fresh: bool,
+        occasion: Option<Occasion>,
+    ) -> Result<RunSnapshot, AppError> {
+        let inner = &self.inner;
+        let scoped_ids = match account_ids {
+            Some(ids) => {
+                for id in &ids {
+                    crate::accounts::validate_uuid(id, "accountIds")?;
+                }
+                let mut filtered: Vec<String> = ids
+                    .into_iter()
+                    .filter(|id| !ready.settings.excluded_accounts.contains(id))
+                    .collect();
+                filtered.sort();
+                filtered.dedup();
+                if filtered.is_empty() {
+                    return Err(AppError::new(ErrorCode::AssistantDisabled));
+                }
+                Some(filtered)
+            }
+            None => None,
+        };
+        let query = MailOverviewQuery {
+            since: since.clone(),
+            day_starts,
+            account_ids: scoped_ids.clone(),
+        };
+        let core = inner.core.clone();
+        let overview = tokio::task::spawn_blocking(move || core.mail_overview(&query))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        let hidden: &[String] = if scoped_ids.is_some() {
+            &[]
+        } else {
+            &ready.settings.excluded_accounts
+        };
+        let input = briefing::build_input(&overview, hidden, since.as_deref(), occasion);
+        let key = SummaryCache::key_namespaced(
+            "briefing",
+            prompt::BRIEFING_PROMPT_VERSION,
+            &input,
+            scoped_ids.as_deref(),
+            &ready.target.model_id,
+            ready.locale,
+        );
+        if !fresh && let Some((text, completed_at)) = inner.summaries.get(&key) {
+            return Ok(inner
+                .runs
+                .create_completed(RunKindTag::NowBriefing, text, completed_at));
+        }
+        let run_id = inner
+            .runs
+            .create(RunKindTag::NowBriefing, None, RunState::Running)?;
+        let task = tokio::spawn(agent::briefing(inner.clone(), run_id.clone(), input, key));
         inner.runs.set_abort(&run_id, task.abort_handle());
         inner.runs.snapshot(&run_id)
     }
