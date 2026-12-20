@@ -363,7 +363,7 @@ fn deliver(
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(
                     delivery.shown.account_id.clone(),
-                    email_id,
+                    email_id.clone(),
                     recognition_id,
                     delivery.sender_address.unwrap_or_default(),
                     delivery.is_priority,
@@ -377,13 +377,34 @@ fn deliver(
                 sound: delivery.shown.system_sound,
                 kind: super::CodeNotificationKind::Copy,
                 expires_in: super::CODE_ACTION_TTL,
+                #[cfg(windows)]
+                mail_actions: delivery
+                    .shown
+                    .actions
+                    .iter()
+                    .copied()
+                    .map(|action| (action, locale.notification_action(action)))
+                    .collect(),
             };
+            #[cfg(windows)]
+            super::insert_open_target_with_token(
+                app,
+                &token,
+                Some(super::OpenRequest {
+                    account_id: delivery.shown.account_id.clone(),
+                    email_id: Some(email_id.clone()),
+                    outbox_id: None,
+                }),
+                false,
+            );
             if native::show(app, notice).is_ok() {
                 if let Some(sound) = delivery.shown.own_sound {
                     super::sounds::play(sound);
                 }
                 return;
             }
+            #[cfg(windows)]
+            super::remove_open_target(app, &token);
             state
                 .actions
                 .lock()
@@ -579,6 +600,11 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
             }
             return;
         }
+        #[cfg(windows)]
+        super::CodeAction::Mail { token, action } => {
+            handle_mail_action(app, accounts, &token, action);
+            return;
+        }
     };
     let Some(state) = app.try_state::<CodeState>() else {
         return;
@@ -671,6 +697,138 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
     );
 }
 
+#[cfg(windows)]
+fn handle_mail_action(
+    app: &AppHandle,
+    accounts: &AccountNotifications,
+    token: &str,
+    action: mailx_core::NotificationAction,
+) {
+    let Some(desktop) = app.try_state::<DesktopState>() else {
+        return;
+    };
+    let Some((settings, locale)) = desktop.notification_settings() else {
+        return;
+    };
+
+    let target = if let Some(entry) = super::lookup_open_target(app, token) {
+        if entry.is_test {
+            // Test notifications preview the configured buttons without mutating any mail.
+            return;
+        }
+        entry
+            .target
+            .filter(|target| target.outbox_id.is_none())
+            .and_then(|target| {
+                target
+                    .email_id
+                    .map(|email_id| (target.account_id, email_id))
+            })
+    } else {
+        app.try_state::<CodeState>()
+            .and_then(|state| {
+                state
+                    .actions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(token, std::time::Instant::now())
+            })
+            .map(|entry| (entry.account_id, entry.email_id))
+    };
+
+    let Some((account_id, email_id)) = target else {
+        if settings.enabled {
+            super::present(
+                app,
+                locale.notification_action_unavailable(),
+                locale.notification_action_unavailable_hint(),
+                None,
+                None,
+            );
+        }
+        return;
+    };
+
+    accounts.deliver(
+        &account_id,
+        || Some((account_id.clone(), email_id.clone())),
+        |(account_id, email_id)| {
+            let result =
+                desktop.core().and_then(|core| match action {
+                    mailx_core::NotificationAction::Star => core
+                        .set_emails_flag(
+                            std::slice::from_ref(&email_id),
+                            mailx_core::MessageFlag::Starred,
+                            true,
+                        )
+                        .and_then(|outcome| {
+                            if outcome.results.iter().any(|item| {
+                                item.outcome == mailx_core::FlagBatchItemOutcome::Failed
+                            }) {
+                                Err(mailx_core::AppError::new(mailx_core::ErrorCode::NotFound))
+                            } else {
+                                Ok(())
+                            }
+                        }),
+                    mailx_core::NotificationAction::Read => core
+                        .set_emails_flag(
+                            std::slice::from_ref(&email_id),
+                            mailx_core::MessageFlag::Read,
+                            true,
+                        )
+                        .and_then(|outcome| {
+                            if outcome.results.iter().any(|item| {
+                                item.outcome == mailx_core::FlagBatchItemOutcome::Failed
+                            }) {
+                                Err(mailx_core::AppError::new(mailx_core::ErrorCode::NotFound))
+                            } else {
+                                Ok(())
+                            }
+                        }),
+                    mailx_core::NotificationAction::Archive => core
+                        .change_email_archive(
+                            std::slice::from_ref(&email_id),
+                            true,
+                            mailx_core::MailChangeSource::User,
+                        )
+                        .map(|_| ()),
+                    mailx_core::NotificationAction::Delete => core
+                        .delete_emails(std::slice::from_ref(&email_id), false)
+                        .map(|_| ()),
+                });
+            match result {
+                Ok(()) => {
+                    if action == mailx_core::NotificationAction::Delete {
+                        super::remove_open_target(app, token);
+                        if let Some(state) = app.try_state::<CodeState>() {
+                            state
+                                .actions
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(token);
+                        }
+                    }
+                }
+                Err(_) => {
+                    if settings.enabled {
+                        super::present(
+                            app,
+                            locale.notification_action_failed(),
+                            locale.notification_action_failed_hint(),
+                            None,
+                            Some(super::OpenRequest {
+                                account_id,
+                                email_id: Some(email_id),
+                                outbox_id: None,
+                            }),
+                        );
+                    }
+                }
+            }
+        },
+    );
+}
+
 #[cfg(any(target_os = "macos", windows))]
 fn copy_unavailable(app: &AppHandle, locale: SupportedLocale, entry: Option<&CodeEntry>) {
     super::present(
@@ -709,6 +867,8 @@ pub(crate) fn show_code_undo(
                 sound: None,
                 kind: super::CodeNotificationKind::Undo,
                 expires_in,
+                #[cfg(windows)]
+                mail_actions: Vec::new(),
             },
         )
     }

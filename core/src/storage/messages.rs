@@ -238,6 +238,7 @@ impl Storage {
     /// Every selectable folder on the current source that participates in
     /// automatic background sync, with a stable order so a busy account still
     /// gives each folder one bounded attempt per round.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn sync_folders(
         &self,
         account_id: &str,

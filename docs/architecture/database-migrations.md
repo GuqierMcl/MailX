@@ -300,6 +300,14 @@ frontend/src/features/startup/
 
 该迁移不改已有表与数据，设计边界见[联系人与通讯录设计](contacts.md)；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 按文件夹离线保存与局部缓存跳过原因
+
+`0074_folder_offline.sql` 为 `folder_preferences` 增加 `keep_offline INTEGER NOT NULL DEFAULT 0 CHECK (keep_offline IN (0, 1))`，记录本机按文件夹的离线保存开关（不参与 E2EE 同步，仍随文件夹删除级联清理）。同时为 `messages` 增加可空列 `offline_failure TEXT CHECK (offline_failure IS NULL OR offline_failure IN ('tooLarge', 'corrupt', 'stale'))`：当 `is_partial = 1` 的可读局部缓存升级完整原文遇到永久失败、又必须保留局部缓存时，用它单独记录离线跳过原因，避免破坏 `body_state = 'ready'` 的阅读状态。完整原文下载成功、清除离线缓存或之后成功重试时清空该列。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 待删除邮件的废纸篓复制进度
+
+`0075_deletion_trash_copy.sql` 为 `message_deletions` 增加 `trash_copy INTEGER NOT NULL DEFAULT 0 CHECK (trash_copy IN (0, 1, 2))`：0 为尚未发出，1 为 `UID COPY` 已发出但没有收到答复，2 为服务器已确认复制。该列只在 IMAP 服务器没有 `MOVE`、用 `UID COPY` + `\Deleted` + `UID EXPUNGE` 移到 Trash 时变化；值 1 在发出 `COPY` 前以 `synchronous=FULL` 写入。写回时值为 1 的行不打开文件夹、直接恢复显示并记入诊断日志，值为 2 的行只补发 `\Deleted` + `UID EXPUNGE`，因此重试不会在 Trash 中留下第二份副本（见[删除邮件](mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)）。升级时已排队的删除取默认值 0，照常执行；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

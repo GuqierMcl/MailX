@@ -13,6 +13,7 @@ import {
   type WebAuthUser,
   WebAuthApiError,
 } from './auth-api'
+import { WebAuthControls } from './web-auth-controls'
 
 export function WebAuthGate({
   children,
@@ -138,16 +139,53 @@ export function WebAuthGate({
 
   if (loading && !session) {
     return (
-      <div className="flex h-svh items-center justify-center bg-sidebar text-sm text-muted-foreground">
-        MailX…
+      <div
+        data-slot="web-auth-loading"
+        role="status"
+        aria-label="MailX"
+        className="app-canvas flex h-svh items-center justify-center bg-sidebar text-foreground select-none"
+      >
+        <div className="relative flex items-center justify-center">
+          <span
+            aria-hidden="true"
+            className="startup-logo-glow pointer-events-none absolute -inset-6 rounded-full bg-foreground/[0.07] blur-2xl dark:bg-white/[0.12]"
+          />
+          <img
+            src={`${import.meta.env.BASE_URL}logo.svg`}
+            alt=""
+            width={56}
+            height={56}
+            draggable={false}
+            className="startup-logo-breathe relative size-14 drop-shadow-md"
+          />
+        </div>
+        <span className="sr-only">MailX…</span>
       </div>
     )
   }
 
   if (setupCompleted) {
     return (
-      <div className="flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground">
-        <div className="flex w-full max-w-md flex-col gap-4 rounded-xl border border-border bg-card p-6 shadow-sm">
+      <div
+        data-slot="web-auth-setup-complete"
+        className="app-canvas relative flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground"
+      >
+        <WebAuthControls recordPreauth />
+        <div
+          data-slot="web-auth-card"
+          className="flex w-full max-w-md flex-col gap-4 rounded-2xl bg-card p-6 shadow-sm ring-1 ring-foreground/10 sm:p-7"
+        >
+          <div className="flex items-center gap-2.5">
+            <img
+              src={`${import.meta.env.BASE_URL}logo.svg`}
+              alt=""
+              width={28}
+              height={28}
+              draggable={false}
+              className="size-7 shrink-0 select-none"
+            />
+            <span className="text-sm font-semibold tracking-tight">MailX</span>
+          </div>
           <h1 className="text-lg font-semibold">{t('webSetupCompleteTitle')}</h1>
           <p className="text-xs text-muted-foreground">{t('webSetupCompleteHint')}</p>
 
@@ -204,11 +242,28 @@ export function WebAuthGate({
   const setupRequired = session?.setupRequired ?? false
 
   return (
-    <div className="flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground">
-      <div className="flex w-full max-w-sm flex-col gap-5 rounded-xl border border-border bg-card p-6 shadow-sm">
-        <div className="flex flex-col gap-1 text-center">
-          <h1 className="text-xl font-semibold tracking-tight">MailX Cloud</h1>
-          <p className="text-xs text-muted-foreground">{t('webSignInSubtitle')}</p>
+    <div
+      data-slot="web-auth-gate"
+      className="app-canvas relative flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground"
+    >
+      <WebAuthControls recordPreauth />
+      <div
+        data-slot="web-auth-card"
+        className="flex w-full max-w-sm flex-col gap-5 rounded-2xl bg-card p-6 shadow-sm ring-1 ring-foreground/10 sm:p-7"
+      >
+        <div data-slot="web-auth-brand" className="flex flex-col items-center gap-2 text-center">
+          <img
+            src={`${import.meta.env.BASE_URL}logo.svg`}
+            alt=""
+            width={44}
+            height={44}
+            draggable={false}
+            className="size-11 select-none drop-shadow-xs"
+          />
+          <div className="flex flex-col gap-1">
+            <h1 className="text-xl font-semibold tracking-tight">MailX</h1>
+            <p className="text-xs text-muted-foreground">{t('webSignInSubtitle')}</p>
+          </div>
         </div>
 
         {error && (

@@ -86,6 +86,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   const [fields, setFields] = useState<EditorFields | null>(null)
   const [kind, setKind] = useState<DraftKind>('new')
   const [origin, setOrigin] = useState<DraftOrigin>('user')
+  const [sourceEmailId, setSourceEmailId] = useState<string | null>(null)
   const [problem, setProblem] = useState<EditorProblem | null>(null)
   const [status, setStatus] = useState<SaveStatus>('idle')
   const [readOnly, setReadOnly] = useState(false)
@@ -149,6 +150,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     kindRef.current = draft.kind
     setKind(draft.kind)
     setOrigin(draft.origin)
+    setSourceEmailId(draft.sourceEmailId)
     setStatus('idle')
   }, [applyAttachments, applyStamp])
 
@@ -539,6 +541,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     fields,
     kind,
     origin,
+    sourceEmailId,
     problem,
     status,
     readOnly,
@@ -564,6 +567,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     reload,
     remove,
     changed,
+    hasUnsavedChanges: () => dirty.current || Boolean(saving.current) || failed.current,
     restoreBaseline,
     markLocked: () => setLocked(true),
     isLocked: () => lockedRef.current,

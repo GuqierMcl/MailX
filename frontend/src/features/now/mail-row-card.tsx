@@ -7,6 +7,7 @@ import { AccountBar } from '@/features/accounts/account-mark'
 import { cn } from '@/lib/utils'
 import { SenderAvatar } from '@/features/mail/sender-avatar'
 import { displayName } from '@/features/mail/format'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { relativeTime } from './relative-time'
 
 const rowBase = 'flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring'
@@ -48,6 +49,8 @@ export function MailRowCard({ email, language, now, accountColor = null, account
   label?: string
   className?: string
 }) {
+  const contactDirectory = useContactDirectory()
+  const from = withContactName(contactDirectory, email.from)
   const subject = email.subject || t('mail:noSubject')
   if (!quickActions) {
     return (
@@ -55,10 +58,10 @@ export function MailRowCard({ email, language, now, accountColor = null, account
         {accountColor && (
           <AccountBar data-slot="mailbox-bar" color={accountColor} title={accountName} className="pointer-events-none absolute top-1/2 left-0.5 h-[56%] w-[3px] -translate-y-1/2" />
         )}
-        <SenderAvatar sender={email.from} accountId={email.accountId} size="sm" />
+        <SenderAvatar sender={from} accountId={email.accountId} size="sm" />
         {/* Side by side when there is room, stacked in a narrow window. */}
         <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3">
-          <span className="truncate font-medium sm:w-32 sm:shrink-0">{displayName(email.from)}</span>
+          <span className="truncate font-medium sm:w-32 sm:shrink-0">{displayName(from)}</span>
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             {email.isPriority && !email.isBlocked && <HugeiconsIcon icon={FlashIcon} aria-label={t('mail:prioritySender')} className="size-3.5 shrink-0 text-amber-600/80 dark:text-amber-400/80" />}
             {email.isStarred && <HugeiconsIcon icon={StarIcon} aria-label={t('mail:starred')} fill="currentColor" className="size-3.5 shrink-0 text-amber-500" />}
@@ -83,9 +86,9 @@ export function MailRowCard({ email, language, now, accountColor = null, account
         onClick={() => onOpen(email)}
         className={cn(rowBase, 'hover:bg-transparent')}
       >
-        <SenderAvatar sender={email.from} accountId={email.accountId} size="sm" />
+        <SenderAvatar sender={from} accountId={email.accountId} size="sm" />
         <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3">
-          <span className="truncate font-medium sm:w-32 sm:shrink-0">{displayName(email.from)}</span>
+          <span className="truncate font-medium sm:w-32 sm:shrink-0">{displayName(from)}</span>
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             {email.isPriority && !email.isBlocked && <HugeiconsIcon icon={FlashIcon} aria-label={t('mail:prioritySender')} className="size-3.5 shrink-0 text-amber-600/80 dark:text-amber-400/80" />}
             {email.isStarred && <HugeiconsIcon icon={StarIcon} aria-label={t('mail:starred')} fill="currentColor" className="size-3.5 shrink-0 text-amber-500" />}

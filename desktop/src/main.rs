@@ -4,6 +4,7 @@ mod action_items;
 mod app_menu;
 mod assistant;
 mod attachment_save;
+mod attachment_storage;
 mod auto_copy;
 mod autostart;
 mod badge;
@@ -160,7 +161,6 @@ fn main() {
             let events: mailx_core::Events =
                 Arc::new(move |event: &mailx_core::CoreEvent| match event {
                     mailx_core::CoreEvent::Sync(sync_state) => {
-                        inbox_prefetch::after_sync(&handle, sync_state);
                         if badge_sync.needs_refresh(sync_state) {
                             badge::refresh(&handle);
                         }
@@ -319,6 +319,20 @@ fn main() {
                             tasks,
                         );
                     }
+                    mailx_core::CoreEvent::OfflineDownload(progress) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            progress,
+                        );
+                    }
+                    mailx_core::CoreEvent::FolderTransfer(progress) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            progress,
+                        );
+                    }
                     mailx_core::CoreEvent::E2eeSync(changed) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
@@ -356,6 +370,8 @@ fn main() {
             app.manage(autostart::AutostartState::new(app.handle()));
             #[cfg(windows)]
             default_mail::repair_stale_registration_in_background();
+            #[cfg(target_os = "linux")]
+            default_mail::refresh_appimage_entry_in_background(app.handle());
             updater::start_scheduler(app.handle());
             // Prepare the data directory before exposing business commands;
             // the task itself runs on Tauri's blocking pool.
@@ -368,6 +384,7 @@ fn main() {
             let tray_app = app.handle().clone();
             state.add_ready_hook(move || tray::refresh(&tray_app));
             state.start_initialization();
+            attachment_storage::schedule(app.handle());
             notifications::on_click(app.handle());
             let login_launch = autostart::is_login_launch(std::env::args());
             let cold_mailto_hide = mailto::can_start_hidden_for_mailto(std::env::args());
@@ -428,6 +445,15 @@ fn main() {
             commands::folders_role_overrides_get,
             commands::folders_role_overrides_set,
             commands::folders_preferences_set,
+            commands::folders_offline_status,
+            commands::folders_offline_estimate,
+            commands::folders_offline_download,
+            commands::folders_offline_clear,
+            commands::folders_offline_clear_all,
+            commands::folders_offline_storage,
+            commands::folders_export_mbox,
+            commands::folders_backup_to_local,
+            commands::folders_transfer_cancel,
             commands::folders_pinned_reorder,
             commands::folders_reorder,
             commands::folders_order_reset,
@@ -493,6 +519,7 @@ fn main() {
             commands::contacts_set_suppression,
             commands::contacts_import_vcard,
             commands::contacts_export_vcard,
+            commands::contacts_save_vcard_file,
             commands::contacts_set_auto_save_preference,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,
@@ -508,6 +535,7 @@ fn main() {
             commands::emails_acknowledge_snooze,
             commands::attachments_save,
             commands::attachments_reveal,
+            commands::attachments_open,
             commands::attachments_preview_image,
             commands::emails_preview_body_image,
             commands::emails_copy_body_image,
@@ -560,6 +588,8 @@ fn main() {
             action_items::mail_list_document_actions,
             action_items::mail_set_action_item_status,
             diagnostics::diagnostics_report_ui_failure,
+            diagnostics::diagnostics_overview,
+            diagnostics::diagnostics_export,
             action_items::mail_open_action_item_calendar,
             action_items::mail_save_action_item_ics,
             action_items::mail_copy_action_item_text,

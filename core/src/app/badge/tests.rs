@@ -29,6 +29,7 @@ fn folder(account: &str, role: FolderRole, unread: u32, known: bool) -> Folder {
         pinned_alias: None,
         hidden: false,
         sync_paused: false,
+        keep_offline: false,
         sort_order: None,
     }
 }

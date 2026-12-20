@@ -36,6 +36,7 @@ pub enum ErrorCode {
     /// The draft already carries as many attachments as allowed.
     TooManyAttachments,
     UnsupportedImage,
+    AttachmentOpenFailed,
     Unsupported,
     Network,
     Proxy,
@@ -220,6 +221,7 @@ impl AppError {
             ErrorCode::UnsupportedImage => {
                 "不支持该图片，仅支持 PNG（含 APNG）、JPEG、GIF、WebP、AVIF、BMP 和 ICO 图片。"
             }
+            ErrorCode::AttachmentOpenFailed => "无法用系统默认程序打开这个附件。",
             ErrorCode::Unsupported => "当前版本尚不支持此认证方式。",
             ErrorCode::Network => "网络连接失败，请稍后重试。",
             ErrorCode::Proxy => "代理连接失败，请检查代理设置。",

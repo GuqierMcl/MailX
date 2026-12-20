@@ -92,7 +92,9 @@ export function PlainAddress({
   if (label !== undefined) {
     return (
       <span className={cn('select-text', className)} title={title || undefined}>
-        {label}
+        {showAngleAddress && trimmedAddress && !label.includes(trimmedAddress)
+          ? `${label} <${trimmedAddress}>`
+          : label}
       </span>
     )
   }
@@ -175,27 +177,36 @@ export function AddressChip({
   useTranslation()
   const [open, setOpen] = useState(false)
   const trimmedAddress = address.address.trim()
-  const title = formattedAddress(address)
 
   if (!trimmedAddress) {
     return <PlainAddress address={address} label={label} className={className} />
   }
 
   const name = address.name?.trim()
+  const hasDistinctName = Boolean(name && name.toLowerCase() !== trimmedAddress.toLowerCase())
+  const title = hasDistinctName ? formattedAddress(address) : trimmedAddress
+  const wrapClass = 'break-words [overflow-wrap:anywhere]'
   const triggerContent = variant === 'sender'
     ? label !== undefined
       ? (
-        <span className="truncate font-bold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
-          {label}
-        </span>
+        <>
+          <span className="min-w-0 truncate font-bold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
+            {label}
+          </span>
+          {!label.includes(trimmedAddress) && (
+            <span className="ml-1.5 max-w-full shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+              {trimmedAddress}
+            </span>
+          )}
+        </>
       )
-      : name
+      : hasDistinctName
         ? (
           <>
-            <span className="max-w-full shrink-0 truncate font-bold text-foreground">
+            <span className="min-w-0 truncate font-bold text-foreground">
               {name}
             </span>
-            <span className="ml-1.5 min-w-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+            <span className="ml-1.5 max-w-full shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
               {trimmedAddress}
             </span>
           </>
@@ -207,14 +218,14 @@ export function AddressChip({
         )
     : label !== undefined
       ? <span className="break-words font-semibold">{label}</span>
-      : name
+      : hasDistinctName
         ? (
-          <span className="break-words">
+          <span className={wrapClass}>
             <span className="font-semibold">{name}</span>
             <span className="font-normal"> &lt;{trimmedAddress}&gt;</span>
           </span>
         )
-        : <span className="break-words">{trimmedAddress}</span>
+        : <span className={wrapClass}>{trimmedAddress}</span>
 
   return (
     <Popover
@@ -466,6 +477,10 @@ function AddressPopoverBody({
   const headingName = savedName ?? name
   const headerOriginal = originalName?.trim() || null
   const showOriginalName = Boolean(resolvedContact && headerOriginal && headerOriginal !== savedName)
+  const orgLine = [resolvedContact?.contact.company.trim(), resolvedContact?.contact.title.trim()]
+    .filter(Boolean)
+    .join(' · ')
+  const contactNotes = resolvedContact?.contact.notes.trim() || null
 
   return (
     <div className="flex flex-col gap-2">
@@ -486,6 +501,11 @@ function AddressPopoverBody({
           {showOriginalName && (
             <div className="truncate text-[11px] text-muted-foreground select-text" title={headerOriginal ?? undefined}>
               {t('mail:addressCardOriginalName', { name: headerOriginal })}
+            </div>
+          )}
+          {orgLine && (
+            <div className="truncate text-[11px] text-muted-foreground select-text" title={orgLine}>
+              {orgLine}
             </div>
           )}
           {canChangeCategory && categoryInfo && (
@@ -561,6 +581,12 @@ function AddressPopoverBody({
           <HugeiconsIcon icon={copied ? Tick02Icon : Copy01Icon} className="size-3.5" />
         </Button>
       </div>
+
+      {contactNotes && !editingContact && (
+        <p className="line-clamp-3 px-1 text-xs whitespace-pre-wrap text-muted-foreground select-text">
+          {contactNotes}
+        </p>
+      )}
 
       {editingContact ? (
         <form
@@ -783,6 +809,7 @@ export function AddressListRow({
   onOpen,
   resetKey,
   className,
+  layout = 'inline',
 }: {
   label: string
   addresses: MailAddress[]
@@ -792,9 +819,38 @@ export function AddressListRow({
   onOpen?: () => void
   resetKey?: string | null
   className?: string
+  /** `detail` renders a label/value pair for the expanded header's definition grid. */
+  layout?: 'inline' | 'detail'
 }) {
   const contactDirectory = useContactDirectory()
   if (addresses.length === 0) return null
+  if (layout === 'detail') {
+    return (
+      <>
+        <dt className="shrink-0 text-muted-foreground">{label}</dt>
+        <dd className={cn('min-w-0 text-foreground/85 select-text [overflow-wrap:anywhere]', className)}>
+          {addresses.map((address, index) => {
+            const resolved = withContactName(contactDirectory, address)
+            return (
+              <span key={`${address.address}:${index}`}>
+                <AddressBoundary client={client} address={resolved} resetKey={resetKey}>
+                  <AddressChip
+                    client={client}
+                    accountId={accountId}
+                    address={resolved}
+                    originalName={address.name}
+                    actions={actions}
+                    onOpen={onOpen}
+                  />
+                </AddressBoundary>
+                {index < addresses.length - 1 && <span aria-hidden>{t('mail:addressSeparator')}</span>}
+              </span>
+            )
+          })}
+        </dd>
+      </>
+    )
+  }
   return (
     <div className={cn('flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs text-muted-foreground', className)}>
       <span>{label}</span>
@@ -812,7 +868,7 @@ export function AddressListRow({
                 onOpen={onOpen}
               />
             </AddressBoundary>
-            {index < addresses.length - 1 && <span aria-hidden>，</span>}
+            {index < addresses.length - 1 && <span aria-hidden>{t('mail:addressSeparator')}</span>}
           </span>
         )
       })}

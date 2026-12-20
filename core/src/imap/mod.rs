@@ -143,7 +143,7 @@ impl ImapError {
         )
     }
 
-    fn diagnostic_outcome(&self) -> ImapDiagnosticOutcome {
+    pub(crate) fn diagnostic_outcome(&self) -> ImapDiagnosticOutcome {
         match self {
             Self::Net(NetError::Timeout) | Self::Timeout => ImapDiagnosticOutcome::Timeout,
             Self::Net(_) => ImapDiagnosticOutcome::Transport,

@@ -62,6 +62,17 @@ pub(crate) fn repair_stale_registration_in_background() {
     tauri::async_runtime::spawn_blocking(windows::repair_stale_registration_if_present);
 }
 
+/// Brings the user-level AppImage `mailto:` entry and its icon up to date on
+/// packaged startup (only if the user already created it for this AppImage).
+#[cfg(target_os = "linux")]
+pub(crate) fn refresh_appimage_entry_in_background(app: &AppHandle) {
+    if disabled_profile() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || linux::refresh_appimage_entry_if_present(&app));
+}
+
 #[tauri::command]
 pub(crate) async fn default_mail_get(
     window: WebviewWindow,

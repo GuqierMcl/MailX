@@ -1,4 +1,4 @@
-import { act, render, screen } from '@/test/render'
+import { act, fireEvent, render, screen } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -272,7 +272,12 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(screen.queryByRole('button', { name: '再次编辑' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '更多操作' }))
     await user.click(await screen.findByRole('menuitem', { name: '再次编辑' }))
-    expect(onRespond).toHaveBeenCalledWith('editAsNew')
+    expect(onRespond).toHaveBeenCalledWith('editAsNew', undefined)
+
+    // Shift-click inside the more menu flips the compose open mode.
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '再次编辑' }), { shiftKey: true, detail: 1 })
+    expect(onRespond).toHaveBeenLastCalledWith('editAsNew', { flip: true })
 
     rerender(
       <TooltipProvider>
@@ -289,5 +294,35 @@ describe('ReaderToolbar responsive overflow', () => {
     const inline = screen.getByRole('button', { name: '再次编辑' })
     await user.click(inline)
     expect(onRespond).toHaveBeenLastCalledWith('editAsNew', undefined)
+  })
+
+  it('reserves overflow trigger width for received mail even without refetchBody', () => {
+    render(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          threadControls={{
+            canExpandAll: true,
+            allExpanded: false,
+            onToggleExpandAll: vi.fn(),
+          }}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    // Total inline tiers = t4 (156) + t3 (72) + t2 (84) + t1 (36) = 348px.
+    // Because received mail always renders the 40px `···` trigger for "Edit as New",
+    // width 360px has budget 320px < 348px and must fold Tier 1 instead of clipping.
+    fireToolbarWidth(360)
+    expect(screen.queryByRole('button', { name: '全部展开' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '更多操作' })).toBeInTheDocument()
+
+    // Once width reaches 388px (budget 348px >= 348px), Tier 1 fits inline alongside `···`.
+    fireToolbarWidth(388)
+    expect(screen.getByRole('button', { name: '全部展开' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '更多操作' })).toBeInTheDocument()
   })
 })

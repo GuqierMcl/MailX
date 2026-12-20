@@ -1278,3 +1278,82 @@ async fn delete_folder_tree_to_trash_rescues_unsynced_server_children_and_retrie
     );
     assert!(*batch_attempts.lock().unwrap() >= 3);
 }
+
+/// Mail queued on a Graph account must leave through the send worker. A Graph
+/// account has no SMTP endpoint; the worker's sign-in precheck once asked for
+/// an SMTP plan anyway, so every message stayed queued as "Waiting to send".
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_mail_on_a_graph_account_is_sent_by_the_worker() {
+    use crate::send::types::{Caller, OutboxState, QueueSendRequest};
+
+    let (base, recorded) =
+        spawn_mock_graph(
+            |req, _base| match (req.method.as_str(), req.path.as_str()) {
+                ("POST", "/oauth/token") => MockReply::json(
+                    200,
+                    json!({
+                        "access_token": "test-graph-token",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "refresh_token": "test-refresh-token"
+                    }),
+                ),
+                ("POST", "/v1.0/me/sendMail") => MockReply::empty(202),
+                _ => MockReply::empty(404),
+            },
+        )
+        .await;
+    let dir = TempDir::new().unwrap();
+    let core = crate::app::MailxCore::open_with(
+        dir.path(),
+        Arc::new(MemorySecrets::default()),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_: &crate::events::CoreEvent| {}),
+        crate::send::SendConfig::default(),
+    )
+    .unwrap();
+    let account = create_test_graph_account(&mut core.accounts().unwrap(), &base);
+    let draft = core
+        .draft_create(
+            serde_json::from_value(json!({
+                "accountId": account.id,
+                "to": [{"name": null, "address": "to@example.com"}],
+                "cc": [], "bcc": [], "subject": "Hi", "bodyHtml": "Hello",
+                "clientMutationId": uuid::Uuid::new_v4().to_string(),
+            }))
+            .unwrap(),
+            "",
+        )
+        .unwrap();
+    let item = core
+        .queue_send(
+            Caller::Composer,
+            QueueSendRequest {
+                draft_id: draft.id.clone(),
+                expected_revision: draft.revision,
+                client_mutation_id: uuid::Uuid::new_v4().to_string(),
+                scheduled_at: None,
+                openpgp: None,
+            },
+            0,
+        )
+        .unwrap();
+
+    let mut current = core.outbox_read(&item.id).unwrap();
+    for _ in 0..500 {
+        if !matches!(current.state, OutboxState::Queued | OutboxState::Sending) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        current = core.outbox_read(&item.id).unwrap();
+    }
+    assert_eq!(current.state, OutboxState::Accepted, "{current:?}");
+    assert_eq!(current.attempts, 1);
+    assert!(
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/v1.0/me/sendMail")
+    );
+}

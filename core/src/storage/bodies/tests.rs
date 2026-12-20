@@ -273,7 +273,7 @@ fn partial_body_marker_defaults_off_and_full_replacement_clears_it() {
     assert!(store.body_begin(&identity).unwrap());
     assert!(
         store
-            .body_commit_download(&identity, &partial, &rendered("partial"), true)
+            .body_commit_download(&identity, &partial, &rendered("partial"), true, false)
             .unwrap()
     );
     let cached = store.body_cache(&identity).unwrap().unwrap();
@@ -283,7 +283,7 @@ fn partial_body_marker_defaults_off_and_full_replacement_clears_it() {
     let complete = store.blobs.put(b"synthetic complete MIME").unwrap();
     assert!(
         store
-            .body_commit_download(&identity, &complete, &rendered("complete"), false)
+            .body_commit_download(&identity, &complete, &rendered("complete"), false, false)
             .unwrap()
     );
     let cached = store.body_cache(&identity).unwrap().unwrap();
@@ -914,4 +914,101 @@ fn body_prefetch_neighbors_returns_missing_linked_adjacent_rows_in_same_folder()
     );
     assert!(store.body_prefetch_neighbors("m4").unwrap().is_empty());
     assert!(store.body_prefetch_neighbors("unknown").unwrap().is_empty());
+}
+
+#[test]
+fn runtime_prune_respects_retirement_age_file_reuse_and_live_references() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Storage::open(directory.path()).unwrap();
+    let account = store.ensure_local_account().unwrap();
+    let now = Utc::now();
+    let old = now - TimeDelta::minutes(10);
+
+    // Find two distinct payloads that share the same two-hex shard directory to
+    // exercise coalesced per-shard directory sync across batch deletion.
+    let mut seen_shards = std::collections::HashMap::<String, Vec<u8>>::new();
+    let mut same_shard_pair = None;
+    for idx in 0_u32..4096 {
+        let payload = format!("retired shard collision candidate {idx}").into_bytes();
+        let digest = format!("{:x}", Sha256::digest(&payload));
+        let shard = digest[..2].to_owned();
+        if let Some(prev) = seen_shards.insert(shard, payload.clone()) {
+            same_shard_pair = Some((prev, payload));
+            break;
+        }
+    }
+    let (shard_payload_a, shard_payload_b) = same_shard_pair.expect("two blobs sharing shard");
+    let retired_a = store.blobs.put(&shard_payload_a).unwrap();
+    let retired_b = store.blobs.put(&shard_payload_b).unwrap();
+    assert_eq!(&retired_a.sha256[..2], &retired_b.sha256[..2]);
+
+    let fresh = store.blobs.put(b"newly retired").unwrap();
+    let reused = store.blobs.put(b"recently reused").unwrap();
+    let live = store.blobs.put(b"outbox snapshot").unwrap();
+    let missing = "f".repeat(64);
+    for (hash, retired_at) in [
+        (&retired_a.sha256, old),
+        (&retired_b.sha256, old),
+        (&fresh.sha256, now),
+        (&reused.sha256, old),
+        (&live.sha256, old),
+        (&missing, old),
+    ] {
+        store
+            .db
+            .execute(
+                "INSERT INTO blob_retirements (raw_sha256, reason, retired_at) VALUES (?1, 'test', ?2)",
+                params![hash, retired_at.to_rfc3339_opts(SecondsFormat::Millis, true)],
+            )
+            .unwrap();
+    }
+    let path = |blob: &StoredBlob| store.blobs.root.join(&blob.sha256[..2]).join(&blob.sha256);
+    for blob in [&retired_a, &retired_b, &fresh, &reused, &live] {
+        OpenOptions::new()
+            .write(true)
+            .open(path(blob))
+            .unwrap()
+            .set_modified(old.into())
+            .unwrap();
+    }
+    assert_eq!(store.blobs.put(b"recently reused").unwrap(), reused);
+    store
+        .db
+        .execute(
+            "INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
+                 snapshot_hash, snapshot_size, envelope, subject, recipients_preview, recipient_count,
+                 state, not_before, first_queued_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, '{}', '<a@example.invalid>', ?4, ?5, '{}', 'hi',
+                     '[]', 1, 'queued', 't', 't', 't', 't')",
+            params![
+                Uuid::new_v4().to_string(),
+                account,
+                Uuid::new_v4().to_string(),
+                live.sha256,
+                i64::try_from(live.size).unwrap()
+            ],
+        )
+        .unwrap();
+
+    assert_eq!(store.prune_retired_blobs(300, 100).unwrap(), 3);
+    assert_eq!(store.prune_retired_blobs(300, 100).unwrap(), 0);
+    assert!(!path(&retired_a).exists());
+    assert!(!path(&retired_b).exists());
+    let has_ticket = |hash: &str| {
+        store
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM blob_retirements WHERE raw_sha256 = ?1)",
+                [hash],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(!has_ticket(&retired_a.sha256));
+    assert!(!has_ticket(&retired_b.sha256));
+    assert!(!has_ticket(&missing));
+    for blob in [&fresh, &reused, &live] {
+        assert!(path(blob).is_file());
+        assert!(has_ticket(&blob.sha256));
+    }
 }

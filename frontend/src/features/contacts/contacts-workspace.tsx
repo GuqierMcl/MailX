@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -6,6 +6,7 @@ import {
   Add01Icon,
   Attachment01Icon,
   Cancel01Icon,
+  Copy01Icon,
   Delete02Icon,
   Download04Icon,
   Folder01Icon,
@@ -13,7 +14,9 @@ import {
   PencilEdit02Icon,
   RefreshIcon,
   Search01Icon,
+  SquareLock02Icon,
   StarIcon,
+  Tick02Icon,
   UserIcon,
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
@@ -22,6 +25,7 @@ import type {
   Contact,
   ContactEmailInput,
   ContactGroup,
+  EmailSummary,
   FolderRole,
   MailAddress,
   UpsertContactInput,
@@ -50,8 +54,10 @@ import { isValidAddress } from '@/features/composer/address-parse'
 import { emailQuery, formatListTime } from '@/features/mail/format'
 import { useSenderRules } from '@/features/mail/use-sender-rules'
 import { useOpenPgpState } from '@/features/settings/openpgp-queries'
+import { useSettings } from '@/features/settings/settings-queries'
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
+import { supports } from '@/lib/host/capabilities'
 import type { MailxClient } from '@/lib/mailx-client'
 import { contactKeys, mailKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
@@ -94,8 +100,11 @@ function primaryAddress(contact: Contact): string {
 
 export type ContactsWorkspaceProps = {
   client: MailxClient
+  accountIds?: string[]
   onComposeTo?: (recipient: MailAddress, accountId?: string) => void
+  onComposeToGroup?: (recipients: MailAddress[]) => void
   onViewContactMail?: (person: { address: string; name: string | null; senderName?: string | null }) => void
+  onOpenEmail?: (email: EmailSummary) => void
 }
 
 /**
@@ -103,7 +112,7 @@ export type ContactsWorkspaceProps = {
  * contacts, starred, auto-collected correspondents, groups, vCard import/export,
  * and a detail pane with rules, OpenPGP status and bidirectional correspondence.
  */
-export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: ContactsWorkspaceProps) {
+export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeToGroup, onViewContactMail, onOpenEmail }: ContactsWorkspaceProps) {
   useTranslation('contacts')
   const queryClient = useQueryClient()
   const fileInput = useRef<HTMLInputElement>(null)
@@ -114,6 +123,8 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
   const [editor, setEditor] = useState<EditorState>(null)
   const [newGroupOpen, setNewGroupOpen] = useState(false)
   const [newGroupName, setNewGroupName] = useState('')
+  const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null)
+  const [renamingGroupName, setRenamingGroupName] = useState('')
   const [groupPendingDelete, setGroupPendingDelete] = useState<ContactGroup | null>(null)
   const [contactPendingDelete, setContactPendingDelete] = useState<Contact | null>(null)
   const [busy, setBusy] = useState(false)
@@ -156,7 +167,7 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
     })
   }, [contacts, filter, normalizedQuery, groupNameById])
 
-  const selectedContact = selectedContactId ? filteredContacts.find((contact) => contact.id === selectedContactId) ?? null : null
+  const selectedContact = selectedContactId ? contacts.find((contact) => contact.id === selectedContactId) ?? null : null
   const selectedCollected = filter.kind === 'collected' && selectedCollectedAddress
     ? (collectedQuery.data ?? []).find((item) => item.address === selectedCollectedAddress) ?? null
     : null
@@ -223,6 +234,42 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
     } finally {
       setBusy(false)
     }
+  }
+
+  const renameGroup = async (event: FormEvent, group: ContactGroup) => {
+    event.preventDefault()
+    const name = renamingGroupName.trim()
+    if (!name || name === group.name) {
+      setRenamingGroupId(null)
+      return
+    }
+    setBusy(true)
+    try {
+      await client.upsertContactGroup({ id: group.id, name })
+      invalidateContacts()
+      void groupsQuery.refetch()
+      setRenamingGroupId(null)
+      toast.success(t('contacts:groupSaved'))
+    } catch (error) {
+      toast.error(t('contacts:saveFailed'), { description: errorText(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const composeToGroup = (group: ContactGroup) => {
+    const recipients: MailAddress[] = []
+    for (const contact of contacts) {
+      if (!contact.groupIds.includes(group.id)) continue
+      const addr = primaryAddress(contact)
+      if (addr) recipients.push({ name: contact.displayName, address: addr })
+    }
+    if (recipients.length === 0) {
+      toast.info(t('contacts:groupEmpty'))
+      return
+    }
+    if (onComposeToGroup) onComposeToGroup(recipients)
+    else if (recipients[0]) onComposeTo?.(recipients[0])
   }
 
   const deleteGroup = async (group: ContactGroup) => {
@@ -293,8 +340,20 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
 
   const exportVcard = async () => {
     if (contactsQuery.isPending) return
+    if (contacts.length === 0) {
+      toast.info(t('contacts:exportEmpty'))
+      return
+    }
     setBusy(true)
     try {
+      if (supports('nativeSaveDialog') && client.saveContactsVcardFile) {
+        const outcome = await client.saveContactsVcardFile()
+        if (outcome.status === 'saved') {
+          if (outcome.count === 0) toast.info(t('contacts:exportEmpty'))
+          else toast.success(t('contacts:exportDone', { count: outcome.count }))
+        }
+        return
+      }
       const result = await client.exportContactsVcard()
       if (result.count === 0) {
         toast.info(t('contacts:exportEmpty'))
@@ -318,8 +377,8 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
   }
 
   const navItemClass = (active: boolean) => cn(
-    'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[0.8125rem] outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring',
-    active && 'bg-primary/10 font-medium text-foreground',
+    'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[0.8125rem] outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring',
+    active && 'mail-selected font-medium text-foreground',
   )
 
   return (
@@ -404,23 +463,66 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
               </Button>
             </form>
           )}
-          {groups.length === 0 ? (
+          {groupsQuery.isError ? (
+            <div className="px-2 pb-1">
+              <ErrorNotice
+                message={t('contacts:loadFailed')}
+                detail={errorText(groupsQuery.error)}
+                actionLabel={t('contacts:retry')}
+                onAction={() => void groupsQuery.refetch()}
+              />
+            </div>
+          ) : groups.length === 0 ? (
             <div className="px-2.5 pb-1 text-xs text-muted-foreground">{t('contacts:noGroups')}</div>
           ) : groups.map((group) => (
-            <div key={group.id} className="group/group-row flex items-center">
-              <button type="button" className={cn(navItemClass(filter.kind === 'group' && filter.groupId === group.id), 'min-w-0 flex-1')}
-                aria-pressed={filter.kind === 'group' && filter.groupId === group.id}
-                onClick={() => { setFilter({ kind: 'group', groupId: group.id }); setSelectedCollectedAddress(null) }}>
-                <HugeiconsIcon icon={UserIcon} className="size-4 shrink-0 text-muted-foreground" />
-                <span className="flex-1 truncate">{group.name}</span>
-                <span className="text-xs text-muted-foreground tabular-nums">{group.memberCount}</span>
-              </button>
-              <button type="button" aria-label={`${t('contacts:deleteGroup')} ${group.name}`}
-                className="rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover/group-row:opacity-100"
-                onClick={() => setGroupPendingDelete(group)}>
-                <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-              </button>
-            </div>
+            renamingGroupId === group.id ? (
+              <form key={group.id} className="flex items-center gap-1 px-1.5 pb-1" onSubmit={(event) => void renameGroup(event, group)}>
+                <Input
+                  autoFocus
+                  value={renamingGroupName}
+                  onChange={(event) => setRenamingGroupName(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault()
+                      setRenamingGroupId(null)
+                    }
+                  }}
+                  aria-label={`${t('contacts:renameGroup')} ${group.name}`}
+                  maxLength={80}
+                  className="h-7 text-xs"
+                />
+                <Button type="submit" size="sm" className="h-7 px-2 text-xs" disabled={busy || !renamingGroupName.trim()}>
+                  {t('contacts:save')}
+                </Button>
+              </form>
+            ) : (
+              <div key={group.id} className="group/group-row flex items-center">
+                <button type="button" className={cn(navItemClass(filter.kind === 'group' && filter.groupId === group.id), 'min-w-0 flex-1')}
+                  aria-pressed={filter.kind === 'group' && filter.groupId === group.id}
+                  onClick={() => { setFilter({ kind: 'group', groupId: group.id }); setSelectedCollectedAddress(null) }}>
+                  <HugeiconsIcon icon={UserIcon} className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="flex-1 truncate">{group.name}</span>
+                  <span className="text-xs text-muted-foreground tabular-nums">{group.memberCount}</span>
+                </button>
+                <div className="flex shrink-0 items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover/group-row:opacity-100">
+                  <button type="button" aria-label={`${t('contacts:composeGroup')} ${group.name}`} title={t('contacts:composeGroup')}
+                    className="rounded p-1 text-muted-foreground hover:text-foreground"
+                    onClick={() => composeToGroup(group)}>
+                    <HugeiconsIcon icon={Mail01Icon} className="size-3.5" />
+                  </button>
+                  <button type="button" aria-label={`${t('contacts:renameGroup')} ${group.name}`} title={t('contacts:renameGroup')}
+                    className="rounded p-1 text-muted-foreground hover:text-foreground"
+                    onClick={() => { setRenamingGroupId(group.id); setRenamingGroupName(group.name) }}>
+                    <HugeiconsIcon icon={PencilEdit02Icon} className="size-3.5" />
+                  </button>
+                  <button type="button" aria-label={`${t('contacts:deleteGroup')} ${group.name}`} title={t('contacts:deleteGroup')}
+                    className="rounded p-1 text-muted-foreground hover:text-destructive"
+                    onClick={() => setGroupPendingDelete(group)}>
+                    <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
+                  </button>
+                </div>
+              </div>
+            )
           ))}
         </nav>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4" role="list" aria-label={t('contacts:listLabel')}>
@@ -428,8 +530,9 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
             collectedQuery.isPending ? (
               <div className="flex justify-center p-6"><Spinner className="size-5" /></div>
             ) : collectedQuery.isError ? (
-              <div className="p-3">
+              <div className="flex min-h-full flex-col p-3">
                 <ErrorNotice
+                  layout="centered"
                   message={t('contacts:loadFailed')}
                   detail={errorText(collectedQuery.error)}
                   actionLabel={t('contacts:retry')}
@@ -450,8 +553,8 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
                   type="button"
                   onClick={() => { setSelectedCollectedAddress(item.address); setEditor(null) }}
                   className={cn(
-                    'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring',
-                    selectedCollectedAddress === item.address && 'bg-primary/10',
+                    'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring',
+                    selectedCollectedAddress === item.address && 'mail-selected',
                   )}
                 >
                   <ContactAvatar name={item.name ?? ''} address={item.address} />
@@ -465,8 +568,9 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
           ) : contactsQuery.isPending ? (
             <div className="flex justify-center p-6"><Spinner className="size-5" /></div>
           ) : contactsQuery.isError ? (
-            <div className="p-3">
+            <div className="flex min-h-full flex-col p-3">
               <ErrorNotice
+                layout="centered"
                 message={t('contacts:loadFailed')}
                 detail={errorText(contactsQuery.error)}
                 actionLabel={t('contacts:retry')}
@@ -487,8 +591,8 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
                 type="button"
                 onClick={() => { setEditor(null); setSelectedContactId(contact.id) }}
                 className={cn(
-                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring',
-                  selectedContactId === contact.id && 'bg-primary/10',
+                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring',
+                  selectedContactId === contact.id && 'mail-selected',
                 )}
               >
                 <ContactAvatar name={contact.displayName} address={primaryAddress(contact)} />
@@ -522,6 +626,7 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
         ) : selectedContact ? (
           <ContactDetail
             client={client}
+            accountIds={accountIds}
             contact={selectedContact}
             groups={groups}
             groupNameById={groupNameById}
@@ -529,6 +634,7 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
             onDelete={() => setContactPendingDelete(selectedContact)}
             onToggleStar={() => toggleStarMutation.mutate(selectedContact)}
             onCompose={(address) => onComposeTo?.({ name: selectedContact.displayName, address })}
+            onOpenEmail={onOpenEmail}
             onViewMail={() => onViewContactMail?.({
               address: primaryAddress(selectedContact),
               name: selectedContact.displayName,
@@ -538,9 +644,11 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
         ) : selectedCollected ? (
           <CollectedDetail
             client={client}
+            accountIds={accountIds}
             item={selectedCollected}
             onSave={() => startCreateFromCollected(selectedCollected)}
             onSuppress={() => void suppressCollected(selectedCollected)}
+            onOpenEmail={onOpenEmail}
             onCompose={(address) => onComposeTo?.({ name: selectedCollected.name, address })}
             onViewMail={() => onViewContactMail?.({
               address: selectedCollected.address,
@@ -556,6 +664,16 @@ export function ContactsWorkspace({ client, onComposeTo, onViewContactMail }: Co
                 <EmptyTitle>{t('contacts:selectHint')}</EmptyTitle>
               </EmptyHeader>
             </Empty>
+          </div>
+        )}
+        {filter.kind === 'collected' && suppressionsQuery.isError && (
+          <div className="mt-6 shrink-0">
+            <ErrorNotice
+              message={t('contacts:loadFailed')}
+              detail={errorText(suppressionsQuery.error)}
+              actionLabel={t('contacts:retry')}
+              onAction={() => void suppressionsQuery.refetch()}
+            />
           </div>
         )}
         {filter.kind === 'collected' && (suppressionsQuery.data ?? []).length > 0 && (
@@ -778,6 +896,7 @@ function ContactEditor({
 
 function ContactDetail({
   client,
+  accountIds,
   contact,
   groupNameById,
   onEdit,
@@ -785,8 +904,10 @@ function ContactDetail({
   onToggleStar,
   onCompose,
   onViewMail,
+  onOpenEmail,
 }: {
   client: MailxClient
+  accountIds?: string[]
   contact: Contact
   groups: ContactGroup[]
   groupNameById: Map<string, string>
@@ -795,9 +916,20 @@ function ContactDetail({
   onToggleStar: () => void
   onCompose: (address: string) => void
   onViewMail: () => void
+  onOpenEmail?: (email: EmailSummary) => void
 }) {
   useTranslation('contacts')
+  const [copiedAddress, setCopiedAddress] = useState<string | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+  }, [])
   const senderRules = useSenderRules(client)
+  const settings = useSettings(client)
+  const aggregations = useQuery({
+    queryKey: contactKeys.aggregations(),
+    queryFn: () => client.listContactAggregations(),
+  })
   const openPgp = useOpenPgpState(client)
   const addresses = useMemo(() => contact.emails.map((email) => email.address.toLowerCase()), [contact.emails])
   const addressSet = useMemo(() => new Set(addresses), [addresses])
@@ -805,6 +937,17 @@ function ContactDetail({
     () => senderRules.rules.filter((rule) => addressSet.has(rule.address.toLowerCase())),
     [senderRules.rules, addressSet],
   )
+  const isGrouped = useMemo(
+    () => (aggregations.data ?? []).some((rule) => addressSet.has(rule.address.toLowerCase())),
+    [aggregations.data, addressSet],
+  )
+  const isMuted = useMemo(
+    () => (settings.data?.settings.notifications.mutedSenders ?? []).some((addr) => addressSet.has(addr.trim().toLowerCase())),
+    [settings.data, addressSet],
+  )
+  const hasRuleBadge = matchedRules.some((rule) => rule.isPriority || rule.isBlocked || Boolean(rule.categoryOverride) || rule.showInMainList)
+    || isGrouped
+    || isMuted
   const hasOpenPgpKey = useMemo(() => {
     const keys = openPgp.data?.keys ?? []
     return keys.some((key) => key.status === 'valid' && key.canEncrypt
@@ -812,18 +955,34 @@ function ContactDetail({
   }, [openPgp.data, addressSet])
   const primary = contact.emails.find((email) => email.isPrimary) ?? contact.emails[0]
 
+  const copyAddress = async (address: string) => {
+    try {
+      if (client.copyText) await client.copyText(address)
+      else await navigator.clipboard?.writeText(address)
+      setCopiedAddress(address)
+      toast.success(t('contacts:emailCopied'))
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null
+        setCopiedAddress((current) => (current === address ? null : current))
+      }, 1500)
+    } catch {
+      // Clipboard may be unavailable outside interactive focus.
+    }
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
       <header className="flex items-start gap-3">
         <ContactAvatar name={contact.displayName} address={primary?.address ?? contact.id} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <h2 className="truncate text-lg font-semibold tracking-tight">{contact.displayName}</h2>
+            <h2 className="truncate text-lg font-semibold tracking-tight select-text">{contact.displayName}</h2>
             {contact.isStarred && <HugeiconsIcon icon={StarIcon} className="size-4 shrink-0 text-amber-500" aria-label={t('contacts:starredLabel')} />}
           </div>
           {(contact.company.trim() || contact.title.trim()) && (
-            <div className="truncate text-xs text-muted-foreground">
-              {[contact.title.trim(), contact.company.trim()].filter(Boolean).join(' · ')}
+            <div className="truncate text-xs text-muted-foreground select-text">
+              {[contact.company.trim(), contact.title.trim()].filter(Boolean).join(' · ')}
             </div>
           )}
         </div>
@@ -860,8 +1019,17 @@ function ContactDetail({
             {contact.emails.map((email) => (
               <li key={email.address} className="flex flex-wrap items-center gap-1.5 text-sm">
                 <button type="button" onClick={() => onCompose(email.address)}
-                  className="cursor-pointer rounded px-1 py-0.5 text-left text-blue-600 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:text-blue-400">
+                  className="cursor-pointer rounded px-1 py-0.5 text-left text-blue-600 select-text hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:text-blue-400">
                   {email.address}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`${t('contacts:copyEmail')} ${email.address}`}
+                  title={t('contacts:copyEmail')}
+                  onClick={() => void copyAddress(email.address)}
+                  className="rounded p-1 text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <HugeiconsIcon icon={copiedAddress === email.address ? Tick02Icon : Copy01Icon} className="size-3.5" />
                 </button>
                 {email.label.trim() && <span className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{email.label.trim()}</span>}
                 {email.isPrimary && <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary">{t('contacts:primary')}</span>}
@@ -883,9 +1051,10 @@ function ContactDetail({
             <div className="flex gap-2">
               <span className="w-16 shrink-0 text-xs leading-6 text-muted-foreground">{t('contacts:groupsLabel')}</span>
               <span className="flex min-w-0 flex-1 flex-wrap gap-1">
-                {contact.groupIds.map((gid) => groupNameById.get(gid)).filter(Boolean).map((name) => (
-                  <span key={name} className="rounded-full bg-muted px-2 py-0.5 text-xs">{name}</span>
-                ))}
+                {contact.groupIds.map((gid) => {
+                  const name = groupNameById.get(gid)
+                  return name ? <span key={gid} className="rounded-full bg-muted px-2 py-0.5 text-xs">{name}</span> : null
+                })}
               </span>
             </div>
           )}
@@ -901,20 +1070,29 @@ function ContactDetail({
       <section className="flex flex-col gap-1.5 rounded-lg bg-muted/40 p-3" aria-label={t('contacts:rulesSection')}>
         <h3 className="text-xs font-medium text-muted-foreground">{t('contacts:rulesSection')}</h3>
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {matchedRules.length === 0 ? (
+          {!hasRuleBadge ? (
             <span className="text-muted-foreground">{t('contacts:rulesNone')}</span>
-          ) : matchedRules.map((rule) => (
-            <span key={rule.address} className="flex flex-wrap items-center gap-1">
-              {rule.isPriority && <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-amber-700 dark:text-amber-400">{t('contacts:rulesPriority')}</span>}
-              {rule.isBlocked && <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-destructive">{t('contacts:rulesBlocked')}</span>}
-              {!rule.isBlocked && rule.categoryOverride && (
-                <span className="rounded-full bg-muted px-2 py-0.5">{t('contacts:rulesCategory')} · {t(rule.categoryOverride === 'personal' ? 'mail:categoryPersonal' : rule.categoryOverride === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters')}</span>
-              )}
-            </span>
-          ))}
+          ) : (
+            <>
+              {matchedRules.map((rule) => (
+                <span key={rule.address} className="flex flex-wrap items-center gap-1">
+                  {rule.isPriority && <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-amber-700 dark:text-amber-400">{t('contacts:rulesPriority')}</span>}
+                  {rule.isBlocked && <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-destructive">{t('contacts:rulesBlocked')}</span>}
+                  {!rule.isBlocked && rule.categoryOverride && (
+                    <span className="rounded-full bg-muted px-2 py-0.5">{t('contacts:rulesCategory')} · {t(rule.categoryOverride === 'personal' ? 'mail:categoryPersonal' : rule.categoryOverride === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters')}</span>
+                  )}
+                  {!rule.isBlocked && rule.showInMainList && (
+                    <span className="rounded-full bg-muted px-2 py-0.5">{t('contacts:rulesMainList')}</span>
+                  )}
+                </span>
+              ))}
+              {isGrouped && <span className="rounded-full bg-muted px-2 py-0.5">{t('contacts:rulesGrouped')}</span>}
+              {isMuted && <span className="rounded-full bg-muted px-2 py-0.5">{t('contacts:rulesMuted')}</span>}
+            </>
+          )}
         </div>
         <div className="flex items-center gap-1.5 text-xs">
-          <HugeiconsIcon icon={UserIcon} className="size-3.5 text-muted-foreground" aria-hidden />
+          <HugeiconsIcon icon={SquareLock02Icon} className="size-3.5 text-muted-foreground" aria-hidden />
           {openPgp.isPending
             ? <span className="text-muted-foreground">{t('contacts:openpgpLoading')}</span>
             : hasOpenPgpKey
@@ -923,25 +1101,30 @@ function ContactDetail({
         </div>
       </section>
 
-      <CorrespondencePanel client={client} addresses={addresses} contactKey={contact.id} onViewAll={onViewMail} />
+      <CorrespondencePanel client={client} accountIds={accountIds} addresses={addresses} contactKey={contact.id} onViewAll={onViewMail} onOpenEmail={onOpenEmail} />
     </div>
   )
 }
 
 function CorrespondencePanel({
   client,
+  accountIds,
   addresses,
   contactKey,
   onViewAll,
+  onOpenEmail,
 }: {
   client: MailxClient
+  accountIds?: string[]
   addresses: string[]
   contactKey: string
   onViewAll: () => void
+  onOpenEmail?: (email: EmailSummary) => void
 }) {
   useTranslation('contacts')
   const [mode, setMode] = useState<'mail' | 'attachments'>('mail')
   const query = useMemo(() => emailQuery({
+    accountIds: accountIds && accountIds.length > 0 ? accountIds : undefined,
     correspondentAddresses: addresses,
     excludeFolderRoles: ['junk', 'trash'] as FolderRole[],
     archive: 'include',
@@ -949,11 +1132,11 @@ function CorrespondencePanel({
     blocked: 'include',
     hasAttachment: mode === 'attachments' ? true : null,
     limit: 20,
-  }), [addresses, mode])
+  }), [accountIds, addresses, mode])
   const correspondence = useQuery({
-    queryKey: [...mailKeys.all, 'contacts-correspondence', contactKey, addresses, mode],
+    queryKey: [...mailKeys.all, 'contacts-correspondence', accountIds ?? 'all', contactKey, addresses, mode],
     queryFn: () => client.listEmails(query),
-    enabled: addresses.length > 0,
+    enabled: addresses.length > 0 && (accountIds === undefined || accountIds.length > 0),
   })
   const items = correspondence.data?.items ?? []
 
@@ -962,12 +1145,12 @@ function CorrespondencePanel({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1" role="tablist" aria-label={t('contacts:correspondence')}>
           <button type="button" role="tab" id="contacts-correspondence-tab-mail" aria-controls="contacts-correspondence-panel" aria-selected={mode === 'mail'}
-            className={cn('rounded-md px-2 py-1 text-xs transition-colors', mode === 'mail' ? 'bg-primary/10 font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
+            className={cn('rounded-md px-2 py-1 text-xs transition-colors', mode === 'mail' ? 'mail-selected font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
             onClick={() => setMode('mail')}>
             {t('contacts:correspondence')}
           </button>
           <button type="button" role="tab" id="contacts-correspondence-tab-attachments" aria-controls="contacts-correspondence-panel" aria-selected={mode === 'attachments'}
-            className={cn('flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors', mode === 'attachments' ? 'bg-primary/10 font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
+            className={cn('flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors', mode === 'attachments' ? 'mail-selected font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
             onClick={() => setMode('attachments')}>
             <HugeiconsIcon icon={Attachment01Icon} className="size-3" />
             {t('contacts:correspondenceAttachments')}
@@ -994,13 +1177,19 @@ function CorrespondencePanel({
       ) : (
         <ul className="flex flex-col gap-0.5">
           {items.map((email) => (
-            <li key={email.id} className="flex items-baseline gap-2 rounded-md px-1.5 py-1 text-sm">
-              <span className="min-w-0 flex-1 truncate">
-                <span className="font-medium">{email.from.name?.trim() || email.from.address}</span>
-                <span className="text-muted-foreground"> · {email.subject.trim() || t('mail:noSubject')}</span>
-              </span>
-              {email.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} className="size-3 shrink-0 text-muted-foreground" aria-hidden />}
-              <time dateTime={email.receivedAt} className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatListTime(email.receivedAt)}</time>
+            <li key={email.id}>
+              <button
+                type="button"
+                onClick={() => onOpenEmail?.(email)}
+                className="flex w-full items-baseline gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="font-medium">{email.from.name?.trim() || email.from.address}</span>
+                  <span className="text-muted-foreground"> · {email.subject.trim() || t('mail:noSubject')}</span>
+                </span>
+                {email.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} className="size-3 shrink-0 text-muted-foreground" aria-hidden />}
+                <time dateTime={email.receivedAt} className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatListTime(email.receivedAt)}</time>
+              </button>
             </li>
           ))}
         </ul>
@@ -1012,18 +1201,22 @@ function CorrespondencePanel({
 
 function CollectedDetail({
   client,
+  accountIds,
   item,
   onSave,
   onSuppress,
   onViewMail,
   onCompose,
+  onOpenEmail,
 }: {
   client: MailxClient
+  accountIds?: string[]
   item: CollectedContact
   onSave: () => void
   onSuppress: () => void
   onViewMail: () => void
   onCompose: (address: string) => void
+  onOpenEmail?: (email: EmailSummary) => void
 }) {
   useTranslation('contacts')
   const addresses = useMemo(() => [item.address], [item.address])
@@ -1032,7 +1225,7 @@ function CollectedDetail({
       <header className="flex items-start gap-3">
         <ContactAvatar name={item.name ?? ''} address={item.address} />
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-lg font-semibold tracking-tight">{item.name?.trim() || item.address}</h2>
+          <h2 className="truncate text-lg font-semibold tracking-tight select-text">{item.name?.trim() || item.address}</h2>
           <div className="truncate text-xs text-muted-foreground select-text">{item.address}</div>
         </div>
       </header>
@@ -1061,7 +1254,7 @@ function CollectedDetail({
           <span>{t('contacts:lastInteraction', { time: formatListTime(item.lastInteractionAt) })}</span>
         )}
       </div>
-      <CorrespondencePanel client={client} addresses={addresses} contactKey={`collected:${item.address}`} onViewAll={onViewMail} />
+      <CorrespondencePanel client={client} accountIds={accountIds} addresses={addresses} contactKey={`collected:${item.address}`} onViewAll={onViewMail} onOpenEmail={onOpenEmail} />
     </div>
   )
 }

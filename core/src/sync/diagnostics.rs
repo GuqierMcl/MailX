@@ -25,22 +25,29 @@ pub(crate) fn folder_alias(folder_id: &str) -> u64 {
     ALIASES.hash_one(folder_id)
 }
 
+/// A fresh context for one sync or write-back round of `account_id`. Rounds
+/// share one counter, so a write-back round never reuses a sync round's number.
+pub(crate) fn round_context(account_id: &str, backend: DiagnosticBackend) -> DiagnosticContext {
+    static NEXT_ROUND: AtomicU64 = AtomicU64::new(1);
+    DiagnosticContext {
+        account: account_alias(account_id),
+        round: NEXT_ROUND.fetch_add(1, Ordering::Relaxed),
+        backend,
+    }
+}
+
 impl RoundDiagnostics {
     pub(super) fn new(sink: DiagnosticSink, token: &WorkerToken) -> Self {
-        static NEXT_ROUND: AtomicU64 = AtomicU64::new(1);
+        let backend = if token.is_ews() {
+            DiagnosticBackend::Exchange
+        } else if token.is_graph() {
+            DiagnosticBackend::Graph
+        } else {
+            DiagnosticBackend::Imap
+        };
         Self {
             sink,
-            context: DiagnosticContext {
-                account: account_alias(&token.account_id),
-                round: NEXT_ROUND.fetch_add(1, Ordering::Relaxed),
-                backend: if token.is_ews() {
-                    DiagnosticBackend::Exchange
-                } else if token.is_graph() {
-                    DiagnosticBackend::Graph
-                } else {
-                    DiagnosticBackend::Imap
-                },
-            },
+            context: round_context(&token.account_id, backend),
         }
     }
 

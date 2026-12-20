@@ -32,3 +32,13 @@ export function applyLanguage(locale: SupportedLocale, preference?: LanguagePref
 export function initializeLanguage() {
   applyLanguage(cachedLanguage().effectiveLocale)
 }
+
+export function installCrossTabLanguageSync(): () => void {
+  if (typeof window === 'undefined') return () => undefined
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== CACHE_KEY || (event.storageArea && event.storageArea !== localStorage)) return
+    applyLanguage(cachedLanguage().effectiveLocale)
+  }
+  window.addEventListener('storage', onStorage)
+  return () => window.removeEventListener('storage', onStorage)
+}

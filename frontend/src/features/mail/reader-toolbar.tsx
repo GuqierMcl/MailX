@@ -262,7 +262,9 @@ export function ReaderToolbar({
   }, [localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
 
   const hasRefetchBody = Boolean(onRefetchBody && summary && !localOnly)
-  const minTier = computeMinVisibleTier(availableWidth, tierWidths, hasRefetchBody)
+  const hasEditAsNew = Boolean(summary && onRespond)
+  const alwaysShowMoreMenu = hasRefetchBody || (hasEditAsNew && !editAsNewProminent)
+  const minTier = computeMinVisibleTier(availableWidth, tierWidths, alwaysShowMoreMenu)
   const showT4 = minTier <= 4
   const showT3 = minTier <= 3
   const showT2 = minTier <= 2
@@ -274,7 +276,6 @@ export function ReaderToolbar({
   const hasCollapsedTier3 = !showT3
   const hasCollapsedTier4 = !showT4
   const hasOverflow = hasCollapsedTier1 || hasCollapsedTier2 || hasCollapsedTier3 || hasCollapsedTier4
-  const hasEditAsNew = Boolean(summary && onRespond)
   const showEditAsNewInline = hasEditAsNew && editAsNewProminent && showT3
   const hasEditAsNewInMenu = hasEditAsNew && !showEditAsNewInline
   const hasMoreMenu = hasOverflow || hasRefetchBody || hasEditAsNewInMenu
@@ -558,7 +559,7 @@ export function ReaderToolbar({
                         </DropdownMenuItem>
                       </>
                     )}
-                    <DropdownMenuItem disabled={!summary} onClick={() => onRespond('reply')}>
+                    <DropdownMenuItem disabled={!summary} onClick={(event) => onRespond('reply', openIntent(event))}>
                       <HugeiconsIcon icon={MailReply01Icon} />
                       <span>{t('mail:reply')}</span>
                     </DropdownMenuItem>
@@ -570,11 +571,11 @@ export function ReaderToolbar({
               {hasCollapsedTier3 && (
                 <>
                   <DropdownMenuGroup>
-                    <DropdownMenuItem disabled={!summary} onClick={() => onRespond('replyAll')}>
+                    <DropdownMenuItem disabled={!summary} onClick={(event) => onRespond('replyAll', openIntent(event))}>
                       <HugeiconsIcon icon={MailReplyAll01Icon} />
                       <span>{t('mail:replyAll')}</span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem disabled={!summary} onClick={() => onRespond('forward')}>
+                    <DropdownMenuItem disabled={!summary} onClick={(event) => onRespond('forward', openIntent(event))}>
                       <HugeiconsIcon icon={Forward01Icon} />
                       <span>{t('mail:forward')}</span>
                     </DropdownMenuItem>
@@ -702,7 +703,7 @@ export function ReaderToolbar({
                 <>
                   {(hasOverflow || hasRefetchBody) && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>
-                    <DropdownMenuItem disabled={!summary} onClick={() => onRespond('editAsNew')}>
+                    <DropdownMenuItem disabled={!summary} onClick={(event) => onRespond('editAsNew', openIntent(event))}>
                       <HugeiconsIcon icon={PencilEdit02Icon} />
                       <span>{t('mail:editAsNew')}</span>
                     </DropdownMenuItem>

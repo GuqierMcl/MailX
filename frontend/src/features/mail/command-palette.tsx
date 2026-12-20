@@ -56,6 +56,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { displayName, emailQuery, formatListTime } from './format'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { folderLabel, totalSnoozedCount, type Mailbox } from './mailbox'
 import { pinnedFolderLabel } from './folder-tree'
 import { cn } from '@/lib/utils'
@@ -169,10 +170,12 @@ function PaletteBody({
   const shell = useShell()
   const updater = useOptionalUpdater()
   const settings = useSettings(client)
+  const contactDirectory = useContactDirectory()
   const assistant = useAssistantUsable(client)
   const updateAppearance = useUpdateAppearance(client)
   const updateMailSettings = useUpdateMailSettings(client)
-  const focusedInboxEnabled = settings.data?.settings.mail.focusedInbox ?? true
+  const inboxView = settings.data?.settings.mail.inboxView ?? 'focused'
+  const focusedInboxEnabled = inboxView === 'focused'
   const theme = settings.data?.settings.appearance.theme
   const appearance = settings.data?.settings.appearance
   const weekStartsOn = appearance?.weekStartsOn ?? 'monday'
@@ -404,7 +407,7 @@ function PaletteBody({
       title: focusedInboxEnabled ? t('mail:switchToClassicInboxCommand') : t('mail:switchToFocusedInboxCommand'),
       keywords: 'focused inbox simple classic category 聚焦 收件箱 简洁 经典 列表 分类',
       icon: InboxIcon,
-      run: () => updateMailSettings.mutate({ focusedInbox: !focusedInboxEnabled }),
+      run: () => updateMailSettings.mutate({ inboxView: focusedInboxEnabled ? 'simple' : 'focused' }),
     }] : []),
     { id: 'cmd:settings', title: t('mail:openSettings'), keywords: 'settings 偏好', icon: Settings01Icon, run: () => onOpenSettings({ section: 'general' }) },
     ...updateCommand,
@@ -549,7 +552,7 @@ function PaletteBody({
                   {emailAccount?.color && <AccountBar color={emailAccount.color} title={emailAccount.displayName} className="h-3.5 w-[2px]" />}
                   <HugeiconsIcon icon={Mail01Icon} strokeWidth={2} />
                   <span className="w-24 shrink-0 truncate font-medium">
-                    <HighlightText text={displayName(email.from)} terms={mailHighlightTerms} />
+                    <HighlightText text={displayName(withContactName(contactDirectory, email.from))} terms={mailHighlightTerms} />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">
                     {email.subject ? <HighlightText text={email.subject} terms={mailHighlightTerms} /> : t('mail:noSubject')}

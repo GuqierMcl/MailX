@@ -2,8 +2,9 @@ import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
-import { testClient } from '@/features/accounts/test-fixtures'
-import type { CollectedContact, Contact, ContactGroup } from '@/generated/accounts'
+import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
+import type { CollectedContact, Contact, ContactGroup, EmailSummary } from '@/generated/accounts'
+import type { MailxClient } from '@/lib/mailx-client'
 import { ContactsWorkspace } from './contacts-workspace'
 
 function contact(overrides: Partial<Contact> = {}): Contact {
@@ -135,5 +136,76 @@ describe('Contacts workspace', () => {
     render(<ContactsWorkspace client={client} />)
     const list = await screen.findByRole('list', { name: '联系人列表' })
     expect(await within(list).findByText('还没有保存联系人')).toBeInTheDocument()
+  })
+
+  it('supports renaming groups, composing to a group, copying emails, full rules, clickable correspondence and search preservation', async () => {
+    const client = testClient([exampleAccount()])
+    const copyText = vi.fn<NonNullable<MailxClient['copyText']>>().mockResolvedValue(undefined)
+    ;(client as MailxClient).copyText = copyText
+    const onComposeToGroup = vi.fn()
+    const onOpenEmail = vi.fn()
+    const item = contact()
+    const grp = group()
+    const corrEmail: EmailSummary = {
+      senderGroup: null, id: 'm-1', accountId: 'acc-1', folderId: 'inbox',
+      subject: '季度报价单', from: { name: '张总', address: 'zhang@corp.test' }, preview: '',
+      receivedAt: '2026-12-17T00:00:00.000Z', isRead: true, isStarred: false, hasAttachment: false,
+      bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false,
+      matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false,
+    }
+    client.listContacts.mockResolvedValue([item])
+    client.listContactGroups.mockResolvedValue([grp])
+    client.listContactAggregations.mockResolvedValue([{
+      address: 'zhang@corp.test', name: '张总',
+      multiSenderAddress: false, messageCount: 2, latestReceivedAt: '2026-12-17T00:00:00.000Z',
+      createdAt: '2026-12-17T00:00:00.000Z',
+    }])
+    const baseSettings = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...baseSettings,
+      settings: {
+        ...baseSettings.settings,
+        notifications: { ...baseSettings.settings.notifications, mutedSenders: ['zhang@corp.test'] },
+      },
+    })
+    client.listEmails.mockResolvedValue({
+      items: [corrEmail], nextCursor: null,
+      coverage: { headersComplete: true, bodiesComplete: false, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false },
+    })
+    client.upsertContactGroup.mockResolvedValue({ ...grp, name: 'VIP 客户' })
+
+    render(
+      <>
+        <Toaster />
+        <ContactsWorkspace client={client} onComposeToGroup={onComposeToGroup} onOpenEmail={onOpenEmail} />
+      </>,
+    )
+
+    const list = await screen.findByRole('list', { name: '联系人列表' })
+    await userEvent.click(await within(list).findByText('张总'))
+
+    // Full rules include grouped and muted states alongside copied emails.
+    expect(await screen.findByText('聚合邮件')).toBeInTheDocument()
+    expect(screen.getByText('已静音通知')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '复制邮箱地址 zhang@corp.test' }))
+    expect(copyText).toHaveBeenCalledWith('zhang@corp.test')
+
+    // Filtering out the selected contact keeps its details open in the right pane.
+    await userEvent.type(screen.getByRole('textbox', { name: '搜索姓名、邮箱、公司或备注' }), '不存在的人')
+    expect(screen.getByRole('heading', { name: '张总' })).toBeInTheDocument()
+
+    // Clicking correspondence opens that email.
+    await userEvent.click(await screen.findByRole('button', { name: /季度报价单/ }))
+    expect(onOpenEmail).toHaveBeenCalledWith(corrEmail)
+
+    // Group compose & group rename work from the sidebar.
+    await userEvent.click(screen.getByRole('button', { name: '给分组写邮件 核心团队' }))
+    expect(onComposeToGroup).toHaveBeenCalledWith([{ name: '张总', address: 'zhang@corp.test' }])
+
+    await userEvent.click(screen.getByRole('button', { name: '重命名分组 核心团队' }))
+    const renameInput = screen.getByRole('textbox', { name: '重命名分组 核心团队' })
+    await userEvent.clear(renameInput)
+    await userEvent.type(renameInput, 'VIP 客户{Enter}')
+    await waitFor(() => expect(client.upsertContactGroup).toHaveBeenCalledWith({ id: 'g-1', name: 'VIP 客户' }))
   })
 })

@@ -1,11 +1,12 @@
 import { render, screen, waitFor } from '@/test/render'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { EmailDetail } from '@/generated/accounts'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { EmailView } from './email-view'
 
-const addonFailure = vi.hoisted(() => ({ contactCard: false }))
+const addonFailure = vi.hoisted(() => ({ contactCard: false, addressList: false }))
 
 // Stand-ins for add-ons with a bug: each throws while rendering.
 vi.mock('./verification-code-bar', () => ({ VerificationCodeBar: () => { throw new Error('verification bug') } }))
@@ -16,6 +17,10 @@ vi.mock('./address-popover', async (importOriginal) => {
     AddressChip: (props: Parameters<typeof actual.AddressChip>[0]) => {
       if (addonFailure.contactCard) throw new Error('contact card bug')
       return <actual.AddressChip {...props} />
+    },
+    AddressListRow: (props: Parameters<typeof actual.AddressListRow>[0]) => {
+      if (addonFailure.addressList) throw new Error('address list bug')
+      return <actual.AddressListRow {...props} />
     },
   }
 })
@@ -86,6 +91,30 @@ describe('add-ons of the reader', () => {
       })
     } finally {
       addonFailure.contactCard = false
+    }
+  })
+
+  it('keeps the header and body readable when the expanded address details fail', async () => {
+    addonFailure.addressList = true
+    try {
+      const client = testClient([exampleAccount()])
+      const detail: EmailDetail = {
+        ...email(),
+        to: [{ name: 'Bob', address: 'bob@example.com' }],
+        cc: [{ name: 'Carol', address: 'carol@example.com' }],
+      }
+      render(<TooltipProvider><EmailView client={client} email={detail} providerId={null} loading={false} error={null} downloading={false}
+        onDownload={vi.fn()} onFlag={vi.fn()} onClose={vi.fn()} onRespond={vi.fn()} /></TooltipProvider>)
+      await userEvent.click(screen.getByRole('button', { name: '展开收件人详情' }))
+      expect(screen.getByRole('heading', { name: '生日快乐' })).toBeInTheDocument()
+      expect(screen.getByText('今天(11月22日)是你的生日')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '回复' })).toBeInTheDocument()
+      expect(screen.queryByText('抄送')).not.toBeInTheDocument()
+      await waitFor(() => {
+        expect(client.reportUiFailure).toHaveBeenCalledWith('readingPane')
+      })
+    } finally {
+      addonFailure.addressList = false
     }
   })
 })

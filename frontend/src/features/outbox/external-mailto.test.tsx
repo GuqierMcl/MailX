@@ -17,12 +17,16 @@ function makeWrapper() {
 function makeInline(): InlineComposer {
   return {
     current: null,
+    minimized: false,
+    setMinimized: vi.fn(),
     busy: false,
     controllerRef: { current: null },
     draftId: () => null,
+    surface: () => null,
     show: vi.fn(),
     close: vi.fn(),
     reveal: vi.fn(),
+    switchSurface: vi.fn().mockResolvedValue(true),
     leave: vi.fn().mockResolvedValue(true),
     popOut: vi.fn().mockResolvedValue(true),
   }
@@ -82,7 +86,7 @@ describe('external mailto compose sender selection', () => {
       subject: 'Hello',
       bodyHtml: '<p>Hi</p>',
     }))
-    expect(inline.show).toHaveBeenCalledWith('draft-1', true)
+    expect(inline.show).toHaveBeenCalledWith('draft-1', true, 'inline')
   })
 
   it('shows a clear error toast without calling createDraft when no sendable account exists', async () => {

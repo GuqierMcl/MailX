@@ -8,8 +8,10 @@ import type {
   ConfirmOAuthMailbox,
   CreateOAuthAccount,
   Draft,
+  FolderExportOutcome,
   InlineImage,
   LocalImportReport,
+  NewMail,
   OAuthSignInResult,
   RemoteImageStatus,
   StagedSignatureImage,
@@ -32,6 +34,7 @@ import {
   getActiveCsrfToken,
   notifyWebSessionExpired,
 } from '@/features/web-auth/auth-api'
+import { t } from '@/i18n'
 import { createCoreRpcMethods } from './core-rpc-client'
 import {
   HOST_EVENTS,
@@ -39,6 +42,7 @@ import {
   type AttachmentSaveOutcome,
   type AutostartSnapshot,
   type DefaultMailClientSnapshot,
+  type DiagnosticsOverview,
   type BodyActionItemRequest,
   type BodyLinkIdentity,
   type BodyLinkRequest,
@@ -56,41 +60,33 @@ import {
 } from './mailx-client'
 import { RECOVERY_KEY_FILE_NAME } from './recovery-key'
 
-export type WebComposerModalState = {
+export type WebComposerOpenRequest = {
   draftId: string
   fresh: boolean
   scheduledAt?: string | null
-} | null
-
-let webComposerState: WebComposerModalState = null
-const webComposerListeners = new Set<(state: WebComposerModalState) => void>()
-const closeRequestListeners = new Set<(request: { generation: number }) => void>()
-let closeGeneration = 0
-
-export function getWebComposerState(): WebComposerModalState {
-  return webComposerState
 }
 
-export function setWebComposerState(next: WebComposerModalState): void {
-  webComposerState = next
-  webComposerListeners.forEach((fn) => fn(next))
+const webComposerOpenListeners = new Set<(request: WebComposerOpenRequest) => void>()
+const webNotificationOpenListeners = new Set<(request: NotificationOpen) => void>()
+const httpClientSseHubs = new WeakMap<MailxClient, SseHub>()
+
+export function dispatchWebNotificationOpen(request: NotificationOpen): void {
+  webNotificationOpenListeners.forEach((listener) => listener(request))
 }
 
-export function requestWebComposerClose(): void {
-  if (!webComposerState) return
-  if (closeRequestListeners.size === 0) {
-    setWebComposerState(null)
-    return
-  }
-  closeGeneration += 1
-  const genNum = closeGeneration
-  closeRequestListeners.forEach((fn) => fn({ generation: genNum }))
+export function subscribeWebNewMail(
+  client: MailxClient,
+  listener: (mail: NewMail) => void,
+): () => void {
+  const hub = httpClientSseHubs.get(client)
+  if (!hub) return () => undefined
+  return hub.subscribe<NewMail>('mailx://new-mail', listener)
 }
 
-export function subscribeWebComposer(listener: (state: WebComposerModalState) => void): () => void {
-  webComposerListeners.add(listener)
+export function subscribeWebComposerOpen(listener: (request: WebComposerOpenRequest) => void): () => void {
+  webComposerOpenListeners.add(listener)
   return () => {
-    webComposerListeners.delete(listener)
+    webComposerOpenListeners.delete(listener)
   }
 }
 
@@ -128,6 +124,17 @@ function triggerBrowserDownload(blob: Blob, filename: string): void {
   link.click()
   document.body.removeChild(link)
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000)
+}
+
+function triggerBrowserStreamingDownload(path: string, filename: string): void {
+  const link = document.createElement('a')
+  link.href = path
+  link.download = filename
+  link.rel = 'noopener'
+  link.style.display = 'none'
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
 }
 
 function pickBrowserFiles(options: { accept?: string; multiple?: boolean }): Promise<File[] | null> {
@@ -539,7 +546,7 @@ export function createHttpClient(): MailxClient {
     return sse.subscribe<T>(event, listener)
   }
 
-  return {
+  const client: MailxClient = {
     available: true,
     ...createCoreRpcMethods({ call: rpc, subscribe }),
 
@@ -648,6 +655,19 @@ export function createHttpClient(): MailxClient {
       )
       triggerBrowserDownload(blob, filename === 'download.bin' ? 'folder.mbox' : filename)
       return 'saved'
+    },
+    async exportFolderMbox(folderId, jobId): Promise<FolderExportOutcome> {
+      const outcome = await rpc<FolderExportOutcome>(
+        'folders_export_mbox',
+        jobId ? { folderId, jobId } : { folderId },
+      )
+      if (outcome.status === 'ready') {
+        triggerBrowserStreamingDownload(
+          `/api/v1/folders/${encodeURIComponent(folderId)}/export`,
+          outcome.filename || 'folder.mbox',
+        )
+      }
+      return outcome
     },
 
     // --- Browser Clipboard Verification Code Copy & Attachment Downloads ---
@@ -760,13 +780,42 @@ export function createHttpClient(): MailxClient {
     getDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
     setDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
     onSettingsChanged: async (listener) => sse.subscribe<{ revision: number }>(HOST_EVENTS.settingsChanged, listener),
-    // The browser shows no notifications of its own, so both fail rather than
-    // let the settings pane report a sample that was never delivered.
-    testNotification: () => unsupportedInWeb<void>(),
+    async testNotification(): Promise<void> {
+      if (typeof window === 'undefined' || !('Notification' in window)) {
+        throw new MailxClientError({
+          code: 'unsupported',
+          message: t('settings:webNotificationUnsupportedHint'),
+          field: null,
+        })
+      }
+      let permission = window.Notification.permission
+      if (permission === 'default') {
+        permission = await window.Notification.requestPermission()
+      }
+      if (permission !== 'granted') {
+        throw new MailxClientError({
+          code: 'forbidden',
+          message: t('settings:webNotificationDeniedHint'),
+          field: null,
+        })
+      }
+      const notification = new window.Notification('MailX', {
+        body: t('notifications:test'),
+        icon: `${import.meta.env.BASE_URL}apple-touch-icon.png`,
+        tag: 'mailx-test',
+      })
+      notification.onclick = () => {
+        window.focus()
+        notification.close()
+      }
+    },
     previewSound: () => unsupportedInWeb<void>(),
-    onNotificationOpen: (_listener: (request: NotificationOpen) => void, onReady?: () => void) => {
+    onNotificationOpen: (listener: (request: NotificationOpen) => void, onReady?: () => void) => {
+      webNotificationOpenListeners.add(listener)
       onReady?.()
-      return () => undefined
+      return () => {
+        webNotificationOpenListeners.delete(listener)
+      }
     },
 
     // --- Browser Multipart Uploads & Binary Previews ---
@@ -877,28 +926,22 @@ export function createHttpClient(): MailxClient {
     },
     onFilesDropped: () => () => undefined,
 
-    // --- Web Composer Modal Lifecycle ---
+    // --- Web Floating Composer Routing ---
     async openComposer(draftId, fresh = false, scheduledAt = null) {
-      setWebComposerState({ draftId, fresh, scheduledAt })
+      webComposerOpenListeners.forEach((listener) => listener({ draftId, fresh, scheduledAt }))
     },
-    async focusComposer(draftId) {
-      if (webComposerState?.draftId === draftId) return true
+    async focusComposer() {
       return false
     },
     setInlineComposer: (draftId) => rpc<void>('composer_set_inline', { draftId }),
     async closeComposer() {
-      setWebComposerState(null)
+      // In-window composers close through Workbench state rather than a native window.
     },
     async cancelComposerClose() {
-      // No-op in browser modal mode; state remains open.
+      // No-op on Web.
     },
     onAppClosing: () => () => undefined,
-    onComposerCloseRequested(listener) {
-      closeRequestListeners.add(listener)
-      return () => {
-        closeRequestListeners.delete(listener)
-      }
-    },
+    onComposerCloseRequested: () => () => undefined,
     onAppCloseCancelled: () => () => undefined,
 
     // --- Updater (unsupported in browser) & External Links ---
@@ -949,6 +992,8 @@ export function createHttpClient(): MailxClient {
     },
     diagnoseMcp: () => unsupportedInWeb<McpDiagnostic>(),
     reportUiFailure: () => Promise.resolve(),
+    getDiagnosticsOverview: () => unsupportedInWeb<DiagnosticsOverview>(),
+    exportDiagnostics: () => unsupportedInWeb<LocalSaveOutcome>(),
     onMcpStatus: (listener) => sse.subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
     e2eeBackupExport: () => unsupportedInWeb(),
     e2eeBackupPick: () => unsupportedInWeb(),
@@ -961,4 +1006,6 @@ export function createHttpClient(): MailxClient {
       return 'saved'
     },
   }
+  httpClientSseHubs.set(client, sse)
+  return client
 }

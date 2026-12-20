@@ -74,6 +74,11 @@ import type {
   MessagesMoved,
   MailStateChanged,
   MailTag,
+  FolderBackupOutcome,
+  FolderExportOutcome,
+  FolderTransferProgress,
+  OfflineDownload,
+  OfflineStorageSummary,
   CreateMailTagRequest,
   UpdateMailTagRequest,
   SetEmailTagsRequest,
@@ -130,6 +135,8 @@ import type {
   Folder,
   FolderDeletion,
   FolderEmptyOutcome,
+  FolderOfflineEstimate,
+  FolderOfflineStatus,
   FolderPreferencePatch,
   FolderRole,
   LocalFolderDeletion,
@@ -237,6 +244,24 @@ export type NativeAddOutcome = 'added' | 'permissionDenied' | 'unavailable' | 'u
 /** The host's native save dialog for an exported file. */
 export type LocalSaveOutcome = 'saved' | 'cancelled'
 
+/** One error record in the local diagnostic log, newest first in the overview. */
+export interface DiagnosticsErrorSummary {
+  timestamp: string
+  event: string
+  detail: string | null
+}
+
+/** Summary of the typed diagnostic logs kept in the local data directory. */
+export interface DiagnosticsOverview {
+  fileCount: number
+  totalBytes: number
+  entryCount: number
+  errorCount: number
+  lastRecordedAt: string | null
+  lastErrorAt: string | null
+  recentErrors: DiagnosticsErrorSummary[]
+}
+
 /** Current-user OS login registration, managed only by the desktop host. */
 export interface AutostartSnapshot {
   enabled: boolean
@@ -256,6 +281,16 @@ export type BodyImageSource =
   | { kind: 'partIndex'; index: number }
   | { kind: 'remote'; index: number }
   | { kind: 'data'; index: number }
+
+export type AttachmentOpenOutcome =
+  | { status: 'opened'; fileName: string }
+  | {
+    status: 'confirmationRequired'
+    fileName: string
+    mimeType: string
+    risk: 'none' | 'binary' | 'script'
+    decrypted: boolean
+  }
 
 export type AttachmentSaveOutcome =
   | {
@@ -345,6 +380,28 @@ export interface MailxClient {
   setFolderRoleOverride(accountId: string, role: FolderRole, folderId?: string | null): Promise<AccountFolderRoles>
   /** Updates local sidebar preferences (pin, alias, hide, pause background sync) for a folder offline. */
   setFolderPreferences(patch: FolderPreferencePatch): Promise<Folder>
+  /** Current per-folder offline download status (kept offline or holding pinned bodies). */
+  listFolderOfflineStatus(): Promise<FolderOfflineStatus[]>
+  /** Estimated size and disk headroom before downloading a folder offline. */
+  estimateFolderOffline(folderId: string): Promise<FolderOfflineEstimate>
+  /** One-shot offline download of the folder's currently known messages. */
+  downloadFolderOffline(folderId: string): Promise<FolderOfflineEstimate>
+  /** Clears the folder's offline cache and turns off keep-offline. */
+  clearFolderOfflineCache(folderId: string): Promise<Folder>
+  /** Clears every pinned offline body and turns off keep-offline everywhere. */
+  clearAllOfflineCache(): Promise<OfflineStorageSummary>
+  /** Offline cache usage total and per folder for settings. */
+  getOfflineStorage(): Promise<OfflineStorageSummary>
+  /** Throttled per-account offline download progress. */
+  onOfflineDownload(listener: (progress: OfflineDownload) => void): () => void
+  /** Exports a local or remote folder as an mboxrd archive (fetching missing/partial bodies first). */
+  exportFolderMbox(folderId: string, jobId?: string): Promise<FolderExportOutcome>
+  /** Backs up a remote folder into a newly created top-level local folder. */
+  backupFolderToLocal(folderId: string, jobId?: string): Promise<FolderBackupOutcome>
+  /** Requests cancellation of an active folder export or backup job. */
+  cancelFolderTransfer(jobId: string): Promise<boolean>
+  /** Progress events for active folder export and backup jobs. */
+  onFolderTransfer(listener: (progress: FolderTransferProgress) => void): () => void
   /** Reorders pinned folders while keeping out-of-scope pinned slots intact. */
   reorderPinnedFolders(folderIds: string[]): Promise<void>
   /** Reorders sibling folders under `parentId` (`null` = top level) locally without changing server paths. */
@@ -458,6 +515,8 @@ export interface MailxClient {
   importContactsVcard(vcardText: string): Promise<VcardImportResult>
   /** Exports all (or selected) contacts as vCard 4.0 UTF-8 text. */
   exportContactsVcard(contactIds?: string[]): Promise<VcardExportResult>
+  /** Desktop-only: saves contacts directly as a `.vcf` file through the OS save dialog. */
+  saveContactsVcardFile?: (contactIds?: string[]) => Promise<{ status: LocalSaveOutcome; count: number }>
   /** Updates only the compose auto-save-contacts preference fields (safe for composer windows). */
   setContactAutoSavePreference(options: {
     autoSaveContacts?: boolean
@@ -532,6 +591,10 @@ export interface MailxClient {
   saveAttachment(emailId: string, attachmentId: string, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Reveals a recently saved attachment in the system file manager using an opaque token. */
   revealSavedAttachment(token: string): Promise<void>
+  /** Main window. Opens a stored attachment with the system default program. */
+  openAttachment?(emailId: string, attachmentId: string, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
+  /** Main window. Opens a decrypted OpenPGP attachment with the system default program. */
+  openOpenPgpAttachment?(emailId: string, index: number, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
   /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
@@ -944,6 +1007,10 @@ export interface MailxClient {
   diagnoseMcp(): Promise<McpDiagnostic>
   /** Logs that an area of the interface failed to render; only its name is sent. */
   reportUiFailure(area: UiArea): Promise<void>
+  /** Summarizes the diagnostic logs kept on this device; fields only, never metadata. */
+  getDiagnosticsOverview(): Promise<DiagnosticsOverview>
+  /** Exports the local diagnostic logs through the host's save dialog. */
+  exportDiagnostics(): Promise<LocalSaveOutcome>
   /** Status changes: connections coming and going, start failures, stop. */
   onMcpStatus(listener: (status: McpStatus) => void): () => void
   /** Every change of the update state. */
@@ -1065,6 +1132,7 @@ export function createDesktopClient(): MailxClient {
     importLocalMessages: (folderId) => call<LocalImportReport | null>('local_import', { folderId }),
     exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
     exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
+    saveContactsVcardFile: (contactIds) => call<{ status: LocalSaveOutcome; count: number }>('contacts_save_vcard_file', contactIds ? { contactIds } : {}),
     copyVerificationCode: (emailId, recognitionId) => call<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId }),
     undoVerificationCodeDelete: (batchId) => call<void>('emails_undo_verification_code_delete', { batchId }),
     saveAttachmentArchive: (emailId, attachmentIds, options) =>
@@ -1072,6 +1140,18 @@ export function createDesktopClient(): MailxClient {
     saveAttachment: (emailId, attachmentId, options) =>
       call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentId, prompt: true } : { emailId, attachmentId }),
     revealSavedAttachment: (token) => call<void>('attachments_reveal', { token }),
+    openAttachment: (emailId, attachmentId, options) =>
+      call<AttachmentOpenOutcome>('attachments_open', {
+        emailId,
+        attachmentId,
+        confirm: Boolean(options?.confirm),
+      }),
+    openOpenPgpAttachment: (emailId, index, options) =>
+      call<AttachmentOpenOutcome>('attachments_open', {
+        emailId,
+        decryptedIndex: index,
+        confirm: Boolean(options?.confirm),
+      }),
     async attachmentImagePreview(emailId, attachmentId) {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
       try {
@@ -1253,6 +1333,8 @@ export function createDesktopClient(): MailxClient {
     removeMcpAgent: (id) => call<McpSetupResult>('mcp_agent_remove', { id }),
     diagnoseMcp: () => call<McpDiagnostic>('mcp_diagnose'),
     reportUiFailure: (area) => call<void>('diagnostics_report_ui_failure', { area }),
+    getDiagnosticsOverview: () => call<DiagnosticsOverview>('diagnostics_overview'),
+    exportDiagnostics: () => call<LocalSaveOutcome>('diagnostics_export'),
     onMcpStatus: (listener) => subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
 
     // --- Desktop Native Encrypted Backup Dialogs ---

@@ -43,6 +43,7 @@ use crate::sync::previews::PreviewManager;
 
 mod action_items;
 mod ai;
+mod attachment_store;
 mod attachments;
 mod avatars;
 mod badge;
@@ -53,6 +54,7 @@ mod draft_bodies;
 mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 mod flags;
+mod folder_transfer;
 mod folders;
 mod local_files;
 mod oauth;
@@ -73,7 +75,11 @@ pub use ai::{
     AiConnectionState, AiHeaderInput, AiService, AiState, RemoveAiModel, SaveAiConnection,
     SaveAiModel, SavedAiConnection,
 };
-pub use attachments::{AttachmentFile, AttachmentInfo};
+pub use attachment_store::{
+    AttachmentCopyKey, CleanupReport, DECRYPTED_RETENTION_DAYS, OPENED_ATTACHMENTS_DIR,
+    OpenedAttachmentStore, REGULAR_RETENTION_DAYS, StageRequest, StagedCopy, unix_now,
+};
+pub use attachments::{AttachmentFile, AttachmentInfo, attachment_part_index};
 pub use avatars::{AvatarImage, AvatarKind};
 pub use bodies::{BodyBinding, BodyDocument, BodyLinks, RemoteImageStatus};
 pub use draft_bodies::DraftBodyBinding;
@@ -149,6 +155,7 @@ pub struct MailxCore {
     settings: Arc<std::sync::RwLock<Arc<SettingsStore>>>,
     e2ee_sync: Arc<crate::e2ee_sync::CloudSyncManager>,
     notification_codes: Arc<verification_codes::NotificationCodes>,
+    folder_transfers: Arc<folder_transfer::FolderTransferRegistry>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
     unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -292,6 +299,14 @@ impl MailxCore {
             runtime.clone(),
             events.clone(),
         ));
+        {
+            let weak_bodies = Arc::downgrade(&bodies);
+            sync.set_offline_notifier(Arc::new(move |account_id| {
+                if let Some(bodies) = weak_bodies.upgrade() {
+                    bodies.wake_offline(account_id);
+                }
+            }));
+        }
         let pop3 = Arc::new(crate::sync::pop3::Pop3Manager::new(
             &service,
             runtime.clone(),
@@ -335,11 +350,13 @@ impl MailxCore {
         crate::accounts::lock_service(&service).purge_blank_drafts()?;
         for account in &accounts {
             Self::start_workers(&sync, &pop3, &outbox, account);
+            bodies.notify_offline(&account.id);
         }
         let reconcile_service = service.clone();
         let reconcile_sync = sync.clone();
         let reconcile_pop3 = pop3.clone();
         let reconcile_outbox = outbox.clone();
+        let reconcile_bodies = bodies.clone();
         let e2ee_sync = crate::e2ee_sync::CloudSyncManager::new(
             path,
             service.clone(),
@@ -367,6 +384,7 @@ impl MailxCore {
                         &reconcile_outbox,
                         account,
                     );
+                    reconcile_bodies.notify_offline(&account.id);
                 }
             }),
         );
@@ -452,6 +470,7 @@ impl MailxCore {
             settings: shared_settings,
             e2ee_sync,
             notification_codes: Arc::default(),
+            folder_transfers: Arc::default(),
             mark_read_on_archive_or_delete,
             unread_counts_main_list_only,
         })
@@ -511,6 +530,7 @@ impl MailxCore {
         };
         for account in &inheriting {
             Self::start_workers(&self.sync, &self.pop3, &self.outbox, account);
+            self.bodies.notify_offline(&account.id);
             self.outbox.wake(&account.id);
             self.verification.invalidate(&account.id);
         }
@@ -1140,6 +1160,7 @@ impl MailxCore {
     pub fn create_account(&self, request: CreateAccountRequest) -> Result<Account, AppError> {
         let account = self.accounts()?.create(request)?;
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        self.bodies.notify_offline(&account.id);
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::ACCOUNT,
@@ -1220,6 +1241,7 @@ impl MailxCore {
         // The configuration is committed even if resetting a body state fails.
         // Always retire the old header connection before returning that error.
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        self.bodies.notify_offline(&account.id);
         // Queued mail follows the new route and credentials on its next
         // attempt; a changed address fails the unsent items.
         self.outbox.wake(&account.id);
@@ -1254,6 +1276,7 @@ impl MailxCore {
             (account, body_restart)
         };
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        self.bodies.notify_offline(&account.id);
         self.outbox.wake(&account.id);
         self.verification.invalidate(&account.id);
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
@@ -1650,9 +1673,14 @@ impl MailxCore {
         self.bodies.refetch(email_id).await
     }
 
-    /// Desktop and self-hosted web opt into warming body caches through the same body manager.
-    pub fn set_inbox_prefetch(&self, enabled: bool, revision: u64) -> Result<bool, AppError> {
-        self.bodies.set_prefetch_enabled(enabled, revision)
+    /// Set the global background full-message offline download window across
+    /// regular remote folders.
+    pub fn set_offline_window(
+        &self,
+        window: crate::settings::OfflineWindow,
+        revision: u64,
+    ) -> Result<bool, AppError> {
+        self.bodies.set_offline_window(window, revision)
     }
 
     /// Warm up to two nearby uncached bodies in each direction when a reusable
@@ -1663,15 +1691,6 @@ impl MailxCore {
         on_cached: impl FnMut(Vec<String>) + Send + 'static,
     ) {
         self.bodies.prefetch_neighbors(email_id, on_cached);
-    }
-
-    /// Queue a bounded inbox prefetch pass for a successfully synced account.
-    pub fn request_inbox_prefetch(
-        &self,
-        account_id: String,
-        on_cached: impl FnMut(Vec<String>) + Send + 'static,
-    ) {
-        self.bodies.prefetch_inbox(account_id, on_cached);
     }
 
     /// Blocking variant of [`Self::fetch_body`] for the shared tool layer,
@@ -2031,21 +2050,34 @@ impl MailxCore {
                 source = self.accounts()?.draft_source(&request)?;
             }
         }
-        let (detail, account_address, message_id, raw) = match source {
+        let (detail, account_address, message_id, raw, envelope_recipients) = match source {
             crate::accounts::DraftSource::Existing(draft) => return Ok((*draft, false)),
             crate::accounts::DraftSource::Fresh {
                 detail,
                 account_address,
                 message_id,
                 raw,
-            } => (*detail, account_address, message_id, raw),
+                envelope_recipients,
+            } => (
+                *detail,
+                account_address,
+                message_id,
+                raw,
+                envelope_recipients,
+            ),
         };
         // The raw message is read and parsed without holding the store lock.
         let raw = match raw {
             Some((blobs, blob)) => blobs.read(&blob)?,
             None => Vec::new(),
         };
-        let headers = crate::drafts::compose::parse_headers(&raw, message_id);
+        let mut headers = crate::drafts::compose::parse_headers(&raw, message_id);
+        // For edit-as-new on a `local-sent:` copy, explicit envelope recipients
+        // supply Bcc addresses omitted from the frozen MIME; `compose` fills
+        // To/Cc first so only remaining Bcc addresses are kept.
+        if request.kind == crate::DraftKind::New {
+            headers.bcc.extend(envelope_recipients);
+        }
         // A forward and an edit-as-new draft carry the original files over
         // (sending.md section 16.8). Only this first creation prefills; a
         // replay returned above adds nothing.

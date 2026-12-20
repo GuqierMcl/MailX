@@ -1,0 +1,95 @@
+import { useEffect, useRef } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import type { NotificationSettings } from '@/generated/accounts'
+import { loadMailTree } from '@/features/mail/mail-tree'
+import { useSettings } from '@/features/settings/settings-queries'
+import { dispatchWebNotificationOpen, subscribeWebNewMail } from '@/lib/http-client'
+import type { MailxClient } from '@/lib/mailx-client'
+import { mailKeys } from '@/lib/query-client'
+import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from './defaults'
+import {
+  browserNotificationPermission,
+  computeWebBadgeCount,
+  formatWebNewMailNotification,
+  formatWebSnoozeNotification,
+  type WebNotificationPayload,
+} from './web-notification-model'
+
+function shouldDeliverNow(settings: NotificationSettings): boolean {
+  if (browserNotificationPermission() !== 'granted') return false
+  if (
+    !settings.whenFocused &&
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'visible' &&
+    document.hasFocus()
+  ) {
+    return false
+  }
+  return true
+}
+
+function showBrowserNotification(payload: WebNotificationPayload): void {
+  if (typeof window === 'undefined' || !('Notification' in window)) return
+  try {
+    const notification = new window.Notification(payload.title, {
+      body: payload.body,
+      icon: `${import.meta.env.BASE_URL}apple-touch-icon.png`,
+      tag: payload.tag,
+    })
+    notification.onclick = () => {
+      window.focus()
+      if (payload.open) dispatchWebNotificationOpen(payload.open)
+      notification.close()
+    }
+  } catch {
+    // Browser blocked or revoked notification construction at runtime.
+  }
+}
+
+/**
+ * Keeps the browser tab title unread count (`(N) MailX`) and standard browser
+ * `Notification` delivery in sync for the self-hosted Web host.
+ */
+export function WebNotificationsSync({ client }: { client: MailxClient }) {
+  const { data: settingsSnapshot } = useSettings(client)
+  const { data: tree } = useQuery({
+    queryKey: mailKeys.tree(),
+    queryFn: () => loadMailTree(client),
+  })
+
+  const notificationSettings = settingsSnapshot?.settings.notifications ?? DEFAULT_NOTIFICATIONS
+  const badgeSettings = settingsSnapshot?.settings.badge ?? DEFAULT_BADGE
+  const notificationsRef = useRef(notificationSettings)
+  useEffect(() => {
+    notificationsRef.current = notificationSettings
+  }, [notificationSettings])
+
+  const unreadCount = tree ? computeWebBadgeCount(tree.folders, badgeSettings) : 0
+  useEffect(() => {
+    document.title = unreadCount > 0 ? `(${unreadCount}) MailX` : 'MailX'
+    return () => {
+      document.title = 'MailX'
+    }
+  }, [unreadCount])
+
+  useEffect(() => {
+    const stopNewMail = subscribeWebNewMail(client, (mail) => {
+      const current = notificationsRef.current
+      if (!shouldDeliverNow(current)) return
+      const payload = formatWebNewMailNotification(mail, current)
+      if (payload) showBrowserNotification(payload)
+    })
+    const stopSnooze = client.onSnoozeDue((due) => {
+      const current = notificationsRef.current
+      if (!shouldDeliverNow(current)) return
+      const payload = formatWebSnoozeNotification(due, current)
+      if (payload) showBrowserNotification(payload)
+    })
+    return () => {
+      stopNewMail()
+      stopSnooze()
+    }
+  }, [client])
+
+  return null
+}

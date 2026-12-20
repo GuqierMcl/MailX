@@ -125,8 +125,8 @@ CREATE INDEX message_bodies_raw_sha256 ON message_bodies (raw_sha256);
 
 - `body_retention` 优先级固定为 **`authoritative > pinned > cache`**：
   - `authoritative` 是“本地唯一副本”的事实标记，仅能由后端写入路径（POP3 `RETR`、`.eml`/`.mbox` 导入、跨账号迁移副本）设置，任何用户操作、MCP 或清理器均不得降级。
-  - `pinned` 本期**预留（仅测试写入，不暴露进对外 DTO）**，待后续按账号/文件夹离线策略与手动固定离线功能上线时启用。
-  - `cache` 为存量 IMAP/EWS 默认值；**首版自动缓存淘汰器默认关闭**，升级后不会静默删除任何存量离线正文。未来启用自动缓存淘汰器前，必须先提供 `pinned` 写入能力或存量迁移策略，并同步更新双语用户指南。
+  - `pinned` 由“离线保存此文件夹”与一次性离线下载写入（`folder_preferences.keep_offline`，迁移 0074）：完整原文（`body_state = 'ready'` 且 `message_bodies.is_partial = 0`）落盘后该邮件置为 `pinned`，不参与将来的自动缓存淘汰；不覆盖 `authoritative`，二者不混用。用户显式清除某文件夹或全部离线缓存时，`pinned` 降回 `cache`、删除对应 `message_bodies` 与 `message_parts` 行、将正文状态恢复为 `missing`，并在同一事务内把原 `raw_sha256` 写入 `blob_retirements`，由现有退役回收路径释放磁盘空间。
+  - `cache` 为存量 IMAP/EWS 默认值；**自动缓存淘汰器仍默认关闭**，升级后不会静默删除任何存量离线正文。淘汰器只允许淘汰 `cache`，不得淘汰 `pinned` 或 `authoritative`；启用前仍需同步更新双语用户指南。
 
 ### 3.4 导入批次与 Blob 退役日志
 
@@ -272,7 +272,7 @@ needs_server = capabilities.supports_server_delete
 ### 4.4 必须锁死的 7 条核心不变量
 
 1. **孤儿回收采用隔离区 + 退役日志**：
-   - 未来的缓存淘汰器只允许淘汰 `body_retention = 'cache'` 的 `message_bodies` 行，严禁直接删磁盘文件。
+   - 未来的缓存淘汰器只允许淘汰 `body_retention = 'cache'` 的 `message_bodies` 行，严禁直接删磁盘文件；`pinned` 与 `authoritative` 不参与自动淘汰。
    - 启动时的 `recover_bodies()` 不再直接 `unlink` 未引用 blob：正常业务删除路径（删账号、删文件夹、撤销导入批次）在事务内写入 `blob_retirements`，GC 仅直接删除命中退役日志的孤儿；无退役记录的孤儿原子 `rename` 到 `blobs/orphans/<YYYYMMDD>/` 并写诊断日志，30 天后再清理。若 `message_bodies` 与磁盘 blob 同时异常归零则跳过清理。
 2. **`authoritative` 永不静默降级或级联销毁**：
    - `authoritative` 邮件一旦 `body_state = 'ready'`，磁盘缺失或校验失败时直接返回 `body_unavailable(corrupt)`，**绝不**回退 `missing` 触发联网重拉。
@@ -296,7 +296,7 @@ needs_server = capabilities.supports_server_delete
 7. **导入批处理、超限保护与可自救备份**：
    - **超限拒绝与先落盘顺序**：本地导入前先校验原始字节大小；超过 `MAX_MESSAGE_BYTES`（100 MiB）的单封邮件**整封拒绝**并计入 `import_batches.failed_count` 与诊断日志（源文件留存磁盘，绝不写入无正文的 `local_only` 行）。正常邮件严格遵循 **先写入并 fsync `BlobStore` -> MIME 渲染 -> 单 SQLite 事务插入 `messages`（`body_state = 'ready'`、`local_only`、`authoritative`）+ `message_bodies` + `message_parts` + `search_index`** 的崩溃安全顺序。
    - **附件与阅读兜底**：本机/导入邮件的附件读取直接走 `BlobStore` + `render::attachment_content`，永不触发网络拉取；导入解析、POP3 同步或附件解码异常遵循[阅读优先](reading-first.md)兜底并写入诊断日志。
-   - **批处理与备份往返**：`.eml` / `.mbox`（按 mboxrd 规范流式逐封读取）按 500–2000 封分批提交事务、批量刷新 FTS 与会话聚合；日期优先级 `Date` > mbox `From ` 行 > 文件 mtime > 导入时刻（统一转为 UTC 毫秒文本）。`.eml` 导出直读 `BlobStore` 原文保证 SHA-256 往返一致；整文件夹 mboxrd 导出随 Phase 3 一并落地，以 mboxrd 自身往返测试（含 `From ` / `>From ` 行无损还原）为准，不以 Thunderbird 历史 mbox 实现为参照。
+   - **批处理与备份往返**：`.eml` / `.mbox`（按 mboxrd 规范流式逐封读取）按 500–2000 封分批提交事务、批量刷新 FTS 与会话聚合；日期优先级 `Date` > mbox `From ` 行 > 文件 mtime > 导入时刻（统一转为 UTC 毫秒文本）。`.eml` 导出直读 `BlobStore` 原文保证 SHA-256 往返一致；整文件夹 mboxrd 导出随 Phase 3 一并落地，并已在 Phase 4B 扩展至远端文件夹导出（`folders_export_mbox`，缺正文 / 局部正文先经 `BodyManager` 补齐再流式写出）与整夹备份到本地容器（`folders_backup_to_local`，分批事务复制为 `local_only` + `authoritative` 并复用 `raw_sha256`），均以 mboxrd 自身往返测试（含 `From ` / `>From ` 行无损还原）为准，不以 Thunderbird 历史 mbox 实现为参照。
 
 ## 5. 后端能力矩阵（`BackendCapabilities`）
 
@@ -418,4 +418,4 @@ needs_server = capabilities.supports_server_delete
 
 - **跨账号归档后的重复展示**：用户从 IMAP 复制/归档到本机容器后，源邮件仍在远端，后续可基于 `original_message_id` / `Message-ID` 评估是否提供跨账号折叠展示选项。
 - **POP3 首次同步未读洪泛**：老邮箱首次 POP3 全量拉取可能带来大量未读，已确认由用户自行选择。账号提供默认关闭的“首次同步把历史邮件标为已读”选项：首次完整同步结束时把当时已在服务器上的邮件标为已读，只生效一次，之后到达的邮件不受影响；关闭时首轮同样记为已完成，因此之后再打开不会追溯处理。
-- **自动缓存淘汰策略**：`body_retention = 'pinned'` 与按账号/文件夹的离线空间上限策略留待后续版本单独设计，本轮保持默认关闭。
+- **离线保存与自动缓存淘汰策略**：按文件夹 `keep_offline` 与一次性离线下载已落地（完整原文落盘后置 `pinned`，清除缓存经 `blob_retirements` 回收）；自动缓存淘汰器与按账号/文件夹的离线空间上限策略仍留待后续版本单独设计，当前保持默认关闭。
