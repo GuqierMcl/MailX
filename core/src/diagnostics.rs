@@ -36,6 +36,7 @@ pub enum BodyFetchMode {
     Foreground,
     Refresh,
     Prefetch,
+    Offline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

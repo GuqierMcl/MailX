@@ -171,9 +171,10 @@ impl AccountService {
         blob: &StoredBlob,
         rendered: &Rendered,
         is_partial: bool,
+        pin_offline: bool,
     ) -> Result<bool, AppError> {
         self.storage
-            .body_commit_download(identity, blob, rendered, is_partial)
+            .body_commit_download(identity, blob, rendered, is_partial, pin_offline)
     }
 
     #[cfg(feature = "test-support")]

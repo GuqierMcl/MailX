@@ -72,10 +72,15 @@ import type {
   FlagBatchOutcome,
   FlagWriteBack,
   Folder,
+  FolderBackupOutcome,
   FolderDeletion,
   FolderEmptyOutcome,
+  FolderExportOutcome,
+  FolderOfflineEstimate,
+  FolderOfflineStatus,
   FolderPreferencePatch,
   FolderRole,
+  FolderTransferProgress,
   IdentitySmtpTarget,
   IdentitySuggestion,
   LocalFolderDeletion,
@@ -85,6 +90,8 @@ import type {
   MailOverviewQuery,
   MailStateChanged,
   MailTag,
+  OfflineDownload,
+  OfflineStorageSummary,
   MarkReadScope,
   MarkScopeReadOutcome,
   MessagesDeleted,
@@ -223,6 +230,8 @@ export const HOST_EVENTS = {
   moves: 'mailx://moves',
   emailPreviews: 'mailx://email-previews',
   bodyDownloadProgress: 'mailx://body-download-progress',
+  offlineDownload: 'mailx://offline-download',
+  folderTransfer: 'mailx://folder-transfer',
   linkRequest: 'mailx://link-request',
   actionItemRequest: 'mailx://action-item-request',
   e2eeSync: 'mailx://e2ee-sync',
@@ -346,6 +355,28 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       call<AccountFolderRoles>('folders_role_overrides_set', { accountId, role, folderId }),
     setFolderPreferences: (patch: FolderPreferencePatch) =>
       call<Folder>('folders_preferences_set', patch),
+    listFolderOfflineStatus: () =>
+      call<FolderOfflineStatus[]>('folders_offline_status'),
+    estimateFolderOffline: (folderId: string) =>
+      call<FolderOfflineEstimate>('folders_offline_estimate', { folderId }),
+    downloadFolderOffline: (folderId: string) =>
+      call<FolderOfflineEstimate>('folders_offline_download', { folderId }),
+    clearFolderOfflineCache: (folderId: string) =>
+      call<Folder>('folders_offline_clear', { folderId }),
+    clearAllOfflineCache: () =>
+      call<OfflineStorageSummary>('folders_offline_clear_all'),
+    getOfflineStorage: () =>
+      call<OfflineStorageSummary>('folders_offline_storage'),
+    onOfflineDownload: (listener: (progress: OfflineDownload) => void) =>
+      subscribe<OfflineDownload>(HOST_EVENTS.offlineDownload, listener),
+    exportFolderMbox: (folderId: string, jobId?: string) =>
+      call<FolderExportOutcome>('folders_export_mbox', jobId ? { folderId, jobId } : { folderId }),
+    backupFolderToLocal: (folderId: string, jobId?: string) =>
+      call<FolderBackupOutcome>('folders_backup_to_local', jobId ? { folderId, jobId } : { folderId }),
+    cancelFolderTransfer: (jobId: string) =>
+      call<boolean>('folders_transfer_cancel', { jobId }),
+    onFolderTransfer: (listener: (progress: FolderTransferProgress) => void) =>
+      subscribe<FolderTransferProgress>(HOST_EVENTS.folderTransfer, listener),
     reorderPinnedFolders: (folderIds: string[]) =>
       call<void>('folders_pinned_reorder', { folderIds }),
     reorderFolders: (accountId: string, parentId: string | null, folderIds: string[]) =>

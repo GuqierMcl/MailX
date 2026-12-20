@@ -41,6 +41,7 @@ pub(crate) enum DraftSource {
         account_address: String,
         message_id: Option<String>,
         raw: Option<(BlobStore, StoredBlob)>,
+        envelope_recipients: Vec<crate::mail::MailAddress>,
     },
 }
 
@@ -347,8 +348,15 @@ impl AccountService {
             .storage
             .body_stamp(&identity)?
             .map(|(blob, _)| (self.storage.blobs.clone(), blob));
+        let envelope_recipients = if request.kind == DraftKind::New {
+            self.storage
+                .local_sent_explicit_recipients(&request.email_id)?
+        } else {
+            Vec::new()
+        };
         Ok(DraftSource::Fresh {
             message_id: self.storage.message_id_header(&request.email_id)?,
+            envelope_recipients,
             account_address,
             detail: Box::new(detail),
             raw,

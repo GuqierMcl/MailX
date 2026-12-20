@@ -424,7 +424,7 @@ fn a_trash_folder_that_disappeared_gives_the_deletion_back() {
 }
 
 #[test]
-fn a_trash_copy_without_an_answer_is_given_back_and_a_landed_one_is_kept() {
+fn claim_due_deletions_preserves_sent_and_landed_trash_copy_progress() {
     let mut f = setup(true);
     let first = id(&f, &f.inbox.clone(), 1);
     let third = id(&f, &f.inbox.clone(), 3);
@@ -445,16 +445,16 @@ fn a_trash_copy_without_an_answer_is_given_back_and_a_landed_one_is_kept() {
         .note_trash_copy(std::slice::from_ref(&third), TrashCopy::Landed)
         .unwrap();
 
-    // The round died before the first copy's answer: it may sit in Trash
-    // already, so it is shown again rather than copied a second time.
+    // Both states survive claiming so `push_deletions` gives `Sent` back with
+    // `CopyUnconfirmed` diagnostics without touching the folder, and retries
+    // only removal for `Landed`.
     let (due, given_back) = f.service.claim_due_deletions(&f.account_id, now()).unwrap();
-    assert_eq!(given_back, 1);
-    assert_eq!(due.len(), 1);
-    assert_eq!(due[0].message_id, third);
-    assert_eq!(due[0].trash_copy, TrashCopy::Landed);
-    assert!(visible(&f, FolderRole::Inbox).contains(&"Subject 1".to_owned()));
-    assert!(!visible(&f, FolderRole::Inbox).contains(&"Subject 3".to_owned()));
-    assert_eq!(remote_state(&f, &first), "present");
+    assert_eq!(given_back, 0);
+    assert_eq!(due.len(), 2);
+    assert_eq!(due[0].message_id, first);
+    assert_eq!(due[0].trash_copy, TrashCopy::Sent);
+    assert_eq!(due[1].message_id, third);
+    assert_eq!(due[1].trash_copy, TrashCopy::Landed);
 }
 
 #[test]

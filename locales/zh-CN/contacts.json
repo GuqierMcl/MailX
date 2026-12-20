@@ -85,5 +85,13 @@
   "groupsManageLabel": "联系人分组",
   "addToGroup": "加入分组",
   "noEmails": "还没有邮箱",
-  "lastInteraction": "最近往来：{{time}}"
+  "lastInteraction": "最近往来：{{time}}",
+  "renameGroup": "重命名分组",
+  "composeGroup": "给分组写邮件",
+  "copyEmail": "复制邮箱地址",
+  "emailCopied": "已复制邮箱地址",
+  "rulesMuted": "已静音通知",
+  "rulesGrouped": "聚合邮件",
+  "rulesMainList": "显示在主列表",
+  "groupEmpty": "这个分组还没有成员"
 }

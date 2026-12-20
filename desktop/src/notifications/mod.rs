@@ -30,6 +30,8 @@ struct CodeNotification {
     sound: Option<&'static str>,
     kind: CodeNotificationKind,
     expires_in: std::time::Duration,
+    #[cfg(windows)]
+    mail_actions: Vec<(mailx_core::NotificationAction, String)>,
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -44,6 +46,11 @@ enum CodeAction {
     Copy(String),
     Open(String),
     Undo(String),
+    #[cfg(windows)]
+    Mail {
+        token: String,
+        action: mailx_core::NotificationAction,
+    },
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -53,8 +60,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use mailx_core::{
-    NewMail, NotificationSettings, NotificationSound, OutboxChanged, OutboxState, SnoozeDue,
-    SupportedLocale,
+    NewMail, NotificationAction, NotificationSettings, NotificationSound, OutboxChanged,
+    OutboxState, SnoozeDue, SupportedLocale,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
@@ -137,6 +144,9 @@ pub(crate) struct Shown {
     pub email_id: Option<String>,
     /// Set when the notification reports a send result.
     pub outbox_id: Option<String>,
+    /// Quick-action buttons for single new-mail notifications when previews are on.
+    pub actions: Vec<NotificationAction>,
+    pub locale: SupportedLocale,
 }
 
 /// (system sound, own sound) for the chosen sound setting.
@@ -162,17 +172,25 @@ pub(crate) fn plan_localized(
     }
     let (title, body) = mail.summary_localized(locale);
     let (system_sound, own_sound) = sounds_for(settings.sound);
+    let email_id = match mail.messages.as_slice() {
+        [message] if mail.count == 1 => Some(message.email_id.clone()),
+        _ => None,
+    };
+    let actions = if email_id.is_some() && settings.show_preview {
+        settings.normalized_actions()
+    } else {
+        Vec::new()
+    };
     Some(Shown {
         title,
         body,
         system_sound,
         own_sound,
-        email_id: match mail.messages.as_slice() {
-            [message] if mail.count == 1 => Some(message.email_id.clone()),
-            _ => None,
-        },
+        email_id,
         account_id: mail.account_id,
         outbox_id: None,
+        actions,
+        locale,
     })
 }
 
@@ -222,6 +240,8 @@ pub(crate) fn plan_send_result_localized(
         account_id: change.account_id.clone(),
         email_id: None,
         outbox_id: Some(change.outbox_id.clone()),
+        actions: Vec::new(),
+        locale,
     })
 }
 
@@ -253,6 +273,8 @@ pub(crate) fn plan_snooze_due_localized(
         account_id,
         email_id,
         outbox_id: None,
+        actions: Vec::new(),
+        locale,
     })
 }
 
@@ -286,12 +308,15 @@ pub(crate) fn show(app: &AppHandle, shown: Shown) {
         email_id: shown.email_id,
         outbox_id: shown.outbox_id,
     };
-    if present(
+    if present_with_actions(
         app,
         shown.title,
         shown.body,
         shown.system_sound,
         Some(target),
+        &shown.actions,
+        shown.locale,
+        false,
     ) && let Some(sound) = shown.own_sound
     {
         sounds::play(sound);
@@ -311,6 +336,31 @@ fn present(
     system_sound: Option<&'static str>,
     target: Option<OpenRequest>,
 ) -> bool {
+    present_with_actions(
+        app,
+        title,
+        body,
+        system_sound,
+        target,
+        &[],
+        SupportedLocale::ZhCn,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn present_with_actions(
+    app: &AppHandle,
+    title: String,
+    body: String,
+    system_sound: Option<&'static str>,
+    target: Option<OpenRequest>,
+    actions: &[NotificationAction],
+    locale: SupportedLocale,
+    is_test: bool,
+) -> bool {
+    #[cfg(not(windows))]
+    let _ = (actions, locale, is_test);
     #[cfg(target_os = "macos")]
     {
         let handle = app.clone();
@@ -329,8 +379,18 @@ fn present(
     }
     #[cfg(windows)]
     {
-        let token = open_token(app, target.clone());
-        if windows::show_plain(app, &title, &body, system_sound.is_some(), &token).is_ok() {
+        let token = if is_test {
+            open_test_token(app)
+        } else {
+            open_token(app, target.clone())
+        };
+        let buttons = actions
+            .iter()
+            .copied()
+            .map(|action| (action, locale.notification_action(action)))
+            .collect::<Vec<_>>();
+        if windows::show_plain(app, &title, &body, system_sound.is_some(), &token, &buttons).is_ok()
+        {
             return true;
         }
     }
@@ -357,38 +417,87 @@ fn present(
 /// their activation URI carries. Bounded; an evicted or unknown token still
 /// brings the window forward.
 #[cfg(windows)]
+#[derive(Clone, Debug)]
+struct OpenTargetEntry {
+    token: String,
+    target: Option<OpenRequest>,
+    is_test: bool,
+}
+
+#[cfg(windows)]
 #[derive(Default)]
-struct OpenTargets(Mutex<std::collections::VecDeque<(String, Option<OpenRequest>)>>);
+struct OpenTargets(Mutex<std::collections::VecDeque<OpenTargetEntry>>);
 
 #[cfg(windows)]
 const MAX_OPEN_TARGETS: usize = 256;
 
 #[cfg(windows)]
-fn open_token(app: &AppHandle, target: Option<OpenRequest>) -> String {
+fn insert_open_target(app: &AppHandle, target: Option<OpenRequest>, is_test: bool) -> String {
     let token = uuid::Uuid::new_v4().to_string();
+    insert_open_target_with_token(app, &token, target, is_test);
+    token
+}
+
+#[cfg(windows)]
+fn insert_open_target_with_token(
+    app: &AppHandle,
+    token: &str,
+    target: Option<OpenRequest>,
+    is_test: bool,
+) {
     if let Some(targets) = app.try_state::<OpenTargets>() {
         let mut targets = targets.0.lock().unwrap_or_else(|error| error.into_inner());
+        targets.retain(|entry| entry.token != token);
         while targets.len() >= MAX_OPEN_TARGETS {
             targets.pop_front();
         }
-        targets.push_back((token.clone(), target));
+        targets.push_back(OpenTargetEntry {
+            token: token.to_owned(),
+            target,
+            is_test,
+        });
     }
-    token
+}
+
+#[cfg(windows)]
+fn open_token(app: &AppHandle, target: Option<OpenRequest>) -> String {
+    insert_open_target(app, target, false)
+}
+
+#[cfg(windows)]
+fn open_test_token(app: &AppHandle) -> String {
+    insert_open_target(app, None, true)
+}
+
+#[cfg(windows)]
+fn lookup_open_target(app: &AppHandle, token: &str) -> Option<OpenTargetEntry> {
+    app.try_state::<OpenTargets>().and_then(|targets| {
+        targets
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .find(|entry| entry.token == token)
+            .cloned()
+    })
+}
+
+#[cfg(windows)]
+fn remove_open_target(app: &AppHandle, token: &str) {
+    if let Some(targets) = app.try_state::<OpenTargets>() {
+        targets
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|entry| entry.token != token);
+    }
 }
 
 /// A click on an ordinary notification body that came back with `token`.
 #[cfg(any(target_os = "macos", windows))]
 fn open_from_token(app: &AppHandle, token: &str) {
     #[cfg(windows)]
-    let target = app.try_state::<OpenTargets>().and_then(|targets| {
-        targets
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .iter()
-            .find(|(known, _)| known == token)
-            .and_then(|(_, target)| target.clone())
-    });
+    let target = lookup_open_target(app, token).and_then(|entry| entry.target);
     #[cfg(not(windows))]
     let target = {
         let _ = token;
@@ -405,8 +514,9 @@ pub(crate) fn retire_open_targets(app: &AppHandle, account_id: &str) {
             .0
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|(_, target)| {
-                target
+            .retain(|entry| {
+                entry
+                    .target
                     .as_ref()
                     .is_none_or(|target| target.account_id != account_id)
             });
@@ -473,7 +583,8 @@ pub(crate) fn test(app: &AppHandle, settings: &NotificationSettings, locale: Sup
     } else {
         ("MailX".to_owned(), locale.new_mail(1))
     };
-    if present(app, title, body, system_sound, None)
+    let actions = settings.normalized_actions();
+    if present_with_actions(app, title, body, system_sound, None, &actions, locale, true)
         && let Some(sound) = own_sound
     {
         sounds::play(sound);
@@ -895,5 +1006,42 @@ mod tests {
         all_folded.messages[0].in_main_list = false;
         assert!(plan(&all_folded, &main_only, false).is_none());
         assert!(plan(&all_folded, &NotificationSettings::default(), false).is_some());
+    }
+
+    #[test]
+    fn quick_actions_only_attach_to_single_new_mail_with_preview_enabled() {
+        let settings = NotificationSettings::default();
+        let single = plan(&mail(1, &["e1"]), &settings, false).unwrap();
+        assert_eq!(
+            single.actions,
+            vec![
+                NotificationAction::Star,
+                NotificationAction::Read,
+                NotificationAction::Archive,
+            ]
+        );
+
+        let private = NotificationSettings {
+            show_preview: false,
+            ..settings.clone()
+        };
+        assert!(
+            plan(&mail(1, &["e1"]), &private, false)
+                .unwrap()
+                .actions
+                .is_empty()
+        );
+        assert!(
+            plan(&mail(2, &["e1", "e2"]), &settings, false)
+                .unwrap()
+                .actions
+                .is_empty()
+        );
+        assert!(
+            plan_send_result(&change(OutboxState::Failed), Some("x"), &settings, false)
+                .unwrap()
+                .actions
+                .is_empty()
+        );
     }
 }

@@ -2778,7 +2778,7 @@ impl CloudSyncManager {
             let remote_profiles = remote_doc
                 .as_ref()
                 .and_then(|doc| doc.records.get(record_kinds::PROFILES_KEY));
-            let (collected, local_passthrough) = {
+            let (mut collected, local_passthrough) = {
                 let svc = lock_service(&self.service);
                 let c = collect_local_records(
                     &svc,
@@ -2941,6 +2941,7 @@ impl CloudSyncManager {
 
             // Apply winning remote records locally (`RemoteApply`, dirty = 0).
             let mut applied_keys = std::collections::HashSet::new();
+            let mut recollect_needed = false;
             if !merge_out.remote_winners.is_empty() {
                 let mut svc = lock_service(&self.service);
                 let report = apply_remote_winners(
@@ -2961,6 +2962,50 @@ impl CloudSyncManager {
                 }
                 all_affected_accounts.extend(report.affected_account_ids);
                 applied_keys = report.applied_keys;
+                recollect_needed = report.recollect_needed;
+            }
+
+            // If natural-key merging modified a winning contact/group or retired a
+            // superseded duplicate ID, re-collect and re-merge against the remote
+            // document so the pushed snapshot carries the merged fields and tombstones.
+            if recollect_needed {
+                let svc = lock_service(&self.service);
+                collected = collect_local_records(
+                    &svc,
+                    &settings,
+                    &*self.secrets,
+                    dek,
+                    vault_id,
+                    &state_row.config.categories,
+                    &state_row.config.account_id_aliases,
+                    now_ms,
+                    ProfileTransfer::Cloud(remote_doc.as_ref().map(|doc| &doc.records)),
+                )?;
+                let (re_merged, re_hlc) = merge_records(
+                    &collected.records,
+                    &local_passthrough,
+                    remote_doc.as_ref(),
+                    &state_row.config.categories,
+                    strategy,
+                    now_ms,
+                    &collected.updated_hlc,
+                    &state_row.device_id,
+                    None,
+                );
+                merge_out.merged_records = re_merged.merged_records;
+                merge_out.needs_push |= re_merged.needs_push;
+                merge_out.next_gc_watermark_hlc = re_merged.next_gc_watermark_hlc;
+                next_hlc = re_hlc;
+                // Ensure the newly merged winner & tombstones are updated in
+                // `e2ee_sync_records` on push/settle rather than skipped.
+                for key in collected.records.keys() {
+                    if let Some(env) = merge_out.merged_records.get(key)
+                        && (env.kind == record_kinds::CONTACT
+                            || env.kind == record_kinds::CONTACT_GROUP)
+                    {
+                        applied_keys.remove(key);
+                    }
+                }
             }
 
             // Save passthrough records for forward compatibility.
@@ -5805,8 +5850,7 @@ mod integration_tests {
         ));
     }
 
-    #[tokio::test]
-    async fn network_routes_category_gating_and_sync_route_lockout_protection() {
+    async fn spawn_mock_webdav() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -5814,10 +5858,9 @@ mod integration_tests {
         let stored: StoredDoc = Arc::new(Mutex::new(None));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let stored_bg = stored.clone();
         let server_task = tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
-                let stored = stored_bg.clone();
+                let stored = stored.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
                     let mut tmp = [0u8; 8192];
@@ -5895,6 +5938,14 @@ mod integration_tests {
                 });
             }
         });
+        (addr, server_task)
+    }
+
+    #[tokio::test]
+    async fn network_routes_category_gating_and_sync_route_lockout_protection() {
+        use tokio::net::TcpListener;
+
+        let (addr, server_task) = spawn_mock_webdav().await;
 
         let rejecting_proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dead_proxy_port = rejecting_proxy_listener.local_addr().unwrap().port();
@@ -6263,6 +6314,137 @@ mod integration_tests {
         );
 
         rejecting_proxy_task.abort();
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn e2ee_sync_merges_duplicate_contacts_on_cloud_and_converges_both_devices() {
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let webdav_backend = || {
+            Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            })
+        };
+
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let dir_a = TempDir::new().unwrap();
+        let secrets_a = Arc::new(MemorySecrets::default());
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            secrets_a,
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+
+        let dir_b = TempDir::new().unwrap();
+        let secrets_b = Arc::new(MemorySecrets::default());
+        let core_b =
+            crate::MailxCore::open(dir_b.path(), secrets_b, Handle::current(), noop_events)
+                .unwrap();
+
+        let cats = model::E2eeSyncCategories {
+            organize: true,
+            ..model::E2eeSyncCategories::default()
+        };
+        for core in [&core_a, &core_b] {
+            core.e2ee_sync()
+                .save_config(E2eeSyncConfigInput {
+                    backend: webdav_backend(),
+                    categories: cats.clone(),
+                    auto_sync: false,
+                    route: ServiceRoute::Direct,
+                    route_password: SecretUpdate::Keep,
+                })
+                .unwrap();
+        }
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("correct horse battery staple".into()),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("correct horse battery staple".into()),
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+
+        // Both devices independently create a contact for the same email with
+        // complementary fields before syncing.
+        let contact_a = core_a
+            .upsert_contact(crate::UpsertContactInput {
+                id: None,
+                display_name: "Alice A".into(),
+                emails: vec![crate::ContactEmailInput {
+                    address: "alice@example.test".into(),
+                    label: "work".into(),
+                    is_primary: true,
+                }],
+                company: "Acme".into(),
+                title: String::new(),
+                phone: String::new(),
+                notes: String::new(),
+                is_starred: false,
+                group_ids: Vec::new(),
+            })
+            .unwrap();
+        let contact_b = core_b
+            .upsert_contact(crate::UpsertContactInput {
+                id: None,
+                display_name: "Alice B".into(),
+                emails: vec![
+                    crate::ContactEmailInput {
+                        address: "alice@example.test".into(),
+                        label: "work".into(),
+                        is_primary: true,
+                    },
+                    crate::ContactEmailInput {
+                        address: "alice.home@example.test".into(),
+                        label: "personal".into(),
+                        is_primary: false,
+                    },
+                ],
+                company: String::new(),
+                title: String::new(),
+                phone: String::new(),
+                notes: "Local note on B".into(),
+                is_starred: true,
+                group_ids: Vec::new(),
+            })
+            .unwrap();
+        assert_ne!(contact_a.id, contact_b.id);
+
+        // Device A pushes first; Device B syncs with Merge, collides on email,
+        // merges A's company + B's notes/star/extra email, and tombstones the loser.
+        core_a.e2ee_sync().run_now().await.unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+
+        let list_a = core_a.list_contacts().unwrap();
+        let list_b = core_b.list_contacts().unwrap();
+        assert_eq!(list_a.len(), 1);
+        assert_eq!(list_b.len(), 1);
+        assert_eq!(list_a[0].id, list_b[0].id);
+        assert_eq!(list_a[0].company, "Acme");
+        assert_eq!(list_a[0].notes, "Local note on B");
+        assert!(list_a[0].is_starred);
+        assert_eq!(list_a[0].emails.len(), 2);
+        assert_eq!(list_b[0].company, "Acme");
+        assert_eq!(list_b[0].notes, "Local note on B");
+
         server_task.abort();
     }
 }

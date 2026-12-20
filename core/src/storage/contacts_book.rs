@@ -445,7 +445,22 @@ impl Storage {
                 }
                 (existing_id.clone(), book_id)
             }
-            None => (Uuid::new_v4().to_string(), input.book_id),
+            None => {
+                let read_only: Option<i64> = tx
+                    .query_row(
+                        "SELECT read_only FROM address_books WHERE id = ?1",
+                        [&input.book_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(read_only) = read_only else {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                };
+                if read_only != 0 {
+                    return Err(AppError::validation("bookId"));
+                }
+                (Uuid::new_v4().to_string(), input.book_id)
+            }
         };
 
         // Case-insensitive Unicode name uniqueness per address book.

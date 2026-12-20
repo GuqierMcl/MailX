@@ -51,21 +51,24 @@ pub use ai::{
 };
 pub use app::{
     AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiHeaderInput,
-    AiService, AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,
-    BeginOAuthAccount, BeginOAuthReauthorization, BodyBinding, BodyDocument, BodyLinks,
-    CancelConnectionVerification, CancelDraftVerification, CodeCandidate, ConfirmOAuthMailbox,
-    ConnectionVerificationCode, ConnectionVerificationStage, ConnectionVerificationStatus,
-    CreateOAuthAccount, DayActivity, DraftBodyBinding, DraftConnectionVerification,
-    EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome, FlagChange,
-    LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview, MailOverviewQuery, MailxCore,
-    MessageFlag, NetworkProxyPasswordState, NewMailOverview, OAuthBrowserAuthorization,
-    OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
-    OpenPgpBodyBinding, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
-    ProtocolVerification, RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection,
-    SaveAiModel, SavedAiConnection, SnoozeOutcome, TodayActivity, TranslationCacheStats,
-    TranslationInfo, TranslationKeyState, TranslationProxyPasswordState, TranslationStatus,
-    TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
-    VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
+    AiService, AiState, ArchiveOutcome, AttachmentCopyKey, AttachmentFile, AttachmentInfo,
+    AvatarImage, AvatarKind, BeginOAuthAccount, BeginOAuthReauthorization, BodyBinding,
+    BodyDocument, BodyLinks, CancelConnectionVerification, CancelDraftVerification, CleanupReport,
+    CodeCandidate, ConfirmOAuthMailbox, ConnectionVerificationCode, ConnectionVerificationStage,
+    ConnectionVerificationStatus, CreateOAuthAccount, DECRYPTED_RETENTION_DAYS, DayActivity,
+    DraftBodyBinding, DraftConnectionVerification, EmailFlagResult, FlagBatchItem,
+    FlagBatchItemOutcome, FlagBatchOutcome, FlagChange, LocalFolderExportPlan, MAX_IMPORT_FILES,
+    MailOverview, MailOverviewQuery, MailxCore, MessageFlag, NetworkProxyPasswordState,
+    NewMailOverview, OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle,
+    OAuthSessionRequest, OAuthSignInResult, OPENED_ATTACHMENTS_DIR, OpenPgpBodyBinding,
+    OpenedAttachmentStore, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
+    ProtocolVerification, REGULAR_RETENTION_DAYS, RecentAttachment, RemoteImageStatus,
+    RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection, SnoozeOutcome, StageRequest,
+    StagedCopy, TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
+    TranslationProxyPasswordState, TranslationStatus, TranslationTest, VerificationCodeCleanup,
+    VerificationCodeCopyOutcome, VerificationCodeState, VerificationCodeStatus,
+    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp, attachment_part_index,
+    unix_now,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
@@ -141,6 +144,7 @@ pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{
     ActionItemExportInput, ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem,
 };
+pub use mail::attachment_risk::{AttachmentRisk, attachment_risk};
 pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
@@ -172,16 +176,16 @@ pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
     AssistantSendMode, AssistantSettings, AttachmentDisplay, AttachmentPosition, BadgeSettings,
     CloseBehavior, ComposeOpenMode, ComposeSettings, DefaultNetworkRoute, GeneralSettings,
-    INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, LayoutSettings,
-    LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,
+    INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, InboxView,
+    LayoutSettings, LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,
     MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS, MailProfile, MailSettings, MailTheme, MailboxLabel,
-    McpSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationScope,
-    NotificationSettings, NotificationSound, NowArrangement, NowSettings, PreviewLines,
-    ProfilesSettings, ProfilesSettingsPatch, ReadingMode, RemoteImagePolicy, SecuritySettings,
-    ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
-    SwipeAction, SyncWindow, ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout,
-    TranslationComparisonStyle, TranslationProviderId, TranslationSettings, UpdateSource,
-    WeekStartsOn, mail_body_css,
+    McpSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationAction,
+    NotificationScope, NotificationSettings, NotificationSound, NowArrangement, NowSettings,
+    OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
+    RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
+    SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadExpand,
+    ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle, TranslationProviderId,
+    TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};

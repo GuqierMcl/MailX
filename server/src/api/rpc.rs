@@ -69,10 +69,7 @@ impl HostRpcContext for ServerRpcContext<'_> {
         self.runtime.body_store.revoke_remote_images();
     }
 
-    fn on_settings_updated(&self, snapshot: &SettingsSnapshot, prefetch_started: bool) {
-        if prefetch_started {
-            self.runtime.start_synced_inbox_prefetch();
-        }
+    fn on_settings_updated(&self, snapshot: &SettingsSnapshot) {
         if let Ok(val) = serde_json::to_value(SettingsChanged {
             revision: snapshot.revision,
         }) {

@@ -8,6 +8,13 @@ export const SUGGEST_LIMIT = 8
 
 export type SuggestContacts = (query: string, limit?: number) => Promise<ContactSuggestion[]>
 
+function isSuggestionAvailable(item: ContactSuggestion, exclude: ReadonlySet<string>) {
+  if (item.groupId) {
+    return item.groupMembers?.some((member) => !exclude.has(member.address.toLowerCase())) ?? false
+  }
+  return !exclude.has(item.address.toLowerCase())
+}
+
 /**
  * The suggestion state for one recipient input. `request(text)` schedules a
  * query; only the newest request's answer is ever shown, so a slow early answer
@@ -44,7 +51,7 @@ export function useContactSuggestions(suggest: SuggestContacts | undefined, excl
     timer.current = setTimeout(() => {
       suggest(query, SUGGEST_LIMIT + excluded.current.size).then((found) => {
         if (id !== latest.current) return
-        const next = found.filter((item) => !excluded.current.has(item.address.toLowerCase())).slice(0, SUGGEST_LIMIT)
+        const next = found.filter((item) => isSuggestionAvailable(item, excluded.current)).slice(0, SUGGEST_LIMIT)
         setItems(next)
         setActive(0)
       }, () => {
@@ -54,7 +61,7 @@ export function useContactSuggestions(suggest: SuggestContacts | undefined, excl
   }, [suggest])
 
   // An address added to any row meanwhile leaves the open list too.
-  const visible = items.filter((item) => !exclude.has(item.address.toLowerCase()))
+  const visible = items.filter((item) => isSuggestionAvailable(item, exclude))
   return {
     items: visible,
     active: Math.min(active, Math.max(visible.length - 1, 0)),

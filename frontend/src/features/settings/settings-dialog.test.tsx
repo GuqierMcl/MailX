@@ -107,10 +107,10 @@ describe('settings dialog', () => {
   it('shows a visible title and keeps navigation on narrow windows', () => {
     const { dialog } = renderDialog()
     expect(within(dialog).getByRole('heading', { name: '设置' })).toBeVisible()
-    for (const name of ['外观', '收信', '发信', '增强', '翻译', '规则', '标签', '本机存储', '隐私与安全', '关于']) expect(within(dialog).getByRole('button', { name })).toBeInTheDocument()
+    for (const name of ['外观', '收信', '发信', '增强', '翻译', '规则', '标签', '本机存储', '离线存储', '隐私与安全', '关于']) expect(within(dialog).getByRole('button', { name })).toBeInTheDocument()
     const mailGroup = within(dialog).getByTestId('settings-nav-group-mail')
     const mailNavLabels = within(mailGroup).getAllByRole('button').map((button) => button.textContent)
-    expect(mailNavLabels).toEqual(['收信', '发信', '增强', '翻译', '规则', '标签', '本机存储', '隐私与安全', '邮件加密'])
+    expect(mailNavLabels).toEqual(['收信', '发信', '增强', '翻译', '规则', '标签', '本机存储', '离线存储', '隐私与安全', '邮件加密'])
     // Signatures live on the Compose page, and About is the entry at the foot of the navigation.
     expect(within(dialog).queryByRole('button', { name: '签名' })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: '安全性' })).not.toBeInTheDocument()
@@ -435,7 +435,7 @@ describe('settings dialog', () => {
   it('lets the user configure the global default history sync window', async () => {
     const client = testClient()
     renderDialog(client, { section: 'receiving' })
-    const select = await screen.findByRole('combobox', { name: '默认同步范围' })
+    const select = await screen.findByRole('combobox', { name: '邮件列表同步范围' })
     expect(select).toHaveTextContent('最近 30 天')
     await userEvent.click(select)
     await userEvent.click(await screen.findByRole('option', { name: '最近 90 天' }))

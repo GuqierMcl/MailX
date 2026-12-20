@@ -59,6 +59,7 @@ import { RefreshAllButton } from './refresh-all-button'
 import { SyncTasksButton } from './sync-tasks-button'
 import { E2eeSyncTitleIcon } from '@/features/settings/e2ee-sync-title-icon'
 import { useBackfillTasks } from './use-backfill-tasks'
+import { useOfflineDownload } from './use-offline-download'
 import { UNCOUNTED_ROLES } from './folder-tree'
 import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
@@ -228,6 +229,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const syncSnapshots = useRef<Record<string, AccountSyncState>>({})
   const removedAccounts = useRef(new Set<string>())
   const { tasks: backfillTasks, setTasks: setBackfillTasks } = useBackfillTasks(client)
+  const offlineStatuses = useOfflineDownload(client)
   const [loadingOlderFolderId, setLoadingOlderFolderId] = useState<string | null>(null)
   const [loadOlderError, setLoadOlderError] = useState<string | null>(null)
   // The message the reader shows. It is its own state, not "whichever listed message
@@ -239,7 +241,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // another card inside the open thread keeps the same `sessionId` so mounted
   // card iframes never remount.
   const threadSessionSeq = useRef(0)
-  const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string } | null>(null)
+  const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string; preferEntry?: boolean } | null>(null)
   const anchorId = threadSession?.anchorId ?? null
   const [threadMode, setThreadMode] = useState<ThreadMode>('thread')
   const savedThreadStates = useRef(new Map<number, SavedThreadUiState>())
@@ -328,7 +330,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   } else if (mailbox.kind !== 'now' && nowHandoff) {
     setNowHandoff(false)
   }
-  const assistantShown = assistantOpen && assistant.usable && mailbox.kind !== 'now'
+  const assistantShown = assistantOpen && assistant.usable && mailbox.kind !== 'now' && mailbox.kind !== 'contacts'
   const assistantWidth = clampAssistantWidth(settingsQuery.data?.settings.layout.assistantWidth ?? ASSISTANT_DEFAULT)
   const singleReading = settingsQuery.data?.settings.layout.readingMode === 'single'
   // With the island open, list and reader take turns as in single-pane mode, without touching the saved choice.
@@ -455,7 +457,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // and stays put if that fails. The Now page has no reader, so it waits for the save.
   const showMailbox = useCallback((next: Mailbox) => {
     if (inline.draftId() === null) return switchMailbox(next)
-    if (next.kind === 'now') {
+    if (next.kind === 'now' || next.kind === 'contacts') {
       void leaveInline().then((ok) => { if (ok) switchMailbox(next) })
       return
     }
@@ -633,7 +635,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const explicitLocalFolder = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
   const workspaceAccountIds = explicitLocalFolder ? null : profileAccountIds
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
-  const inlineShown = inline.current !== null && !nowPage
+  const inlineShown = inline.current !== null && !nowPage && mailbox.kind !== 'contacts'
   const underlyingSourceIdentity = JSON.stringify([
     activeProfileId,
     serverArchive ? serverFolders.map(({ id }) => id).sort() : null,
@@ -687,7 +689,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const inboxView = baseInboxView && !contactView
   const activeCategoryView = baseInboxView ? categoryView : null
   const showingCategoryList = inboxView ? categoryView : null
-  const focusedInboxSetting = settingsQuery.data?.settings.mail.focusedInbox ?? true
+  const inboxViewSetting = settingsQuery.data?.settings.mail.inboxView ?? 'focused'
+  const focusedInboxSetting = inboxViewSetting === 'focused'
   const prevFocusedInboxRef = useRef(focusedInboxSetting)
   useEffect(() => {
     if (prevFocusedInboxRef.current && !focusedInboxSetting) {
@@ -1323,7 +1326,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         const nextSession = ++threadSessionSeq.current
         savedThreadStates.current.clear()
         lostInSession.current.clear()
-        setThreadSession({ sessionId: nextSession, anchorId: emailId, entryId: emailId })
+        setThreadSession({ sessionId: nextSession, anchorId: emailId, entryId: emailId, preferEntry: true })
         exitSelection()
       })
       // Prefetch an explicitly opened message during startup, then apply the saved
@@ -1582,28 +1585,30 @@ export function Workbench({ client }: { client: MailxClient }) {
   // The assistant: the capsule and Cmd/Ctrl+J open its island beside the mail; on the Now page they
   // go to the page's own input, where the same conversation lives.
   const nowPageShown = mailbox.kind === 'now'
+  const contactsViewShown = mailbox.kind === 'contacts'
   const openAssistant = useCallback(() => {
     if (nowPageShown) {
       setAskToken((token) => token + 1)
       return
     }
+    if (contactsViewShown) return
     setAssistantOpen(true)
     setAssistantFocus((token) => token + 1)
-  }, [nowPageShown])
+  }, [contactsViewShown, nowPageShown])
   const askAi = useCallback(() => {
-    if (nowPageShown || accounts.length === 0) {
+    if (nowPageShown || contactsViewShown || accounts.length === 0) {
       showMailbox({ kind: 'now' })
       setAskToken((token) => token + 1)
     } else {
       openAssistant()
     }
-  }, [accounts.length, nowPageShown, openAssistant, showMailbox])
+  }, [accounts.length, contactsViewShown, nowPageShown, openAssistant, showMailbox])
   const assistantUsable = assistant.usable
   const assistantEnabled = settingsQuery.data?.settings.assistant.enabled ?? true
   const onAssistantKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.code !== 'KeyJ' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
       event.defaultPrevented || event.isComposing) return
-    if (onboarding || accounts.length === 0) return
+    if (onboarding || accounts.length === 0 || contactsViewShown) return
     event.preventDefault()
     if (!assistantUsable) {
       if (!aiSetupOpen && !settings && !accountsTarget && !addingAccount && !paletteOpen) setAiSetupOpen(true)
@@ -1765,14 +1770,19 @@ export function Workbench({ client }: { client: MailxClient }) {
     unblockSender,
   ])
   // Every way of opening a message (list click, search result, notification) shows the reader.
-  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction) => {
+  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction, options?: { preferEntry?: boolean }) => {
     leaveInlineFor()
     keepListed(email.id)
     setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId), swipeAction })
     const nextSession = ++threadSessionSeq.current
     savedThreadStates.current.clear()
     lostInSession.current.clear()
-    setThreadSession({ sessionId: nextSession, anchorId: email.id, entryId: email.id })
+    setThreadSession({
+      sessionId: nextSession,
+      anchorId: email.id,
+      entryId: email.id,
+      preferEntry: options?.preferEntry ?? hasActiveSearch,
+    })
     if (readerCollapsed && !singleReading) setReaderCollapsed(false)
     // Opening a message (from search or the palette) ends picking, so the reader can show it.
     exitSelection()
@@ -2098,8 +2108,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     selectAll: { run: selectionActions.onSelectAll, enabled: !menuBlocked && selectableListVisible && !selectionActions.busy },
     toggleReader: {
       run: () => setReaderCollapsed(!readerCollapsed),
-      enabled: !menuBlocked && accounts.length > 0 && layoutReady && !nowPage && !singlePane,
-      checked: !nowPage && !readerHidden,
+      enabled: !menuBlocked && accounts.length > 0 && layoutReady && !nowPage && activeMailbox.kind !== 'contacts' && !singlePane,
+      checked: !nowPage && activeMailbox.kind !== 'contacts' && !readerHidden,
     },
     toggleAssistant: {
       run: () => {
@@ -2107,7 +2117,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         if (assistantShown) { setAssistantOpen(false); setAssistantPrefill(null) }
         else openAssistant()
       },
-      enabled: !menuBlocked && (assistantUsable || assistantEnabled) && accounts.length > 0,
+      enabled: !menuBlocked && (assistantUsable || assistantEnabled) && accounts.length > 0 && activeMailbox.kind !== 'contacts',
       checked: assistantShown,
     },
     reply: { run: () => { runShortcut('reply') }, enabled: responseEnabled },
@@ -2174,7 +2184,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const selectProfile = (id: string | null) => {
     if (id === activeProfileId || savingProfiles) return
     const preserve = !hasActiveSearch && !contactView && !mailboxAccountId(mailbox)
-      && (mailbox.kind === 'now' || mailbox.kind === 'unified' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'drafts')
+      && (mailbox.kind === 'now' || mailbox.kind === 'unified' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'drafts' || mailbox.kind === 'contacts')
     resetProfileView(preserve ? mailbox : INITIAL_MAILBOX)
     void updateActiveProfile(id)
   }
@@ -2546,6 +2556,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     onCreateTag: mailTags.createTag,
     onUpdateTag: mailTags.updateTag,
     onDeleteTag: mailTags.deleteTag,
+    offlineStatuses,
+    globalOfflineActive: (settingsQuery.data?.settings.mail.offlineWindow ?? 'off') !== 'off',
   }
 
   return (
@@ -2648,7 +2660,15 @@ export function Workbench({ client }: { client: MailxClient }) {
         <FailureBoundary area="e2eeSync" onFailure={reportFailureTo(client)}>
           <E2eeSyncTitleIcon client={client} />
         </FailureBoundary>
-        <SyncTasksButton client={client} accounts={accounts} tasks={backfillTasks} onTasksChange={setBackfillTasks} />
+        <SyncTasksButton
+          client={client}
+          accounts={accounts}
+          folders={folders}
+          tasks={backfillTasks}
+          offlineStatuses={offlineStatuses}
+          onTasksChange={setBackfillTasks}
+          onOpenOfflineStorage={() => setSettings({ section: 'offlineStorage' })}
+        />
         <ReaderAddons slots={addons}>{({ translation }) => (
         <CommandPalette
           client={client}
@@ -2716,7 +2736,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               setSlide(null)
             }
             setSearch(next)
-            openEmail(email)
+            openEmail(email, undefined, { preferEntry: true })
           }}
           onCompose={() => void compose.compose()}
           onAskAi={askAi}
@@ -2770,6 +2790,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : activeMailbox.kind === 'contacts' ? (
           <ContactsWorkspace
             client={client}
+            accountIds={activeProfileId && profileAccountIds ? profileAccountIds : undefined}
             onComposeTo={(recipient) => {
               const sanitized = sanitizeDraftRecipient(recipient)
               if (!sanitized) return
@@ -2778,6 +2799,17 @@ export function Workbench({ client }: { client: MailxClient }) {
                 prefill: { to: [sanitized] },
               })
             }}
+            onComposeToGroup={(recipients) => {
+              const sanitized = recipients
+                .map((recipient) => sanitizeDraftRecipient(recipient))
+                .filter((recipient): recipient is MailAddress => recipient !== null)
+              if (sanitized.length === 0) return
+              void compose.compose({
+                accountId: selectedAccountId ?? undefined,
+                prefill: { to: sanitized },
+              })
+            }}
+            onOpenEmail={(email) => openOutsideProfile(email.accountId, () => openFromNow(email))}
             onViewContactMail={(person) => {
               // The contact view lives inside the mail panels, so leave the Contacts workspace first.
               setSearch(EMPTY_SEARCH)
@@ -2900,15 +2932,16 @@ export function Workbench({ client }: { client: MailxClient }) {
                   })
                 },
               } : undefined}
-              focusedInboxControl={inboxView && !showingCategoryList && !globalSearchActive ? {
-                enabled: focusedInboxSetting,
-                onChange: (enabled) => {
-                  updateMailSettings.mutate({ focusedInbox: enabled }, {
+              inboxViewControl={inboxView && !showingCategoryList && !globalSearchActive ? {
+                value: inboxViewSetting,
+                onChange: (inboxView) => {
+                  updateMailSettings.mutate({ inboxView }, {
                     onError: (error) => {
                       toast.error(t('settings:saveFailed'), { description: errorText(error) })
                     },
                   })
                 },
+                onOpenSettings: () => setSettings({ section: 'receiving' }),
               } : undefined}
               initialScrollTop={contactView ? undefined : restoreScroll}
               scrollRestore={contactView ? null : scrollRestore}
@@ -3225,9 +3258,9 @@ export function Workbench({ client }: { client: MailxClient }) {
       </DragOverlay>
       </DragDropProvider>
       </MailDndContext.Provider>
+      {dialog}
       </ContactDirectoryProvider>
       </AvatarSourceProvider>
-      {dialog}
       <ReaderAddonSources
         slots={addons}
         client={client}

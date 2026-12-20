@@ -1967,4 +1967,181 @@ mod tests {
         assert!(calls[3].starts_with("copy Sent message-101,"));
         let _ = server.await;
     }
+
+    #[tokio::test]
+    async fn claimed_sent_copy_is_given_back_with_diagnostics_while_landed_copy_finishes_removal() {
+        use crate::{
+            accounts::sync_plan::tests::config,
+            imap::FolderStatus,
+            mail::{EmailListQuery, FolderRole},
+            secrets::test_support::MemorySecrets,
+            storage::messages::SyncTarget,
+            sync::{folders::FolderRecord, headers::MessageRecord},
+        };
+        use chrono::TimeZone;
+        use serde_json::json;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": config(json!({"kind":"direct"})),
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let folder_record = |name: &str, role: FolderRole, unseen: u32| FolderRecord {
+            remote_name: name.into(),
+            parent_remote_name: None,
+            name: name.into(),
+            delimiter: Some("/".into()),
+            role,
+            selectable: true,
+            attributes: vec![],
+            status: Some(FolderStatus {
+                messages: 2,
+                unseen,
+                uid_next: Some(10),
+                uid_validity: Some(9),
+            }),
+        };
+        service
+            .store_folders(
+                &account.id,
+                &account.mailbox_source_id,
+                &[
+                    folder_record("INBOX", FolderRole::Inbox, 2),
+                    folder_record("Trash", FolderRole::Trash, 0),
+                ],
+            )
+            .unwrap();
+        let inbox = service
+            .mail_folders(&account.id)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.role == FolderRole::Inbox)
+            .unwrap();
+        let target = SyncTarget {
+            account_id: account.id.clone(),
+            mailbox_source_id: account.mailbox_source_id.clone(),
+            folder_id: inbox.id.clone(),
+            uid_validity: 9,
+        };
+        service.ensure_generation(&target, "2026-12-01").unwrap();
+        let msg = |uid: u32| MessageRecord {
+            uid,
+            message_id_header: Some(format!("<m{uid}@example.test>")),
+            original_message_id: None,
+            sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
+            in_reply_to: None,
+            references_header: None,
+            subject: format!("Subject {uid}"),
+            from_name: None,
+            from_address: "a@example.test".into(),
+            to_addresses: vec![],
+            cc_addresses: vec![],
+            reply_to_addresses: vec![],
+            received_at: format!("2026-12-16T00:0{uid}:00.000Z"),
+            sent_at: None,
+            size: Some(100),
+            is_read: false,
+            is_flagged: false,
+            flags: vec![],
+            has_attachment: false,
+            detected_category: crate::mail::MailCategory::Personal,
+            is_code_candidate: false,
+            list_unsubscribe: None,
+        };
+        service
+            .store_message_batch(&target, &[msg(1), msg(3)], 3)
+            .unwrap();
+        let listed = service
+            .list_emails(&EmailListQuery {
+                account_ids: Some(vec![account.id.clone()]),
+                folder_id: Some(inbox.id.clone()),
+                ..EmailListQuery::default()
+            })
+            .unwrap();
+        let first = listed
+            .items
+            .iter()
+            .find(|m| m.subject == "Subject 1")
+            .unwrap()
+            .id
+            .clone();
+        let third = listed
+            .items
+            .iter()
+            .find(|m| m.subject == "Subject 3")
+            .unwrap()
+            .id
+            .clone();
+        let t0 = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 17, 12, 0, 0)
+            .unwrap();
+        service
+            .schedule_deletion(
+                &[first.clone(), third.clone()],
+                false,
+                t0,
+                chrono::Duration::zero(),
+            )
+            .unwrap();
+        let (initial, _) = service.claim_due_deletions(&account.id, t0).unwrap();
+        assert_eq!(initial.len(), 2);
+        service
+            .note_trash_copy(&[first.clone(), third.clone()], TrashCopy::Sent)
+            .unwrap();
+        service
+            .note_trash_copy(std::slice::from_ref(&third), TrashCopy::Landed)
+            .unwrap();
+
+        // Next round claims both rows; `push_deletions` gives `first` back
+        // with `CopyUnconfirmed` diagnostics and finishes removing `third`.
+        let (due, claimed_given_back) = service.claim_due_deletions(&account.id, t0).unwrap();
+        assert_eq!((due.len(), claimed_given_back), (2, 0));
+        let (mut session, server) = test_writable_session_with(
+            "IMAP4rev1 UIDPLUS",
+            vec![
+                select("\\Deleted \\Seen \\*", 9, "READ-WRITE"),
+                ok("UID STORE 3 +FLAGS.SILENT (\\Deleted)"),
+                ok("UID EXPUNGE 3"),
+            ],
+        )
+        .await;
+        let (diagnostics, events) = recording_diagnostics();
+        let queue = Mutex::new(service);
+        let report = push_deletions(&mut session, &queue, due, Some(&diagnostics))
+            .await
+            .unwrap();
+        assert_eq!((report.deleted, report.deletions_given_back), (1, 1));
+        assert_eq!(
+            *events.lock().unwrap(),
+            [DiagnosticEvent::ImapDeletionGivenBack {
+                context: diagnostics.context,
+                reason: ImapDeletionGiveBack::CopyUnconfirmed,
+                messages: 1,
+                move_advertised: false,
+                uidplus_advertised: true,
+            }]
+        );
+        let service = queue.into_inner().unwrap();
+        let visible_subjects: Vec<String> = service
+            .list_emails(&EmailListQuery {
+                account_ids: Some(vec![account.id.clone()]),
+                folder_id: Some(inbox.id.clone()),
+                ..EmailListQuery::default()
+            })
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|m| m.subject)
+            .collect();
+        assert_eq!(visible_subjects, ["Subject 1"]);
+        drop(session);
+        server.await.unwrap();
+    }
 }

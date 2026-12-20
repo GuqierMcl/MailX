@@ -22,9 +22,10 @@ Under **Settings → Notifications**:
 - **Show notification contents**: shows senders, subjects and quick-copy verification code buttons in system notifications. Turn this off if you prefer private notifications on lock screens or during screen sharing.
 - **Mute notifications and sender rules**: click a sender’s address in a message header and turn off **New mail notifications** to silence desktop alerts and verification code prompts from that sender; you can also jump directly from **Settings → Notifications → Muted senders** to **Settings → Rules** to manage **Priority**, **Categories**, **Grouped**, **Muted**, and **Blocked** rules.
 - **New mail notification scope**: choose under **Settings → Notifications** whether alerts fire for **All new mail** (default), **Main list only** (silencing folded Notifications and Newsletters), or **Priority senders only** (which also limits tray flashing and automatic verification code copying).
-- **Focused Inbox and unread count scope**: under **Settings → Mail → Receiving**, toggle **Enable Focused Inbox** (on by default) and optionally turn on **Count only main-list mail in unread badges** (off by default) to exclude folded Notifications and Newsletters from sidebar Inbox unread counts and the app icon badge.
+- **Inbox view and unread count scope**: under **Settings → Mail → Receiving**, choose between **Focused List** (default) and **Simple List**, and optionally turn on **Count only main-list mail in unread badges** (off by default) to exclude folded Notifications and Newsletters from sidebar Inbox unread counts and the app icon badge.
 - **App icon badge**: shows the unified inbox unread count. Turn it off or pick which accounts count under **Settings → Notifications → App icon badge**. On macOS it appears on the Dock icon and on supported Linux desktops on the launcher icon. On Windows it appears on the taskbar button ("9+" past nine), and the tray icon gets a blue dot; hover over it to see the count.
 - **Flash the tray icon (Windows)**: off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window. Windows 11 hides tray icons by default; to see the dot and the flashing at a glance, turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons**.
+- **Notification quick actions (Windows)**: **Star**, **Mark read**, and **Archive** are enabled by default; you can also add **Delete** or uncheck any button. Buttons appear only on single new-mail notifications when **Show notification contents** is enabled (and are previewed by **Send test notification** without touching real mail). **Delete** only moves mail to Trash and never deletes permanently.
 
 ## Network and proxy
 
@@ -74,6 +75,13 @@ Under **Settings → Sync & Backup**, you can keep your MailX configuration in s
 - **First-time setup and recovery key**: when initializing a new sync vault on an empty remote location, the passphrase you choose derives encryption keys locally (separate from your storage login). Right after the vault is created, MailX displays the 24 English words that make up your recovery key so you can copy them or save them to a text file (desktop asks where to save; the web app downloads it); you can also view it anytime later via **View recovery key**. On other devices joining that vault, enter the same sync passphrase to unlock and merge. If you forget your sync passphrase, click **Forgot your passphrase?** in the unlock window, enter the saved recovery key, and set a new passphrase—synced data does not need to be re-encrypted, and `.mailxbak` backups open with the recovery key too. The recovery key is as important as the passphrase: it unlocks all synced data, so keep it offline and never screenshot or share it. It keeps working after you reset the passphrase with it.
 - **Quiet background sync, sync now, and restore from remote**: changes sync automatically after a short pause, and you can also click **Sync now** to merge anytime or **Restore from remote** to replace selected local items with the remote vault (a local safety snapshot is saved automatically first, and local mail, archives, and drafts are never deleted). The top-right title bar stays quiet when healthy and fades in a cloud sync indicator only while syncing, on sync error, or when auto-sync needs unlocking. Joining an existing sync vault or restoring a `.mailxbak` file always shows a preview first and saves a local safety backup beforehand.
 
+## Offline storage
+
+Under **Settings → Mail → Offline storage**, see how much space all cached remote message bodies on this computer take up (including content cached automatically via **Download messages for offline reading** and content saved with a folder's right-click **Offline → Keep this folder offline** or **Download offline bodies now**), including total usage, message count, and usage by folder.
+
+- **Clear all offline cache**: deletes all cached remote message bodies, turns off keep-offline for every folder, and resets **Download messages for offline reading** to **On open only** to free local space; the mail itself stays in your mailbox and is not deleted.
+- The keep-offline switches and offline cache stay on this computer and are not synced to other devices.
+
 ## OpenPGP keys
 
 Under **Settings → Mail Encryption** you can keep your OpenPGP keys in MailX, the same kind of keys Thunderbird, GnuPG and other OpenPGP apps use. This protects the mail itself; it is separate from the passphrase under **Sync & Backup**, which encrypts synced settings.
@@ -102,6 +110,14 @@ When you open a message encrypted with OpenPGP, either as an encrypted attachmen
 Signed messages that are not encrypted show the same signature line above the message. A signature only counts when it covers everything the message shows; a signed block next to other text or a formatted version is not reported as signed.
 
 To send encrypted or signed mail, see [Writing mail](writing.md#encrypting-and-signing).
+
+## Diagnostic logs
+
+Under **Settings → About → Diagnostic logs**, MailX summarizes the errors it records automatically so you can attach diagnostics to a report:
+
+- **Recorded logs and recent errors**: the page shows the number of recorded events, how many are errors, space used, the time of the latest error, and the 10 most recent errors (such as sync failures, message body load failures, interface render failures or internal errors). The exported file holds every record.
+- **Export diagnostic logs**: click **Export diagnostic logs** and choose where to save the `mailx-diagnostics-<date>-<time>.jsonl` file. It contains the current and older diagnostic records in time order and can be attached to a report; cancelling the save dialog writes nothing.
+- **Fields included and excluded**: the export contains only time, app version, a random session ID, event type and fixed error codes, an anonymous numeric account ID and backend type (IMAP / Exchange / POP3), timings and byte/retry counts, source error locations and interface area names. It never contains email addresses, account display names, passwords, authorization codes, sync passphrases, AI keys, message subjects or bodies, attachments, verification codes, folder names, raw server replies, or model input and output. Logs stay on this device and are never uploaded automatically.
 
 ## Keyboard shortcuts
 

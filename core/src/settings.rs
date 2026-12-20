@@ -473,6 +473,25 @@ pub enum NotificationScope {
     PriorityOnly,
 }
 
+/// Quick-action buttons offered on single-message Windows notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationAction {
+    Star,
+    Read,
+    Archive,
+    Delete,
+}
+
+impl NotificationAction {
+    pub const DEFAULT_ACTIONS: [Self; 3] = [Self::Star, Self::Read, Self::Archive];
+    pub const ALL: [Self; 4] = [Self::Star, Self::Read, Self::Archive, Self::Delete];
+}
+
+fn default_notification_actions() -> Vec<NotificationAction> {
+    NotificationAction::DEFAULT_ACTIONS.to_vec()
+}
+
 /// The sound of a new-mail notification.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -533,6 +552,11 @@ pub struct NotificationSettings {
     #[serde(default)]
     #[ts(as = "Option<NotificationScope>", optional)]
     pub scope: NotificationScope,
+    /// Quick-action buttons shown on single-message Windows notifications
+    /// (and previewed on test notifications). Defaults to star, read, archive.
+    #[serde(default = "default_notification_actions")]
+    #[ts(as = "Option<Vec<NotificationAction>>", optional)]
+    pub actions: Vec<NotificationAction>,
 }
 
 impl Default for NotificationSettings {
@@ -547,6 +571,7 @@ impl Default for NotificationSettings {
             tray_flash: false,
             priority_only: false,
             scope: NotificationScope::default(),
+            actions: default_notification_actions(),
         }
     }
 }
@@ -591,6 +616,14 @@ impl NotificationSettings {
         senders
     }
 
+    /// Deduplicates configured notification actions in canonical order.
+    pub fn normalized_actions(&self) -> Vec<NotificationAction> {
+        NotificationAction::ALL
+            .into_iter()
+            .filter(|action| self.actions.contains(action))
+            .collect()
+    }
+
     /// Whether new mail from `address` is muted.
     pub fn is_sender_muted(&self, address: &str) -> bool {
         let target = address.trim().to_lowercase();
@@ -612,6 +645,10 @@ fn repair_notifications(value: &mut serde_json::Value) {
         "enabled" | "showPreview" | "whenFocused" | "trayFlash" | "priorityOnly" => v.is_boolean(),
         "sound" => serde_json::from_value::<NotificationSound>(v.clone()).is_ok(),
         "scope" => serde_json::from_value::<NotificationScope>(v.clone()).is_ok(),
+        "actions" => v.as_array().is_some_and(|a| {
+            a.iter()
+                .all(|item| serde_json::from_value::<NotificationAction>(item.clone()).is_ok())
+        }),
         "mutedAccounts" | "mutedSenders" => v
             .as_array()
             .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
@@ -1612,6 +1649,76 @@ impl<'de> Deserialize<'de> for SyncWindow {
     }
 }
 
+/// Global background full-message offline download window across regular remote folders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum OfflineWindow {
+    #[default]
+    Off,
+    Days7,
+    Days30,
+    Days90,
+    Year1,
+    All,
+    #[serde(skip)]
+    #[ts(skip)]
+    Invalid,
+}
+
+impl OfflineWindow {
+    pub fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off | Self::Invalid)
+    }
+
+    /// Returns `None` when disabled, `Some(None)` for `All`, or `Some(Some(utc_rfc3339_millis))`.
+    pub fn cutoff_rfc3339(self, now: chrono::DateTime<chrono::Utc>) -> Option<Option<String>> {
+        let days = match self {
+            Self::Off | Self::Invalid => return None,
+            Self::Days7 => 7,
+            Self::Days30 => 30,
+            Self::Days90 => 90,
+            Self::Year1 => 365,
+            Self::All => return Some(None),
+        };
+        Some(Some(
+            (now - chrono::Duration::days(days))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        ))
+    }
+
+    pub fn exceeds_sync_window(self, sync: SyncWindow) -> bool {
+        let offline_rank = match self {
+            Self::Off | Self::Invalid => return false,
+            Self::Days7 => 1,
+            Self::Days30 => 2,
+            Self::Days90 => 3,
+            Self::Year1 => 4,
+            Self::All => 5,
+        };
+        let sync_rank = match sync {
+            SyncWindow::Days30 | SyncWindow::Invalid => 2,
+            SyncWindow::Days90 => 3,
+            SyncWindow::Year1 => 4,
+            SyncWindow::All => 5,
+        };
+        offline_rank > sync_rank
+    }
+}
+
+impl<'de> Deserialize<'de> for OfflineWindow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "off" => Self::Off,
+            serde_json::Value::String(value) if value == "days7" => Self::Days7,
+            serde_json::Value::String(value) if value == "days30" => Self::Days30,
+            serde_json::Value::String(value) if value == "days90" => Self::Days90,
+            serde_json::Value::String(value) if value == "year1" => Self::Year1,
+            serde_json::Value::String(value) if value == "all" => Self::All,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SwipeAction {
@@ -1625,12 +1732,25 @@ pub enum SwipeAction {
     AiTranslate,
 }
 
+/// Inbox list presentation mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum InboxView {
+    /// Fold Notifications and Newsletters into summary rows beneath main-list mail.
+    #[default]
+    Focused,
+    /// Show every inbox message in a single chronological list.
+    Simple,
+}
+
 /// Optional mail-workflow enhancements, independent of notification delivery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MailSettings {
-    /// Fetch small, recently synced inbox messages before they are opened.
-    pub prefetch_inbox_bodies: bool,
+    /// Background full-message offline download window across regular remote folders.
+    #[serde(default)]
+    #[ts(as = "Option<OfflineWindow>", optional)]
+    pub offline_window: OfflineWindow,
     /// Copy newly arrived, unambiguous verification codes to the system clipboard.
     /// Independent of notification delivery; never cleans up the email.
     pub auto_copy_verification_codes: bool,
@@ -1649,9 +1769,10 @@ pub struct MailSettings {
     pub auto_mark_as_read: bool,
     /// Automatically mark unread messages as read when archived locally or moved to Trash.
     pub mark_read_on_archive_or_delete: bool,
-    /// Fold Notifications and Newsletters into summary rows in Inbox views.
-    #[ts(as = "Option<bool>", optional)]
-    pub focused_inbox: bool,
+    /// Inbox list presentation mode (`focused`, `simple`).
+    #[serde(default)]
+    #[ts(as = "Option<InboxView>", optional)]
+    pub inbox_view: InboxView,
     /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
     #[ts(as = "Option<bool>", optional)]
     pub unread_counts_main_list_only: bool,
@@ -1660,7 +1781,7 @@ pub struct MailSettings {
 impl Default for MailSettings {
     fn default() -> Self {
         Self {
-            prefetch_inbox_bodies: false,
+            offline_window: OfflineWindow::default(),
             auto_copy_verification_codes: false,
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
@@ -1669,7 +1790,7 @@ impl Default for MailSettings {
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
             mark_read_on_archive_or_delete: false,
-            focused_inbox: true,
+            inbox_view: InboxView::default(),
             unread_counts_main_list_only: false,
         }
     }
@@ -1818,6 +1939,9 @@ impl AppSettings {
         if self.mail.sync_window == SyncWindow::Invalid {
             return Err(AppError::validation("mail.syncWindow"));
         }
+        if self.mail.offline_window == OfflineWindow::Invalid {
+            return Err(AppError::validation("mail.offlineWindow"));
+        }
         let appearance = self.appearance;
         if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
             .contains(&appearance.interface_font_size)
@@ -1867,6 +1991,7 @@ impl AppSettings {
                 .ok_or_else(|| AppError::validation("notifications.mutedSenders"))?,
             scope,
             priority_only: scope == NotificationScope::PriorityOnly,
+            actions: self.notifications.normalized_actions(),
             ..self.notifications
         };
         let badge = BadgeSettings {
@@ -1926,6 +2051,7 @@ impl AppSettings {
             muted_senders: self.notifications.sanitized_muted_senders(),
             scope,
             priority_only: scope == NotificationScope::PriorityOnly,
+            actions: self.notifications.normalized_actions(),
             ..self.notifications
         };
         let badge = BadgeSettings {
@@ -1951,6 +2077,10 @@ impl AppSettings {
             mail: MailSettings {
                 sync_window: match self.mail.sync_window {
                     SyncWindow::Invalid => SyncWindow::Days30,
+                    window => window,
+                },
+                offline_window: match self.mail.offline_window {
+                    OfflineWindow::Invalid => OfflineWindow::Off,
                     window => window,
                 },
                 ..self.mail
@@ -2718,18 +2848,47 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
         if let Some(mail) = settings.get_mut("mail") {
             if let Some(mail) = mail.as_object_mut() {
                 for key in [
-                    "prefetchInboxBodies",
                     "autoCopyVerificationCodes",
                     "trashVerificationMailAfterCopy",
                     "autoMarkAsRead",
                     "markReadOnArchiveOrDelete",
-                    "focusedInbox",
                     "unreadCountsMainListOnly",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);
                     }
                 }
+                let legacy_prefetch = mail
+                    .get("prefetchInboxBodies")
+                    .and_then(serde_json::Value::as_bool);
+                mail.remove("prefetchInboxBodies");
+                if mail.get("offlineWindow").is_some_and(|value| {
+                    matches!(
+                        serde_json::from_value::<OfflineWindow>(value.clone()),
+                        Ok(OfflineWindow::Invalid) | Err(_)
+                    )
+                }) {
+                    mail.remove("offlineWindow");
+                }
+                // Migrate legacy `prefetchInboxBodies: true` when `offlineWindow` is absent.
+                if !mail.contains_key("offlineWindow") && legacy_prefetch == Some(true) {
+                    mail.insert("offlineWindow".into(), serde_json::json!("days30"));
+                }
+                if mail.get("inboxView").is_some_and(|value| {
+                    serde_json::from_value::<InboxView>(value.clone()).is_err()
+                }) {
+                    mail.remove("inboxView");
+                }
+                // Migrate legacy settings files that persisted `focusedInbox: false` before `inboxView` existed.
+                if !mail.contains_key("inboxView")
+                    && mail
+                        .get("focusedInbox")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(false)
+                {
+                    mail.insert("inboxView".into(), serde_json::json!("simple"));
+                }
+                mail.remove("focusedInbox");
                 for key in ["swipeLeft", "swipeRight"] {
                     if mail.get(key).is_some_and(|value| {
                         serde_json::from_value::<SwipeAction>(value.clone()).is_err()

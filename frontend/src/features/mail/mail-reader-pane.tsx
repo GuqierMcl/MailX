@@ -57,7 +57,7 @@ export type MailReaderPaneProps = {
   threaded: boolean
   conversationPending?: boolean
   threadPage: ConversationPage | null
-  threadSession: { sessionId: number; anchorId: string; entryId: string } | null
+  threadSession: { sessionId: number; anchorId: string; entryId: string; preferEntry?: boolean } | null
   threadMode: ThreadMode
   threadOrder: ThreadOrder
   threadExpand?: ThreadExpand
@@ -307,6 +307,7 @@ export function MailReaderPane({
                 attachmentPosition={attachmentPosition}
                 page={threadPage}
                 entryId={threadSession.entryId}
+                preferEntry={threadSession.preferEntry}
                 activeMessageId={opened.id}
                 activeBody={activeBody}
                 identity={identity}
@@ -360,7 +361,7 @@ export function MailReaderPane({
         ) : waitingThreadResolution ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-1 pb-6">
             {activeSummary && (
-              <div className="mx-auto flex w-full max-w-4xl flex-col gap-1 px-1">
+              <div className="flex w-full flex-col gap-1 px-1">
                 <h2 className="min-w-0 text-base leading-snug font-semibold break-words">
                   {activeSummary.subject || t('mail:noSubject')}
                 </h2>

@@ -90,7 +90,7 @@ POP3 账号与 IMAP/EWS、本机容器共用 `folders` / `messages` / `folder_se
 | draft_attachments | draft_id, id, blob_hash, file_name, media_type, size, inline, content_id, origin, created_at | 添加时复制进 blob；草稿删除时级联删除；入队前校验哈希。`origin` 支持 `user` / `forwarded` / `mcp` / `ai`（v23 扩展）。内嵌图片以 `inline = 1` 和 `content_id` 表示，正文用 `cid:` 引用；v17 建部分唯一索引，v23 重建时保留。未被正文引用的内嵌记录按[发信设计](sending.md) 16.11 的规则清理 |
 | outbox | id, draft_id, account_id, client_mutation_id, message_id, snapshot_hash, snapshot_size, snapshot_released_at, subject, recipients_preview, recipient_count, state, accepted_at, server_copy_message_id, deleted_locally_at, resolution 等；v18 加 preview, attachment_count | unique(account_id, client_mutation_id)；快照存为 blob（发信设计第 16.6 节），服务器副本对上后释放（第 16.7 节）。尚未对上的 `accepted` 行在已发送角色文件夹的列表中作为本机副本出现（已实现，见发信设计第 9 节） |
 | flag_changes | message_id, flag, wanted, state, attempts, created_at, updated_at | 按邮件与标记保存最新意图，`pending` 等待写回，`local` 为服务器不支持时的本地状态 |
-| message_deletions | message_id, batch_id, account_id, mailbox_source_id, folder_id, uid_validity, uid, target_folder_id, permanent, due_at, started, attempts, trash_copy | v20；删除立即隐藏、撤销窗口后由写回任务执行；始终核对来源与 UID 身份。`trash_copy`（v73）记录无 `MOVE` 时移到 Trash 的 `UID COPY` 进度，保证每封最多复制一次 |
+| message_deletions | message_id, batch_id, account_id, mailbox_source_id, folder_id, uid_validity, uid, target_folder_id, permanent, due_at, started, attempts, trash_copy | v20；删除立即隐藏、撤销窗口后由写回任务执行；始终核对来源与 UID 身份。`trash_copy`（v75）记录无 `MOVE` 时移到 Trash 的 `UID COPY` 进度，保证每封最多复制一次 |
 | message_archives | account_id, mailbox_source_id, archive_key, archived_at | v21；本地归档不操作服务器，按来源与 Message-ID（缺失时用本地 ID）保存 |
 
 ### 后续模型（尚未建表）

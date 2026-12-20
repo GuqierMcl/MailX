@@ -21,7 +21,8 @@ use crate::graph::{GraphClient, GraphError};
 use crate::imap::{self, ImapError, utf7};
 use crate::mail::{
     AccountFolderRoles, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
-    FolderOrigin, FolderPreferencePatch, FolderRole,
+    FolderOfflineEstimate, FolderOfflineStatus, FolderOrigin, FolderPreferencePatch, FolderRole,
+    OfflineStorageSummary,
 };
 use crate::net::NetError;
 use crate::providers;
@@ -309,6 +310,7 @@ impl MailxCore {
                     .commit_deleted_remote_folder_subtree(&plan, moved_messages)?;
                 self.sync
                     .notify_folders_changed(&plan.account_id, moved_messages > 0);
+                self.bodies.notify_offline(&plan.account_id);
                 self.emit_folder_mail_state(&plan.account_id);
                 Ok(outcome)
             }
@@ -352,6 +354,7 @@ impl MailxCore {
                     &plan.account_id,
                     plan.strategy == DeleteFolderStrategy::MoveToTrash,
                 );
+                self.bodies.notify_offline(&plan.account_id);
                 self.emit_folder_mail_state(&plan.account_id);
                 Ok(outcome)
             }
@@ -517,8 +520,9 @@ impl MailxCore {
     }
 
     /// Updates local sidebar preferences (pinning, optional alias, hiding,
-    /// background-sync pause) for one folder. Works offline immediately; when
-    /// background sync is resumed on a remote folder, wakes the account worker.
+    /// background-sync pause, keep-offline) for one folder. Works offline
+    /// immediately; when background sync is resumed on a remote folder, wakes
+    /// the account worker, and keep-offline changes wake the offline queue.
     pub fn set_folder_preferences(
         &self,
         patch: &FolderPreferencePatch,
@@ -534,7 +538,66 @@ impl MailxCore {
         if resumed_sync {
             self.sync.refresh(&folder.account_id);
         }
+        if patch.keep_offline.is_some() || patch.sync_paused.is_some() {
+            self.bodies.notify_offline(&folder.account_id);
+        }
         Ok(folder)
+    }
+
+    /// Estimated download size and disk headroom for one folder's offline
+    /// download, plus whether its remote history has been backfilled.
+    pub fn folder_offline_estimate(
+        &self,
+        folder_id: &str,
+    ) -> Result<FolderOfflineEstimate, AppError> {
+        self.read_accounts()?.offline_estimate(folder_id)
+    }
+
+    /// Offline cache usage across folders for the settings storage section.
+    pub fn folder_offline_storage(&self) -> Result<OfflineStorageSummary, AppError> {
+        self.read_accounts()?.offline_storage_summary()
+    }
+
+    /// Current per-folder offline download status for the sidebar.
+    pub async fn folder_offline_statuses(&self) -> Result<Vec<FolderOfflineStatus>, AppError> {
+        self.bodies.offline_statuses().await
+    }
+
+    /// Starts a one-shot offline download of the folder's currently known
+    /// messages without changing the folder's `keep_offline` switch.
+    pub async fn start_folder_offline_download(
+        &self,
+        folder_id: &str,
+    ) -> Result<FolderOfflineEstimate, AppError> {
+        let service = self.service.clone();
+        let folder = folder_id.to_owned();
+        let estimate = tokio::task::spawn_blocking(move || {
+            let service = crate::accounts::lock_service(&service);
+            service.offline_estimate(&folder)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        self.bodies
+            .request_offline_download(&estimate.account_id, folder_id);
+        Ok(estimate)
+    }
+
+    /// Clears one folder's offline cache (also turning off `keep_offline` so
+    /// it is not immediately downloaded again).
+    pub async fn clear_folder_offline_cache(&self, folder_id: &str) -> Result<Folder, AppError> {
+        let folder = self.bodies.clear_folder_offline_cache(folder_id).await?;
+        self.sync.notify_folders_changed(&folder.account_id, false);
+        Ok(folder)
+    }
+
+    /// Clears all cached remote bodies (`'pinned'` and `'cache'`) and turns off `keep_offline` everywhere.
+    pub async fn clear_all_offline_cache(&self) -> Result<OfflineStorageSummary, AppError> {
+        let accounts: Vec<String> = self.accounts()?.list()?.into_iter().map(|a| a.id).collect();
+        let summary = self.bodies.clear_all_offline_cache().await?;
+        for account_id in accounts {
+            self.sync.notify_folders_changed(&account_id, false);
+        }
+        Ok(summary)
     }
 
     /// Reorders pinned folders while preserving positions of any pinned folders

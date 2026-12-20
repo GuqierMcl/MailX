@@ -342,7 +342,9 @@ To report a problem or suggest a feature, sign in to GitHub if needed, fill in t
 
 MailX writes diagnostic logs in the `logs/` subfolder of its data directory. On macOS the default is `~/Library/Application Support/MailX/logs/`. If you set `MAILX_DATA_DIR`, look in the `logs/` subfolder of that directory. MailX keeps the current `diagnostics.jsonl` and up to four previous files, `diagnostics.1.jsonl` through `diagnostics.4.jsonl`, at up to 1 MiB each.
 
-MailX records app and mail core startup, sync failures, retries and recovery, selected IMAP response counts, and where in the program an error happened as it runs. These logs remain available after a restart and stay on this device unless you share them. They contain no credentials, email addresses, folder names, message contents or raw server replies. When reporting a problem, include only the relevant excerpt.
+MailX records app and mail core startup, sync failures, retries and recovery, selected IMAP response counts, and where in the program an error happened as it runs. These logs remain available after a restart and stay on this device unless you share them. They contain no credentials, email addresses, folder names, message contents or raw server replies.
+
+Under **Settings → Diagnostic logs** you can see how much has been recorded and the latest errors, then click **Export diagnostic logs**, choose a location and attach the resulting `mailx-diagnostics-*.jsonl` file to a report. The page lists the fields included in the export (time, version, random session ID, event and fixed error codes, anonymous account ID and backend type, timings and counts, error location or interface area) and what is not included (email addresses, passwords and authorization codes, message contents, folder names, raw server replies, and so on).
 
 ## Upgrading and keeping your data
 

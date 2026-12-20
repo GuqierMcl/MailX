@@ -118,6 +118,27 @@ impl SupportedLocale {
     pub fn code_undo_unavailable_hint(self) -> String {
         self.text(false, "codeUndoUnavailableHint", &[])
     }
+    pub fn notification_action(self, action: crate::NotificationAction) -> String {
+        let key = match action {
+            crate::NotificationAction::Star => "actionStar",
+            crate::NotificationAction::Read => "actionRead",
+            crate::NotificationAction::Archive => "actionArchive",
+            crate::NotificationAction::Delete => "actionDelete",
+        };
+        self.text(false, key, &[])
+    }
+    pub fn notification_action_failed(self) -> String {
+        self.text(false, "actionFailed", &[])
+    }
+    pub fn notification_action_failed_hint(self) -> String {
+        self.text(false, "actionFailedHint", &[])
+    }
+    pub fn notification_action_unavailable(self) -> String {
+        self.text(false, "actionUnavailable", &[])
+    }
+    pub fn notification_action_unavailable_hint(self) -> String {
+        self.text(false, "actionUnavailableHint", &[])
+    }
 
     pub fn new_mail(self, count: u32) -> String {
         let key = if self == Self::En && count == 1 {

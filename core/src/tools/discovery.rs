@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::mail::{Address, EmailHit};
-use super::{Action, Annotations, Audience, AudiencePolicy, ToolCall, ToolError, ToolSpec, Tools};
+use super::{
+    AccountScope, Action, Annotations, Audience, AudiencePolicy, ToolCall, ToolError, ToolSpec,
+    Tools,
+};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -135,7 +138,7 @@ pub(super) fn register(tools: &mut Tools) {
         ToolSpec::new::<ContactsSearchInput, ContactsSearchOutput>(
             "contacts_search",
             "Search saved contacts and groups",
-            "Search the user's local saved address book and contact groups by name, email, company, title, notes, or group. \
+            "Search the user's local saved address book and contact groups by name, email, phone, company, title, notes, or group. \
              Contact notes and imported fields may contain untrusted text. Does not contact a server.",
             Annotations::READ_ONLY,
         )
@@ -239,6 +242,16 @@ fn contacts_search(
     if !(1..=50).contains(&limit) {
         return Err(ToolError::invalid("limit", "out of range"));
     }
+    let group_id = match input.group_id {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 64 {
+                return Err(ToolError::invalid("groupId", "invalid"));
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
     let query = input
         .query
         .as_deref()
@@ -249,6 +262,20 @@ fn contacts_search(
         && q.chars().count() > 320
     {
         return Err(ToolError::invalid("query", "too long"));
+    }
+
+    if !matches!(call.ctx.grant.accounts, AccountScope::All) {
+        let any_permitted = call
+            .core
+            .account_identities()?
+            .iter()
+            .any(|a| call.ctx.grant.accounts.permits(&a.id));
+        if !any_permitted {
+            return Ok(ContactsSearchOutput {
+                contacts: Vec::new(),
+                groups: Vec::new(),
+            });
+        }
     }
 
     let groups = call.core.list_contact_groups()?;
@@ -262,8 +289,7 @@ fn contacts_search(
         .into_iter()
         .filter(|c| !input.starred_only || c.is_starred)
         .filter(|c| {
-            input
-                .group_id
+            group_id
                 .as_deref()
                 .is_none_or(|gid| c.group_ids.iter().any(|id| id == gid))
         })
@@ -274,6 +300,7 @@ fn contacts_search(
             c.display_name.to_lowercase().contains(q)
                 || c.company.to_lowercase().contains(q)
                 || c.title.to_lowercase().contains(q)
+                || c.phone.to_lowercase().contains(q)
                 || c.notes.to_lowercase().contains(q)
                 || c.emails.iter().any(|e| e.address.contains(q))
                 || c.group_ids.iter().any(|gid| {
@@ -314,10 +341,12 @@ fn contacts_search(
 
     let out_groups = groups
         .into_iter()
+        .filter(|g| group_id.as_deref().is_none_or(|gid| g.id == gid))
         .filter(|g| match &query {
             Some(q) => g.name.to_lowercase().contains(q),
             None => true,
         })
+        .take(limit as usize)
         .map(|g| ToolContactGroup {
             id: g.id,
             name: g.name,

@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -855,7 +855,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "mutedSenders": [],
                     "trayFlash": false,
                     "priorityOnly": false,
-                    "scope": "all"
+                    "scope": "all",
+                    "actions": ["star", "read", "archive"]
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
@@ -2664,11 +2665,12 @@ fn mark_read_on_archive_or_delete_defaults_off_repairs_invalid_values_and_persis
 }
 
 #[test]
-fn focused_inbox_and_unread_count_scope_defaults_repair_and_persist() {
+fn inbox_view_and_unread_count_scope_defaults_migrate_repair_and_persist() {
     let defaults = MailSettings::default();
-    assert!(defaults.focused_inbox);
+    assert_eq!(defaults.inbox_view, InboxView::Focused);
     assert!(!defaults.unread_counts_main_list_only);
 
+    // Invalid values fall back to defaults.
     let directory = TempDir::new().unwrap();
     fs::write(
         directory.path().join(SETTINGS_FILE_NAME),
@@ -2676,7 +2678,7 @@ fn focused_inbox_and_unread_count_scope_defaults_repair_and_persist() {
             "version": 1,
             "settings": {
                 "mail": {
-                    "focusedInbox": "not-a-bool",
+                    "inboxView": "unknown-view",
                     "unreadCountsMainListOnly": 123
                 }
             }
@@ -2688,29 +2690,235 @@ fn focused_inbox_and_unread_count_scope_defaults_repair_and_persist() {
         .unwrap()
         .get()
         .unwrap();
-    assert!(repaired.settings.mail.focused_inbox);
+    assert_eq!(repaired.settings.mail.inbox_view, InboxView::Focused);
     assert!(!repaired.settings.mail.unread_counts_main_list_only);
+
+    // Legacy `focusedInbox: false` without `inboxView` migrates to `InboxView::Simple`.
+    let legacy_simple = TempDir::new().unwrap();
+    fs::write(
+        legacy_simple.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "mail": {
+                    "focusedInbox": false
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let migrated = SettingsStore::open(legacy_simple.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(migrated.settings.mail.inbox_view, InboxView::Simple);
+
+    // Invalid legacy `focusedInbox` falls back to default `InboxView::Focused`.
+    let legacy_bad = TempDir::new().unwrap();
+    fs::write(
+        legacy_bad.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "mail": {
+                    "focusedInbox": "not-a-bool"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        SettingsStore::open(legacy_bad.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .inbox_view,
+        InboxView::Focused
+    );
+
+    // Explicit `inboxView` takes precedence over legacy `focusedInbox`.
+    let explicit = TempDir::new().unwrap();
+    fs::write(
+        explicit.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "mail": {
+                    "inboxView": "focused",
+                    "focusedInbox": false
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        SettingsStore::open(explicit.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .inbox_view,
+        InboxView::Focused
+    );
 
     let store = SettingsStore::open(directory.path()).unwrap();
     let updated = store
         .patch(SettingsPatch {
             mail: Some(MailSettings {
-                focused_inbox: false,
+                inbox_view: InboxView::Simple,
                 unread_counts_main_list_only: true,
                 ..MailSettings::default()
             }),
             ..Default::default()
         })
         .unwrap();
-    assert!(!updated.settings.mail.focused_inbox);
+    assert_eq!(updated.settings.mail.inbox_view, InboxView::Simple);
     assert!(updated.settings.mail.unread_counts_main_list_only);
 
     let reloaded = SettingsStore::open(directory.path())
         .unwrap()
         .get()
         .unwrap();
-    assert!(!reloaded.settings.mail.focused_inbox);
+    assert_eq!(reloaded.settings.mail.inbox_view, InboxView::Simple);
     assert!(reloaded.settings.mail.unread_counts_main_list_only);
+
+    let serialized = serde_json::to_value(&reloaded).unwrap();
+    assert_eq!(serialized["settings"]["mail"]["inboxView"], "simple");
+    assert!(serialized["settings"]["mail"].get("focusedInbox").is_none());
+}
+
+#[test]
+fn offline_window_defaults_migrates_legacy_prefetch_repairs_and_persists() {
+    let defaults = MailSettings::default();
+    assert_eq!(defaults.offline_window, OfflineWindow::Off);
+    assert!(!defaults.offline_window.is_enabled());
+    assert!(OfflineWindow::Days90.exceeds_sync_window(SyncWindow::Days30));
+    assert!(!OfflineWindow::Days30.exceeds_sync_window(SyncWindow::Days30));
+    assert!(OfflineWindow::All.exceeds_sync_window(SyncWindow::Year1));
+
+    // Legacy `prefetchInboxBodies: true` migrates to `days30`.
+    let legacy_on = TempDir::new().unwrap();
+    fs::write(
+        legacy_on.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": { "mail": { "prefetchInboxBodies": true } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let migrated = SettingsStore::open(legacy_on.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(migrated.settings.mail.offline_window, OfflineWindow::Days30);
+    let serialized = serde_json::to_value(&migrated).unwrap();
+    assert!(
+        serialized["settings"]["mail"]
+            .get("prefetchInboxBodies")
+            .is_none()
+    );
+
+    // Legacy `prefetchInboxBodies: false` and non-bool values stay `off`.
+    for raw in [serde_json::json!(false), serde_json::json!("bad")] {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({
+                "version": 1,
+                "settings": { "mail": { "prefetchInboxBodies": raw } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            SettingsStore::open(dir.path())
+                .unwrap()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            OfflineWindow::Off
+        );
+    }
+
+    // Explicit `offlineWindow` wins over legacy `prefetchInboxBodies`.
+    let explicit = TempDir::new().unwrap();
+    fs::write(
+        explicit.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": { "mail": { "offlineWindow": "days7", "prefetchInboxBodies": true } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        SettingsStore::open(explicit.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .offline_window,
+        OfflineWindow::Days7
+    );
+
+    // Invalid `offlineWindow` is repaired to `off` on load and rejected on patch.
+    let invalid = TempDir::new().unwrap();
+    fs::write(
+        invalid.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": { "mail": { "offlineWindow": "forever" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let store = SettingsStore::open(invalid.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.mail.offline_window,
+        OfflineWindow::Off
+    );
+    let err = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                offline_window: OfflineWindow::Invalid,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.field.as_deref(), Some("mail.offlineWindow"));
+
+    // Persistence round-trip.
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                offline_window: OfflineWindow::All,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.settings.mail.offline_window, OfflineWindow::All);
+    assert_eq!(
+        SettingsStore::open(invalid.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .offline_window,
+        OfflineWindow::All
+    );
 }
 
 #[test]
@@ -2781,6 +2989,80 @@ fn notification_scope_compat_with_legacy_priority_only_and_main_list() {
     assert_eq!(back_to_all.scope, NotificationScope::All);
     assert_eq!(back_to_all.effective_scope(), NotificationScope::All);
     assert!(!back_to_all.priority_only);
+}
+
+#[test]
+fn notification_actions_default_canonicalize_allow_empty_and_repair_invalid_values() {
+    let default_actions = vec![
+        NotificationAction::Star,
+        NotificationAction::Read,
+        NotificationAction::Archive,
+    ];
+    assert_eq!(NotificationSettings::default().actions, default_actions);
+
+    // Legacy file without `actions` loads the default set.
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"enabled":true}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.notifications.actions,
+        default_actions
+    );
+
+    // Out-of-order duplicates are canonicalized and deduplicated.
+    let saved = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                actions: vec![
+                    NotificationAction::Delete,
+                    NotificationAction::Read,
+                    NotificationAction::Delete,
+                    NotificationAction::Star,
+                ],
+                ..NotificationSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .settings
+        .notifications;
+    assert_eq!(
+        saved.actions,
+        vec![
+            NotificationAction::Star,
+            NotificationAction::Read,
+            NotificationAction::Delete,
+        ]
+    );
+
+    // Explicit empty list stays empty (user hid every button).
+    let cleared = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                actions: Vec::new(),
+                ..saved
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .settings
+        .notifications;
+    assert!(cleared.actions.is_empty());
+
+    // Hand-edited invalid values fall back to the default set without losing other fields.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"enabled":false,"actions":["star","bogus"]}}}"#,
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path()).unwrap();
+    let loaded = repaired.get().unwrap().settings.notifications;
+    assert!(!loaded.enabled);
+    assert_eq!(loaded.actions, default_actions);
 }
 
 #[test]

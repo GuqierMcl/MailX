@@ -22,5 +22,13 @@
   "snoozeDueTitle": "延后提醒",
   "snoozeDueCount_other": "有 {{count}} 封延后邮件已到期",
   "snoozeDueSingle": "{{sender}}：{{subject}}",
+  "actionStar": "星标",
+  "actionRead": "已读",
+  "actionArchive": "归档",
+  "actionDelete": "删除",
+  "actionFailed": "操作未能完成",
+  "actionFailedHint": "请在 MailX 中查看邮件的当前状态。",
+  "actionUnavailable": "该操作已不可用",
+  "actionUnavailableHint": "邮件可能已变化，或此通知已过期。",
   "test": "这是一条测试通知，新邮件会这样提醒你。"
 }

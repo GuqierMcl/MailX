@@ -376,10 +376,12 @@ impl Storage {
     /// Claims the account's deletions that are due, so undo can no longer race
     /// the server. Rows the worker claimed before (a failed earlier round) come
     /// back too. Rows whose folder, Trash or server generation changed since
-    /// they were scheduled can no longer be carried out and are given back;
-    /// their count is returned alongside. So are rows that failed too often,
-    /// and rows whose copy into Trash went out without an answer: the copy may
-    /// be there already, and sending it again would leave a second one.
+    /// they were scheduled, or that failed too often, can no longer be carried
+    /// out and are given back; their count is returned alongside. Rows whose
+    /// copy into Trash went out without an answer (`TrashCopy::Sent`) are still
+    /// returned so the write-back layer can give them back without touching the
+    /// folder while recording `ImapDeletionGivenBack::CopyUnconfirmed` with the
+    /// server's advertised capabilities.
     pub(crate) fn claim_due_deletions(
         &mut self,
         account_id: &str,
@@ -424,7 +426,6 @@ impl Storage {
                         (a.mailbox_source_id = d.mailbox_source_id AND f.selectable = 1
                          AND {generation_check}
                          AND d.attempts < {MAX_DELETION_ATTEMPTS}
-                         AND d.trash_copy <> {sent}
                          AND (d.permanent = 1 OR (t.id IS NOT NULL AND t.selectable = 1))) AS usable
                  FROM message_deletions d
                  JOIN accounts a ON a.id = d.account_id
@@ -438,7 +439,6 @@ impl Storage {
                  WHERE d.account_id = ?1 AND (d.started = 1 OR d.due_at <= ?2)
                    {remote_filter}
                  ORDER BY d.due_at, d.folder_id, d.uid",
-                sent = TrashCopy::Sent.column(),
             ))?;
             statement
                 .query_map(params![account_id, timestamp(now)], |row| {
@@ -869,7 +869,8 @@ impl Storage {
     /// Records how far copying these messages into Trash got. `Sent` must be
     /// stored before the copy goes out, so an answer lost to a broken
     /// connection, a quit or a power cut is never followed by a second copy:
-    /// it is written with `synchronous=FULL`.
+    /// `Sent` is written with `synchronous=FULL`, while `Landed` and `NotSent`
+    /// use normal WAL durability (leaving `Sent` on a crash is still safe).
     pub(crate) fn note_trash_copy(
         &mut self,
         message_ids: &[String],
@@ -878,7 +879,7 @@ impl Storage {
         if message_ids.is_empty() {
             return Ok(());
         }
-        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+        let write = |db: &mut rusqlite::Connection| -> Result<(), AppError> {
             let tx = db.transaction()?;
             for id in message_ids {
                 tx.prepare_cached(
@@ -888,7 +889,12 @@ impl Storage {
             }
             tx.commit()?;
             Ok(())
-        })
+        };
+        if state == TrashCopy::Sent {
+            super::migrations::with_durable_synchronous_mut(&mut self.db, write)
+        } else {
+            write(&mut self.db)
+        }
     }
 
     /// Notes a try whose connection broke after a command went out, so its
