@@ -317,6 +317,21 @@ describe('isolated body, inline links and image policy', () => {
     }
   })
 
+  it('uses an opaque sandbox on single-port Web when no separate bodyOrigin is configured', async () => {
+    vi.mocked(isTauri).mockReturnValue(false)
+    setActiveWebBodyOrigin(null)
+    try {
+      const { client } = setup()
+      render(<BodyDocument client={client} emailId="one" />)
+      const iframe = await frame()
+      expect(iframe).toHaveAttribute('src', `${window.location.origin}/body/one/token-1/document`)
+      expect(iframe).toHaveAttribute('sandbox', '')
+      expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
+    } finally {
+      vi.mocked(isTauri).mockReturnValue(true)
+    }
+  })
+
   it('rejects events before loading, from previous selections, hidden views and reloaded documents', async () => {
     const { client, emit } = setup()
     const { rerender, unmount } = render(<BodyDocument client={client} emailId="one" />)

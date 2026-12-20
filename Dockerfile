@@ -27,7 +27,7 @@ RUN cargo build --release -p mailx-server --locked
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tzdata \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata gosu \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 mailx \
     && useradd --uid 10001 --gid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin --no-create-home mailx \
@@ -37,17 +37,16 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=rust-builder --chown=10001:10001 /build/target/release/mailx-server ./mailx-server
 COPY --from=frontend-builder --chown=10001:10001 /build/frontend/dist ./static
+COPY --chmod=0755 docker/entrypoint.sh ./entrypoint.sh
 
 ENV MAILX_DATA_DIR=/data \
     MAILX_STATIC_DIR=/app/static
 
 VOLUME ["/data"]
-EXPOSE 8080 8081
-
-USER 10001:10001
+EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/app/mailx-server", "healthcheck"]
 
-ENTRYPOINT ["/app/mailx-server"]
+ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["serve"]

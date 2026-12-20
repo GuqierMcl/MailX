@@ -29,11 +29,14 @@ const THEME_ICONS = { system: ComputerIcon, light: Sun03Icon, dark: Moon02Icon }
 export function WebAuthControls({
   client,
   recordPreauth = false,
+  inline = false,
 }: {
   /** Provided on authenticated standalone pages (e.g. `/oauth/authorize`) to persist directly to the server. */
   client?: MailxClient
   /** Records one-shot session intent on unauthenticated pages so login carries the explicit choice forward. */
   recordPreauth?: boolean
+  /** Render inline inside a parent header instead of fixed at the viewport corner. */
+  inline?: boolean
 }) {
   const { i18n } = useTranslation()
   const [langOpen, setLangOpen] = useState(false)
@@ -107,7 +110,10 @@ export function WebAuthControls({
     <TooltipProvider>
       <div
         data-slot="web-auth-controls"
-        className="fixed top-3.5 right-3.5 z-20 flex items-center gap-1 select-none"
+        className={cn(
+          'flex items-center gap-1 select-none',
+          !inline && 'fixed top-3.5 right-3.5 z-20',
+        )}
       >
         <Popover open={langOpen} onOpenChange={setLangOpen}>
           <PopoverTrigger

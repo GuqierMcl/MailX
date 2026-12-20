@@ -5,11 +5,14 @@ import { currentHost, currentTransport } from './env'
 
 /**
  * The reading sandbox. Desktop frames run the body's own script for height
- * reporting and stay opaque; web frames are scriptless by server CSP. The
- * server's `sandbox allow-same-origin` and this attribute must agree.
+ * reporting and stay opaque; web frames are scriptless by server CSP.
+ * In dual-origin mode (`bodyOrigin` configured), `allow-same-origin` pairs with
+ * the isolated body origin; in zero-config single-port mode (`bodyOrigin` empty),
+ * an empty sandbox attribute enforces an opaque unique origin.
  */
-export function bodySandbox(): 'allow-scripts' | 'allow-same-origin' {
-  return currentHost() === 'desktop' ? 'allow-scripts' : 'allow-same-origin'
+export function bodySandbox(): 'allow-scripts' | 'allow-same-origin' | '' {
+  if (currentHost() === 'desktop') return 'allow-scripts'
+  return getActiveWebBodyOrigin() ? 'allow-same-origin' : ''
 }
 
 export function bodyScriptsEnabled(): boolean {
@@ -35,7 +38,7 @@ export function bodyDocumentUrl(
   options: { dark: boolean; autoSize: boolean; bilingualStyle?: TranslationComparisonStyle },
 ): string {
   if (currentHost() === 'browser') {
-    const base = getActiveWebBodyOrigin() ?? window.location.origin
+    const base = getActiveWebBodyOrigin() || window.location.origin
     const url = new URL(`${base}/body/${encodeURIComponent(emailId)}/${encodeURIComponent(documentToken)}/document`)
     if (options.dark) url.searchParams.set('scheme', 'dark')
     if (options.autoSize) url.searchParams.set('autosize', '1')
