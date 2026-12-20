@@ -32,6 +32,24 @@ jobs:
       - name: Validate Conventional Commits title
         run: bun scripts/check-pr-title.mjs
 
+  sensitive:
+    name: Check sensitive information
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    if: ${{ !github.event.pull_request.draft }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Scan added lines and the PR title and body
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bun scripts/check-sensitive-info.mjs "$BASE" "$HEAD"
+
   label:
     name: Auto-label PR
     runs-on: ubuntu-24.04

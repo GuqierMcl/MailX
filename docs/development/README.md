@@ -88,6 +88,9 @@ bun run otp:probe --eml tests/fixtures/verification-code/sample.eml
 bun run types:generate
 bun run types:check
 
+# PR 敏感信息检查（默认对比 origin/main...HEAD，可传 base / head）；每次开 PR 前运行，见 validation.md
+bun run sensitive:check
+
 # 变更检查
 git diff --check
 ```
