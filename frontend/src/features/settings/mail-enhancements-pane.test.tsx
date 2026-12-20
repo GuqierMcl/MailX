@@ -79,6 +79,20 @@ describe('mail enhancement settings', () => {
     expect((await client.getSettings()).settings.mail.trashVerificationMailAfterCopy).toBe(false)
   })
 
+  it('defaults the bottom quick reply bar off and persists turning it on', async () => {
+    const client = testClient()
+    const { unmount } = render(<MailEnhancementsPane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '在邮件卡片底部显示「回复 / 全部回复 / 转发」' })
+    await waitFor(() => expect(toggle).not.toBeDisabled())
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, quickReplyBar: true } })
+    unmount()
+    render(<MailEnhancementsPane client={client} />)
+    await waitFor(() => expect(screen.getByRole('switch', { name: '在邮件卡片底部显示「回复 / 全部回复 / 转发」' })).toBeChecked())
+  })
+
   it('defaults action items detection on and persists turning it off', async () => {
     const client = testClient()
     const { unmount } = render(<MailEnhancementsPane client={client} />)
