@@ -1089,6 +1089,130 @@ describe('Now page', () => {
       expect(onOpenEmail).toHaveBeenCalledWith(taggedMail)
       errorSpy.mockRestore()
     })
+
+    it('archives all unread from a sender in Clean up with undo and confirms unsubscribe', async () => {
+      const digest = {
+        address: 'news@example.test',
+        name: '周刊',
+        count: 4,
+        sampleAccountId: account.id,
+        unsubscribe: { webUrl: 'https://example.test/unsub', mailtoUrl: null },
+      }
+      const { client } = setup({
+        overview: { ...empty, unreadSenders: [digest] },
+        configure: (c) => {
+          c.selectEmails.mockResolvedValue({
+            items: [{ id: 'm1', accountId: account.id, folderId: 'inbox', isRead: false, isStarred: false, archived: false, localOnly: false }],
+            truncated: false,
+          })
+          c.archiveEmails.mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'undo-arc', skippedIds: [] })
+        },
+      })
+      const section = await screen.findByRole('region', { name: '一键清理' })
+      await userEvent.click(within(section).getByRole('button', { name: '全部归档：周刊' }))
+      await waitFor(() => expect(client.archiveEmails).toHaveBeenCalledWith(['m1'], true))
+      await userEvent.click(await screen.findByRole('button', { name: '撤销' }))
+      await waitFor(() => expect(client.undoArchive).toHaveBeenCalledWith('undo-arc'))
+
+      await userEvent.click(within(section).getByRole('button', { name: '退订' }))
+      const dialog = await screen.findByRole('alertdialog')
+      await userEvent.click(within(dialog).getByRole('button', { name: '在浏览器中打开' }))
+      await waitFor(() => expect(client.openExternalLink).toHaveBeenCalledWith('https://example.test/unsub'))
+    })
+
+    it('supports right-click mark-all-read and archive-all on Focused Inbox category pills', async () => {
+      const { client } = setup({
+        overview: {
+          ...empty,
+          focusedUnread: [email('f1', { subject: '普通来信' })],
+          categoryUnread: { notifications: 3, newsletters: 2 },
+        },
+        props: { folders: [inbox(6)] },
+        configure: (c) => {
+          c.markScopeRead.mockResolvedValue({ changedCount: 3 })
+          c.archiveInboxCategory.mockResolvedValue({ processedCount: 3, changedCount: 3, undoToken: 'cat-1', skippedIds: [] })
+        },
+      })
+      const section = await screen.findByRole('region', { name: '收件箱' })
+      const pill = within(section).getByRole('button', { name: '通知，3 封未读' })
+      await userEvent.pointer({ keys: '[MouseRight]', target: pill })
+      await userEvent.click(await screen.findByRole('menuitem', { name: '全部标为已读' }))
+      await waitFor(() => expect(client.markScopeRead).toHaveBeenCalledWith(
+        { kind: 'inboxCategory', category: 'notifications', accountId: null, focusedOnly: true },
+      ))
+
+      await userEvent.pointer({ keys: '[MouseRight]', target: pill })
+      await userEvent.click(await screen.findByRole('menuitem', { name: '全部归档' }))
+      await waitFor(() => expect(client.archiveInboxCategory).toHaveBeenCalledWith({ category: 'notifications', focusedOnly: true }))
+    })
+
+    it('supports direct save, risk-confirmed open, and graceful Web degradation on Recent attachments', async () => {
+      localStorage.setItem('mailx.now.attachmentsOpen', '1')
+      const mailWithFiles = email('att-mail', { subject: '季度报表', hasAttachment: true })
+      const attachment = { id: 'att-mail:1', filename: 'script.sh', mimeType: 'application/x-sh', size: 2048, isInline: false }
+      const openAttachment = vi.fn<NonNullable<MailxClient['openAttachment']>>()
+        .mockResolvedValueOnce({ status: 'confirmationRequired', fileName: 'script.sh', mimeType: 'application/x-sh', risk: 'script', decrypted: false })
+        .mockResolvedValueOnce({ status: 'opened', fileName: 'script.sh' })
+      const { client } = setup({
+        overview: {
+          ...empty,
+          recentAttachments: [{ email: mailWithFiles, fileNames: ['script.sh'], attachments: [attachment] }],
+        },
+        configure: (c) => {
+          c.saveAttachment.mockResolvedValue({ status: 'saved', usedDefaultDirectory: true, fallbackFromMissingDirectory: false })
+          ;(c as MailxClient).openAttachment = openAttachment
+        },
+      })
+      const section = await screen.findByRole('region', { name: '最近的附件' })
+      expect(within(section).getByText('2 KB')).toBeInTheDocument()
+      await userEvent.click(within(section).getByRole('button', { name: '保存附件' }))
+      await waitFor(() => expect(client.saveAttachment).toHaveBeenCalledWith('att-mail', 'att-mail:1'))
+
+      await userEvent.click(within(section).getByRole('button', { name: '打开附件' }))
+      const dialog = await screen.findByRole('alertdialog')
+      await userEvent.click(within(dialog).getByRole('button', { name: /仍然打开/ }))
+      await waitFor(() => expect(openAttachment).toHaveBeenCalledWith('att-mail', 'att-mail:1', { confirm: true }))
+
+      // When openAttachment and attachmentImagePreview are absent (Web host), only Save stays visible without errors.
+      cleanup()
+      setup({
+        overview: {
+          ...empty,
+          recentAttachments: [{ email: mailWithFiles, fileNames: ['script.sh'], attachments: [attachment] }],
+        },
+        configure: (c) => {
+          ;(c as unknown as { openAttachment?: undefined }).openAttachment = undefined
+          ;(c as unknown as { attachmentImagePreview?: undefined }).attachmentImagePreview = undefined
+        },
+      })
+      const webSection = await screen.findByRole('region', { name: '最近的附件' })
+      expect(within(webSection).queryByRole('button', { name: '打开附件' })).not.toBeInTheDocument()
+      expect(within(webSection).getByRole('button', { name: '保存附件' })).toBeInTheDocument()
+    })
+
+    it('keeps Clean up usable when Unsubscribe add-on throws and hides unsubscribe for own account address', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const brokenUnsub = Object.defineProperty({}, 'webUrl', {
+        get() { throw new Error('broken unsubscribe addon') },
+        enumerable: true,
+      }) as never
+      const { client, onOpenContact } = setup({
+        overview: {
+          ...empty,
+          unreadSenders: [
+            { address: 'broken@example.test', name: '异常订阅', count: 4, sampleAccountId: account.id, unsubscribe: brokenUnsub },
+            { address: account.emailAddress, name: '我自己', count: 3, sampleAccountId: account.id, unsubscribe: { webUrl: 'https://example.test/unsub', mailtoUrl: null } },
+          ],
+        },
+      })
+      const section = await screen.findByRole('region', { name: '一键清理' })
+      await waitFor(() => expect(client.reportUiFailure).toHaveBeenCalledWith('readingPane'))
+      // Own address never shows Unsubscribe; broken sender still renders its View button.
+      expect(within(section).queryByRole('button', { name: '退订' })).not.toBeInTheDocument()
+      await userEvent.click(within(section).getByRole('button', { name: '查看异常订阅的来信' }))
+      expect(onOpenContact).toHaveBeenCalledWith({ address: 'broken@example.test', name: '异常订阅' })
+      errorSpy.mockRestore()
+    })
   })
 })
 

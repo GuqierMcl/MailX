@@ -19,7 +19,10 @@ use super::{
 };
 use crate::{
     AppError,
-    mail::{BodyState, CategoryUnreadCounts, EmailSummary, MailAddress},
+    mail::{
+        AttachmentSummary, BodyState, CategoryUnreadCounts, EmailSummary, EmailUnsubscribe,
+        MailAddress, filename::repair_folded_extension, unsubscribe::parse_list_unsubscribe,
+    },
     storage::{Storage, outbox::EXPLICIT_RECIPIENT},
 };
 
@@ -69,11 +72,15 @@ pub(crate) struct SentRecipient {
 pub(crate) type SenderCount = (String, u32, String);
 
 /// One sender of a group of inbox mail: lowercased address, the newest
-/// non-empty display name among the counted messages, and their count.
+/// non-empty display name among the counted messages, their count, plus
+/// optional unsubscribe metadata and a sample account id from the newest
+/// matching message.
 pub(crate) struct TopSender {
     pub address: String,
     pub name: Option<String>,
     pub count: u32,
+    pub unsubscribe: Option<EmailUnsubscribe>,
+    pub sample_account_id: Option<String>,
 }
 
 /// A recent inbox message to run the verification-code detector on. Its
@@ -162,6 +169,7 @@ impl Storage {
         values: Vec<Value>,
         min_count: u32,
         limit: u32,
+        include_unsubscribe: bool,
     ) -> Result<Vec<TopSender>, AppError> {
         let next = values.len() + 1;
         let mut statement = self.db.prepare(&format!(
@@ -186,18 +194,63 @@ impl Storage {
              AND lower(m.from_address) = ?{next} AND COALESCE(TRIM(m.from_name), '') <> ''
              ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
         ))?;
+        let mut latest_account = if include_unsubscribe {
+            Some(self.db.prepare(&format!(
+                "SELECT m.account_id {VISIBLE_MESSAGES} AND {scope}
+                 AND lower(m.from_address) = ?{next}
+                 ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
+            ))?)
+        } else {
+            None
+        };
+        let mut unsubscribes = if include_unsubscribe {
+            Some(self.db.prepare(&format!(
+                "SELECT m.list_unsubscribe, m.account_id {VISIBLE_MESSAGES} AND {scope}
+                 AND lower(m.from_address) = ?{next}
+                 AND m.list_unsubscribe IS NOT NULL AND m.list_unsubscribe <> ''
+                 ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
+            ))?)
+        } else {
+            None
+        };
         groups
             .into_iter()
             .map(|(address, count)| {
                 let mut bound = values.clone();
                 bound.push(Value::from(address.clone()));
                 let name = names
-                    .query_row(params_from_iter(bound), |row| row.get(0))
+                    .query_row(params_from_iter(bound.clone()), |row| row.get(0))
                     .optional()?;
+                let (unsubscribe, sample_account_id) = if include_unsubscribe {
+                    let (unsubscribe, unsub_account_id) = unsubscribes
+                        .as_mut()
+                        .unwrap()
+                        .query_row(params_from_iter(bound.clone()), |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        })
+                        .optional()?
+                        .and_then(|(raw, acc)| {
+                            parse_list_unsubscribe(&raw).map(|u| (Some(u), Some(acc)))
+                        })
+                        .unwrap_or((None, None));
+                    let sample_account_id = match unsub_account_id {
+                        Some(acc) => Some(acc),
+                        None => latest_account
+                            .as_mut()
+                            .unwrap()
+                            .query_row(params_from_iter(bound), |row| row.get(0))
+                            .optional()?,
+                    };
+                    (unsubscribe, sample_account_id)
+                } else {
+                    (None, None)
+                };
                 Ok(TopSender {
                     address,
                     name,
                     count,
+                    unsubscribe,
+                    sample_account_id,
                 })
             })
             .collect()
@@ -222,6 +275,7 @@ impl Storage {
             ],
             1,
             limit,
+            false,
         )
     }
 
@@ -243,6 +297,7 @@ impl Storage {
             vec![scope.json.clone().map_or(Value::Null, Value::Text)],
             min_count,
             limit,
+            true,
         )
     }
 
@@ -397,14 +452,14 @@ impl Storage {
     }
 
     /// At most `limit` inbox messages with attachments received at or after
-    /// `after`, newest first, each with the names of its non-inline parts
+    /// `after`, newest first, each with metadata of its non-inline parts
     /// when its body has been downloaded (empty otherwise).
     pub(crate) fn overview_attachments(
         &self,
         scope: &OverviewScope<'_>,
         after: &str,
         limit: u32,
-    ) -> Result<Vec<(EmailSummary, Vec<String>)>, AppError> {
+    ) -> Result<Vec<(EmailSummary, Vec<AttachmentSummary>)>, AppError> {
         let filter = OverviewScope::clause("m", 3);
         let mut statement = self.db.prepare(&format!(
             "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.has_attachment = 1
@@ -418,18 +473,36 @@ impl Storage {
         drop(statement);
         self.attach_snoozes(&mut items)?;
         self.attach_tags(&mut items)?;
-        let mut names = self.db.prepare_cached(
-            "SELECT filename FROM message_parts
-             WHERE message_id = ?1 AND is_inline = 0 AND filename IS NOT NULL AND filename <> ''
+        let mut parts = self.db.prepare_cached(
+            "SELECT part_index, filename, mime_type, size FROM message_parts
+             WHERE message_id = ?1 AND is_inline = 0
              ORDER BY part_index LIMIT ?2",
         )?;
         items
             .into_iter()
             .map(|item| {
-                let files = names
-                    .query_map(params![item.id, MAX_FILE_NAMES], |row| row.get(0))?
-                    .collect::<Result<Vec<String>, _>>()?;
-                Ok((item, files))
+                let id = item.id.clone();
+                let attachments = parts
+                    .query_map(params![&id, MAX_FILE_NAMES], |row| {
+                        let index: i64 = row.get(0)?;
+                        let mime_type: String = row.get(2)?;
+                        let size: i64 = row.get(3)?;
+                        let size = u64::try_from(size)
+                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, size))?;
+                        let filename = row
+                            .get::<_, Option<String>>(1)?
+                            .map(|name| repair_folded_extension(&name, &mime_type))
+                            .unwrap_or_default();
+                        Ok(AttachmentSummary {
+                            id: format!("{id}:{index}"),
+                            filename,
+                            mime_type,
+                            size,
+                            is_inline: false,
+                        })
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((item, attachments))
             })
             .collect()
     }

@@ -835,7 +835,12 @@ export type RecentAttachment = { email: EmailSummary,
  * Names of the non-inline attachments, known once the body has been
  * downloaded; empty before that. Untrusted text from the sender.
  */
-fileNames: Array<string>, };
+fileNames: Array<string>,
+/**
+ * Metadata of the non-inline attachments (`id`, `filename`, `mimeType`,
+ * `size`), known once the body has been downloaded; empty before that.
+ */
+attachments?: Array<AttachmentSummary>, };
 
 export type DayActivity = {
 /**
@@ -863,7 +868,17 @@ address: string,
  * The most recent non-empty display name among the counted messages.
  * Untrusted text.
  */
-name: string | null, count: number, };
+name: string | null, count: number,
+/**
+ * Validated `List-Unsubscribe` targets from the newest matching message
+ * that carries them, when available in SQLite.
+ */
+unsubscribe?: EmailUnsubscribe,
+/**
+ * Owning account id of a recent matching message (preferring the one that
+ * carries `unsubscribe`), used when opening a `mailto:` unsubscribe draft.
+ */
+sampleAccountId?: string, };
 
 export type TodayActivity = {
 /**

@@ -172,7 +172,7 @@ impl AccountService {
         scope: &OverviewScope<'_>,
         after: &str,
         limit: u32,
-    ) -> Result<Vec<(EmailSummary, Vec<String>)>, AppError> {
+    ) -> Result<Vec<(EmailSummary, Vec<crate::mail::AttachmentSummary>)>, AppError> {
         self.storage.overview_attachments(scope, after, limit)
     }
 
