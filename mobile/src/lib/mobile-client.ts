@@ -2,7 +2,10 @@ import type {
   AccountSyncState,
   ApiResult,
   AppError,
+  Draft,
+  DraftChanged,
   ErrorCode,
+  OutboxChanged,
   VerificationCodeCopyOutcome,
 } from "@mailx/generated/accounts";
 import {
@@ -52,22 +55,46 @@ export interface MobileVerificationCodeCopy {
   outcome: VerificationCodeCopyOutcome;
 }
 
+export interface MobileAttachmentFileInput {
+  path: string;
+  fileName?: string | null;
+}
+
 export type FlagChangeStatus = "unchanged" | "queued" | "localOnly";
 
 export type CoreEventPayload =
-  | { type: "sync"; state: AccountSyncState }
-  | { type: "previews"; items: { emailId: string; preview: string }[] }
+  | { type: "sync"; data?: AccountSyncState; state?: AccountSyncState }
+  | {
+      type: "previews";
+      data?: { items: { emailId: string; preview: string }[] };
+      items?: { emailId: string; preview: string }[];
+    }
   | {
       type: "mailStateChanged";
-      accountIds: string[];
-      emailIds: string[];
-      kind: string;
-      changedCount: number;
-      undoToken?: string | null;
+      data?: {
+        accountIds: string[];
+        emailIds: string[];
+        kind: string;
+        changedCount: number;
+        undoToken?: string | null;
+      };
     }
-  | { type: "accountRemoved"; accountId: string; draftIds: string[] }
-  | { type: "newMail"; accountId: string; messages: { emailId: string }[] }
-  | { type: string; [key: string]: unknown };
+  | {
+      type: "accountRemoved";
+      data?: { accountId: string; draftIds: string[] };
+      accountId?: string;
+      draftIds?: string[];
+    }
+  | {
+      type: "newMail";
+      data?: { accountId: string; messages: { emailId: string }[] };
+    }
+  | { type: "draftChanged"; data?: DraftChanged }
+  | { type: "outbox"; data?: OutboxChanged }
+  | { type: "sentCopies"; data?: { accountId: string } }
+  | { type: "deletions"; data?: { accountId: string } }
+  | { type: "moves"; data?: { accountId: string } }
+  | { type: string; data?: unknown; [key: string]: unknown };
 
 export type BridgeEventEnvelope = {
   kind: "core";
@@ -229,6 +256,35 @@ export const mobileClient = {
 
   verificationCodeUndoDelete: (batchId: string) =>
     rpcCall<void>("emails_undo_verification_code_delete", { batchId }),
+
+  // Shared compose, drafts, attachments, contacts, identities, signatures & outbox
+  draftCreate: coreRpc.createDraft,
+  draftCreateFrom: coreRpc.createDraftFrom,
+  draftsList: coreRpc.listDrafts,
+  draftGet: coreRpc.getDraft,
+  draftUpdate: coreRpc.updateDraft,
+  draftDelete: coreRpc.deleteDraft,
+  attachmentRemove: coreRpc.removeAttachment,
+  attachmentPolicy: coreRpc.attachmentPolicy,
+  attachmentsAddFiles: (args: {
+    draftId: string;
+    expectedRevision: number;
+    files: MobileAttachmentFileInput[];
+  }) => rpcCall<Draft>("attachments_add_files", args),
+  contactsSuggest: coreRpc.suggestContacts,
+  identitiesList: coreRpc.listIdentities,
+  signaturesList: coreRpc.listSignatures,
+  draftApplySignature: coreRpc.applyDraftSignature,
+  outboxQueueSend: coreRpc.queueSend,
+  outboxList: coreRpc.listOutbox,
+  outboxGet: coreRpc.getOutbox,
+  outboxCancel: coreRpc.cancelOutbox,
+  outboxDeleteFailed: coreRpc.deleteFailedOutbox,
+  outboxDelete: coreRpc.deleteOutbox,
+  outboxSendNow: coreRpc.sendOutboxNow,
+  outboxRetryNow: coreRpc.retryOutboxNow,
+  outboxRetrySentCopy: coreRpc.retrySentCopy,
+  outboxResolveUnknown: coreRpc.resolveUnknown,
 
   // Shared settings
   settingsGet: coreRpc.getSettings,
