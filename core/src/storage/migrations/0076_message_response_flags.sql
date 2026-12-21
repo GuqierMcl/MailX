@@ -7,6 +7,7 @@ ALTER TABLE messages ADD COLUMN is_forwarded INTEGER NOT NULL DEFAULT 0 CHECK (i
 UPDATE messages
 SET is_replied = 1
 WHERE is_replied = 0
+  AND instr(lower(flags), 'answered') > 0
   AND json_valid(flags)
   AND json_type(flags) = 'array'
   AND EXISTS (
@@ -17,6 +18,7 @@ WHERE is_replied = 0
 UPDATE messages
 SET is_forwarded = 1
 WHERE is_forwarded = 0
+  AND instr(lower(flags), 'forwarded') > 0
   AND json_valid(flags)
   AND json_type(flags) = 'array'
   AND EXISTS (
@@ -26,21 +28,25 @@ WHERE is_forwarded = 0
 
 -- Backfill historical replies where a same-account Sent message references this
 -- message via In-Reply-To (covers POP3, Graph delta, and SMTP sends made before
--- `\Answered` write-back existed).
+-- `\Answered` write-back existed). Drive from `folders (role = 'sent')` via
+-- `messages_by_folder` into `messages_by_message_id` to avoid O(N^2) scans.
+WITH replied_targets(account_id, message_id_header) AS MATERIALIZED (
+    SELECT DISTINCT sent.account_id, sent.in_reply_to
+    FROM folders sf
+    CROSS JOIN messages sent
+      ON sent.folder_id = sf.id
+     AND sent.account_id = sf.account_id
+     AND sent.mailbox_source_id = sf.mailbox_source_id
+    WHERE sf.role = 'sent'
+      AND sent.remote_state = 'present'
+      AND COALESCE(sent.in_reply_to, '') <> ''
+)
 UPDATE messages
 SET is_replied = 1
-WHERE is_replied = 0
-  AND COALESCE(message_id_header, '') <> ''
-  AND EXISTS (
-    SELECT 1 FROM messages sent
-    JOIN folders sf ON sf.id = sent.folder_id
-      AND sf.account_id = sent.account_id
-      AND sf.mailbox_source_id = sent.mailbox_source_id
-    WHERE sent.account_id = messages.account_id
-      AND sent.remote_state = 'present'
-      AND sf.role = 'sent'
-      AND sent.in_reply_to = messages.message_id_header
-  );
+WHERE (account_id, message_id_header) IN (
+    SELECT account_id, message_id_header FROM replied_targets
+)
+  AND is_replied = 0;
 
 -- Rebuild `flag_changes` to admit `'answered'` and `'forwarded'` alongside
 -- `'seen'` and `'flagged'`.
