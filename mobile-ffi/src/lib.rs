@@ -1223,9 +1223,15 @@ mod tests {
         // 1) Valid file passed as percent-encoded file:// URI with explicit display filename override.
         let sample_file = picked_dir.join("cached uuid 01.bin");
         fs::write(&sample_file, b"hello mobile compose attachment").unwrap();
+        let sample_slash = sample_file.to_string_lossy().replace('\\', "/");
         let encoded_uri = format!(
-            "file://{}",
-            sample_file.to_string_lossy().replace(' ', "%20")
+            "file://{}{}",
+            if sample_slash.starts_with('/') {
+                ""
+            } else {
+                "/"
+            },
+            sample_slash.replace(' ', "%20")
         );
 
         let attached = call_invoke(
