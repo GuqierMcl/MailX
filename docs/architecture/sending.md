@@ -146,7 +146,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 
 | 结果 | 含义 | 第 5 节处理 |
 | --- | --- | --- |
-| `Transient(原因)` | 正文开始前：连接失败、代理失败、超时、网络中断、任意 4xx、握手前的协议错误、`dataMarkFailed`、凭证库暂不可用 | 回到 `queued`，退避重试 |
+| `Transient(原因)` | 正文开始前：连接失败（含 TLS 握手完成前连接被关闭或重置）、代理失败、超时、网络中断、任意 4xx、握手前的协议错误、`dataMarkFailed`、凭证库暂不可用 | 回到 `queued`，退避重试 |
 | `Permanent(原因)` | 正文开始前：5xx、`authRejected`、`tlsVerification`、`certificate`（系统拒绝服务器证书，可在账号设置中查看并信任）、`tlsUnavailable`、`authUnavailable`、`messageTooLarge`、`protocol`（含 STARTTLS 后的明文注入）、`credentialUntrusted`、`credentialMissing`、`invalidMessage` | `failed` |
 | `RecipientsRejected(列表)` | RCPT 有拒绝：已 `RSET`，未进入 DATA，列表含每个被拒地址与回复码 | `failed`，附全部被拒地址 |
 | `Accepted(码, 文本)` | 正文后 2xx | `accepted` |
