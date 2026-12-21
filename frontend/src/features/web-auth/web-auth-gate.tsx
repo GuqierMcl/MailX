@@ -6,12 +6,14 @@ import { Input } from '@/components/ui/input'
 import {
   fetchAuthSession,
   loginLocalAccount,
+  resolveWebBrandName,
   subscribeWebSessionExpired,
   type AuthSessionResponse,
   type WebAuthUser,
   WebAuthApiError,
 } from './auth-api'
 import { WebAuthControls } from './web-auth-controls'
+import { WebBrandMark } from './web-branding-chrome'
 import { WebServerSetupStage } from './web-server-setup-stage'
 
 export function WebAuthGate({
@@ -151,11 +153,14 @@ export function WebAuthGate({
   const localEnabled = session?.localEnabled ?? true
   const setupRequired = session?.setupRequired ?? false
 
+  const brandName = resolveWebBrandName(session?.branding)
+
   if (localEnabled && setupRequired) {
     return (
       <WebServerSetupStage
         oidcEnabled={oidcEnabled}
         oidcProviderName={oidcProviderName}
+        branding={session?.branding}
         initialError={error}
         onCompleted={(nextSession) => setSession(nextSession)}
       />
@@ -173,16 +178,14 @@ export function WebAuthGate({
         className="flex w-full max-w-sm flex-col gap-5 rounded-2xl bg-card p-6 shadow-sm ring-1 ring-foreground/10 sm:p-7"
       >
         <div data-slot="web-auth-brand" className="flex flex-col items-center gap-2 text-center">
-          <img
-            src={`${import.meta.env.BASE_URL}logo.svg`}
-            alt=""
+          <WebBrandMark
+            branding={session?.branding}
             width={44}
             height={44}
-            draggable={false}
-            className="size-11 select-none drop-shadow-xs"
+            className="size-11 rounded-[10px] select-none drop-shadow-xs"
           />
           <div className="flex flex-col gap-1">
-            <h1 className="text-xl font-semibold tracking-tight">MailX</h1>
+            <h1 className="text-xl font-semibold tracking-tight">{brandName}</h1>
             <p className="text-xs text-muted-foreground">{t('webSignInSubtitle')}</p>
           </div>
         </div>

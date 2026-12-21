@@ -116,6 +116,8 @@ pub struct AuthSessionResponse {
     pub body_origin: String,
     pub csrf_token: Option<String>,
     pub user: Option<AuthUser>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branding: Option<crate::web_branding::WebBrandingDto>,
 }
 
 #[derive(Clone, Debug, Serialize)]

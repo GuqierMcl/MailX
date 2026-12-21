@@ -253,13 +253,49 @@ pub fn router(state: Arc<AppState>) -> Router {
         api_router = api_router
             .merge(crate::body_server::body_routes().with_state(Arc::clone(&state.tenants)));
     }
+    if state.config.web_branding.custom_static_dir.is_some() {
+        let custom_router = Router::new()
+            .route("/custom/{*path}", get(serve_custom_brand_asset))
+            .with_state(Arc::clone(&state))
+            .layer(axum::middleware::from_fn(apply_static_cache_control));
+        api_router = api_router.merge(custom_router);
+    }
     if let Some(static_dir) = &state.config.static_dir {
         let index_file = static_dir.join("index.html");
-        let spa_service = ServeDir::new(static_dir).not_found_service(ServeFile::new(&index_file));
-        let mut static_router = Router::new().fallback_service(spa_service);
-        if builtin {
-            static_router =
-                static_router.route_service("/oauth/authorize", ServeFile::new(&index_file));
+        let mut static_router = Router::new();
+        if let Ok(manifest_raw) = std::fs::read_to_string(static_dir.join("site.webmanifest"))
+            && let Some(rendered_manifest) =
+                crate::web_branding::render_branded_manifest_json(&manifest_raw, &state.branding)
+        {
+            static_router = static_router.route_service(
+                "/site.webmanifest",
+                crate::web_branding::StaticDocService::manifest(rendered_manifest),
+            );
+        }
+        if state.branding.has_head_overrides()
+            && let Ok(base_html) = std::fs::read_to_string(&index_file)
+        {
+            let rendered =
+                crate::web_branding::render_branded_index_html(&base_html, &state.branding);
+            let index_svc = crate::web_branding::StaticDocService::html(rendered);
+            static_router = static_router
+                .route_service("/", index_svc.clone())
+                .route_service("/index.html", index_svc.clone());
+            if builtin {
+                static_router = static_router.route_service("/oauth/authorize", index_svc.clone());
+            }
+            let spa_service = ServeDir::new(static_dir)
+                .append_index_html_on_directories(false)
+                .not_found_service(index_svc);
+            static_router = static_router.fallback_service(spa_service);
+        } else {
+            let spa_service =
+                ServeDir::new(static_dir).not_found_service(ServeFile::new(&index_file));
+            if builtin {
+                static_router =
+                    static_router.route_service("/oauth/authorize", ServeFile::new(&index_file));
+            }
+            static_router = static_router.fallback_service(spa_service);
         }
         let static_router =
             static_router.layer(axum::middleware::from_fn(apply_static_cache_control));
@@ -297,12 +333,38 @@ fn is_html_entry_path(path: &str) -> bool {
             })
 }
 
+fn has_version_query_param(query: &str) -> bool {
+    url::form_urlencoded::parse(query.as_bytes()).any(|(k, v)| k == "v" && !v.is_empty())
+}
+
+async fn serve_custom_brand_asset(
+    State(state): State<Arc<AppState>>,
+    AxumPath(path): AxumPath<String>,
+) -> Response {
+    let key = format!("/custom/{}", path.trim_start_matches('/'));
+    let Some(asset) = state.branding.assets.get(&key) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, asset.content_type)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            crate::web_branding::CUSTOM_ASSET_CSP,
+        )
+        .body(Body::from(asset.bytes.clone()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 async fn apply_static_cache_control(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     let is_read = matches!(*req.method(), Method::GET | Method::HEAD);
     let path = req.uri().path().to_owned();
+    let versioned_custom =
+        path.starts_with("/custom/") && req.uri().query().is_some_and(has_version_query_param);
     let mut resp = next.run(req).await;
     if !is_read || resp.headers().contains_key(header::CACHE_CONTROL) {
         return resp;
@@ -312,7 +374,7 @@ async fn apply_static_cache_control(
         StatusCode::OK | StatusCode::NOT_MODIFIED => {
             if is_html_entry_path(&path) || is_html_content_type(resp.headers()) {
                 Some(CACHE_NO_CACHE)
-            } else if path.starts_with("/assets/") {
+            } else if path.starts_with("/assets/") || versioned_custom {
                 Some(CACHE_IMMUTABLE_ASSET)
             } else {
                 Some(CACHE_PUBLIC_STATIC)
@@ -529,6 +591,7 @@ async fn build_session_dto(
         body_origin: state.config.body_origin.clone(),
         csrf_token: session.map(|s| s.csrf_token.clone()),
         user: session.map(|s| s.user.clone()),
+        branding: state.branding.dto.clone(),
     })
 }
 
@@ -820,6 +883,11 @@ async fn auth_local_setup_prepare(
     {
         return auth_err_response(e);
     }
+    let issuer_label = state
+        .branding
+        .brand_name
+        .clone()
+        .unwrap_or_else(|| "MailX".to_owned());
     match state
         .run_auth(move |auth| {
             auth.prepare_local_admin_setup(
@@ -827,7 +895,7 @@ async fn auth_local_setup_prepare(
                 &req.email,
                 &req.display_name,
                 &req.password,
-                "MailX",
+                &issuer_label,
             )
         })
         .await
@@ -905,6 +973,11 @@ async fn auth_local_setup(
     {
         return auth_err_response(e);
     }
+    let issuer_label = state
+        .branding
+        .brand_name
+        .clone()
+        .unwrap_or_else(|| "MailX".to_owned());
     let (created, totp_secret, otpauth_uri, recovery_codes) = match state
         .run_auth(move |auth| {
             auth.setup_local_admin(
@@ -912,7 +985,7 @@ async fn auth_local_setup(
                 &req.email,
                 &req.display_name,
                 &req.password,
-                "MailX",
+                &issuer_label,
             )
         })
         .await

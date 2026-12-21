@@ -144,6 +144,7 @@ import {
   markOnboardingCompleted,
 } from '@/features/onboarding/onboarding-storage'
 import { WebUserSessionContext } from '@/features/web-auth/web-instance-security-context'
+import { WebWorkbenchTitleBarBrand } from '@/features/web-auth/web-branding-chrome'
 import { AssistantChatProvider } from '@/features/ai/assistant-chat-provider'
 import { AssistantCapsule, AssistantIsland, type AssistantView } from '@/features/ai/assistant-island'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
@@ -2650,6 +2651,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         navCollapsed={navCollapsed}
         menuBlocked={menuBlocked}
         animateNavEntrance={navEntrance}
+        leadingBrand={({ folded }) => <WebWorkbenchTitleBarBrand folded={folded} />}
         navActions={<>
           {switcher}
           <RefreshAllButton accounts={accounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />
