@@ -333,6 +333,11 @@ impl MailxCore {
         let weak_sync = Arc::downgrade(&sync);
         let handle = runtime.clone();
         outbox.on_accepted(move |account_id| {
+            // Push any queued `\Answered` / `$Forwarded` flag changes right away
+            // without waiting for the Sent-copy sync delay (safe no-op on POP3).
+            if let Some(sync) = weak_sync.upgrade() {
+                sync.changes_waiting(account_id);
+            }
             let (weak_sync, account_id) = (weak_sync.clone(), account_id.to_owned());
             handle.spawn(async move {
                 tokio::time::sleep(SENT_SYNC_DELAY).await;
@@ -2536,10 +2541,9 @@ impl MailxCore {
             if !matches!(caller, Caller::Composer | Caller::MainWindow) {
                 self.outbox.mark_non_ui(&item.id);
             }
-            self.outbox.shared.announce(vec![Changed {
-                item: item.clone(),
-                draft: Some(locked),
-            }]);
+            self.outbox
+                .shared
+                .announce(vec![Changed::plain(item.clone(), Some(locked))]);
             self.outbox.wake(&item.account_id);
         }
         Ok(item)
@@ -2635,10 +2639,9 @@ impl MailxCore {
         let item =
             self.accounts()?
                 .outbox_commit_send_now(id, rewritten.as_ref(), self.outbox.now())?;
-        self.outbox.shared.announce(vec![Changed {
-            item: item.clone(),
-            draft: None,
-        }]);
+        self.outbox
+            .shared
+            .announce(vec![Changed::plain(item.clone(), None)]);
         self.outbox.wake(&item.account_id);
         Ok(item)
     }
@@ -2663,10 +2666,9 @@ impl MailxCore {
     /// Skips the backoff wait of a `queued` item.
     pub fn retry_outbox_now(&self, id: &str) -> Result<OutboxItem, AppError> {
         let item = self.accounts()?.retry_outbox_now(id, self.outbox.now())?;
-        self.outbox.shared.announce(vec![Changed {
-            item: item.clone(),
-            draft: None,
-        }]);
+        self.outbox
+            .shared
+            .announce(vec![Changed::plain(item.clone(), None)]);
         self.outbox.wake(&item.account_id);
         Ok(item)
     }
@@ -2700,15 +2702,16 @@ impl MailxCore {
             }
         };
         let item = changed.item.clone();
+        let wake_writeback = changed.queued_flag_writeback;
         let mut announced = Vec::new();
         if request.resolution == UnknownResolution::Resend {
-            announced.push(Changed {
-                item: old,
-                draft: None,
-            });
+            announced.push(Changed::plain(old, None));
         }
         announced.push(changed);
         self.outbox.shared.announce(announced);
+        if wake_writeback {
+            self.sync.changes_waiting(&item.account_id);
+        }
         self.outbox.wake(&item.account_id);
         Ok(item)
     }

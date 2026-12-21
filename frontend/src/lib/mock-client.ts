@@ -860,10 +860,29 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
 
   // A simulated send: never contacts anything. The item moves queued -> sending -> accepted on timers.
   outbox.onAccepted = (item) => {
-    if (item.draftId && drafts.delete(item.draftId)) {
-      outbox.dropDead(item.draftId)
-      lockedDrafts.delete(item.draftId)
-      announceDraft({ draftId: item.draftId, accountId: item.accountId, change: 'deleted' })
+    if (item.draftId) {
+      const draft = drafts.get(item.draftId)
+      if (draft?.sourceEmailId && (draft.kind === 'reply' || draft.kind === 'replyAll' || draft.kind === 'forward')) {
+        const source = emails.find((row) => row.summary.id === draft.sourceEmailId)
+        if (source) {
+          if (draft.kind === 'forward') source.summary.isForwarded = true
+          else source.summary.isReplied = true
+          const event: MailStateChanged = {
+            kind: 'flags',
+            source: 'user',
+            accountIds: [source.summary.accountId],
+            emailIds: [source.summary.id],
+            changedCount: 1,
+            undoToken: null,
+          }
+          for (const listener of mailStateListeners) listener(structuredClone(event))
+        }
+      }
+      if (drafts.delete(item.draftId)) {
+        outbox.dropDead(item.draftId)
+        lockedDrafts.delete(item.draftId)
+        announceDraft({ draftId: item.draftId, accountId: item.accountId, change: 'deleted' })
+      }
     }
   }
   const unlock = (item: OutboxItem) => {

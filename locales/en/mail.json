@@ -1056,5 +1056,15 @@
   "folderTransferBackupPartialCancelled": "Backup cancelled. {{count}} completed messages were kept in local folder “{{name}}”.",
   "folderTransferBackupOpenFolder": "Open backup folder",
   "folderTransferExportFailed": "Failed to export folder",
-  "folderTransferBackupFailed": "Failed to back up folder"
+  "folderTransferBackupFailed": "Failed to back up folder",
+  "replied": "Replied",
+  "repliedTip": "You replied to this message",
+  "forwarded": "Forwarded",
+  "forwardedTip": "You forwarded this message",
+  "repliedAndForwarded": "Replied and forwarded",
+  "repliedAndForwardedTip": "You replied to and forwarded this message",
+  "readerReplied": "You replied to this message",
+  "readerForwarded": "You forwarded this message",
+  "readerRepliedAndForwarded": "You replied to and forwarded this message",
+  "readerViewConversation": "View conversation"
 }

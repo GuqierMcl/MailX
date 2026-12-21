@@ -908,14 +908,14 @@ fn copy_one_message_to_local(
         "INSERT INTO messages (
             id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
             message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
-            reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, flags,
+            reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, is_replied, is_forwarded, flags,
             has_attachment, remote_state, updated_at, original_message_id, sent_identity_policy,
             in_reply_to, references_header, conversation_id, threading_version,
             body_state, body_failure, preview_state, preview, sync_link_state, body_retention,
             detected_category, is_code_candidate, list_unsubscribe)
          SELECT ?1, ?2, 'local', ?3, ?4, ?5,
             message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
-            reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, flags,
+            reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, is_replied, is_forwarded, flags,
             has_attachment, 'present', ?6, original_message_id, sent_identity_policy,
             in_reply_to, references_header, conversation_id, threading_version,
             body_state, NULL, preview_state, preview, 'local_only', 'authoritative',

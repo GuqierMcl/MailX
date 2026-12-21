@@ -158,6 +158,8 @@ export type EmailViewProps = {
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
+  /** Switches from Single view to Conversation view when the message belongs to a multi-message thread. */
+  onViewConversation?: () => void
 }
 
 /** Runs the dates and to-dos hook on its own, so a failure there only takes that add-on away. */
@@ -219,6 +221,7 @@ export function EmailView({
   onToggleTag,
   onCreateAndApplyTag,
   onSelectTag,
+  onViewConversation,
 }: EmailViewProps) {
   useTranslation()
   const [confirmingRemoveTarget, setConfirmingRemoveTarget] = useState<EmailSummary | null>(null)
@@ -349,6 +352,7 @@ export function EmailView({
             tagBusy={tagBusy}
             onToggleTag={onToggleTag}
             onSelectTag={onSelectTag}
+            onViewConversation={onViewConversation}
           />
         </BodyMenuActionsContext.Provider>
       )
@@ -503,6 +507,7 @@ type CardContentProps = Pick<
   | 'tagBusy'
   | 'onToggleTag'
   | 'onSelectTag'
+  | 'onViewConversation'
 > & {
   summary: EmailSummary
   email: EmailDetail | null
@@ -618,6 +623,7 @@ function EmailCardContent({
               attachmentsOverride={decrypted ? toOpenPgpAttachmentSummaries(decrypted) : undefined}
               saveOneAttachment={decrypted ? (attachment, options) => props.client.saveOpenPgpAttachment(summary.id, Number(attachment.id), options) : undefined}
               hideAttachmentButton={props.attachmentPosition === 'top'}
+              onViewConversation={props.onViewConversation}
             />
 
             {props.attachmentPosition === 'top' && !decrypted && attachments.some((attachment) => !attachment.isInline) && (

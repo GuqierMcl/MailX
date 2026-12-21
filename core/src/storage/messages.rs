@@ -107,6 +107,18 @@ macro_rules! local_priority_sql {
     };
 }
 
+pub(crate) fn flags_have_answered(flags: &[String]) -> bool {
+    flags
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("\\Answered"))
+}
+
+pub(crate) fn flags_have_forwarded(flags: &[String]) -> bool {
+    flags.iter().any(|flag| {
+        flag.eq_ignore_ascii_case("$Forwarded") || flag.eq_ignore_ascii_case("Forwarded")
+    })
+}
+
 /// Identity captured before network I/O; every write checks it again in its transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SyncTarget {
@@ -522,10 +534,10 @@ impl Storage {
         let mut statement = tx.prepare(
             "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
              message_id_header, subject, from_name, from_address, to_addresses, cc_addresses, reply_to_addresses,
-             received_at, sent_at, size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+             received_at, sent_at, size, is_read, is_flagged, is_replied, is_forwarded, flags, has_attachment, remote_state, updated_at,
              original_message_id, sent_identity_policy, in_reply_to, references_header,
              detected_category, is_code_candidate, list_unsubscribe)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?29, ?30, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
              ON CONFLICT (folder_id, uid_validity, uid) DO UPDATE SET
              in_reply_to = excluded.in_reply_to, references_header = excluded.references_header,
              message_id_header = excluded.message_id_header, subject = excluded.subject,
@@ -533,7 +545,10 @@ impl Storage {
              from_name = excluded.from_name, from_address = excluded.from_address,
              to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, reply_to_addresses = excluded.reply_to_addresses,
              received_at = excluded.received_at, sent_at = excluded.sent_at, size = excluded.size,
-             is_read = excluded.is_read, is_flagged = excluded.is_flagged, flags = excluded.flags,
+             is_read = excluded.is_read, is_flagged = excluded.is_flagged,
+             is_replied = CASE WHEN messages.is_replied = 1 THEN 1 ELSE excluded.is_replied END,
+             is_forwarded = CASE WHEN messages.is_forwarded = 1 THEN 1 ELSE excluded.is_forwarded END,
+             flags = excluded.flags,
              -- Once the body is downloaded, has_attachment comes from the real MIME parts;
              -- a revived message must not fall back to the header-based estimate.
              has_attachment = CASE WHEN messages.body_state = 'ready' THEN messages.has_attachment ELSE excluded.has_attachment END,
@@ -572,9 +587,35 @@ impl Storage {
                 record.detected_category.as_db_str(),
                 record.is_code_candidate,
                 record.list_unsubscribe,
+                flags_have_answered(&record.flags),
+                flags_have_forwarded(&record.flags),
             ])?;
         }
         drop(statement);
+        let target_is_sent: bool = tx
+            .query_row(
+                "SELECT role = 'sent' FROM folders WHERE id = ?1",
+                [&target.folder_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if target_is_sent {
+            let mut mark_replied = tx.prepare_cached(
+                "UPDATE messages
+                 SET is_replied = 1, updated_at = ?3
+                 WHERE account_id = ?1 AND is_replied = 0 AND message_id_header = ?2",
+            )?;
+            for record in records {
+                if let Some(in_reply_to) = record
+                    .in_reply_to
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
+                {
+                    mark_replied.execute(params![&target.account_id, in_reply_to, &timestamp])?;
+                }
+            }
+        }
         for record in records {
             super::search_index::refresh_by_uid(
                 &tx,
@@ -793,11 +834,15 @@ impl Storage {
                                THEN is_read ELSE ?1 END,
                 is_flagged = CASE WHEN {flagged_guard}
                                   THEN is_flagged ELSE ?2 END,
+                is_replied = CASE WHEN is_replied = 1 THEN 1 ELSE ?8 END,
+                is_forwarded = CASE WHEN is_forwarded = 1 THEN 1 ELSE ?9 END,
                 flags = ?3, updated_at = ?4
              WHERE folder_id = ?5 AND uid_validity = ?6 AND uid = ?7 AND remote_state = 'present'
                AND (flags <> ?3
                     OR (is_read <> ?1 AND NOT {seen_guard})
-                    OR (is_flagged <> ?2 AND NOT {flagged_guard}))"
+                    OR (is_flagged <> ?2 AND NOT {flagged_guard})
+                    OR (is_replied = 0 AND ?8 = 1)
+                    OR (is_forwarded = 0 AND ?9 = 1))"
         ))?;
         for (uid, values) in flags {
             changed += statement.execute(params![
@@ -811,7 +856,9 @@ impl Storage {
                 timestamp,
                 target.folder_id,
                 target.uid_validity,
-                uid
+                uid,
+                flags_have_answered(values),
+                flags_have_forwarded(values),
             ])?;
         }
         drop(statement);
@@ -2333,7 +2380,7 @@ const AWAKENED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
 const SUMMARY_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
-    ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
+    ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag IN ('seen', 'flagged') AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
     archived_sql!(),
     ", EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id), m.body_failure, m.sync_link_state, ",
     priority_sql!(),
@@ -2341,15 +2388,15 @@ const SUMMARY_COLUMNS: &str = concat!(
     blocked_sql!(),
     ", ",
     effective_category_sql!(),
-    ", EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1)"
+    ", EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1), m.is_replied, m.is_forwarded"
 );
-const SUMMARY_LEN: usize = 25;
-/// Same 25 columns for a local Sent copy; `to` is the stored recipient preview
+const SUMMARY_LEN: usize = 27;
+/// Same 27 columns for a local Sent copy; `to` is the stored recipient preview
 /// (plain addresses) and the id carries the `local-sent:` prefix.
 const LOCAL_SUMMARY_COLUMNS: &str = concat!(
     "'local-sent:' || o.id, o.account_id, f.id, o.subject, json_extract(o.envelope, '$.fromName'), json_extract(o.envelope, '$.from'), o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), o.recipient_count), 1, 0, 0, NULL, 'local_only', ",
     local_priority_sql!(),
-    ", 0, 'personal', 0"
+    ", 0, 'personal', 0, 0, 0"
 );
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
 const SELECTED_COLUMNS: &str = concat!(
@@ -2487,6 +2534,8 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
             received_at: row.get(6)?,
             is_read: row.get(7)?,
             is_starred: row.get(8)?,
+            is_replied: row.get(25)?,
+            is_forwarded: row.get(26)?,
             has_attachment: row.get(9)?,
             preview: row.get(10)?,
             body_state: state,

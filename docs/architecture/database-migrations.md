@@ -308,6 +308,10 @@ frontend/src/features/startup/
 
 `0075_deletion_trash_copy.sql` 为 `message_deletions` 增加 `trash_copy INTEGER NOT NULL DEFAULT 0 CHECK (trash_copy IN (0, 1, 2))`：0 为尚未发出，1 为 `UID COPY` 已发出但没有收到答复，2 为服务器已确认复制。该列只在 IMAP 服务器没有 `MOVE`、用 `UID COPY` + `\Deleted` + `UID EXPUNGE` 移到 Trash 时变化；值 1 在发出 `COPY` 前以 `synchronous=FULL` 写入。写回时值为 1 的行不打开文件夹、直接恢复显示并记入诊断日志，值为 2 的行只补发 `\Deleted` + `UID EXPUNGE`，因此重试不会在 Trash 中留下第二份副本（见[删除邮件](mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)）。升级时已排队的删除取默认值 0，照常执行；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 邮件已回复与已转发状态标记
+
+`0076_message_response_flags.sql` 为 `messages` 增加 `is_replied INTEGER NOT NULL DEFAULT 0 CHECK (is_replied IN (0, 1))` 与 `is_forwarded INTEGER NOT NULL DEFAULT 0 CHECK (is_forwarded IN (0, 1))`，并用已缓存的 `messages.flags`（`\Answered`、`$Forwarded` / `Forwarded`）以及同账号已发送文件夹中 `in_reply_to` 匹配的记录一次性回填历史状态；同时重建 `flag_changes` 表保留既有待写回记录，并将 `flag` 约束扩展为 `('seen', 'flagged', 'answered', 'forwarded')`，用于发信送达后向服务器异步写回 `\Answered` / `$Forwarded` 或 MAPI 扩展属性（服务器不支持时静默降级为 `local` 保留在本机）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

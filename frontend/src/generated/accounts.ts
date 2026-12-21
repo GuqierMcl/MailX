@@ -439,7 +439,7 @@ preview: string,
 /**
  * RFC 3339 timestamp.
  */
-receivedAt: string, isRead: boolean, isStarred: boolean, hasAttachment: boolean, bodyState: BodyState, previewState: PreviewState,
+receivedAt: string, isRead: boolean, isStarred: boolean, isReplied?: boolean, isForwarded?: boolean, hasAttachment: boolean, bodyState: BodyState, previewState: PreviewState,
 /**
  * Derived offline availability (`offlineReady | headersOnly | bodyUnavailable`).
  */

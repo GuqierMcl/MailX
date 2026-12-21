@@ -68,35 +68,82 @@ pub(super) async fn run(
                 continue;
             }
         };
-        let read = group
-            .iter()
-            .find(|change| change.flag == Flag::Seen)
-            .map(|change| change.wanted);
-        let starred = group
-            .iter()
-            .find(|change| change.flag == Flag::Flagged)
-            .map(|change| change.wanted);
-        match client.set_flags(&item.item_id, read, starred).await {
-            Ok(()) => finished_changes.extend(group),
-            Err(GraphError::SignInRequired) => {
-                flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                return RoundEnd::Blocked;
+        let (basic_changes, response_changes): (Vec<_>, Vec<_>) = group
+            .into_iter()
+            .partition(|change| matches!(change.flag, Flag::Seen | Flag::Flagged));
+        if !basic_changes.is_empty() {
+            let read = basic_changes
+                .iter()
+                .find(|change| change.flag == Flag::Seen)
+                .map(|change| change.wanted);
+            let starred = basic_changes
+                .iter()
+                .find(|change| change.flag == Flag::Flagged)
+                .map(|change| change.wanted);
+            match client.set_flags(&item.item_id, read, starred).await {
+                Ok(()) => finished_changes.extend(basic_changes),
+                Err(GraphError::SignInRequired) => {
+                    flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                    return RoundEnd::Blocked;
+                }
+                Err(GraphError::Authentication) => {
+                    flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                    report.waiting += basic_changes.len() + response_changes.len() + unsettled;
+                    return RoundEnd::OAuthRejected(report);
+                }
+                Err(GraphError::Forbidden) => {
+                    flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                    return RoundEnd::ProviderPolicy;
+                }
+                Err(err) if err.is_unavailable() => {
+                    flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                    report.waiting += basic_changes.len() + response_changes.len() + unsettled;
+                    return stopped(service, account, report).await;
+                }
+                Err(_) => retried_changes.extend(basic_changes),
             }
-            Err(GraphError::Authentication) => {
-                flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                report.waiting += group.len() + unsettled;
-                return RoundEnd::OAuthRejected(report);
+        }
+        if !response_changes.is_empty() {
+            let want_answered = response_changes
+                .iter()
+                .any(|change| change.flag == Flag::Answered && change.wanted);
+            let want_forwarded = response_changes
+                .iter()
+                .any(|change| change.flag == Flag::Forwarded && change.wanted);
+            if !want_answered && !want_forwarded {
+                finished_changes.extend(response_changes);
+            } else {
+                match client
+                    .set_response_flags(&item.item_id, want_answered, want_forwarded)
+                    .await
+                {
+                    Ok(()) => finished_changes.extend(response_changes),
+                    Err(GraphError::SignInRequired) => {
+                        flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                        return RoundEnd::Blocked;
+                    }
+                    Err(GraphError::Authentication) => {
+                        flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                        report.waiting += response_changes.len() + unsettled;
+                        return RoundEnd::OAuthRejected(report);
+                    }
+                    Err(err) if err.is_unavailable() => {
+                        flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                        report.waiting += response_changes.len() + unsettled;
+                        return stopped(service, account, report).await;
+                    }
+                    Err(
+                        GraphError::BadRequest
+                        | GraphError::Forbidden
+                        | GraphError::NotFound
+                        | GraphError::Protocol,
+                    ) => {
+                        // Tenant or consumer MSA rejected extended property writes; keep locally.
+                        let _ = service.local_many(&response_changes);
+                    }
+                    Err(_) => retried_changes.extend(response_changes),
+                }
             }
-            Err(GraphError::Forbidden) => {
-                flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                return RoundEnd::ProviderPolicy;
-            }
-            Err(err) if err.is_unavailable() => {
-                flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                report.waiting += group.len() + unsettled;
-                return stopped(service, account, report).await;
-            }
-            Err(_) => retried_changes.extend(group),
         }
     }
     flush_flags(&mut finished_changes, &mut retried_changes, &mut report);

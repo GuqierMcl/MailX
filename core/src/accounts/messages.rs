@@ -796,6 +796,13 @@ impl AccountService {
         self.storage.mark_folder_flaggable(folder_id)
     }
 
+    pub(crate) fn mark_flag_changes_local(
+        &mut self,
+        changes: &[crate::storage::PendingChange],
+    ) -> Result<usize, AppError> {
+        self.storage.mark_changes_local(changes)
+    }
+
     pub(crate) fn is_message_sender_blocked(&self, message_id: &str) -> Result<bool, AppError> {
         self.storage.is_message_sender_blocked(message_id)
     }

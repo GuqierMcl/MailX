@@ -426,6 +426,9 @@ export function MailReaderPane({
                 onToggleTag={onToggleTag}
                 onCreateAndApplyTag={onCreateAndApplyTag}
                 onSelectTag={onSelectTag}
+                onViewConversation={threaded && threadPage && threadPage.messages.length > 1
+                  ? () => onThreadModeChange('thread')
+                  : undefined}
               />
             )}</AddonValue>
           </FailureBoundary>
