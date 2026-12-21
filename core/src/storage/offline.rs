@@ -780,6 +780,32 @@ impl Storage {
         Ok(changed)
     }
 
+    /// Resets an unopened `fetching` message back to `missing` while recording
+    /// a permanent `offline_failure` skip marker, so background offline sync
+    /// skips the oversize message without blocking foreground partial reading.
+    pub(crate) fn body_reset_with_offline_skip(
+        &mut self,
+        identity: &BodyIdentity,
+        code: BodyFailureCode,
+    ) -> Result<bool, AppError> {
+        let tx = self.db.transaction()?;
+        if !body_identity_current(&tx, identity)? {
+            return Ok(false);
+        }
+        let changed = tx.execute(
+            "UPDATE messages
+             SET body_state = 'missing',
+                 body_failure = NULL,
+                 offline_failure = ?2
+             WHERE id = ?1
+               AND body_state = 'fetching'
+               AND body_retention <> 'authoritative'",
+            params![identity.message_id, code.as_db_str()],
+        )? > 0;
+        tx.commit()?;
+        Ok(changed)
+    }
+
     fn clear_cached_rows(
         &mut self,
         select_scope_sql: &str,
