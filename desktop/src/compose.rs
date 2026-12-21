@@ -545,15 +545,16 @@ fn composer_windows(app: &AppHandle) -> Vec<WebviewWindow> {
 /// Top-left of the next composer in physical pixels: the middle of `anchor`
 /// (the app window's outer position and size), moved one cascade step per
 /// already-open composer so stacked windows stay distinguishable, and kept
-/// inside `monitor` when the middle would hang off it. The window is a normal
-/// movable one, so this is only where it first appears.
-/// `monitor` is `(position, size)`; `size` is the composer's physical size.
+/// inside `work_area` (the monitor's usable desktop area, excluding menu bars,
+/// Docks and taskbars) when the middle would hang off it. The window is a
+/// normal movable one, so this is only where it first appears.
+/// `work_area` is `(position, size)`; `size` is the composer's physical size.
 pub(crate) fn centered_position(
     anchor: ((i32, i32), (i32, i32)),
     step: i32,
     slot: usize,
     size: (i32, i32),
-    monitor: Option<((i32, i32), (i32, i32))>,
+    work_area: Option<((i32, i32), (i32, i32))>,
 ) -> (i32, i32) {
     let ((anchor_x, anchor_y), (anchor_width, anchor_height)) = anchor;
     let offset = step.saturating_mul(i32::try_from(slot % CASCADE_SLOTS).unwrap_or(0));
@@ -563,8 +564,8 @@ pub(crate) fn centered_position(
     let mut y = anchor_y
         .saturating_add(anchor_height.saturating_sub(size.1) / 2)
         .saturating_add(offset);
-    if let Some((origin, extent)) = monitor {
-        // `max` last: a window larger than the monitor starts at its corner.
+    if let Some((origin, extent)) = work_area {
+        // `max` last: a window larger than the work area starts at its corner.
         x = x
             .min(origin.0.saturating_add(extent.0).saturating_sub(size.0))
             .max(origin.0);
@@ -576,11 +577,11 @@ pub(crate) fn centered_position(
 }
 
 /// Physical size of a new composer: the preferred size, reduced to leave a
-/// margin inside a smaller app window but never below the window's minimum.
-/// `app` is the app window's physical size; the other arguments are physical
-/// pixels too.
+/// margin inside `available` (the smaller of the app window and monitor work
+/// area) but never below the window's minimum. All arguments are physical
+/// pixels.
 pub(crate) fn centered_size(
-    app: (i32, i32),
+    available: (i32, i32),
     preferred: (i32, i32),
     minimum: (i32, i32),
     margin: i32,
@@ -590,8 +591,8 @@ pub(crate) fn centered_size(
         want.min(room).max(at_least)
     };
     (
-        fit(app.0, preferred.0, minimum.0),
-        fit(app.1, preferred.1, minimum.1),
+        fit(available.0, preferred.0, minimum.0),
+        fit(available.1, preferred.1, minimum.1),
     )
 }
 
@@ -678,10 +679,12 @@ struct Placement {
 
 /// Logical size and position for the next composer: the middle of the main
 /// window's actual outer rectangle, whatever size the app window has right
-/// now, shrunk to fit when the app window is smaller than the preferred size.
-/// `position` is `None` when the main window cannot anchor it (hidden,
-/// minimised, or released to the background); the platform then centres the
-/// window on the screen. The user can still move or resize the window.
+/// now, shrunk to fit when the app window or monitor work area is smaller than
+/// the preferred size, and clamped inside the monitor's usable work area
+/// (excluding menu bars, Docks and taskbars). `position` is `None` when the
+/// main window cannot anchor it (hidden, minimised, or released to the
+/// background); the platform then centres the window on the screen. The user
+/// can still move or resize the window.
 fn placement(app: &AppHandle, slot: usize) -> Placement {
     let fallback = Placement {
         size: (WINDOW_WIDTH, WINDOW_HEIGHT),
@@ -709,8 +712,22 @@ fn placement(app: &AppHandle, slot: usize) -> Placement {
         i32::try_from(outer.width).unwrap_or(i32::MAX),
         i32::try_from(outer.height).unwrap_or(i32::MAX),
     );
+    let work_area = main.current_monitor().ok().flatten().map(|monitor| {
+        let area = monitor.work_area();
+        (
+            (area.position.x, area.position.y),
+            (
+                i32::try_from(area.size.width).unwrap_or(i32::MAX),
+                i32::try_from(area.size.height).unwrap_or(i32::MAX),
+            ),
+        )
+    });
+    let available = match work_area {
+        Some((_, extent)) => (app_size.0.min(extent.0), app_size.1.min(extent.1)),
+        None => app_size,
+    };
     let size = centered_size(
-        app_size,
+        available,
         (
             (WINDOW_WIDTH * scale).round() as i32,
             (WINDOW_HEIGHT * scale).round() as i32,
@@ -721,19 +738,14 @@ fn placement(app: &AppHandle, slot: usize) -> Placement {
         ),
         (CENTER_MARGIN * scale).round() as i32,
     );
-    let monitor = main.current_monitor().ok().flatten().map(|monitor| {
-        let position = monitor.position();
-        let size = monitor.size();
-        (
-            (position.x, position.y),
-            (
-                i32::try_from(size.width).unwrap_or(i32::MAX),
-                i32::try_from(size.height).unwrap_or(i32::MAX),
-            ),
-        )
-    });
     let step = (CASCADE_STEP * scale).round() as i32;
-    let (x, y) = centered_position(((origin.x, origin.y), app_size), step, slot, size, monitor);
+    let (x, y) = centered_position(
+        ((origin.x, origin.y), app_size),
+        step,
+        slot,
+        size,
+        work_area,
+    );
     Placement {
         size: (f64::from(size.0) / scale, f64::from(size.1) / scale),
         position: Some((f64::from(x) / scale, f64::from(y) / scale)),
@@ -1023,6 +1035,17 @@ mod tests {
         // Never left or above the monitor's own corner.
         let (x, y) = centered_position(((-5000, -5000), (2360, 1600)), 64, 0, size, screen);
         assert_eq!((x, y), (0, 0));
+        // A work area inset by a top menu bar (y = 50) and bottom Dock / taskbar
+        // keeps both top and bottom edges inside the usable area.
+        let work_area = Some(((0, 50), (2560, 1440)));
+        assert_eq!(
+            centered_position(((100, 0), (2360, 1400)), 64, 0, size, work_area),
+            (520, 50)
+        );
+        assert_eq!(
+            centered_position(((100, 200), (2360, 1400)), 64, 3, size, work_area),
+            (712, 50 + 1440 - 1360)
+        );
     }
 
     #[test]
