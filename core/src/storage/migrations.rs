@@ -531,12 +531,38 @@ pub(crate) fn checksum(sql: &str) -> String {
     format!("{:x}", Sha256::digest(sql.as_bytes()))
 }
 
+/// Non-sensitive progress snapshot reported before each pending step when
+/// upgrading an existing database (`from_version > 0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MigrationProgress {
+    pub from_version: u32,
+    pub to_version: u32,
+    pub current_version: u32,
+}
+
 /// Prepare a database using an explicit migration manifest.
 ///
 /// The manifest is intentionally supplied as an argument so the storage tests
 /// can exercise multi-step and failing migrations without changing the
 /// production list. Production callers use [`MIGRATIONS`].
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn apply(db: &mut Connection, migrations: &[Migration]) -> Result<(), AppError> {
+    apply_with(db, migrations, None, None)
+}
+
+/// Prepare a database using an explicit migration manifest, reporting live
+/// migration diagnostics and per-step upgrade progress when upgrading an
+/// existing database (`from_version > 0`).
+///
+/// All pending migrations run inside a single `BEGIN IMMEDIATE` transaction so
+/// a failed or interrupted multi-step upgrade atomically rolls back to the
+/// pre-upgrade `user_version` rather than stranding the database halfway.
+pub(crate) fn apply_with(
+    db: &mut Connection,
+    migrations: &[Migration],
+    diagnostics: Option<&crate::diagnostics::DiagnosticSink>,
+    on_progress: Option<&dyn Fn(MigrationProgress)>,
+) -> Result<(), AppError> {
     validate_manifest(migrations)?;
 
     // user_version is an SQLite integer. Reading it as u32 rejects negative
@@ -570,29 +596,105 @@ pub(crate) fn apply(db: &mut Connection, migrations: &[Migration]) -> Result<(),
     }
 
     // These connection settings are part of the storage contract and are set
-    // before migration work starts. The directory lock held by Storage::open
-    // prevents another MailX process from racing this change.
-    // Pending schema migrations run under FULL; steady-state operation uses
-    // WAL + synchronous=NORMAL to avoid redundant per-commit WAL fsyncs while
-    // irreversible external side-effect barriers elevate temporarily to FULL
-    // via `with_durable_synchronous_ref` / `with_durable_synchronous_mut`.
+    // before migration work starts. The directory lock held by
+    // Storage::open_with prevents another MailX process from racing this
+    // change.
+    // Pending schema migrations run under FULL inside one atomic transaction;
+    // steady-state operation uses WAL + synchronous=NORMAL to avoid redundant
+    // per-commit WAL fsyncs while irreversible external side-effect barriers
+    // elevate temporarily to FULL via `with_durable_synchronous_ref` /
+    // `with_durable_synchronous_mut`.
     db.pragma_update(None, "journal_mode", "WAL")?;
 
     let applied = user_version;
-    let has_pending = migrations
+    let pending: Vec<Migration> = migrations
         .iter()
-        .any(|migration| migration.version > applied);
-    if has_pending {
-        db.pragma_update(None, "synchronous", "FULL")?;
-        for migration in migrations
-            .iter()
-            .filter(|migration| migration.version > applied)
-        {
-            apply_one(db, *migration)?;
+        .copied()
+        .filter(|migration| migration.version > applied)
+        .collect();
+    if pending.is_empty() {
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        return Ok(());
+    }
+
+    struct RestoreNormalSync<'a> {
+        db: &'a mut Connection,
+        armed: bool,
+    }
+    impl Drop for RestoreNormalSync<'_> {
+        fn drop(&mut self) {
+            if self.armed && self.db.is_autocommit() {
+                let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
+            }
         }
     }
-    db.pragma_update(None, "synchronous", "NORMAL")?;
-    Ok(())
+
+    db.pragma_update(None, "synchronous", "FULL")?;
+    let mut sync_guard = RestoreNormalSync { db, armed: true };
+    if applied > 0
+        && let Some(sink) = diagnostics
+    {
+        sink(crate::diagnostics::DiagnosticEvent::MigrationStarted {
+            from_version: applied,
+            to_version: latest,
+        });
+    }
+
+    let started = std::time::Instant::now();
+    let outcome = (|| -> Result<(), (u32, AppError)> {
+        let first_version = pending[0].version;
+        // IMMEDIATE obtains the write reservation at transaction start so every
+        // pending migration's SQL body, history rows, and `user_version` commit
+        // or roll back together as one atomic upgrade.
+        let tx = sync_guard
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| (first_version, AppError::new(ErrorCode::StorageUnavailable)))?;
+        for migration in &pending {
+            if applied > 0
+                && let Some(report) = on_progress
+            {
+                report(MigrationProgress {
+                    from_version: applied,
+                    to_version: latest,
+                    current_version: migration.version,
+                });
+            }
+            execute_migration(&tx, *migration).map_err(|err| (migration.version, err))?;
+        }
+        tx.commit()
+            .map_err(|_| (latest, AppError::new(ErrorCode::StorageUnavailable)))
+    })();
+
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match outcome {
+        Ok(()) => {
+            sync_guard.armed = false;
+            sync_guard.db.pragma_update(None, "synchronous", "NORMAL")?;
+            if applied > 0
+                && let Some(sink) = diagnostics
+            {
+                sink(crate::diagnostics::DiagnosticEvent::MigrationFinished {
+                    from_version: applied,
+                    to_version: latest,
+                    elapsed_ms,
+                });
+            }
+            Ok(())
+        }
+        Err((failed_version, err)) => {
+            drop(sync_guard);
+            if let Some(sink) = diagnostics {
+                sink(crate::diagnostics::DiagnosticEvent::MigrationFailed {
+                    from_version: applied,
+                    to_version: latest,
+                    failed_version,
+                    elapsed_ms,
+                });
+            }
+            Err(err)
+        }
+    }
 }
 
 /// Temporarily elevates a top-level autocommit WAL connection to
@@ -785,17 +887,6 @@ fn verify_history(
     Ok(())
 }
 
-fn apply_one(db: &mut Connection, migration: Migration) -> Result<(), AppError> {
-    // IMMEDIATE obtains the write reservation at transaction start, so the SQL
-    // body, history row, and user_version commit or roll back together.
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-    execute_migration(&tx, migration)?;
-    tx.commit()
-        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))
-}
-
 fn execute_migration(tx: &Transaction<'_>, migration: Migration) -> Result<(), AppError> {
     tx.execute_batch(migration.sql)
         .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
@@ -881,9 +972,10 @@ mod tests {
     }
 
     #[test]
-    fn failing_step_rolls_back_only_that_step() {
+    fn failing_migration_rolls_back_entire_pending_batch() {
+        // Case A: fresh empty DB (0 -> [1 ok, 2 fail, 3]) rolls back cleanly to 0.
         let (_directory, mut db) = open_db();
-        let manifest = [
+        let fresh_manifest = [
             Migration {
                 version: 1,
                 description: "test baseline",
@@ -904,7 +996,35 @@ mod tests {
             },
         ];
         assert_eq!(
-            apply(&mut db, &manifest).unwrap_err().code,
+            apply(&mut db, &fresh_manifest).unwrap_err().code,
+            ErrorCode::StorageUnavailable
+        );
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+        assert!(!has_user_tables(&db).unwrap());
+        let synchronous: i64 = db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 1, "synchronous must be restored to NORMAL");
+
+        // Case B: existing v1 DB (1 -> [2 ok, 3 fail]) rolls back BOTH v2 and v3
+        // so the database stays cleanly at v1 rather than stranded at v2.
+        apply(&mut db, &test_manifest()[..1]).unwrap();
+        let upgrade_manifest = [
+            test_manifest()[0],
+            test_manifest()[1],
+            Migration {
+                version: 3,
+                description: "test failing third migration",
+                required_tables: &[],
+                sql: "CREATE TABLE three(value INTEGER NOT NULL) STRICT; THIS IS INVALID;",
+            },
+        ];
+        assert_eq!(
+            apply(&mut db, &upgrade_manifest).unwrap_err().code,
             ErrorCode::StorageUnavailable
         );
         assert_eq!(
@@ -920,7 +1040,17 @@ mod tests {
         );
         assert!(
             db.query_row(
-                "SELECT name FROM sqlite_master WHERE name='two'",
+                "SELECT 1 FROM pragma_table_info('one') WHERE name='second'",
+                [],
+                |row| row.get::<_, u32>(0),
+            )
+            .optional()
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            db.query_row(
+                "SELECT name FROM sqlite_master WHERE name='three'",
                 [],
                 |row| row.get::<_, String>(0)
             )
@@ -928,6 +1058,161 @@ mod tests {
             .unwrap()
             .is_none()
         );
+        let synchronous: i64 = db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 1, "synchronous must be restored to NORMAL");
+    }
+
+    #[test]
+    fn apply_with_emits_migration_diagnostics_and_progress_only_on_existing_db_upgrades() {
+        use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+        use std::sync::{Arc, Mutex};
+
+        let make_recorder = || {
+            let log = Arc::new(Mutex::new(Vec::<DiagnosticEvent>::new()));
+            let log_clone = log.clone();
+            let sink: DiagnosticSink = Arc::new(move |event| {
+                log_clone.lock().unwrap().push(event);
+            });
+            (log, sink)
+        };
+
+        // 1. Fresh DB (0 -> 3): no MigrationStarted/MigrationFinished and no progress callback.
+        let (_dir1, mut db1) = open_db();
+        let (events1, sink1) = make_recorder();
+        let progress1 = Mutex::new(Vec::<MigrationProgress>::new());
+        apply_with(
+            &mut db1,
+            &test_manifest(),
+            Some(&sink1),
+            Some(&|p| progress1.lock().unwrap().push(p)),
+        )
+        .unwrap();
+        assert!(events1.lock().unwrap().is_empty());
+        assert!(progress1.lock().unwrap().is_empty());
+
+        // 2. Failing fresh DB (0 -> 3 failing at 2): still records MigrationFailed.
+        let (_dir2, mut db2) = open_db();
+        let (events2, sink2) = make_recorder();
+        let bad_fresh = [
+            test_manifest()[0],
+            Migration {
+                version: 2,
+                description: "broken step 2",
+                required_tables: &[],
+                sql: "THIS IS INVALID;",
+            },
+            test_manifest()[2],
+        ];
+        assert_eq!(
+            apply_with(&mut db2, &bad_fresh, Some(&sink2), None)
+                .unwrap_err()
+                .code,
+            ErrorCode::StorageUnavailable
+        );
+        let ev2 = events2.lock().unwrap();
+        assert_eq!(ev2.len(), 1);
+        assert!(matches!(
+            ev2[0],
+            DiagnosticEvent::MigrationFailed {
+                from_version: 0,
+                to_version: 3,
+                failed_version: 2,
+                ..
+            }
+        ));
+
+        // 3. Existing v1 DB upgrade (1 -> 3): records MigrationStarted before progress callbacks,
+        //    then MigrationFinished after commit.
+        let (_dir3, mut db3) = open_db();
+        apply(&mut db3, &test_manifest()[..1]).unwrap();
+        let trace = Arc::new(Mutex::new(Vec::<String>::new()));
+        let trace_sink = trace.clone();
+        let sink3: DiagnosticSink = Arc::new(move |event| match event {
+            DiagnosticEvent::MigrationStarted {
+                from_version,
+                to_version,
+            } => trace_sink
+                .lock()
+                .unwrap()
+                .push(format!("started:{from_version}->{to_version}")),
+            DiagnosticEvent::MigrationFinished {
+                from_version,
+                to_version,
+                ..
+            } => trace_sink
+                .lock()
+                .unwrap()
+                .push(format!("finished:{from_version}->{to_version}")),
+            other => trace_sink.lock().unwrap().push(format!("other:{other:?}")),
+        });
+        let trace_progress = trace.clone();
+        apply_with(
+            &mut db3,
+            &test_manifest(),
+            Some(&sink3),
+            Some(&move |p| {
+                trace_progress.lock().unwrap().push(format!(
+                    "progress:{}->{}@{}",
+                    p.from_version, p.to_version, p.current_version
+                ));
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            *trace.lock().unwrap(),
+            vec![
+                "started:1->3",
+                "progress:1->3@2",
+                "progress:1->3@3",
+                "finished:1->3",
+            ]
+        );
+
+        // 4. Failing existing v1 DB upgrade (1 -> 3 failing at 3): emits MigrationStarted then
+        //    MigrationFailed with failed_version == 3, and leaves DB at user_version == 1.
+        let (_dir4, mut db4) = open_db();
+        apply(&mut db4, &test_manifest()[..1]).unwrap();
+        let (events4, sink4) = make_recorder();
+        let bad_upgrade = [
+            test_manifest()[0],
+            test_manifest()[1],
+            Migration {
+                version: 3,
+                description: "broken step 3",
+                required_tables: &[],
+                sql: "THIS IS INVALID;",
+            },
+        ];
+        assert_eq!(
+            apply_with(&mut db4, &bad_upgrade, Some(&sink4), None)
+                .unwrap_err()
+                .code,
+            ErrorCode::StorageUnavailable
+        );
+        let ev4 = events4.lock().unwrap();
+        assert_eq!(ev4.len(), 2);
+        assert_eq!(
+            ev4[0],
+            DiagnosticEvent::MigrationStarted {
+                from_version: 1,
+                to_version: 3,
+            }
+        );
+        assert!(matches!(
+            ev4[1],
+            DiagnosticEvent::MigrationFailed {
+                from_version: 1,
+                to_version: 3,
+                failed_version: 3,
+                ..
+            }
+        ));
+        let version_after: u32 = db4
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version_after, 1);
     }
 
     #[test]
@@ -3795,5 +4080,960 @@ mod tests {
             )
             .unwrap();
         assert_eq!(replied_count, 200);
+    }
+
+    fn split_sql_statements(sql: &str) -> Vec<&str> {
+        let bytes = sql.as_bytes();
+        let len = bytes.len();
+        let mut statements = Vec::new();
+        let mut start = 0usize;
+        let mut i = 0usize;
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut in_backtick = false;
+        let mut in_bracket = false;
+        let mut in_line_comment = false;
+        let mut in_block_comment = false;
+        let mut in_trigger_body = false;
+        let mut case_depth = 0usize;
+
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let mut word_buf = String::new();
+        let mut seen_create = false;
+        let mut is_trigger_stmt = false;
+
+        while i < len {
+            let b = bytes[i];
+            if in_line_comment {
+                if b == b'\n' {
+                    in_line_comment = false;
+                }
+                i += 1;
+                continue;
+            }
+            if in_block_comment {
+                if b == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
+                    in_block_comment = false;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if in_single {
+                if b == b'\'' {
+                    if i + 1 < len && bytes[i + 1] == b'\'' {
+                        i += 2;
+                    } else {
+                        in_single = false;
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if in_double {
+                if b == b'"' {
+                    if i + 1 < len && bytes[i + 1] == b'"' {
+                        i += 2;
+                    } else {
+                        in_double = false;
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if in_backtick {
+                if b == b'`' {
+                    if i + 1 < len && bytes[i + 1] == b'`' {
+                        i += 2;
+                    } else {
+                        in_backtick = false;
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if in_bracket {
+                if b == b']' {
+                    in_bracket = false;
+                }
+                i += 1;
+                continue;
+            }
+
+            if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+                in_line_comment = true;
+                i += 2;
+                continue;
+            }
+            if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                in_single = true;
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_double = true;
+                i += 1;
+                continue;
+            }
+            if b == b'`' {
+                in_backtick = true;
+                i += 1;
+                continue;
+            }
+            if b == b'[' {
+                in_bracket = true;
+                i += 1;
+                continue;
+            }
+
+            if is_ident(b) {
+                word_buf.clear();
+                while i < len && is_ident(bytes[i]) {
+                    word_buf.push((bytes[i] as char).to_ascii_uppercase());
+                    i += 1;
+                }
+                match word_buf.as_str() {
+                    "CREATE" if !in_trigger_body => seen_create = true,
+                    "TRIGGER" if seen_create && !in_trigger_body => is_trigger_stmt = true,
+                    "BEGIN" if is_trigger_stmt && !in_trigger_body => in_trigger_body = true,
+                    "CASE" if in_trigger_body => case_depth += 1,
+                    "END" if in_trigger_body => {
+                        if case_depth > 0 {
+                            case_depth -= 1;
+                        } else {
+                            in_trigger_body = false;
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+
+            if b == b';' && !in_trigger_body {
+                let slice = sql[start..=i].trim();
+                if !slice.is_empty() {
+                    statements.push(slice);
+                }
+                start = i + 1;
+                seen_create = false;
+                is_trigger_stmt = false;
+                case_depth = 0;
+            }
+            i += 1;
+        }
+        let tail = sql[start..].trim();
+        if !tail.is_empty() {
+            statements.push(tail);
+        }
+        statements
+    }
+
+    fn strip_leading_sql_comments(mut sql: &str) -> &str {
+        loop {
+            sql = sql.trim_start();
+            if let Some(rest) = sql.strip_prefix("--") {
+                sql = rest.split_once('\n').map_or("", |(_, after)| after);
+            } else if let Some(rest) = sql.strip_prefix("/*") {
+                sql = rest.split_once("*/").map_or("", |(_, after)| after);
+            } else {
+                return sql;
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum SqlTokenKind {
+        Word(String),
+        Ident(String),
+        Punct(char),
+        Other,
+    }
+
+    #[derive(Debug, Clone)]
+    struct SqlToken {
+        kind: SqlTokenKind,
+        start: usize,
+        end: usize,
+    }
+
+    fn tokenize_sql(sql: &str) -> Vec<SqlToken> {
+        let bytes = sql.as_bytes();
+        let len = bytes.len();
+        let mut tokens = Vec::new();
+        let mut i = 0usize;
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+
+        while i < len {
+            let b = bytes[i];
+            if b.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+                i += 2;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(len);
+                continue;
+            }
+            if b == b'\'' {
+                let start = i;
+                i += 1;
+                while i < len {
+                    if bytes[i] == b'\'' {
+                        if i + 1 < len && bytes[i + 1] == b'\'' {
+                            i += 2;
+                        } else {
+                            i += 1;
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                tokens.push(SqlToken {
+                    kind: SqlTokenKind::Other,
+                    start,
+                    end: i,
+                });
+                continue;
+            }
+            if b == b'"' || b == b'`' {
+                let quote = b;
+                let start = i;
+                i += 1;
+                let mut ident = String::new();
+                while i < len {
+                    if bytes[i] == quote {
+                        if i + 1 < len && bytes[i + 1] == quote {
+                            ident.push(quote as char);
+                            i += 2;
+                        } else {
+                            i += 1;
+                            break;
+                        }
+                    } else {
+                        ident.push(bytes[i] as char);
+                        i += 1;
+                    }
+                }
+                tokens.push(SqlToken {
+                    kind: SqlTokenKind::Ident(ident),
+                    start,
+                    end: i,
+                });
+                continue;
+            }
+            if b == b'[' {
+                let start = i;
+                i += 1;
+                let mut ident = String::new();
+                while i < len && bytes[i] != b']' {
+                    ident.push(bytes[i] as char);
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+                tokens.push(SqlToken {
+                    kind: SqlTokenKind::Ident(ident),
+                    start,
+                    end: i,
+                });
+                continue;
+            }
+            if is_ident(b) {
+                let start = i;
+                let mut word = String::new();
+                while i < len && is_ident(bytes[i]) {
+                    word.push(bytes[i] as char);
+                    i += 1;
+                }
+                tokens.push(SqlToken {
+                    kind: SqlTokenKind::Word(word),
+                    start,
+                    end: i,
+                });
+                continue;
+            }
+            let start = i;
+            i += 1;
+            tokens.push(SqlToken {
+                kind: SqlTokenKind::Punct(b as char),
+                start,
+                end: i,
+            });
+        }
+        tokens
+    }
+
+    fn is_dml_statement(tokens: &[SqlToken]) -> bool {
+        let Some(SqlTokenKind::Word(first)) = tokens.first().map(|t| &t.kind) else {
+            return false;
+        };
+        match first.to_ascii_uppercase().as_str() {
+            "UPDATE" | "DELETE" | "WITH" | "REPLACE" => true,
+            "INSERT" => tokens.iter().skip(1).any(
+                |t| matches!(&t.kind, SqlTokenKind::Word(w) if w.eq_ignore_ascii_case("SELECT")),
+            ),
+            _ => false,
+        }
+    }
+
+    fn extract_trigger_body<'a>(sql: &'a str, tokens: &[SqlToken]) -> Option<&'a str> {
+        let is_trigger = match (
+            tokens.first().map(|t| &t.kind),
+            tokens.get(1).map(|t| &t.kind),
+            tokens.get(2).map(|t| &t.kind),
+        ) {
+            (Some(SqlTokenKind::Word(a)), Some(SqlTokenKind::Word(b)), _)
+                if a.eq_ignore_ascii_case("CREATE") && b.eq_ignore_ascii_case("TRIGGER") =>
+            {
+                true
+            }
+            (
+                Some(SqlTokenKind::Word(a)),
+                Some(SqlTokenKind::Word(b)),
+                Some(SqlTokenKind::Word(c)),
+            ) if a.eq_ignore_ascii_case("CREATE")
+                && (b.eq_ignore_ascii_case("TEMP") || b.eq_ignore_ascii_case("TEMPORARY"))
+                && c.eq_ignore_ascii_case("TRIGGER") =>
+            {
+                true
+            }
+            _ => false,
+        };
+        if !is_trigger {
+            return None;
+        }
+        let mut begin_end = None;
+        let mut case_depth = 0usize;
+        for token in tokens {
+            let SqlTokenKind::Word(word) = &token.kind else {
+                continue;
+            };
+            if begin_end.is_none() {
+                if word.eq_ignore_ascii_case("BEGIN") {
+                    begin_end = Some(token.end);
+                }
+            } else if word.eq_ignore_ascii_case("CASE") {
+                case_depth += 1;
+            } else if word.eq_ignore_ascii_case("END") {
+                if case_depth > 0 {
+                    case_depth -= 1;
+                } else {
+                    return begin_end.map(|start| &sql[start..token.start]);
+                }
+            }
+        }
+        None
+    }
+
+    fn replace_trigger_row_refs(sql: &str) -> String {
+        let tokens = tokenize_sql(sql);
+        let mut out = String::with_capacity(sql.len());
+        let mut cursor = 0usize;
+        let mut i = 0usize;
+        while i + 2 < tokens.len() {
+            let prev_is_dot = i > 0 && matches!(tokens[i - 1].kind, SqlTokenKind::Punct('.'));
+            let is_row_ref = !prev_is_dot
+                && matches!(
+                    &tokens[i].kind,
+                    SqlTokenKind::Word(w)
+                        if w.eq_ignore_ascii_case("OLD") || w.eq_ignore_ascii_case("NEW")
+                )
+                && matches!(tokens[i + 1].kind, SqlTokenKind::Punct('.'))
+                && matches!(
+                    tokens[i + 2].kind,
+                    SqlTokenKind::Word(_) | SqlTokenKind::Ident(_)
+                );
+            if is_row_ref {
+                out.push_str(&sql[cursor..tokens[i].start]);
+                out.push_str("NULL");
+                cursor = tokens[i + 2].end;
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        out.push_str(&sql[cursor..]);
+        out
+    }
+
+    fn extract_table_aliases(tokens: &[SqlToken]) -> std::collections::HashMap<String, String> {
+        const CLAUSE_KEYWORDS: &[&str] = &[
+            "AS",
+            "CROSS",
+            "EXCEPT",
+            "FULL",
+            "GROUP",
+            "HAVING",
+            "INDEXED",
+            "INNER",
+            "INTERSECT",
+            "JOIN",
+            "LEFT",
+            "LIMIT",
+            "NATURAL",
+            "NOT",
+            "ON",
+            "ORDER",
+            "OUTER",
+            "RIGHT",
+            "SELECT",
+            "SET",
+            "UNION",
+            "USING",
+            "VALUES",
+            "WHERE",
+            "WINDOW",
+        ];
+
+        fn ident_lower(token: &SqlToken) -> Option<String> {
+            match &token.kind {
+                SqlTokenKind::Word(w) | SqlTokenKind::Ident(w) => Some(w.to_ascii_lowercase()),
+                _ => None,
+            }
+        }
+
+        fn parse_table_ref(
+            tokens: &[SqlToken],
+            mut idx: usize,
+            aliases: &mut std::collections::HashMap<String, String>,
+        ) -> usize {
+            let Some(mut table) = tokens.get(idx).and_then(ident_lower) else {
+                return idx;
+            };
+            // Skip table-valued functions like `json_each(...)`.
+            if matches!(
+                tokens.get(idx + 1).map(|t| &t.kind),
+                Some(SqlTokenKind::Punct('('))
+            ) {
+                return idx + 1;
+            }
+            // Handle optional `schema.table`.
+            if matches!(
+                tokens.get(idx + 1).map(|t| &t.kind),
+                Some(SqlTokenKind::Punct('.'))
+            ) && let Some(qualified_table) = tokens.get(idx + 2).and_then(ident_lower)
+            {
+                table = qualified_table;
+                idx += 3;
+            } else {
+                idx += 1;
+            }
+            aliases.insert(table.clone(), table.clone());
+
+            if matches!(
+                tokens.get(idx).map(|t| &t.kind),
+                Some(SqlTokenKind::Word(w)) if w.eq_ignore_ascii_case("AS")
+            ) {
+                if let Some(alias) = tokens.get(idx + 1).and_then(ident_lower) {
+                    aliases.insert(alias, table);
+                    return idx + 2;
+                }
+                return idx + 1;
+            }
+            if let Some(tok) = tokens.get(idx) {
+                let is_clause_keyword = matches!(
+                    &tok.kind,
+                    SqlTokenKind::Word(w)
+                        if CLAUSE_KEYWORDS.iter().any(|kw| w.eq_ignore_ascii_case(kw))
+                );
+                if !is_clause_keyword && let Some(alias) = ident_lower(tok) {
+                    aliases.insert(alias, table);
+                    return idx + 1;
+                }
+            }
+            idx
+        }
+
+        let mut aliases = std::collections::HashMap::new();
+        let mut i = 0usize;
+        while i < tokens.len() {
+            let SqlTokenKind::Word(word) = &tokens[i].kind else {
+                i += 1;
+                continue;
+            };
+            if word.eq_ignore_ascii_case("FROM") || word.eq_ignore_ascii_case("JOIN") {
+                let mut next = parse_table_ref(tokens, i + 1, &mut aliases);
+                if word.eq_ignore_ascii_case("FROM") {
+                    while matches!(
+                        tokens.get(next).map(|t| &t.kind),
+                        Some(SqlTokenKind::Punct(','))
+                    ) {
+                        next = parse_table_ref(tokens, next + 1, &mut aliases);
+                    }
+                }
+                i = next;
+                continue;
+            }
+            if word.eq_ignore_ascii_case("UPDATE") {
+                let mut target = i + 1;
+                if matches!(
+                    tokens.get(target).map(|t| &t.kind),
+                    Some(SqlTokenKind::Word(w)) if w.eq_ignore_ascii_case("OR")
+                ) {
+                    target += 2;
+                }
+                i = parse_table_ref(tokens, target, &mut aliases);
+                continue;
+            }
+            i += 1;
+        }
+        aliases
+    }
+
+    fn uses_broad_index(detail: &str, idx: &str) -> bool {
+        for prefix in ["USING INDEX ", "USING COVERING INDEX "] {
+            let needle = format!("{prefix}{idx}");
+            if let Some(pos) = detail.find(&needle) {
+                let after = &detail[pos + needle.len()..];
+                if after.is_empty() || after.starts_with(' ') || after.starts_with('(') {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn scanned_table_name(
+        detail: &str,
+        aliases: &std::collections::HashMap<String, String>,
+    ) -> Option<String> {
+        let rest = detail.strip_prefix("SCAN ")?;
+        if rest.starts_with("SUBQUERY")
+            || rest.starts_with("CONSTANT ROW")
+            || rest.starts_with("CO-ROUTINE")
+            || detail.contains("json_each")
+        {
+            return None;
+        }
+        let raw_ident = rest.split_whitespace().next()?;
+        let normalized = raw_ident
+            .trim_matches(|c| matches!(c, '"' | '`' | '[' | ']'))
+            .to_ascii_lowercase();
+        Some(aliases.get(&normalized).cloned().unwrap_or(normalized))
+    }
+
+    fn audit_single_dml_plan(
+        tx: &rusqlite::Transaction<'_>,
+        version: u32,
+        sql: &str,
+        explicitly_allowed: bool,
+    ) -> Result<(), String> {
+        const LARGE_TABLES: &[&str] = &[
+            "messages",
+            "message_bodies",
+            "message_parts",
+            "search_docs",
+            "search_fts",
+            "pop3_uidl_state",
+        ];
+        const BROAD_INDEXES: &[&str] = &[
+            "messages_by_account",
+            "messages_by_folder",
+            "messages_detected_category",
+            "messages_pending_rethread",
+            "messages_starred_unread",
+            "messages_by_sender",
+            "messages_by_sender_name",
+            "messages_by_sender_scope",
+            "messages_unread_by_sender",
+        ];
+
+        let tokens = tokenize_sql(sql);
+        if !is_dml_statement(&tokens) || explicitly_allowed {
+            return Ok(());
+        }
+        let aliases = extract_table_aliases(&tokens);
+        let touches_large_table = aliases
+            .values()
+            .any(|table| LARGE_TABLES.contains(&table.as_str()));
+        if !touches_large_table {
+            return Ok(());
+        }
+
+        let explain_sql = format!("EXPLAIN QUERY PLAN {sql}");
+        let mut stmt = tx
+            .prepare(&explain_sql)
+            .map_err(|e| format!("v{version}: EXPLAIN QUERY PLAN failed: {e}\nSQL:\n{sql}"))?;
+        let rows: Vec<(i64, i64, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(3)?)))
+            .map_err(|e| format!("v{version}: explain query_map failed: {e}"))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("v{version}: explain collect failed: {e}"))?;
+
+        let mut correlated_nodes = std::collections::HashSet::new();
+        for (id, parent, detail) in &rows {
+            if (detail.contains("CORRELATED ") && detail.contains("SUBQUERY"))
+                || correlated_nodes.contains(parent)
+            {
+                correlated_nodes.insert(*id);
+                if detail.contains("CORRELATED ") && detail.contains("SUBQUERY") {
+                    continue;
+                }
+                let is_large_scan = scanned_table_name(detail, &aliases)
+                    .is_some_and(|table| LARGE_TABLES.contains(&table.as_str()));
+                let is_broad_index = BROAD_INDEXES
+                    .iter()
+                    .any(|idx| uses_broad_index(detail, idx));
+                if is_large_scan || is_broad_index {
+                    let plan = rows
+                        .iter()
+                        .map(|(id, parent, d)| format!("  ({id}, parent={parent}) {d}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    return Err(format!(
+                        "migration v{version} contains a correlated large-table scan:\n  offending step: {detail}\nplan:\n{plan}\nSQL:\n{sql}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn audit_migration_dml_plans(
+        db: &mut Connection,
+        migrations: &[Migration],
+    ) -> Result<(), String> {
+        for migration in migrations {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| format!("v{}: failed to start tx: {e}", migration.version))?;
+            for raw_stmt in split_sql_statements(migration.sql) {
+                let trimmed = strip_leading_sql_comments(raw_stmt);
+                let explicitly_allowed = raw_stmt.contains("-- mailx-allow-correlated-scan:");
+                let tokens = tokenize_sql(trimmed);
+
+                if let Some(body) = extract_trigger_body(trimmed, &tokens) {
+                    for trigger_stmt in split_sql_statements(body) {
+                        let inner_allowed = explicitly_allowed
+                            || trigger_stmt.contains("-- mailx-allow-correlated-scan:");
+                        let normalized =
+                            replace_trigger_row_refs(strip_leading_sql_comments(trigger_stmt));
+                        audit_single_dml_plan(&tx, migration.version, &normalized, inner_allowed)?;
+                    }
+                } else {
+                    audit_single_dml_plan(&tx, migration.version, trimmed, explicitly_allowed)?;
+                }
+
+                tx.execute_batch(raw_stmt).map_err(|e| {
+                    format!(
+                        "v{}: execute_batch failed: {e}\nSQL:\n{raw_stmt}",
+                        migration.version
+                    )
+                })?;
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations(version, checksum) VALUES (?1, ?2)",
+                (migration.version, checksum(migration.sql)),
+            )
+            .map_err(|e| {
+                format!(
+                    "v{}: record schema_migrations failed: {e}",
+                    migration.version
+                )
+            })?;
+            tx.pragma_update(None, "user_version", migration.version)
+                .map_err(|e| format!("v{}: update user_version failed: {e}", migration.version))?;
+            tx.commit()
+                .map_err(|e| format!("v{}: commit failed: {e}", migration.version))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn production_migrations_dml_avoid_correlated_large_table_scans() {
+        let (_directory, mut db) = open_db();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
+        if let Err(report) = audit_migration_dml_plans(&mut db, MIGRATIONS) {
+            panic!("{report}");
+        }
+
+        // Negative control 1: verify the retired v0.9.7 O(N^2) correlated
+        // EXISTS backfill is rejected by the audit with the offending index.
+        let (_dir2, mut db2) = open_db();
+        db2.pragma_update(None, "foreign_keys", true).unwrap();
+        apply(&mut db2, &manifest_up_to(75)).unwrap();
+        let bad_0076 = [Migration {
+            version: 76,
+            description: "retired v0.9.7 correlated exists backfill",
+            required_tables: &["messages"],
+            sql: "
+                ALTER TABLE messages ADD COLUMN is_replied INTEGER NOT NULL DEFAULT 0 CHECK (is_replied IN (0, 1));
+                UPDATE messages
+                SET is_replied = 1
+                WHERE is_replied = 0
+                  AND COALESCE(message_id_header, '') <> ''
+                  AND EXISTS (
+                    SELECT 1 FROM messages sent
+                    JOIN folders sf ON sf.id = sent.folder_id
+                      AND sf.account_id = sent.account_id
+                      AND sf.mailbox_source_id = sent.mailbox_source_id
+                    WHERE sent.account_id = messages.account_id
+                      AND sent.remote_state = 'present'
+                      AND sf.role = 'sent'
+                      AND sent.in_reply_to = messages.message_id_header
+                  );
+            ",
+        }];
+        let err = audit_migration_dml_plans(&mut db2, &bad_0076)
+            .expect_err("retired v0.9.7 O(N^2) migration must be rejected");
+        assert!(
+            err.contains("messages_by_account"),
+            "expected audit failure to cite messages_by_account, got:\n{err}"
+        );
+
+        // Negative control 2: correlated EXISTS using USING COVERING INDEX on a
+        // broad index must also be rejected.
+        let (_dir3, mut db3) = open_db();
+        db3.pragma_update(None, "foreign_keys", true).unwrap();
+        apply(&mut db3, MIGRATIONS).unwrap();
+        let next_version = MIGRATIONS.last().unwrap().version + 1;
+        let bad_covering = [Migration {
+            version: next_version,
+            description: "correlated exists over covering broad index",
+            required_tables: &["messages"],
+            sql: "
+                UPDATE messages
+                SET is_replied = 1
+                WHERE is_replied = 0
+                  AND EXISTS (
+                    SELECT 1 FROM messages peer
+                    WHERE peer.account_id = messages.account_id
+                      AND peer.received_at > messages.received_at
+                  );
+            ",
+        }];
+        let err = audit_migration_dml_plans(&mut db3, &bad_covering)
+            .expect_err("correlated covering-index scan over broad index must be rejected");
+        assert!(
+            err.contains("USING COVERING INDEX "),
+            "expected audit failure to cite a USING COVERING INDEX broad scan, got:\n{err}"
+        );
+
+        // Positive control 1: correlated EXISTS scanning a small table (`folders`)
+        // from a DML statement on `messages` must not false-positive.
+        let (_dir4, mut db4) = open_db();
+        db4.pragma_update(None, "foreign_keys", true).unwrap();
+        apply(&mut db4, MIGRATIONS).unwrap();
+        let safe_small_table_exists = [Migration {
+            version: next_version,
+            description: "small-table correlated exists on folders",
+            required_tables: &["messages"],
+            sql: "
+                DELETE FROM messages
+                WHERE is_replied = 99
+                  AND EXISTS (
+                    SELECT 1 FROM folders f
+                    WHERE f.account_id = messages.account_id
+                      AND f.role = 'sent'
+                  );
+            ",
+        }];
+        if let Err(report) = audit_migration_dml_plans(&mut db4, &safe_small_table_exists) {
+            panic!("small-table correlated EXISTS should not false-positive:\n{report}");
+        }
+
+        // Positive control 2: trigger body with nested `CASE ... END;` must
+        // stay one statement and pass auditing without mis-splitting.
+        let trigger_sql = "
+            CREATE TRIGGER test_case_trigger AFTER UPDATE ON messages
+            BEGIN
+                UPDATE folders
+                SET unread_count = CASE
+                    WHEN new.is_read = 1 THEN 0
+                    ELSE 1
+                END
+                WHERE id = new.folder_id;
+            END;
+        ";
+        assert_eq!(split_sql_statements(trigger_sql).len(), 1);
+        let (_dir5, mut db5) = open_db();
+        db5.pragma_update(None, "foreign_keys", true).unwrap();
+        apply(&mut db5, MIGRATIONS).unwrap();
+        let trigger_migration = [Migration {
+            version: next_version,
+            description: "trigger containing CASE END",
+            required_tables: &["messages", "folders"],
+            sql: trigger_sql,
+        }];
+        if let Err(report) = audit_migration_dml_plans(&mut db5, &trigger_migration) {
+            panic!("trigger with CASE ... END should split and audit cleanly:\n{report}");
+        }
+    }
+
+    #[test]
+    fn large_mailbox_upgrade_completes_within_budget() {
+        let (_directory, mut db) = open_db();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
+        apply(&mut db, &manifest_up_to(60)).unwrap();
+
+        // Seed 20,000 inbox messages + 5,000 sent messages across 2 accounts,
+        // plus rows in `contact_aggregations` and `flag_changes` so populated
+        // table rebuilds (0066, 0076) and large-table migrations in 0061..=latest
+        // are all exercised within the budget.
+        {
+            let tx = db.transaction().unwrap();
+            tx.execute_batch(
+                "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+                 VALUES ('a1',1,'Work','me@example.test','src1','t','t'),
+                        ('a2',1,'Personal','me2@example.test','src2','t','t');
+                 INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,attributes,unread_count,total_count,synced_at)
+                 VALUES ('in1','a1','src1','INBOX','INBOX','inbox',1,'[]',0,0,'t'),
+                        ('sent1','a1','src1','Sent','Sent','sent',1,'[]',0,0,'t'),
+                        ('in2','a2','src2','INBOX','INBOX','inbox',1,'[]',0,0,'t'),
+                        ('sent2','a2','src2','Sent','Sent','sent',1,'[]',0,0,'t');
+                 INSERT INTO contact_aggregations(address,created_at)
+                 VALUES ('newsletter@news.test','t'),
+                        ('colleague@company.test','t');",
+            )
+            .unwrap();
+            let mut insert_msg = tx
+                .prepare(
+                    "INSERT INTO messages(id,account_id,mailbox_source_id,folder_id,uid_validity,uid,message_id_header,in_reply_to,subject,from_name,from_address,to_addresses,cc_addresses,reply_to_addresses,received_at,sent_at,size,is_read,is_flagged,flags,has_attachment,remote_state,updated_at)
+                     VALUES (?1,?2,?3,?4,1,?5,?6,?7,?8,'Sender',?9,'[]','[]','[]','2026-10-01T00:00:00.000Z',NULL,10,1,0,?10,0,'present','t')",
+                )
+                .unwrap();
+            for i in 0..20_000i64 {
+                let (acc, src, folder) = if i < 16_000 {
+                    ("a1", "src1", "in1")
+                } else {
+                    ("a2", "src2", "in2")
+                };
+                let (subj, from, flags) = if i % 200 == 0 {
+                    (
+                        "Your verification code is 123456",
+                        "noreply@auth.test",
+                        "[\"\\\\Seen\",\"\\\\Answered\"]",
+                    )
+                } else if i % 150 == 0 {
+                    (
+                        "Weekly digest newsletter",
+                        "newsletter@news.test",
+                        "[\"\\\\Seen\",\"$Forwarded\"]",
+                    )
+                } else {
+                    ("Project update", "colleague@company.test", "[\"\\\\Seen\"]")
+                };
+                insert_msg
+                    .execute(rusqlite::params![
+                        format!("in-{i}"),
+                        acc,
+                        src,
+                        folder,
+                        i + 1,
+                        format!("<in-{i}@example.test>"),
+                        Option::<String>::None,
+                        subj,
+                        from,
+                        flags,
+                    ])
+                    .unwrap();
+            }
+            for i in 0..5_000i64 {
+                let (acc, src, folder) = if i < 4_000 {
+                    ("a1", "src1", "sent1")
+                } else {
+                    ("a2", "src2", "sent2")
+                };
+                // 1,000 replies targeting a1's inbox messages that do not already carry \Answered.
+                let irt = (i < 1_000).then(|| format!("<in-{}@example.test>", i * 10 + 1));
+                insert_msg
+                    .execute(rusqlite::params![
+                        format!("sent-{i}"),
+                        acc,
+                        src,
+                        folder,
+                        i + 1,
+                        format!("<sent-{i}@example.test>"),
+                        irt,
+                        "Re: Project update",
+                        "me@example.test",
+                        "[\"\\\\Seen\"]",
+                    ])
+                    .unwrap();
+            }
+            drop(insert_msg);
+            tx.execute_batch(
+                "INSERT INTO flag_changes(message_id,flag,wanted,state,attempts,created_at,updated_at)
+                 VALUES ('in-0','seen',1,'pending',0,'t','t'),
+                        ('in-1','flagged',1,'local',1,'t','t');",
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        let started = std::time::Instant::now();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(15),
+            "upgrading 25,000 messages from v60 to latest exceeded 15s budget: {elapsed:?}"
+        );
+
+        let user_version: u32 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(user_version, MIGRATIONS.last().unwrap().version);
+
+        // `synchronous` must return to NORMAL (1) once the upgrade commits.
+        let synchronous: i64 = db
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 1);
+
+        // 20_000 / 200 = 100 \Answered inbox rows + 1_000 Sent In-Reply-To targets = 1_100.
+        let replied_count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM messages WHERE is_replied = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(replied_count, 1_100);
+
+        // 0..20_000 where i % 150 == 0 and i % 200 != 0 -> 134 - 34 = 100 forwarded rows.
+        let forwarded_count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM messages WHERE is_forwarded = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(forwarded_count, 100);
+
+        let contact_agg_count: i64 = db
+            .query_row("SELECT count(*) FROM contact_aggregations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(contact_agg_count, 2);
+
+        let flag_change_count: i64 = db
+            .query_row("SELECT count(*) FROM flag_changes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(flag_change_count, 2);
     }
 }

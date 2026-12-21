@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { StartupGate } from './startup-gate'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -78,5 +78,45 @@ describe('startup gate', () => {
     await waitFor(() => expect(client.retryStartup).toHaveBeenCalledTimes(1))
     expect(screen.getByText('无法读写本地数据，请检查可用空间与访问权限。')).toBeInTheDocument()
     expect(screen.queryByText('操作未完成，请重试。')).not.toBeInTheDocument()
+  })
+
+  it('shows a calm database upgrade hint only after migrating for 3 seconds', async () => {
+    vi.useFakeTimers()
+    try {
+      const client = testClient([], {
+        state: 'initializing',
+        revision: 2,
+        migration: { fromVersion: 74, toVersion: 77, currentVersion: 76 },
+      })
+      render(<StartupGate client={client} />)
+      await act(async () => { await Promise.resolve() })
+
+      const status = screen.getByRole('status', { name: '正在初始化本地数据' })
+      expect(status.textContent).toBe('')
+
+      await act(async () => { vi.advanceTimersByTime(2999) })
+      expect(status.textContent).toBe('')
+
+      await act(async () => { vi.advanceTimersByTime(1) })
+      expect(screen.getByText('正在升级本地数据（2/3）')).toBeInTheDocument()
+      expect(screen.getByText('本地邮件较多时可能需要一点时间，请勿关闭窗口。')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the loading screen text-free during normal startup without migration', async () => {
+    vi.useFakeTimers()
+    try {
+      const client = testClient([], { state: 'initializing', revision: 1 })
+      render(<StartupGate client={client} />)
+      await act(async () => { await Promise.resolve() })
+      await act(async () => { vi.advanceTimersByTime(3500) })
+
+      const status = screen.getByRole('status', { name: '正在初始化本地数据' })
+      expect(status.textContent).toBe('')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -363,6 +363,9 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
             .reason
             .filter(|value| is_known_deletion_give_back(value))
             .map(str::to_owned),
+        // `migration_started`, `migration_finished`, and `migration_failed`
+        // stay informational here so migration failures are not double-counted
+        // alongside the enclosing `startup_failure` record.
         _ => return None,
     };
     Some(detail)

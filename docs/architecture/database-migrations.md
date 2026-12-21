@@ -8,14 +8,14 @@
 
 本轮实现：
 
-- 不可变的编号 SQL、显式有序迁移清单、历史校验及逐步事务执行。
+- 不可变的编号 SQL、显式有序迁移清单、历史校验及整批单事务执行。
 - 已有 v1 数据库兼容，新数据库自动初始化，重复启动不重复执行迁移。
-- 桌面启动主动准备核心；前端和后端都以核心就绪为业务准入条件。
-- 简洁的 shadcn 启动中、失败和重试界面，以及必要的核心行为验证。
+- 桌面启动主动准备核心；前端和后端都以核心就绪为业务准入条件；跨版本迁移持续超过 3 秒时显示延迟升级提示，并将 `migration_started` / `migration_finished` / `migration_failed` 实时写入本地诊断日志。
+- CI 自动校验大表迁移 DML 执行计划（拦截关联大表扫描）与 2.5 万封合成邮件升级性能门禁。
 
-本轮暂缓：迁移前备份、备份恢复入口、完整历史升级和故障注入矩阵、损坏数据库修复、自动降级、迁移取消及进度百分比。邮件连接、同步、发送和 OAuth 授权不属于本方案的实现范围。
+本轮暂缓：迁移前离线文件快照、备份恢复入口、完整历史升级和故障注入矩阵、损坏数据库修复、自动降级与迁移取消。邮件连接、同步、发送和 OAuth 授权不属于本方案的实现范围。
 
-目录锁、checksum、拒绝更高版本数据库和事务原子性继续作为核心语义保留。逐步事务不等于整次升级回滚，也不替代未来的备份方案。
+目录锁、checksum、拒绝更高版本数据库和整批事务原子性继续作为核心语义保留。单事务整批回滚避免了升级中途失败或强关导致停留在中间版本、阻断旧版打开，也不引入启动期大库文件拷贝开销；仍不替代未来的完整备份恢复方案。
 
 ## 2. 参考与取舍
 
@@ -344,15 +344,19 @@ SELECT version, checksum FROM schema_migrations ORDER BY version;
 
 checksum 证明迁移文件与已记录历史一致，不代表已经检测出所有人为改表或数据库损坏。完整结构审计和健康检查不在本轮内。
 
-### 4.3 每步迁移
+### 4.3 整批原子迁移与性能红线
 
-每一步使用一个 `IMMEDIATE` 事务：执行 SQL → 写入该版本及 checksum → 更新 `user_version` → 提交。空库的第一步在同一事务内创建业务表和迁移表，再写入版本 1。
+同一次启动待执行的全部迁移（`applied + 1 ..= latest`）共用一个外层 `BEGIN IMMEDIATE` 事务：在事务内依次对每一步执行 SQL → 写入该版本及 checksum → 更新 `user_version`，全部完成后一次性 `COMMIT`；随后无论成功还是失败，均在 autocommit 状态下将 `synchronous` 恢复为稳态 `NORMAL`。空库初始化同样在单事务内完成。
 
-任一步失败，回滚该步的结构、数据、历史记录和版本更新，停止初始化。前面已提交的步骤保留；下次启动重新核对历史，再从尚未执行的步骤继续。这不承诺退回整个升级之前的版本。
+任一步失败或进程中途被强关，SQLite 会将整批未提交迁移的 DDL、DML、`schema_migrations` 行与 `user_version` 一并原子回滚到升级前的版本（不留中间态，也不在启动期做全库文件物理拷贝），避免旧版应用因版本号前进而报 `storageIncompatible`。
+
+对已有库（`applied > 0`）执行跨版本升级时，在开启迁移事务前即实时写入脱敏诊断事件 `migration_started`（含 `from_version`、`to_version`），提交后写入 `migration_finished`（含 `elapsed_ms`）；任意步骤失败（含空库 `from_version = 0` 初始化失败）或批次提交失败则写入 `migration_failed`（含 `failed_version`、`elapsed_ms`），确保强关或失败均可从诊断日志定位版本区间。
+
+**性能与架构红线**：阻塞启动的编号 SQL 迁移原则上只做 $O(1)$ 结构变更（建表、建索引、`ALTER TABLE ADD COLUMN ... DEFAULT ...`）和轻量配置表转换，禁止对 `messages`、`message_bodies`、`message_parts`、`search_docs`、`pop3_uidl_state` 等大表编写无索引关联扫描或耗时回填；历史邮件派生状态优先由 `StartupReady` 后的后台分批任务（如 `spawn_search_backfill`、`spawn_rethread_backfill`）或读取时按需惰性回填。`core/src/storage/migrations.rs` 单测自动对所有大表 DML 运行 `EXPLAIN QUERY PLAN` 巡检并跑 2.5 万封合成邮件升级基准测试。
 
 迁移 SQL 只负责该版本的结构或数据变更，不得自行 `BEGIN` / `COMMIT` / `ROLLBACK`，不得自行改写迁移历史和 `user_version`，也不得关闭外键、执行不能纳入该事务的 `VACUUM` 等操作。v1 创建历史表是兼容现有数据库的明确特例。迁移不读写 SecretStore、不访问网络；未来涉及秘密格式变化时另行设计跨存储协议。
 
-发布后只追加迁移，不修改旧 SQL。后续若改变持久化 journal 的结构，还必须兼容或迁移旧 journal 内容，不能只改业务表后让启动恢复无法读取已有意图。
+发布后只追加迁移，不修改旧 SQL（极端性能缺陷的语义等价重写须在 `verify_history` 保留已发布版本的原始校验和，如 `0076` 对 `v0.9.7` 原始校验和的兼容）。后续若改变持久化 journal 的结构，还必须兼容或迁移旧 journal 内容，不能只改业务表后让启动恢复无法读取已有意图。
 
 ### 4.4 非 SQL 的启动外迁
 
@@ -408,11 +412,17 @@ flowchart TD
 | `getStartupStatus()` | `app_get_startup_status`，无参数 | 返回当前快照，不触发初始化 |
 | `retryStartup()` | `app_retry_startup`，无参数 | 按状态允许启动一次重试，立即返回当前快照，不等待迁移完成 |
 
-快照采用互斥类型，`revision` 在当前宿主进程内每次状态转换单调递增：
+快照采用互斥类型，`revision` 在当前宿主进程内每次状态转换（含已有库跨版本迁移步进）单调递增：
 
 ```ts
+type StartupMigrationStatus = {
+  fromVersion: number;
+  toVersion: number;
+  currentVersion: number;
+};
+
 type StartupStatus =
-  | { state: "initializing"; revision: number }
+  | { state: "initializing"; revision: number; migration?: StartupMigrationStatus }
   | { state: "ready"; revision: number }
   | { state: "failed"; revision: number; error: AppError; canRetry: boolean };
 ```
@@ -423,7 +433,7 @@ type StartupStatus =
 
 前端启动边界先查询快照，只在 `Initializing` 时以约 500 ms 间隔继续查询，同时最多一个状态请求在途；达到 `Ready` 或 `Failed` 后停止。重试命令返回 `Initializing` 后恢复轮询；如果重试响应丢失，先重新查询快照，不盲目再次派发重试。查询传输失败显示通信错误并提供再次查询，不误报迁移失败或就绪。旧响应按 `revision` 丢弃；组件卸载使在途响应失效。WebView 刷新重新读快照，不能重新触发建库。本轮不增加依赖一次性事件的通知机制。
 
-`Ready` 前不挂载账号页面、不执行账号列表 effect；启动页由 shadcn 组件组成，不显示假进度。失败页展示固定脱敏原因、按 `canRetry` 显示重试操作，用户也可关闭窗口退出。界面不展示 SQL、原始错误堆栈、绝对路径、凭证或账号内容。普通浏览器的开发模式使用合成 mock，生产构建提示需要桌面应用；两者均不打开桌面数据库或访问真实凭据。
+`Ready` 前不挂载账号页面、不执行账号列表 effect；常规启动（及升级前 3 秒内）仅展示呼吸 Logo，不显示假进度；仅当已有库跨版本升级持续超过 3 秒时，Logo 下方才渐显步骤计数（如 `2/3`）与“请勿关闭窗口”提示。失败页展示固定脱敏原因、按 `canRetry` 显示重试操作，用户也可关闭窗口退出。界面不展示 SQL、原始错误堆栈、绝对路径、凭证或账号内容。普通浏览器的开发模式使用合成 mock，生产构建提示需要桌面应用；两者均不打开桌面数据库或访问真实凭据。
 
 当前同步、正文与预览下载、发送队列和本地 MCP 已接入宿主生命周期，均在本地核心准备完成后启动；数据库准备失败时不启动邮件任务或 MCP 服务。后续新增后台任务沿用同一准入条件。
 
@@ -436,7 +446,9 @@ type StartupStatus =
 | 新目录启动 | 自动按生产清单建库，核心就绪后才开放业务页面 |
 | 已有 v1 启动 | 使用保留的 v1 样本及合成账号，原 checksum、账号 ID、配置、凭证引用和待恢复 journal 保持兼容 |
 | 多步与重复启动 | 测试清单验证按序执行与重开不重复；生产清单只因实际结构变更追加版本 |
-| 失败步原子性 | 一例中途失败证明该步 SQL、历史行和 `user_version` 同时回滚，之前步骤保留，后续步骤不执行 |
+| 整批升级原子性 | 一例中途失败证明待执行整批迁移的 SQL、历史行和 `user_version` 一并回滚至升级前版本，且 `synchronous` 恢复为 `NORMAL` |
+| 慢迁移门禁 | 所有生产迁移对大表的 DML 通过 `EXPLAIN QUERY PLAN` 巡检（拒绝退化的 `v0.9.7` 关联查询样本），且 2.5 万封合成邮件跨版本升级在预算内完成 |
+| 迁移诊断与提示 | 已有库升级实时记录 `migration_started` / `migration_finished`（失败记 `migration_failed`），前端超过 3 秒才展示升级提示 |
 | 历史拒绝 | 现有 checksum / 更高版本保护继续通过，并检查历史缺项或两处版本不一致时不会继续迁移 |
 | 启动准入 | 可控的慢初始化和失败状态下，账号组件未挂载，直接业务 IPC 也不能调用服务；成功后才可用 |
 | 重试与刷新 | 并发点击只有一个任务；状态查询保持响应，异常可进入 Failed，WebView 刷新不重复初始化 |

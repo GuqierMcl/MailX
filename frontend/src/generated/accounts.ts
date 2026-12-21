@@ -8,7 +8,9 @@ export type AppError = { code: ErrorCode, message: string, field: string | null,
  */
 affectedCount?: number, };
 
-export type StartupStatus = { "state": "initializing", revision: number, } | { "state": "ready", revision: number, } | { "state": "failed", revision: number, error: AppError, canRetry: boolean, };
+export type StartupMigrationStatus = { fromVersion: number, toVersion: number, currentVersion: number, };
+
+export type StartupStatus = { "state": "initializing", revision: number, migration?: StartupMigrationStatus, } | { "state": "ready", revision: number, } | { "state": "failed", revision: number, error: AppError, canRetry: boolean, };
 
 export type ApiSuccess<T> = { ok: true, data: T, requestId: string, };
 

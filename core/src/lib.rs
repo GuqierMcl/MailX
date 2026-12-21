@@ -192,7 +192,8 @@ pub use settings::{
     ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle, TranslationProviderId,
     TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
-pub use startup::StartupStatus;
+pub use startup::{StartupMigrationStatus, StartupStatus};
+pub use storage::MigrationProgress;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{
     AccountSyncState, FlagWriteBack, FolderSyncPhase, FolderSyncState, MessagesDeleted,

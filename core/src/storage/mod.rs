@@ -43,6 +43,7 @@ pub(crate) use flag_changes::{
 };
 pub(crate) mod messages;
 mod migrations;
+pub use migrations::MigrationProgress;
 pub(crate) use migrations::with_durable_synchronous_mut;
 pub(crate) mod moves;
 pub(crate) mod offline;
@@ -150,7 +151,16 @@ impl Storage {
         })
     }
 
+    #[cfg(test)]
     pub fn open(directory: &Path) -> Result<Self, AppError> {
+        Self::open_with(directory, None, None)
+    }
+
+    pub(crate) fn open_with(
+        directory: &Path,
+        diagnostics: Option<crate::diagnostics::DiagnosticSink>,
+        on_migration_progress: Option<&dyn Fn(migrations::MigrationProgress)>,
+    ) -> Result<Self, AppError> {
         std::fs::create_dir_all(directory)
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
         let lock = OpenOptions::new()
@@ -176,12 +186,19 @@ impl Storage {
         let mut db = Connection::open(directory.join("mailx.sqlite3"))?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        migrations::apply(&mut db, migrations::MIGRATIONS)?;
+        migrations::apply_with(
+            &mut db,
+            migrations::MIGRATIONS,
+            diagnostics.as_ref(),
+            on_migration_progress,
+        )?;
         let blobs = bodies::BlobStore::open(directory)?;
+        let shared_diagnostics = crate::diagnostics::SharedDiagnosticSink::default();
+        shared_diagnostics.set(diagnostics);
         let mut storage = Self {
             db,
             blobs,
-            diagnostics: crate::diagnostics::SharedDiagnosticSink::default(),
+            diagnostics: shared_diagnostics,
             startup_diagnostics: Vec::new(),
             reported_local_body_anomalies: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashSet::new(),
