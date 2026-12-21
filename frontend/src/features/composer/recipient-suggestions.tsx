@@ -44,19 +44,30 @@ type SuggestionListProps = {
 export function SuggestionList({ id, anchor, items, active, query, optionId, onHover, onPick }: SuggestionListProps) {
   const [style, setStyle] = useState<CSSProperties | null>(null)
   const list = useRef<HTMLDivElement>(null)
+  // Inside a modal Dialog, portal into the dialog popup itself so Base UI's
+  // modal overlay and outside-press dismissal never block clicking a suggestion.
+  const dialogRoot = anchor?.closest<HTMLElement>('[data-slot="dialog-content"]') ?? null
 
   useLayoutEffect(() => {
     if (!anchor) return
     const place = () => {
       const rect = anchor.getBoundingClientRect()
-      // The anchor is the row's text area; the row's own padding sits below it.
-      const top = rect.bottom + 8
-      setStyle({ top, left: rect.left, width: Math.min(Math.max(rect.width, 240), 360), maxHeight: Math.max(window.innerHeight - top - 8, 96) })
+      const width = Math.min(Math.max(rect.width, 240), 360)
+      if (dialogRoot) {
+        const rootRect = dialogRoot.getBoundingClientRect()
+        const top = rect.bottom - rootRect.top + dialogRoot.scrollTop + 8
+        const left = rect.left - rootRect.left + dialogRoot.scrollLeft
+        setStyle({ top, left, width, maxHeight: Math.max(window.innerHeight - rect.bottom - 16, 96) })
+      } else {
+        // The anchor is the row's text area; the row's own padding sits below it.
+        const top = rect.bottom + 8
+        setStyle({ top, left: rect.left, width, maxHeight: Math.max(window.innerHeight - top - 8, 96) })
+      }
     }
     place()
     window.addEventListener('resize', place)
     return () => window.removeEventListener('resize', place)
-  }, [anchor, items.length])
+  }, [anchor, dialogRoot, items.length])
 
   useEffect(() => {
     list.current?.querySelector(`[id="${CSS.escape(optionId(active))}"]`)?.scrollIntoView?.({ block: 'nearest' })
@@ -71,7 +82,10 @@ export function SuggestionList({ id, anchor, items, active, query, optionId, onH
       data-slot="recipient-suggestions"
       style={style}
       onPointerDown={(event) => event.preventDefault()}
-      className="fixed z-50 animate-in overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 fade-in-0 motion-reduce:animate-none"
+      className={cn(
+        dialogRoot ? 'absolute z-50' : 'fixed z-50',
+        'animate-in overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 fade-in-0 motion-reduce:animate-none',
+      )}
     >
       {items.map((item, index) => (
         <Option key={item.groupId ?? item.address} id={optionId(index)} selected={index === active} onHover={() => onHover(index)} onPick={() => onPick(item)}>
@@ -91,7 +105,7 @@ export function SuggestionList({ id, anchor, items, active, query, optionId, onH
         </Option>
       ))}
     </div>,
-    document.body,
+    dialogRoot ?? document.body,
   )
 }
 

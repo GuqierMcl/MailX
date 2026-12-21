@@ -4063,6 +4063,7 @@ async fn edit_as_new_skips_default_template_and_signature_but_honours_explicit_o
             staged_images: vec![],
             kept_attachments: None,
             staged_attachments: vec![],
+            ..Default::default()
         })
         .unwrap();
     let template_id = templates.templates[0].id.clone();

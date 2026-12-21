@@ -316,6 +316,10 @@ frontend/src/features/startup/
 
 `0077_reply_dismissals.sql` 新建仅本机使用的 `message_reply_dismissals` 表，主键为 `(account_id, mailbox_source_id, archive_key)`（身份键同 `message_archives` / `message_snoozes`，优先 `m:<Message-ID>`，缺失时 `i:<id>`），随账号级联删除，记录用户在「此刻 → 等你回复」中标记为“无需回复”的邮件。该表不改动邮件服务器状态，升级无历史回填；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 邮件模板预设收件人
+
+`0078_template_recipients.sql` 为 `templates` 增加 `to_addresses`、`cc_addresses`、`bcc_addresses`（均为 `TEXT NOT NULL DEFAULT '[]'`，JSON 编码的 `MailAddress[]`），为 `drafts` 增加 `template_recipients`（`TEXT NOT NULL DEFAULT '{}'`，JSON 编码的 `DraftTemplateRecipients`，记录当前套用模板实际新写入各栏的小写邮箱地址，用于切换/清除模板时精准替换模板带入的地址，以及在未改动新草稿中区分模板预设收件人与用户手动添加的收件人）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

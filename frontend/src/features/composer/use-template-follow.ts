@@ -52,6 +52,7 @@ export function useTemplateFollow(
   identities?: readonly SenderIdentity[],
 ) {
   const fields = editor.fields
+  const templateId = editor.templateStamp.templateId
   const senderKey = fields ? JSON.stringify([fields.accountId, fields.senderAddress?.toLowerCase() ?? null]) : null
   const toKey = fields ? JSON.stringify(toMailAddresses(fields.to).map((item) => [item.name ?? null, item.address.toLowerCase()])) : null
 
@@ -66,7 +67,7 @@ export function useTemplateFollow(
     identitiesRef.current = identities
   })
 
-  const seen = useRef<{ sender: string; to: string } | null>(null)
+  const seen = useRef<{ sender: string; to: string; templateId: string | null } | null>(null)
   const pending = useRef<Changed>({ sender: false, to: false })
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -109,14 +110,16 @@ export function useTemplateFollow(
   useEffect(() => {
     if (senderKey === null || toKey === null) return
     const before = seen.current
-    seen.current = { sender: senderKey, to: toKey }
+    seen.current = { sender: senderKey, to: toKey, templateId }
     if (!before) return
     const sender = before.sender !== senderKey
-    const to = before.to !== toKey
+    // A `to` change arriving alongside a template switch came from the template's
+    // own preset recipients (already filled by the core), not from user typing.
+    const to = before.to !== toKey && before.templateId === templateId
     if (!sender && !to) return
     pending.current = { sender: pending.current.sender || sender, to: pending.current.to || to }
     schedule()
-  }, [schedule, senderKey, toKey])
+  }, [schedule, senderKey, templateId, toKey])
 
   // The template list arrived after a change was noticed.
   useEffect(() => {
