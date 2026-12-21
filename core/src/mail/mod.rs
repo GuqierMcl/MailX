@@ -1262,6 +1262,9 @@ pub struct SelectedEmail {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub tag_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_address: Option<String>,
 }
 
 /// The first messages of a list query, in list order; `truncated` says more

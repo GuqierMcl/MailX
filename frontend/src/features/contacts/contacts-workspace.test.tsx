@@ -258,4 +258,53 @@ describe('Contacts workspace', () => {
     await userEvent.click(await screen.findByRole('button', { name: /季度报价单/ }))
     expect(onOpenEmail).toHaveBeenCalledWith(corrEmail, { address: 'zhang@corp.test', name: '张总', returnLabel: '张总' })
   })
+
+  it('shows right-pane selection summary, supports batch compose, Ctrl+A, and removing from active group', async () => {
+    const client = testClient([exampleAccount()])
+    const onComposeToGroup = vi.fn()
+    const g1 = { id: 'g-1', bookId: 'local-default', name: '项目组', sortOrder: 0, memberContactIds: ['c-1', 'c-2'], memberCount: 2, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' }
+    const c1 = contact({ id: 'c-1', displayName: '张总', emails: [{ address: 'zhang@corp.test', label: '', isPrimary: true }], groupIds: ['g-1'] })
+    const c2 = contact({ id: 'c-2', displayName: '李经理', emails: [{ address: 'li@corp.test', label: '', isPrimary: true }], groupIds: ['g-1'] })
+    client.listContacts.mockResolvedValue([c1, c2])
+    client.listContactGroups.mockResolvedValue([g1])
+    client.upsertContactGroup.mockResolvedValue({ ...g1, memberContactIds: ['c-2'], memberCount: 1 })
+    const user = userEvent.setup()
+
+    render(<><Toaster /><ContactsWorkspace client={client} onComposeToGroup={onComposeToGroup} /></>)
+    const list = await screen.findByRole('list', { name: '联系人列表' })
+    await within(list).findByText('张总')
+
+    // Filter by group "项目组".
+    await user.click(screen.getByRole('button', { name: '筛选分组' }))
+    const popover = document.querySelector<HTMLElement>('[data-slot="popover-content"]')!
+    await user.click(within(popover).getByRole('button', { name: /^项目组/ }))
+
+    // Enter multi-select -> right pane switches to SelectionSummary; Ctrl+A selects all visible contacts.
+    await user.click(screen.getAllByRole('button', { name: '选择' })[0])
+    const detail = within(screen.getByRole('region', { name: '联系人详情' }))
+    expect(detail.getByText('点选联系人')).toBeInTheDocument()
+
+    await user.keyboard('{Control>}a{/Control}')
+    expect(await detail.findByText('已选 2 位')).toBeInTheDocument()
+
+    // Click "给所选联系人写信" inside the right-pane SelectionSummary.
+    await user.click(detail.getByRole('button', { name: '给所选联系人写信' }))
+    expect(onComposeToGroup).toHaveBeenCalledWith([
+      { name: '张总', address: 'zhang@corp.test' },
+      { name: '李经理', address: 'li@corp.test' },
+    ])
+
+    // Uncheck c2, then remove c1 from active group "项目组".
+    await user.click(within(screen.getByRole('list', { name: '联系人列表' })).getByText('李经理'))
+    expect(detail.getByText('已选 1 位')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '从「项目组」移出' }))
+    await user.click(await screen.findByRole('menuitem', { name: '从「项目组」移出' }))
+
+    await waitFor(() => expect(client.upsertContactGroup).toHaveBeenCalledWith({
+      id: 'g-1',
+      name: '项目组',
+      memberContactIds: ['c-2'],
+    }))
+    expect(await screen.findByText('已从「项目组」移出')).toBeInTheDocument()
+  })
 })

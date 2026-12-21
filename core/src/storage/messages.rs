@@ -2406,20 +2406,21 @@ const SELECTED_COLUMNS: &str = concat!(
     ", m.received_at, m.is_read, m.is_flagged, ",
     archived_sql!(),
     ", 0, ",
-    snoozed_sql!()
+    snoozed_sql!(),
+    ", m.from_address"
 );
 const AWAKENED_SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
-    ", CASE WHEN s.awakened_at > m.received_at THEN s.awakened_at ELSE m.received_at END, m.is_read, m.is_flagged, 0, 0, 0"
+    ", CASE WHEN s.awakened_at > m.received_at THEN s.awakened_at ELSE m.received_at END, m.is_read, m.is_flagged, 0, 0, 0, m.from_address"
 );
 const SNOOZED_SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
-    ", s.snoozed_until, m.is_read, m.is_flagged, 0, 0, 1"
+    ", s.snoozed_until, m.is_read, m.is_flagged, 0, 0, 1, m.from_address"
 );
 const LOCAL_SELECTED_COLUMNS: &str =
-    "'local-sent:' || o.id, o.account_id, f.id, o.accepted_at, 1, 0, 0, 1, 0";
+    "'local-sent:' || o.id, o.account_id, f.id, o.accepted_at, 1, 0, 0, 1, 0, NULL";
 /// Messages on their way to another folder of the same account (see
 /// `storage::moves`), joined to the folder they are moving to: lists show them
 /// there while the messages row still names the source. Pair with
@@ -2578,6 +2579,10 @@ fn selected_row(row: &Row<'_>) -> rusqlite::Result<SelectedEmail> {
         local_only: row.get(7)?,
         snoozed: row.get::<_, bool>(8)?.then_some(true),
         tag_ids: Vec::new(),
+        sender_address: row
+            .get::<_, Option<String>>(9)?
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()),
     })
 }
 
