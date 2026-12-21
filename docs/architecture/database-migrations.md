@@ -310,7 +310,7 @@ frontend/src/features/startup/
 
 ### 邮件已回复与已转发状态标记
 
-`0076_message_response_flags.sql` 为 `messages` 增加 `is_replied INTEGER NOT NULL DEFAULT 0 CHECK (is_replied IN (0, 1))` 与 `is_forwarded INTEGER NOT NULL DEFAULT 0 CHECK (is_forwarded IN (0, 1))`，并用已缓存的 `messages.flags`（`\Answered`、`$Forwarded` / `Forwarded`）以及同账号已发送文件夹中 `in_reply_to` 匹配的记录一次性回填历史状态；同时重建 `flag_changes` 表保留既有待写回记录，并将 `flag` 约束扩展为 `('seen', 'flagged', 'answered', 'forwarded')`，用于发信送达后向服务器异步写回 `\Answered` / `$Forwarded` 或 MAPI 扩展属性（服务器不支持时静默降级为 `local` 保留在本机）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+`0076_message_response_flags.sql` 为 `messages` 增加 `is_replied INTEGER NOT NULL DEFAULT 0 CHECK (is_replied IN (0, 1))` 与 `is_forwarded INTEGER NOT NULL DEFAULT 0 CHECK (is_forwarded IN (0, 1))`，并用已缓存的 `messages.flags`（`\Answered`、`$Forwarded` / `Forwarded`）以及同账号已发送文件夹中 `in_reply_to` 匹配的记录一次性回填历史状态；其中已发送 `in_reply_to` 回填以 `folders(role = 'sent')` 驱动 `messages_by_folder` 再按 `messages_by_message_id` 定位目标邮件，避免在大缓存邮箱上触发全表关联扫描；`verify_history` 同时接受优化后的 SQL 校验和与 `v0.9.7` 首发的原始 `0076` 校验和，使已完成 `v0.9.7` 迁移与停留在 `0075` 待继续迁移的数据库均可直接打开。同时重建 `flag_changes` 表保留既有待写回记录，并将 `flag` 约束扩展为 `('seen', 'flagged', 'answered', 'forwarded')`，用于发信送达后向服务器异步写回 `\Answered` / `$Forwarded` 或 MAPI 扩展属性（服务器不支持时静默降级为 `local` 保留在本机）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
 ### 「等你回复」的本机忽略标记
 
