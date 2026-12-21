@@ -194,7 +194,7 @@ export function AddressChip({
             {label}
           </span>
           {!label.includes(trimmedAddress) && (
-            <span className="ml-1.5 max-w-full shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+            <span className="ml-1.5 max-w-[calc(100%-0.375rem)] shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
               {trimmedAddress}
             </span>
           )}
@@ -206,7 +206,7 @@ export function AddressChip({
             <span className="min-w-0 truncate font-bold text-foreground">
               {name}
             </span>
-            <span className="ml-1.5 max-w-full shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+            <span className="ml-1.5 max-w-[calc(100%-0.375rem)] shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
               {trimmedAddress}
             </span>
           </>
@@ -239,8 +239,10 @@ export function AddressChip({
         aria-label={title || trimmedAddress}
         title={title || undefined}
         className={cn(
+          // Compensate `max-w` for `px-1.5 -mx-1.5` (0.75rem total) so border-box sizing
+          // does not shrink the sender name by 12px when the wrapper fits max-content width.
           variant === 'sender'
-            ? 'group/address inline-flex max-w-full min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
+            ? 'group/address inline-flex max-w-[calc(100%+0.75rem)] min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
             : 'inline cursor-pointer rounded px-1 py-0.5 -mx-1 -my-0.5 text-left text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:bg-blue-500/8 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12 data-popup-open:underline dark:text-blue-400 dark:decoration-blue-400/70',
           className,
         )}
