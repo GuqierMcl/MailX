@@ -131,6 +131,29 @@ describe('on-demand body queries', () => {
     const { result } = renderHook(() => useEmailBody(client, null, [account], { [account.id]: state }), { wrapper })
     expect(result.current.email).toBeNull()
     expect(client.getEmail).not.toHaveBeenCalled()
+    expect(client.warmBodySession).not.toHaveBeenCalled()
+  })
+
+  it('hints a connection warm-up only once the opened body is ready, never for a local copy', async () => {
+    const { client, wrapper } = setup()
+    const download = deferred<EmailDetail>()
+    client.fetchBody.mockReturnValue(download.promise)
+    const { result, rerender } = renderHook(({ id }) => useEmailBody(client, { id, accountId: account.id }, [account], { [account.id]: state }), { wrapper, initialProps: { id: 'one' } })
+    await waitFor(() => expect(client.fetchBody).toHaveBeenCalledTimes(1))
+    // A missing body is downloaded, not warmed.
+    expect(client.warmBodySession).not.toHaveBeenCalled()
+    await act(async () => { download.resolve(mail('one', true)) })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('ready'))
+    await waitFor(() => expect(client.warmBodySession).toHaveBeenCalledWith('one'))
+
+    client.warmBodySession.mockClear()
+    client.getEmail.mockImplementation(async (id) => {
+      const local = mail(id, true)
+      return { ...local, summary: { ...local.summary, localOnly: true } }
+    })
+    rerender({ id: 'local-sent:copy' })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('local-sent:copy'))
+    expect(client.warmBodySession).not.toHaveBeenCalled()
   })
 
   it('keeps failed body attempts locked during cooldown and retries transient failures after it', async () => {

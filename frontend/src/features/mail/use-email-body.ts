@@ -196,6 +196,15 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
       (state === 'missing' || state === 'fetching' || retryableFailure)) download()
   }, [attempts, detail.data, pending, flightKey, download])
 
+  // Reading a message hints that one next to it comes next. The core opens a
+  // mail connection ahead of time only when a neighbour still needs its body
+  // and no connection is open yet; the hint never downloads anything.
+  const warmable = Boolean(id && identity && detail.data?.summary.id === id &&
+    detail.data.summary.bodyState === 'ready' && !detail.data.summary.localOnly)
+  useEffect(() => {
+    if (warmable) void client.warmBodySession(id).catch(() => undefined)
+  }, [client, id, warmable])
+
   // The message is the single source for what the reader shows, flags included:
   // the core returns the same read, starred and waiting-change values the list
   // gets. A change made elsewhere reaches it through `refreshOpened`.

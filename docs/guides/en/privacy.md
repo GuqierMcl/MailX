@@ -20,7 +20,7 @@ Verification codes are recognized locally. Automatically copying incoming codes 
 
 | Connection | When | What is sent |
 | --- | --- | --- |
-| Your mail provider | Signing in, receiving and sending mail, and downloading recent inbox messages if enabled | Your sign-in details and your mail |
+| Your mail provider | Signing in, receiving and sending mail, downloading recent inbox messages if enabled, and connecting ahead of time when you point at a message that is not downloaded yet or read a message (sign-in only, no mail is downloaded) | Your sign-in details and your mail |
 | Microsoft sign-in and mail service | Adding an Outlook or Microsoft 365 account, staying signed in, and syncing or sending mail | Sign-in details and your mail (directly over encrypted HTTPS to Microsoft's sign-in and mail service; your password is typed only in the browser) |
 | GitHub or CNB | Checking for and downloading updates at launch and while running (GitHub by default, or CNB if selected under Settings → About; falls back to the other source if unreachable; automatic download can be turned off); and running a connectivity check to GitHub only when you click the test button in Settings → Network or Settings → Sync & Backup | No mail content or account data |
 | A translation service | After you agree to and use translation | The subject and text of the message |

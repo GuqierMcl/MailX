@@ -114,6 +114,7 @@ type EmailPage = {
 | --- | --- | --- |
 | `fetchBody(emailId, options?)` | `emails_fetch_body`，`{ emailId, force?: boolean }` | 最新 `EmailDetail`；`force: true` 时仅对支持按需正文的远端关联邮件（IMAP / EWS）重新向服务器拉取原文，若已有本机 `ready` 正文则重拉失败时保持本机正文不变，仅在本次返回 DTO 上附带瞬时 `bodyFailure` |
 | `requestPreviews(emailIds)` | `emails_request_previews`，`{ emailIds: string[] }`（仅 main 窗口） | null；立即返回，结果经 `mailx://email-previews` 推送 |
+| `warmBodySession(emailId)` | `emails_warm_body_session`，`{ emailId }`（仅 main 窗口） | null；立即返回。只是提示核心提前建立 IMAP 正文连接，从不下载正文；该邮件及其同目录前后邻居都不缺正文、账号已有空闲连接或下载、非 IMAP 账号或 ID 无效时忽略，不返回错误详情。见[按需正文](../architecture/mail-sync.md#已实现按需正文) |
 | `onEmailPreviews(listener)` | `mailx://email-previews`，`{ items: [{ emailId, preview, previewState }] }` | 取消监听函数 |
 | `onInboxBodiesCached(listener)`（桌面可选） | `mailx://inbox-bodies-cached`，`string[]`（仅 main 窗口） | 取消监听函数；正文已写入本机缓存的邮件 ID，用于刷新列表和详情 |
 | `prepareBody(emailId, loadRemoteImages?, translation?)` | `emails_prepare_body`，`{ emailId, loadRemoteImages?: boolean, translation?: string }`；`translation` 是译文的目标语言，见[邮件翻译](#邮件翻译主窗口) | `{ documentToken }` |

@@ -497,6 +497,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     getConversation: vi.fn<MailxClient['getConversation']>().mockRejectedValue(new Error('not found')),
     fetchBody: vi.fn<MailxClient['fetchBody']>().mockRejectedValue(new Error('unavailable')),
     requestPreviews: vi.fn<MailxClient['requestPreviews']>().mockResolvedValue(undefined),
+    warmBodySession: vi.fn<MailxClient['warmBodySession']>().mockResolvedValue(undefined),
     onEmailPreviews: vi.fn<MailxClient['onEmailPreviews']>().mockReturnValue(() => undefined),
     prepareBody: vi.fn<MailxClient['prepareBody']>().mockResolvedValue({ documentToken: 'test-document' }),
     releaseBody: vi.fn<MailxClient['releaseBody']>().mockResolvedValue(undefined),

@@ -1812,6 +1812,13 @@ impl MailxCore {
         self.bodies.prefetch_neighbors(email_id, on_cached);
     }
 
+    /// Opens an IMAP body connection ahead of a likely download, when this
+    /// message or one next to it still needs its body and the account has no
+    /// usable connection yet. Returns at once; downloads nothing.
+    pub fn warm_body_session(&self, email_id: String) {
+        self.bodies.warm_session(email_id);
+    }
+
     /// Blocking variant of [`Self::fetch_body`] for the shared tool layer,
     /// whose calls are synchronous and run on blocking threads.
     pub(crate) fn fetch_body_blocking(

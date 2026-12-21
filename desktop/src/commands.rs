@@ -95,6 +95,7 @@ desktop_rpc_commands!(
     emails_get_conversation,
     emails_fetch_body,
     emails_request_previews,
+    emails_warm_body_session,
     emails_set_flag,
     emails_delete,
     emails_undo_delete,

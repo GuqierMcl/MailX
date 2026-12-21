@@ -254,7 +254,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "folders_rename_local",
     "folders_delete_local",
     "local_import_undo",
-    // emails (26)
+    // emails (27)
     "emails_list",
     "emails_save_to_local",
     "emails_overview",
@@ -263,6 +263,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_fetch_body",
     "emails_verification_code_status",
     "emails_request_previews",
+    "emails_warm_body_session",
     "emails_set_flag",
     "emails_delete",
     "emails_undo_delete",
@@ -530,6 +531,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_fetch_body"
         | "emails_verification_code_status"
         | "emails_request_previews"
+        | "emails_warm_body_session"
         | "emails_set_flag"
         | "emails_delete"
         | "emails_undo_delete"
