@@ -5,6 +5,8 @@
 //! handles before executing blocking or async work, and serve untrusted email
 //! HTML strictly through the isolated binary body protocol.
 
+#[cfg(target_os = "android")]
+mod android;
 mod body_protocol;
 mod commands;
 mod secrets;
@@ -173,7 +175,7 @@ fn host_slot() -> &'static Mutex<Option<MobileHost>> {
     HOST.get_or_init(|| Mutex::new(None))
 }
 
-fn clone_handles() -> Result<HostHandles, AppError> {
+pub(crate) fn clone_handles() -> Result<HostHandles, AppError> {
     let guard = host_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -212,12 +214,15 @@ fn into_raw_c_string(text: String) -> *mut c_char {
     }
 }
 
-fn api_result_json<T: Serialize>(result: Result<T, AppError>) -> *mut c_char {
+pub(crate) fn api_result_string<T: Serialize>(result: Result<T, AppError>) -> String {
     let envelope = ApiResult::from_result(result, Uuid::new_v4().to_string());
-    let json = serde_json::to_string(&envelope).unwrap_or_else(|_| {
+    serde_json::to_string(&envelope).unwrap_or_else(|_| {
         r#"{"ok":false,"error":{"code":"internal","message":"Serialization failed","field":null},"requestId":"ffi-serialize"}"#.to_owned()
-    });
-    into_raw_c_string(json)
+    })
+}
+
+fn api_result_json<T: Serialize>(result: Result<T, AppError>) -> *mut c_char {
+    into_raw_c_string(api_result_string(result))
 }
 
 unsafe fn read_c_str(ptr: *const c_char, field: &str) -> Result<String, AppError> {
@@ -265,7 +270,7 @@ pub(crate) fn build_host_status(
     })
 }
 
-fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
+pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
     if !secrets::has_callbacks() {
         return Err(AppError::new(ErrorCode::SecretStoreUnavailable));
     }
@@ -324,14 +329,17 @@ fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
     Ok(status)
 }
 
-fn shutdown_inner() -> bool {
+pub(crate) fn shutdown_inner() -> bool {
     let mut guard = host_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.take().is_some()
 }
 
-fn invoke_inner(command: &str, payload_json: Option<&str>) -> Result<serde_json::Value, AppError> {
+pub(crate) fn invoke_inner(
+    command: &str,
+    payload_json: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
     let payload_str = payload_json
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1133,5 +1141,39 @@ mod tests {
         assert_eq!(content, b"Hello mobile attachment!");
 
         let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
+    fn android_secret_get_decoder_handles_absent_values_and_status_codes() {
+        use secrets::{
+            SECRET_STATUS_FAILED, SECRET_STATUS_LOCKED, SECRET_STATUS_OK,
+            SECRET_STATUS_UNAVAILABLE, decode_encoded_secret_get,
+        };
+
+        assert_eq!(decode_encoded_secret_get(None), (SECRET_STATUS_OK, None));
+        assert_eq!(
+            decode_encoded_secret_get(Some("0:")),
+            (SECRET_STATUS_OK, Some(""))
+        );
+        assert_eq!(
+            decode_encoded_secret_get(Some("0:p@ss:word:测试\nline2")),
+            (SECRET_STATUS_OK, Some("p@ss:word:测试\nline2"))
+        );
+        assert_eq!(
+            decode_encoded_secret_get(Some("1:")),
+            (SECRET_STATUS_LOCKED, None)
+        );
+        assert_eq!(
+            decode_encoded_secret_get(Some("2:")),
+            (SECRET_STATUS_UNAVAILABLE, None)
+        );
+        assert_eq!(
+            decode_encoded_secret_get(Some("3:")),
+            (SECRET_STATUS_FAILED, None)
+        );
+        assert_eq!(
+            decode_encoded_secret_get(Some("unexpected")),
+            (SECRET_STATUS_FAILED, None)
+        );
     }
 }

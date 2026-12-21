@@ -4239,10 +4239,12 @@ dependencies = [
 name = "mailx-mobile-ffi"
 version = "0.9.6"
 dependencies = [
+ "jni 0.22.4",
  "mailx-core",
  "mailx-host-rpc",
  "percent-encoding",
  "rcgen",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "tempfile",

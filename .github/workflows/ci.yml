@@ -393,6 +393,17 @@ jobs:
         run: bun run types:check
       - run: bun run rust:clippy
         if: runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true'
+      - uses: taiki-e/install-action@v2
+        if: runner.os == 'Linux' && needs.changes.outputs.mobile_ios == 'true'
+        with:
+          tool: cargo-ndk
+      - name: Check mobile-ffi Android target
+        if: runner.os == 'Linux' && needs.changes.outputs.mobile_ios == 'true'
+        run: |
+          rustup target add aarch64-linux-android
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(ls -d "$sdk_root"/ndk/* | sort -V | tail -n 1)}"
+          cargo ndk -t arm64-v8a -P 24 check -p mailx-mobile-ffi --locked
       - name: Check mobile-ffi iOS targets
         if: runner.os == 'macOS' && needs.changes.outputs.mobile_ios == 'true'
         run: |

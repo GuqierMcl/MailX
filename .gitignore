@@ -142,4 +142,5 @@ trufflehog-*.json
 /mobile/ios/
 /mobile/android/
 /mobile/modules/mailx-core-bridge/ios/MailxMobileFfi.xcframework/
+/mobile/modules/mailx-core-bridge/android/build/
 /mobile/modules/mailx-core-bridge/android/src/main/jniLibs/
