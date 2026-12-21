@@ -69,6 +69,7 @@ docker run -d --name mailx \
 | `MAILX_MCP_OAUTH_DCR_ENABLED`、`MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` | DCR 默认关闭。启用要求远程 MCP、内置 OAuth 和非空的逗号分隔回调主机名单。 |
 | `MAILX_ALLOWED_PRIVATE_HOSTS`、`MAILX_ALLOW_PRIVATE_OUTBOUND` | 精确允许访问内网地址的主机名或 IP，以及全局内网访问选项。默认空名单和 `false`。链路本地及已知 EC2 IPv6 元数据地址仍被拦截。 |
 | `MAILX_ALLOW_CUSTOM_PROXIES` | 默认 `false`。开启后可使用对应账号或服务配置的可信 SOCKS5 或 HTTP CONNECT 代理，内网代理也需要内网访问授权。 |
+| `MAILX_UPDATE_CHECK` | 默认开启。设为 `off` 或 `false` 可关闭服务端的所有对外版本检查（自动与手动），状态保持 `idle`。检查只访问 MailX 的 GitHub / CNB 发布地址，不读取账号凭据或账号代理。 |
 
 ### 启用可选访问
 
@@ -77,6 +78,12 @@ docker run -d --name mailx \
 动态客户端注册仅在内置模式下开启。设置 `MAILX_MCP_OAUTH_DCR_ENABLED=true` 并在 `MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` 中逐一列出可信客户端的回调主机。每个回调必须使用 HTTPS 或回环 HTTP，主机精确匹配名单，不支持通配符或隐式子域。
 
 使用内网邮件、身份或 AI 服务时，优先在 `MAILX_ALLOWED_PRIVATE_HOSTS` 中逐一列出可信主机。只有允许所有实例用户访问其内网时才打开全局选项。自定义代理需单独开启。Web 账户与安全设置及 MCP 设置会显示实例当前配置。
+
+### 版本更新提示
+
+服务端启动约 5 秒后会检查一次是否有比当前服务端更新的版本，之后运行期间每小时检查一次。检查由服务端进程发起，只读取 MailX 的发布清单（优先 GitHub，失败回退 CNB 镜像），不读取任何账号的凭据或代理，也不会让浏览器直接访问这些地址；失败时静默等待下一轮。发现新版本后，Web 界面标题栏的更新图标会提示，点击可查看更新说明并在新标签页打开 GitHub 的 Release 页面；用户也可以在「设置 → 关于」手动检查更新。
+
+服务端只提示、不自动下载、不自动安装；版本升级仍由实例管理员通过更新容器镜像或服务端程序完成。离线部署或不需要检查时，设置 `MAILX_UPDATE_CHECK=off` 即可关闭全部对外检查（手动检查也会保持 `idle`）。
 
 ### 网络兼容
 

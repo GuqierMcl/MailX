@@ -193,6 +193,7 @@ pub struct ServerConfig {
     pub allow_private_outbound: bool,
     pub allowed_private_hosts: Vec<String>,
     pub allow_custom_proxies: bool,
+    pub update_check_enabled: bool,
     pub trusted_proxies: Vec<IpNet>,
 }
 
@@ -563,6 +564,12 @@ impl ServerConfig {
         let allowed_private_hosts =
             parse_host_list(get_trimmed(allowed_hosts_key).as_deref(), allowed_hosts_key)?;
         let allow_custom_proxies = enabled("MAILX_ALLOW_CUSTOM_PROXIES")?;
+        // Update checks are on by default; only an explicit false-like value
+        // turns every outbound check (automatic and manual) off.
+        let update_check_enabled = match get_trimmed("MAILX_UPDATE_CHECK") {
+            Some(raw) => parse_bool(&raw, "MAILX_UPDATE_CHECK")?,
+            None => true,
+        };
 
         let trusted_proxies =
             parse_trusted_proxies(get_trimmed("MAILX_TRUSTED_PROXIES").as_deref())?;
@@ -594,6 +601,7 @@ impl ServerConfig {
             allow_private_outbound,
             allowed_private_hosts,
             allow_custom_proxies,
+            update_check_enabled,
             trusted_proxies,
         })
     }
@@ -910,6 +918,40 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn update_checks_default_on_and_can_be_turned_off() {
+        let defaults =
+            ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| "ab".repeat(32)))
+                .unwrap();
+        assert!(defaults.update_check_enabled);
+
+        for raw in ["off", "false", "0", "no"] {
+            let cfg = ServerConfig::from_lookup(|k| match k {
+                "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+                "MAILX_UPDATE_CHECK" => Some(raw.to_owned()),
+                _ => None,
+            })
+            .unwrap();
+            assert!(!cfg.update_check_enabled, "{raw}");
+        }
+        for raw in ["on", "true", "1", "yes"] {
+            let cfg = ServerConfig::from_lookup(|k| match k {
+                "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+                "MAILX_UPDATE_CHECK" => Some(raw.to_owned()),
+                _ => None,
+            })
+            .unwrap();
+            assert!(cfg.update_check_enabled, "{raw}");
+        }
+        let err = ServerConfig::from_lookup(|k| match k {
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            "MAILX_UPDATE_CHECK" => Some("sometimes".to_owned()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(err.contains("MAILX_UPDATE_CHECK"), "{err}");
     }
 
     #[test]

@@ -44,6 +44,7 @@
   "indicatorDownloading": "正在下载 {{version}}（{{percent}}%）",
   "indicatorReady": "重启以更新到 {{version}}",
   "installUnavailable": "当前安装方式不支持应用内更新，请从 GitHub 下载新版本，或使用安装 MailX 时的包管理器更新。",
+  "webInstallUnavailable": "当前运行在自托管 MailX Web 服务端上，版本升级由实例管理员通过容器镜像或服务端程序统一完成。",
   "restartFailed": "无法重启，请重试。",
   "autoUpdate": "自动更新",
   "autoUpdateDescription": "自动下载新版本，完成后提醒你重启，也会在退出时安装。不会自动重启；关闭后仍会检查更新。",

@@ -293,7 +293,7 @@ describe("host-rpc anti-drift guardrails", () => {
           content: [
             "pub fn handle(cmd: &str) {",
             "    match cmd {",
-            '        "updater_check" => {}',
+            '        "updater_download" => {}',
             '        "window_get_chrome" => {}',
             "        _ => {}",
             "    }",

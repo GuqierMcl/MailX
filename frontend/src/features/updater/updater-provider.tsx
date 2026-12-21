@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { toast } from '@/components/ui/toast'
+import { transport } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { announcementKey, announcements, shouldAnnounce } from './announce'
 import { restartBlockedText } from './details'
@@ -54,7 +55,10 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
         setOpen(true)
       }
     }
-    for (const notice of announcements(previous, next, manualAnswer || suppressNotice)) {
+    // The self-hosted Web edition only marks the title-bar icon; it never
+    // interrupts with an automatic toast or opens the modal by itself.
+    const quiet = transport === 'http'
+    for (const notice of announcements(previous, next, manualAnswer || suppressNotice || quiet)) {
       const show = shouldAnnounce(notice, announced.current, openRef.current)
       announced.current.add(announcementKey(notice))
       if (!show) continue
