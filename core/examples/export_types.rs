@@ -364,6 +364,7 @@ fn main() {
         SetAccountTemplateRequest,
         ApplyDraftTemplateRequest,
         DraftTemplateSelection,
+        DraftTemplateRecipients,
         AttachmentOrigin,
         AttachmentPolicy,
         OutboxState,

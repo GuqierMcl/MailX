@@ -6,14 +6,15 @@ use crate::{
     AppError, ErrorCode,
     drafts::{
         body::plain_text_to_html,
-        types::{Draft, DraftKind, DraftOrigin, DraftSummary},
+        types::{Draft, DraftKind, DraftOrigin, DraftSummary, DraftTemplateRecipients},
         validate::DraftContent,
     },
 };
 
 const COLUMNS: &str = "id, account_id, kind, source_email_id, to_addresses, cc_addresses,
     bcc_addresses, subject, body_text, in_reply_to, references_header, created_at,
-    updated_at, revision, body_html, origin, template_id, untouched_fingerprint, sender_address";
+    updated_at, revision, body_html, origin, template_id, untouched_fingerprint, sender_address,
+    template_recipients";
 
 /// Everything a new row needs besides the content.
 pub(crate) struct NewDraft<'a> {
@@ -31,6 +32,7 @@ pub(crate) struct NewDraft<'a> {
     pub canonical: &'a str,
     pub template_id: Option<&'a str>,
     pub untouched_fingerprint: Option<&'a str>,
+    pub template_recipients: &'a DraftTemplateRecipients,
 }
 
 fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
@@ -55,6 +57,7 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
     let template_id: Option<String> = row.get(16)?;
     let untouched_fingerprint: Option<String> = row.get(17)?;
     let sender_address: Option<String> = row.get(18)?;
+    let template_recipients_raw: String = row.get(19)?;
     Ok((|| {
         Ok(Draft {
             id,
@@ -79,6 +82,7 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
             template_id,
             untouched_fingerprint,
+            template_recipients: decode(&template_recipients_raw)?,
         })
     })())
 }
@@ -153,9 +157,9 @@ impl Storage {
                 cc_addresses, bcc_addresses, subject, body_text, in_reply_to,
                 references_header, created_at, updated_at, revision, client_mutation_id,
                 create_canonical, body_html, origin, template_id, untouched_fingerprint,
-                sender_address)
+                sender_address, template_recipients)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, 1, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19)",
+                ?17, ?18, ?19, ?20)",
             params![
                 draft.id,
                 draft.account_id,
@@ -176,6 +180,7 @@ impl Storage {
                 draft.template_id,
                 draft.untouched_fingerprint,
                 draft.sender_address,
+                encode(draft.template_recipients)?,
             ],
         )?;
         for attachment in attachments {
@@ -220,7 +225,7 @@ impl Storage {
                      WHERE client_mutation_id = ?1 ORDER BY created_at, id LIMIT 1"
                 ),
                 [client_mutation_id],
-                |row| Ok((parse(row)?, row.get::<_, String>(19)?)),
+                |row| Ok((parse(row)?, row.get::<_, String>(20)?)),
             )
             .optional()?;
         found
@@ -393,6 +398,7 @@ impl Storage {
         // Moves the "nothing written yet" mark along with content the app
         // itself changed (variables filled in), in the same write.
         untouched_fingerprint: Option<&str>,
+        template_recipients: &DraftTemplateRecipients,
     ) -> Result<Draft, AppError> {
         let tx = self.db.transaction()?;
         let current: Option<u32> = tx
@@ -417,7 +423,8 @@ impl Storage {
             "UPDATE drafts SET account_id = COALESCE(?2, account_id), to_addresses = ?3,
                 cc_addresses = ?4, bcc_addresses = ?5, subject = ?6, body_text = ?7,
                 updated_at = ?8, revision = ?9, body_html = ?10,
-                sender_address = CASE WHEN ?11 THEN ?12 ELSE sender_address END
+                sender_address = CASE WHEN ?11 THEN ?12 ELSE sender_address END,
+                template_recipients = ?13
              WHERE id = ?1",
             params![
                 id,
@@ -432,6 +439,7 @@ impl Storage {
                 content.body_html,
                 sender_address.is_some(),
                 sender_address.flatten(),
+                encode(template_recipients)?,
             ],
         )?;
         tx.commit()?;
@@ -460,9 +468,9 @@ impl Storage {
         )
     }
 
-    /// Replaces the subject and body for a template switch, adds the
-    /// template's images and records the new template stamp, in one
-    /// compare-and-swap transaction.
+    /// Replaces the subject, body and template-owned recipients for a template
+    /// switch, adds the template's images/files and records the new template
+    /// stamp, in one compare-and-swap transaction.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_draft_template(
         &mut self,
@@ -474,6 +482,7 @@ impl Storage {
         now: &str,
         template_id: Option<&str>,
         untouched_fingerprint: &str,
+        template_recipients: &DraftTemplateRecipients,
     ) -> Result<Draft, AppError> {
         self.replace_draft_body(
             id,
@@ -482,7 +491,7 @@ impl Storage {
             added_images,
             policy,
             now,
-            Some((template_id, untouched_fingerprint)),
+            Some((template_id, untouched_fingerprint, template_recipients)),
         )
     }
 
@@ -495,7 +504,7 @@ impl Storage {
         added_images: &[NewAttachment<'_>],
         policy: crate::AttachmentPolicy,
         now: &str,
-        template: Option<(Option<&str>, &str)>,
+        template: Option<(Option<&str>, &str, &DraftTemplateRecipients)>,
     ) -> Result<Draft, AppError> {
         let tx = self.db.transaction()?;
         let current: Option<u32> = tx
@@ -515,11 +524,22 @@ impl Storage {
              WHERE id = ?1",
             params![id, content.body_html, content.body_text, now, next],
         )?;
-        if let Some((template_id, fingerprint)) = template {
+        if let Some((template_id, fingerprint, template_recipients)) = template {
             tx.execute(
-                "UPDATE drafts SET subject = ?2, template_id = ?3, untouched_fingerprint = ?4
+                "UPDATE drafts SET to_addresses = ?2, cc_addresses = ?3, bcc_addresses = ?4,
+                    subject = ?5, template_id = ?6, untouched_fingerprint = ?7,
+                    template_recipients = ?8
                  WHERE id = ?1",
-                params![id, content.subject, template_id, fingerprint],
+                params![
+                    id,
+                    encode(&content.to)?,
+                    encode(&content.cc)?,
+                    encode(&content.bcc)?,
+                    content.subject,
+                    template_id,
+                    fingerprint,
+                    encode(template_recipients)?,
+                ],
             )?;
         }
         if template.is_some() {

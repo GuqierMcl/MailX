@@ -7,6 +7,8 @@ describe('untouchedFingerprint', () => {
     expect(untouchedFingerprint('周报 Weekly', '<p>Hello <strong>世界</strong></p><p><img src="cid:a@b"></p><div data-mailx-signature=""><p>Sig</p></div>'))
       .toBe('5952ed82c2d206d6')
     expect(untouchedFingerprint('周报', '<p>Hi</p>', 2)).toBe('1e2ab31f944a99bc')
+    expect(untouchedFingerprint('周报', '<p>Hi</p>', 0, 2)).toBe('8c4e6ca8fa0a220a')
+    expect(untouchedFingerprint('周报', '<p>Hi</p>', 1, 2)).toBe('59df8a0a87d2d162')
   })
 
   it('ignores whitespace and the signature but not text or images', () => {

@@ -23,7 +23,7 @@ const work = exampleAccount()
 const home = exampleAccount({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', displayName: '个人邮箱', emailAddress: 'me@home.example', color: '#16a34a' })
 
 function template(id: string, name: string, bodyHtml: string, variables: TemplateVariable[] = []): Template {
-  return { id, name, subject: '', bodyHtml, bodyText: bodyHtml.replace(/<[^>]+>/g, ''), images: [], attachments: [], variables, createdAt: 't', updatedAt: 't' }
+  return { id, name, subject: '', to: [], cc: [], bcc: [], bodyHtml, bodyText: bodyHtml.replace(/<[^>]+>/g, ''), images: [], attachments: [], variables, createdAt: 't', updatedAt: 't' }
 }
 
 const weekly = template('11111111-1111-4111-8111-111111111111', '周报', '<p>本周完成：</p>')

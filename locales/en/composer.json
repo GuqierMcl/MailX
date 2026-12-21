@@ -470,7 +470,9 @@
     "replaceDescriptionWithFiles": "Applying “{{name}}” replaces the text you wrote and the template’s attachments. Your signature and the quoted message stay.",
     "clearDescriptionWithFiles": "The text you wrote and the template’s attachments are cleared. Your signature and the quoted message stay.",
     "includeAttachments_one": "Include the attachment ({{count}})",
-    "includeAttachments_other": "Include attachments ({{count}})"
+    "includeAttachments_other": "Include attachments ({{count}})",
+    "includeRecipients_one": "Include recipient ({{count}})",
+    "includeRecipients_other": "Include recipients (To, Cc & Bcc, {{count}})"
   },
   "ai": {
     "button": "AI writing",

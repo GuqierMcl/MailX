@@ -377,6 +377,7 @@ mod tests {
             origin: DraftOrigin::User,
             template_id: None,
             untouched_fingerprint: None,
+            template_recipients: Default::default(),
             source_email_id: None,
             to: vec![who(Some("李四"), "li@example.org")],
             cc: vec![],

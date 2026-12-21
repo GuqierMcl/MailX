@@ -175,6 +175,15 @@ pub struct TemplateListItem {
     pub name: String,
     /// Subject for new mail; empty when the template sets none.
     pub subject: String,
+    /// Optional preset To recipients merged when the template is applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<Address>,
+    /// Optional preset Cc recipients merged when the template is applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<Address>,
+    /// Optional preset Bcc recipients merged when the template is applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bcc: Vec<Address>,
     /// Single-line plain-text preview of the body.
     pub preview: String,
     /// Variables MailX fills in when the template is applied, such as
@@ -401,6 +410,9 @@ fn templates_list(
             id: template.id,
             name: template.name,
             subject: template.subject,
+            to: template.to.into_iter().map(Address::from).collect(),
+            cc: template.cc.into_iter().map(Address::from).collect(),
+            bcc: template.bcc.into_iter().map(Address::from).collect(),
         })
         .collect();
     Ok(ListTemplatesOutput {

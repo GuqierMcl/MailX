@@ -541,6 +541,94 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     }
   }
   const templateFiles = (draft: Draft) => draft.attachments.filter((item) => item.fromTemplate && !item.inline).length
+  const activeTemplateRecipients = (draft: Pick<Draft, 'to' | 'cc' | 'bcc' | 'templateRecipients'>) => {
+    const owned = draft.templateRecipients
+    if (!owned) return 0
+    const countRow = (entries: readonly MailAddress[], list: readonly string[]) =>
+      list.filter((addr) => entries.some((entry) => entry.address.trim().toLowerCase() === addr)).length
+    return countRow(draft.to, owned.to) + countRow(draft.cc, owned.cc) + countRow(draft.bcc, owned.bcc)
+  }
+  const hasUserRecipients = (draft: Pick<Draft, 'to' | 'cc' | 'bcc' | 'templateRecipients'>) => {
+    const owned = draft.templateRecipients ?? { to: [], cc: [], bcc: [] }
+    const hasOther = (entries: readonly MailAddress[], list: readonly string[]) =>
+      entries.some((entry) => !list.includes(entry.address.trim().toLowerCase()))
+    return hasOther(draft.to, owned.to) || hasOther(draft.cc, owned.cc) || hasOther(draft.bcc, owned.bcc)
+  }
+  const pruneTemplateRecipients = (draft: Pick<Draft, 'to' | 'cc' | 'bcc' | 'templateRecipients'>) => {
+    const owned = draft.templateRecipients
+    if (!owned) return undefined
+    const keep = (saved: readonly string[], current: readonly MailAddress[]) =>
+      saved.filter((addr) => current.some((entry) => entry.address.trim().toLowerCase() === addr))
+    const next = { to: keep(owned.to, draft.to), cc: keep(owned.cc, draft.cc), bcc: keep(owned.bcc, draft.bcc) }
+    return next.to.length + next.cc.length + next.bcc.length > 0 ? next : undefined
+  }
+  const cleanTemplateRecipients = (to: readonly MailAddress[] = [], cc: readonly MailAddress[] = [], bcc: readonly MailAddress[] = []) => {
+    const seen = new Set<string>()
+    const cleanRow = (entries: readonly MailAddress[], field: string) => entries.flatMap((entry) => {
+      const address = entry.address.trim()
+      if (!isValidAddress(address)) throw new MailxClientError({ code: 'validation', message: '收件人地址无效。', field })
+      const key = address.toLowerCase()
+      if (seen.has(key)) return []
+      seen.add(key)
+      const name = entry.name?.trim() || null
+      return [{ name, address }]
+    })
+    const cleaned = { to: cleanRow(to, 'template.to'), cc: cleanRow(cc, 'template.cc'), bcc: cleanRow(bcc, 'template.bcc') }
+    if (cleaned.to.length + cleaned.cc.length + cleaned.bcc.length > 100) {
+      throw new MailxClientError({ code: 'validation', message: '收件人数量超过上限。', field: 'template.recipients' })
+    }
+    return cleaned
+  }
+  const mergeTemplateRecipients = (
+    kind: DraftKind,
+    initialTo: readonly MailAddress[],
+    initialCc: readonly MailAddress[],
+    initialBcc: readonly MailAddress[],
+    prev: Draft['templateRecipients'],
+    template: Template | null,
+    own: readonly string[] = [],
+  ) => {
+    const owned = prev ?? { to: [], cc: [], bcc: [] }
+    const strip = (entries: readonly MailAddress[], list: readonly string[]) =>
+      entries.filter((entry) => !list.includes(entry.address.trim().toLowerCase()))
+    const to = strip(initialTo, owned.to)
+    const cc = strip(initialCc, owned.cc)
+    const bcc = strip(initialBcc, owned.bcc)
+    const seen = new Set([...to, ...cc, ...bcc].map((entry) => entry.address.trim().toLowerCase()))
+    const added = { to: [] as string[], cc: [] as string[], bcc: [] as string[] }
+    if (template) {
+      const skipOwn = kind !== 'new'
+      const append = (into: MailAddress[], record: string[], source: readonly MailAddress[]) => {
+        for (const entry of source) {
+          if (to.length + cc.length + bcc.length >= 100) break
+          const address = entry.address.trim()
+          if (!isValidAddress(address)) continue
+          if (skipOwn && own.some((addr) => sameAddress(addr, address) || sameAddress(addr, withoutSenderTag(address)))) continue
+          const key = address.toLowerCase()
+          if (seen.has(key)) continue
+          seen.add(key)
+          into.push({ name: entry.name?.trim() || null, address })
+          record.push(key)
+        }
+      }
+      append(to, added.to, template.to)
+      append(cc, added.cc, template.cc)
+      append(bcc, added.bcc, template.bcc)
+    }
+    return {
+      to,
+      cc,
+      bcc,
+      templateRecipients: added.to.length + added.cc.length + added.bcc.length > 0 ? added : undefined,
+    }
+  }
+  const placeTemplateRecipients = (draft: Draft, template: Template | null, own: readonly string[] = []) => {
+    const merged = mergeTemplateRecipients(draft.kind, draft.to, draft.cc, draft.bcc, draft.templateRecipients, template, own)
+    draft.to = merged.to
+    draft.cc = merged.cc
+    draft.bcc = merged.bcc
+    draft.templateRecipients = merged.templateRecipients
+  }
   /** Copies a template's files into a draft, replacing the files the previous template brought. */
   const placeTemplateFiles = (draft: Draft, template: Template | null) => {
     draft.attachments = [
@@ -3864,17 +3952,22 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const hasBody = given.bodyText.trim() !== ''
       const senderAddress = draftSender(accountId, request.senderAddress)
       const template = startingTemplate(accountId, senderAddress, 'new', request.template, hasBody)
-      const values = variableValues(accountId, senderAddress, request.to, null)
+      const merged = mergeTemplateRecipients('new', request.to, request.cc, request.bcc, undefined, template)
+      const values = variableValues(accountId, senderAddress, merged.to, null)
       const unsigned = template ? mockDraftBody(`${mockFillVariables(template.bodyHtml, values)}${hasBody ? given.bodyHtml : ''}`) : given
       const subject = request.subject.trim() || !template ? request.subject : mockFillSubject(template.subject, values)
       const signature = startingSignature(accountId, senderAddress, request.signature)
       const body = signature ? mockDraftBody(replaceSignatureBlock(unsigned.bodyHtml, signature)) : unsigned
       const draft = newDraft({
-        accountId, senderAddress, kind: 'new', origin: 'user', sourceEmailId: null, to: request.to, cc: request.cc, bcc: request.bcc, subject, ...body, inReplyTo: null, references: null,
+        accountId, senderAddress, kind: 'new', origin: 'user', sourceEmailId: null,
+        to: merged.to, cc: merged.cc, bcc: merged.bcc, templateRecipients: merged.templateRecipients,
+        subject, ...body, inReplyTo: null, references: null,
         templateId: template?.id ?? null,
       }, signature)
       placeTemplateFiles(draft, template)
-      draft.untouchedFingerprint = hasBody || request.subject.trim() ? null : untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft))
+      draft.untouchedFingerprint = hasBody || request.subject.trim()
+        ? null
+        : untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft), activeTemplateRecipients(draft))
       draftsByMutation.set(request.clientMutationId, draft.id)
       return clone(draft)
     },
@@ -3922,25 +4015,29 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const to = editAsNew ? [...email.to] : reply ? others(email.replyTo.length ? email.replyTo : [email.summary.from]) : []
       if (reply && (request.kind === 'replyAll' || !to.length)) to.push(...others(email.to))
       const cc = editAsNew ? [...email.cc] : request.kind === 'replyAll' ? others(email.cc) : []
-      const values = variableValues(email.summary.accountId, senderAddress, to, email.summary.id)
+      const merged = mergeTemplateRecipients(request.kind, to, cc, [], undefined, template, excluded)
+      const values = variableValues(email.summary.accountId, senderAddress, merged.to, email.summary.id)
       const intro = template ? mockFillVariables(template.bodyHtml, values) : ''
       const body = mockDraftBody(editAsNew
         ? `${intro}${signature ? replaceSignatureBlock(quoted, signature) : quoted}`
         : (signature ? replaceSignatureBlock(intro, signature) : intro) + quoted)
       const draft = newDraft({
         accountId: email.summary.accountId, senderAddress, kind: request.kind, origin: 'user', sourceEmailId: email.summary.id,
-        to, cc, bcc: [],
+        to: merged.to, cc: merged.cc, bcc: merged.bcc, templateRecipients: merged.templateRecipients,
         subject, ...body, inReplyTo: null, references: null,
         templateId: template?.id ?? null,
       }, signature)
       placeTemplateFiles(draft, template)
-      draft.untouchedFingerprint = editAsNew ? null : untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft))
+      draft.untouchedFingerprint = editAsNew ? null : untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft), activeTemplateRecipients(draft))
       draftsByMutation.set(request.clientMutationId, draft.id)
       return clone(draft)
     },
     async listDrafts(accountId = null) {
       return [...drafts.values()].filter((d) => (!accountId || d.accountId === accountId) && !lockedDrafts.has(d.id))
-        .filter((d) => d.to.length + d.cc.length + d.bcc.length > 0 || d.attachments.some((a) => !a.inline && !a.fromTemplate) || ((d.subject.trim() !== '' || d.bodyText.trim() !== '' || templateFiles(d) > 0) && !(d.kind === 'new' && draftIsUntouched(d.subject, d.bodyHtml, d.untouchedFingerprint, templateFiles(d)))))
+        .filter((d) => hasUserRecipients(d)
+          || d.attachments.some((a) => !a.inline && !a.fromTemplate)
+          || ((d.to.length + d.cc.length + d.bcc.length > 0 || d.subject.trim() !== '' || d.bodyText.trim() !== '' || templateFiles(d) > 0)
+            && !(d.kind === 'new' && draftIsUntouched(d.subject, d.bodyHtml, d.untouchedFingerprint, templateFiles(d), activeTemplateRecipients(d)))))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)).map(summary)
     },
     async getDraft(id) { return clone(requireDraft(id)) },
@@ -3960,10 +4057,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         : requested !== undefined || nextAccount !== draft.accountId
           ? draftSender(nextAccount, requested)
           : draft.senderAddress
-      const untouchedBefore = draftIsUntouched(request.subject, request.bodyHtml, draft.untouchedFingerprint, templateFiles(draft))
+      const prunedRecipients = pruneTemplateRecipients({ to: request.to, cc: request.cc, bcc: request.bcc, templateRecipients: draft.templateRecipients })
+      const activeRecipCount = prunedRecipients ? prunedRecipients.to.length + prunedRecipients.cc.length + prunedRecipients.bcc.length : 0
+      const untouchedBefore = draftIsUntouched(request.subject, request.bodyHtml, draft.untouchedFingerprint, templateFiles(draft), activeRecipCount)
       const bodyHtml = mockFillVariables(request.bodyHtml, variableValues(nextAccount, senderAddress, request.to, draft.sourceEmailId))
-      Object.assign(draft, content, mockDraftBody(bodyHtml), { accountId: nextAccount, senderAddress, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
-      if (untouchedBefore && bodyHtml !== request.bodyHtml) draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft))
+      Object.assign(draft, content, mockDraftBody(bodyHtml), { accountId: nextAccount, senderAddress, templateRecipients: prunedRecipients, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
+      if (untouchedBefore && bodyHtml !== request.bodyHtml) draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft), activeRecipCount)
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'updated' })
       return clone(draft)
     },
@@ -4227,10 +4326,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const images = [...(existing?.images ?? []), ...(request.stagedImages ?? []).map(({ id, fileName, mediaType, size, contentId }) => ({ id, fileName, mediaType, size, contentId }))]
         .filter((img) => body.bodyHtml.includes(`cid:${img.contentId}`))
       const subject = (request.subject ?? '').trim()
+      const recipients = cleanTemplateRecipients(request.to, request.cc, request.bcc)
       const kept = (existing?.attachments ?? []).filter((file) => !request.keptAttachments || request.keptAttachments.includes(file.id))
       const added = (request.stagedAttachments ?? []).map(({ id: fileId, fileName, mediaType, size }) => ({ id: fileId, fileName, mediaType, size }))
       templates.set(id, {
-        id, name, subject, bodyHtml: body.bodyHtml, bodyText: body.bodyText, images, attachments: [...kept, ...added],
+        id, name, subject, ...recipients, bodyHtml: body.bodyHtml, bodyText: body.bodyText, images, attachments: [...kept, ...added],
         variables: mockTemplateVariables(subject, body.bodyHtml), createdAt: existing?.createdAt ?? nowIso, updatedAt: nowIso,
       })
       emitTemplates()
@@ -4240,14 +4340,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const id = crypto.randomUUID()
       return [{ id, fileName: '周报模板.xlsx', mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 48_213, blobHash: id }]
     },
-    async saveTemplateFromDraft({ draftId, name, includeAttachments }) {
+    async saveTemplateFromDraft({ draftId, name, includeAttachments, includeRecipients }) {
       const draft = requireDraft(draftId)
       if (!name.trim()) throw new MailxClientError({ code: 'validation', message: '请输入模板名称。', field: 'template.name' })
       const id = crypto.randomUUID()
       const nowIso = new Date().toISOString()
       const body = mockDraftBody(mockToTemplate(mockUserRegion(draft.bodyHtml, draft.kind)))
+      const recipients = includeRecipients ? cleanTemplateRecipients(draft.to, draft.cc, draft.bcc) : { to: [], cc: [], bcc: [] }
       templates.set(id, {
-        id, name: name.trim(), subject: draft.kind === 'new' ? draft.subject.trim() : '', bodyHtml: body.bodyHtml, bodyText: body.bodyText, images: [],
+        id, name: name.trim(), subject: draft.kind === 'new' ? draft.subject.trim() : '', ...recipients, bodyHtml: body.bodyHtml, bodyText: body.bodyText, images: [],
         attachments: includeAttachments ? draft.attachments.filter((file) => !file.inline && file.origin !== 'forwarded').map(({ fileName, mediaType, size }) => ({ id: crypto.randomUUID(), fileName, mediaType, size })) : [],
         variables: mockTemplateVariables('', body.bodyHtml), createdAt: nowIso, updatedAt: nowIso,
       })
@@ -4292,7 +4393,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const draft = mutableDraft(draftId, expectedRevision)
       const template = templateId ? templates.get(templateId) ?? null : null
       if (templateId && !template) throw notFound()
-      const untouched = draftIsUntouched(draft.subject, draft.bodyHtml, draft.untouchedFingerprint, templateFiles(draft))
+      const untouched = draftIsUntouched(draft.subject, draft.bodyHtml, draft.untouchedFingerprint, templateFiles(draft), activeTemplateRecipients(draft))
+      const own = draft.kind === 'new'
+        ? []
+        : [
+          ...currentIdentities().filter((identity) => identity.accountId === draft.accountId && !identity.isWildcard).map((identity) => identity.address),
+          ...(draft.senderAddress ? [draft.senderAddress] : []),
+        ]
+      placeTemplateRecipients(draft, template, own)
       const values = variableValues(draft.accountId, draft.senderAddress, draft.to, draft.sourceEmailId)
       // An untouched draft's subject is still the one the app set (the fingerprint covers it), as in the core.
       if (draft.kind === 'new' && (!draft.subject.trim() || (untouched && draft.templateId))) {
@@ -4303,7 +4411,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       draft.bodyText = next.bodyText
       draft.templateId = template?.id ?? null
       placeTemplateFiles(draft, template)
-      draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft))
+      draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft), activeTemplateRecipients(draft))
       return touchDraft(draft)
     },
     async removeAttachment({ draftId, attachmentId, expectedRevision }) {

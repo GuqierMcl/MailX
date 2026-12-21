@@ -445,7 +445,8 @@
     "nameRequired": "请输入模板名称。",
     "replaceDescriptionWithFiles": "套用“{{name}}”会替换你写的正文和模板带来的附件，签名和引用的原文不变。",
     "clearDescriptionWithFiles": "你写的正文和模板带来的附件会被清除，签名和引用的原文不变。",
-    "includeAttachments_other": "包括附件（{{count}} 个）"
+    "includeAttachments_other": "包括附件（{{count}} 个）",
+    "includeRecipients_other": "包括收件人、抄送与密送（{{count}} 人）"
   },
   "ai": {
     "button": "AI 写作",

@@ -540,13 +540,15 @@ fn fingerprint_ignored(c: char) -> bool {
 /// A short fingerprint of what the user can change in a draft: the subject,
 /// the body text outside signature blocks (a variable chip's label, which
 /// follows the UI language, does not count), how many `cid:` images sit outside
-/// them, and how many regular attachments a template brought in.
+/// them, how many regular attachments a template brought in, and how many
+/// template-added recipients remain in the draft.
 /// Whitespace is ignored so an editor round trip keeps it. The frontend
 /// computes the same value (`draft-html.ts`); keep them in step.
 pub(crate) fn untouched_fingerprint(
     subject: &str,
     body_html: &str,
     template_files: usize,
+    template_recipients: usize,
 ) -> String {
     let document = Html::parse_fragment(body_html);
     let mut canonical: String = subject
@@ -589,6 +591,11 @@ pub(crate) fn untouched_fingerprint(
     if template_files > 0 {
         canonical.push('\u{1f}');
         canonical.push_str(&template_files.to_string());
+    }
+    if template_recipients > 0 {
+        canonical.push('\u{1f}');
+        canonical.push('r');
+        canonical.push_str(&template_recipients.to_string());
     }
     // FNV-1a, 64 bit: cheap, stable and easy to mirror in the frontend.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
