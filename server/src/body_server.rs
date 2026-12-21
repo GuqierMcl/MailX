@@ -533,6 +533,7 @@ impl BodyTokenStore {
             csp,
         } = opts;
         let document = self.resolve(email_id, token)?;
+        document.delivered.store(false, Ordering::SeqCst);
         let allow_remote = document.remote_images;
         let html = document.binding.document(core).await?;
         self.resolve(email_id, token)?;
@@ -1242,6 +1243,56 @@ mod tests {
                 .unwrap_err();
             assert_eq!(unknown_index.code, ErrorCode::NotFound);
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_reload_of_a_served_token_is_not_reported_as_delivered() {
+        let raw = b"Subject: Hello\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p>";
+        let dir = tempfile::tempdir().unwrap();
+        let (core, ids) = MailxCore::body_test_fixture(
+            dir.path(),
+            tokio::runtime::Handle::current(),
+            &[raw.as_slice()],
+        )
+        .unwrap();
+        let email_id = &ids[0];
+        core.body_test_translation(email_id, "en", false).unwrap();
+
+        let store = BodyTokenStore::new(Uuid::new_v4().to_string());
+        let prepared = store
+            .prepare_email(
+                &core,
+                email_id.clone(),
+                false,
+                false,
+                Some(("en".into(), false)),
+            )
+            .await
+            .unwrap();
+        let token = &prepared.document_token;
+        let csp = sandbox_csp("https://mail.example");
+        let opts = || ServeDocumentOptions {
+            email_id,
+            token,
+            dark: false,
+            bilingual: None,
+            base_css: "",
+            locale: SupportedLocale::default(),
+            detect_action_items: false,
+            body_origin: "",
+            csp: &csp,
+        };
+
+        let first = store.serve_document(&core, opts()).await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        assert!(store.body_delivered(email_id, token).unwrap());
+
+        // The cached translation disappeared after the token was issued: reloading
+        // the reused token now fails, and `body_delivered` must clear the old flag.
+        core.clear_translation(email_id.clone()).await.unwrap();
+        let second = store.serve_document(&core, opts()).await.unwrap_err();
+        assert_eq!(second.code, ErrorCode::NotFound);
+        assert!(!store.body_delivered(email_id, token).unwrap());
     }
 
     #[test]
