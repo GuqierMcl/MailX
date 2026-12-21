@@ -96,11 +96,15 @@ describe('AddressChip contact actions', () => {
     const trigger = screen.getByRole('button', {
       name: 'Trusted Billing Team <official@paypal.com> Extra Padding <spoof@evil.test>',
     })
+    expect(trigger.className).toContain('max-w-[calc(100%+0.75rem)]')
+    expect(trigger.className).toContain('px-1.5')
+    expect(trigger.className).toContain('-mx-1.5')
     const spans = Array.from(trigger.querySelectorAll('span'))
     expect(spans).toHaveLength(2)
     expect(spans[0].className).toContain('min-w-0')
     expect(spans[0].className).not.toContain('shrink-0')
     expect(spans[1].className).toContain('shrink-0')
+    expect(spans[1].className).toContain('max-w-[calc(100%-0.375rem)]')
     expect(spans[1]).toHaveTextContent('spoof@evil.test')
 
     // Also renders company · title and notes in the popover for a saved contact.
