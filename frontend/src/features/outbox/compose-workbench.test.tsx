@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Toaster } from '@/components/ui/toast'
+import { Toaster, toast } from '@/components/ui/toast'
+import { i18n } from '@/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { Workbench } from '@/features/mail/workbench'
@@ -446,15 +447,49 @@ describe('send toasts and notifications', () => {
     await waitFor(() => expect(client.openComposer).toHaveBeenCalledWith('draft-1', false))
   })
 
-  it('counts the undo window down to the instant the queue actually sends', async () => {
+  it('counts the undo window down by wall clock even while hovered and keeps its initial language', async () => {
     const { client, listeners } = setup()
     await screen.findByRole('list', { name: '邮件列表' })
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-10-23T12:00:00.000Z'))
+      client.getOutbox.mockResolvedValue(item({
+        firstQueuedAt: '2026-10-23T12:00:00.000Z',
+        notBefore: '2026-10-23T12:00:05.000Z',
+      }))
+      await act(async () => {
+        listeners.outbox({ accountId: account.id, outboxId: 'out-1', draftId: 'draft-1', state: 'queued', attempts: 0, nextAttemptAt: null, errorReason: null })
+        await Promise.resolve()
+      })
+      expect(screen.getAllByText('将在 5 秒后发送').length).toBeGreaterThan(0)
+
+      fireEvent.mouseEnter(screen.getByLabelText('通知'))
+      await act(async () => { await i18n.changeLanguage('en') })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_100) })
+
+      expect(screen.getAllByText('将在 4 秒后发送').length).toBeGreaterThan(0)
+      expect(screen.queryByText('将在 5 秒后发送')).not.toBeInTheDocument()
+      expect(screen.queryByText('Sending in 4 seconds')).not.toBeInTheDocument()
+    } finally {
+      act(() => toast.close())
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores a stale getOutbox response when a newer outbox event arrives first', async () => {
+    const { client, listeners } = setup()
+    await screen.findByRole('list', { name: '邮件列表' })
+    let resolveQueued!: (value: OutboxItem) => void
+    client.getOutbox.mockImplementation(() => new Promise((resolve) => { resolveQueued = resolve }))
     const now = Date.now()
-    client.getOutbox.mockResolvedValue(item({ firstQueuedAt: new Date(now).toISOString(), notBefore: new Date(now + 5_000).toISOString() }))
     await act(async () => listeners.outbox({ accountId: account.id, outboxId: 'out-1', draftId: 'draft-1', state: 'queued', attempts: 0, nextAttemptAt: null, errorReason: null }))
-    expect((await screen.findAllByText('将在 5 秒后发送')).length).toBeGreaterThan(0)
-    expect((await screen.findAllByText('将在 4 秒后发送', undefined, { timeout: 4000 })).length).toBeGreaterThan(0)
-    expect(screen.queryByText('将在 5 秒后发送')).not.toBeInTheDocument()
+    await act(async () => listeners.outbox({ accountId: account.id, outboxId: 'out-1', draftId: 'draft-1', state: 'sending', attempts: 1, nextAttemptAt: null, errorReason: null }))
+    await act(async () => {
+      resolveQueued(item({ firstQueuedAt: new Date(now).toISOString(), notBefore: new Date(now + 10_000).toISOString() }))
+      await Promise.resolve()
+    })
+    expect(screen.queryByText(/将在 \d+ 秒后发送/)).not.toBeInTheDocument()
+    expect(screen.getAllByText('正在发送…').length).toBeGreaterThan(0)
   })
 
   it('says it cannot undo once sending has started', async () => {

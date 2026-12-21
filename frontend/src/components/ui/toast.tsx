@@ -177,7 +177,7 @@ function ToastList() {
       >
         <HugeiconsIcon icon={ICONS[kind]} className={cn("mt-0.5 size-4 shrink-0", ICON_COLOR[kind])} />
         <ToastPrimitive.Content className={cn("flex min-w-0 flex-1 flex-col gap-0.5", kind === "error" && "select-text")}>
-          <ToastPrimitive.Title className="text-sm font-medium" />
+          <ToastPrimitive.Title className="text-sm font-medium tabular-nums" />
           <ToastPrimitive.Description className="text-xs text-muted-foreground" />
         </ToastPrimitive.Content>
         <ToastPrimitive.Action
