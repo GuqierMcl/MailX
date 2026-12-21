@@ -13,6 +13,18 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-21
+
+### ✨ Optimization
+
+- Reopen cached messages without waiting on background sync database locks, reuse recently viewed body documents for 30 seconds, prefetch message details on row hover, and remember measured body heights across restarts to reduce loading flashes. / 重新打开已缓存邮件时不再等待后台同步写锁，30 秒内切回复用近期正文文档、悬停列表行时预取详情并跨重启记住正文高度，减少重复打开已读邮件时的加载闪烁。 ([#641](https://github.com/GuqierMcl/MailX/pull/641))
+
+### 🩹 Fixed
+
+- Fix MailX getting stuck on the startup loading screen after upgrading on accounts with large local message caches. / 修复本地缓存邮件较多时升级后打开应用一直卡在启动加载页无法进入的问题。 ([#700](https://github.com/GuqierMcl/MailX/pull/700))
+- Fix message card and sidebar folder drag hit targets being blocked by inner buttons, temporarily expand valid drop-target accounts while dragging without persisting folder state, and support dropping messages onto sidebar top views (Inbox, Trash, Junk, Archive, Starred) and tags. / 修复邮件卡片与侧栏文件夹拖拽热区被内部按钮拦截及文件夹拖拽排序失效的问题，拖拽期间自动临时展开可放置账号且松手无痕恢复，并支持将邮件直接拖入侧栏顶部视图（收件箱、已删除、垃圾邮件、归档、星标）与标签。 ([#696](https://github.com/GuqierMcl/MailX/pull/696))
+- Open standalone composer windows centered over the main window instead of cascading from its top-left corner, and scale their initial size to fit smaller main windows across display scale factors. / 修复独立写信窗口从主窗口左上角偏移弹出的问题，现改为在主窗口正中弹出，并在小尺寸主窗口与不同屏幕缩放比例下自动适配初始窗口大小。 ([#659](https://github.com/GuqierMcl/MailX/pull/659))
+
 ## [0.9.7] - 2026-12-21
 
 ### 🚀 Feature
@@ -712,7 +724,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.7...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.8...HEAD
+[0.9.8]: https://github.com/GuqierMcl/MailX/compare/v0.9.7...v0.9.8
 [0.9.7]: https://github.com/GuqierMcl/MailX/compare/v0.9.6...v0.9.7
 [0.9.6]: https://github.com/GuqierMcl/MailX/compare/v0.9.5...v0.9.6
 [0.9.5]: https://github.com/GuqierMcl/MailX/compare/v0.9.4...v0.9.5
