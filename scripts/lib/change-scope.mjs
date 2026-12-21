@@ -41,15 +41,25 @@ const PLATFORM_CFG = /\bcfg!?\s*\([^)]*\b(windows|unix|target_os|target_family|t
 /** Generated TypeScript bindings emitted from Rust types (`bun run types:generate`). */
 const FRONTEND_GENERATED = /^frontend\/src\/generated\//;
 
+/** Frontend fixture files directly embedded into `mailx-core` via `include_str!`. */
+const FRONTEND_RUST_EMBEDDED = /^frontend\/src\/features\/mail\/__fixtures__\/mailto-vectors\.json$/;
+
 /** Server host and container packaging files. */
-const SERVER_HOST = /^(server\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$)/;
+const SERVER_HOST = /^(server\/|docker\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$)/;
 
 /** Mobile host and FFI bridge files. */
-const MOBILE_HOST = /^(mobile-ffi\/|mobile\/)/;
+const MOBILE_HOST = /^(mobile-ffi\/|mobile\/|scripts\/build-mobile-(ios|android)-rust\.mjs$)/;
 
-/** Files that can affect the server Docker image build (`Dockerfile`). */
+/**
+ * Files that warrant building the full server Docker image in CI.
+ * Shared `core/` / `host-rpc/` / `locales/` edits are already compiled against
+ * `mailx-server` by workspace clippy and tests, so PRs that only touch those
+ * skip the expensive multi-stage `--release` Docker build. Member `Cargo.toml`
+ * manifests remain included because `Dockerfile` copies them explicitly to
+ * pre-build the workspace dependency layer.
+ */
 const SERVER_DOCKER =
-  /^(server\/|core\/|host-rpc\/|locales\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|package\.json$|bun\.lock$|\.github\/workflows\/ci\.yml$)/;
+  /^(server\/|docker\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|(core|host-rpc|desktop|mcp-server|mcp-bridge|mobile-ffi)\/Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|package\.json$|bun\.lock$|\.github\/workflows\/ci\.yml$)/;
 
 /** Code paths that never affect `mobile-ffi` iOS compilation (excluding `PLATFORM` files). */
 const NON_MOBILE_IOS_CODE =
@@ -61,14 +71,37 @@ const MOBILE_TS =
 
 /** Backend/host-only code paths that cannot affect the `frontend/` UI check suite. */
 const NON_FRONTEND_CODE =
-  /^(core\/|host-rpc\/|desktop\/|mcp-server\/|mcp-bridge\/|server\/|mobile-ffi\/|mobile\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/lib\/(linux-builder\.Dockerfile|check-linux-elf\.py)$|scripts\/(mcp-sidecar|build-linux-installers|install-linux-build-deps|prepare-linux-appimage|check-linux-installers|check-linux-appimage|smoke-linux-appimage|test-windows-touchpad))/;
+  /^(core\/|host-rpc\/|desktop\/|mcp-server\/|mcp-bridge\/|server\/|docker\/|mobile-ffi\/|mobile\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/lib\/(linux-builder\.Dockerfile|check-linux-elf\.py)$|scripts\/(mcp-sidecar|build-linux-installers|build-mobile-(ios|android)-rust\.mjs$|install-linux-build-deps|prepare-linux-appimage|check-linux-installers|check-linux-appimage|smoke-linux-appimage|test-windows-touchpad))/;
+
+/** Workspace-wide Rust inputs whose changes require running the full `--workspace` suite. */
+const WORKSPACE_RUST_INPUT =
+  /^(core\/|frontend\/src\/features\/mail\/__fixtures__\/mailto-vectors\.json$|locales\/[^/]+\/(notifications|composeTemplates)\.json$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo\/|\.config\/nextest\.toml$|\.github\/workflows\/ci\.yml$|package\.json$)/;
+
+/** Shared desktop/MCP icon assets consumed by both `mailx-desktop` and `mailx-mcp-bridge`. */
+const MCP_BRIDGE_ICON_INPUT = /^(desktop\/icons\/mcp\/|branding\/)/;
+
+const DESKTOP_RUST_INPUT =
+  /^(desktop\/|branding\/|locales\/[^/]+\/desktop\.json$|scripts\/lib\/(linux-builder\.Dockerfile|check-linux-elf\.py)$|scripts\/(build-linux-installers|install-linux-build-deps|prepare-linux-appimage|check-linux-installers|check-linux-appimage|smoke-linux-appimage|test-windows-touchpad|macos-dev-|check-macos-sdk|check-windows-binaries|updater-manifest))/;
+
+const NON_RUST_KNOWN_CODE = /^(frontend\/src\/generated\/|locales\/|bun\.lock$|scripts\/|\.github\/)/;
+
+/** Canonical workspace crate order for deterministic CLI/CI output. */
+const WORKSPACE_PACKAGES = [
+  "mailx-core",
+  "mailx-host-rpc",
+  "mailx-desktop",
+  "mailx-mcp-server",
+  "mailx-mcp-bridge",
+  "mailx-mobile-ffi",
+  "mailx-server",
+];
 
 function isNonCode(file) {
   return SITE.test(file) || DOCS.test(file);
 }
 
 function isPureFrontend(file) {
-  return file.startsWith("frontend/") && !FRONTEND_GENERATED.test(file);
+  return file.startsWith("frontend/") && !FRONTEND_GENERATED.test(file) && !FRONTEND_RUST_EMBEDDED.test(file);
 }
 
 /**
@@ -82,8 +115,8 @@ function isPureFrontend(file) {
  * - `mobileIos`: true when `core/`, `host-rpc/`, `mobile-ffi/`, `mobile/`,
  *   `PLATFORM`, or any unknown code file changed.
  * - `mobileTs`: true when `mobile/`, shared TypeScript/provider/locale inputs, or CI manifests changed.
- * - `serverDocker`: true when server/Docker, shared Rust crates, or build
- *   manifests used by `Dockerfile` changed.
+ * - `serverDocker`: true when server/Docker or root build manifests used by
+ *   `Dockerfile` changed.
  */
 export function hostScopes(files) {
   if (files.length === 0) {
@@ -120,6 +153,57 @@ export function hostScopes(files) {
   const mobileTs = codeFiles.some((file) => MOBILE_TS.test(file));
   const serverDocker = codeFiles.some((file) => SERVER_DOCKER.test(file));
   return { frontend, rust, desktopMatrix, mobileIos, mobileTs, serverDocker };
+}
+
+/**
+ * Narrowed Cargo package list for Rust tests based on the workspace's one-way
+ * dependency graph (`core` -> `host-rpc` / `mcp-server` -> host crates).
+ *
+ * Returns:
+ * - `["workspace"]` when any core/workspace-wide or unrecognized code file changed (fail-safe);
+ * - `[]` when no Rust crate's tests can be affected;
+ * - a canonical ordered list of affected Cargo package names otherwise.
+ */
+export function rustTestPackages(files) {
+  if (files.length === 0) return ["workspace"];
+  const relevant = files.filter((file) => !isNonCode(file) && !isPureFrontend(file));
+  if (relevant.length === 0) return [];
+
+  const packages = new Set();
+  for (const file of relevant) {
+    if (WORKSPACE_RUST_INPUT.test(file)) {
+      return ["workspace"];
+    }
+    if (file.startsWith("host-rpc/")) {
+      packages.add("mailx-host-rpc");
+      packages.add("mailx-desktop");
+      packages.add("mailx-server");
+      packages.add("mailx-mobile-ffi");
+    } else if (file.startsWith("mcp-server/")) {
+      packages.add("mailx-mcp-server");
+      packages.add("mailx-mcp-bridge");
+      packages.add("mailx-desktop");
+      packages.add("mailx-server");
+    } else if (file.startsWith("mcp-bridge/") || /^scripts\/mcp-sidecar/.test(file)) {
+      packages.add("mailx-mcp-bridge");
+      packages.add("mailx-desktop");
+    } else if (MCP_BRIDGE_ICON_INPUT.test(file)) {
+      packages.add("mailx-mcp-bridge");
+      packages.add("mailx-desktop");
+    } else if (DESKTOP_RUST_INPUT.test(file)) {
+      packages.add("mailx-desktop");
+    } else if (SERVER_HOST.test(file)) {
+      packages.add("mailx-server");
+    } else if (MOBILE_HOST.test(file)) {
+      packages.add("mailx-mobile-ffi");
+    } else if (NON_RUST_KNOWN_CODE.test(file)) {
+      // Known non-Rust code path (e.g. non-embedded locales, JS scripts, generated TS).
+    } else {
+      // Unknown code path: fail safe and run the full workspace test suite.
+      return ["workspace"];
+    }
+  }
+  return WORKSPACE_PACKAGES.filter((pkg) => packages.has(pkg));
 }
 
 /**

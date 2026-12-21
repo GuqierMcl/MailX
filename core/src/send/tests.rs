@@ -850,6 +850,7 @@ async fn transient_failures_back_off_on_schedule_and_then_succeed() {
     let item = fx.queue(&draft, 0);
 
     let waits = [30u64, 60, 120, 300, 600, 1800, 1800];
+    let mut server_seen = None;
     for (index, expected) in waits.iter().enumerate() {
         let attempts = index as u32 + 1;
         let queued = fx
@@ -867,6 +868,18 @@ async fn transient_failures_back_off_on_schedule_and_then_succeed() {
             "attempt {attempts}"
         );
         assert_eq!(queued.error.as_ref().unwrap().reason, "connect");
+        if index == 0 {
+            // Attempt 1 verified genuine TCP refusal on a dead port. Bring the
+            // listener up now and drop the next 6 connections before TLS so
+            // attempts 2..=7 still report `connect` without paying 6x4s of
+            // Windows loopback TCP refusal timeouts, then attempt 8 succeeds.
+            let mut script = Script::new(Mode::Implicit(fx.tls.server.clone()));
+            script.password = PASSWORD;
+            script.drop_before_greeting =
+                Arc::new(std::sync::atomic::AtomicUsize::new(waits.len() - 1));
+            let (_, seen) = fake_server::start_at(port, script).await;
+            server_seen = Some(seen);
+        }
         // Just before it is due nothing happens.
         fx.clock.advance(Duration::from_secs(expected - 1));
         fx.settle().await;
@@ -875,10 +888,7 @@ async fn transient_failures_back_off_on_schedule_and_then_succeed() {
             fx.clock.advance(Duration::from_secs(1));
         }
     }
-    // The server comes up where connections were refused.
-    let mut script = Script::new(Mode::Implicit(fx.tls.server.clone()));
-    script.password = PASSWORD;
-    let (_, seen) = fake_server::start_at(port, script).await;
+    let seen = server_seen.expect("server started after first refusal");
     fx.clock.advance(Duration::from_secs(1));
     let done = fx.reaches(&item.id, OutboxState::Accepted).await;
     assert_eq!(done.attempts, 8);

@@ -64,6 +64,7 @@ jobs:
       mobile_ts: ${{ steps.filter.outputs.mobile_ts }}
       server_docker: ${{ steps.filter.outputs.server_docker }}
       rust_matrix: ${{ steps.filter.outputs.rust_matrix }}
+      rust_packages: ${{ steps.filter.outputs.rust_packages }}
       code: ${{ steps.filter.outputs.kind == 'code' }}
     steps:
       - uses: actions/checkout@v7
@@ -93,6 +94,7 @@ jobs:
           mobile_ios=true
           mobile_ts=true
           server_docker=true
+          rust_packages=workspace
           finish() {
             # Build the dynamic Rust matrix. ubuntu-24.04 always runs when rust=true
             # so the matrix is never empty; macos-26 runs for desktop or iOS checks;
@@ -105,7 +107,7 @@ jobs:
               matrix_entries+=',{"os":"windows-2025","pr":"none"},{"os":"windows-11-arm","pr":"none"}'
             fi
             local rust_matrix="{\"include\":[${matrix_entries}]}"
-            echo "kind=$kind  website=$website  platform=$platform  frontend=$frontend  rust=$rust  desktop_matrix=$desktop_matrix  mobile_ios=$mobile_ios  mobile_ts=$mobile_ts  server_docker=$server_docker"
+            echo "kind=$kind  website=$website  platform=$platform  frontend=$frontend  rust=$rust  desktop_matrix=$desktop_matrix  mobile_ios=$mobile_ios  mobile_ts=$mobile_ts  server_docker=$server_docker  rust_packages=$rust_packages"
             echo "rust_matrix=$rust_matrix"
             {
               echo "kind=$kind"
@@ -118,6 +120,7 @@ jobs:
               echo "mobile_ts=$mobile_ts"
               echo "server_docker=$server_docker"
               echo "rust_matrix=$rust_matrix"
+              echo "rust_packages=$rust_packages"
             } >> "$GITHUB_OUTPUT"
             exit 0
           }
@@ -152,6 +155,13 @@ jobs:
               if grep -qx 'mobile_ios=false' <<< "$scope"; then mobile_ios=false; fi
               if grep -qx 'mobile_ts=false' <<< "$scope"; then mobile_ts=false; fi
               if grep -qx 'server_docker=false' <<< "$scope"; then server_docker=false; fi
+              pkg_line=$(grep -E '^rust_packages=' <<< "$scope" | tail -n 1 || true)
+              if [ -n "$pkg_line" ]; then
+                candidate="${pkg_line#rust_packages=}"
+                if [[ "$candidate" =~ ^(workspace|none|mailx-[a-z0-9-]+(,mailx-[a-z0-9-]+)*)$ ]]; then
+                  rust_packages="$candidate"
+                fi
+              fi
             fi
             if grep -qx 'scope=docs' <<< "$scope"; then
               kind=docs
@@ -266,26 +276,32 @@ jobs:
       - run: bun run guardrails:check
       # icons:check is left out: it compares zlib output byte for byte, which
       # differs between zlib builds even when the pixels are identical.
-      - name: Restore TypeScript and ESLint cache
+      - name: Restore TypeScript, ESLint and Vitest cache
         if: needs.changes.outputs.frontend == 'true'
         uses: actions/cache/restore@v6
         with:
-          path: frontend/node_modules/.tmp
-          key: frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js') }}-${{ github.sha }}
+          path: |
+            frontend/node_modules/.tmp
+            node_modules/.vitest-cache
+            frontend/node_modules/.vite/vitest
+          key: frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js', 'frontend/vitest.config.ts') }}-${{ github.sha }}
           restore-keys: |
-            frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js') }}-
+            frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js', 'frontend/vitest.config.ts') }}-
       - run: bun run typecheck
         if: needs.changes.outputs.frontend == 'true'
       - run: bun run frontend:lint:ci
         if: needs.changes.outputs.frontend == 'true'
-      - name: Save TypeScript and ESLint cache
+      - run: bun run frontend:test
+        if: needs.changes.outputs.frontend == 'true'
+      - name: Save TypeScript, ESLint and Vitest cache
         if: needs.changes.outputs.frontend == 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6
         with:
-          path: frontend/node_modules/.tmp
-          key: frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js') }}-${{ github.sha }}
-      - run: bun run frontend:test
-        if: needs.changes.outputs.frontend == 'true'
+          path: |
+            frontend/node_modules/.tmp
+            node_modules/.vitest-cache
+            frontend/node_modules/.vite/vitest
+          key: frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js', 'frontend/vitest.config.ts') }}-${{ github.sha }}
       - run: bun run frontend:build:bundle
         if: needs.changes.outputs.frontend == 'true'
 
@@ -375,14 +391,12 @@ jobs:
           # path relative to the workspace, so a cache saved on one drive
           # restores Bun to the other and setup-bun cannot find bun.exe.
           no-cache: ${{ runner.os == 'Windows' }}
-      # Tauri checks frontendDist at compile time. Tests need the real frontend;
-      # clippy only needs the directory, which saves installing and building it.
-      - run: bun install --frozen-lockfile
-        if: steps.plan.outputs.tests != 'none'
-      - run: bun run build
-        if: steps.plan.outputs.tests != 'none'
+      # Tauri checks `frontendDist` at compile time, while no Rust unit or
+      # integration test reads real bundled JS/CSS assets (`Frontend and
+      # repository checks` builds the real bundle separately). A placeholder
+      # index avoids reinstalling and rebuilding the frontend on every OS.
       - name: Placeholder frontend
-        if: steps.plan.outputs.tests == 'none' && (runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true')
+        if: runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true'
         shell: bash
         run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
       - name: Formatting
@@ -409,16 +423,31 @@ jobs:
         run: |
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
           cargo check -p mailx-mobile-ffi --locked --target aarch64-apple-ios --target aarch64-apple-ios-sim
-      # nextest runs every test in its own process across all test binaries and
-      # prints the slowest ones; the workspace has no doctests to run separately.
-      - run: bun run rust:test:ci
-        if: steps.plan.outputs.tests == 'all'
+      # nextest runs every test in its own process across affected test binaries
+      # and prints the slowest ones; the workspace has no doctests.
+      - name: Run Rust tests (nextest)
+        if: steps.plan.outputs.tests == 'all' && needs.changes.outputs.rust_packages != 'none'
+        shell: bash
         env:
+          RUST_PACKAGES: ${{ needs.changes.outputs.rust_packages }}
           # Tests create many SQLite databases in the temporary directory. On
           # Windows it sits on the system disk, which syncs writes far slower
           # than the disk holding the workspace and runner.temp.
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          if [ "$RUST_PACKAGES" = "workspace" ]; then
+            bun run rust:test:ci
+          else
+            bun scripts/mcp-sidecar.mjs --placeholder
+            pkg_args=()
+            IFS=',' read -r -a pkgs <<< "$RUST_PACKAGES"
+            for pkg in "${pkgs[@]}"; do
+              pkg_args+=(-p "$pkg")
+            done
+            cargo nextest run --locked --profile ci "${pkg_args[@]}"
+          fi
 
   docker:
     name: Server Docker image
@@ -428,8 +457,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Build server Docker image
-        run: docker build -t mailx-server:ci-check .
+      - name: Build and smoke-check server Docker image
+        run: |
+          docker build -t mailx-server:ci-check .
+          docker run --rm mailx-server:ci-check --help >/dev/null
 
   # The one check the branch ruleset should require. A matrix job that is skipped
   # reports a single unexpanded name ("Rust (${{ matrix.os }})"), never the three
