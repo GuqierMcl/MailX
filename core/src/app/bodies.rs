@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::MailxCore;
-use crate::net::images::ImageFetchError;
+use crate::net::images::{ImageFetchError, ImageFetchFailure};
 use crate::{
     AppError, ErrorCode,
     accounts::AccountService,
@@ -28,13 +28,22 @@ pub struct BodyBinding {
 
 const MAX_REMOTE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const IMAGE_RETRY_COOLDOWN: Duration = Duration::from_secs(2);
+/// A 1x1 transparent PNG served for images hidden by inline CSS (typically
+/// tracking pixels), so the reader never contacts their remote host.
+const HIDDEN_REMOTE_PIXEL_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
+];
 /// How long a downloaded message image is reused without asking the sender again.
 const REMOTE_IMAGE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Default)]
 struct RemoteImages {
     images: HashMap<String, InlineImage>,
-    failures: HashMap<String, ImageFetchError>,
+    failures: HashMap<String, ImageFetchFailure>,
     requests: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     statuses: HashMap<usize, RemoteImageStatus>,
     last_retry: Option<Instant>,
@@ -66,6 +75,13 @@ fn remote_cache_key(binding: &BodyBinding, url: &str) -> String {
 
 fn unavailable<T>(_: T) -> ImageFetchError {
     ImageFetchError::Cancelled
+}
+
+fn hidden_remote_pixel() -> InlineImage {
+    InlineImage {
+        bytes: HIDDEN_REMOTE_PIXEL_PNG.to_vec(),
+        mime_type: "image/png".into(),
+    }
 }
 
 impl BodyBinding {
@@ -110,7 +126,7 @@ impl BodyBinding {
             // the optional disk cache cannot retain it. Budget exhaustion is a
             // visible failure, never a silently uncached successful response.
             if image.bytes.len() > MAX_REMOTE_CACHE_BYTES.saturating_sub(retained) {
-                cache.failures.insert(url, ImageFetchError::TooLarge);
+                cache.failures.insert(url, ImageFetchError::TooLarge.into());
                 return Err(ImageFetchError::TooLarge);
             }
             cache.images.insert(url, image.clone());
@@ -481,18 +497,40 @@ impl MailxCore {
         };
         let mut cancelled = binding.remote_cancelled.subscribe();
         let result = if *cancelled.borrow() {
-            Err(ImageFetchError::Cancelled)
+            Err(ImageFetchFailure::from(ImageFetchError::Cancelled))
         } else {
             tokio::select! {
                 biased;
-                _ = cancelled.changed() => Err(ImageFetchError::Cancelled),
+                _ = cancelled.changed() => Err(ImageFetchFailure::from(ImageFetchError::Cancelled)),
                 result = self.load_remote_image(&binding, index) => result,
             }
         };
         // Released bindings cannot regain status through a late completion.
-        binding.finish_image(index, result.as_ref().err().copied());
+        binding.finish_image(index, result.as_ref().err().map(|failure| failure.code));
         guard.finished = true;
-        result
+        // One record per failed image group (later copies of the same URL share
+        // the first slot's outcome); never a URL or any other remote detail.
+        if let Some(failure) = result.as_ref().err()
+            && failure.code != ImageFetchError::Cancelled
+        {
+            let role = binding.remote_images.lock().ok().and_then(|cache| {
+                cache
+                    .statuses
+                    .get(&index)
+                    .filter(|status| status.group == index)
+                    .map(|status| status.role)
+            });
+            if let Some(role) = role
+                && let Some(sink) = self.events.diagnostics()
+            {
+                sink(crate::diagnostics::DiagnosticEvent::RemoteImageFailure {
+                    code: failure.code,
+                    role,
+                    content_type: failure.content_type,
+                });
+            }
+        }
+        result.map_err(|failure| failure.code)
     }
 
     /// A read-only snapshot for a trusted host, not for the mail iframe.
@@ -563,28 +601,36 @@ impl MailxCore {
         &self,
         binding: &BodyBinding,
         index: usize,
-    ) -> Result<InlineImage, ImageFetchError> {
+    ) -> Result<InlineImage, ImageFetchFailure> {
         let core = self.clone();
         let saved = binding.clone();
-        let (url, group, role) = tokio::task::spawn_blocking(move || {
+        let (url, group, role, hidden_tracking) = tokio::task::spawn_blocking(move || {
             let slots = saved.remote_slots(&core)?;
             let slot = slots.get(index).ok_or_else(missing)?;
             let group = slots[..index]
                 .iter()
                 .position(|other| other.url == slot.url)
                 .unwrap_or(index);
-            Ok::<_, AppError>((slot.url.clone(), group, slot.role))
+            Ok::<_, AppError>((slot.url.clone(), group, slot.role, slot.hidden_tracking))
         })
         .await
         .map_err(unavailable)?
         .map_err(unavailable)?;
+        // A tiny inline-hidden image (most often a 1×1 tracking pixel) cannot
+        // be seen. Do not contact its remote host or surface a load failure.
+        if hidden_tracking {
+            if binding.remote_images.lock().map_err(unavailable)?.released {
+                return Err(ImageFetchError::Cancelled.into());
+            }
+            return Ok(hidden_remote_pixel());
+        }
         binding
             .start_image(index, group, role)
             .map_err(unavailable)?;
         let request = {
             let mut cache = binding.remote_images.lock().map_err(unavailable)?;
             if cache.released {
-                return Err(ImageFetchError::Cancelled);
+                return Err(ImageFetchError::Cancelled.into());
             }
             cache.requests.entry(url.clone()).or_default().clone()
         };
@@ -596,18 +642,18 @@ impl MailxCore {
                 .is_message_sender_blocked(&binding.identity.message_id)
                 .map_err(unavailable)?
             {
-                return Err(ImageFetchError::Cancelled);
+                return Err(ImageFetchError::Cancelled.into());
             }
             return Ok(image);
         }
-        if let Some(error) = binding
+        if let Some(failure) = binding
             .remote_images
             .lock()
             .map_err(unavailable)?
             .failures
             .get(&url)
         {
-            return Err(*error);
+            return Err(*failure);
         }
         let cache_key = remote_cache_key(binding, &url);
         if let Some(image) = self.images.get(&cache_key, REMOTE_IMAGE_TTL) {
@@ -617,7 +663,7 @@ impl MailxCore {
                 .is_message_sender_blocked(&binding.identity.message_id)
                 .map_err(unavailable)?
             {
-                return Err(ImageFetchError::Cancelled);
+                return Err(ImageFetchError::Cancelled.into());
             }
             binding.cache_remote_image(url, &image)?;
             return Ok(image);
@@ -645,14 +691,14 @@ impl MailxCore {
         })
         .await
         .map_err(unavailable)??;
-        let image = match crate::net::images::fetch(&route, url.clone()).await {
+        let image = match crate::net::images::fetch_detailed(&route, url.clone()).await {
             Ok(image) => image,
-            Err(error) => {
+            Err(failure) => {
                 let mut cache = binding.remote_images.lock().map_err(unavailable)?;
                 if !cache.released {
-                    cache.failures.insert(url, error);
+                    cache.failures.insert(url, failure);
                 }
-                return Err(error);
+                return Err(failure);
             }
         };
         {
@@ -662,7 +708,7 @@ impl MailxCore {
                 .is_message_sender_blocked(&binding.identity.message_id)
                 .map_err(unavailable)?
             {
-                return Err(ImageFetchError::Cancelled);
+                return Err(ImageFetchError::Cancelled.into());
             }
         }
         binding.cache_remote_image(url, &image)?;
