@@ -453,6 +453,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       call<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
     undoSnooze: (undoToken: string) => call<void>('emails_undo_snooze', { undoToken }),
     acknowledgeSnooze: (emailIds: string[]) => call<void>('emails_acknowledge_snooze', { emailIds }),
+    setReplyDismissed: (emailIds: string[], dismissed: boolean) => call<void>('emails_set_reply_dismissed', { emailIds, dismissed }),
     setFlags: (emailIds: string[], flag: 'read' | 'starred', wanted: boolean) =>
       call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
     setEmailTags: (request: SetEmailTagsRequest, partial = false) =>

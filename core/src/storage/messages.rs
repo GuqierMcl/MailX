@@ -24,7 +24,8 @@ mod sent_copies;
 
 pub(crate) use backfill::BackfillFolderJob;
 pub(crate) use overview::{
-    CodeSource, NewMailRows, OverviewScope, SenderCount, SentRecipient, TopSender,
+    CodeSource, NewMailRows, OverviewScope, SenderCount, SentRecipient, SnoozeOverviewRows,
+    TopSender,
 };
 
 /// The folder a message shows in: where it is moving to, else where it is.
@@ -2332,10 +2333,10 @@ impl Storage {
     }
 }
 
-const AWAKENED_SORT_AT: &str =
+pub(super) const AWAKENED_SORT_AT: &str =
     "CASE WHEN s.awakened_at > m.received_at THEN s.awakened_at ELSE m.received_at END";
 
-const SNOOZED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
+pub(super) const SNOOZED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
  CROSS JOIN messages m ON m.account_id = s.account_id AND m.message_id_header = substr(s.archive_key, 3)
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
@@ -2345,7 +2346,7 @@ const SNOOZED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
    AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
-const SNOOZED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
+pub(super) const SNOOZED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
  CROSS JOIN messages m ON m.id = substr(s.archive_key, 3)
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
@@ -2356,7 +2357,7 @@ const SNOOZED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
    AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
-const AWAKENED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
+pub(super) const AWAKENED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
  CROSS JOIN messages m ON m.account_id = s.account_id AND m.message_id_header = substr(s.archive_key, 3)
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
@@ -2366,7 +2367,7 @@ const AWAKENED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
    AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
-const AWAKENED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
+pub(super) const AWAKENED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
  CROSS JOIN messages m ON m.id = substr(s.archive_key, 3)
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
@@ -2390,7 +2391,7 @@ const SUMMARY_COLUMNS: &str = concat!(
     effective_category_sql!(),
     ", EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1), m.is_replied, m.is_forwarded"
 );
-const SUMMARY_LEN: usize = 27;
+pub(super) const SUMMARY_LEN: usize = 27;
 /// Same 27 columns for a local Sent copy; `to` is the stored recipient preview
 /// (plain addresses) and the id carries the `local-sent:` prefix.
 const LOCAL_SUMMARY_COLUMNS: &str = concat!(

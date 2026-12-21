@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import type { Account, CategoryUnreadCounts, DraftSummary, EmailSummary, Folder, MailTag, MailboxLabel, OverviewActivity, OverviewCode, OverviewSender, RecentAttachment, WeekStartsOn } from '@/generated/accounts'
+import type { Account, AwaitingReplyItem, CategoryUnreadCounts, DraftSummary, EmailSummary, Folder, MailTag, MailboxLabel, OutboxItem, OverviewActionItem, OverviewActivity, OverviewCode, OverviewSender, OverviewSnoozes, RecentAttachment, WeekStartsOn } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { VerificationCodes, ReadyVerificationCode } from '@/features/mail/use-verification-codes'
 import type { Mailbox } from '@/features/mail/mailbox'
@@ -8,7 +8,7 @@ import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { EntranceMode } from '../motion'
 
 /** The modules the page knows (now-page.md 4.3); the registry lists them in this default order. */
-export type NowModuleId = 'attention' | 'codes' | 'drafts' | 'away' | 'inbox' | 'cleanup' | 'activity' | 'attachments'
+export type NowModuleId = 'attention' | 'codes' | 'drafts' | 'actions' | 'replies' | 'away' | 'inbox' | 'schedule' | 'cleanup' | 'activity' | 'attachments'
 
 /**
  * A module's zone sets the base of its score (act 300, flow 200, review 100); the automatic
@@ -39,6 +39,14 @@ export type NowData = {
   away: { sinceTime: number; ms: number; total: number; senders: OverviewSender[] }
   /** Senders of at least three unread inbox messages, most first. */
   unreadSenders: OverviewSender[]
+  /** Awakened snoozed emails and today's upcoming snooze summary. */
+  snoozes?: OverviewSnoozes
+  /** Scheduled outgoing sends waiting in the local outbox, earliest first. */
+  scheduledOutbox?: OutboxItem[]
+  /** Pending calendar invitations and extracted tasks from recent inbox mail. */
+  actionItems?: OverviewActionItem[]
+  /** Recent read personal emails sent directly to the user with no reply yet. */
+  awaitingReplies?: AwaitingReplyItem[]
 }
 
 /** What decides the automatic arrangement besides a module's own data. */
@@ -92,6 +100,9 @@ export type NowRenderEnv = {
     onOpenContact: (contact: { address: string; name: string | null }) => void
     onOpenAccount: (accountId: string) => void
     onOpenEmail: (email: { id: string; accountId: string }) => void
+    onReplyEmail?: (emailId: string, intent?: OpenIntent) => void
+    onAcknowledgeSnooze?: (emailId: string) => void
+    onDismissReply?: (emailId: string) => void
     onOpenDraft?: (draftId: string, intent?: OpenIntent) => void
     onMailto?: (mailtoUrl: string, accountId?: string | null) => void
     onAskAi?: (prompt: string) => void

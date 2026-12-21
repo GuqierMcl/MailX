@@ -866,6 +866,12 @@ fileNames: Array<string>,
  */
 attachments?: Array<AttachmentSummary>, };
 
+export type OverviewSnoozes = { awakened: Array<EmailSummary>, dueTodayCount: number, activeCount: number, nextDueAt: string | null, };
+
+export type OverviewActionItem = { email: EmailSummary, item: DetectedActionItem, };
+
+export type AwaitingReplyItem = { email: EmailSummary, draftId?: string, };
+
 export type DayActivity = {
 /**
  * RFC 3339 UTC; the requested day start, normalized.
@@ -999,6 +1005,18 @@ codeCandidates: Array<CodeCandidate>,
  * Newest first, at most five inbox messages from the last seven days.
  */
 recentAttachments: Array<RecentAttachment>,
+/**
+ * Awakened snoozed messages awaiting acknowledgement and today's upcoming snooze summary.
+ */
+snoozes?: OverviewSnoozes,
+/**
+ * Up to six pending calendar invitations (`.ics`) and extracted action items from recent inbox mail.
+ */
+actionItems?: Array<OverviewActionItem>,
+/**
+ * Up to five recent read personal messages addressed directly to the user with no reply yet.
+ */
+awaitingReplies?: Array<AwaitingReplyItem>,
 /**
  * Received, sent and contact statistics of the last two weeks; present
  * only when the query sent `dayStarts`.

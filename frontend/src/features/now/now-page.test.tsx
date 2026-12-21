@@ -1213,6 +1213,140 @@ describe('Now page', () => {
       expect(onOpenContact).toHaveBeenCalledWith({ address: 'broken@example.test', name: '异常订阅' })
       errorSpy.mockRestore()
     })
+
+    it('renders Schedule & snoozes module with awakened acknowledgement and scheduled sends', async () => {
+      const wokenMail = email('woken-1', { subject: '回访提醒', snoozePending: true })
+      const scheduledSend = {
+        id: 'out-1',
+        draftId: 'draft-1',
+        accountId: account.id,
+        senderEmailAddress: account.emailAddress,
+        messageId: '<out-1@example.test>',
+        subject: '定时发出的周报',
+        recipients: ['team@example.test'],
+        recipientCount: 1,
+        state: 'queued' as const,
+        notBefore: '2026-12-21T09:00:00.000Z',
+        scheduledAt: '2026-12-21T09:00:00.000Z',
+        dataStartedAt: null,
+        attempts: 0,
+        nextAttemptAt: null,
+        firstQueuedAt: '2026-12-20T09:00:00.000Z',
+        error: null,
+        acceptedAt: null,
+        serverReply: null,
+        serverCopyMessageId: null,
+        copyStatus: 'notNeeded' as const,
+        copyError: null,
+        resolution: null,
+        supersededBy: null,
+        createdAt: '2026-12-20T09:00:00.000Z',
+        updatedAt: '2026-12-20T09:00:00.000Z',
+      }
+      const { client, onSelectMailbox } = setup({
+        overview: {
+          ...empty,
+          snoozes: {
+            awakened: [wokenMail],
+            dueTodayCount: 1,
+            activeCount: 2,
+            nextDueAt: '2026-12-20T18:00:00.000Z',
+          },
+        },
+        props: { outbox: [scheduledSend] },
+      })
+      const section = await screen.findByRole('region', { name: '排期与延后' })
+      expect(within(section).getByText('回访提醒')).toBeInTheDocument()
+      await userEvent.click(within(section).getByRole('button', { name: '知道了' }))
+      await waitFor(() => expect(client.acknowledgeSnooze).toHaveBeenCalledWith(['woken-1']))
+
+      await userEvent.click(within(section).getByRole('button', { name: /今日有 1 封延后邮件到期/ }))
+      expect(onSelectMailbox).toHaveBeenCalledWith({ kind: 'snoozed', accountId: null })
+      await userEvent.click(within(section).getByRole('button', { name: /1 封定时邮件待发出/ }))
+      expect(onSelectMailbox).toHaveBeenCalledWith({ kind: 'outbox' })
+    })
+
+    it('renders Events & tasks module with dismiss/undo and isolates failures in FailureBoundary', async () => {
+      const inviteMail = email('evt-mail', { subject: '产品评审邀请' })
+      const eventItem = {
+        id: 'evt-1',
+        kind: 'event' as const,
+        source: 'ics' as const,
+        title: '产品评审会',
+        startAt: '2026-12-20T15:00:00.000Z',
+        endAt: '2026-12-20T16:00:00.000Z',
+        allDay: false,
+        location: 'Room A',
+        notes: null,
+        rrule: null,
+        url: null,
+        matchedText: null,
+        cancelled: false,
+        status: 'pending' as const,
+      }
+      const { client } = setup({
+        overview: {
+          ...empty,
+          actionItems: [{ email: inviteMail, item: eventItem }],
+        },
+      })
+      const section = await screen.findByRole('region', { name: '日程与待办' })
+      expect(within(section).getByText('产品评审会')).toBeInTheDocument()
+      await userEvent.click(within(section).getByRole('button', { name: '忽略「产品评审会」' }))
+      await waitFor(() => expect(client.setActionItemStatus).toHaveBeenCalledWith('evt-mail', 'evt-1', 'dismissed'))
+      await userEvent.click(await screen.findByRole('button', { name: '撤销' }))
+      await waitFor(() => expect(client.setActionItemStatus).toHaveBeenCalledWith('evt-mail', 'evt-1', 'pending'))
+
+      // Failure isolation: a malformed action item throwing during render must not crash NowPage.
+      cleanup()
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const brokenItem = Object.defineProperty({ ...eventItem }, 'title', {
+        get() { throw new Error('corrupt action item') },
+        enumerable: true,
+      }) as never
+      const broken = setup({
+        overview: {
+          ...empty,
+          actionItems: [{ email: inviteMail, item: brokenItem }],
+        },
+      })
+      await loaded()
+      await waitFor(() => expect(broken.client.reportUiFailure).toHaveBeenCalledWith('actionItems'))
+      expect(screen.queryByRole('region', { name: '日程与待办' })).not.toBeInTheDocument()
+      expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument()
+      errorSpy.mockRestore()
+    })
+
+    it('renders Awaiting your reply with Reply, Continue Draft, and No reply needed + Undo', async () => {
+      const onReplyEmail = vi.fn()
+      const onOpenDraft = vi.fn()
+      const mailA = email('rep-1', { subject: '请确认合同条款', isRead: true })
+      const mailB = email('rep-2', { subject: '下周会议议程', isRead: true })
+      const { client } = setup({
+        overview: {
+          ...empty,
+          awaitingReplies: [
+            { email: mailA },
+            { email: mailB, draftId: 'draft-reply-2' },
+          ],
+        },
+        props: { onReplyEmail, onOpenDraft },
+      })
+      const section = await screen.findByRole('region', { name: '等你回复' })
+      expect(within(section).getByText('请确认合同条款')).toBeInTheDocument()
+      expect(within(section).getByText('草稿')).toBeInTheDocument()
+
+      await userEvent.click(within(section).getByRole('button', { name: '立即回复' }))
+      expect(onReplyEmail).toHaveBeenCalledWith('rep-1', undefined)
+      await userEvent.click(within(section).getByRole('button', { name: '继续写回复' }))
+      expect(onOpenDraft).toHaveBeenCalledWith('draft-reply-2', undefined)
+
+      const dismissButtons = within(section).getAllByRole('button', { name: '无需回复' })
+      await userEvent.click(dismissButtons[0])
+      await waitFor(() => expect(client.setReplyDismissed).toHaveBeenCalledWith(['rep-1'], true))
+      await userEvent.click(await screen.findByRole('button', { name: '撤销' }))
+      await waitFor(() => expect(client.setReplyDismissed).toHaveBeenCalledWith(['rep-1'], false))
+    })
   })
 })
 

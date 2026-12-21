@@ -312,6 +312,10 @@ frontend/src/features/startup/
 
 `0076_message_response_flags.sql` 为 `messages` 增加 `is_replied INTEGER NOT NULL DEFAULT 0 CHECK (is_replied IN (0, 1))` 与 `is_forwarded INTEGER NOT NULL DEFAULT 0 CHECK (is_forwarded IN (0, 1))`，并用已缓存的 `messages.flags`（`\Answered`、`$Forwarded` / `Forwarded`）以及同账号已发送文件夹中 `in_reply_to` 匹配的记录一次性回填历史状态；同时重建 `flag_changes` 表保留既有待写回记录，并将 `flag` 约束扩展为 `('seen', 'flagged', 'answered', 'forwarded')`，用于发信送达后向服务器异步写回 `\Answered` / `$Forwarded` 或 MAPI 扩展属性（服务器不支持时静默降级为 `local` 保留在本机）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 「等你回复」的本机忽略标记
+
+`0077_reply_dismissals.sql` 新建仅本机使用的 `message_reply_dismissals` 表，主键为 `(account_id, mailbox_source_id, archive_key)`（身份键同 `message_archives` / `message_snoozes`，优先 `m:<Message-ID>`，缺失时 `i:<id>`），随账号级联删除，记录用户在「此刻 → 等你回复」中标记为“无需回复”的邮件。该表不改动邮件服务器状态，升级无历史回填；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式
