@@ -21,6 +21,7 @@ mod action_items;
 mod agent;
 mod compose;
 mod confirm;
+mod contact_signature;
 mod conversations;
 mod email_summary;
 mod history;
@@ -109,6 +110,18 @@ impl Inner {
     ) -> Result<T, AppError> {
         let core = self.core.clone();
         tokio::task::spawn_blocking(move || f(&mut *core.accounts()?))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+
+    /// Runs a read-only closure on a blocking thread using the WAL reader pool,
+    /// avoiding contention with the primary writer lock.
+    pub(crate) async fn with_read_store<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&AccountService) -> Result<T, AppError> + Send + 'static,
+    ) -> Result<T, AppError> {
+        let core = self.core.clone();
+        tokio::task::spawn_blocking(move || f(&*core.read_accounts()?))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))?
     }
@@ -842,6 +855,26 @@ impl Assistant {
             })
             .await?;
         Ok(found)
+    }
+
+    /// Manually extracts contact signature fields (displayName, company, title, phone)
+    /// from the newest permitted inbound email using the configured AI model.
+    /// Enforces consent and `assistant.excluded_accounts` scope.
+    pub async fn extract_contact_signature(
+        &self,
+        addresses: Vec<String>,
+    ) -> Result<crate::AiContactSignatureResult, AppError> {
+        if addresses.is_empty() || addresses.len() > crate::MAX_CONTACT_EMAILS {
+            return Err(AppError::validation("addresses"));
+        }
+        let mut normalized = Vec::with_capacity(addresses.len());
+        for raw in &addresses {
+            let addr = crate::accounts::contacts::normalize_exact_sender_address(raw, "addresses")?;
+            if !normalized.contains(&addr) {
+                normalized.push(addr);
+            }
+        }
+        contact_signature::extract(&self.inner, normalized).await
     }
 
     /// Answers the confirmation a run is waiting on: `approved` runs the

@@ -51,6 +51,15 @@ describe('createCoreRpcMethods', () => {
     await rpc.suggestContacts('alice', 5)
     await rpc.suggestContacts('team', 8, true)
     await rpc.listContacts()
+    await rpc.mergeContacts({ targetId: 'c-1', sourceIds: ['c-2'], displayName: 'Alice', primaryAddress: 'alice@acme.io', company: 'Acme', title: 'CTO', phone: '', notes: '', isStarred: true })
+    await rpc.importContactsCsv('Name,Email\nAlice,alice@acme.io\n')
+    await rpc.exportContactsCsv(['c-1'])
+    await rpc.listContactStats(['acc-1'])
+    await rpc.listCorrespondentAttachments({ addresses: ['alice@acme.io'], accountIds: ['acc-1'], limit: 10 })
+    await rpc.listOrganizationPeers({ addresses: ['alice@acme.io'], company: 'Acme', excludeContactId: 'c-1', limit: 6 })
+    await rpc.getEmailContext({ emailId: 'mail-1', focusAddress: 'alice@acme.io' })
+    await rpc.extractContactSignature(['alice@acme.io'])
+    await rpc.extractContactSignatureAi(['alice@acme.io'])
     await rpc.setContactAutoSavePreference({ autoSaveContacts: true })
     await rpc.translateEmail('mail-1')
     await rpc.translateEmail('mail-1', 'en')
@@ -75,6 +84,15 @@ describe('createCoreRpcMethods', () => {
       ['contacts_suggest', { query: 'alice', limit: 5 }],
       ['contacts_suggest', { query: 'team', limit: 8, includeGroups: true }],
       ['contacts_list'],
+      ['contacts_merge', { request: { targetId: 'c-1', sourceIds: ['c-2'], displayName: 'Alice', primaryAddress: 'alice@acme.io', company: 'Acme', title: 'CTO', phone: '', notes: '', isStarred: true } }],
+      ['contacts_import_csv', { csvText: 'Name,Email\nAlice,alice@acme.io\n' }],
+      ['contacts_export_csv', { contactIds: ['c-1'] }],
+      ['contacts_list_stats', { accountIds: ['acc-1'] }],
+      ['contacts_list_attachments', { addresses: ['alice@acme.io'], accountIds: ['acc-1'], limit: 10 }],
+      ['contacts_list_org_peers', { addresses: ['alice@acme.io'], company: 'Acme', excludeContactId: 'c-1', limit: 6 }],
+      ['contacts_email_context', { emailId: 'mail-1', focusAddress: 'alice@acme.io' }],
+      ['contacts_extract_signature', { addresses: ['alice@acme.io'] }],
+      ['contacts_ai_extract_signature', { addresses: ['alice@acme.io'] }],
       ['contacts_set_auto_save_preference', { autoSaveContacts: true }],
       ['translation_translate', { emailId: 'mail-1' }],
       ['translation_translate', { emailId: 'mail-1', targetLanguage: 'en' }],

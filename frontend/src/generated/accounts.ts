@@ -671,6 +671,30 @@ export type VcardImportResult = { imported: number, updated: number, skipped: nu
 
 export type VcardExportResult = { vcardText: string, count: number, };
 
+export type MergeContactsInput = { targetId: string, sourceIds: Array<string>, displayName: string, primaryAddress?: string | null, company: string, title: string, phone: string, notes: string, isStarred: boolean, };
+
+export type CsvImportResult = { imported: number, updated: number, skipped: number, };
+
+export type CsvExportResult = { csvText: string, count: number, };
+
+export type ContactInteractionStats = { address: string, sentCount: number, receivedCount: number, lastInteractionAt: string, };
+
+export type CorrespondentAttachment = { emailId: string, accountId: string, attachment: AttachmentSummary, subject: string, from: MailAddress, receivedAt: string, isOutbound: boolean, };
+
+export type CorrespondentAttachmentsPage = { items: Array<CorrespondentAttachment>, uncachedMessageCount: number, };
+
+export type OrganizationPeer = { contactId: string | null, displayName: string, address: string, company: string, title: string, isSaved: boolean, };
+
+export type ContextParticipantRole = "from" | "to" | "cc";
+
+export type ContextParticipant = { key: string, contactId: string | null, displayName: string, primaryAddress: string, addresses: Array<string>, role: ContextParticipantRole, isSelf: boolean, isStarred: boolean, isPriority: boolean, company: string, title: string, notes: string, };
+
+export type EmailContextSnapshot = { anchorEmailId: string, focusAddress: string | null, focusName: string | null, participants: Array<ContextParticipant>, coRecipientEmails: Array<EmailSummary>, fromCorrespondent: Array<EmailSummary>, toCorrespondent: Array<EmailSummary>, sharedAttachments: Array<CorrespondentAttachment>, sameOrgPeers: Array<OrganizationPeer>, };
+
+export type ExtractedContactProfile = { displayName: string | null, company: string | null, title: string | null, phone: string | null, sourceEmailId: string | null, sourceReceivedAt: string | null, };
+
+export type AiContactSignatureResult = { needsConsent: boolean, profile: ExtractedContactProfile | null, };
+
 export type ContactSuggestion = {
 /**
  * Display name: saved contact display name, group name, or newest mail display name.
@@ -1179,11 +1203,19 @@ readingMode: ReadingMode,
  */
 assistantWidth: number,
 /**
+ * Width of the contacts list pane beside the contact detail pane, `260..=800`.
+ */
+contactsListWidth: number,
+/**
+ * Whether the reader's email context & participants inspector is open.
+ */
+contextInspectorOpen: boolean,
+/**
  * Display order only; unknown account ids are ignored by the UI.
  */
 accountOrder: Array<string>, };
 
-export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, accountOrder?: Array<string>, };
+export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, contactsListWidth?: number, contextInspectorOpen?: boolean, accountOrder?: Array<string>, };
 
 export type AttachmentDisplay = "full" | "compact" | "hover";
 
@@ -2829,7 +2861,7 @@ export type CachedEmailActionItems = { items: Array<DetectedActionItem>,
  */
 updatedAt: string, };
 
-export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard" | "e2eeSync" | "openPgp";
+export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard" | "contextInspector" | "e2eeSync" | "openPgp";
 
 export type StartRun = { kind: RunKind, };
 

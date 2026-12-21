@@ -70,12 +70,17 @@ describe('Contacts workspace entry', () => {
     expect(await screen.findByRole('heading', { level: 2, name: '张总' })).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: '查看往来邮件' }))
-    await screen.findByRole('button', { name: '返回收件箱' })
+    const backBtn = await screen.findByRole('button', { name: '返回联系人：张总' })
     await waitFor(() => expect(client.listEmails).toHaveBeenCalledWith(expect.objectContaining({
       correspondentAddresses: ['zhang@corp.test'],
     })))
     expect(screen.getByRole('heading', { level: 1, name: '张总' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 1, name: '联系人' })).not.toBeInTheDocument()
+
+    // Clicking the contact back button returns straight to the Contacts workspace with state preserved.
+    await userEvent.click(backBtn)
+    expect(await screen.findByRole('heading', { level: 1, name: '联系人' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 2, name: '张总' })).toBeInTheDocument()
   })
 
   it('prefers a saved contact name in the list while the reader header keeps the real address', async () => {

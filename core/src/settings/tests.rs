@@ -845,7 +845,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "weekStartsOn": "monday"
                 },
                 "security": { "remoteImages": "ask", "senderAvatars": false, "trustedImageSenders": [], "trustedImageDomains": [] },
-                "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "accountOrder": [] },
+                "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "contactsListWidth": 320, "contextInspectorOpen": false, "accountOrder": [] },
                 "notifications": {
                     "enabled": true,
                     "showPreview": true,
@@ -952,6 +952,55 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
     );
     assert_eq!(restored.settings.appearance.interface_font_size, 18);
     assert_eq!(restored.settings.appearance.mail_font_size, 16);
+}
+
+#[test]
+fn contacts_layout_fields_validate_patch_and_clamp_on_load() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    // Out-of-range contacts_list_width is rejected on explicit patch.
+    let err = store
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                contacts_list_width: Some(100),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+
+    // Valid patch updates both contacts_list_width and context_inspector_open while preserving other fields.
+    let updated = store
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                contacts_list_width: Some(420),
+                context_inspector_open: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.settings.layout.contacts_list_width, 420);
+    assert!(updated.settings.layout.context_inspector_open);
+    assert_eq!(updated.settings.layout.list_width, 420);
+
+    // Corrupted on-disk value is clamped cleanly to [CONTACTS_LIST_WIDTH_MIN, CONTACTS_LIST_WIDTH_MAX].
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"layout":{"contactsListWidth":9999,"contextInspectorOpen":true}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        sanitized.settings.layout.contacts_list_width,
+        CONTACTS_LIST_WIDTH_MAX
+    );
+    assert!(sanitized.settings.layout.context_inspector_open);
 }
 
 #[test]

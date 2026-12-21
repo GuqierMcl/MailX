@@ -346,6 +346,8 @@ pub enum UiArea {
     ProviderHelp,
     Assistant,
     ContactCard,
+    /// The email context & participants side inspector in the reader.
+    ContextInspector,
     E2eeSync,
     /// The OpenPGP decryption panel in the reader.
     OpenPgp,

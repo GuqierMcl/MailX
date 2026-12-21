@@ -1530,6 +1530,104 @@ impl MailxCore {
         self.read_accounts()?.export_contacts_vcard(contact_ids)
     }
 
+    pub fn merge_contacts(
+        &self,
+        input: crate::MergeContactsInput,
+    ) -> Result<crate::Contact, AppError> {
+        let (merged, deleted_sources) = self.accounts()?.merge_contacts(input)?;
+        if merged.book_id == crate::LOCAL_DEFAULT_BOOK_ID {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT,
+                &merged.id,
+                false,
+            );
+            for src_id in deleted_sources {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::CONTACT,
+                    &src_id,
+                    true,
+                );
+            }
+        }
+        Ok(merged)
+    }
+
+    pub fn import_contacts_csv(&self, csv_text: &str) -> Result<crate::CsvImportResult, AppError> {
+        let (result, touched_contacts, created_groups) =
+            self.accounts()?.import_contacts_csv(csv_text)?;
+        for gid in created_groups {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_GROUP,
+                &gid,
+                false,
+            );
+        }
+        for cid in touched_contacts {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, &cid, false);
+        }
+        Ok(result)
+    }
+
+    pub fn export_contacts_csv(
+        &self,
+        contact_ids: Option<&[String]>,
+    ) -> Result<crate::CsvExportResult, AppError> {
+        self.read_accounts()?.export_contacts_csv(contact_ids)
+    }
+
+    pub fn list_contact_interaction_stats(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<crate::ContactInteractionStats>, AppError> {
+        self.read_accounts()?
+            .list_contact_interaction_stats(account_ids)
+    }
+
+    pub fn list_correspondent_attachments(
+        &self,
+        addresses: &[String],
+        account_ids: Option<&[String]>,
+        limit: Option<u32>,
+    ) -> Result<crate::CorrespondentAttachmentsPage, AppError> {
+        self.read_accounts()?
+            .list_correspondent_attachments(addresses, account_ids, limit)
+    }
+
+    pub fn list_organization_peers(
+        &self,
+        addresses: &[String],
+        company: Option<&str>,
+        account_ids: Option<&[String]>,
+        exclude_contact_id: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<crate::OrganizationPeer>, AppError> {
+        self.read_accounts()?.list_organization_peers(
+            addresses,
+            company,
+            account_ids,
+            exclude_contact_id,
+            limit,
+        )
+    }
+
+    pub fn email_context_snapshot(
+        &self,
+        email_id: &str,
+        account_ids: Option<&[String]>,
+        focus_address: Option<&str>,
+    ) -> Result<crate::EmailContextSnapshot, AppError> {
+        self.read_accounts()?
+            .email_context_snapshot(email_id, account_ids, focus_address)
+    }
+
+    pub fn extract_contact_signature_offline(
+        &self,
+        addresses: &[String],
+    ) -> Result<crate::ExtractedContactProfile, AppError> {
+        self.read_accounts()?
+            .extract_contact_signature_offline(addresses)
+    }
+
     /// Starts or stops aggregating an email address or `(address + senderName)`
     /// pair across all accounts, returning the replaced/removed rules for undo.
     pub fn set_contact_aggregation(

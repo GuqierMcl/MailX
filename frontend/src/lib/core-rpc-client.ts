@@ -8,6 +8,7 @@ import type {
   ActionItemStatus,
   AiCatalog,
   AiConsent,
+  AiContactSignatureResult,
   AiModel,
   AiModelRef,
   AiProviderIcon,
@@ -33,8 +34,12 @@ import type {
   Contact,
   ContactAggregation,
   ContactGroup,
+  ContactInteractionStats,
   ContactSenderPreview,
   ContactSuggestion,
+  CorrespondentAttachmentsPage,
+  CsvExportResult,
+  CsvImportResult,
   ConversationDetail,
   ConversationList,
   ConversationPage,
@@ -61,6 +66,7 @@ import type {
   E2eeSyncChanged,
   E2eeSyncConfigInput,
   E2eeSyncStatus,
+  EmailContextSnapshot,
   EmailDeletion,
   EmailDetail,
   EmailListQuery,
@@ -69,6 +75,7 @@ import type {
   EmailPreviews,
   EmailSelection,
   EwsSettingsDiscovery,
+  ExtractedContactProfile,
   FlagBatchOutcome,
   FlagWriteBack,
   Folder,
@@ -149,6 +156,8 @@ import type {
   UpdateProfileRequest,
   UpsertContactGroupInput,
   UpsertContactInput,
+  MergeContactsInput,
+  OrganizationPeer,
   VcardExportResult,
   VcardImportResult,
   VerificationCodeCopyOutcome,
@@ -492,6 +501,58 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
         'contacts_export_vcard',
         contactIds === undefined ? {} : { contactIds },
       ),
+    mergeContacts: (request: MergeContactsInput) =>
+      call<Contact>('contacts_merge', { request }),
+    importContactsCsv: (csvText: string) =>
+      call<CsvImportResult>('contacts_import_csv', { csvText }),
+    exportContactsCsv: (contactIds?: string[]) =>
+      call<CsvExportResult>(
+        'contacts_export_csv',
+        contactIds === undefined ? {} : { contactIds },
+      ),
+    listContactStats: (accountIds?: string[] | null) =>
+      call<ContactInteractionStats[]>(
+        'contacts_list_stats',
+        accountIds ? { accountIds } : {},
+      ),
+    listCorrespondentAttachments: (options: {
+      addresses: string[]
+      accountIds?: string[] | null
+      limit?: number
+    }) =>
+      call<CorrespondentAttachmentsPage>('contacts_list_attachments', {
+        addresses: options.addresses,
+        ...(options.accountIds ? { accountIds: options.accountIds } : {}),
+        ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      }),
+    listOrganizationPeers: (options: {
+      addresses: string[]
+      company?: string | null
+      accountIds?: string[] | null
+      excludeContactId?: string | null
+      limit?: number
+    }) =>
+      call<OrganizationPeer[]>('contacts_list_org_peers', {
+        addresses: options.addresses,
+        ...(options.company ? { company: options.company } : {}),
+        ...(options.accountIds ? { accountIds: options.accountIds } : {}),
+        ...(options.excludeContactId ? { excludeContactId: options.excludeContactId } : {}),
+        ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      }),
+    getEmailContext: (options: {
+      emailId: string
+      accountIds?: string[] | null
+      focusAddress?: string | null
+    }) =>
+      call<EmailContextSnapshot>('contacts_email_context', {
+        emailId: options.emailId,
+        ...(options.accountIds ? { accountIds: options.accountIds } : {}),
+        ...(options.focusAddress ? { focusAddress: options.focusAddress } : {}),
+      }),
+    extractContactSignature: (addresses: string[]) =>
+      call<ExtractedContactProfile>('contacts_extract_signature', { addresses }),
+    extractContactSignatureAi: (addresses: string[]) =>
+      call<AiContactSignatureResult>('contacts_ai_extract_signature', { addresses }),
     setContactAutoSavePreference: (options: {
       autoSaveContacts?: boolean
       autoSaveContactsPromptDismissed?: boolean

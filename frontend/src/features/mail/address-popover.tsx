@@ -55,6 +55,7 @@ import { SenderAvatar } from './sender-avatar'
 export type AddressActions = {
   onComposeTo?: (recipient: MailAddress, intent?: OpenIntent, accountId?: string) => void
   onViewContact?: (person: MailAddress) => void
+  onOpenContact?: (contactId: string, edit?: boolean) => void
   viewingContact?: string | { address: string; senderName?: string | null } | null
   onSearchAddress?: (address: string) => void
   isAggregated?: (target: MailAddress | string) => boolean
@@ -310,6 +311,55 @@ function AddressPopoverBody({
     }
     return null
   })()
+  const [signatureDismissed, setSignatureDismissed] = useState(false)
+  const needsSignatureEnrich = Boolean(
+    resolvedContact
+    && (!resolvedContact.contact.company.trim() || !resolvedContact.contact.title.trim() || !resolvedContact.contact.phone.trim()),
+  )
+  const signatureQuery = useQuery({
+    queryKey: contactKeys.signature([canonicalLower]),
+    queryFn: () => client.extractContactSignature([canonicalLower]),
+    enabled: Boolean(canonicalLower) && needsSignatureEnrich && !signatureDismissed,
+  })
+  const signaturePatch = (() => {
+    const data = signatureQuery.data
+    if (!data || !resolvedContact) return null
+    const nextCompany = !resolvedContact.contact.company.trim() && data.company ? data.company : null
+    const nextTitle = !resolvedContact.contact.title.trim() && data.title ? data.title : null
+    const nextPhone = !resolvedContact.contact.phone.trim() && data.phone ? data.phone : null
+    if (!nextCompany && !nextTitle && !nextPhone) return null
+    return {
+      company: nextCompany,
+      title: nextTitle,
+      phone: nextPhone,
+      summary: [nextTitle, nextCompany, nextPhone].filter(Boolean).join(' · '),
+    }
+  })()
+
+  const [applyingSignature, setApplyingSignature] = useState(false)
+  const applySignaturePatch = () => {
+    if (!resolvedContact || !signaturePatch || applyingSignature) return
+    setApplyingSignature(true)
+    void client.upsertContact({
+      id: resolvedContact.contact.id,
+      displayName: resolvedContact.contact.displayName,
+      emails: resolvedContact.contact.emails.map((email) => ({ address: email.address, label: email.label, isPrimary: email.isPrimary })),
+      company: signaturePatch.company ?? resolvedContact.contact.company,
+      title: signaturePatch.title ?? resolvedContact.contact.title,
+      phone: signaturePatch.phone ?? resolvedContact.contact.phone,
+      notes: resolvedContact.contact.notes,
+      isStarred: resolvedContact.contact.isStarred,
+      groupIds: resolvedContact.contact.groupIds,
+    }).then(() => {
+      setSignatureDismissed(true)
+      toast.success(t('contacts:signatureApplied'))
+      void queryClient.invalidateQueries({ queryKey: contactKeys.all })
+    }, (error) => {
+      toast.error(t('mail:addressCardSaveFailed'), { description: errorText(error) })
+    }).finally(() => {
+      setApplyingSignature(false)
+    })
+  }
 
   useEffect(() => {
     if (!copied) return
@@ -590,6 +640,34 @@ function AddressPopoverBody({
         </p>
       )}
 
+      {signaturePatch && !editingContact && !signatureDismissed && (
+        <div className="flex items-center justify-between gap-1 rounded-lg bg-muted/50 px-2 py-1.5 text-[11px]">
+          <span className="min-w-0 flex-1 truncate text-foreground/85" title={signaturePatch.summary}>
+            {t('contacts:signatureDetected', { summary: signaturePatch.summary })}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="h-5 shrink-0 px-1.5 text-[10px]"
+            disabled={applyingSignature}
+            onClick={applySignaturePatch}
+          >
+            {t('contacts:signatureApply')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-5 shrink-0 px-1 text-[10px] text-muted-foreground"
+            disabled={applyingSignature}
+            onClick={() => setSignatureDismissed(true)}
+          >
+            {t('contacts:dismiss')}
+          </Button>
+        </div>
+      )}
+
       {editingContact ? (
         <form
           className="flex flex-col gap-1.5 rounded-md bg-muted/40 p-2"
@@ -625,7 +703,19 @@ function AddressPopoverBody({
       ) : (
         <div className="flex flex-col gap-0.5">
           {resolvedContact ? (
-            <ActionRow icon={PencilEdit02Icon} label={t('mail:addressCardEditName')} onClick={() => beginRenameContact()} />
+            <>
+              <ActionRow icon={PencilEdit02Icon} label={t('mail:addressCardEditName')} onClick={() => beginRenameContact()} />
+              {actions?.onOpenContact && (
+                <ActionRow
+                  icon={UserIcon}
+                  label={t('mail:addressCardEditContact')}
+                  onClick={() => {
+                    onClose()
+                    actions.onOpenContact?.(resolvedContact.contact.id, true)
+                  }}
+                />
+              )}
+            </>
           ) : (
             <ActionRow icon={UserIcon} label={t('mail:addressCardSaveContact')} onClick={() => beginCreateContact()} />
           )}
