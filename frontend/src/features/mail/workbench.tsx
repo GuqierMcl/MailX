@@ -10,7 +10,7 @@ import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
 import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { File01Icon, Mail01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
@@ -880,7 +880,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
   // The ids ride along with every fetch of this list but are not part of its
   // key: opening a message must not start the list over from its first page.
-  const viewKey = JSON.stringify(listKey)
+  const viewKey = hashKey(listKey)
   // Coming back to the same view later starts with nothing kept.
   if (kept.ids.length > 0 && kept.view !== viewKey) setKept({ view: '', ids: NO_IDS })
   const keptIds = kept.view === viewKey ? kept.ids : NO_IDS
@@ -889,9 +889,13 @@ export function Workbench({ client }: { client: MailxClient }) {
   const hasKept = keptIds.length > 0
   useEffect(() => {
     if (!hasKept) return
-    // Its cached pages hold the kept rows; the next visit starts without them.
-    return () => queryClient.removeQueries({ queryKey: listKey, exact: true })
-  }, [hasKept, listKey, queryClient])
+    // Discard the kept rows when leaving the view. Folder count updates can
+    // rebuild the query key array without changing the active query's hash.
+    return () => queryClient.removeQueries({
+      queryKey: mailKeys.emailLists(),
+      predicate: (query) => query.queryHash === viewKey,
+    })
+  }, [hasKept, viewKey, queryClient])
   const selectQuery = useMemo(() => (keptIds.length > 0 ? { ...listQuery, keepIds: keptIds } : listQuery), [listQuery, keptIds])
 
   const list = useInfiniteQuery({
@@ -2602,7 +2606,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const currentSearchScope = activeProfile && !explicitLocalFolder ? `${activeProfile.name} · ${searchMailbox}` : searchMailbox
   const allMailSearchScope = activeProfile ? `${activeProfile.name} · ${t('mail:allMail')}` : t('mail:allMail')
   const inactiveSearchScope = !preferCurrentSearchScope && preferredSearchScope === 'all' ? allMailSearchScope : currentSearchScope
-  const firstPageError = list.isError && !list.isFetchNextPageError ? errorText(list.error) : null
+  const listLoadError = tree.isLoadingError ? errorText(tree.error)
+    : list.isLoadingError ? errorText(list.error) : null
 
   const selectMailbox = showMailbox
   // A search or a found message belongs to a mail list: leave the local views for it.
@@ -3283,7 +3288,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               refreshing={list.isFetching && !list.isFetchingNextPage}
               stale={list.isPlaceholderData}
               loadMoreError={list.isFetchNextPageError ? errorText(list.error) : null}
-              error={tree.isError ? errorText(tree.error) : firstPageError}
+              error={listLoadError}
               filter={effectiveFilter}
               search={queryText}
               hasDateFilter={Boolean(search.date)}
