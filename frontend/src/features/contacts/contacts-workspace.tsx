@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { Mail01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import type {
   Account,
   CollectedContact,
@@ -25,10 +25,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { toast } from '@/components/ui/toast'
 import type { DateGroup } from '@/features/mail/date-groups'
+import { SelectionSummary } from '@/features/mail/selection-summary'
+import { escapeBelongsToSomethingElse } from '@/features/mail/use-close-on-escape'
 import { useSenderRules } from '@/features/mail/use-sender-rules'
 import { CONTACTS_LIST_DEFAULT, CONTACTS_LIST_MAX, CONTACTS_LIST_MIN, clampContactsListWidth } from '@/features/shell/layout-defaults'
 import { t } from '@/i18n'
@@ -576,6 +579,60 @@ export function ContactsWorkspace({
     }
   }
 
+  const batchRemoveFromGroup = async () => {
+    if (!session.activeGroupId || selectedIds.size === 0) return
+    const group = groups.find((g) => g.id === session.activeGroupId)
+    if (!group) return
+    setBusy(true)
+    try {
+      const remaining = group.memberContactIds.filter((id) => !selectedIds.has(id))
+      await client.upsertContactGroup({ id: group.id, name: group.name, memberContactIds: remaining })
+      invalidateContacts()
+      toast.success(t('contacts:batchUngroupedDone', { name: group.name }))
+      exitSelection()
+    } catch (error) {
+      toast.error(t('contacts:saveFailed'), { description: errorText(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const selectedRecipients = useMemo<MailAddress[]>(() => {
+    const seen = new Set<string>()
+    const result: MailAddress[] = []
+    if (session.tab === 'collected') {
+      for (const item of collected) {
+        if (!selectedIds.has(item.address)) continue
+        const key = item.address.trim().toLowerCase()
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        result.push({ name: item.name, address: item.address })
+      }
+    } else {
+      for (const contact of contacts) {
+        if (!selectedIds.has(contact.id)) continue
+        const addr = primaryAddressOf(contact).trim()
+        const key = addr.toLowerCase()
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        result.push({ name: contact.displayName, address: addr })
+      }
+    }
+    return result
+  }, [collected, contacts, selectedIds, session.tab])
+
+  const canBatchCompose = Boolean(onComposeToGroup || onComposeTo)
+  const batchCompose = () => {
+    if (selectedRecipients.length === 0) return
+    if (selectedRecipients.length === 1 && onComposeTo) {
+      onComposeTo(selectedRecipients[0])
+    } else if (onComposeToGroup) {
+      onComposeToGroup(selectedRecipients)
+    } else if (selectedRecipients[0]) {
+      onComposeTo?.(selectedRecipients[0])
+    }
+  }
+
   const batchDeleteContacts = async () => {
     const ids = [...selectedIds]
     if (ids.length === 0) return
@@ -672,17 +729,35 @@ export function ContactsWorkspace({
     }
   }
 
-  // Contacts-scoped keyboard shortcuts (j/k/Arrow, /, e, s, Escape)
+  // Contacts-scoped keyboard shortcuts (j/k/Arrow, /, e, s, Escape, Cmd/Ctrl+A while selecting)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.defaultPrevented || event.isComposing || event.altKey) return
       const target = event.target instanceof Element ? event.target : null
-      if (target && (target.closest('input, textarea, select, [contenteditable]') || document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open], [data-slot="popover-content"][data-open], [role="menu"]'))) {
+      const focused = document.activeElement instanceof Element ? document.activeElement : null
+      const blockedZone = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [data-slot="floating-composer"], [data-slot="inline-composer"], [data-slot="assistant-island"]'
+      if (
+        target?.closest(blockedZone)
+        || focused?.closest(blockedZone)
+        || document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open], [data-slot="popover-content"][data-open], [role="menu"], [role="listbox"]')
+      ) {
         return
       }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'a') {
+        if (!selecting || busy || currentVisibleOrder.length === 0) return
+        event.preventDefault()
+        setSelectedIds((prev) => {
+          const allPicked = currentVisibleOrder.every((id) => prev.has(id))
+          return allPicked ? new Set() : new Set(currentVisibleOrder)
+        })
+        return
+      }
+      if (event.metaKey || event.ctrlKey) return
       const key = event.key
       if (key === 'Escape') {
+        if (escapeBelongsToSomethingElse(event)) return
         if (selecting) {
+          if (busy) return
           event.preventDefault()
           exitSelection()
         } else if (createDraft) {
@@ -733,7 +808,7 @@ export function ContactsWorkspace({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
-    selecting, createDraft, isEditingSelected, selectedContact, currentVisibleOrder,
+    selecting, busy, createDraft, isEditingSelected, selectedContact, currentVisibleOrder,
     session.tab, session.selectedCollectedAddress, session.selectedContactId,
     updateSession, toggleStarMutation,
   ])
@@ -862,6 +937,9 @@ export function ContactsWorkspace({
             onSuppressCollected={(item) => void suppressCollected(item)}
             onRestoreSuppression={(addr) => void restoreSuppression(addr)}
             onBatchAddToGroup={(gid) => void batchAddToGroup(gid)}
+            onBatchRemoveFromGroup={session.activeGroupId ? () => void batchRemoveFromGroup() : undefined}
+            onBatchCompose={canBatchCompose ? batchCompose : undefined}
+            batchComposeDisabled={selectedRecipients.length === 0}
             onBatchMerge={() => {
               const picked = contacts.filter((c) => selectedIds.has(c.id))
               if (picked.length >= 2) setMergeTargets(picked)
@@ -896,6 +974,18 @@ export function ContactsWorkspace({
                   onCreateGroup={createGroup}
                 />
               </div>
+            ) : selecting ? (
+              <SelectionSummary
+                icon={UserMultiple02Icon}
+                label={selectedIds.size > 0 ? t('contacts:selectedCount', { count: selectedIds.size }) : t('contacts:selectHintBatch')}
+                items={[]}
+                actions={canBatchCompose && selectedRecipients.length > 0 ? (
+                  <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={batchCompose}>
+                    <HugeiconsIcon icon={Mail01Icon} className="size-3.5" aria-hidden />
+                    <span>{t('contacts:batchCompose')}</span>
+                  </Button>
+                ) : undefined}
+              />
             ) : selectedContact ? (
               <ContactDetailPane
                 client={client}

@@ -2694,6 +2694,8 @@ fn assert_selection_matches_list(f: &Fixture, query: EmailListQuery) {
             local_only: item.local_only,
             snoozed: item.snoozed_until.as_ref().map(|_| true),
             tag_ids: item.tag_ids.clone(),
+            sender_address: (!item.local_only && !item.from.address.trim().is_empty())
+                .then(|| item.from.address.trim().to_owned()),
         })
         .collect();
     assert_eq!(selection.items, expected, "{query:?}");

@@ -666,7 +666,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     sendOutboxNow: vi.fn<MailxClient['sendOutboxNow']>().mockRejectedValue(new Error('unused')),
     retryOutboxNow: vi.fn<MailxClient['retryOutboxNow']>().mockRejectedValue(new Error('unused')),
     retrySentCopy: vi.fn<MailxClient['retrySentCopy']>().mockRejectedValue(new Error('unused')),
-    removeLocalCopy: vi.fn<MailxClient['removeLocalCopy']>().mockRejectedValue(new Error('unused')),
+    removeLocalCopy: vi.fn<MailxClient['removeLocalCopy']>().mockResolvedValue(undefined),
     resolveUnknown: vi.fn<MailxClient['resolveUnknown']>().mockRejectedValue(new Error('unused')),
     openComposer: vi.fn<MailxClient['openComposer']>().mockResolvedValue(undefined),
     focusComposer: vi.fn<MailxClient['focusComposer']>().mockResolvedValue(false),

@@ -114,6 +114,9 @@ export type ContactsListPaneProps = {
   onSuppressCollected: (item: CollectedContact) => void
   onRestoreSuppression: (address: string) => void
   onBatchAddToGroup: (groupId: string) => void
+  onBatchRemoveFromGroup?: () => void
+  onBatchCompose?: () => void
+  batchComposeDisabled?: boolean
   onBatchMerge: () => void
   onBatchDelete: () => void
   onBatchSaveCollected: () => void
@@ -175,6 +178,9 @@ export function ContactsListPane({
   onSuppressCollected,
   onRestoreSuppression,
   onBatchAddToGroup,
+  onBatchRemoveFromGroup,
+  onBatchCompose,
+  batchComposeDisabled = false,
   onBatchMerge,
   onBatchDelete,
   onBatchSaveCollected,
@@ -293,6 +299,15 @@ export function ContactsListPane({
             </span>
             {tab === 'collected' ? (
               <>
+                {onBatchCompose && (
+                  <IconButton
+                    label={t('contacts:batchCompose')}
+                    disabled={busy || batchComposeDisabled}
+                    onClick={onBatchCompose}
+                  >
+                    <HugeiconsIcon icon={Mail01Icon} className="size-4" />
+                  </IconButton>
+                )}
                 <Button
                   type="button"
                   size="sm"
@@ -313,22 +328,42 @@ export function ContactsListPane({
               </>
             ) : (
               <>
-                {groups.length > 0 && (
+                {onBatchCompose && (
+                  <IconButton
+                    label={t('contacts:batchCompose')}
+                    disabled={busy || batchComposeDisabled}
+                    onClick={onBatchCompose}
+                  >
+                    <HugeiconsIcon icon={Mail01Icon} className="size-4" />
+                  </IconButton>
+                )}
+                {(groups.length > 0 || (activeGroup && onBatchRemoveFromGroup)) && (
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       disabled={busy || selectedSavedCount === 0}
-                      aria-label={t('contacts:batchAddToGroup')}
+                      aria-label={activeGroup && groups.length <= 1 ? t('contacts:removeFromCurrentGroup', { name: activeGroup.name }) : t('contacts:batchAddToGroup')}
                       className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
                     >
                       <HugeiconsIcon icon={Folder01Icon} className="size-4" />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-44">
-                      {groups.map((group) => (
-                        <DropdownMenuItem key={group.id} onClick={() => onBatchAddToGroup(group.id)}>
-                          <HugeiconsIcon icon={UserIcon} className="size-3.5" />
-                          <span className="truncate">{group.name}</span>
-                        </DropdownMenuItem>
-                      ))}
+                      {activeGroup && onBatchRemoveFromGroup && (
+                        <>
+                          <DropdownMenuItem onClick={onBatchRemoveFromGroup}>
+                            <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
+                            <span className="truncate">{t('contacts:removeFromCurrentGroup', { name: activeGroup.name })}</span>
+                          </DropdownMenuItem>
+                          {groups.some((group) => group.id !== activeGroup.id) && <DropdownMenuSeparator />}
+                        </>
+                      )}
+                      {groups
+                        .filter((group) => !activeGroup || group.id !== activeGroup.id)
+                        .map((group) => (
+                          <DropdownMenuItem key={group.id} onClick={() => onBatchAddToGroup(group.id)}>
+                            <HugeiconsIcon icon={UserIcon} className="size-3.5" />
+                            <span className="truncate">{group.name}</span>
+                          </DropdownMenuItem>
+                        ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 )}

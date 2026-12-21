@@ -2218,8 +2218,21 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // Group rows stand for several messages and cannot be selected.
       const { individual: items } = matchingEmails(query)
       return {
-        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil, tagIds }) =>
-          ({ id, accountId, folderId, isRead, isStarred, archived, localOnly, ...(snoozedUntil ? { snoozed: true } : {}), ...(tagIds?.length ? { tagIds } : {}) })),
+        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil, tagIds, from }) => {
+          const senderAddress = !localOnly ? from.address.trim() : ''
+          return {
+            id,
+            accountId,
+            folderId,
+            isRead,
+            isStarred,
+            archived,
+            localOnly,
+            ...(snoozedUntil ? { snoozed: true } : {}),
+            ...(tagIds?.length ? { tagIds } : {}),
+            ...(senderAddress ? { senderAddress } : {}),
+          }
+        }),
         truncated: items.length > 500,
       }
     },
