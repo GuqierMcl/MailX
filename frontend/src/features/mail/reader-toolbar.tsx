@@ -219,7 +219,8 @@ export function ReaderToolbar({
   contextInspector,
   report,
 }: ReaderToolbarProps) {
-  useTranslation()
+  const { i18n } = useTranslation()
+  const language = i18n.language
   const actionsAreaRef = useRef<HTMLDivElement>(null)
   const [availableWidth, setAvailableWidth] = useState(0)
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false)
@@ -254,42 +255,33 @@ export function ReaderToolbar({
   }, [])
 
   const layoutWidths = useMemo(() => {
+    // Names follow the active language, so re-measure whenever it changes.
+    const label = i18n.getFixedT(language, 'mail')
     const text = {
-      archive: summary?.archived ? t('mail:unarchive') : t('mail:archive'),
-      snooze: summary?.snoozedUntil ? t('mail:snoozeChange') : t('mail:snooze'),
-      removeLocal: t('mail:removeLocalCopy'),
-      delete: t('mail:delete'),
-      reply: t('mail:reply'),
-      replyAll: t('mail:replyAll'),
-      forward: t('mail:forward'),
-      editAsNew: t('mail:editAsNew'),
-      star: summary?.isStarred ? t('mail:unstar') : t('mail:star'),
-      tags: t('mail:tagsAction'),
-      toInbox: t('mail:moveToInbox'),
-      moveTo: t('mail:moveTo'),
-      saveToLocal: t('mail:saveToLocal'),
-      exportEml: t('mail:exportEml'),
+      reply: label('reply'),
+      replyAll: label('replyAll'),
+      forward: label('forward'),
+      editAsNew: label('editAsNew'),
     }
     const build = (mode: ToolbarLabelMode): TierWidths => {
-      const slot = (label: string, labelled: boolean) => (labelled ? labelledSlotPx(label) : ICON_SLOT_PX)
-      const respondLabels = mode !== 'none'
-      const allLabels = mode === 'all'
+      const slot = (value: string, labelled: boolean) => (labelled ? labelledSlotPx(value) : ICON_SLOT_PX)
+      const respondLabels = mode === 'respond'
       // Tier 4 (highest priority — last to collapse): Archive, Snooze, Delete, Reply (or RemoveLocal + Reply)
       const t4 = localOnly
-        ? (onRemoveLocal ? slot(text.removeLocal, allLabels) : 0) + slot(text.reply, respondLabels) + GROUP_GAP_PX
-        : slot(text.archive, allLabels) + slot(text.snooze, allLabels) + slot(text.delete, allLabels) + slot(text.reply, respondLabels) + GROUP_GAP_PX
+        ? (onRemoveLocal ? ICON_SLOT_PX : 0) + slot(text.reply, respondLabels) + GROUP_GAP_PX
+        : ICON_SLOT_PX + ICON_SLOT_PX + ICON_SLOT_PX + slot(text.reply, respondLabels) + GROUP_GAP_PX
       // Tier 3: Move/Save/Export + ReplyAll + Forward (+ Edit as New for sent mail)
       let t3 = 0
-      if (canMoveToInbox) t3 += slot(text.toInbox, allLabels)
-      if (canMove) t3 += slot(text.moveTo, allLabels)
-      if (canSave) t3 += slot(text.saveToLocal, allLabels)
-      if (canExport) t3 += slot(text.exportEml, allLabels)
+      if (canMoveToInbox) t3 += ICON_SLOT_PX
+      if (canMove) t3 += ICON_SLOT_PX
+      if (canSave) t3 += ICON_SLOT_PX
+      if (canExport) t3 += ICON_SLOT_PX
       t3 += slot(text.replyAll, respondLabels) + slot(text.forward, respondLabels)
       if (editAsNewProminent) t3 += slot(text.editAsNew, respondLabels)
       // Tier 2: Read/Unread + Star + Tags (Tags also applies to local-only copies)
       const read = localOnly ? 0 : ICON_SLOT_PX
-      const star = localOnly ? 0 : slot(text.star, allLabels)
-      const tag = hasTagging ? slot(text.tags, allLabels) : 0
+      const star = localOnly ? 0 : ICON_SLOT_PX
+      const tag = hasTagging ? ICON_SLOT_PX : 0
       const t2 = read + star + tag > 0 ? read + star + tag + GROUP_GAP_PX : 0
       // Tier 1 (lowest priority — first to collapse): AI Summary, Translation, Light preview toggle, ExpandAll, ThreadOrder
       let t1 = 0
@@ -300,16 +292,15 @@ export function ReaderToolbar({
       if (hasThreadOrder) t1 += ICON_SLOT_PX
       return { 1: t1, 2: t2, 3: t3, 4: t4 }
     }
-    return { none: build('none'), respond: build('respond'), all: build('all') }
-  }, [summary?.archived, summary?.snoozedUntil, summary?.isStarred, localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
+    return { none: build('none'), respond: build('respond') }
+  }, [i18n, language, localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
 
   const hasRefetchBody = Boolean(onRefetchBody && summary && !localOnly)
   const hasEditAsNew = Boolean(summary && onRespond)
   const alwaysShowMoreMenu = hasRefetchBody || (hasEditAsNew && !editAsNewProminent)
   const minTier = computeMinVisibleTier(availableWidth, layoutWidths.none, alwaysShowMoreMenu)
   const labelMode: ToolbarLabelMode = minTier === 1 ? pickLabelMode(availableWidth, layoutWidths, alwaysShowMoreMenu) : 'none'
-  const showRespondLabels = labelMode !== 'none'
-  const showAllLabels = labelMode === 'all'
+  const showRespondLabels = labelMode === 'respond'
   const showT4 = minTier <= 4
   const showT3 = minTier <= 3
   const showT2 = minTier <= 2
@@ -354,7 +345,7 @@ export function ReaderToolbar({
           <div className="flex shrink-0 items-center gap-1">
             {localOnly ? (
               showT4 && onRemoveLocal && (
-                <IconButton label={t('mail:removeLocalCopy')} showLabel={showAllLabels} onClick={onRemoveLocal}>
+                <IconButton label={t('mail:removeLocalCopy')} onClick={onRemoveLocal}>
                   <HugeiconsIcon icon={Delete02Icon} />
                 </IconButton>
               )
@@ -363,7 +354,6 @@ export function ReaderToolbar({
                 {showT4 && (
                   <IconButton
                     label={summary?.archived ? t('mail:unarchive') : t('mail:archive')}
-                    showLabel={showAllLabels}
                     tip={summary && !onArchive ? t('mail:archiveInboxOnly') : undefined}
                     disabled={!summary || !onArchive}
                     onClick={() => summary && onArchive?.(summary, !summary.archived)}
@@ -374,7 +364,6 @@ export function ReaderToolbar({
                 {showT4 && showSnoozeControl && (
                   <SnoozePopover
                     disabled={!snoozeEnabled}
-                    showLabel={showAllLabels}
                     tip={summary && !onSnooze ? t('mail:snoozeInboxOnly') : undefined}
                     currentUntil={summary?.snoozedUntil ?? null}
                     weekStartsOn={weekStartsOn}
@@ -382,11 +371,10 @@ export function ReaderToolbar({
                     onUnsnooze={summary?.snoozedUntil && onUnsnooze ? () => onUnsnooze(summary) : undefined}
                   />
                 )}
-                {showT3 && <MoveButtons summary={summary} moving={moving} showLabel={showAllLabels} />}
+                {showT3 && <MoveButtons summary={summary} moving={moving} />}
                 {showT4 && (
                   <IconButton
                     label={t('mail:delete')}
-                    showLabel={showAllLabels}
                     disabled={!summary || !onDelete}
                     onClick={() => summary && onDelete?.(summary)}
                   >
@@ -442,7 +430,6 @@ export function ReaderToolbar({
                 <IconButton
                   disabled={!summary}
                   label={summary?.isStarred ? t('mail:unstar') : t('mail:star')}
-                  showLabel={showAllLabels}
                   aria-pressed={summary?.isStarred ?? false}
                   onClick={() => summary && onFlag(summary, 'starred', !summary.isStarred)}
                   className={summary?.isStarred ? 'text-amber-500 hover:text-amber-500' : undefined}
@@ -454,7 +441,6 @@ export function ReaderToolbar({
             {hasTagging && tags && onToggleTag && onCreateAndApplyTag && (
               <TagPickerPopover
                 disabled={!summary}
-                showLabel={showAllLabels}
                 tags={tags}
                 targets={summary ? [summary] : []}
                 busy={tagBusy}

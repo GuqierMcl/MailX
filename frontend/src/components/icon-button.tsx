@@ -31,7 +31,10 @@ export function IconButton({ label, tip, children, disabled, variant = 'ghost', 
       {showLabel && <span className="whitespace-nowrap">{label}</span>}
     </Button>
   )
-  if (showLabel) return button
+  // A labelled button already carries its name, so the tooltip only adds
+  // something when the caller explains more than the name (a shortcut, why the
+  // button is disabled). Keep it then, disabled focus wrapper included.
+  if (showLabel && (tip === undefined || tip === label)) return button
   // Base UI keeps the trigger element it first registered, so switching
   // between the disabled wrapper and the button needs a fresh tooltip.
   return (

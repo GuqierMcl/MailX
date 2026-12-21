@@ -1813,7 +1813,7 @@ impl Default for MailSettings {
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             detect_action_items: true,
-            quick_reply_bar: false,
+            quick_reply_bar: true,
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,

@@ -75,18 +75,21 @@ function mount(client: ReturnType<typeof testClient>) {
 }
 
 describe('conversation card quick reply bar', () => {
-  it('stays hidden by default and appears once the setting is turned on', async () => {
-    const off = testClient([exampleAccount()])
-    const first = mount(off)
-    expect(await screen.findByText('收到，谢谢。')).toBeInTheDocument()
-    await waitFor(() => expect(off.getSettings).toHaveBeenCalled())
-    expect(screen.queryByRole('button', { name: '转发此邮件' })).not.toBeInTheDocument()
-    first.unmount()
-
+  it('shows by default and disappears once the setting is turned off', async () => {
     const on = testClient([exampleAccount()])
-    await on.updateSettings({ mail: { ...DEFAULT_MAIL_SETTINGS, quickReplyBar: true } })
-    mount(on)
+    const first = mount(on)
+    expect(await screen.findByText('收到，谢谢。')).toBeInTheDocument()
+    await waitFor(() => expect(on.getSettings).toHaveBeenCalled())
     expect(await screen.findByRole('button', { name: '回复此邮件' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '转发此邮件' })).toBeInTheDocument()
+    first.unmount()
+
+    const off = testClient([exampleAccount()])
+    await off.updateSettings({ mail: { ...DEFAULT_MAIL_SETTINGS, quickReplyBar: false } })
+    mount(off)
+    expect(await screen.findByText('收到，谢谢。')).toBeInTheDocument()
+    await waitFor(() => expect(off.getSettings).toHaveBeenCalled())
+    expect(screen.queryByRole('button', { name: '回复此邮件' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '转发此邮件' })).not.toBeInTheDocument()
   })
 })

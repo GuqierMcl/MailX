@@ -19,7 +19,7 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
   return <SettingsPage>
     <SettingsGroup title={t('readerQuickReply')}>
       <SettingsRow label={t('quickReplyBar')} description={t('quickReplyBarHint')} htmlFor="mail.quickReplyBar">
-        <Switch id="mail.quickReplyBar" checked={settings.data?.settings.mail.quickReplyBar ?? false}
+        <Switch id="mail.quickReplyBar" checked={settings.data?.settings.mail.quickReplyBar ?? true}
           disabled={!settings.data}
           onCheckedChange={(quickReplyBar) => update.mutate({ quickReplyBar })} />
       </SettingsRow>

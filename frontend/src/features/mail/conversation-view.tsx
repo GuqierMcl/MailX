@@ -246,6 +246,10 @@ export function ConversationView({
   useTranslation()
   useCloseOnEscape(!hidden && !hideToolbar, onClose)
   const report = reportFailureTo(client)
+  // Read the quick-reply preference once per conversation: every expanded card
+  // needs it, and each card subscribing on its own would duplicate the query.
+  const settings = useSettings(client)
+  const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? true
   const { dark: bodyDark } = useBodyEnvironment(client)
   const { messages } = page
   const displayed = useMemo(() => displayOrder(messages, threadOrder), [messages, threadOrder])
@@ -767,6 +771,7 @@ export function ConversationView({
                     mine={mine}
                     isActive={isActive}
                     isLastExpanded={isLastExpanded}
+                    showQuickReplyBar={showQuickReplyBar}
                     activeBody={isActive ? activeBody : null}
                     identity={identity}
                     providerId={providerId}
@@ -946,6 +951,7 @@ function ExpandedCard({
   mine,
   isActive,
   isLastExpanded,
+  showQuickReplyBar,
   activeBody,
   identity,
   providerId,
@@ -996,6 +1002,7 @@ function ExpandedCard({
   mine: boolean
   isActive: boolean
   isLastExpanded: boolean
+  showQuickReplyBar: boolean
   activeBody: ActiveCardBody | null
   attachmentDisplay?: AttachmentDisplay
   attachmentPosition?: AttachmentPosition
@@ -1046,8 +1053,6 @@ function ExpandedCard({
 }) {
   useTranslation()
   const report = reportFailureTo(client)
-  const settings = useSettings(client)
-  const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? false
   const articleRef = useRef<HTMLElement | null>(null)
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const [bodyMounted, setBodyMounted] = useState(() => isActive || typeof IntersectionObserver !== 'function')

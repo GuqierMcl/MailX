@@ -543,7 +543,7 @@ function EmailCardContent({
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const report = reportFailureTo(props.client)
   const settings = useSettings(props.client)
-  const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? false
+  const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? true
   const senderBlocked = isSenderBlockedSafe(summary, props.addressActions)
   // A skeleton that showed while the message was being read hands over to the
   // body, which then shows its own at once instead of a blank gap first.
