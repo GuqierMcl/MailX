@@ -106,8 +106,21 @@ fn run_reset_local_admin(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let master_key = ServerConfig::optional_master_key_from_env();
-    match AuthStore::reset_local_admin_cli_with_key(&dir, &addr, "MailX", master_key.as_deref()) {
+    let master_key = match ServerConfig::resolve_master_key_for_cli(&dir) {
+        Ok(key) => key,
+        Err(err) => {
+            eprintln!("reset-local-admin failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let issuer = match ServerConfig::resolve_brand_issuer_for_cli() {
+        Ok(label) => label,
+        Err(err) => {
+            eprintln!("reset-local-admin failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match AuthStore::reset_local_admin_cli_with_key(&dir, &addr, &issuer, master_key.as_deref()) {
         Ok((temp_password, totp_secret, otpauth_uri, recovery_codes)) => {
             println!("Local administrator reset completed for {addr}.");
             println!("All existing web sessions have been revoked.");
@@ -172,38 +185,50 @@ fn run_server() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let body_listener = match TcpListener::bind(state.config.body_bind_addr).await {
-            Ok(l) => l,
-            Err(err) => {
-                eprintln!(
-                    "[mailx-server] failed to bind body sandbox listener {}: {err}",
-                    state.config.body_bind_addr
-                );
-                return ExitCode::FAILURE;
-            }
-        };
-
         let main_local = main_listener
             .local_addr()
             .unwrap_or(state.config.bind_addr);
-        let body_local = body_listener
-            .local_addr()
-            .unwrap_or(state.config.body_bind_addr);
 
-        eprintln!(
-            "[mailx-server] ready: main_bind={main_local} body_bind={body_local} public_origin={} body_origin={} auth_mode={}",
-            state.config.public_origin,
-            state.config.body_origin,
-            state.config.auth_mode.as_str()
-        );
+        let body_listener = if state.config.separate_body_listener {
+            match TcpListener::bind(state.config.body_bind_addr).await {
+                Ok(l) => Some(l),
+                Err(err) => {
+                    eprintln!(
+                        "[mailx-server] failed to bind body sandbox listener {}: {err}",
+                        state.config.body_bind_addr
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            None
+        };
+
+        if let Some(ref listener) = body_listener {
+            let body_local = listener.local_addr().unwrap_or(state.config.body_bind_addr);
+            eprintln!(
+                "[mailx-server] ready: main_bind={main_local} body_bind={body_local} public_origin={} body_origin={} auth_mode={}",
+                state.config.public_origin,
+                state.config.body_origin,
+                state.config.auth_mode.as_str()
+            );
+        } else {
+            eprintln!(
+                "[mailx-server] ready: main_bind={main_local} body_mode=same-port-opaque-sandbox public_origin={} auth_mode={}",
+                if state.config.public_origin_explicit {
+                    state.config.public_origin.as_str()
+                } else {
+                    "auto"
+                },
+                state.config.auth_mode.as_str()
+            );
+        }
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut main_rx = shutdown_rx.clone();
-        let mut body_rx = shutdown_rx.clone();
 
         let main_app = mailx_server::api::router(Arc::clone(&state))
             .into_make_service_with_connect_info::<SocketAddr>();
-        let body_app = mailx_server::body_server::router(Arc::clone(&state.tenants));
 
         let main_task = tokio::spawn(async move {
             axum::serve(main_listener, main_app)
@@ -213,12 +238,16 @@ fn run_server() -> ExitCode {
                 .await
         });
 
-        let body_task = tokio::spawn(async move {
-            axum::serve(body_listener, body_app)
-                .with_graceful_shutdown(async move {
-                    let _ = body_rx.changed().await;
-                })
-                .await
+        let body_task = body_listener.map(|listener| {
+            let mut body_rx = shutdown_rx.clone();
+            let body_app = mailx_server::body_server::router(Arc::clone(&state.tenants));
+            tokio::spawn(async move {
+                axum::serve(listener, body_app)
+                    .with_graceful_shutdown(async move {
+                        let _ = body_rx.changed().await;
+                    })
+                    .await
+            })
         });
 
         wait_for_shutdown_signal().await;
@@ -228,7 +257,10 @@ fn run_server() -> ExitCode {
         let _ = shutdown_tx.send(true);
 
         let _ = tokio::time::timeout(Duration::from_secs(10), async {
-            let _ = tokio::join!(main_task, body_task);
+            let _ = main_task.await;
+            if let Some(task) = body_task {
+                let _ = task.await;
+            }
         })
         .await;
 

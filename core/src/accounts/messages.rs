@@ -172,7 +172,7 @@ impl AccountService {
         scope: &OverviewScope<'_>,
         after: &str,
         limit: u32,
-    ) -> Result<Vec<(EmailSummary, Vec<String>)>, AppError> {
+    ) -> Result<Vec<(EmailSummary, Vec<crate::mail::AttachmentSummary>)>, AppError> {
         self.storage.overview_attachments(scope, after, limit)
     }
 
@@ -261,6 +261,44 @@ impl AccountService {
         self.storage.overview_own_addresses()
     }
 
+    pub(crate) fn overview_snoozes(
+        &self,
+        scope: &OverviewScope<'_>,
+        today_end: &str,
+        limit: u32,
+    ) -> Result<crate::storage::messages::SnoozeOverviewRows, AppError> {
+        self.storage.overview_snoozes(scope, today_end, limit)
+    }
+
+    pub(crate) fn overview_action_items(
+        &self,
+        scope: &OverviewScope<'_>,
+        since_14d: &str,
+        today_start_dt: chrono::DateTime<chrono::Utc>,
+        today_end_dt: chrono::DateTime<chrono::Utc>,
+        upcoming_end_dt: chrono::DateTime<chrono::Utc>,
+        limit: usize,
+    ) -> Result<Vec<(EmailSummary, crate::mail::action_items::DetectedActionItem)>, AppError> {
+        self.storage.overview_action_items(
+            scope,
+            since_14d,
+            today_start_dt,
+            today_end_dt,
+            upcoming_end_dt,
+            limit,
+        )
+    }
+
+    pub(crate) fn overview_awaiting_replies(
+        &self,
+        scope: &OverviewScope<'_>,
+        since_14d: &str,
+        limit: u32,
+    ) -> Result<Vec<(EmailSummary, Option<String>)>, AppError> {
+        self.storage
+            .overview_awaiting_replies(scope, since_14d, limit)
+    }
+
     /// The first [`MAX_SELECTION`] messages `list_emails` would show for the
     /// query, in the same order; its `limit` and `cursor` are ignored.
     pub fn select_emails(&self, query: &EmailListQuery) -> Result<EmailSelection, AppError> {
@@ -312,6 +350,7 @@ impl AccountService {
             .conversation_page_snapshot(email_id, after, limit)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn sync_folders(
         &self,
         account_id: &str,
@@ -793,6 +832,13 @@ impl AccountService {
 
     pub(crate) fn mark_folder_flaggable(&mut self, folder_id: &str) -> Result<(), AppError> {
         self.storage.mark_folder_flaggable(folder_id)
+    }
+
+    pub(crate) fn mark_flag_changes_local(
+        &mut self,
+        changes: &[crate::storage::PendingChange],
+    ) -> Result<usize, AppError> {
+        self.storage.mark_changes_local(changes)
     }
 
     pub(crate) fn is_message_sender_blocked(&self, message_id: &str) -> Result<bool, AppError> {

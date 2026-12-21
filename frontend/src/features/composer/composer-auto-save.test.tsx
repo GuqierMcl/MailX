@@ -75,6 +75,7 @@ describe('composer auto-save contacts hint', () => {
     await userEvent.click(screen.getByRole('button', { name: '开启' }))
     await waitFor(() => expect(client.setContactAutoSavePreference).toHaveBeenCalledWith({ autoSaveContacts: true }))
     await waitFor(() => expect(hint()).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('已开启：撤销发送结束后会自动加入联系人')).toBeInTheDocument())
   })
 
   it('records the dismissal without enabling the preference', async () => {
@@ -103,6 +104,30 @@ describe('composer auto-save contacts hint', () => {
     await userEvent.type(recipientInput(), 'no-reply@example.org{Enter}')
     await userEvent.type(recipientInput(), 'noreply@example.org{Enter}')
     // Give any pending hint render a chance to appear.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(hint()).not.toBeInTheDocument()
+  })
+
+  it('waits until the contact directory finishes loading before showing the hint', async () => {
+    const client = testClient([account])
+    let resolveContacts!: (contacts: Contact[]) => void
+    client.listContacts.mockImplementation(() => new Promise((resolve) => { resolveContacts = resolve }))
+    let current: Draft = { ...draft(), to: [{ name: null, address: 'known.pending@example.org' }] }
+    client.getDraft.mockImplementation(async () => structuredClone(current))
+    client.updateDraft.mockImplementation(async (request) => {
+      current = { ...current, to: request.to, cc: request.cc, bcc: request.bcc, subject: request.subject, bodyHtml: request.bodyHtml, revision: current.revision + 1 }
+      return structuredClone(current)
+    })
+
+    render(
+      <ContactDirectoryProvider client={client}>
+        <Composer client={client} draftId={DRAFT_ID} accounts={[account]} onSent={vi.fn()} onDiscarded={vi.fn()} />
+      </ContactDirectoryProvider>,
+    )
+    await screen.findByRole('combobox', { name: '收件人' })
+    expect(hint()).not.toBeInTheDocument()
+
+    resolveContacts([savedContact('known.pending@example.org')])
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(hint()).not.toBeInTheDocument()
   })

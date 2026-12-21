@@ -58,7 +58,7 @@ function Pill({ onClick, children, className }: { onClick: () => void; children:
  * views (`useViewSwap`); reduced motion swaps at once. The input is mounted once outside both, so its
  * text and focus ride through the change.
  */
-export function NowChatShell({ client, chat, usable, globalMailScope, service, summary, suggestions = [], onConversationChange, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, focusToken = 0, openConversation = false, children }: {
+export function NowChatShell({ client, chat, usable, globalMailScope, service, summary, suggestions = [], onConversationChange, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, focusToken = 0, openConversation = false, queuedPrompt, onQueuedPromptHandled, children }: {
   client: MailxClient
   /** Null where no conversation is kept (no provider): the page is then just the overview. */
   chat: AssistantChat | null
@@ -82,6 +82,9 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   focusToken?: number
   /** Opens on the conversation (when there is one) instead of the overview. Read when the page mounts. */
   openConversation?: boolean
+  /** One-shot prompt requested from an overview module (e.g. summarize an attachment or week). */
+  queuedPrompt?: { text: string; id: number } | null
+  onQueuedPromptHandled?: () => void
   children: ReactNode
 }) {
   useTranslation()
@@ -140,6 +143,14 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
       else if (result === 'sent' || result === 'failed') go('conversation')
     })
   }, [chat, go])
+
+  const handledPromptId = useRef(0)
+  useEffect(() => {
+    if (!queuedPrompt || queuedPrompt.id === handledPromptId.current) return
+    handledPromptId.current = queuedPrompt.id
+    send(queuedPrompt.text)
+    onQueuedPromptHandled?.()
+  }, [queuedPrompt, send, onQueuedPromptHandled])
 
   const regenerate = useCallback(() => {
     if (!chat) return

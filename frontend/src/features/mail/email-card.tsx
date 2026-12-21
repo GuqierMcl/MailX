@@ -14,6 +14,7 @@ import { displayName, formatFullTime, formatListTime, formatScheduledTime, recip
 import { EmailRowTags } from './tag-badge'
 import { LocalOnlyMarker } from './local-only-marker'
 import { OfflineReadyMarker } from './offline-ready-marker'
+import { ResponseMarker } from './response-marker'
 import { SenderAvatar } from './sender-avatar'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
@@ -454,7 +455,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
           </button>
         )
       })}
-      <div className={cn('mail-row-surface relative flex items-center gap-1 rounded-[inherit] pr-3 pl-1', density.row)}>
+      <div className={cn('mail-row-surface relative flex items-center gap-1 rounded-[inherit] pr-3', mailboxBar && account.color ? 'pl-1.5' : 'pl-1', density.row)}>
         {mailboxBar && account.color && (
           <AccountBar
             data-slot="mailbox-bar"
@@ -501,6 +502,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             // not encounter two duplicate toggle controls per row.
             <span
               data-slot="email-avatar-select"
+              title={picked ? t('mail:deselectMessage') : t('mail:selectMessage')}
               className="mail-avatar-select group/avatar-pick relative block cursor-pointer rounded-full"
             >
               <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
@@ -665,11 +667,19 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             )}
           </div>
         </button>
-        {/* A fixed narrow strip, the same on every row so the dots line up. It only
-            shows the unread dot; read rows leave it empty. */}
-        <div data-slot="email-state" className="order-1 flex h-2 w-3 shrink-0 items-center justify-center">
+        {/* A fixed narrow strip, the same on every row so the dots line up.
+            Unread stays centered; replied / forwarded stays fixed 4px beneath it
+            so toggling read state never shifts its position. */}
+        <div data-slot="email-state" className="order-1 relative flex h-2 w-3 shrink-0 items-center justify-center">
           {(categoryGroup ? categoryGroup.unread > 0 : group ? group.unread > 0 : !email.isRead) && (
             <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
+          )}
+          {!isGroup && !email.localOnly && (email.isReplied || email.isForwarded) && (
+            <ResponseMarker
+              isReplied={email.isReplied}
+              isForwarded={email.isForwarded}
+              className="absolute top-[calc(100%+4px)] left-1/2 -translate-x-1/2"
+            />
           )}
         </div>
         <div className={cn('order-4 absolute right-3 flex h-7 items-center justify-end', density.actions)}>

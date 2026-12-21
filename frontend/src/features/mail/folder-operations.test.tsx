@@ -462,4 +462,120 @@ describe('mailbox folder operations', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: '恢复默认文件夹排序' }))
     await waitFor(() => expect(client.resetFolderOrder).toHaveBeenCalledWith(imapAccount.id, null))
   })
+
+  it('offers offline save, one-shot download, progress and cache clear in the folder menu', async () => {
+    const inbox = makeFolder({ id: 'f-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox' })
+    const work = makeFolder({ id: 'f-work', accountId: imapAccount.id, name: 'Work' })
+    const archive = makeFolder({ id: 'f-archive', accountId: imapAccount.id, name: 'Archive', keepOffline: true })
+    const failedOnly = makeFolder({ id: 'f-failed', accountId: imapAccount.id, name: 'FailedOnly' })
+    const client = testClient([imapAccount])
+    const onFoldersChanged = vi.fn()
+    client.listFolderOfflineStatus.mockResolvedValue([
+      {
+        folderId: 'f-archive',
+        accountId: imapAccount.id,
+        keepOffline: true,
+        phase: 'downloading',
+        done: 1,
+        total: 4,
+        failed: 1,
+        bytes: 1024,
+        estimatedBytes: 512,
+        failureReasons: [{ code: 'tooLarge', count: 1 }],
+      },
+      {
+        folderId: 'f-failed',
+        accountId: imapAccount.id,
+        keepOffline: false,
+        phase: 'complete',
+        done: 0,
+        total: 1,
+        failed: 1,
+        bytes: 0,
+        estimatedBytes: 0,
+        failureReasons: [{ code: 'corrupt', count: 1 }],
+      },
+    ])
+    client.estimateFolderOffline.mockImplementation(async (folderId) => ({
+      folderId,
+      accountId: imapAccount.id,
+      keepOffline: false,
+      total: 5,
+      ready: 1,
+      pending: 4,
+      failed: 0,
+      estimatedBytes: 2048,
+      diskFreeBytes: 10_000_000,
+      historyComplete: false,
+    }))
+
+    render(
+      <TooltipProvider>
+        <MailSidebar
+          accounts={[imapAccount]}
+          folders={[inbox, work, archive, failedOnly]}
+          loading={false}
+          syncStates={{}}
+          mailbox={{ kind: 'folder', folder: inbox }}
+          onSelect={vi.fn()}
+          onOpenAccounts={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onCompose={vi.fn()}
+          draftCount={0}
+          outboxCount={0}
+          onRefresh={vi.fn().mockResolvedValue(undefined)}
+          client={client}
+          onFoldersChanged={onFoldersChanged}
+        />
+      </TooltipProvider>,
+    )
+
+    // Folder row shows throttled progress and a separate failure count.
+    expect(await screen.findByText('下载中 25%')).toBeInTheDocument()
+    expect(screen.getAllByText('失败 1').length).toBeGreaterThan(0)
+
+    // Enabling keep-offline first shows the size/disk estimate and backfill hint.
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Work' }))
+    await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '离线保存此文件夹' }))
+    const enableDialog = await screen.findByRole('dialog', { name: '离线保存「Work」？' })
+    expect(within(enableDialog).getByText('2 KB')).toBeInTheDocument()
+    expect(within(enableDialog).getByText(/还有历史邮件尚未同步/)).toBeInTheDocument()
+    expect(within(enableDialog).getByRole('button', { name: '同步更早的邮件' })).toBeInTheDocument()
+    await userEvent.click(within(enableDialog).getByRole('button', { name: '开始离线保存' }))
+    await waitFor(() => expect(client.setFolderPreferences).toHaveBeenCalledWith({ folderId: 'f-work', keepOffline: true }))
+    expect(onFoldersChanged).toHaveBeenCalled()
+
+    // One-shot download does not change the switch and reuses the same dialog.
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Work' }))
+    await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '立即下载离线正文' }))
+    const downloadDialog = await screen.findByRole('dialog', { name: '下载「Work」的离线正文？' })
+    await userEvent.click(within(downloadDialog).getByRole('button', { name: '开始下载' }))
+    await waitFor(() => expect(client.downloadFolderOffline).toHaveBeenCalledWith('f-work'))
+
+    // The menu exposes the skip reason and turns the switch off without deleting content.
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^Archive/ }))
+    await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
+    expect(await screen.findByText('1 封失败：超出大小限制 1 封')).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('menuitem', { name: '取消离线保存' }))
+    await waitFor(() => expect(client.setFolderPreferences).toHaveBeenCalledWith({ folderId: 'f-archive', keepOffline: false }))
+
+    // Clearing the folder's offline cache asks for confirmation first.
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^Archive/ }))
+    await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '清除本文件夹离线缓存' }))
+    const clearDialog = await screen.findByRole('dialog', { name: '清除「Archive」的离线缓存？' })
+    await userEvent.click(within(clearDialog).getByRole('button', { name: '清除离线缓存' }))
+    await waitFor(() => expect(client.clearFolderOfflineCache).toHaveBeenCalledWith('f-archive'))
+
+    // A one-shot folder left with permanent failures can still be cleared to dismiss the reasons.
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^FailedOnly/ }))
+    await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
+    const clearFailed = await screen.findByRole('menuitem', { name: '清除本文件夹离线缓存' })
+    expect(clearFailed).not.toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(clearFailed)
+    const failedClearDialog = await screen.findByRole('dialog', { name: '清除「FailedOnly」的离线缓存？' })
+    await userEvent.click(within(failedClearDialog).getByRole('button', { name: '取消' }))
+  })
 })

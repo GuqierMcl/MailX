@@ -18,6 +18,8 @@ const APPIMAGE_DESKTOP_ID: &str = "com.mailxapp.desktop.desktop";
 /// Icon theme name the AppImage entry uses. The AppImage's own icons vanish
 /// once it unmounts, so a copy goes into the user's hicolor theme.
 const APPIMAGE_ICON_NAME: &str = "com.mailxapp.desktop";
+#[cfg(target_os = "linux")]
+const ICON_THEME_DIR: &str = "icons/hicolor";
 const APPIMAGE_ICON_DIR: &str = "icons/hicolor/256x256/apps";
 const APPIMAGE_ICON_PNG: &[u8] = include_bytes!("../../icons/128x128@2x.png");
 /// Program name of packaged builds: deb / rpm run `/usr/bin/mailx-desktop`,
@@ -210,22 +212,42 @@ fn patch_appimage_entry(content: &str, window_class: &str) -> String {
     patched
 }
 
-/// Best-effort refresh of the GTK icon cache in the user's hicolor theme so the
-/// new icon shows up in menus without waiting for a desktop restart.
-/// `--ignore-theme-index` lets it run although `~/.local/share/icons/hicolor`
-/// has no `index.theme`; failures are ignored because the icon file is already
-/// in place and desktop environments also scan the theme directories.
+/// Makes a newly written icon show up in menus without a desktop restart.
+///
+/// GTK trusts an `icon-theme.cache` that is not older than the theme directory
+/// and then stops scanning the theme's subdirectories. A cache MailX created in
+/// the user's hicolor theme would therefore hide icons other apps later drop
+/// into an existing subdirectory without refreshing it. So an existing cache is
+/// refreshed (best effort) but none is created; otherwise, or when refreshing
+/// fails, the theme directory's modification time is set to now. Running GTK
+/// programs then rescan the theme, and an older cache stops being trusted.
+/// Failures are ignored: the icon file is already in place.
 #[cfg(target_os = "linux")]
 fn refresh_icon_cache(data_home: &Path) {
-    if !has_tool("gtk-update-icon-cache") {
+    let theme = data_home.join(ICON_THEME_DIR);
+    if theme.join("icon-theme.cache").is_file() && update_icon_cache(&theme) {
         return;
     }
-    let _ = Command::new("gtk-update-icon-cache")
-        .args(["--force", "--ignore-theme-index", "--quiet"])
-        .arg(data_home.join("icons/hicolor"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = touch_directory(&theme);
+}
+
+/// Rewrites an existing GTK icon cache. `--ignore-theme-index` lets it run
+/// although the user's hicolor directory has no `index.theme`.
+#[cfg(target_os = "linux")]
+fn update_icon_cache(theme: &Path) -> bool {
+    has_tool("gtk-update-icon-cache")
+        && Command::new("gtk-update-icon-cache")
+            .args(["--force", "--ignore-theme-index", "--quiet"])
+            .arg(theme)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "linux")]
+fn touch_directory(path: &Path) -> io::Result<()> {
+    fs::File::open(path)?.set_modified(std::time::SystemTime::now())
 }
 
 fn write_appimage_icon(data_home: &Path) -> io::Result<()> {
@@ -739,5 +761,45 @@ mod tests {
             patched,
             "[Desktop Entry]\nType=Application\nExec=\"/opt/MailX.AppImage\" %U\nMimeType=x-scheme-handler/mailto;\nIcon=com.mailxapp.desktop\nStartupWMClass=mailx-desktop\n\n[Desktop Action compose]\nIcon=com.mailxapp.desktop\nStartupWMClass=mailx-desktop\n"
         );
+    }
+
+    /// Writes the icon into a temporary data home and backdates the theme
+    /// directory, returning it with its old modification time.
+    #[cfg(target_os = "linux")]
+    fn icon_theme_with_old_mtime(data_home: &Path) -> (PathBuf, std::time::SystemTime) {
+        write_atomic(&appimage_icon_path(data_home), APPIMAGE_ICON_PNG).unwrap();
+        let theme = data_home.join(ICON_THEME_DIR);
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::open(&theme).unwrap().set_modified(old).unwrap();
+        (theme, old)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn icon_refresh_never_creates_an_icon_cache() {
+        let dir = TempDir::new().unwrap();
+        let (theme, old) = icon_theme_with_old_mtime(dir.path());
+
+        refresh_icon_cache(dir.path());
+
+        assert!(!theme.join("icon-theme.cache").exists());
+        assert!(fs::metadata(&theme).unwrap().modified().unwrap() > old);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn icon_refresh_keeps_an_existing_cache_from_hiding_the_icon() {
+        let dir = TempDir::new().unwrap();
+        let (theme, old) = icon_theme_with_old_mtime(dir.path());
+        let cache = theme.join("icon-theme.cache");
+        fs::write(&cache, b"cache without the new icon").unwrap();
+        fs::File::open(&theme).unwrap().set_modified(old).unwrap();
+
+        refresh_icon_cache(dir.path());
+
+        // gtk-update-icon-cache rewrote the cache, or the theme directory was
+        // touched so GTK stops trusting the old one; either way it changes.
+        assert!(cache.exists());
+        assert!(fs::metadata(&theme).unwrap().modified().unwrap() > old);
     }
 }

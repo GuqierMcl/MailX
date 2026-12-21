@@ -6,6 +6,7 @@ import type { Account, ComposeOpenMode, OutboxChanged } from '@/generated/accoun
 import type { ComposePrefill } from '@/features/mail/mailto'
 import { toast } from '@/components/ui/toast'
 import { formatFullTime } from '@/features/mail/format'
+import { supports } from '@/lib/host'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { canSend } from '@/features/accounts/account-status'
 import { composeKeys } from '@/lib/query-client'
@@ -36,10 +37,36 @@ export function openIntent(event?: { shiftKey?: boolean; detail?: number } | nul
 }
 
 /**
+ * Resolves the effective composer open mode for the current host:
+ * self-hosted Web has no separate OS windows, so `'window'` maps to `'floating'`.
+ */
+export function resolveComposeOpenMode(
+  mode: ComposeOpenMode,
+  hasWindowChrome = supports('windowChrome'),
+): ComposeOpenMode {
+  if (!hasWindowChrome && mode === 'window') return 'floating'
+  return mode
+}
+
+/**
+ * Shift-click one-off override for composer opening (sending.md section 17.7):
+ * - Web (`!hasWindowChrome`): flips `'floating' <-> 'inline'`.
+ * - Desktop (`hasWindowChrome`): `'window'` flips to `'floating'`; `'floating'` and `'inline'` flip to `'window'`.
+ */
+export function flipComposeOpenMode(
+  mode: ComposeOpenMode,
+  hasWindowChrome = supports('windowChrome'),
+): ComposeOpenMode {
+  const effective = resolveComposeOpenMode(mode, hasWindowChrome)
+  if (!hasWindowChrome) return effective === 'inline' ? 'floating' : 'inline'
+  return effective === 'window' ? 'floating' : 'window'
+}
+
+/**
  * Creating drafts and opening them where the setting says (main window only):
- * a composer window, or the inline composer in the reader (sending.md section 17.7).
- * `bodyNotCached` is the core asking for the original's body first: fetch it with the
- * existing body download, then try once more.
+ * a composer window, a floating in-app composer, or the inline composer in the
+ * reader (sending.md section 17.7). `bodyNotCached` is the core asking for the
+ * original's body first: fetch it with the existing body download, then try once more.
  */
 export function useComposeActions(
   client: MailxClient,
@@ -50,7 +77,10 @@ export function useComposeActions(
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
-  const place = useCallback((intent?: OpenIntent): ComposeOpenMode => intent?.flip ? (mode === 'inline' ? 'window' : 'inline') : mode, [mode])
+  const place = useCallback((intent?: OpenIntent): ComposeOpenMode => {
+    const hasChrome = supports('windowChrome')
+    return intent?.flip ? flipComposeOpenMode(mode, hasChrome) : resolveComposeOpenMode(mode, hasChrome)
+  }, [mode])
 
   const exclusive = useCallback(async (where: ComposeOpenMode, step: () => Promise<void>, externalSender = false) => {
     if (busyRef.current) return
@@ -62,7 +92,7 @@ export function useComposeActions(
       if (externalSender && clientFailureCode(cause) === 'notFound') {
         toast.error(t('mail:noSendableAccountForMailto'))
       } else {
-        toast.error(where === 'inline' ? t('mail:inlineComposeOpenFailed') : t('composer:toast.openFailed'), { description: errorText(cause) })
+        toast.error(where === 'window' ? t('composer:toast.openFailed') : t('mail:inlineComposeOpenFailed'), { description: errorText(cause) })
       }
     } finally {
       busyRef.current = false
@@ -71,13 +101,13 @@ export function useComposeActions(
   }, [])
 
   // `fresh`: the draft is created for this composer, so closing it unsaved deletes it.
-  // Inline, the current draft is saved first; a failed save keeps it and opens nothing.
+  // Inline / floating, the current draft is saved first; a failed save keeps it and opens nothing.
   const run = useCallback((create: () => Promise<string>, intent?: OpenIntent) => {
     const where = place(intent)
     return exclusive(where, async () => {
-      if (where === 'inline') {
+      if (where === 'inline' || where === 'floating') {
         if (!(await inline.leave())) return
-        inline.show(await create(), true)
+        inline.show(await create(), true, where)
       } else {
         await client.openComposer(await create(), true)
       }
@@ -143,8 +173,8 @@ export function useComposeActions(
     }
   }, intent), [client, run])
 
-  // One draft is edited in one place: a draft open inline moves to its window, and a
-  // draft that has a window is brought forward there instead of opening inline.
+  // One draft is edited in one place: a draft open in the main window moves to its
+  // window, and a draft that has a window is brought forward there instead of opening in-window.
   const openDraft = useCallback((draftId: string, intent?: OpenIntent) => {
     const where = place(intent)
     return exclusive(where, async () => {
@@ -154,12 +184,13 @@ export function useComposeActions(
         return
       }
       if (inline.draftId() === draftId) {
-        inline.reveal()
+        if (inline.current?.surface === where) inline.reveal()
+        else await inline.switchSurface(where)
         return
       }
       if (await client.focusComposer(draftId)) return
       if (!(await inline.leave())) return
-      inline.show(draftId, false)
+      inline.show(draftId, false, where)
     })
   }, [client, exclusive, inline, place])
 

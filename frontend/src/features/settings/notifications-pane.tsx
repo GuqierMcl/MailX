@@ -1,19 +1,21 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { PlayIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Delayed } from '@/components/ui/delayed'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
-import type { Account, NotificationScope, NotificationSound } from '@/generated/accounts'
+import type { Account, NotificationAction, NotificationScope, NotificationSound } from '@/generated/accounts'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
-import { effectiveNotificationScope } from '@/features/notifications/defaults'
+import { ALL_NOTIFICATION_ACTIONS, effectiveNotificationActions, effectiveNotificationScope } from '@/features/notifications/defaults'
+import { browserNotificationPermission, type BrowserNotificationPermission } from '@/features/notifications/web-notification-model'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -44,8 +46,33 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
   const settings = useSettings(client)
   const update = useUpdateNotifications(client)
   const lifecycle = useLifecycle()
+  const systemNotification = supports('systemNotification')
+  const [browserPermission, setBrowserPermission] = useState<BrowserNotificationPermission>(() =>
+    systemNotification ? 'granted' : browserNotificationPermission(),
+  )
+  const [requestingPermission, setRequestingPermission] = useState(false)
+  useEffect(() => {
+    if (systemNotification) return
+    const syncPermission = () => setBrowserPermission(browserNotificationPermission())
+    syncPermission()
+    window.addEventListener('focus', syncPermission)
+    return () => window.removeEventListener('focus', syncPermission)
+  }, [systemNotification])
+  const requestBrowserPermission = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window) || requestingPermission) return
+    setRequestingPermission(true)
+    try {
+      const next = await window.Notification.requestPermission()
+      setBrowserPermission(next)
+    } finally {
+      setRequestingPermission(false)
+    }
+  }
   // The desktop host says whether it can show a badge; a browser preview without one shows the group.
-  const badgeAvailable = lifecycle ? lifecycle.snapshot?.badgeAvailable === true : true
+  // On the self-hosted Web host (`!systemNotification`), the browser tab title carries the unread count.
+  const badgeAvailable = systemNotification
+    ? (lifecycle ? lifecycle.snapshot?.badgeAvailable === true : true)
+    : true
   // Both read the host; a browser preview without one shows the Windows set, so the flash switch and the badge hint agree.
   const trayFlashAvailable = lifecycle ? lifecycle.snapshot?.trayFlashAvailable === true : true
   const windows = lifecycle ? lifecycle.snapshot?.platform === 'windows' : true
@@ -56,10 +83,22 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
 
   const notifications = settings.data.settings.notifications
   const effectiveScope: NotificationScope = effectiveNotificationScope(notifications)
+  const effectiveActions = effectiveNotificationActions(notifications)
+  const selectedActions = new Set(effectiveActions)
   const SCOPES: Record<NotificationScope, string> = {
     all: t('settings:notificationScopeAll'),
     mainList: t('settings:notificationScopeMainList'),
     priorityOnly: t('settings:notificationScopePriorityOnly'),
+  }
+  const ACTION_LABELS: Record<NotificationAction, string> = {
+    star: t('settings:notificationActionStar'),
+    read: t('settings:notificationActionRead'),
+    archive: t('settings:notificationActionArchive'),
+    delete: t('settings:notificationActionDelete'),
+  }
+  const toggleAction = (action: NotificationAction, checked: boolean) => {
+    const next = ALL_NOTIFICATION_ACTIONS.filter((item) => (item === action ? checked : selectedActions.has(item)))
+    update.mutate({ actions: next })
   }
   const orderedAccounts = sortAccountsForDisplay(accounts.data ?? [], settings.data.settings.layout.accountOrder)
   const off = !notifications.enabled
@@ -73,15 +112,59 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
 
   return <SettingsPage>
     <SettingsGroup title={t('settings:newMail')}>
+      {!systemNotification && (
+        <SettingsRow
+          label={t('settings:webNotificationPermission')}
+          description={
+            browserPermission === 'granted'
+              ? t('settings:webNotificationGrantedHint')
+              : browserPermission === 'denied'
+                ? t('settings:webNotificationDeniedHint')
+                : browserPermission === 'unsupported'
+                  ? t('settings:webNotificationUnsupportedHint')
+                  : t('settings:webNotificationDefaultHint')
+          }
+        >
+          {browserPermission === 'default' ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={requestingPermission}
+              onClick={() => void requestBrowserPermission()}
+            >
+              {t('settings:webNotificationRequestPermission')}
+            </Button>
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              {browserPermission === 'granted'
+                ? t('settings:webNotificationStatusGranted')
+                : browserPermission === 'denied'
+                  ? t('settings:webNotificationStatusDenied')
+                  : t('settings:webNotificationStatusUnsupported')}
+            </span>
+          )}
+        </SettingsRow>
+      )}
       <SettingsRow label={t('settings:notifyMe')} htmlFor="notifications.enabled">
-        <Switch id="notifications.enabled" checked={notifications.enabled}
-          onCheckedChange={(enabled) => update.mutate({ enabled })} />
+        <Switch
+          id="notifications.enabled"
+          checked={notifications.enabled}
+          onCheckedChange={(enabled) => {
+            update.mutate({ enabled })
+            if (enabled && !systemNotification && browserPermission === 'default') {
+              void requestBrowserPermission()
+            }
+          }}
+        />
       </SettingsRow>
       <SettingsRow label={t('settings:showPreview')} description={t('settings:notificationPreviewHint')} htmlFor="notifications.showPreview">
         <Switch id="notifications.showPreview" checked={notifications.showPreview} disabled={off}
           onCheckedChange={(showPreview) => update.mutate({ showPreview })} />
       </SettingsRow>
-      <SettingsRow label={t('settings:whenFocused')} htmlFor="notifications.whenFocused">
+      <SettingsRow
+        label={systemNotification ? t('settings:whenFocused') : t('settings:webWhenFocused')}
+        htmlFor="notifications.whenFocused"
+      >
         <Switch id="notifications.whenFocused" checked={notifications.whenFocused} disabled={off}
           onCheckedChange={(whenFocused) => update.mutate({ whenFocused })} />
       </SettingsRow>
@@ -111,28 +194,55 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
             onCheckedChange={(trayFlash) => update.mutate({ trayFlash })} />
         </SettingsRow>
       )}
-      <SettingsRow label={t('settings:sound')} htmlFor="notifications.sound">
-        {supports('systemNotification') && OWN_SOUNDS.includes(notifications.sound) && (
-          <Button variant="ghost" size="icon-sm" aria-label={t('settings:previewSound')} disabled={off}
-            onClick={() => void client.previewSound(notifications.sound).catch(() => undefined)}>
-            <HugeiconsIcon icon={PlayIcon} />
-          </Button>
-        )}
-        <Select value={notifications.sound} items={SOUNDS} disabled={off}
-          onValueChange={(sound: NotificationSound | null) => {
-            if (!sound) return
-            update.mutate({ sound })
-            // Hearing a sound is the point of choosing it.
-            if (supports('systemNotification') && OWN_SOUNDS.includes(sound)) void client.previewSound(sound).catch(() => undefined)
-          }}>
-          <SelectTrigger id="notifications.sound" className="w-32"><SelectValue /></SelectTrigger>
-          <SelectContent>{Object.entries(SOUNDS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
-        </Select>
-      </SettingsRow>
-      {/* The browser raises no notification of its own, so there is nothing to sample. */}
-      {supports('systemNotification') && (
-        <SettingsRow label={t('settings:testNotification')} description={t('settings:testNotificationHint')}>
-          <TestNotification client={client} disabled={off} />
+      {windows && (
+        <SettingsRow label={t('settings:notificationActions')} description={t('settings:notificationActionsHint')}>
+          <div className="flex flex-wrap items-center justify-end gap-3" role="group" aria-label={t('settings:notificationActions')}>
+            {ALL_NOTIFICATION_ACTIONS.map((action) => {
+              const id = `notifications.actions.${action}`
+              return (
+                <label key={action} htmlFor={id} className="flex cursor-pointer items-center gap-1.5 text-sm data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-50" data-disabled={off}>
+                  <Checkbox
+                    id={id}
+                    checked={selectedActions.has(action)}
+                    disabled={off}
+                    onCheckedChange={(checked) => toggleAction(action, checked === true)}
+                  />
+                  <span>{ACTION_LABELS[action]}</span>
+                </label>
+              )
+            })}
+          </div>
+        </SettingsRow>
+      )}
+      {systemNotification && (
+        <SettingsRow label={t('settings:sound')} htmlFor="notifications.sound">
+          {OWN_SOUNDS.includes(notifications.sound) && (
+            <Button variant="ghost" size="icon-sm" aria-label={t('settings:previewSound')} disabled={off}
+              onClick={() => void client.previewSound(notifications.sound).catch(() => undefined)}>
+              <HugeiconsIcon icon={PlayIcon} />
+            </Button>
+          )}
+          <Select value={notifications.sound} items={SOUNDS} disabled={off}
+            onValueChange={(sound: NotificationSound | null) => {
+              if (!sound) return
+              update.mutate({ sound })
+              // Hearing a sound is the point of choosing it.
+              if (OWN_SOUNDS.includes(sound)) void client.previewSound(sound).catch(() => undefined)
+            }}>
+            <SelectTrigger id="notifications.sound" className="w-32"><SelectValue /></SelectTrigger>
+            <SelectContent>{Object.entries(SOUNDS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
+          </Select>
+        </SettingsRow>
+      )}
+      {(systemNotification || browserPermission !== 'unsupported') && (
+        <SettingsRow
+          label={t('settings:testNotification')}
+          description={systemNotification ? t('settings:testNotificationHint') : t('settings:webTestNotificationHint')}
+        >
+          <TestNotification
+            client={client}
+            disabled={off || (!systemNotification && browserPermission !== 'granted')}
+          />
         </SettingsRow>
       )}
       {onManageMutedSenders && (
@@ -147,7 +257,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           </Button>
         </SettingsRow>
       )}
-      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'sound']} />
+      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'actions', 'sound']} />
     </SettingsGroup>
     {orderedAccounts.length > 0 && (
       <SettingsGroup title={t('settings:byAccount')}>
@@ -162,7 +272,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
         <SettingsSaveError update={update} fields={['mutedAccounts']} />
       </SettingsGroup>
     )}
-    {badgeAvailable && <BadgeSettingsGroups client={client} accounts={orderedAccounts} windows={windows} />}
+    {badgeAvailable && <BadgeSettingsGroups client={client} accounts={orderedAccounts} windows={windows} webTabBadge={!systemNotification} />}
   </SettingsPage>
 }
 
@@ -173,8 +283,8 @@ function AccountLabel({ account }: { account: Account }) {
   </span>
 }
 
-/** The unread number on the app icon, and which accounts it counts. Windows shows it on the taskbar button and as a tray dot. */
-function BadgeSettingsGroups({ client, accounts, windows }: { client: MailxClient; accounts: Account[]; windows: boolean }) {
+/** The unread number on the app icon (or browser tab title on Web), and which accounts it counts. */
+function BadgeSettingsGroups({ client, accounts, windows, webTabBadge = false }: { client: MailxClient; accounts: Account[]; windows: boolean; webTabBadge?: boolean }) {
   useTranslation()
   const settings = useSettings(client)
   const update = useUpdateBadge(client)
@@ -188,8 +298,18 @@ function BadgeSettingsGroups({ client, accounts, windows }: { client: MailxClien
     update.mutate({ excludedAccounts: [...next].sort() })
   }
   return <>
-    <SettingsGroup title={t('settings:appBadge')}>
-      <SettingsRow label={t('settings:appBadgeShow')} description={windows ? t('settings:appBadgeHintWindows') : t('settings:appBadgeHint')} htmlFor="badge.enabled">
+    <SettingsGroup title={webTabBadge ? t('settings:webTabBadge') : t('settings:appBadge')}>
+      <SettingsRow
+        label={webTabBadge ? t('settings:webTabBadgeShow') : t('settings:appBadgeShow')}
+        description={
+          webTabBadge
+            ? t('settings:webTabBadgeHint')
+            : windows
+              ? t('settings:appBadgeHintWindows')
+              : t('settings:appBadgeHint')
+        }
+        htmlFor="badge.enabled"
+      >
         <Switch id="badge.enabled" checked={badge.enabled} onCheckedChange={(enabled) => update.mutate({ enabled })} />
       </SettingsRow>
       <SettingsSaveError update={update} fields={['enabled']} />

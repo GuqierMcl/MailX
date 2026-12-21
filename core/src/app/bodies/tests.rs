@@ -1071,7 +1071,7 @@ async fn partial_to_full_upgrade_preserves_live_bindings_and_cached_translations
         let rendered = crate::mail::render::render_stored(&full_raw, &ids[0], false).unwrap();
         assert!(
             service
-                .body_commit_download(&identity, &blob, &rendered, false)
+                .body_commit_download(&identity, &blob, &rendered, false, false)
                 .unwrap()
         );
     }
@@ -1125,7 +1125,7 @@ async fn partial_to_full_upgrade_preserves_live_bindings_and_cached_translations
             crate::mail::render::render_stored(&replacement_raw, &ids[0], false).unwrap();
         assert!(
             service
-                .body_commit_download(&identity, &blob, &rendered, false)
+                .body_commit_download(&identity, &blob, &rendered, false, false)
                 .unwrap()
         );
     }

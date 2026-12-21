@@ -305,397 +305,6 @@ fn assert_ready(detail: &EmailDetail) {
 }
 
 #[tokio::test]
-async fn prefetch_is_opt_in_and_only_downloads_eligible_messages() {
-    let mut fixture = fixture(&[
-        Some(RAW.len() as u32),
-        None,
-        Some(PREFETCH_MAX_BYTES as u32 + 1),
-    ]);
-    fixture
-        .manager
-        .prefetch_inbox(fixture.account.id.clone(), |_| {
-            panic!("disabled prefetch reported cached messages");
-        });
-    assert!(
-        fixture
-            .manager
-            .shared
-            .flights
-            .lock()
-            .unwrap()
-            .prefetch_accounts
-            .is_empty()
-    );
-    assert!(fixture.manager.set_prefetch_enabled(true, 1).unwrap());
-    let (cached, mut cached_ids) = mpsc::unbounded_channel();
-    fixture
-        .manager
-        .prefetch_inbox(fixture.account.id.clone(), move |ids| {
-            cached.send(ids).unwrap();
-        });
-    let request = connection(&mut fixture).await;
-    let (session, release, server) = session(1, 7, RAW).await;
-    assert!(request.send(Ok(session)).is_ok());
-    release.send(()).unwrap();
-    server.await.unwrap();
-    assert_eq!(
-        timeout(Duration::from_secs(3), cached_ids.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        vec![fixture.messages[0].clone()]
-    );
-    assert_ready(
-        &fixture
-            .manager
-            .fetch(fixture.messages[0].clone())
-            .await
-            .unwrap(),
-    );
-    assert_eq!(state(&fixture, 1), BodyState::Missing);
-    assert_eq!(state(&fixture, 2), BodyState::Missing);
-    assert!(fixture.connections.try_recv().is_err());
-}
-
-#[tokio::test]
-async fn per_message_prefetch_failure_skips_only_that_message_and_remembers_it_in_session() {
-    let mut fixture = fixture(&[Some(RAW.len() as u32); 2]);
-    let ordered: Vec<String> = fixture
-        .service
-        .lock()
-        .unwrap()
-        .list_emails(&EmailListQuery {
-            account_ids: Some(vec![fixture.account.id.clone()]),
-            folder_role: Some(FolderRole::Inbox),
-            ..EmailListQuery::default()
-        })
-        .unwrap()
-        .items
-        .into_iter()
-        .map(|row| row.id)
-        .collect();
-    let second_index = fixture
-        .messages
-        .iter()
-        .position(|id| id == &ordered[1])
-        .unwrap();
-    let second_uid = second_index as u32 + 1;
-
-    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
-    let (cached, mut cached_ids) = mpsc::unbounded_channel();
-    fixture
-        .manager
-        .prefetch_inbox(fixture.account.id.clone(), move |ids| {
-            cached.send(ids).unwrap();
-        });
-    // First message fails with a per-message TooLarge error; prefetch should
-    // reset it to Missing, remember to skip it, and continue to the second one.
-    let first_request = connection(&mut fixture).await;
-    assert!(first_request.send(Err(ImapError::TooLarge)).is_ok());
-
-    let second_request = connection(&mut fixture).await;
-    let (session, release, server) = session(second_uid, 7, RAW).await;
-    assert!(second_request.send(Ok(session)).is_ok());
-    release.send(()).unwrap();
-    server.await.unwrap();
-
-    assert_eq!(
-        timeout(Duration::from_secs(3), cached_ids.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        vec![ordered[1].clone()]
-    );
-    wait_until(|| {
-        fixture
-            .manager
-            .shared
-            .flights
-            .lock()
-            .unwrap()
-            .prefetch_accounts
-            .is_empty()
-    })
-    .await;
-    let first_index = fixture
-        .messages
-        .iter()
-        .position(|id| id == &ordered[0])
-        .unwrap();
-    assert_eq!(state(&fixture, first_index), BodyState::Missing);
-    assert_eq!(state(&fixture, second_index), BodyState::Ready);
-
-    // Another sync pass in the same session should skip the remembered message.
-    fixture
-        .manager
-        .prefetch_inbox(fixture.account.id.clone(), |_| {
-            panic!("already skipped message should not be cached");
-        });
-    wait_until(|| {
-        fixture
-            .manager
-            .shared
-            .flights
-            .lock()
-            .unwrap()
-            .prefetch_accounts
-            .is_empty()
-    })
-    .await;
-    assert!(fixture.connections.try_recv().is_err());
-}
-
-#[tokio::test]
-async fn prefetch_notifies_cached_batches_before_finishing_the_whole_pass() {
-    let total = PREFETCH_NOTIFY_BATCH + 1;
-    let mut fixture = fixture(&vec![Some(RAW.len() as u32); total]);
-    let ordered: Vec<String> = fixture
-        .service
-        .lock()
-        .unwrap()
-        .list_emails(&EmailListQuery {
-            account_ids: Some(vec![fixture.account.id.clone()]),
-            folder_role: Some(FolderRole::Inbox),
-            ..EmailListQuery::default()
-        })
-        .unwrap()
-        .items
-        .into_iter()
-        .map(|row| row.id)
-        .collect();
-    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
-    let (cached, mut cached_ids) = mpsc::unbounded_channel();
-    fixture
-        .manager
-        .prefetch_inbox(fixture.account.id.clone(), move |ids| {
-            cached.send(ids).unwrap();
-        });
-    for id in &ordered[..PREFETCH_NOTIFY_BATCH] {
-        let uid = fixture.messages.iter().position(|m| m == id).unwrap() as u32 + 1;
-        let request = connection(&mut fixture).await;
-        let (session, release, server) = session(uid, 7, RAW).await;
-        assert!(request.send(Ok(session)).is_ok());
-        release.send(()).unwrap();
-        server.await.unwrap();
-    }
-    // First batch arrives even before the 5th message's connection completes.
-    let fifth_request = connection(&mut fixture).await;
-    assert_eq!(
-        timeout(Duration::from_secs(3), cached_ids.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        ordered[..PREFETCH_NOTIFY_BATCH].to_vec()
-    );
-    let fifth_uid = fixture
-        .messages
-        .iter()
-        .position(|m| m == &ordered[PREFETCH_NOTIFY_BATCH])
-        .unwrap() as u32
-        + 1;
-    let (session, release, server) = session(fifth_uid, 7, RAW).await;
-    assert!(fifth_request.send(Ok(session)).is_ok());
-    release.send(()).unwrap();
-    server.await.unwrap();
-    assert_eq!(
-        timeout(Duration::from_secs(3), cached_ids.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        vec![ordered[PREFETCH_NOTIFY_BATCH].clone()]
-    );
-}
-
-#[tokio::test]
-async fn ews_accounts_prefetch_small_inbox_messages_with_prefetch_limit_and_preserve_unread() {
-    use crate::sync::ews::tests::{fixture_with_ews, item, store};
-
-    let mut ews = fixture_with_ews(Some("https://127.0.0.1:1/EWS/Exchange.asmx"));
-    let mut small = item("small-ews", ews.now);
-    small.size = RAW.len() as u64;
-    small.is_read = false;
-    let mut large = item("large-ews", ews.now - chrono::Duration::seconds(1));
-    large.size = PREFETCH_MAX_BYTES as u64 + 1;
-    large.is_read = false;
-    store(&mut ews, &[small, large], false);
-    let account_id = ews.target.account_id.clone();
-    let ordered: Vec<String> = ews
-        .service
-        .list_emails(&EmailListQuery {
-            account_ids: Some(vec![account_id.clone()]),
-            folder_role: Some(FolderRole::Inbox),
-            ..EmailListQuery::default()
-        })
-        .unwrap()
-        .items
-        .into_iter()
-        .map(|row| row.id)
-        .collect();
-    assert_eq!(ordered.len(), 2);
-
-    let service = Arc::new(Mutex::new(ews.service));
-    let manager = Arc::new(BodyManager::new(&service, Handle::current(), None));
-    let (imap_connector, mut imap_connections) = mpsc::unbounded_channel();
-    manager.set_test_connector(imap_connector);
-    let (ews_tx, mut ews_rx) = mpsc::unbounded_channel();
-    manager.set_test_ews_fetcher(ews_tx);
-    manager.set_prefetch_enabled(true, 1).unwrap();
-
-    let (cached, mut cached_ids) = mpsc::unbounded_channel();
-    manager.prefetch_inbox(account_id, move |ids| {
-        cached.send(ids).unwrap();
-    });
-    let (limit, reply) = timeout(Duration::from_secs(3), ews_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(limit, PREFETCH_MAX_BYTES);
-    assert!(reply.send(Ok(Some(RAW.to_vec()))).is_ok());
-
-    assert_eq!(
-        timeout(Duration::from_secs(3), cached_ids.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        vec![ordered[0].clone()]
-    );
-    assert_ready(&manager.fetch(ordered[0].clone()).await.unwrap());
-    assert_eq!(
-        service
-            .lock()
-            .unwrap()
-            .get_email(&ordered[1])
-            .unwrap()
-            .summary
-            .body_state,
-        BodyState::Missing
-    );
-    assert!(imap_connections.try_recv().is_err());
-    assert!(ews_rx.try_recv().is_err());
-}
-
-#[tokio::test]
-async fn shutdown_tracks_and_aborts_active_prefetch_loop() {
-    let mut fixture = fixture(&[Some(RAW.len() as u32)]);
-    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
-    fixture
-        .manager
-        .prefetch_inbox(fixture.account.id.clone(), |_| {});
-    let background = connection(&mut fixture).await;
-    let stopped = fixture.manager.shutdown();
-    // Both the outer prefetch loop and the active message flight are tracked.
-    assert!(stopped.len() >= 2);
-    wait_until(|| background.is_closed()).await;
-    let flights = fixture.manager.shared.flights.lock().unwrap();
-    assert!(!flights.prefetch_enabled);
-    assert!(flights.prefetch_accounts.is_empty());
-    assert!(flights.prefetch_skipped.is_empty());
-}
-
-#[tokio::test]
-async fn foreground_fetch_preempts_a_different_inbox_prefetch() {
-    let mut fixture = fixture(&[Some(RAW.len() as u32), None]);
-    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
-    fixture
-        .manager
-        .prefetch_inbox(fixture.account.id.clone(), |_| {});
-    let background = connection(&mut fixture).await;
-    assert_eq!(state(&fixture, 0), BodyState::Fetching);
-
-    let reading = fetch(&fixture, 1);
-    let request = connection(&mut fixture).await;
-    assert!(background.is_closed());
-    assert_eq!(state(&fixture, 0), BodyState::Missing);
-    let (session, release, server) = session(2, 7, RAW).await;
-    assert!(request.send(Ok(session)).is_ok());
-    release.send(()).unwrap();
-    assert_ready(&finished(reading).await.unwrap());
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn opening_a_prefetched_message_shares_the_download_and_recovers_if_it_fails() {
-    let mut fixture = fixture(&[Some(RAW.len() as u32)]);
-    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
-    fixture
-        .manager
-        .prefetch_inbox(fixture.account.id.clone(), |_| {});
-    let background = connection(&mut fixture).await;
-    let reading = fetch(&fixture, 0);
-    wait_until(|| {
-        fixture
-            .manager
-            .shared
-            .flights
-            .lock()
-            .unwrap()
-            .messages
-            .get(&fixture.messages[0])
-            .is_some_and(|flight| !flight.interruptible && flight.result.receiver_count() == 2)
-    })
-    .await;
-    assert!(fixture.connections.try_recv().is_err());
-    assert!(background.send(Err(ImapError::Timeout)).is_ok());
-
-    let request = connection(&mut fixture).await;
-    let (session, release, server) = session(1, 7, RAW).await;
-    assert!(request.send(Ok(session)).is_ok());
-    release.send(()).unwrap();
-    assert_ready(&finished(reading).await.unwrap());
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn disabling_prefetch_cancels_active_work_and_ignores_an_older_setting() {
-    let mut fixture = fixture(&[Some(RAW.len() as u32)]);
-    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
-    fixture
-        .manager
-        .prefetch_inbox(fixture.account.id.clone(), |_| {});
-    let background = connection(&mut fixture).await;
-    assert!(fixture.manager.set_prefetch_enabled(false, 3).unwrap());
-    assert!(!fixture.manager.set_prefetch_enabled(true, 2).unwrap());
-    assert_eq!(state(&fixture, 0), BodyState::Missing);
-    wait_until(|| background.is_closed()).await;
-    assert!(
-        !fixture
-            .manager
-            .shared
-            .flights
-            .lock()
-            .unwrap()
-            .prefetch_enabled
-    );
-}
-
-#[tokio::test]
-async fn background_failure_leaves_messages_missing_and_stops_the_pass() {
-    let mut fixture = fixture(&[Some(RAW.len() as u32); 2]);
-    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
-    fixture
-        .manager
-        .prefetch_inbox(fixture.account.id.clone(), |_| {
-            panic!("failed prefetch reported cached messages");
-        });
-    let request = connection(&mut fixture).await;
-    assert!(request.send(Err(ImapError::Timeout)).is_ok());
-    wait_until(|| {
-        fixture
-            .manager
-            .shared
-            .flights
-            .lock()
-            .unwrap()
-            .prefetch_accounts
-            .is_empty()
-    })
-    .await;
-    assert_eq!(state(&fixture, 0), BodyState::Missing);
-    assert_eq!(state(&fixture, 1), BodyState::Missing);
-    assert!(fixture.connections.try_recv().is_err());
-}
-
-#[tokio::test]
 async fn marking_read_during_body_fetch_keeps_the_body_and_read_state() {
     let mut fixture = fixture(&[None]);
     let job = fetch(&fixture, 0);
@@ -1818,7 +1427,7 @@ async fn failed_full_upgrade_keeps_the_ready_partial_body_available() {
         assert!(service.body_begin(&identity).unwrap());
         assert!(
             service
-                .body_commit_download(&identity, &blob, &rendered, true)
+                .body_commit_download(&identity, &blob, &rendered, true, false)
                 .unwrap()
         );
     }
@@ -1864,7 +1473,7 @@ async fn successful_full_upgrade_replaces_the_stub_with_attachment_bytes() {
         assert!(service.body_begin(&identity).unwrap());
         assert!(
             service
-                .body_commit_download(&identity, &blob, &rendered, true)
+                .body_commit_download(&identity, &blob, &rendered, true, false)
                 .unwrap()
         );
     }
@@ -1923,7 +1532,7 @@ async fn explicit_refetch_on_large_partial_message_fetches_full_mime_and_preserv
         assert!(service.body_begin(&identity).unwrap());
         assert!(
             service
-                .body_commit_download(&identity, &blob, &rendered, true)
+                .body_commit_download(&identity, &blob, &rendered, true, false)
                 .unwrap()
         );
     }
@@ -2146,11 +1755,19 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     let secrets = Arc::new(MemorySecrets::default());
     let mut service = AccountService::open(directory.path(), secrets).unwrap();
     let account = create_account(&mut service, "progress");
-    let (target, messages) = seed(
+    let (_target, messages) = seed(
         &mut service,
         &account,
         &[Some(64 * 1024), Some(2 * 1024 * 1024)],
     );
+    service
+        .storage()
+        .db
+        .execute(
+            "UPDATE messages SET received_at = CASE WHEN id = ?1 THEN '2026-10-20T00:00:00.000Z' ELSE '2026-10-19T00:00:00.000Z' END WHERE id IN (?1, ?2)",
+            [&messages[0], &messages[1]],
+        )
+        .unwrap();
     let service = Arc::new(Mutex::new(service));
     let recorded = Arc::new(Mutex::new(Vec::<crate::events::BodyDownloadProgress>::new()));
     let sink_events = recorded.clone();
@@ -2171,9 +1788,8 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     .into_bytes();
     let payload_static: &'static [u8] = Box::leak(payload.into_boxed_slice());
 
-    // 1. Background prefetch must NOT emit any BodyDownloadProgress events.
-    manager.set_prefetch_enabled(true, 1).unwrap();
-    manager.prefetch_inbox(target.account_id.clone(), |_| {});
+    // 1. Background offline window download must NOT emit any BodyDownloadProgress events.
+    manager.set_offline_window(OfflineWindow::All, 1).unwrap();
     let req = timeout(Duration::from_secs(5), connections.recv())
         .await
         .unwrap()
@@ -2228,22 +1844,46 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     .unwrap();
     assert!(req.send(Ok(sess)).is_ok());
     peer.await.unwrap();
-    // Wait briefly for message 0 to commit, then stop prefetch so message 1 stays uncached.
-    for _ in 0..40 {
-        if service
+    // Wait for message 0 to commit, then stop offline window downloads so message 1 stays uncached.
+    timeout(Duration::from_secs(5), async {
+        while service
             .lock()
             .unwrap()
             .get_email(&messages[0])
             .unwrap()
             .summary
             .body_state
-            == BodyState::Ready
+            != BodyState::Ready
         {
-            break;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    manager.set_prefetch_enabled(false, 2).unwrap();
+    })
+    .await
+    .expect("offline window download of message 0 must commit");
+    manager.set_offline_window(OfflineWindow::Off, 2).unwrap();
+    // Wait for any aborted offline flight and the account's offline worker to finish
+    // tearing down (releasing the per-account semaphore permit and dropping any stale
+    // connection receiver) before starting the foreground fetch.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let settled = {
+                let flights = manager.shared.flights.lock().unwrap();
+                flights.offline_workers.is_empty()
+                    && flights.messages.is_empty()
+                    && flights
+                        .accounts
+                        .get(&account.id)
+                        .is_none_or(|sem| sem.available_permits() == 1)
+            };
+            if settled {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("aborted offline work must settle after disabling offline window");
+    while connections.try_recv().is_ok() {}
     manager.shared.flights.lock().unwrap().idle_sessions.clear();
     assert!(
         recorded.lock().unwrap().is_empty(),
@@ -2254,11 +1894,6 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     let fg_manager = manager.clone();
     let msg1 = messages[1].clone();
     let full = tokio::spawn(async move { fg_manager.fetch_full(msg1).await });
-    // Drain any idle-reused/stale connection request if prefetch had asked for msg 1, or accept the fg one.
-    let req2 = timeout(Duration::from_secs(5), connections.recv())
-        .await
-        .unwrap()
-        .unwrap();
     let (client2, server2) = tokio::io::duplex(8 * 1024);
     let peer2 = tokio::spawn(async move {
         let mut server = BufReader::new(server2);
@@ -2314,7 +1949,18 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     )
     .await
     .unwrap();
-    assert!(req2.send(Ok(sess2)).is_ok());
+    // Deliver the session atomically so any stale closed sender is skipped without losing `sess2`.
+    let mut pending = Ok(sess2);
+    loop {
+        let req = timeout(Duration::from_secs(5), connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match req.send(pending) {
+            Ok(()) => break,
+            Err(returned) => pending = returned,
+        }
+    }
     finished(full).await.unwrap();
     peer2.await.unwrap();
 
@@ -2346,7 +1992,10 @@ async fn neighbor_prefetch_reuses_warm_same_folder_session_without_new_connectio
             .unwrap();
         }
     }
-    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
+    fixture
+        .manager
+        .set_offline_window(OfflineWindow::Days30, 1)
+        .unwrap();
 
     // Opening message 2 (UID 3) establishes and caches a warm selected INBOX session.
     let open_middle = fetch(&fixture, 2);
@@ -2414,7 +2063,10 @@ async fn neighbor_prefetch_does_not_connect_when_no_matching_warm_session_is_ope
             .unwrap();
         }
     }
-    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
+    fixture
+        .manager
+        .set_offline_window(OfflineWindow::Days30, 1)
+        .unwrap();
 
     // 1. No idle session open: neighbor prefetch must be a complete no-op.
     fixture
@@ -2475,7 +2127,10 @@ async fn neighbor_prefetch_does_not_connect_when_no_matching_warm_session_is_ope
 #[tokio::test]
 async fn neighbor_prefetch_warm_session_loss_resets_without_failure_diagnostic() {
     let mut fixture = fixture(&[Some(RAW.len() as u32); 3]);
-    fixture.manager.set_prefetch_enabled(true, 1).unwrap();
+    fixture
+        .manager
+        .set_offline_window(OfflineWindow::Days30, 1)
+        .unwrap();
 
     let (events, _observed) = mpsc::unbounded_channel();
     let (session, server) = reusable_session(events).await;
@@ -2874,7 +2529,7 @@ async fn warming_is_skipped_when_nothing_needs_a_connection() {
         assert!(service.body_begin(&identity).unwrap());
         assert!(
             service
-                .body_commit_download(&identity, &blob, &rendered, false)
+                .body_commit_download(&identity, &blob, &rendered, false, false)
                 .unwrap()
         );
     }

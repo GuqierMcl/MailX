@@ -22,6 +22,7 @@ pub(crate) mod attachments;
 pub(crate) mod bodies;
 pub(crate) mod contacts;
 pub(crate) mod contacts_book;
+pub(crate) mod contacts_context;
 pub(crate) mod conversations;
 pub(crate) mod deletions;
 pub(crate) mod drafts;
@@ -44,6 +45,7 @@ pub(crate) mod messages;
 mod migrations;
 pub(crate) use migrations::with_durable_synchronous_mut;
 pub(crate) mod moves;
+pub(crate) mod offline;
 pub(crate) mod openpgp;
 pub(crate) mod outbox;
 pub(crate) mod previews;
@@ -63,6 +65,8 @@ mod phase1_tests;
 mod phase2_tests;
 #[cfg(test)]
 mod phase3_tests;
+#[cfg(test)]
+mod test_template;
 
 pub(crate) struct Storage {
     pub db: Connection,
@@ -167,6 +171,8 @@ impl Storage {
                 ErrorCode::StorageUnavailable
             })
         })?;
+        #[cfg(test)]
+        test_template::seed(directory);
         let mut db = Connection::open(directory.join("mailx.sqlite3"))?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;

@@ -8,6 +8,7 @@ import type {
   ActionItemStatus,
   AiCatalog,
   AiConsent,
+  AiContactSignatureResult,
   AiModel,
   AiModelRef,
   AiProviderIcon,
@@ -33,8 +34,12 @@ import type {
   Contact,
   ContactAggregation,
   ContactGroup,
+  ContactInteractionStats,
   ContactSenderPreview,
   ContactSuggestion,
+  CorrespondentAttachmentsPage,
+  CsvExportResult,
+  CsvImportResult,
   ConversationDetail,
   ConversationList,
   ConversationPage,
@@ -61,6 +66,7 @@ import type {
   E2eeSyncChanged,
   E2eeSyncConfigInput,
   E2eeSyncStatus,
+  EmailContextSnapshot,
   EmailDeletion,
   EmailDetail,
   EmailListQuery,
@@ -69,13 +75,19 @@ import type {
   EmailPreviews,
   EmailSelection,
   EwsSettingsDiscovery,
+  ExtractedContactProfile,
   FlagBatchOutcome,
   FlagWriteBack,
   Folder,
+  FolderBackupOutcome,
   FolderDeletion,
   FolderEmptyOutcome,
+  FolderExportOutcome,
+  FolderOfflineEstimate,
+  FolderOfflineStatus,
   FolderPreferencePatch,
   FolderRole,
+  FolderTransferProgress,
   IdentitySmtpTarget,
   IdentitySuggestion,
   LocalFolderDeletion,
@@ -85,6 +97,8 @@ import type {
   MailOverviewQuery,
   MailStateChanged,
   MailTag,
+  OfflineDownload,
+  OfflineStorageSummary,
   MarkReadScope,
   MarkScopeReadOutcome,
   MessagesDeleted,
@@ -142,6 +156,8 @@ import type {
   UpdateProfileRequest,
   UpsertContactGroupInput,
   UpsertContactInput,
+  MergeContactsInput,
+  OrganizationPeer,
   VcardExportResult,
   VcardImportResult,
   VerificationCodeCopyOutcome,
@@ -223,6 +239,8 @@ export const HOST_EVENTS = {
   moves: 'mailx://moves',
   emailPreviews: 'mailx://email-previews',
   bodyDownloadProgress: 'mailx://body-download-progress',
+  offlineDownload: 'mailx://offline-download',
+  folderTransfer: 'mailx://folder-transfer',
   linkRequest: 'mailx://link-request',
   actionItemRequest: 'mailx://action-item-request',
   e2eeSync: 'mailx://e2ee-sync',
@@ -346,6 +364,28 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       call<AccountFolderRoles>('folders_role_overrides_set', { accountId, role, folderId }),
     setFolderPreferences: (patch: FolderPreferencePatch) =>
       call<Folder>('folders_preferences_set', patch),
+    listFolderOfflineStatus: () =>
+      call<FolderOfflineStatus[]>('folders_offline_status'),
+    estimateFolderOffline: (folderId: string) =>
+      call<FolderOfflineEstimate>('folders_offline_estimate', { folderId }),
+    downloadFolderOffline: (folderId: string) =>
+      call<FolderOfflineEstimate>('folders_offline_download', { folderId }),
+    clearFolderOfflineCache: (folderId: string) =>
+      call<Folder>('folders_offline_clear', { folderId }),
+    clearAllOfflineCache: () =>
+      call<OfflineStorageSummary>('folders_offline_clear_all'),
+    getOfflineStorage: () =>
+      call<OfflineStorageSummary>('folders_offline_storage'),
+    onOfflineDownload: (listener: (progress: OfflineDownload) => void) =>
+      subscribe<OfflineDownload>(HOST_EVENTS.offlineDownload, listener),
+    exportFolderMbox: (folderId: string, jobId?: string) =>
+      call<FolderExportOutcome>('folders_export_mbox', jobId ? { folderId, jobId } : { folderId }),
+    backupFolderToLocal: (folderId: string, jobId?: string) =>
+      call<FolderBackupOutcome>('folders_backup_to_local', jobId ? { folderId, jobId } : { folderId }),
+    cancelFolderTransfer: (jobId: string) =>
+      call<boolean>('folders_transfer_cancel', { jobId }),
+    onFolderTransfer: (listener: (progress: FolderTransferProgress) => void) =>
+      subscribe<FolderTransferProgress>(HOST_EVENTS.folderTransfer, listener),
     reorderPinnedFolders: (folderIds: string[]) =>
       call<void>('folders_pinned_reorder', { folderIds }),
     reorderFolders: (accountId: string, parentId: string | null, folderIds: string[]) =>
@@ -414,6 +454,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       call<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
     undoSnooze: (undoToken: string) => call<void>('emails_undo_snooze', { undoToken }),
     acknowledgeSnooze: (emailIds: string[]) => call<void>('emails_acknowledge_snooze', { emailIds }),
+    setReplyDismissed: (emailIds: string[], dismissed: boolean) => call<void>('emails_set_reply_dismissed', { emailIds, dismissed }),
     setFlags: (emailIds: string[], flag: 'read' | 'starred', wanted: boolean) =>
       call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
     setEmailTags: (request: SetEmailTagsRequest, partial = false) =>
@@ -462,6 +503,58 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
         'contacts_export_vcard',
         contactIds === undefined ? {} : { contactIds },
       ),
+    mergeContacts: (request: MergeContactsInput) =>
+      call<Contact>('contacts_merge', { request }),
+    importContactsCsv: (csvText: string) =>
+      call<CsvImportResult>('contacts_import_csv', { csvText }),
+    exportContactsCsv: (contactIds?: string[]) =>
+      call<CsvExportResult>(
+        'contacts_export_csv',
+        contactIds === undefined ? {} : { contactIds },
+      ),
+    listContactStats: (accountIds?: string[] | null) =>
+      call<ContactInteractionStats[]>(
+        'contacts_list_stats',
+        accountIds ? { accountIds } : {},
+      ),
+    listCorrespondentAttachments: (options: {
+      addresses: string[]
+      accountIds?: string[] | null
+      limit?: number
+    }) =>
+      call<CorrespondentAttachmentsPage>('contacts_list_attachments', {
+        addresses: options.addresses,
+        ...(options.accountIds ? { accountIds: options.accountIds } : {}),
+        ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      }),
+    listOrganizationPeers: (options: {
+      addresses: string[]
+      company?: string | null
+      accountIds?: string[] | null
+      excludeContactId?: string | null
+      limit?: number
+    }) =>
+      call<OrganizationPeer[]>('contacts_list_org_peers', {
+        addresses: options.addresses,
+        ...(options.company ? { company: options.company } : {}),
+        ...(options.accountIds ? { accountIds: options.accountIds } : {}),
+        ...(options.excludeContactId ? { excludeContactId: options.excludeContactId } : {}),
+        ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      }),
+    getEmailContext: (options: {
+      emailId: string
+      accountIds?: string[] | null
+      focusAddress?: string | null
+    }) =>
+      call<EmailContextSnapshot>('contacts_email_context', {
+        emailId: options.emailId,
+        ...(options.accountIds ? { accountIds: options.accountIds } : {}),
+        ...(options.focusAddress ? { focusAddress: options.focusAddress } : {}),
+      }),
+    extractContactSignature: (addresses: string[]) =>
+      call<ExtractedContactProfile>('contacts_extract_signature', { addresses }),
+    extractContactSignatureAi: (addresses: string[]) =>
+      call<AiContactSignatureResult>('contacts_ai_extract_signature', { addresses }),
     setContactAutoSavePreference: (options: {
       autoSaveContacts?: boolean
       autoSaveContactsPromptDismissed?: boolean
@@ -660,13 +753,14 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<TemplatesState>(HOST_EVENTS.templatesChanged, listener),
 
     // --- Outbox ---
-    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt }: QueueSendRequest) =>
-      call<OutboxItem>(
-        'outbox_queue_send',
-        scheduledAt != null
-          ? { draftId, expectedRevision, clientMutationId, scheduledAt }
-          : { draftId, expectedRevision, clientMutationId },
-      ),
+    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt, openpgp }: QueueSendRequest) =>
+      call<OutboxItem>('outbox_queue_send', {
+        draftId,
+        expectedRevision,
+        clientMutationId,
+        ...(scheduledAt != null ? { scheduledAt } : {}),
+        ...(openpgp != null ? { openpgp } : {}),
+      }),
     listOutbox: ({ accountId = null, includeAll = false }: { accountId?: string | null; includeAll?: boolean } = {}) =>
       call<OutboxItem[]>('outbox_list', { accountId, includeAll }),
     getOutbox: (id: string) => call<OutboxItem>('outbox_get', { id }),

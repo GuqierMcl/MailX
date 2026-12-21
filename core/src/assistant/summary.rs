@@ -209,7 +209,17 @@ pub(crate) fn with_recent_lines(input: &str, recent: &[String]) -> String {
     text
 }
 
+#[cfg(test)]
 fn key(input: &str, model: &str, locale: SupportedLocale) -> String {
+    key_scoped(input, None, model, locale)
+}
+
+fn key_scoped(
+    input: &str,
+    scope: Option<&[String]>,
+    model: &str,
+    locale: SupportedLocale,
+) -> String {
     let mut hasher = Sha256::new();
     for part in [
         input,
@@ -222,6 +232,14 @@ fn key(input: &str, model: &str, locale: SupportedLocale) -> String {
     ] {
         hasher.update((part.len() as u64).to_le_bytes());
         hasher.update(part.as_bytes());
+    }
+    if let Some(ids) = scope {
+        hasher.update(b"scope:");
+        hasher.update((ids.len() as u64).to_le_bytes());
+        for id in ids {
+            hasher.update((id.len() as u64).to_le_bytes());
+            hasher.update(id.as_bytes());
+        }
     }
     hasher
         .finalize()
@@ -251,8 +269,13 @@ fn slot(locale: SupportedLocale) -> usize {
 }
 
 impl SummaryCache {
-    pub(crate) fn key(input: &str, model: &str, locale: SupportedLocale) -> String {
-        key(input, model, locale)
+    pub(crate) fn key_scoped(
+        input: &str,
+        scope: Option<&[String]>,
+        model: &str,
+        locale: SupportedLocale,
+    ) -> String {
+        key_scoped(input, scope, model, locale)
     }
 
     /// The cached text and the time it was generated.
@@ -369,6 +392,9 @@ mod tests {
             verification_codes: vec![],
             code_candidates: vec![],
             recent_attachments: vec![],
+            snoozes: None,
+            action_items: vec![],
+            awaiting_replies: vec![],
             activity: Some(OverviewActivity {
                 days: days
                     .iter()

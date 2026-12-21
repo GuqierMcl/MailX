@@ -55,6 +55,7 @@ import { SenderAvatar } from './sender-avatar'
 export type AddressActions = {
   onComposeTo?: (recipient: MailAddress, intent?: OpenIntent, accountId?: string) => void
   onViewContact?: (person: MailAddress) => void
+  onOpenContact?: (contactId: string, edit?: boolean) => void
   viewingContact?: string | { address: string; senderName?: string | null } | null
   onSearchAddress?: (address: string) => void
   isAggregated?: (target: MailAddress | string) => boolean
@@ -92,7 +93,9 @@ export function PlainAddress({
   if (label !== undefined) {
     return (
       <span className={cn('select-text', className)} title={title || undefined}>
-        {label}
+        {showAngleAddress && trimmedAddress && !label.includes(trimmedAddress)
+          ? `${label} <${trimmedAddress}>`
+          : label}
       </span>
     )
   }
@@ -175,27 +178,36 @@ export function AddressChip({
   useTranslation()
   const [open, setOpen] = useState(false)
   const trimmedAddress = address.address.trim()
-  const title = formattedAddress(address)
 
   if (!trimmedAddress) {
     return <PlainAddress address={address} label={label} className={className} />
   }
 
   const name = address.name?.trim()
+  const hasDistinctName = Boolean(name && name.toLowerCase() !== trimmedAddress.toLowerCase())
+  const title = hasDistinctName ? formattedAddress(address) : trimmedAddress
+  const wrapClass = 'break-words [overflow-wrap:anywhere]'
   const triggerContent = variant === 'sender'
     ? label !== undefined
       ? (
-        <span className="truncate font-bold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
-          {label}
-        </span>
+        <>
+          <span className="min-w-0 truncate font-bold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
+            {label}
+          </span>
+          {!label.includes(trimmedAddress) && (
+            <span className="ml-1.5 max-w-[calc(100%-0.375rem)] shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+              {trimmedAddress}
+            </span>
+          )}
+        </>
       )
-      : name
+      : hasDistinctName
         ? (
           <>
-            <span className="max-w-full shrink-0 truncate font-bold text-foreground">
+            <span className="min-w-0 truncate font-bold text-foreground">
               {name}
             </span>
-            <span className="ml-1.5 min-w-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+            <span className="ml-1.5 max-w-[calc(100%-0.375rem)] shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
               {trimmedAddress}
             </span>
           </>
@@ -207,14 +219,14 @@ export function AddressChip({
         )
     : label !== undefined
       ? <span className="break-words font-semibold">{label}</span>
-      : name
+      : hasDistinctName
         ? (
-          <span className="break-words">
+          <span className={wrapClass}>
             <span className="font-semibold">{name}</span>
             <span className="font-normal"> &lt;{trimmedAddress}&gt;</span>
           </span>
         )
-        : <span className="break-words">{trimmedAddress}</span>
+        : <span className={wrapClass}>{trimmedAddress}</span>
 
   return (
     <Popover
@@ -228,8 +240,10 @@ export function AddressChip({
         aria-label={title || trimmedAddress}
         title={title || undefined}
         className={cn(
+          // Compensate `max-w` for `px-1.5 -mx-1.5` (0.75rem total) so border-box sizing
+          // does not shrink the sender name by 12px when the wrapper fits max-content width.
           variant === 'sender'
-            ? 'group/address inline-flex max-w-full min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
+            ? 'group/address inline-flex max-w-[calc(100%+0.75rem)] min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
             : 'inline cursor-pointer rounded px-1 py-0.5 -mx-1 -my-0.5 text-left text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:bg-blue-500/8 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12 data-popup-open:underline dark:text-blue-400 dark:decoration-blue-400/70',
           className,
         )}
@@ -297,6 +311,55 @@ function AddressPopoverBody({
     }
     return null
   })()
+  const [signatureDismissed, setSignatureDismissed] = useState(false)
+  const needsSignatureEnrich = Boolean(
+    resolvedContact
+    && (!resolvedContact.contact.company.trim() || !resolvedContact.contact.title.trim() || !resolvedContact.contact.phone.trim()),
+  )
+  const signatureQuery = useQuery({
+    queryKey: contactKeys.signature([canonicalLower]),
+    queryFn: () => client.extractContactSignature([canonicalLower]),
+    enabled: Boolean(canonicalLower) && needsSignatureEnrich && !signatureDismissed,
+  })
+  const signaturePatch = (() => {
+    const data = signatureQuery.data
+    if (!data || !resolvedContact) return null
+    const nextCompany = !resolvedContact.contact.company.trim() && data.company ? data.company : null
+    const nextTitle = !resolvedContact.contact.title.trim() && data.title ? data.title : null
+    const nextPhone = !resolvedContact.contact.phone.trim() && data.phone ? data.phone : null
+    if (!nextCompany && !nextTitle && !nextPhone) return null
+    return {
+      company: nextCompany,
+      title: nextTitle,
+      phone: nextPhone,
+      summary: [nextTitle, nextCompany, nextPhone].filter(Boolean).join(' · '),
+    }
+  })()
+
+  const [applyingSignature, setApplyingSignature] = useState(false)
+  const applySignaturePatch = () => {
+    if (!resolvedContact || !signaturePatch || applyingSignature) return
+    setApplyingSignature(true)
+    void client.upsertContact({
+      id: resolvedContact.contact.id,
+      displayName: resolvedContact.contact.displayName,
+      emails: resolvedContact.contact.emails.map((email) => ({ address: email.address, label: email.label, isPrimary: email.isPrimary })),
+      company: signaturePatch.company ?? resolvedContact.contact.company,
+      title: signaturePatch.title ?? resolvedContact.contact.title,
+      phone: signaturePatch.phone ?? resolvedContact.contact.phone,
+      notes: resolvedContact.contact.notes,
+      isStarred: resolvedContact.contact.isStarred,
+      groupIds: resolvedContact.contact.groupIds,
+    }).then(() => {
+      setSignatureDismissed(true)
+      toast.success(t('contacts:signatureApplied'))
+      void queryClient.invalidateQueries({ queryKey: contactKeys.all })
+    }, (error) => {
+      toast.error(t('mail:addressCardSaveFailed'), { description: errorText(error) })
+    }).finally(() => {
+      setApplyingSignature(false)
+    })
+  }
 
   useEffect(() => {
     if (!copied) return
@@ -466,6 +529,10 @@ function AddressPopoverBody({
   const headingName = savedName ?? name
   const headerOriginal = originalName?.trim() || null
   const showOriginalName = Boolean(resolvedContact && headerOriginal && headerOriginal !== savedName)
+  const orgLine = [resolvedContact?.contact.company.trim(), resolvedContact?.contact.title.trim()]
+    .filter(Boolean)
+    .join(' · ')
+  const contactNotes = resolvedContact?.contact.notes.trim() || null
 
   return (
     <div className="flex flex-col gap-2">
@@ -486,6 +553,11 @@ function AddressPopoverBody({
           {showOriginalName && (
             <div className="truncate text-[11px] text-muted-foreground select-text" title={headerOriginal ?? undefined}>
               {t('mail:addressCardOriginalName', { name: headerOriginal })}
+            </div>
+          )}
+          {orgLine && (
+            <div className="truncate text-[11px] text-muted-foreground select-text" title={orgLine}>
+              {orgLine}
             </div>
           )}
           {canChangeCategory && categoryInfo && (
@@ -562,6 +634,40 @@ function AddressPopoverBody({
         </Button>
       </div>
 
+      {contactNotes && !editingContact && (
+        <p className="line-clamp-3 px-1 text-xs whitespace-pre-wrap text-muted-foreground select-text">
+          {contactNotes}
+        </p>
+      )}
+
+      {signaturePatch && !editingContact && !signatureDismissed && (
+        <div className="flex items-center justify-between gap-1 rounded-lg bg-muted/50 px-2 py-1.5 text-[11px]">
+          <span className="min-w-0 flex-1 truncate text-foreground/85" title={signaturePatch.summary}>
+            {t('contacts:signatureDetected', { summary: signaturePatch.summary })}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="h-5 shrink-0 px-1.5 text-[10px]"
+            disabled={applyingSignature}
+            onClick={applySignaturePatch}
+          >
+            {t('contacts:signatureApply')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-5 shrink-0 px-1 text-[10px] text-muted-foreground"
+            disabled={applyingSignature}
+            onClick={() => setSignatureDismissed(true)}
+          >
+            {t('contacts:dismiss')}
+          </Button>
+        </div>
+      )}
+
       {editingContact ? (
         <form
           className="flex flex-col gap-1.5 rounded-md bg-muted/40 p-2"
@@ -597,7 +703,19 @@ function AddressPopoverBody({
       ) : (
         <div className="flex flex-col gap-0.5">
           {resolvedContact ? (
-            <ActionRow icon={PencilEdit02Icon} label={t('mail:addressCardEditName')} onClick={() => beginRenameContact()} />
+            <>
+              <ActionRow icon={PencilEdit02Icon} label={t('mail:addressCardEditName')} onClick={() => beginRenameContact()} />
+              {actions?.onOpenContact && (
+                <ActionRow
+                  icon={UserIcon}
+                  label={t('mail:addressCardEditContact')}
+                  onClick={() => {
+                    onClose()
+                    actions.onOpenContact?.(resolvedContact.contact.id, true)
+                  }}
+                />
+              )}
+            </>
           ) : (
             <ActionRow icon={UserIcon} label={t('mail:addressCardSaveContact')} onClick={() => beginCreateContact()} />
           )}
@@ -783,6 +901,7 @@ export function AddressListRow({
   onOpen,
   resetKey,
   className,
+  layout = 'inline',
 }: {
   label: string
   addresses: MailAddress[]
@@ -792,9 +911,38 @@ export function AddressListRow({
   onOpen?: () => void
   resetKey?: string | null
   className?: string
+  /** `detail` renders a label/value pair for the expanded header's definition grid. */
+  layout?: 'inline' | 'detail'
 }) {
   const contactDirectory = useContactDirectory()
   if (addresses.length === 0) return null
+  if (layout === 'detail') {
+    return (
+      <>
+        <dt className="shrink-0 text-muted-foreground">{label}</dt>
+        <dd className={cn('min-w-0 text-foreground/85 select-text [overflow-wrap:anywhere]', className)}>
+          {addresses.map((address, index) => {
+            const resolved = withContactName(contactDirectory, address)
+            return (
+              <span key={`${address.address}:${index}`}>
+                <AddressBoundary client={client} address={resolved} resetKey={resetKey}>
+                  <AddressChip
+                    client={client}
+                    accountId={accountId}
+                    address={resolved}
+                    originalName={address.name}
+                    actions={actions}
+                    onOpen={onOpen}
+                  />
+                </AddressBoundary>
+                {index < addresses.length - 1 && <span aria-hidden>{t('mail:addressSeparator')}</span>}
+              </span>
+            )
+          })}
+        </dd>
+      </>
+    )
+  }
   return (
     <div className={cn('flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs text-muted-foreground', className)}>
       <span>{label}</span>
@@ -812,7 +960,7 @@ export function AddressListRow({
                 onOpen={onOpen}
               />
             </AddressBoundary>
-            {index < addresses.length - 1 && <span aria-hidden>，</span>}
+            {index < addresses.length - 1 && <span aria-hidden>{t('mail:addressSeparator')}</span>}
           </span>
         )
       })}

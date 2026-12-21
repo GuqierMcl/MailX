@@ -16,9 +16,9 @@ import {
   News01Icon,
   Notification03Icon,
   Search01Icon,
-  Tick02Icon,
+  Settings01Icon,
 } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines, WeekStartsOn } from '@/generated/accounts'
+import type { Account, EmailSummary, InboxView, ListDensity, MailboxLabel, MailTag, PreviewLines, WeekStartsOn } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,6 +28,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -42,6 +43,7 @@ import { effectiveInboxTime } from './snooze-presets'
 import { useMinuteClock } from '@/features/now/visit'
 import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
 import { EmailCard, type RowClick, type RowHoverController } from './email-card'
+import { InboxViewCards } from './inbox-view-picker'
 import { useBodyWarmup } from './use-body-warmup'
 import type { MailDragData } from './folder-dnd'
 import { parseHighlightTerms, type HighlightTerm } from './search-highlight'
@@ -88,10 +90,11 @@ export type CategoryHeading = {
   onArchiveAll?: () => void
 }
 
-/** Header switcher between Focused Inbox and Classic flat list on Inbox views. */
-export type FocusedInboxControl = {
-  enabled: boolean
-  onChange: (enabled: boolean) => void
+/** Header switcher for choosing the Inbox list presentation mode. */
+export type InboxViewControl = {
+  value: InboxView
+  onChange: (value: InboxView) => void
+  onOpenSettings?: () => void
 }
 
 type SearchableDateGroup = Exclude<DateGroup, 'future'>
@@ -139,7 +142,7 @@ type EmailListProps = Pick<
   /** Set in a category sub-view: back button, category title, and batch read/archive actions. */
   categoryHeading?: CategoryHeading
   /** Set on base Inbox views: turns the header title into a Focused / Classic switcher menu. */
-  focusedInboxControl?: FocusedInboxControl
+  inboxViewControl?: InboxViewControl
   /** Where the list starts scrolling, in px; used to come back to a remembered position. */
   initialScrollTop?: number
   /** Imperative scroll-offset restoration for in-place mailbox switches (Back/Forward). */
@@ -248,7 +251,8 @@ const HEADER_FOLD_SELECT_WIDTH = 340
 
 export function EmailList(props: EmailListProps) {
   useTranslation()
-  const { title, account, accountName, contact, categoryHeading, focusedInboxControl, activeTag, filter, onFilterChange, selection, selectionActions, emptyFolderAction, sentView = false, blockedView = false, emails } = props
+  const { title, account, accountName, contact, categoryHeading, inboxViewControl, activeTag, filter, onFilterChange, selection, selectionActions, emptyFolderAction, sentView = false, blockedView = false, emails } = props
+  const [viewMenuOpen, setViewMenuOpen] = useState(false)
   const headerRef = useRef<HTMLDivElement>(null)
   const [headerWidth, setHeaderWidth] = useState(0)
 
@@ -300,10 +304,10 @@ export function EmailList(props: EmailListProps) {
               <CategoryTitle heading={categoryHeading} account={account} accountName={accountName} />
             ) : (
               <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-                {focusedInboxControl ? (
+                {inboxViewControl ? (
                   <h1 className="-ml-1.5 flex min-w-0 text-base leading-tight font-semibold">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
+                    <Popover open={viewMenuOpen} onOpenChange={setViewMenuOpen}>
+                      <PopoverTrigger
                         data-slot="inbox-mode-trigger"
                         aria-label={t('mail:inboxViewModeMenu')}
                         className={cn(
@@ -313,24 +317,35 @@ export function EmailList(props: EmailListProps) {
                       >
                         <span className="min-w-0 truncate" title={title}>{title}</span>
                         <HugeiconsIcon icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-40">
-                        <DropdownMenuItem
-                          onClick={() => focusedInboxControl.onChange(true)}
-                          className="justify-between"
-                        >
-                          <span>{t('mail:focusedInboxTitle')}</span>
-                          {focusedInboxControl.enabled && <HugeiconsIcon icon={Tick02Icon} className="size-4 shrink-0 text-primary" />}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          onClick={() => focusedInboxControl.onChange(false)}
-                          className="justify-between"
-                        >
-                          <span>{t('mail:classicInboxTitle')}</span>
-                          {!focusedInboxControl.enabled && <HugeiconsIcon icon={Tick02Icon} className="size-4 shrink-0 text-primary" />}
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                      </PopoverTrigger>
+                      <PopoverContent align="start" sideOffset={8} className="w-[344px] gap-3.5 rounded-2xl p-4 shadow-lg">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[13px] font-semibold text-foreground">
+                            {t('mail:chooseInboxView')}
+                          </span>
+                          {inboxViewControl.onOpenSettings && (
+                            <IconButton
+                              label={t('mail:openInboxViewSettings')}
+                              className="size-6 rounded-md text-muted-foreground hover:text-foreground"
+                              onClick={() => {
+                                setViewMenuOpen(false)
+                                inboxViewControl.onOpenSettings?.()
+                              }}
+                            >
+                              <HugeiconsIcon icon={Settings01Icon} className="size-3.5" aria-hidden />
+                            </IconButton>
+                          )}
+                        </div>
+                        <InboxViewCards
+                          value={inboxViewControl.value}
+                          ariaLabel={t('mail:chooseInboxView')}
+                          onChange={(next) => {
+                            inboxViewControl.onChange(next)
+                            setViewMenuOpen(false)
+                          }}
+                        />
+                      </PopoverContent>
+                    </Popover>
                   </h1>
                 ) : activeTag ? (
                   <div className="flex min-w-0 items-center gap-2">

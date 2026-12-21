@@ -14,7 +14,7 @@ pub struct NetworkPasswordArgs {
 }
 
 /// Applies a [`SettingsPatch`] through `ctx`, propagating mail settings
-/// (`mark_read_on_archive_or_delete`, `prefetch_inbox_bodies`, `sync_window`),
+/// (`mark_read_on_archive_or_delete`, `offline_window`, `sync_window`),
 /// revoking remote-image grants when restricted, and notifying the host.
 pub async fn apply_settings_patch<C: HostRpcContext>(
     ctx: &C,
@@ -72,28 +72,24 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
             ctx.on_remote_images_revoked();
         }
     }
-    let mut prefetch_started = false;
     if changes_mail {
         let window = snapshot.settings.mail.sync_window;
         let mark_read_on_archive_or_delete = snapshot.settings.mail.mark_read_on_archive_or_delete;
         let unread_counts_main_list_only = snapshot.settings.mail.unread_counts_main_list_only;
-        let prefetch = snapshot.settings.mail.prefetch_inbox_bodies;
+        let offline_window = snapshot.settings.mail.offline_window;
         let revision = snapshot.revision;
-        if let Ok(started) = ctx
+        let _ = ctx
             .run_core(move |core| {
                 core.set_mark_read_on_archive_or_delete(mark_read_on_archive_or_delete);
                 core.set_unread_counts_main_list_only(unread_counts_main_list_only);
-                let changed = core.set_inbox_prefetch(prefetch, revision)?;
+                let _ = core.set_offline_window(offline_window, revision);
                 let _ = core.set_sync_window(window);
-                Ok(changed && prefetch)
+                Ok(())
             })
-            .await
-        {
-            prefetch_started = started;
-        }
+            .await;
         ctx.on_badge_changed();
     }
-    ctx.on_settings_updated(&snapshot, prefetch_started);
+    ctx.on_settings_updated(&snapshot);
     Ok(snapshot)
 }
 

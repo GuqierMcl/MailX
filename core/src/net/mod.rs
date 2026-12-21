@@ -119,7 +119,8 @@ impl NetRoute {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NetError {
-    /// The direct connection failed or timed out.
+    /// The direct connection failed or timed out, or the stream was closed or
+    /// reset before the TLS handshake finished.
     Connect(String),
     /// The proxy refused, failed authentication, or could not reach the target.
     Proxy(String),
@@ -134,6 +135,10 @@ pub(crate) enum NetError {
 /// Reason recorded when the server and rustls share no TLS version or cipher
 /// suite. Kept inside `Tls` so every existing mapping treats it as a TLS failure.
 const TLS_INCOMPATIBLE: &str = "no TLS parameters in common with the server";
+
+/// Reason recorded when the stream was closed or reset before the TLS
+/// handshake finished. Reported as a connection failure, not a TLS one.
+const TLS_TRANSPORT_CLOSED: &str = "connection closed during TLS handshake";
 
 impl NetError {
     /// The server rejected every TLS version and cipher suite rustls offered.
@@ -696,27 +701,49 @@ async fn tls_handshake(
 }
 
 fn tls_handshake_error(error: std::io::Error) -> NetError {
+    let rustls_error = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>());
+    // The transport closed before TLS completed: a proxy that cannot reach the
+    // target after accepting the tunnel, a firewall or a network reset. It is
+    // a connection failure, not a TLS configuration problem, and never a
+    // reason to try the platform TLS stack.
+    if rustls_error.is_none() && transport_dropped(error.kind()) {
+        return NetError::Connect(TLS_TRANSPORT_CLOSED.into());
+    }
     // rustls and platform diagnostics can contain names from peer certificates;
     // only the fact that negotiation found nothing in common is kept.
-    let incompatible = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-        .is_some_and(|error| {
-            matches!(
-                error,
-                rustls::Error::PeerIncompatible(_)
-                    | rustls::Error::AlertReceived(
-                        AlertDescription::HandshakeFailure
-                            | AlertDescription::InsufficientSecurity
-                            | AlertDescription::ProtocolVersion
-                    )
-            )
-        });
+    let incompatible = rustls_error.is_some_and(|error| {
+        matches!(
+            error,
+            rustls::Error::PeerIncompatible(_)
+                | rustls::Error::AlertReceived(
+                    AlertDescription::HandshakeFailure
+                        | AlertDescription::InsufficientSecurity
+                        | AlertDescription::ProtocolVersion
+                )
+        )
+    });
     if incompatible {
         NetError::Tls(TLS_INCOMPATIBLE.into())
     } else {
         tls_handshake_error_message()
     }
+}
+
+/// I/O errors meaning the peer or something on the path closed or reset the
+/// stream, as opposed to TLS rejecting what the server sent.
+fn transport_dropped(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        kind,
+        ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::NotConnected
+            | ErrorKind::WriteZero
+    )
 }
 
 fn tls_handshake_error_message() -> NetError {
@@ -797,6 +824,58 @@ mod tests {
         ] {
             assert!(!error.is_tls_incompatible(), "{error:?}");
         }
+    }
+
+    #[test]
+    fn transport_closed_during_handshake_is_a_connection_failure() {
+        use std::io::{Error, ErrorKind};
+        for kind in [
+            ErrorKind::UnexpectedEof,
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+            ErrorKind::NotConnected,
+            ErrorKind::WriteZero,
+        ] {
+            let mapped = tls_handshake_error(Error::new(kind, "tls handshake eof"));
+            assert_eq!(
+                mapped,
+                NetError::Connect(TLS_TRANSPORT_CLOSED.into()),
+                "{kind:?}"
+            );
+            assert!(!mapped.is_tls_incompatible(), "{kind:?}");
+        }
+        // A rustls error stays a TLS failure whatever kind carries it.
+        let alert = rustls::Error::AlertReceived(AlertDescription::HandshakeFailure);
+        assert!(
+            tls_handshake_error(Error::new(ErrorKind::UnexpectedEof, alert)).is_tls_incompatible()
+        );
+        let garbage = rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType);
+        assert!(matches!(
+            tls_handshake_error(Error::new(ErrorKind::ConnectionReset, garbage)),
+            NetError::Tls(_)
+        ));
+    }
+
+    /// A server that accepts the TCP connection (or a proxy that accepts the
+    /// tunnel) and closes it before answering the ClientHello must not read as
+    /// a TLS configuration problem.
+    #[tokio::test]
+    async fn peer_closing_before_server_hello_is_a_connection_failure() {
+        let tls = test_support::TestTls::for_names(&["mail.example.test"]);
+        let (client, mut server) = tokio::io::duplex(4096);
+        let closer = tokio::spawn(async move {
+            let mut hello = [0_u8; 512];
+            let _ = tokio::io::AsyncReadExt::read(&mut server, &mut hello).await;
+            drop(server);
+        });
+        let result = upgrade_tls_with(Box::new(client), "mail.example.test", tls.client).await;
+        closer.await.unwrap();
+        assert!(
+            matches!(&result, Err(NetError::Connect(reason)) if reason == TLS_TRANSPORT_CLOSED),
+            "{:?}",
+            result.err()
+        );
     }
 
     /// Runs `with_tls_fallback` with scripted per-stack results and returns

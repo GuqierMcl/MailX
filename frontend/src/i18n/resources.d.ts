@@ -12,11 +12,12 @@ import appMenu from '../../../locales/zh-CN/appMenu.json'
 import profiles from '../../../locales/zh-CN/profiles.json'
 import contacts from '../../../locales/zh-CN/contacts.json'
 import onboarding from '../../../locales/zh-CN/onboarding.json'
+import notifications from '../../../locales/zh-CN/notifications.json'
 
 declare module 'i18next' {
   interface CustomTypeOptions {
     defaultNS: 'common'
     returnNull: false
-    resources: { common: typeof common; settings: typeof settings; accounts: typeof accounts; mail: typeof mail; composer: typeof composer; errors: typeof errors; updater: typeof updater; now: typeof now; ai: typeof ai; appMenu: typeof appMenu; onboarding: typeof onboarding; profiles: typeof profiles; contacts: typeof contacts }
+    resources: { common: typeof common; settings: typeof settings; accounts: typeof accounts; mail: typeof mail; composer: typeof composer; errors: typeof errors; updater: typeof updater; now: typeof now; ai: typeof ai; appMenu: typeof appMenu; onboarding: typeof onboarding; profiles: typeof profiles; contacts: typeof contacts; notifications: typeof notifications }
   }
 }

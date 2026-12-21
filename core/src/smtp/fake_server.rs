@@ -1,6 +1,7 @@
-//! A scriptable in-process SMTP server for tests. It listens on 127.0.0.1 only
-//! and records what it saw in order, including when the test's
-//! `on_data_started` hook ran relative to the first body byte.
+//! A scriptable in-process SMTP server for tests. It listens on loopback only
+//! (127.0.0.1, and [::1] where available) and records what it saw in order,
+//! including when the test's `on_data_started` hook ran relative to the first
+//! body byte.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,7 +11,8 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
+
+use crate::net::test_support::LoopbackListener;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Stage {
@@ -120,7 +122,7 @@ pub(crate) async fn start(script: Script) -> (u16, Seen) {
 /// Like `start`, on a given port (0 picks one), so a test can bring a server
 /// up where connections were refused a moment ago.
 pub(crate) async fn start_at(port: u16, script: Script) -> (u16, Seen) {
-    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let listener = LoopbackListener::bind(port).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Seen::default();
     let record = seen.clone();

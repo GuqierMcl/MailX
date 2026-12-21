@@ -37,6 +37,18 @@ pub(crate) struct ValidatedGroupUpsert {
     pub member_contact_ids: Option<Vec<String>>,
 }
 
+pub(crate) struct ValidatedMergeContacts {
+    pub target_id: String,
+    pub source_ids: Vec<String>,
+    pub display_name: String,
+    pub primary_address: Option<String>,
+    pub company: String,
+    pub title: String,
+    pub phone: String,
+    pub notes: String,
+    pub is_starred: bool,
+}
+
 impl Storage {
     /// Lists all saved contacts across all address books, ordered starred first
     /// then case-insensitively by display name.
@@ -445,7 +457,22 @@ impl Storage {
                 }
                 (existing_id.clone(), book_id)
             }
-            None => (Uuid::new_v4().to_string(), input.book_id),
+            None => {
+                let read_only: Option<i64> = tx
+                    .query_row(
+                        "SELECT read_only FROM address_books WHERE id = ?1",
+                        [&input.book_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(read_only) = read_only else {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                };
+                if read_only != 0 {
+                    return Err(AppError::validation("bookId"));
+                }
+                (Uuid::new_v4().to_string(), input.book_id)
+            }
         };
 
         // Case-insensitive Unicode name uniqueness per address book.
@@ -785,7 +812,8 @@ impl Storage {
                 tx.execute(
                     "UPDATE contacts
                      SET company = ?2, title = ?3, phone = ?4, notes = ?5,
-                         vcard_extra = ?6, updated_at = ?7
+                         is_starred = CASE WHEN ?6 <> 0 THEN 1 ELSE is_starred END,
+                         vcard_extra = ?7, updated_at = ?8
                      WHERE id = ?1",
                     params![
                         &cid,
@@ -793,11 +821,17 @@ impl Storage {
                         next_title,
                         next_phone,
                         next_notes,
+                        i64::from(card.is_starred),
                         next_extra,
                         &now
                     ],
                 )?;
 
+                let mut email_count: usize = tx.query_row(
+                    "SELECT COUNT(*) FROM contact_emails WHERE contact_id = ?1",
+                    [&cid],
+                    |r| r.get::<_, i64>(0),
+                )? as usize;
                 let mut next_pos: i64 = tx.query_row(
                     "SELECT COALESCE(MAX(position) + 1, 0) FROM contact_emails WHERE contact_id = ?1",
                     [&cid],
@@ -809,13 +843,14 @@ impl Storage {
                         params![book_id, &email.address],
                         |r| r.get(0),
                     )?;
-                    if !owned {
+                    if !owned && email_count < crate::contacts::MAX_CONTACT_EMAILS {
                         tx.execute(
                             "INSERT INTO contact_emails(contact_id, book_id, address, label, is_primary, position)
                              VALUES (?1, ?2, ?3, ?4, 0, ?5)",
                             params![&cid, book_id, &email.address, &email.label, next_pos],
                         )?;
                         next_pos += 1;
+                        email_count += 1;
                     }
                     tx.execute(
                         "DELETE FROM contact_suggestion_suppressions WHERE address = ?1",
@@ -850,7 +885,7 @@ impl Storage {
                     "INSERT INTO contacts(
                         id, book_id, uid, display_name, company, title, phone, notes,
                         is_starred, source, vcard_extra, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 'import', ?9, ?10, ?10)",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'import', ?10, ?11, ?11)",
                     params![
                         &cid,
                         book_id,
@@ -860,6 +895,7 @@ impl Storage {
                         &card.title,
                         &card.phone,
                         &card.notes,
+                        i64::from(card.is_starred),
                         extra_json.as_deref(),
                         &now,
                     ],
@@ -1006,5 +1042,209 @@ impl Storage {
             }
         }
         Ok(Some((origin, all)))
+    }
+
+    /// Atomically merges one or more source contacts into `target_id` inside
+    /// the same writable address book, uniting all emails, groups, and
+    /// `vcard_extra` lines. Deletes source contacts first so `UNIQUE(book_id, address)`
+    /// never conflicts, returning `(merged_contact, deleted_source_ids)`.
+    pub(crate) fn merge_contacts(
+        &mut self,
+        input: ValidatedMergeContacts,
+    ) -> Result<(Contact, Vec<String>), AppError> {
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let tx = self.db.transaction()?;
+
+        let target_row: Option<(String, i64, Option<String>)> = tx
+            .query_row(
+                "SELECT c.book_id, b.read_only, c.vcard_extra
+                 FROM contacts c
+                 JOIN address_books b ON b.id = c.book_id
+                 WHERE c.id = ?1",
+                [&input.target_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((book_id, read_only, target_extra)) = target_row else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        if read_only != 0 {
+            return Err(AppError::validation("bookId"));
+        }
+
+        let mut all_ids = Vec::with_capacity(1 + input.source_ids.len());
+        all_ids.push(input.target_id.clone());
+
+        let mut extras: Vec<String> = target_extra
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+            .unwrap_or_default();
+        let mut extra_seen: HashSet<String> = extras.iter().cloned().collect();
+        let mut extra_bytes: usize = extras.iter().map(|s| s.len()).sum();
+
+        for src_id in &input.source_ids {
+            let row: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT book_id, vcard_extra FROM contacts WHERE id = ?1",
+                    [src_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((src_book, src_extra)) = row else {
+                return Err(AppError::new(ErrorCode::NotFound));
+            };
+            if src_book != book_id {
+                return Err(AppError::validation("sourceIds"));
+            }
+            if let Some(raw) = src_extra
+                && let Ok(lines) = serde_json::from_str::<Vec<String>>(&raw)
+            {
+                for line in lines {
+                    if extra_bytes + line.len() <= crate::contacts::MAX_VCARD_EXTRA_BYTES
+                        && extra_seen.insert(line.clone())
+                    {
+                        extra_bytes += line.len();
+                        extras.push(line);
+                    }
+                }
+            }
+            all_ids.push(src_id.clone());
+        }
+
+        // Collect union of all emails across target + sources (target first).
+        let mut merged_emails: Vec<ContactEmail> = Vec::new();
+        let mut email_index_by_addr: HashMap<String, usize> = HashMap::new();
+        for cid in &all_ids {
+            let mut stmt = tx.prepare(
+                "SELECT address, label, is_primary
+                 FROM contact_emails
+                 WHERE contact_id = ?1
+                 ORDER BY is_primary DESC, position ASC, address ASC",
+            )?;
+            let rows = stmt.query_map([cid], |r| {
+                Ok(ContactEmail {
+                    address: r.get(0)?,
+                    label: r.get(1)?,
+                    is_primary: r.get::<_, i64>(2)? != 0,
+                })
+            })?;
+            for row in rows {
+                let email = row?;
+                if let Some(&idx) = email_index_by_addr.get(&email.address) {
+                    if merged_emails[idx].label.is_empty() && !email.label.is_empty() {
+                        merged_emails[idx].label = email.label;
+                    }
+                } else {
+                    let idx = merged_emails.len();
+                    email_index_by_addr.insert(email.address.clone(), idx);
+                    merged_emails.push(email);
+                }
+            }
+        }
+
+        if merged_emails.is_empty() || merged_emails.len() > crate::contacts::MAX_CONTACT_EMAILS {
+            return Err(AppError::validation("emails"));
+        }
+
+        let primary_idx = match input.primary_address.as_deref() {
+            Some(addr) => merged_emails
+                .iter()
+                .position(|e| e.address == addr)
+                .ok_or_else(|| AppError::validation("primaryAddress"))?,
+            None => 0,
+        };
+        for (i, email) in merged_emails.iter_mut().enumerate() {
+            email.is_primary = i == primary_idx;
+        }
+        if primary_idx > 0 {
+            let primary = merged_emails.remove(primary_idx);
+            merged_emails.insert(0, primary);
+        }
+
+        // Collect union of all group memberships.
+        let mut group_ids: Vec<String> = Vec::new();
+        let mut group_seen: HashSet<String> = HashSet::new();
+        for cid in &all_ids {
+            let mut stmt = tx.prepare(
+                "SELECT group_id FROM contact_group_members WHERE contact_id = ?1 ORDER BY added_at ASC",
+            )?;
+            let rows = stmt.query_map([cid], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                let gid = row?;
+                if group_seen.insert(gid.clone()) {
+                    group_ids.push(gid);
+                }
+            }
+        }
+
+        // Delete absorbed source contacts FIRST so their emails no longer occupy UNIQUE(book_id, address).
+        for src_id in &input.source_ids {
+            tx.execute("DELETE FROM contacts WHERE id = ?1", [src_id])?;
+        }
+
+        let extra_json = if extras.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&extras).ok()
+        };
+        tx.execute(
+            "UPDATE contacts
+             SET display_name = ?2, company = ?3, title = ?4, phone = ?5, notes = ?6,
+                 is_starred = ?7, vcard_extra = ?8, updated_at = ?9
+             WHERE id = ?1",
+            params![
+                &input.target_id,
+                &input.display_name,
+                &input.company,
+                &input.title,
+                &input.phone,
+                &input.notes,
+                i64::from(input.is_starred),
+                extra_json.as_deref(),
+                &now,
+            ],
+        )?;
+
+        tx.execute(
+            "DELETE FROM contact_emails WHERE contact_id = ?1",
+            [&input.target_id],
+        )?;
+        for (pos, email) in merged_emails.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO contact_emails(contact_id, book_id, address, label, is_primary, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    &input.target_id,
+                    &book_id,
+                    &email.address,
+                    &email.label,
+                    i64::from(email.is_primary),
+                    pos as i64,
+                ],
+            )?;
+            tx.execute(
+                "DELETE FROM contact_suggestion_suppressions WHERE address = ?1",
+                [&email.address],
+            )?;
+        }
+
+        tx.execute(
+            "DELETE FROM contact_group_members WHERE contact_id = ?1",
+            [&input.target_id],
+        )?;
+        for gid in &group_ids {
+            tx.execute(
+                "INSERT INTO contact_group_members(group_id, contact_id, book_id, added_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(group_id, contact_id) DO NOTHING",
+                params![gid, &input.target_id, &book_id, &now],
+            )?;
+        }
+
+        tx.commit()?;
+        let merged = self
+            .get_contact(&input.target_id)?
+            .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
+        Ok((merged, input.source_ids))
     }
 }

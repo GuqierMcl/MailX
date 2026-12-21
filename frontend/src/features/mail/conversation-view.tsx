@@ -50,7 +50,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
-import type { OpenIntent } from '@/features/outbox/use-compose'
+import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -78,7 +78,7 @@ import { RemoveLocalCopyDialog } from './email-view'
 import type { AddressActions } from './address-popover'
 import { BlockedBannerSlot } from './blocked-sender-banner'
 import { isSenderBlockedSafe } from './use-sender-rules'
-import { displayName, formatListTime, formatScheduledTime, threadSubject } from './format'
+import { displayName, formatFullTime, formatListTime, formatScheduledTime, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
@@ -97,6 +97,7 @@ import { readyVerificationCode, type VerificationCodes } from './use-verificatio
 import { VerificationCodeBar } from './verification-code-bar'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, ReaderStatusBand } from './reader-card-parts'
+import { ResponseMarker } from './response-marker'
 
 /** Reading this close to the top with newest-on-top means new mail may move the view. */
 const NEW_MAIL_TOP_OFFSET = 120
@@ -116,6 +117,8 @@ export type ActiveCardBody = {
 export type ConversationViewProps = {
   page: ConversationPage
   entryId: string
+  /** Whether to anchor on `entryId` (e.g. search hit / notification) instead of the newest message when all messages are read. */
+  preferEntry?: boolean
   activeMessageId: string
   activeBody: ActiveCardBody
   identity: string
@@ -183,6 +186,7 @@ export type ConversationViewProps = {
 export function ConversationView({
   page,
   entryId,
+  preferEntry = true,
   activeMessageId,
   activeBody,
   identity,
@@ -257,7 +261,7 @@ export function ConversationView({
       const valid = savedState.expandedIds.filter((id) => messages.some((m) => m.id === id))
       if (valid.length > 0) return valid
     }
-    return initialExpandedIds(messages, entryId, threadExpand)
+    return initialExpandedIds(messages, entryId, threadExpand, preferEntry)
   })
   const [showAllMiddle, setShowAllMiddle] = useState<boolean>(() => savedState?.showAllMiddle ?? false)
   const messageIdKey = messages.map((m) => m.id).join('|')
@@ -373,11 +377,11 @@ export function ConversationView({
     }
     // Newest-on-top already starts with the newest message in view.
     if (threadOrder === 'newestFirst') return
-    const target = initialScrollTarget(messages, expandedIds, entryId)
+    const target = initialScrollTarget(messages, expandedIds, entryId, preferEntry)
     if (!target) return
     pinnedTargetRef.current = target
     scrollCardToTop(target)
-  }, [entryId, expandedIds, messages, savedState, scrollCardToTop, threadOrder])
+  }, [entryId, expandedIds, messages, preferEntry, savedState, scrollCardToTop, threadOrder])
 
   // Keep the opening target in view while card bodies finish loading, giving way as
   // soon as the user takes over scrolling or clicking.
@@ -674,7 +678,7 @@ export function ConversationView({
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pt-1 pb-6 [overflow-anchor:none]"
       >
         {activeSummary?.snoozedUntil && (
-          <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5 text-foreground">
               <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-primary" aria-hidden="true" />
               <span>{t('mail:snoozedBanner', { time: formatScheduledTime(new Date(activeSummary.snoozedUntil)) })}</span>
@@ -703,7 +707,7 @@ export function ConversationView({
         )}
 
         {/* Thread subject block — rendered once, wraps naturally without clipping. */}
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-1 px-1">
+        <div className="flex w-full flex-col gap-1 px-1">
           <div className="flex items-baseline gap-2.5">
             <h2 className="min-w-0 flex-1 text-base leading-snug font-semibold break-words select-text">{subjectText}</h2>
             <span className="shrink-0 text-xs text-muted-foreground">{t('mail:threadCount', { count: messages.length })}</span>
@@ -713,7 +717,7 @@ export function ConversationView({
           )}
         </div>
 
-        <div ref={contentRef} role="group" aria-label={t('mail:threadMessages')} className="mx-auto flex w-full max-w-4xl flex-col gap-3">
+        <div ref={contentRef} role="group" aria-label={t('mail:threadMessages')} className="flex w-full flex-col gap-3">
             {items.map((item) => {
               if (item.kind === 'hidden') {
                 return (
@@ -918,8 +922,17 @@ function CollapsedRow({
       <SenderAvatar sender={resolvedSender} accountId={message.accountId} size="default" />
       <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
+      {!mine && !message.localOnly && (message.isReplied || message.isForwarded) && (
+        <ResponseMarker isReplied={message.isReplied} isForwarded={message.isForwarded} size="list" />
+      )}
       {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
-      <time dateTime={message.receivedAt} className="shrink-0 text-xs text-muted-foreground">{time}</time>
+      <time
+        dateTime={message.receivedAt}
+        title={formatFullTime(message.receivedAt)}
+        className="shrink-0 text-xs text-muted-foreground"
+      >
+        {time}
+      </time>
       <span aria-hidden className={cn('size-2 shrink-0 rounded-full', !message.isRead && 'bg-blue-500 dark:bg-blue-400')} />
     </button>
   )
@@ -1235,7 +1248,7 @@ function ExpandedCard({
         client={client}
         report={report}
         mine={mine}
-        timeFormat="list"
+        timeFormat="full"
         showInlineStar
         showCardTags
         accounts={accounts}
@@ -1256,6 +1269,7 @@ function ExpandedCard({
         }}
         setImageDetailsSlot={setImageDetailsSlot}
         hideAttachmentButton={attachmentPosition === 'top'}
+        compactResponse
         trailingActions={(
           <>
             <IconButton
@@ -1277,19 +1291,19 @@ function ExpandedCard({
                 <HugeiconsIcon icon={MoreHorizontalIcon} />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => onRespond('reply')}>
+                <DropdownMenuItem onClick={(event) => onRespond('reply', openIntent(event))}>
                   <HugeiconsIcon icon={MailReply01Icon} />
                   {t('mail:reply')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('replyAll')}>
+                <DropdownMenuItem onClick={(event) => onRespond('replyAll', openIntent(event))}>
                   <HugeiconsIcon icon={MailReplyAll01Icon} />
                   {t('mail:replyAll')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('forward')}>
+                <DropdownMenuItem onClick={(event) => onRespond('forward', openIntent(event))}>
                   <HugeiconsIcon icon={Forward01Icon} />
                   {t('mail:forward')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('editAsNew')}>
+                <DropdownMenuItem onClick={(event) => onRespond('editAsNew', openIntent(event))}>
                   <HugeiconsIcon icon={PencilEdit02Icon} />
                   {t('mail:editAsNew')}
                 </DropdownMenuItem>

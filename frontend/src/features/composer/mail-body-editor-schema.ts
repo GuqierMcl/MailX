@@ -6,6 +6,7 @@ import { Markdown } from '@tiptap/markdown'
 import { DOMParser, Fragment, Slice } from '@tiptap/pm/model'
 import { Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
+import { createCjkMarked } from '@/lib/cjk-markdown'
 import { InlineImageNode, type InlineImageController } from './inline-image'
 import { isMailFirstIndent, isMailTextAlign, MAIL_FIRST_INDENT, parseMailIndent } from './mail-body-format'
 import { MailBlockIndent, MailCodeBlock, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
@@ -256,8 +257,16 @@ export function filterClipboardHtml(html: string): string {
 }
 
 // The official extension supplies parsing/serialization, but no clipboard
-// plugin. This bridge uses its parser and the same mail paste boundary as HTML.
+// plugin. This bridge uses its parser (with a per-editor CJK-friendly Marked
+// instance so fullwidth/CJK-adjacent bold & strikethrough parse cleanly) and
+// the same mail paste boundary as HTML.
 const MailMarkdown = Markdown.extend({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      marked: createCjkMarked(),
+    }
+  },
   addProseMirrorPlugins() {
     const editor = this.editor
     return [new Plugin({

@@ -2,6 +2,22 @@ html,
 body {
   margin: 0;
   height: 100%;
+}
+
+html:not([data-translucent]),
+html:not([data-translucent]) body {
+  background-color: oklch(0.95 0 0);
+  color-scheme: light;
+}
+
+html.dark:not([data-translucent]),
+html.dark:not([data-translucent]) body {
+  background-color: oklch(0.2 0 0);
+  color-scheme: dark;
+}
+
+html[data-translucent],
+html[data-translucent] body {
   background-color: transparent;
 }
 
@@ -33,10 +49,8 @@ body {
   will-change: transform, opacity;
 }
 
-@media (prefers-color-scheme: dark) {
-  .boot-splash-glow {
-    background: rgb(255 255 255 / 12%);
-  }
+html.dark .boot-splash-glow {
+  background: rgb(255 255 255 / 12%);
 }
 
 .boot-splash-logo {

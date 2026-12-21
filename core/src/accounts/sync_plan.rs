@@ -9,8 +9,8 @@ use crate::error::{AppError, ErrorCode};
 use crate::imap::{ImapLogin, ProtocolCredential};
 use crate::mail::render::Rendered;
 use crate::mail::{
-    AccountFolderRoles, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
-    FolderRole, LocalFolderDeletion,
+    AccountFolderRoles, BodyFailureCode, DeleteFolderStrategy, Folder, FolderDeletion,
+    FolderEmptyOutcome, FolderRole, LocalFolderDeletion,
 };
 use crate::net::{NetRoute, ProxyRoute};
 use crate::secrets::SecretStoreError;
@@ -20,7 +20,7 @@ use crate::storage::folders::{
     FolderLocation, RemoteFolderCreatePlan, RemoteFolderDeletePlan, RemoteFolderEmptyPlan,
     RemoteFolderRenamePlan,
 };
-use crate::storage::import_export::{LocalExportRow, LocalImportOutcome};
+use crate::storage::import_export::{FolderExportData, LocalExportRow, LocalImportOutcome};
 use crate::storage::proxy_endpoint;
 use crate::sync::folders::FolderRecord;
 use crate::sync::headers::MessageRecord;
@@ -720,9 +720,58 @@ impl AccountService {
         self.storage.export_local_folder_rows(folder_id)
     }
 
+    pub(crate) fn export_folder_ready_rows(
+        &self,
+        folder_id: &str,
+    ) -> Result<(String, Vec<LocalExportRow>), AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.export_folder_ready_rows(folder_id)
+    }
+
+    pub(crate) fn prepare_folder_export_data(
+        &self,
+        folder_id: &str,
+    ) -> Result<FolderExportData, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.prepare_folder_export_data(folder_id)
+    }
+
+    pub(crate) fn prepare_folder_backup_data(
+        &self,
+        folder_id: &str,
+    ) -> Result<FolderExportData, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.prepare_folder_backup_data(folder_id)
+    }
+
+    pub(crate) fn create_backup_local_folder(
+        &mut self,
+        desired_name: &str,
+    ) -> Result<Folder, AppError> {
+        self.storage.create_backup_local_folder(desired_name)
+    }
+
+    pub(crate) fn copy_messages_batch_to_local(
+        &mut self,
+        target_folder_id: &str,
+        message_ids: &[String],
+    ) -> Result<(u32, Vec<BodyFailureCode>), AppError> {
+        validate_uuid(target_folder_id, "targetFolderId")?;
+        for id in message_ids {
+            super::validate_email_id(id)?;
+        }
+        self.storage
+            .copy_messages_batch_to_local(target_folder_id, message_ids)
+    }
+
     pub(crate) fn export_folder_name(&self, folder_id: &str) -> Result<String, AppError> {
         validate_uuid(folder_id, "folderId")?;
         self.storage.export_folder_name(folder_id)
+    }
+
+    pub(crate) fn export_any_folder_name(&self, folder_id: &str) -> Result<String, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.export_any_folder_name(folder_id)
     }
 
     pub(crate) fn read_export_blob(&self, blob: &StoredBlob) -> Result<Vec<u8>, AppError> {
@@ -735,6 +784,21 @@ impl AccountService {
         self.all_folders_with_options(false)
     }
 
+    pub(crate) fn badge_inboxes(
+        &self,
+        main_list_only: bool,
+        excluded_accounts: &[String],
+    ) -> Result<Vec<Folder>, AppError> {
+        let mut folders = Vec::new();
+        for id in self.storage.account_ids()? {
+            if !excluded_accounts.contains(&id) {
+                folders.extend(self.storage.badge_inboxes(&id, main_list_only)?);
+            }
+        }
+        Ok(folders)
+    }
+
+    #[cfg(test)]
     pub(crate) fn all_folders_with_options(
         &self,
         main_list_only: bool,

@@ -173,6 +173,10 @@ impl BlobStore {
         })
     }
 
+    pub(crate) fn root_path(&self) -> &Path {
+        self.root.as_path()
+    }
+
     /// Put first; only after this returns may a DB transaction reference it.
     pub(crate) fn put(&self, raw: &[u8]) -> Result<StoredBlob, AppError> {
         if raw.len() > MAX_MESSAGE_BYTES {
@@ -1361,7 +1365,7 @@ impl Storage {
         blob: &StoredBlob,
         rendered: &Rendered,
     ) -> Result<bool, AppError> {
-        self.body_commit_download(identity, blob, rendered, false)
+        self.body_commit_download(identity, blob, rendered, false, false)
     }
 
     pub(crate) fn body_commit_download(
@@ -1370,6 +1374,7 @@ impl Storage {
         blob: &StoredBlob,
         rendered: &Rendered,
         is_partial: bool,
+        pin_offline: bool,
     ) -> Result<bool, AppError> {
         if !valid_hash(&blob.sha256) || blob.size > MAX_MESSAGE_BYTES as u64 {
             return Err(storage_error());
@@ -1497,13 +1502,28 @@ impl Storage {
         }
         // The header-based guess becomes the real answer: any listed non-inline part.
         let has_attachment = rendered.parts.iter().any(|part| !part.is_inline);
+        // A complete body in a kept-offline folder (or a one-shot offline
+        // download) is pinned so automatic cache eviction will not remove it
+        // and folder cache clearing can find it. `authoritative` is never changed.
         tx.execute(
-            "UPDATE messages SET preview = ?2, preview_state = 'ready', body_state = 'ready', body_failure = NULL, has_attachment = ?3, list_unsubscribe = COALESCE(?4, NULLIF(list_unsubscribe, ''), '') WHERE id = ?1",
+            "UPDATE messages SET preview = ?2, preview_state = 'ready', body_state = 'ready', body_failure = NULL, offline_failure = NULL, has_attachment = ?3, list_unsubscribe = COALESCE(?4, NULLIF(list_unsubscribe, ''), ''),
+                body_retention = CASE
+                    WHEN body_retention = 'authoritative' THEN 'authoritative'
+                    WHEN ?6 AND NOT ?5 THEN 'pinned'
+                    WHEN NOT ?5 AND EXISTS (
+                        SELECT 1 FROM folder_preferences fp
+                        WHERE fp.folder_id = messages.folder_id AND fp.keep_offline = 1
+                    ) THEN 'pinned'
+                    ELSE body_retention
+                END
+             WHERE id = ?1",
             params![
                 identity.message_id,
                 preview,
                 has_attachment,
-                rendered.list_unsubscribe
+                rendered.list_unsubscribe,
+                is_partial,
+                pin_offline,
             ],
         )?;
         super::search_index::refresh_message(&tx, &identity.message_id)?;

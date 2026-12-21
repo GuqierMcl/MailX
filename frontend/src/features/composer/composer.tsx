@@ -46,7 +46,7 @@ import { requestSettings } from '@/features/settings/settings-requests'
 import { useSignatures } from '@/features/settings/signature-queries'
 import { useSettings, useUpdateContactAutoSave } from '@/features/settings/settings-queries'
 import { useContactDirectory } from '@/features/contacts/contact-directory'
-import { extractSignatureBlock } from './draft-html'
+import { draftHtmlIsEmpty, extractSignatureBlock } from './draft-html'
 import { draftMentionsAttachment, foldsReplyQuote } from './reply-quote'
 import { AttachmentBar } from './attachment-bar'
 import type { MailBodyEditorHandle } from './mail-body-editor'
@@ -80,6 +80,8 @@ export type ComposerController = {
   isLoaded: () => boolean
   /** Whether the content differs from what the window opened with. */
   hasChanges: () => boolean
+  /** Whether edits are still waiting to be written, currently saving, or failed to save. */
+  hasUnsavedChanges?: () => boolean
   /** Writes the content the window opened with back to the draft. */
   restoreBaseline: () => Promise<void>
   /** Deletes the draft (not while the send queue holds it). */
@@ -162,6 +164,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     isEmpty: () => editor.isEmpty(),
     isLoaded: () => editor.latest() !== null,
     hasChanges: () => editor.changed(),
+    hasUnsavedChanges: () => editor.hasUnsavedChanges(),
     restoreBaseline: () => editor.restoreBaseline(),
     discard: () => editor.remove(),
     isReadOnly: () => editor.readOnly,
@@ -309,9 +312,20 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     const currentInner = currentBlock?.innerHtml ?? null
     if (expectedSignatureRef.current !== undefined && currentInner !== expectedSignatureRef.current) return
     // A draft the app did not make and that carries no signature block of its
-    // own (an edit-as-new draft, or one created with its own content) keeps
-    // that content: switching the sender must not append a default signature.
-    if (editor.kind === 'new' && editor.templateStamp.fingerprint === null && currentBlock === null) return
+    // own (an edit-as-new draft, or one created with existing body/attachments)
+    // keeps that content: switching the sender must not append a default
+    // signature. Empty-body prefilled drafts (such as `mailto:?subject=...`)
+    // still take the switched sender's default signature.
+    const hasExistingContent =
+      editor.sourceEmailId !== null
+      || !draftHtmlIsEmpty(current.bodyHtml)
+      || editor.attachments.length > 0
+    if (
+      editor.kind === 'new'
+      && editor.templateStamp.fingerprint === null
+      && currentBlock === null
+      && hasExistingContent
+    ) return
     // An alias's own signature setting comes first, then the account's (identities.md section 5).
     const alias = resolveSenderIdentity(identities ?? [], nextAccountId, senderAddress)
     const override = signaturesState.accountDefaults.find((item) => item.accountId === nextAccountId)?.selection
@@ -604,6 +618,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     && hasNewRecipient
   const updateAutoSavePreference = (change: { autoSaveContacts?: boolean; autoSaveContactsPromptDismissed?: boolean }) => {
     updateContactAutoSave.mutate(change, {
+      onSuccess: () => {
+        if (change.autoSaveContacts) toast.success(t('composer:notice.autoSaveContactsOn'))
+      },
       onError: (cause) => toast.error(t('composer:notice.autoSaveContactsFailed'), { description: errorText(cause) }),
     })
   }

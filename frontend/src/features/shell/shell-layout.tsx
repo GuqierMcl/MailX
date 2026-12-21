@@ -18,6 +18,8 @@ type ShellLayoutProps = {
   /** The saved choice to fold the sidebar to its rail. */
   navCollapsed: boolean
   menuBlocked?: boolean
+  /** Optional brand mark rendered before the sidebar toggle in the title bar (Web host). */
+  leadingBrand?: (state: { folded: boolean }) => ReactNode
   /** Page actions beside the sidebar toggle in the title bar. */
   navActions?: ReactNode
   /** Called when the user settles on a width or folds the sidebar; the caller persists it. */
@@ -63,7 +65,7 @@ function useWindowWidth() {
  * user's choice is saved; a narrow window shows the rail on its own, and opening
  * the sidebar there lasts only until the window widens, leaving the choice as it was.
  */
-export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuBlocked, navActions, onNavChange, aside, asideRoom, animateNavEntrance = false, children }: ShellLayoutProps) {
+export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuBlocked, leadingBrand, navActions, onNavChange, aside, asideRoom, animateNavEntrance = false, children }: ShellLayoutProps) {
   const narrow = useNarrowWindow()
   const windowWidth = useWindowWidth()
   const [narrowOpen, setNarrowOpen] = useState(false)
@@ -131,6 +133,7 @@ export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuB
   return (
     <div data-slot="shell-layout" className="relative flex h-full min-h-0 pr-2 pb-2">
       <TitleBarActions side="leading">
+        {leadingBrand?.({ folded })}
         <NavRailTrigger open={!folded} onToggle={toggleNav} />
         {navActions}
       </TitleBarActions>

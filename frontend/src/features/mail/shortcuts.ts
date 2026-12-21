@@ -14,7 +14,7 @@ type MailKey = Extract<ParseKeys<['mail']>, `mail:${string}`>
 
 /** Single-key shortcuts, handled by `useMailShortcuts`. */
 export type SingleKeyShortcutId =
-  | 'next' | 'previous' | 'open' | 'search' | 'help'
+  | 'next' | 'previous' | 'open' | 'search' | 'contextInspector' | 'help'
   | 'archive' | 'snooze' | 'tag' | 'move' | 'delete' | 'star' | 'read'
   | 'reply' | 'replyAll' | 'forward'
 
@@ -50,6 +50,7 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   { id: 'sidebar', keys: [[MOD_KEY, 'B']], group: 'browse', labelKey: 'mail:shortcutSidebar', singleKey: false },
   { id: 'settings', keys: [[MOD_KEY, ',']], group: 'browse', labelKey: 'mail:openSettings', singleKey: false },
   { id: 'assistant', keys: [[MOD_KEY, 'J']], group: 'browse', labelKey: 'mail:shortcutAssistant', singleKey: false },
+  { id: 'contextInspector', keys: [['I']], group: 'browse', labelKey: 'mail:shortcutContextInspector', singleKey: true, match: ['i'] },
   { id: 'help', keys: [['?']], group: 'browse', labelKey: 'mail:shortcutHelp', singleKey: true, match: ['?'] },
   { id: 'archive', keys: [['E']], group: 'act', labelKey: 'mail:shortcutArchive', singleKey: true, match: ['e'] },
   { id: 'snooze', keys: [['B']], group: 'act', labelKey: 'mail:shortcutSnooze', singleKey: true, match: ['b'] },
@@ -87,7 +88,8 @@ const TEXT_ENTRY = [
  * chip): the main window's inline composer must never archive or reply instead.
  * So does the assistant's island beside the mail.
  */
-const COMPOSER = '[data-slot="composer"], [data-slot="inline-composer"], [data-slot="assistant-island"]'
+const COMPOSER = '[data-slot="composer"], [data-slot="inline-composer"], [data-slot="floating-composer"], [data-slot="assistant-island"]'
+const CONTACTS_WORKSPACE = '[data-slot="contacts-workspace"]'
 
 /** An open dialog, menu, popover or popup owns the keyboard while it is up. */
 const OPEN_LAYER = '[role="dialog"][data-open], [data-slot="popover-content"][data-open], [role="alertdialog"][data-open], [role="dialog"][open], [role="menu"], [role="listbox"]'
@@ -107,7 +109,7 @@ export function singleKeyBlocked(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return true
   if (event.metaKey || event.ctrlKey || event.altKey) return true
   const target = event.target instanceof Element ? event.target : null
-  if (target && (target.closest(TEXT_ENTRY) || target.closest(COMPOSER) || (target as HTMLElement).isContentEditable)) return true
+  if (target && (target.closest(TEXT_ENTRY) || target.closest(COMPOSER) || target.closest(CONTACTS_WORKSPACE) || (target as HTMLElement).isContentEditable)) return true
   return Boolean(document.querySelector(OPEN_LAYER))
 }
 

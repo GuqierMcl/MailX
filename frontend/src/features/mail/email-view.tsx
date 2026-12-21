@@ -158,6 +158,8 @@ export type EmailViewProps = {
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
+  /** Switches from Single view to Conversation view when the message belongs to a multi-message thread. */
+  onViewConversation?: () => void
 }
 
 /** Runs the dates and to-dos hook on its own, so a failure there only takes that add-on away. */
@@ -219,6 +221,7 @@ export function EmailView({
   onToggleTag,
   onCreateAndApplyTag,
   onSelectTag,
+  onViewConversation,
 }: EmailViewProps) {
   useTranslation()
   const [confirmingRemoveTarget, setConfirmingRemoveTarget] = useState<EmailSummary | null>(null)
@@ -349,13 +352,14 @@ export function EmailView({
             tagBusy={tagBusy}
             onToggleTag={onToggleTag}
             onSelectTag={onSelectTag}
+            onViewConversation={onViewConversation}
           />
         </BodyMenuActionsContext.Provider>
       )
     }
     if (loading) {
       return showSkeleton ? (
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-4" role="status" aria-label={t('mail:loadingMail')}>
+        <div className="flex w-full flex-col gap-3 p-4" role="status" aria-label={t('mail:loadingMail')}>
           <Skeleton className="h-6 w-2/3" />
           <Skeleton className="h-4 w-1/3" />
           <Skeleton className="h-40 w-full rounded-xl" />
@@ -503,6 +507,7 @@ type CardContentProps = Pick<
   | 'tagBusy'
   | 'onToggleTag'
   | 'onSelectTag'
+  | 'onViewConversation'
 > & {
   summary: EmailSummary
   email: EmailDetail | null
@@ -549,7 +554,7 @@ function EmailCardContent({
 
   return (
     <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-1 pb-6">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
+      <div className="flex w-full flex-col gap-3">
         <BlockedBannerSlot summary={summary} actions={props.addressActions} report={report} className="mx-0" />
         {error && <ErrorNotice message={error} />}
         {summary.snoozedUntil && (
@@ -618,6 +623,7 @@ function EmailCardContent({
               attachmentsOverride={decrypted ? toOpenPgpAttachmentSummaries(decrypted) : undefined}
               saveOneAttachment={decrypted ? (attachment, options) => props.client.saveOpenPgpAttachment(summary.id, Number(attachment.id), options) : undefined}
               hideAttachmentButton={props.attachmentPosition === 'top'}
+              onViewConversation={props.onViewConversation}
             />
 
             {props.attachmentPosition === 'top' && !decrypted && attachments.some((attachment) => !attachment.isInline) && (

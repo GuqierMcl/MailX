@@ -74,4 +74,53 @@ describe('AddressChip contact actions', () => {
       displayName: '新备注',
     })))
   })
+
+  it('keeps the sender email address visible alongside long display names and shows company, title and notes in the popover', async () => {
+    const client = testClient()
+    client.listContacts.mockResolvedValue([{
+      ...savedContact('Alice Zhang'),
+      company: 'Acme Corp',
+      title: 'Staff Engineer',
+      notes: 'Preferred contact for billing escalations',
+    }])
+    render(
+      <ContactDirectoryProvider client={client}>
+        <AddressChip
+          client={client}
+          accountId="acc-1"
+          address={{ name: 'Trusted Billing Team <official@paypal.com> Extra Padding', address: 'spoof@evil.test' }}
+          variant="sender"
+        />
+      </ContactDirectoryProvider>,
+    )
+    const trigger = screen.getByRole('button', {
+      name: 'Trusted Billing Team <official@paypal.com> Extra Padding <spoof@evil.test>',
+    })
+    expect(trigger.className).toContain('max-w-[calc(100%+0.75rem)]')
+    expect(trigger.className).toContain('px-1.5')
+    expect(trigger.className).toContain('-mx-1.5')
+    const spans = Array.from(trigger.querySelectorAll('span'))
+    expect(spans).toHaveLength(2)
+    expect(spans[0].className).toContain('min-w-0')
+    expect(spans[0].className).not.toContain('shrink-0')
+    expect(spans[1].className).toContain('shrink-0')
+    expect(spans[1].className).toContain('max-w-[calc(100%-0.375rem)]')
+    expect(spans[1]).toHaveTextContent('spoof@evil.test')
+
+    // Also renders company · title and notes in the popover for a saved contact.
+    render(
+      <ContactDirectoryProvider client={client}>
+        <AddressChip
+          client={client}
+          accountId="acc-1"
+          address={{ name: 'Alice Zhang', address: 'alice@example.com' }}
+          variant="sender"
+        />
+      </ContactDirectoryProvider>,
+    )
+    await userEvent.click(await screen.findByRole('button', { name: 'Alice Zhang <alice@example.com>' }))
+    const card = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
+    expect(await within(card).findByText('Acme Corp · Staff Engineer')).toBeInTheDocument()
+    expect(within(card).getByText('Preferred contact for billing escalations')).toBeInTheDocument()
+  })
 })

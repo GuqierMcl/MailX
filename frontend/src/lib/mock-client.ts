@@ -3,6 +3,7 @@ import { createMockOpenPgp } from './mock-openpgp'
 import type {
   AiCatalogProvider,
   AiConnectionState,
+  AiContactSignatureResult,
   AiModel,
   AiState,
   EmailListQuery,
@@ -36,8 +37,17 @@ import type {
   Contact,
   ContactAggregation,
   ContactGroup,
+  ContactInteractionStats,
   ContactSenderPreview,
   ContactSuggestion,
+  CorrespondentAttachment,
+  CorrespondentAttachmentsPage,
+  CsvExportResult,
+  CsvImportResult,
+  EmailContextSnapshot,
+  ExtractedContactProfile,
+  MergeContactsInput,
+  OrganizationPeer,
   SavedContactAggregation,
   UpsertContactGroupInput,
   UpsertContactInput,
@@ -48,6 +58,10 @@ import type {
   EmailSummary,
   EmailUnsubscribe,
   Folder,
+  FolderBackupOutcome,
+  FolderExportOutcome,
+  FolderOfflineEstimate,
+  FolderOfflineStatus,
   FolderRole,
   ArchiveInboxCategoryRequest,
   CategoryGroup,
@@ -55,6 +69,7 @@ import type {
   MailCategory,
   MailStateChanged,
   MailTag,
+  OfflineDownload,
   CreateMailTagRequest,
   UpdateMailTagRequest,
   SetEmailTagsRequest,
@@ -264,7 +279,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { prefetchInboxBodies: value.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: value.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           appearance: {
             ...DEFAULT_APPEARANCE,
@@ -539,6 +554,35 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const draftListeners = new Set<(change: DraftChanged) => void>()
   const backfillTasks: AccountBackfillTask[] = []
   const backfillListeners = new Set<(tasks: AccountBackfillTask[]) => void>()
+  const offlineStatuses = new Map<string, FolderOfflineStatus>()
+  const offlineListeners = new Set<(progress: OfflineDownload) => void>()
+  const emitOffline = (accountId: string) => {
+    const progress: OfflineDownload = {
+      accountId,
+      folders: structuredClone([...offlineStatuses.values()].filter((row) => row.accountId === accountId)),
+    }
+    offlineListeners.forEach((listener) => listener(progress))
+    return progress
+  }
+  const offlineFolderEstimate = (folderId: string): FolderOfflineEstimate => {
+    const folder = folders.find((row) => row.id === folderId)
+    if (!folder) throw notFound()
+    const rows = emails.filter((row) => row.summary.folderId === folderId)
+    const ready = rows.filter((row) => row.summary.offlineState === 'offlineReady').length
+    const total = rows.length
+    return {
+      folderId,
+      accountId: folder.accountId,
+      keepOffline: Boolean(folder.keepOffline),
+      total,
+      ready,
+      pending: Math.max(0, total - ready),
+      failed: 0,
+      estimatedBytes: Math.max(0, total - ready) * 50_000,
+      diskFreeBytes: null,
+      historyComplete: true,
+    }
+  }
   const emitBackfill = () => {
     const snapshot = structuredClone(backfillTasks)
     backfillListeners.forEach((listener) => listener(snapshot))
@@ -826,10 +870,29 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
 
   // A simulated send: never contacts anything. The item moves queued -> sending -> accepted on timers.
   outbox.onAccepted = (item) => {
-    if (item.draftId && drafts.delete(item.draftId)) {
-      outbox.dropDead(item.draftId)
-      lockedDrafts.delete(item.draftId)
-      announceDraft({ draftId: item.draftId, accountId: item.accountId, change: 'deleted' })
+    if (item.draftId) {
+      const draft = drafts.get(item.draftId)
+      if (draft?.sourceEmailId && (draft.kind === 'reply' || draft.kind === 'replyAll' || draft.kind === 'forward')) {
+        const source = emails.find((row) => row.summary.id === draft.sourceEmailId)
+        if (source) {
+          if (draft.kind === 'forward') source.summary.isForwarded = true
+          else source.summary.isReplied = true
+          const event: MailStateChanged = {
+            kind: 'flags',
+            source: 'user',
+            accountIds: [source.summary.accountId],
+            emailIds: [source.summary.id],
+            changedCount: 1,
+            undoToken: null,
+          }
+          for (const listener of mailStateListeners) listener(structuredClone(event))
+        }
+      }
+      if (drafts.delete(item.draftId)) {
+        outbox.dropDead(item.draftId)
+        lockedDrafts.delete(item.draftId)
+        announceDraft({ draftId: item.draftId, accountId: item.accountId, change: 'deleted' })
+      }
     }
   }
   const unlock = (item: OutboxItem) => {
@@ -1806,7 +1869,101 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           delete target.syncPaused
         }
       }
+      if (patch.keepOffline !== undefined) {
+        if (patch.keepOffline) {
+          if (
+            target.origin !== 'remote'
+            || !target.selectable
+            || target.onDemandSync
+            || 'pop3' in account
+            || account.authentication.kind === 'local'
+          ) {
+            throw new MailxClientError({ code: 'unsupported', message: '此文件夹不支持离线保存。', field: null })
+          }
+          target.keepOffline = true
+        } else {
+          delete target.keepOffline
+          offlineStatuses.delete(target.id)
+        }
+      }
       return structuredClone(target)
+    },
+    listFolderOfflineStatus: async () => structuredClone([...offlineStatuses.values()]),
+    estimateFolderOffline: async (folderId) => offlineFolderEstimate(folderId),
+    async downloadFolderOffline(folderId) {
+      const estimate = offlineFolderEstimate(folderId)
+      const folder = folders.find((row) => row.id === folderId)
+      if (!folder) throw notFound()
+      offlineStatuses.set(folderId, {
+        folderId,
+        accountId: folder.accountId,
+        keepOffline: Boolean(folder.keepOffline),
+        phase: 'complete',
+        done: estimate.ready + estimate.pending,
+        total: estimate.total,
+        failed: 0,
+        bytes: estimate.estimatedBytes,
+        estimatedBytes: 0,
+        failureReasons: [],
+      })
+      emitOffline(folder.accountId)
+      return estimate
+    },
+    async clearFolderOfflineCache(folderId) {
+      const target = folders.find((row) => row.id === folderId)
+      if (!target) throw notFound()
+      delete target.keepOffline
+      offlineStatuses.delete(folderId)
+      emitOffline(target.accountId)
+      return structuredClone(target)
+    },
+    async clearAllOfflineCache() {
+      const accountsAffected = new Set<string>()
+      for (const row of folders) {
+        if (row.keepOffline || offlineStatuses.has(row.id)) accountsAffected.add(row.accountId)
+        delete row.keepOffline
+      }
+      offlineStatuses.clear()
+      if (settings.settings.mail.offlineWindow && settings.settings.mail.offlineWindow !== 'off') {
+        settings = {
+          ...settings,
+          revision: settings.revision + 1,
+          settings: {
+            ...settings.settings,
+            mail: { ...settings.settings.mail, offlineWindow: 'off' },
+          },
+        }
+        try { localStorage.setItem('mailx.mock.settings', JSON.stringify(settings)) } catch { /* Optional preview cache. */ }
+        window.dispatchEvent(new CustomEvent('mailx:mock-settings', { detail: settings.revision }))
+      }
+      for (const accountId of accountsAffected) emitOffline(accountId)
+      return { totalBytes: 0, totalMessages: 0, folders: [] }
+    },
+    async getOfflineStorage() {
+      const rows = [...offlineStatuses.values()]
+        .filter((status) => status.bytes > 0 || status.keepOffline)
+        .map((status) => {
+          const folder = folders.find((row) => row.id === status.folderId)
+          const account = accounts.find((row) => row.id === status.accountId)
+          return {
+            folderId: status.folderId,
+            accountId: status.accountId,
+            folderName: folder?.name ?? '',
+            accountName: account?.displayName ?? '',
+            keepOffline: status.keepOffline,
+            bytes: status.bytes,
+            messages: status.done,
+          }
+        })
+      return {
+        totalBytes: rows.reduce((sum, row) => sum + row.bytes, 0),
+        totalMessages: rows.reduce((sum, row) => sum + row.messages, 0),
+        folders: rows,
+      }
+    },
+    onOfflineDownload(listener) {
+      offlineListeners.add(listener)
+      return () => { offlineListeners.delete(listener) }
     },
     async reorderPinnedFolders(folderIds) {
       const unique = new Set(folderIds)
@@ -1971,6 +2128,46 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async undoLocalImport() { return 0 },
     async exportLocalMessage() { return 'cancelled' as const },
     async exportLocalFolder() { return 'cancelled' as const },
+    async exportFolderMbox(folderId): Promise<FolderExportOutcome> {
+      const folder = folders.find((row) => row.id === folderId)
+      return {
+        status: 'cancelled',
+        filename: `${folder?.name ?? 'folder'}.mbox`,
+        totalCount: folder?.totalCount ?? 0,
+        exportedCount: 0,
+        skippedCount: 0,
+        bytesWritten: 0,
+      }
+    },
+    async backupFolderToLocal(folderId): Promise<FolderBackupOutcome> {
+      const source = folders.find((row) => row.id === folderId)
+      if (!source) throw notFound()
+      const target = await this.createLocalFolder(source.name)
+      const matching = emails.filter((email) => email.summary.folderId === folderId)
+      for (const email of matching) {
+        const copy = structuredClone(email)
+        copy.summary = {
+          ...copy.summary,
+          id: crypto.randomUUID(),
+          accountId: target.accountId,
+          folderId: target.id,
+          localOnly: true,
+          archived: false,
+        }
+        emails.push(copy)
+        target.totalCount += 1
+        if (!copy.summary.isRead) target.unreadCount += 1
+      }
+      return {
+        status: 'complete',
+        targetFolder: { ...target },
+        totalCount: matching.length,
+        backedUpCount: matching.length,
+        skippedCount: 0,
+      }
+    },
+    async cancelFolderTransfer() { return false },
+    onFolderTransfer: () => () => undefined,
     listSyncStates: async () =>
       accounts.map((account) => ({
         accountId: account.id, mailboxSourceId: account.mailboxSourceId, generation: 1, sequence: 1, folderRevision: 1,
@@ -2435,6 +2632,259 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         'END:VCARD',
       ].join('\r\n')).join('\r\n') + (list.length ? '\r\n' : '')
       return { vcardText: text, count: list.length }
+    },
+    async saveContactsVcardFile(contactIds?: string[]) {
+      const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
+      return { status: 'saved' as const, count: list.length }
+    },
+    async mergeContacts(request: MergeContactsInput): Promise<Contact> {
+      const target = savedContacts.get(request.targetId)
+      if (!target) throw new MailxClientError({ code: 'notFound', message: '找不到该联系人。', field: null })
+      const allEmails = [...target.emails]
+      const groupSet = new Set(target.groupIds)
+      for (const sid of request.sourceIds) {
+        const src = savedContacts.get(sid)
+        if (!src) continue
+        for (const e of src.emails) {
+          if (!allEmails.some((x) => x.address === e.address)) allEmails.push({ ...e, isPrimary: false })
+        }
+        for (const gid of src.groupIds) groupSet.add(gid)
+        savedContacts.delete(sid)
+        for (const group of savedContactGroups.values()) {
+          group.memberContactIds = group.memberContactIds.filter((id) => id !== sid)
+        }
+      }
+      const primaryAddr = request.primaryAddress?.trim().toLowerCase()
+      const mergedEmails = allEmails.map((e, i) => ({
+        ...e,
+        isPrimary: primaryAddr ? e.address === primaryAddr : i === 0,
+      }))
+      const updated: Contact = {
+        ...target,
+        displayName: request.displayName.trim() || target.displayName,
+        emails: mergedEmails,
+        company: request.company ?? '',
+        title: request.title ?? '',
+        phone: request.phone ?? '',
+        notes: request.notes ?? '',
+        isStarred: request.isStarred ?? false,
+        groupIds: [...groupSet],
+        updatedAt: new Date().toISOString(),
+      }
+      savedContacts.set(updated.id, updated)
+      for (const gid of updated.groupIds) {
+        const group = savedContactGroups.get(gid)
+        if (group && !group.memberContactIds.includes(updated.id)) {
+          group.memberContactIds = [...group.memberContactIds, updated.id]
+        }
+      }
+      return updated
+    },
+    async importContactsCsv(csvText: string): Promise<CsvImportResult> {
+      const lines = csvText.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim().length > 0)
+      if (lines.length <= 1) return { imported: 0, updated: 0, skipped: 0 }
+      let imported = 0
+      let updated = 0
+      let skipped = 0
+      for (const line of lines.slice(1)) {
+        const cols = line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''))
+        const email = cols.find((c) => c.includes('@'))?.toLowerCase()
+        if (!email) {
+          skipped += 1
+          continue
+        }
+        const existing = [...savedContacts.values()].find((c) => c.emails.some((e) => e.address === email))
+        if (existing) {
+          updated += 1
+        } else {
+          await this.upsertContact({
+            displayName: cols[0] && !cols[0].includes('@') ? cols[0] : email.split('@')[0],
+            emails: [{ address: email, label: '', isPrimary: true }],
+            company: cols[3] ?? '',
+            title: cols[4] ?? '',
+            phone: cols[5] ?? '',
+            notes: '',
+            isStarred: false,
+            groupIds: [],
+          })
+          imported += 1
+        }
+      }
+      return { imported, updated, skipped }
+    },
+    async exportContactsCsv(contactIds?: string[]): Promise<CsvExportResult> {
+      const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
+      const rows = list.map((c) => {
+        const primary = c.emails.find((e) => e.isPrimary) ?? c.emails[0]
+        const extra = c.emails.filter((e) => e.address !== primary?.address).map((e) => e.address).join('; ')
+        return [c.displayName, primary?.address ?? '', extra, c.company, c.title, c.phone, '', c.isStarred ? 'true' : '', c.notes]
+          .map((v) => (/[,"\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v))
+          .join(',')
+      })
+      const csvText = `\uFEFFName,Primary Email,Additional Emails,Company,Title,Phone,Groups,Starred,Notes\r\n${rows.join('\r\n')}${rows.length ? '\r\n' : ''}`
+      return { csvText, count: list.length }
+    },
+    async saveContactsCsvFile(contactIds?: string[]) {
+      const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
+      return { status: 'saved' as const, count: list.length }
+    },
+    async listContactStats(accountIds?: string[] | null): Promise<ContactInteractionStats[]> {
+      const scope = accountIds ? new Set(accountIds) : null
+      const map = new Map<string, ContactInteractionStats>()
+      const own = new Set([...accounts.values()].map((a) => a.emailAddress.toLowerCase()))
+      for (const email of emails) {
+        if (scope && !scope.has(email.summary.accountId)) continue
+        const fromAddr = email.summary.from.address.toLowerCase()
+        const isOut = own.has(fromAddr)
+        const targets = isOut ? [...email.to, ...email.cc].map((a) => a.address.toLowerCase()) : [fromAddr]
+        for (const addr of new Set(targets)) {
+          if (!addr || own.has(addr)) continue
+          const cur = map.get(addr) ?? { address: addr, sentCount: 0, receivedCount: 0, lastInteractionAt: '' }
+          if (isOut) cur.sentCount += 1
+          else cur.receivedCount += 1
+          if (email.summary.receivedAt > cur.lastInteractionAt) cur.lastInteractionAt = email.summary.receivedAt
+          map.set(addr, cur)
+        }
+      }
+      return [...map.values()]
+    },
+    async listCorrespondentAttachments(options): Promise<CorrespondentAttachmentsPage> {
+      const wanted = new Set(options.addresses.map((a) => a.trim().toLowerCase()))
+      const scope = options.accountIds ? new Set(options.accountIds) : null
+      const own = new Set([...accounts.values()].map((a) => a.emailAddress.toLowerCase()))
+      const items: CorrespondentAttachment[] = []
+      const limit = options.limit ?? 40
+      for (const email of emails) {
+        if (scope && !scope.has(email.summary.accountId)) continue
+        const participants = [email.summary.from, ...email.to, ...email.cc].map((a) => a.address.toLowerCase())
+        if (!participants.some((addr) => wanted.has(addr))) continue
+        const isOutbound = own.has(email.summary.from.address.toLowerCase())
+        for (const att of email.attachments) {
+          if (att.isInline) continue
+          items.push({
+            emailId: email.summary.id,
+            accountId: email.summary.accountId,
+            attachment: att,
+            subject: email.summary.subject,
+            from: email.summary.from,
+            receivedAt: email.summary.receivedAt,
+            isOutbound,
+          })
+          if (items.length >= limit) break
+        }
+        if (items.length >= limit) break
+      }
+      return { items, uncachedMessageCount: 0 }
+    },
+    async listOrganizationPeers(options): Promise<OrganizationPeer[]> {
+      const excludeAddrs = new Set(options.addresses.map((a) => a.trim().toLowerCase()))
+      const publicDomains = new Set(['gmail.com', 'outlook.com', 'qq.com', '163.com', '126.com', 'icloud.com', 'yahoo.com', 'example.com'])
+      const domains = new Set(
+        options.addresses
+          .map((a) => a.split('@')[1]?.toLowerCase() ?? '')
+          .filter((d) => d && !publicDomains.has(d)),
+      )
+      const companyKey = options.company?.trim().toLowerCase() || ''
+      const peers: OrganizationPeer[] = []
+      for (const c of savedContacts.values()) {
+        if (options.excludeContactId && c.id === options.excludeContactId) continue
+        if (c.emails.some((e) => excludeAddrs.has(e.address))) continue
+        const sameCompany = Boolean(companyKey && c.company.trim().toLowerCase() === companyKey)
+        const sameDomain = c.emails.some((e) => domains.has(e.address.split('@')[1]?.toLowerCase() ?? ''))
+        if (!sameCompany && !sameDomain) continue
+        const primary = c.emails.find((e) => e.isPrimary) ?? c.emails[0]
+        if (!primary) continue
+        peers.push({
+          contactId: c.id,
+          displayName: c.displayName,
+          address: primary.address,
+          company: c.company,
+          title: c.title,
+          isSaved: true,
+        })
+      }
+      return peers.slice(0, options.limit ?? 8)
+    },
+    async getEmailContext(options): Promise<EmailContextSnapshot> {
+      const anchor = emails.find((e) => e.summary.id === options.emailId)
+      if (!anchor) throw new MailxClientError({ code: 'notFound', message: '找不到该邮件。', field: null })
+      const own = new Set([...accounts.values()].map((a) => a.emailAddress.toLowerCase()))
+      const raw: { addr: MailAddress; role: 'from' | 'to' | 'cc' }[] = [
+        { addr: anchor.summary.from, role: 'from' },
+        ...anchor.to.map((addr) => ({ addr, role: 'to' as const })),
+        ...anchor.cc.map((addr) => ({ addr, role: 'cc' as const })),
+      ]
+      const participants: EmailContextSnapshot['participants'] = []
+      const seenKey = new Set<string>()
+      for (const { addr, role } of raw) {
+        const norm = addr.address.trim().toLowerCase()
+        const saved = [...savedContacts.values()].find((c) => c.emails.some((e) => e.address === norm))
+        const key = saved ? `contact:${saved.id}` : `addr:${norm}`
+        if (seenKey.has(key)) continue
+        seenKey.add(key)
+        participants.push({
+          key,
+          contactId: saved?.id ?? null,
+          displayName: saved?.displayName ?? (addr.name?.trim() || norm),
+          primaryAddress: saved ? (saved.emails.find((e) => e.isPrimary) ?? saved.emails[0])?.address ?? norm : norm,
+          addresses: saved ? saved.emails.map((e) => e.address) : [norm],
+          role,
+          isSelf: own.has(norm),
+          isStarred: saved?.isStarred ?? false,
+          isPriority: senderRules.get(norm)?.isPriority ?? false,
+          company: saved?.company ?? '',
+          title: saved?.title ?? '',
+          notes: saved?.notes ?? '',
+        })
+      }
+      const reqFocus = options.focusAddress?.trim().toLowerCase()
+      const focus = (reqFocus ? participants.find((p) => p.addresses.includes(reqFocus)) : null)
+        ?? participants.find((p) => !p.isSelf)
+        ?? participants[0]
+      const focusSet = new Set(focus?.addresses ?? [])
+      const fromCorrespondent: EmailSummary[] = []
+      const toCorrespondent: EmailSummary[] = []
+      const coRecipientEmails: EmailSummary[] = []
+      const nonSelfGroups = participants.filter((p) => !p.isSelf)
+      for (const email of emails) {
+        if (email.summary.id === anchor.summary.id) continue
+        const fromLower = email.summary.from.address.toLowerCase()
+        const recips = [...email.to, ...email.cc].map((a) => a.address.toLowerCase())
+        if (focusSet.has(fromLower)) {
+          if (fromCorrespondent.length < 10) fromCorrespondent.push(email.summary)
+        } else if (recips.some((a) => focusSet.has(a))) {
+          if (toCorrespondent.length < 10) toCorrespondent.push(email.summary)
+        }
+        const allAddrs = new Set([fromLower, ...recips])
+        const hitCount = nonSelfGroups.filter((g) => g.addresses.some((a) => allAddrs.has(a))).length
+        if (hitCount >= 2 && coRecipientEmails.length < 10) coRecipientEmails.push(email.summary)
+      }
+      const sharedAttachments = focus
+        ? (await this.listCorrespondentAttachments({ addresses: focus.addresses, accountIds: options.accountIds, limit: 8 })).items
+        : []
+      const sameOrgPeers = focus
+        ? await this.listOrganizationPeers({ addresses: focus.addresses, company: focus.company || null, accountIds: options.accountIds, excludeContactId: focus.contactId, limit: 8 })
+        : []
+      return {
+        anchorEmailId: anchor.summary.id,
+        focusAddress: focus?.primaryAddress ?? null,
+        focusName: focus?.displayName ?? null,
+        participants,
+        coRecipientEmails,
+        fromCorrespondent,
+        toCorrespondent,
+        sharedAttachments,
+        sameOrgPeers,
+      }
+    },
+    async extractContactSignature(): Promise<ExtractedContactProfile> {
+      return { displayName: null, company: null, title: null, phone: null, sourceEmailId: null, sourceReceivedAt: null }
+    },
+    async extractContactSignatureAi(): Promise<AiContactSignatureResult> {
+      return {
+        needsConsent: false,
+        profile: { displayName: null, company: null, title: null, phone: null, sourceEmailId: null, sourceReceivedAt: null },
+      }
     },
     async setContactAutoSavePreference(options) {
       return this.updateSettings({
@@ -3062,6 +3512,17 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         }
         for (const listener of mailStateListeners) listener(event)
       }
+    },
+    async setReplyDismissed(emailIds) {
+      const event: MailStateChanged = {
+        accountIds: accounts.map((a) => a.id),
+        emailIds,
+        source: 'user',
+        kind: 'flags',
+        changedCount: emailIds.length,
+        undoToken: null,
+      }
+      for (const listener of mailStateListeners) listener(event)
     },
     onSnoozeDue(listener) {
       snoozeDueListeners.add(listener)
@@ -4003,6 +4464,18 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return { state: 'removed', agent: structuredClone(mcpAgents.find((item) => item.id === id)!) }
     },
     reportUiFailure: async () => undefined,
+    getDiagnosticsOverview: async () => ({
+      fileCount: 1,
+      totalBytes: 642,
+      entryCount: 3,
+      errorCount: 1,
+      lastRecordedAt: '2026-12-16T10:00:03.000Z',
+      lastErrorAt: '2026-12-16T10:00:02.000Z',
+      recentErrors: [
+        { timestamp: '2026-12-16T10:00:02.000Z', event: 'sync_failure', detail: 'network' },
+      ],
+    }),
+    exportDiagnostics: async () => 'saved',
     diagnoseMcp: async () => mcpStatus.state === 'running' ? { ok: true, code: 'ready', toolCount: 25 } : { ok: false, code: 'disabled' },
     onMcpStatus(listener) { mcpListeners.add(listener); return () => { mcpListeners.delete(listener) } },
     e2eeSyncStatus: async () => structuredClone(e2eeSyncStatusState),
@@ -4334,7 +4807,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { prefetchInboxBodies: next.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: next.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }

@@ -368,4 +368,72 @@ describe('attachment list', () => {
       revokeUrl.mockRestore()
     }
   })
+
+  it('opens non-image attachments directly and confirms risky or decrypted files before opening', async () => {
+    const openAttachment = vi.fn()
+      .mockResolvedValueOnce({ status: 'opened', fileName: '季度报告.pdf' })
+      .mockResolvedValueOnce({
+        status: 'confirmationRequired',
+        fileName: 'setup.exe',
+        mimeType: 'application/x-msdownload',
+        risk: 'binary',
+        decrypted: false,
+      })
+      .mockResolvedValueOnce({ status: 'opened', fileName: 'setup.exe' })
+    const setup: AttachmentSummary = {
+      id: 'mail-1:exe',
+      filename: 'setup.exe',
+      mimeType: 'application/x-msdownload',
+      size: 2048,
+      isInline: false,
+    }
+    const client = { ...testClient(), openAttachment }
+    render(<AttachmentList client={client} emailId="mail-1" attachments={[report, setup]} />)
+
+    await userEvent.click(screen.getByRole('button', { name: '打开附件 季度报告.pdf' }))
+    await waitFor(() => expect(openAttachment).toHaveBeenCalledWith('mail-1', report.id, undefined))
+
+    // Executable triggers risk confirmation dialog; cancelling does not call confirm.
+    await userEvent.click(screen.getByRole('button', { name: '打开附件 setup.exe' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('确认打开此附件？')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '仍然打开' }))
+    await waitFor(() => expect(openAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:exe', { confirm: true }))
+  })
+
+  it('shows temporary plaintext warning before opening a decrypted OpenPGP attachment', async () => {
+    const openOne = vi.fn()
+      .mockResolvedValueOnce({
+        status: 'confirmationRequired',
+        fileName: 'secret.pdf',
+        mimeType: 'application/pdf',
+        risk: 'none',
+        decrypted: true,
+      })
+      .mockResolvedValueOnce({ status: 'opened', fileName: 'secret.pdf' })
+    const secret: AttachmentSummary = {
+      id: '0',
+      filename: 'secret.pdf',
+      mimeType: 'application/pdf',
+      size: 512,
+      isInline: false,
+    }
+    const client = testClient()
+    render(
+      <AttachmentList
+        client={client}
+        emailId="mail-pgp"
+        attachments={[secret]}
+        saveOne={vi.fn()}
+        openOne={openOne}
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: '打开附件 secret.pdf' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('确认打开解密附件？')).toBeInTheDocument()
+    expect(within(dialog).getByText(/24 小时后自动清理/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '生成副本并打开' }))
+    await waitFor(() => expect(openOne).toHaveBeenCalledWith(secret, { confirm: true }))
+  })
 })

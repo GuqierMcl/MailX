@@ -1,6 +1,6 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, CreateMailTagRequest, Folder, FolderRole, MailTag, UpdateMailTagRequest } from '@/generated/accounts'
+import type { Account, AccountSyncState, CreateMailTagRequest, Folder, FolderOfflineStatus, FolderRole, MailTag, UpdateMailTagRequest } from '@/generated/accounts'
 import { isMac } from '@/lib/host'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -35,6 +35,8 @@ export type MailSidebarProps = {
   onSelect: (mailbox: Mailbox) => void
   onOpenAccounts: (accountId?: string) => void
   onOpenSettings: () => void
+  /** Opens the Web-only Account & Security settings pane from the sidebar user menu. */
+  onOpenWebAccount?: () => void
   /** Shift-click passes `{ flip: true }`: this once, the other open mode. */
   onCompose: (intent?: OpenIntent) => void
   /** Unfinished drafts; the entry is always there. */
@@ -62,4 +64,8 @@ export type MailSidebarProps = {
   onCreateTag?: (request: CreateMailTagRequest) => Promise<MailTag>
   onUpdateTag?: (request: UpdateMailTagRequest) => Promise<MailTag>
   onDeleteTag?: (id: string) => Promise<void>
+  /** Optional lifted offline statuses so `Workbench` avoids duplicate subscriptions. */
+  offlineStatuses?: Record<string, FolderOfflineStatus>
+  /** True when global `offlineWindow` is enabled (shown in per-folder clear warning). */
+  globalOfflineActive?: boolean
 }

@@ -213,7 +213,10 @@ fn compute_folder_flags(
     )
 }
 
-fn imap_host_for_account(conn: &Connection, account_id: &str) -> Result<Option<String>, AppError> {
+pub(super) fn imap_host_for_account(
+    conn: &Connection,
+    account_id: &str,
+) -> Result<Option<String>, AppError> {
     Ok(conn
         .prepare_cached(
             "SELECT host FROM mail_connections WHERE account_id = ?1 AND protocol = 'imap'",
@@ -511,12 +514,23 @@ impl Storage {
         account_id: &str,
         main_list_only: bool,
     ) -> Result<Vec<Folder>, AppError> {
-        let backend = self.account_backend(account_id).ok().map(|row| row.backend);
-        let imap_host = if backend == Some(MailBackend::ImapSmtp) {
-            imap_host_for_account(&self.db, account_id)?
-        } else {
-            None
-        };
+        self.folder_counts(account_id, main_list_only, false)
+    }
+
+    pub(crate) fn badge_inboxes(
+        &self,
+        account_id: &str,
+        main_list_only: bool,
+    ) -> Result<Vec<Folder>, AppError> {
+        self.folder_counts(account_id, main_list_only, true)
+    }
+
+    fn folder_counts(
+        &self,
+        account_id: &str,
+        main_list_only: bool,
+        badge_only: bool,
+    ) -> Result<Vec<Folder>, AppError> {
         let mut query = self.db.prepare_cached(
             "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
              (f.selectable = 1 AND (f.origin = 'local' OR f.synced_at <> '')),
@@ -536,86 +550,113 @@ impl Storage {
              fp.pinned_alias,
              COALESCE(fp.hidden, 0),
              COALESCE(fp.sync_paused, 0),
-             fp.sort_order
+             fp.sort_order,
+             COALESCE(fp.keep_offline, 0)
              FROM folders f
              JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
-             WHERE f.account_id = ?1",
+             WHERE f.account_id = ?1
+               AND (NOT ?2 OR (f.role = 'inbox' AND f.selectable = 1 AND f.unread_count > 0
+                    AND (f.origin = 'local' OR f.synced_at <> '')))",
         )?;
-        let rows: Vec<(Folder, String)> = query
-            .query_map([account_id], |row| {
-                let role = role_from_text(&row.get::<_, String>(3)?);
-                let selectable: bool = row.get(4)?;
-                let origin = FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
-                    .unwrap_or(FolderOrigin::Remote);
-                let remote_name: String = row.get(10)?;
-                let delimiter: Option<String> = row.get(11)?;
-                let attributes_json: String = row.get(12)?;
-                let role_overridden: bool = row.get(13)?;
-                let detected_role = role_from_text(&row.get::<_, String>(14)?);
-                let raw_pinned_position: Option<u32> = row.get(15)?;
-                let raw_pinned_alias: Option<String> = row.get(16)?;
-                let raw_hidden: bool = row.get(17)?;
-                let raw_sync_paused: bool = row.get(18)?;
-                let sort_order: Option<u32> = row.get(19)?;
-                let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
-                    compute_folder_flags(
-                        backend,
-                        origin,
-                        role,
-                        detected_role,
-                        &remote_name,
-                        delimiter.as_deref(),
-                        &attributes_json,
-                        imap_host.as_deref(),
-                    );
-                let pinned_position = if selectable {
-                    raw_pinned_position
-                } else {
-                    None
-                };
-                let pinned_alias = if pinned_position.is_some() {
-                    raw_pinned_alias
-                } else {
-                    None
-                };
-                let hidden = role != FolderRole::Inbox && raw_hidden;
-                let sync_paused = origin == FolderOrigin::Remote
-                    && selectable
-                    && role != FolderRole::Inbox
-                    && !on_demand_sync
-                    && raw_sync_paused;
-                Ok((
-                    Folder {
-                        id: row.get(0)?,
-                        account_id: account_id.to_owned(),
-                        parent_id: row.get(1)?,
-                        name: row.get(2)?,
-                        role,
-                        selectable,
-                        unread_count: row.get(5)?,
-                        total_count: row.get(6)?,
-                        counts_known: row.get(7)?,
-                        archived_count: 0,
-                        archived_unread_count: 0,
-                        snoozed_count: None,
-                        snoozed_unread_count: None,
-                        origin,
-                        no_inferiors,
-                        system_protected,
-                        virtual_summary,
-                        on_demand_sync,
-                        role_overridden,
-                        pinned_position,
-                        pinned_alias,
-                        hidden,
-                        sync_paused,
-                        sort_order,
-                    },
-                    row.get(8)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
+        let mut backend_host: Option<(Option<MailBackend>, Option<String>)> = None;
+        let mut raw_rows = query.query(params![account_id, badge_only])?;
+        let mut rows: Vec<(Folder, String)> = Vec::new();
+        while let Some(row) = raw_rows.next()? {
+            let (backend, imap_host) = match &backend_host {
+                Some((backend, host)) => (*backend, host.as_deref()),
+                None => {
+                    let backend = self.account_backend(account_id).ok().map(|row| row.backend);
+                    let host = if backend == Some(MailBackend::ImapSmtp) {
+                        imap_host_for_account(&self.db, account_id)?
+                    } else {
+                        None
+                    };
+                    let (_, host_ref) = backend_host.insert((backend, host));
+                    (backend, host_ref.as_deref())
+                }
+            };
+            let role = role_from_text(&row.get::<_, String>(3)?);
+            let selectable: bool = row.get(4)?;
+            let origin = FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
+                .unwrap_or(FolderOrigin::Remote);
+            let remote_name: String = row.get(10)?;
+            let delimiter: Option<String> = row.get(11)?;
+            let attributes_json: String = row.get(12)?;
+            let role_overridden: bool = row.get(13)?;
+            let detected_role = role_from_text(&row.get::<_, String>(14)?);
+            let raw_pinned_position: Option<u32> = row.get(15)?;
+            let raw_pinned_alias: Option<String> = row.get(16)?;
+            let raw_hidden: bool = row.get(17)?;
+            let raw_sync_paused: bool = row.get(18)?;
+            let sort_order: Option<u32> = row.get(19)?;
+            let raw_keep_offline: bool = row.get(20)?;
+            let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
+                compute_folder_flags(
+                    backend,
+                    origin,
+                    role,
+                    detected_role,
+                    &remote_name,
+                    delimiter.as_deref(),
+                    &attributes_json,
+                    imap_host,
+                );
+            let pinned_position = if selectable {
+                raw_pinned_position
+            } else {
+                None
+            };
+            let pinned_alias = if pinned_position.is_some() {
+                raw_pinned_alias
+            } else {
+                None
+            };
+            let hidden = role != FolderRole::Inbox && raw_hidden;
+            let sync_paused = origin == FolderOrigin::Remote
+                && selectable
+                && role != FolderRole::Inbox
+                && !on_demand_sync
+                && raw_sync_paused;
+            let keep_offline =
+                origin == FolderOrigin::Remote && selectable && !on_demand_sync && raw_keep_offline;
+            rows.push((
+                Folder {
+                    id: row.get(0)?,
+                    account_id: account_id.to_owned(),
+                    parent_id: row.get(1)?,
+                    name: row.get(2)?,
+                    role,
+                    selectable,
+                    unread_count: row.get(5)?,
+                    total_count: row.get(6)?,
+                    counts_known: row.get(7)?,
+                    archived_count: 0,
+                    archived_unread_count: 0,
+                    snoozed_count: None,
+                    snoozed_unread_count: None,
+                    origin,
+                    no_inferiors,
+                    system_protected,
+                    virtual_summary,
+                    on_demand_sync,
+                    role_overridden,
+                    pinned_position,
+                    pinned_alias,
+                    hidden,
+                    sync_paused,
+                    keep_offline,
+                    sort_order,
+                },
+                row.get(8)?,
+            ));
+        }
+        drop(raw_rows);
+        drop(query);
+        // All subsequent adjustments only subtract from the stored unread count.
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
         let has_archives = match rows.first() {
             Some((_, source_id)) => self
                 .db
@@ -717,7 +758,7 @@ impl Storage {
         };
         let code_cutoff = main_list_only.then(verification_code_cutoff);
         let mut folded_unread_stmt = if main_list_only {
-            Some(self.db.prepare(&format!(
+            Some(self.db.prepare_cached(&format!(
                 "SELECT COUNT(*)
                  FROM messages m
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
@@ -1944,12 +1985,13 @@ impl Storage {
             hidden: bool,
             sync_paused: bool,
             sort_order: Option<i64>,
+            keep_offline: bool,
         }
 
         let tx = self.db.transaction()?;
         let existing = tx
             .query_row(
-                "SELECT pinned_position, pinned_alias, hidden, sync_paused, sort_order
+                "SELECT pinned_position, pinned_alias, hidden, sync_paused, sort_order, keep_offline
                  FROM folder_preferences
                  WHERE folder_id = ?1",
                 [&patch.folder_id],
@@ -1960,6 +2002,7 @@ impl Storage {
                         hidden: row.get(2)?,
                         sync_paused: row.get(3)?,
                         sort_order: row.get(4)?,
+                        keep_offline: row.get(5)?,
                     })
                 },
             )
@@ -1971,12 +2014,14 @@ impl Storage {
             mut hidden,
             mut sync_paused,
             sort_order,
+            mut keep_offline,
         } = existing.unwrap_or(FolderPreferenceRow {
             pinned_position: None,
             pinned_alias: None,
             hidden: false,
             sync_paused: false,
             sort_order: None,
+            keep_offline: false,
         });
         let was_sync_paused = sync_paused;
         let mut unpinned = false;
@@ -2059,11 +2104,27 @@ impl Storage {
             }
         }
 
+        if let Some(wanted_offline) = patch.keep_offline {
+            if wanted_offline {
+                if origin != FolderOrigin::Remote
+                    || !selectable
+                    || has_virtual_mirror_attr(&attributes_json)
+                    || !capabilities.supports_on_demand_body
+                {
+                    return Err(AppError::new(ErrorCode::Unsupported));
+                }
+                keep_offline = true;
+            } else {
+                keep_offline = false;
+            }
+        }
+
         let timestamp = now();
         if pinned_position.is_none()
             && pinned_alias.is_none()
             && !hidden
             && !sync_paused
+            && !keep_offline
             && sort_order.is_none()
         {
             tx.execute(
@@ -2073,14 +2134,15 @@ impl Storage {
         } else {
             tx.execute(
                 "INSERT INTO folder_preferences(
-                    folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, keep_offline, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(folder_id) DO UPDATE SET
                    pinned_position = excluded.pinned_position,
                    pinned_alias = excluded.pinned_alias,
                    hidden = excluded.hidden,
                    sync_paused = excluded.sync_paused,
                    sort_order = excluded.sort_order,
+                   keep_offline = excluded.keep_offline,
                    updated_at = excluded.updated_at",
                 params![
                     patch.folder_id,
@@ -2089,6 +2151,7 @@ impl Storage {
                     hidden,
                     sync_paused,
                     sort_order,
+                    keep_offline,
                     timestamp,
                 ],
             )?;
@@ -2354,6 +2417,7 @@ impl Storage {
                AND pinned_alias IS NULL
                AND hidden = 0
                AND sync_paused = 0
+               AND keep_offline = 0
                AND sort_order IS NULL",
             [],
         )?;
@@ -2661,8 +2725,8 @@ fn read_account_folder_roles(
     })
 }
 
-fn read_remote_folder(
-    tx: &Transaction<'_>,
+pub(super) fn read_remote_folder(
+    tx: &Connection,
     folder_id: &str,
     backend: MailBackend,
     imap_host: Option<&str>,
@@ -2682,7 +2746,8 @@ fn read_remote_folder(
                 fp.pinned_alias,
                 COALESCE(fp.hidden, 0),
                 COALESCE(fp.sync_paused, 0),
-                fp.sort_order
+                fp.sort_order,
+                COALESCE(fp.keep_offline, 0)
          FROM folders f
          LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
          WHERE f.id = ?1 AND f.origin = 'remote'",
@@ -2700,6 +2765,7 @@ fn read_remote_folder(
             let raw_hidden: bool = row.get(16)?;
             let raw_sync_paused: bool = row.get(17)?;
             let sort_order: Option<u32> = row.get(18)?;
+            let raw_keep_offline: bool = row.get(19)?;
             let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
                 compute_folder_flags(
                     Some(backend),
@@ -2724,6 +2790,7 @@ fn read_remote_folder(
             let hidden = role != FolderRole::Inbox && raw_hidden;
             let sync_paused =
                 selectable && role != FolderRole::Inbox && !on_demand_sync && raw_sync_paused;
+            let keep_offline = selectable && !on_demand_sync && raw_keep_offline;
             Ok(Folder {
                 id: row.get(0)?,
                 account_id: row.get(1)?,
@@ -2748,6 +2815,7 @@ fn read_remote_folder(
                 pinned_alias,
                 hidden,
                 sync_paused,
+                keep_offline,
                 sort_order,
             })
         },
@@ -3624,5 +3692,636 @@ mod tests {
         let wf = service.mail_folders(&work.id).unwrap();
         assert_eq!(by_name(&wf, "Beta").sort_order, None);
         assert_eq!(by_name(&wf, "Alpha").sort_order, None);
+    }
+
+    fn pop3_account_request() -> CreateAccountRequest {
+        serde_json::from_value(serde_json::json!({
+            "requestId": Uuid::new_v4().to_string(),
+            "config": {
+                "displayName": "POP3",
+                "emailAddress": "pop@example.test",
+                "providerId": null,
+                "backend": "pop3",
+                "pop3": {
+                    "host": "127.0.0.1",
+                    "port": 110,
+                    "tls": "none",
+                    "username": "pop",
+                    "leaveOnServer": "keepForever",
+                    "deleteOnServerWhenDeletedLocally": false
+                },
+                "authentication": {
+                    "kind": "password",
+                    "mode": "pop3",
+                    "password": { "action": "replace", "value": "secret" }
+                },
+                "route": { "kind": "direct" }
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn keep_offline_preference_validates_supported_folders_and_persists() {
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
+                .unwrap();
+        let work = service
+            .create(imap_account_request("imap.work.example"))
+            .unwrap();
+        let pop3 = service.create(pop3_account_request()).unwrap();
+        service
+            .store_folders(
+                &work.id,
+                &work.mailbox_source_id,
+                &[
+                    record(
+                        "INBOX",
+                        None,
+                        "INBOX",
+                        Some("/"),
+                        FolderRole::Inbox,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Projects",
+                        None,
+                        "Projects",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Container",
+                        None,
+                        "Container",
+                        Some("/"),
+                        FolderRole::Other,
+                        false,
+                        &["\\Noselect"],
+                    ),
+                    record(
+                        "Starred",
+                        None,
+                        "Starred",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &["\\Flagged"],
+                    ),
+                ],
+            )
+            .unwrap();
+        service
+            .store_folders(
+                &pop3.id,
+                &pop3.mailbox_source_id,
+                &[record(
+                    "INBOX",
+                    None,
+                    "INBOX",
+                    None,
+                    FolderRole::Inbox,
+                    true,
+                    &[],
+                )],
+            )
+            .unwrap();
+        let work_folders = service.mail_folders(&work.id).unwrap();
+        let by_name = |folders: &[Folder], name: &str| {
+            folders.iter().find(|f| f.name == name).cloned().unwrap()
+        };
+        let inbox = by_name(&work_folders, "INBOX");
+        let projects = by_name(&work_folders, "Projects");
+        let container = by_name(&work_folders, "Container");
+        let starred = by_name(&work_folders, "Starred");
+        let pop3_inbox = by_name(&service.mail_folders(&pop3.id).unwrap(), "INBOX");
+
+        for rejected in [&container, &starred, &pop3_inbox] {
+            assert_eq!(
+                service
+                    .set_folder_preferences(&FolderPreferencePatch {
+                        folder_id: rejected.id.clone(),
+                        keep_offline: Some(true),
+                        ..Default::default()
+                    })
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Unsupported,
+                "{} must not accept keep_offline",
+                rejected.name
+            );
+        }
+
+        // Remote selectable IMAP folders (including Inbox) can be kept offline,
+        // and the preference coexists with other local preferences.
+        let (kept, _, _) = service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: projects.id.clone(),
+                keep_offline: Some(true),
+                pinned: Some(true),
+                hidden: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(kept.keep_offline);
+        assert_eq!(kept.pinned_position, Some(0));
+        assert!(kept.hidden);
+        let (inbox_kept, _, _) = service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: inbox.id.clone(),
+                keep_offline: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(inbox_kept.keep_offline);
+        let listed = service.mail_folders(&work.id).unwrap();
+        assert!(by_name(&listed, "Projects").keep_offline);
+        assert!(by_name(&listed, "INBOX").keep_offline);
+
+        // Turning keep_offline off keeps the other preferences and the row.
+        let (unkept, _, _) = service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: projects.id.clone(),
+                keep_offline: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!unkept.keep_offline);
+        assert!(unkept.hidden);
+        assert_eq!(unkept.pinned_position, Some(0));
+
+        // Local folders are never eligible for keep_offline.
+        let local = service.create_local_folder("LocalOnly", None).unwrap();
+        assert_eq!(
+            service
+                .set_folder_preferences(&FolderPreferencePatch {
+                    folder_id: local.id.clone(),
+                    keep_offline: Some(true),
+                    ..Default::default()
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+    }
+
+    #[test]
+    fn reset_folder_order_preserves_keep_offline_only_preference() {
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
+                .unwrap();
+        let work = service
+            .create(imap_account_request("imap.order.example"))
+            .unwrap();
+        service
+            .store_folders(
+                &work.id,
+                &work.mailbox_source_id,
+                &[
+                    record(
+                        "INBOX",
+                        None,
+                        "INBOX",
+                        Some("/"),
+                        FolderRole::Inbox,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Projects",
+                        None,
+                        "Projects",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &[],
+                    ),
+                ],
+            )
+            .unwrap();
+        let folders = service.mail_folders(&work.id).unwrap();
+        let projects = folders
+            .iter()
+            .find(|f| f.name == "Projects")
+            .unwrap()
+            .clone();
+        service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: projects.id.clone(),
+                keep_offline: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        service.reset_folder_order(&work.id, None).unwrap();
+        let after = service.mail_folders(&work.id).unwrap();
+        assert!(
+            after
+                .iter()
+                .find(|f| f.id == projects.id)
+                .unwrap()
+                .keep_offline,
+            "resetting folder order must not drop a keep_offline preference"
+        );
+    }
+
+    #[test]
+    fn offline_estimate_rejects_virtual_mirrors_and_ignores_folder_uid_validity() {
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
+                .unwrap();
+        let work = service
+            .create(imap_account_request("imap.estimate.example"))
+            .unwrap();
+        service
+            .store_folders(
+                &work.id,
+                &work.mailbox_source_id,
+                &[
+                    record(
+                        "INBOX",
+                        None,
+                        "INBOX",
+                        Some("/"),
+                        FolderRole::Inbox,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Starred",
+                        None,
+                        "Starred",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &["\\Flagged"],
+                    ),
+                    record(
+                        "Archive",
+                        None,
+                        "Archive",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &[],
+                    ),
+                ],
+            )
+            .unwrap();
+        let folders = service.mail_folders(&work.id).unwrap();
+        let starred = folders
+            .iter()
+            .find(|f| f.name == "Starred")
+            .unwrap()
+            .clone();
+        let archive = folders
+            .iter()
+            .find(|f| f.name == "Archive")
+            .unwrap()
+            .clone();
+
+        assert_eq!(
+            service.offline_estimate(&starred.id).unwrap_err().code,
+            ErrorCode::Unsupported,
+            "virtual mirror folders cannot be kept offline or estimated"
+        );
+
+        // Proxy backends (EWS / Graph) store no uid_validity on the folder;
+        // history completeness must come from the cursor alone.
+        assert!(
+            !service
+                .offline_estimate(&archive.id)
+                .unwrap()
+                .history_complete
+        );
+        let db = &mut service.storage_mut().db;
+        db.execute(
+            "UPDATE folders SET uid_validity = NULL WHERE id = ?1",
+            [&archive.id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO folder_sync_cursors(folder_id, uid_validity, window_start,
+             window_capped, backfill_done, highest_uid, updated_at, history_complete)
+             VALUES (?1, 1, '2026-01-01', 0, 1, 5, '2026-10-19T00:00:00.000Z', 1)",
+            [&archive.id],
+        )
+        .unwrap();
+        assert!(
+            service
+                .offline_estimate(&archive.id)
+                .unwrap()
+                .history_complete
+        );
+    }
+
+    #[test]
+    fn folder_preferences_survive_rename_and_cascade_on_delete() {
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
+                .unwrap();
+        let folder = service.create_local_folder("BeforeRename", None).unwrap();
+        service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: folder.id.clone(),
+                pinned: Some(true),
+                hidden: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let renamed = service
+            .rename_local_folder(&folder.id, "AfterRename")
+            .unwrap();
+        assert_eq!(renamed.name, "AfterRename");
+        assert!(renamed.hidden);
+        assert!(renamed.pinned_position.is_some());
+        let count: i64 = service
+            .storage()
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM folder_preferences WHERE folder_id = ?1",
+                [&folder.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+
+        service.delete_local_folder(&folder.id).unwrap();
+        let count: i64 = service
+            .storage()
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM folder_preferences WHERE folder_id = ?1",
+                [&folder.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            count, 0,
+            "deleting a folder must cascade to its preferences"
+        );
+    }
+
+    #[test]
+    fn offline_storage_accounting_and_clear_cover_pinned_and_cached_remote_bodies() {
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
+                .unwrap();
+        let account = service
+            .create(imap_account_request("imap.offline.example"))
+            .unwrap();
+        service
+            .store_folders(
+                &account.id,
+                &account.mailbox_source_id,
+                &[
+                    record(
+                        "INBOX",
+                        None,
+                        "INBOX",
+                        Some("/"),
+                        FolderRole::Inbox,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Archive",
+                        None,
+                        "Archive",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &[],
+                    ),
+                ],
+            )
+            .unwrap();
+        let folders = service.mail_folders(&account.id).unwrap();
+        let inbox = folders.iter().find(|f| f.name == "INBOX").unwrap().clone();
+        let archive = folders
+            .iter()
+            .find(|f| f.name == "Archive")
+            .unwrap()
+            .clone();
+        service
+            .set_folder_preferences(&FolderPreferencePatch {
+                folder_id: inbox.id.clone(),
+                keep_offline: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let local_folder = service.create_local_folder("Saved", None).unwrap();
+        let hash = "a".repeat(64);
+        let cache_hash = "b".repeat(64);
+        let local_hash = "c".repeat(64);
+        {
+            let db = &mut service.storage_mut().db;
+            db.execute(
+                "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 body_state, body_retention, sync_link_state)
+                 VALUES ('m-offline', ?1, ?2, ?3, 7, 1, 's', 'x@example.test', '[]', '[]', '[]',
+                 '2026-10-19T00:00:00.000Z', 1234, 0, 0, '[]', 0, 'present', 't', 'ready', 'pinned', 'linked')",
+                rusqlite::params![account.id, account.mailbox_source_id, inbox.id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text,
+                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
+                 VALUES ('m-offline', ?1, 1234, 'body', 1, '[]', 0, 0, 't', 0)",
+                [&hash],
+            )
+            .unwrap();
+            // A header-only missing row must never be counted or cleared.
+            db.execute(
+                "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 body_state, body_retention, sync_link_state)
+                 VALUES ('m-missing', ?1, ?2, ?3, 7, 2, 's', 'x@example.test', '[]', '[]', '[]',
+                 '2026-10-19T00:00:00.000Z', 777, 0, 0, '[]', 0, 'present', 't', 'missing', 'cache', 'linked')",
+                rusqlite::params![account.id, account.mailbox_source_id, inbox.id],
+            )
+            .unwrap();
+            // A cache-retained remote body in another folder IS included in offline storage.
+            db.execute(
+                "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 body_state, body_retention, sync_link_state)
+                 VALUES ('m-cache', ?1, ?2, ?3, 7, 1, 's', 'x@example.test', '[]', '[]', '[]',
+                 '2026-10-19T00:00:00.000Z', 900, 0, 0, '[]', 0, 'present', 't', 'ready', 'cache', 'linked')",
+                rusqlite::params![account.id, account.mailbox_source_id, archive.id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text,
+                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
+                 VALUES ('m-cache', ?1, 900, 'body', 1, '[]', 0, 0, 't', 0)",
+                [&cache_hash],
+            )
+            .unwrap();
+            // An authoritative local-folder body must never be counted or cleared.
+            let (local_account_id, local_source_id): (String, String) = db
+                .query_row(
+                    "SELECT account_id, mailbox_source_id FROM folders WHERE id = ?1",
+                    [&local_folder.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            db.execute(
+                "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 body_state, body_retention, sync_link_state)
+                 VALUES ('m-local', ?1, ?2, ?3, 1, 1, 's', 'x@example.test', '[]', '[]', '[]',
+                 '2026-10-19T00:00:00.000Z', 500, 0, 0, '[]', 0, 'present', 't', 'ready', 'authoritative', 'local_only')",
+                rusqlite::params![local_account_id, local_source_id, local_folder.id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text,
+                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
+                 VALUES ('m-local', ?1, 500, 'body', 1, '[]', 0, 0, 't', 0)",
+                [&local_hash],
+            )
+            .unwrap();
+        }
+        let summary = service.offline_storage_summary().unwrap();
+        assert_eq!(summary.total_bytes, 2134);
+        assert_eq!(summary.total_messages, 2);
+        assert_eq!(summary.folders.len(), 2);
+        let inbox_summary = summary
+            .folders
+            .iter()
+            .find(|f| f.folder_id == inbox.id)
+            .unwrap();
+        assert!(inbox_summary.keep_offline);
+        assert_eq!(inbox_summary.bytes, 1234);
+        let archive_summary = summary
+            .folders
+            .iter()
+            .find(|f| f.folder_id == archive.id)
+            .unwrap();
+        assert!(!archive_summary.keep_offline);
+        assert_eq!(archive_summary.bytes, 900);
+
+        let cleared = service.offline_clear_folder(&inbox.id).unwrap();
+        assert!(!cleared.keep_offline);
+        let db = &service.storage().db;
+        let (state, retention): (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-offline'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, "missing");
+        assert_eq!(retention, "cache");
+        let body_rows: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM message_bodies WHERE message_id = 'm-offline'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(body_rows, 0);
+        let retired: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM blob_retirements WHERE raw_sha256 = ?1 AND reason = 'offline_cache_cleared'",
+                [&hash],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired, 1);
+        let missing_state: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-missing'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(missing_state, ("missing".to_string(), "cache".to_string()));
+        // Other folders and authoritative local content stay untouched.
+        let cache_state: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-cache'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cache_state, ("ready".to_string(), "cache".to_string()));
+        let local_state: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-local'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            local_state,
+            ("ready".to_string(), "authoritative".to_string())
+        );
+        assert_eq!(service.offline_storage_summary().unwrap().total_bytes, 900);
+
+        let (freed_bytes, freed_messages) = service.offline_clear_all().unwrap();
+        assert_eq!(freed_bytes, 900);
+        assert_eq!(freed_messages, 1);
+        let after_all = service.offline_storage_summary().unwrap();
+        assert_eq!(after_all.total_bytes, 0);
+        assert_eq!(after_all.total_messages, 0);
+        assert!(after_all.folders.is_empty());
+        let db = &service.storage().db;
+        let cache_after: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-cache'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cache_after, ("missing".to_string(), "cache".to_string()));
+        let cache_retired: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM blob_retirements WHERE raw_sha256 = ?1 AND reason = 'offline_cache_cleared_all'",
+                [&cache_hash],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cache_retired, 1);
+        let missing_after: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-missing'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(missing_after, ("missing".to_string(), "cache".to_string()));
+        let local_after: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-local'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            local_after,
+            ("ready".to_string(), "authoritative".to_string())
+        );
+        let local_body_rows: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM message_bodies WHERE message_id = 'm-local'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(local_body_rows, 1);
     }
 }

@@ -3,18 +3,19 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Alert02Icon, Attachment01Icon, Download04Icon, Folder01Icon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Attachment01Icon, Download04Icon, Folder01Icon, SquareArrowUpRightIcon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import type { AttachmentDisplay, AttachmentPosition, AttachmentSummary } from '@/generated/accounts'
 import { Spinner } from '@/components/ui/spinner'
-import { clientFailure, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { clientFailure, type AttachmentOpenOutcome, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/features/settings/settings-queries'
 import { formatSize } from './format'
 import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
+import { AttachmentOpenDialog, type PendingAttachmentOpen } from './attachment-open-dialog'
 import { ImageLightbox, type LightboxImageItem } from './image-lightbox'
 import { useBodyDownloadPercent } from './use-body-download-progress'
 
@@ -81,6 +82,8 @@ type PreviewAttachmentItem = LightboxImageItem & { attachment: AttachmentSummary
 
 /** Saves one listed attachment; `prompt` asks where even with a default folder. */
 export type SaveOneAttachment = (attachment: AttachmentSummary, options?: { prompt?: boolean }) => Promise<AttachmentSaveOutcome>
+/** Opens one listed attachment with the system default program. */
+export type OpenOneAttachment = (attachment: AttachmentSummary, options?: { confirm?: boolean }) => Promise<AttachmentOpenOutcome>
 
 function useAttachmentListActions({
   client,
@@ -152,6 +155,9 @@ function useAttachmentListActions({
   const saveStored: SaveOneAttachment = (file, options) => options?.prompt
     ? client.saveAttachment(emailId, file.id, { prompt: true })
     : client.saveAttachment(emailId, file.id)
+  const openStored: OpenOneAttachment | undefined = client.openAttachment
+    ? (file, options) => client.openAttachment!(emailId, file.id, options)
+    : undefined
 
   return {
     directSave,
@@ -166,10 +172,11 @@ function useAttachmentListActions({
     reveal,
     openPreview,
     saveStored,
+    openStored,
   }
 }
 
-export function AttachmentList({ client, emailId, attachments, mode = 'full', position = 'bottom', className, saveOne }: {
+export function AttachmentList({ client, emailId, attachments, mode = 'full', position = 'bottom', className, saveOne, openOne }: {
   client: MailxClient
   emailId: string
   mode?: AttachmentDisplay
@@ -182,6 +189,8 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
    * The ZIP actions and image preview read the stored message, so they are left out.
    */
   saveOne?: SaveOneAttachment
+  /** Replaces the stored-message open, as for the files of a decrypted message. */
+  openOne?: OpenOneAttachment
 }) {
   useTranslation()
   const {
@@ -197,7 +206,9 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
     reveal,
     openPreview,
     saveStored,
+    openStored,
   } = useAttachmentListActions({ client, emailId, attachments, saveOne })
+  const effectiveOpen = saveOne ? openOne : openStored
 
   const [expanded, setExpanded] = useState(false)
   const [selecting, setSelecting] = useState(false)
@@ -219,6 +230,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
             attachment={attachment}
             directSave={directSave}
             save={saveOne ?? saveStored}
+            open={canPreview ? undefined : effectiveOpen}
             onPreview={canPreview ? () => openPreview(attachment.id) : undefined}
           />
         )
@@ -303,12 +315,14 @@ export function HeaderAttachmentButton({
   emailId,
   attachments,
   saveOne,
+  openOne,
   className,
 }: {
   client: MailxClient
   emailId: string
   attachments: AttachmentSummary[]
   saveOne?: SaveOneAttachment
+  openOne?: OpenOneAttachment
   className?: string
 }) {
   useTranslation()
@@ -325,7 +339,9 @@ export function HeaderAttachmentButton({
     reveal,
     openPreview,
     saveStored,
+    openStored,
   } = useAttachmentListActions({ client, emailId, attachments, saveOne })
+  const effectiveOpen = saveOne ? openOne : openStored
   const [open, setOpen] = useState(false)
   const packPercent = useBodyDownloadPercent(client, emailId, save.kind === 'saving')
   const previewPercent = useBodyDownloadPercent(client, emailId, previewIndex !== null)
@@ -393,6 +409,7 @@ export function HeaderAttachmentButton({
                   attachment={attachment}
                   directSave={directSave}
                   save={saveOne ?? saveStored}
+                  open={canPreview ? undefined : effectiveOpen}
                   fullWidth
                   onPreview={canPreview ? () => {
                     setOpen(false)
@@ -424,12 +441,13 @@ export function HeaderAttachmentButton({
   )
 }
 
-function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, onPreview, fullWidth = false }: {
+function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, open: openFile, onPreview, fullWidth = false }: {
   client: MailxClient
   emailId: string
   attachment: AttachmentSummary
   directSave: boolean
   save: SaveOneAttachment
+  open?: OpenOneAttachment
   onPreview?: () => void
   fullWidth?: boolean
 }) {
@@ -438,8 +456,11 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
   const displayFilename = middleTruncateFilename(filename)
   const visual = classifyAttachmentVisual(attachment)
   const [state, setState] = useSaveState()
+  const [opening, setOpening] = useState(false)
+  const [openError, setOpenError] = useState<ClientFailure | null>(null)
+  const [pendingOpen, setPendingOpen] = useState<PendingAttachmentOpen | null>(null)
   const busy = state.kind === 'saving'
-  const downloadPercent = useBodyDownloadPercent(client, emailId, busy)
+  const downloadPercent = useBodyDownloadPercent(client, emailId, busy || opening)
   const save = (prompt?: boolean) => {
     if (busy) return
     setState({ kind: 'saving' })
@@ -449,16 +470,51 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
       (error: unknown) => setState({ kind: 'failed', failure: clientFailure(error) }),
     )
   }
+  const open = () => {
+    if (!openFile || opening) return
+    setOpenError(null)
+    setOpening(true)
+    openFile(attachment).then(
+      (outcome) => {
+        setOpening(false)
+        if (outcome.status === 'confirmationRequired') {
+          setPendingOpen({
+            fileName: outcome.fileName,
+            mimeType: outcome.mimeType,
+            risk: outcome.risk,
+            decrypted: outcome.decrypted,
+          })
+        }
+      },
+      (error: unknown) => {
+        setOpening(false)
+        setOpenError(clientFailure(error))
+      },
+    )
+  }
+  const confirmOpen = async () => {
+    if (!openFile) return
+    const outcome = await openFile(attachment, { confirm: true })
+    if (outcome.status !== 'opened') {
+      throw new Error(t('mail:openRiskFailed'))
+    }
+    setPendingOpen(null)
+    setOpenError(null)
+  }
   const reveal = (token: string) => {
     client.revealSavedAttachment(token).catch((error: unknown) => {
       setState({ kind: 'failed', failure: clientFailure(error) })
     })
   }
   const icon = state.kind === 'saved' ? Tick02Icon : state.kind === 'failed' ? Alert02Icon : Download04Icon
+  const primaryAction = onPreview ?? (openFile ? open : undefined)
+  const primaryAriaLabel = onPreview
+    ? t('mail:previewAttachment', { filename })
+    : t('mail:openAttachment', { filename })
   const labelContent = (
     <>
       <HugeiconsIcon icon={visual.icon} className={cn('size-4 shrink-0', visual.iconClass)} aria-hidden="true" />
-      <span className={cn('min-w-0 truncate font-medium text-foreground', !onPreview && attachment.filename && 'select-text')} title={filename}>{displayFilename}</span>
+      <span className={cn('min-w-0 truncate font-medium text-foreground', !primaryAction && attachment.filename && 'select-text')} title={filename}>{displayFilename}</span>
       <span className="shrink-0 text-muted-foreground tabular-nums">
         {downloadPercent !== null ? `${formatSize(attachment.size)} · ${downloadPercent}%` : formatSize(attachment.size)}
       </span>
@@ -470,14 +526,15 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
         'flex max-w-full items-center gap-1.5 rounded-lg bg-muted/55 py-1.5 pr-1.5 pl-2.5 text-xs transition-colors hover:bg-muted/85 dark:bg-white/[0.05] dark:hover:bg-white/[0.09]',
         fullWidth && 'w-full justify-between',
       )}>
-        {onPreview ? (
+        {primaryAction ? (
           <button
             type="button"
-            onClick={onPreview}
-            aria-label={t('mail:previewAttachment', { filename })}
+            onClick={primaryAction}
+            disabled={!onPreview && opening}
+            aria-label={primaryAriaLabel}
             title={filename}
             className={cn(
-              'flex min-w-0 items-center gap-2 rounded-sm text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50',
+              'flex min-w-0 items-center gap-2 rounded-sm text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none',
               fullWidth && 'flex-1',
             )}
           >
@@ -498,6 +555,21 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
               className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <HugeiconsIcon icon={ViewIcon} className="size-3.5" />
+            </button>
+          )}
+          {!onPreview && openFile && (
+            <button
+              type="button"
+              onClick={open}
+              disabled={opening}
+              aria-label={t('mail:openAttachmentLabel')}
+              title={t('mail:openAttachmentLabel')}
+              className={cn(
+                'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none',
+                openError && 'text-destructive',
+              )}
+            >
+              {opening ? <Spinner className="size-3.5" aria-label={t('mail:openingAttachment')} /> : <HugeiconsIcon icon={SquareArrowUpRightIcon} className="size-3.5" />}
             </button>
           )}
           <button
@@ -530,6 +602,15 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
       {state.kind === 'saved' && <SavedStatus state={state} onReveal={reveal} className="px-1" />}
       {state.kind === 'started' && <DownloadStarted className="px-1" />}
       {state.kind === 'failed' && <span role="alert" className="px-1 text-xs text-destructive">{errorText(state.failure)}</span>}
+      {openError && <span role="alert" className="px-1 text-xs text-destructive">{errorText(openError)}</span>}
+      {openFile && (
+        <AttachmentOpenDialog
+          key={pendingOpen ? `${pendingOpen.fileName}:${pendingOpen.risk}:${String(pendingOpen.decrypted)}` : 'closed'}
+          pending={pendingOpen}
+          onCancel={() => setPendingOpen(null)}
+          onConfirm={confirmOpen}
+        />
+      )}
     </li>
   )
 }

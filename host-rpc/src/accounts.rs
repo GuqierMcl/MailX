@@ -59,7 +59,7 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                     if let Ok(core) = ctx.core() {
                         core.notify_profiles_dirty();
                     }
-                    ctx.on_settings_updated(&snapshot, false);
+                    ctx.on_settings_updated(&snapshot);
                 }
                 to_json(removed)
             }

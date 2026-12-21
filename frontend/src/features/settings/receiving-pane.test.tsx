@@ -19,39 +19,42 @@ function show(client = testClient(), desktop = true) {
 }
 
 describe('receiving settings', () => {
-  it('defaults focusedInbox on and unreadCountsMainListOnly off and persists changes', async () => {
+  it('defaults inboxView to focused and unreadCountsMainListOnly off and persists changes', async () => {
     const { client } = show()
-    const focused = await screen.findByRole('switch', { name: '启用聚焦收件箱' })
+    const viewGroup = await screen.findByRole('radiogroup', { name: '默认收件箱视图' })
+    const focused = within(viewGroup).getByRole('radio', { name: /聚焦列表/ })
+    const simple = within(viewGroup).getByRole('radio', { name: /简洁列表/ })
     const mainOnly = screen.getByRole('switch', { name: '未读计数仅统计主列表' })
-    await waitFor(() => expect(focused).not.toBeDisabled())
+    await waitFor(() => expect(focused).not.toHaveAttribute('aria-disabled', 'true'))
     expect(focused).toBeChecked()
+    expect(simple).not.toBeChecked()
     expect(mainOnly).not.toBeChecked()
 
-    await userEvent.click(focused)
-    await waitFor(() => expect(focused).not.toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, focusedInbox: false } })
+    await userEvent.click(simple)
+    await waitFor(() => expect(simple).toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, inboxView: 'simple' } })
 
     await userEvent.click(mainOnly)
     await waitFor(() => expect(mainOnly).toBeChecked())
     expect(client.updateSettings).toHaveBeenLastCalledWith({
-      mail: { ...DEFAULT_MAIL_SETTINGS, focusedInbox: false, unreadCountsMainListOnly: true },
+      mail: { ...DEFAULT_MAIL_SETTINGS, inboxView: 'simple', unreadCountsMainListOnly: true },
     })
   })
 
-  it('lets desktop users opt in to background inbox downloads and toggles the offline marker', async () => {
-    const client = { ...testClient(), onInboxBodiesCached: () => () => undefined }
-    const { unmount } = show(client)
-    const prefetch = await screen.findByRole('switch', { name: '提前下载近期收件箱邮件' })
+  it('defaults offlineWindow to off, persists range changes, hints when exceeding syncWindow, and toggles the offline marker', async () => {
+    const { client, unmount } = show()
+    const offlineSelect = await screen.findByRole('combobox', { name: '提前下载离线邮件' })
     const offlineMarker = screen.getByRole('switch', { name: '显示离线标记' })
-    await waitFor(() => expect(prefetch).toBeEnabled())
-    expect(prefetch).not.toBeChecked()
+    await waitFor(() => expect(offlineSelect).toBeEnabled())
+    expect(offlineSelect).toHaveTextContent('仅打开时加载')
     expect(offlineMarker).toBeChecked()
 
-    await userEvent.click(prefetch)
-    await waitFor(() => expect(prefetch).toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({
-      mail: { ...DEFAULT_MAIL_SETTINGS, prefetchInboxBodies: true },
-    })
+    await userEvent.click(offlineSelect)
+    await userEvent.click(await screen.findByRole('option', { name: '最近 90 天' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, offlineWindow: 'days90' },
+    }))
+    expect(await screen.findByText(/仅下载各账号已同步到本机的邮件/)).toBeInTheDocument()
 
     await userEvent.click(offlineMarker)
     await waitFor(() => expect(offlineMarker).not.toBeChecked())
@@ -61,7 +64,7 @@ describe('receiving settings', () => {
 
     unmount()
     show(client)
-    await waitFor(() => expect(screen.getByRole('switch', { name: '提前下载近期收件箱邮件' })).toBeChecked())
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '提前下载离线邮件' })).toHaveTextContent('最近 90 天'))
     expect(screen.getByRole('switch', { name: '显示离线标记' })).not.toBeChecked()
   })
 
@@ -163,7 +166,7 @@ describe('receiving settings', () => {
     await screen.findByRole('radiogroup', { name: '附件显示方式' })
     expect(screen.queryByRole('button', { name: '选择文件夹…' })).not.toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: '每次下载前询问保存位置' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('switch', { name: '提前下载近期收件箱邮件' })).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '提前下载离线邮件' })).toBeInTheDocument()
   })
 
   it('shows a centered load error with retry when settings fail to load', async () => {
@@ -171,8 +174,9 @@ describe('receiving settings', () => {
     client.getSettings.mockRejectedValueOnce(new Error('disk offline'))
     show(client)
     expect(await screen.findByText('无法读取设置')).toBeInTheDocument()
-    expect(screen.queryByRole('switch', { name: '启用聚焦收件箱' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup', { name: '默认收件箱视图' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '重试' }))
-    expect(await screen.findByRole('switch', { name: '启用聚焦收件箱' })).toBeChecked()
+    const viewGroup = await screen.findByRole('radiogroup', { name: '默认收件箱视图' })
+    expect(within(viewGroup).getByRole('radio', { name: /聚焦列表/ })).toBeChecked()
   })
 })

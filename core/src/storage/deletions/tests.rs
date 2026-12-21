@@ -12,7 +12,7 @@ use crate::{
     imap::FolderStatus,
     mail::{EmailListQuery, FolderRole},
     secrets::test_support::MemorySecrets,
-    storage::messages::SyncTarget,
+    storage::{deletions::TrashCopy, messages::SyncTarget},
     sync::{folders::FolderRecord, headers::MessageRecord},
 };
 
@@ -421,6 +421,68 @@ fn a_trash_folder_that_disappeared_gives_the_deletion_back() {
     // Giving back what is already back changes nothing, unread number included.
     f.service.abandon_deletions(&[first]).unwrap();
     assert_eq!(unread(&f), 2);
+}
+
+#[test]
+fn claim_due_deletions_preserves_sent_and_landed_trash_copy_progress() {
+    let mut f = setup(true);
+    let first = id(&f, &f.inbox.clone(), 1);
+    let third = id(&f, &f.inbox.clone(), 3);
+    f.service
+        .schedule_deletion(
+            &[first.clone(), third.clone()],
+            false,
+            now(),
+            Duration::zero(),
+        )
+        .unwrap();
+    let (due, _) = f.service.claim_due_deletions(&f.account_id, now()).unwrap();
+    assert!(due.iter().all(|d| d.trash_copy == TrashCopy::NotSent));
+    f.service
+        .note_trash_copy(&[first.clone(), third.clone()], TrashCopy::Sent)
+        .unwrap();
+    f.service
+        .note_trash_copy(std::slice::from_ref(&third), TrashCopy::Landed)
+        .unwrap();
+
+    // Both states survive claiming so `push_deletions` gives `Sent` back with
+    // `CopyUnconfirmed` diagnostics without touching the folder, and retries
+    // only removal for `Landed`.
+    let (due, given_back) = f.service.claim_due_deletions(&f.account_id, now()).unwrap();
+    assert_eq!(given_back, 0);
+    assert_eq!(due.len(), 2);
+    assert_eq!(due[0].message_id, first);
+    assert_eq!(due[0].trash_copy, TrashCopy::Sent);
+    assert_eq!(due[1].message_id, third);
+    assert_eq!(due[1].trash_copy, TrashCopy::Landed);
+}
+
+#[test]
+fn rounds_that_keep_losing_the_connection_give_the_deletion_back() {
+    let mut f = setup(true);
+    let first = id(&f, &f.inbox.clone(), 1);
+    f.service
+        .schedule_deletion(std::slice::from_ref(&first), false, now(), Duration::zero())
+        .unwrap();
+    for _ in 1..super::MAX_DELETION_ATTEMPTS {
+        f.service.claim_due_deletions(&f.account_id, now()).unwrap();
+        f.service
+            .deletion_interrupted(std::slice::from_ref(&first))
+            .unwrap();
+    }
+    let (due, given_back) = f.service.claim_due_deletions(&f.account_id, now()).unwrap();
+    assert_eq!((due.len(), given_back), (1, 0));
+    f.service
+        .deletion_interrupted(std::slice::from_ref(&first))
+        .unwrap();
+    // Nothing comes back while that round is still failing; the next claim
+    // reports it.
+    assert!(!visible(&f, FolderRole::Inbox).contains(&"Subject 1".to_owned()));
+    let (due, given_back) = f.service.claim_due_deletions(&f.account_id, now()).unwrap();
+    assert!(due.is_empty());
+    assert_eq!(given_back, 1);
+    assert_eq!(unread(&f), 2);
+    assert!(visible(&f, FolderRole::Inbox).contains(&"Subject 1".to_owned()));
 }
 
 #[test]

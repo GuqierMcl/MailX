@@ -42,6 +42,39 @@ pub(crate) struct PendingDeletion {
     /// The Trash folder to move into; `None` expunges for good.
     pub(crate) target_remote_name: Option<String>,
     pub(crate) attempts: u32,
+    /// How far copying the message into Trash got.
+    pub(crate) trash_copy: TrashCopy,
+}
+
+/// How far moving a message into Trash with `UID COPY` got, on a server
+/// without `MOVE`. Every other way of deleting stays at `NotSent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrashCopy {
+    /// No copy was sent.
+    NotSent,
+    /// A copy was sent but its answer never came: it may be in Trash already.
+    /// Such a deletion is given back, never copied a second time.
+    Sent,
+    /// The server confirmed the copy; only removing the original is left.
+    Landed,
+}
+
+impl TrashCopy {
+    fn from_column(value: u8) -> Self {
+        match value {
+            1 => Self::Sent,
+            2 => Self::Landed,
+            _ => Self::NotSent,
+        }
+    }
+
+    fn column(self) -> u8 {
+        match self {
+            Self::NotSent => 0,
+            Self::Sent => 1,
+            Self::Landed => 2,
+        }
+    }
 }
 
 /// What a network-free local deletion round did.
@@ -56,7 +89,8 @@ pub(crate) struct LocalDeletionReport {
 }
 
 /// Rows still claimed by the worker after this many failed rounds are given
-/// back to the user instead of staying hidden for ever.
+/// back to the user instead of staying hidden for ever. A round whose
+/// connection broke after a command went out counts too.
 pub(crate) const MAX_DELETION_ATTEMPTS: u32 = 5;
 
 fn timestamp(at: DateTime<Utc>) -> String {
@@ -342,8 +376,12 @@ impl Storage {
     /// Claims the account's deletions that are due, so undo can no longer race
     /// the server. Rows the worker claimed before (a failed earlier round) come
     /// back too. Rows whose folder, Trash or server generation changed since
-    /// they were scheduled can no longer be carried out and are given back;
-    /// their count is returned alongside.
+    /// they were scheduled, or that failed too often, can no longer be carried
+    /// out and are given back; their count is returned alongside. Rows whose
+    /// copy into Trash went out without an answer (`TrashCopy::Sent`) are still
+    /// returned so the write-back layer can give them back without touching the
+    /// folder while recording `ImapDeletionGivenBack::CopyUnconfirmed` with the
+    /// server's advertised capabilities.
     pub(crate) fn claim_due_deletions(
         &mut self,
         account_id: &str,
@@ -378,14 +416,16 @@ impl Storage {
             bool,
             Option<String>,
             u32,
+            u8,
             bool,
         );
         let rows: Vec<Row> = {
             let mut statement = tx.prepare(&format!(
                 "SELECT d.message_id, d.folder_id, f.remote_name, d.uid_validity, d.uid, d.permanent,
-                        t.remote_name, d.attempts,
+                        t.remote_name, d.attempts, d.trash_copy,
                         (a.mailbox_source_id = d.mailbox_source_id AND f.selectable = 1
                          AND {generation_check}
+                         AND d.attempts < {MAX_DELETION_ATTEMPTS}
                          AND (d.permanent = 1 OR (t.id IS NOT NULL AND t.selectable = 1))) AS usable
                  FROM message_deletions d
                  JOIN accounts a ON a.id = d.account_id
@@ -398,7 +438,7 @@ impl Storage {
                  LEFT JOIN messages m ON m.id = d.message_id
                  WHERE d.account_id = ?1 AND (d.started = 1 OR d.due_at <= ?2)
                    {remote_filter}
-                 ORDER BY d.due_at, d.folder_id, d.uid"
+                 ORDER BY d.due_at, d.folder_id, d.uid",
             ))?;
             statement
                 .query_map(params![account_id, timestamp(now)], |row| {
@@ -411,7 +451,8 @@ impl Storage {
                         row.get(5)?,
                         row.get(6)?,
                         row.get(7)?,
-                        row.get::<_, Option<bool>>(8)?.unwrap_or(false),
+                        row.get(8)?,
+                        row.get::<_, Option<bool>>(9)?.unwrap_or(false),
                     ))
                 })?
                 .collect::<Result<_, _>>()?
@@ -427,6 +468,7 @@ impl Storage {
             permanent,
             target,
             attempts,
+            trash_copy,
             usable,
         ) in rows
         {
@@ -447,6 +489,7 @@ impl Storage {
                 uid,
                 target_remote_name: if permanent { None } else { target },
                 attempts,
+                trash_copy: TrashCopy::from_column(trash_copy),
             });
         }
         tx.commit()?;
@@ -821,6 +864,53 @@ impl Storage {
         }
         tx.commit()?;
         Ok(given_back)
+    }
+
+    /// Records how far copying these messages into Trash got. `Sent` must be
+    /// stored before the copy goes out, so an answer lost to a broken
+    /// connection, a quit or a power cut is never followed by a second copy:
+    /// `Sent` is written with `synchronous=FULL`, while `Landed` and `NotSent`
+    /// use normal WAL durability (leaving `Sent` on a crash is still safe).
+    pub(crate) fn note_trash_copy(
+        &mut self,
+        message_ids: &[String],
+        state: TrashCopy,
+    ) -> Result<(), AppError> {
+        if message_ids.is_empty() {
+            return Ok(());
+        }
+        let write = |db: &mut rusqlite::Connection| -> Result<(), AppError> {
+            let tx = db.transaction()?;
+            for id in message_ids {
+                tx.prepare_cached(
+                    "UPDATE message_deletions SET trash_copy = ?2 WHERE message_id = ?1",
+                )?
+                .execute(params![id, state.column()])?;
+            }
+            tx.commit()?;
+            Ok(())
+        };
+        if state == TrashCopy::Sent {
+            super::migrations::with_durable_synchronous_mut(&mut self.db, write)
+        } else {
+            write(&mut self.db)
+        }
+    }
+
+    /// Notes a try whose connection broke after a command went out, so its
+    /// outcome is unknown. Unlike [`Self::deletion_attempt_failed`] nothing is
+    /// given back here, since that round reports nothing; the next claim gives
+    /// back the rows that reached the limit.
+    pub(crate) fn deletion_interrupted(&mut self, message_ids: &[String]) -> Result<(), AppError> {
+        let tx = self.db.transaction()?;
+        for id in message_ids {
+            tx.prepare_cached(
+                "UPDATE message_deletions SET attempts = attempts + 1 WHERE message_id = ?1",
+            )?
+            .execute([id])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Gives deletions back at once, for work the server cannot do at all.

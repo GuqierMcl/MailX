@@ -11,8 +11,8 @@ use super::folders::role_from_text;
 use super::{Storage, folder_seq};
 use crate::error::{AppError, ErrorCode};
 use crate::mail::{
-    DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome, FolderOrigin, FolderRole,
-    PROXY_GENERATION,
+    BodyFailureCode, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
+    FolderOrigin, FolderRole, PROXY_GENERATION,
 };
 
 fn now() -> String {
@@ -49,6 +49,7 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
     let raw_pinned_alias: Option<String> = row.get(9)?;
     let raw_hidden: bool = row.get(10)?;
     let sort_order: Option<u32> = row.get(11)?;
+    let raw_keep_offline: bool = row.get(12)?;
     let pinned_position = if selectable { raw_pinned_pos } else { None };
     let pinned_alias = if pinned_position.is_some() {
         raw_pinned_alias
@@ -56,6 +57,7 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         None
     };
     let hidden = role != FolderRole::Inbox && raw_hidden;
+    let keep_offline = selectable && raw_keep_offline;
     Ok(Folder {
         id: row.get(0)?,
         account_id: account_id.to_owned(),
@@ -80,6 +82,7 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         pinned_alias,
         hidden,
         sync_paused: false,
+        keep_offline,
         sort_order,
     })
 }
@@ -145,6 +148,40 @@ impl Storage {
                 account_id,
                 format!("local:{folder_id}"),
                 parent,
+                name,
+                PROXY_GENERATION.get(),
+                timestamp,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO folder_seq (folder_id, generation, highest_uid) VALUES (?1, ?2, 0)",
+            params![folder_id, PROXY_GENERATION.get()],
+        )?;
+        tx.commit()?;
+        read_local_folder(&self.db, &folder_id)
+    }
+
+    /// Creates a top-level folder in the local container for a folder backup.
+    /// When the requested name already exists among top-level local folders
+    /// (case-insensitive), appends ` (2)`, ` (3)`, ... atomically inside the
+    /// same transaction.
+    pub(crate) fn create_backup_local_folder(
+        &mut self,
+        desired_name: &str,
+    ) -> Result<Folder, AppError> {
+        let base = sanitize_backup_folder_name(desired_name);
+        let account_id = self.ensure_local_account()?;
+        let tx = self.db.transaction()?;
+        let name = choose_unique_backup_name(&tx, &account_id, &base)?;
+        let folder_id = Uuid::new_v4().to_string();
+        let timestamp = now();
+        tx.execute(
+            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at, origin)
+             VALUES (?1, ?2, 'local', ?3, NULL, ?4, NULL, 'other', 1, '[]', 0, 0, NULL, ?5, ?6, 'local')",
+            params![
+                folder_id,
+                account_id,
+                format!("local:{folder_id}"),
                 name,
                 PROXY_GENERATION.get(),
                 timestamp,
@@ -596,110 +633,20 @@ impl Storage {
         }
         super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
             let tx = db.transaction()?;
-            let target: Option<(String, String, bool)> = tx
-                .query_row(
-                    "SELECT f.account_id, f.role, f.selectable
-                 FROM folders f WHERE f.id = ?1 AND f.origin = 'local'",
-                    [target_folder_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()?;
-            let Some((account_id, role, selectable)) = target else {
-                return Err(AppError::new(ErrorCode::NotFound));
-            };
-            if !selectable || role != "other" {
-                return Err(AppError::new(ErrorCode::Validation));
-            }
-
+            let account_id = resolve_local_copy_target(&tx, target_folder_id)?;
             let timestamp = now();
             let mut copied: Vec<String> = Vec::with_capacity(ids.len());
             let mut copied_unread = 0u32;
             for id in ids {
-                let source: Option<(String, String, bool)> = tx
-                    .query_row(
-                        "SELECT m.account_id, m.body_state,
-                            EXISTS (
-                                SELECT 1 FROM message_bodies b
-                                WHERE b.message_id = m.id AND b.is_partial = 0
-                            )
-                     FROM messages m
-                     WHERE m.id = ?1 AND m.remote_state = 'present'
-                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
-                        [id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .optional()?;
-                let Some((source_account, body_state, has_complete_body)) = source else {
-                    return Err(AppError::new(ErrorCode::NotFound));
-                };
-                // Already in this container: copying would make a second copy of
-                // the same mail, which is what moving between local folders is for.
-                if source_account == account_id {
-                    return Err(AppError::new(ErrorCode::Unsupported));
-                }
-                if body_state != "ready" || !has_complete_body {
-                    return Err(AppError::new(ErrorCode::BodyNotCached));
-                }
-                let new_id = Uuid::new_v4().to_string();
-                let uid = folder_seq::allocate_next(&tx, target_folder_id, PROXY_GENERATION)?;
-                tx.execute(
-                "INSERT INTO messages (
-                    id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
-                    message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
-                    reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, flags,
-                    has_attachment, remote_state, updated_at, original_message_id, sent_identity_policy,
-                    in_reply_to, references_header, conversation_id, threading_version,
-                    body_state, body_failure, preview_state, preview, sync_link_state, body_retention,
-                    detected_category, is_code_candidate, list_unsubscribe)
-                 SELECT ?1, ?2, 'local', ?3, ?4, ?5,
-                    message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
-                    reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, flags,
-                    has_attachment, 'present', ?6, original_message_id, sent_identity_policy,
-                    in_reply_to, references_header, conversation_id, threading_version,
-                    body_state, body_failure, preview_state, preview, 'local_only', 'authoritative',
-                    detected_category, is_code_candidate, list_unsubscribe
-                 FROM messages WHERE id = ?7",
-                params![
-                    new_id,
-                    account_id,
-                    target_folder_id,
-                    PROXY_GENERATION.get(),
-                    uid,
-                    timestamp,
-                    id,
-                ],
-            )?;
-                let body_rows = tx.execute(
-                "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, plain_text,
-                    sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
-                 SELECT ?1, b.raw_sha256, b.raw_size, b.plain_text, b.sanitized_html, b.sanitizer_version,
-                    b.links, b.remote_images_blocked, b.truncated, b.fetched_at, 0
-                 FROM message_bodies b WHERE b.message_id = ?2 AND b.is_partial = 0",
-                params![new_id, id],
-            )?;
-                if body_rows != 1 {
-                    return Err(AppError::new(ErrorCode::BodyNotCached));
-                }
-                tx.execute(
-                "INSERT INTO message_parts (message_id, part_index, content_id, filename, mime_type, size, is_inline)
-                 SELECT ?1, part_index, content_id, filename, mime_type, size, is_inline
-                 FROM message_parts WHERE message_id = ?2",
-                params![new_id, id],
-            )?;
-                super::search_index::refresh_message(&tx, &new_id)?;
-                let unread: bool = tx.query_row(
-                    "SELECT is_read = 0 FROM messages WHERE id = ?1",
-                    [&new_id],
-                    |row| row.get(0),
-                )?;
+                let (new_id, unread) =
+                    copy_one_message_to_local(&tx, &account_id, target_folder_id, id, &timestamp)?;
                 copied_unread += u32::from(unread);
                 copied.push(new_id);
             }
             tx.execute(
                 "UPDATE folders
-             SET total_count = total_count + ?2, unread_count = unread_count + ?3, synced_at = ?4
-             WHERE id = ?1",
+                 SET total_count = total_count + ?2, unread_count = unread_count + ?3, synced_at = ?4
+                 WHERE id = ?1",
                 params![
                     target_folder_id,
                     i64::try_from(copied.len()).map_err(|_| AppError::new(ErrorCode::Internal))?,
@@ -709,6 +656,59 @@ impl Storage {
             )?;
             tx.commit()?;
             Ok(copied)
+        })
+    }
+
+    /// Best-effort batch copy for whole-folder backup. Shares the exact same
+    /// row/body/FTS copy semantics as [`Storage::copy_messages_to_local`], but
+    /// skips individual messages that vanished or lack a complete body instead
+    /// of rolling back valid messages in the same batch.
+    pub(crate) fn copy_messages_batch_to_local(
+        &mut self,
+        target_folder_id: &str,
+        message_ids: &[String],
+    ) -> Result<(u32, Vec<BodyFailureCode>), AppError> {
+        if message_ids.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        if message_ids.len() > MAX_SAVE_BATCH {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            let account_id = resolve_local_copy_target(&tx, target_folder_id)?;
+            let timestamp = now();
+            let mut copied_count = 0u32;
+            let mut copied_unread = 0u32;
+            let mut skipped = Vec::new();
+            for id in message_ids {
+                match copy_one_message_to_local(&tx, &account_id, target_folder_id, id, &timestamp)
+                {
+                    Ok((_new_id, unread)) => {
+                        copied_count = copied_count.saturating_add(1);
+                        copied_unread = copied_unread.saturating_add(u32::from(unread));
+                    }
+                    Err(err)
+                        if matches!(err.code, ErrorCode::NotFound | ErrorCode::Unsupported) =>
+                    {
+                        skipped.push(BodyFailureCode::Stale);
+                    }
+                    Err(err) if err.code == ErrorCode::BodyNotCached => {
+                        skipped.push(BodyFailureCode::Corrupt);
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            if copied_count > 0 {
+                tx.execute(
+                    "UPDATE folders
+                     SET total_count = total_count + ?2, unread_count = unread_count + ?3, synced_at = ?4
+                     WHERE id = ?1",
+                    params![target_folder_id, copied_count, copied_unread, timestamp],
+                )?;
+            }
+            tx.commit()?;
+            Ok((copied_count, skipped))
         })
     }
 
@@ -833,7 +833,7 @@ pub(super) fn read_local_folder(conn: &Connection, folder_id: &str) -> Result<Fo
     conn.query_row(
         "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
                 f.account_id, fp.pinned_position, fp.pinned_alias, COALESCE(fp.hidden, 0),
-                fp.sort_order
+                fp.sort_order, COALESCE(fp.keep_offline, 0)
          FROM folders f
          LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
          WHERE f.id = ?1 AND f.origin = 'local'",
@@ -845,6 +845,156 @@ pub(super) fn read_local_folder(conn: &Connection, folder_id: &str) -> Result<Fo
     )
     .optional()?
     .ok_or_else(|| AppError::new(ErrorCode::NotFound))
+}
+
+fn resolve_local_copy_target(
+    tx: &Transaction<'_>,
+    target_folder_id: &str,
+) -> Result<String, AppError> {
+    let target: Option<(String, String, bool)> = tx
+        .query_row(
+            "SELECT f.account_id, f.role, f.selectable
+             FROM folders f WHERE f.id = ?1 AND f.origin = 'local'",
+            [target_folder_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((account_id, role, selectable)) = target else {
+        return Err(AppError::new(ErrorCode::NotFound));
+    };
+    if !selectable || role != "other" {
+        return Err(AppError::new(ErrorCode::Validation));
+    }
+    Ok(account_id)
+}
+
+fn copy_one_message_to_local(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    target_folder_id: &str,
+    id: &str,
+    timestamp: &str,
+) -> Result<(String, bool), AppError> {
+    let source: Option<(String, String, bool, bool)> = tx
+        .query_row(
+            "SELECT m.account_id, m.body_state,
+                EXISTS (
+                    SELECT 1 FROM message_bodies b
+                    WHERE b.message_id = m.id AND b.is_partial = 0
+                ),
+                m.is_read = 0
+             FROM messages m
+             WHERE m.id = ?1 AND m.remote_state = 'present'
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((source_account, body_state, has_complete_body, unread)) = source else {
+        return Err(AppError::new(ErrorCode::NotFound));
+    };
+    // Already in this container: copying would make a second copy of
+    // the same mail, which is what moving between local folders is for.
+    if source_account == account_id {
+        return Err(AppError::new(ErrorCode::Unsupported));
+    }
+    if body_state != "ready" || !has_complete_body {
+        return Err(AppError::new(ErrorCode::BodyNotCached));
+    }
+    let new_id = Uuid::new_v4().to_string();
+    let uid = folder_seq::allocate_next(tx, target_folder_id, PROXY_GENERATION)?;
+    tx.execute(
+        "INSERT INTO messages (
+            id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+            message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
+            reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, is_replied, is_forwarded, flags,
+            has_attachment, remote_state, updated_at, original_message_id, sent_identity_policy,
+            in_reply_to, references_header, conversation_id, threading_version,
+            body_state, body_failure, preview_state, preview, sync_link_state, body_retention,
+            detected_category, is_code_candidate, list_unsubscribe)
+         SELECT ?1, ?2, 'local', ?3, ?4, ?5,
+            message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
+            reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, is_replied, is_forwarded, flags,
+            has_attachment, 'present', ?6, original_message_id, sent_identity_policy,
+            in_reply_to, references_header, conversation_id, threading_version,
+            body_state, NULL, preview_state, preview, 'local_only', 'authoritative',
+            detected_category, is_code_candidate, list_unsubscribe
+         FROM messages WHERE id = ?7",
+        params![
+            new_id,
+            account_id,
+            target_folder_id,
+            PROXY_GENERATION.get(),
+            uid,
+            timestamp,
+            id,
+        ],
+    )?;
+    let body_rows = tx.execute(
+        "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, plain_text,
+            sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
+         SELECT ?1, b.raw_sha256, b.raw_size, b.plain_text, b.sanitized_html, b.sanitizer_version,
+            b.links, b.remote_images_blocked, b.truncated, b.fetched_at, 0
+         FROM message_bodies b WHERE b.message_id = ?2 AND b.is_partial = 0",
+        params![new_id, id],
+    )?;
+    if body_rows != 1 {
+        return Err(AppError::new(ErrorCode::BodyNotCached));
+    }
+    tx.execute(
+        "INSERT INTO message_parts (message_id, part_index, content_id, filename, mime_type, size, is_inline)
+         SELECT ?1, part_index, content_id, filename, mime_type, size, is_inline
+         FROM message_parts WHERE message_id = ?2",
+        params![new_id, id],
+    )?;
+    super::search_index::refresh_message(tx, &new_id)?;
+    Ok((new_id, unread))
+}
+
+fn sanitize_backup_folder_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_FOLDER_NAME_CHARS)
+        .collect();
+    if cleaned.is_empty() {
+        "Backup".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn name_with_suffix(base: &str, suffix: &str) -> String {
+    let suffix_chars = suffix.chars().count();
+    let max_base = MAX_FOLDER_NAME_CHARS.saturating_sub(suffix_chars);
+    let truncated: String = base.chars().take(max_base).collect();
+    format!("{}{suffix}", truncated.trim_end())
+}
+
+fn choose_unique_backup_name(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    base: &str,
+) -> Result<String, AppError> {
+    match ensure_unique_sibling(tx, account_id, None, base, None) {
+        Ok(()) => return Ok(base.to_owned()),
+        Err(err) if err.code == ErrorCode::Validation => {}
+        Err(err) => return Err(err),
+    }
+    for attempt in 2..=1000usize {
+        let candidate = name_with_suffix(base, &format!(" ({attempt})"));
+        match ensure_unique_sibling(tx, account_id, None, &candidate, None) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.code == ErrorCode::Validation => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let short_id = &Uuid::new_v4().simple().to_string()[..8];
+    Ok(name_with_suffix(base, &format!(" ({short_id})")))
 }
 
 /// Rejects a name another local folder under the same parent already uses,

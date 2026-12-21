@@ -3,6 +3,7 @@ import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { IconButton } from '@/components/icon-button'
 import { displayName } from '@/features/mail/format'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import type { VerificationCodes } from '@/features/mail/use-verification-codes'
 import { relativeTime } from '../relative-time'
 import type { NowRenderEnv, ShownCode } from './types'
@@ -13,6 +14,8 @@ import type { NowRenderEnv, ShownCode } from './types'
  * the notices match the list and reader.
  */
 export function CodeRow({ code, language, now, verification, onOpenEmail }: { code: ShownCode; language: string; now: number; verification: VerificationCodes; onOpenEmail: NowRenderEnv['actions']['onOpenEmail'] }) {
+  const contactDirectory = useContactDirectory()
+  const resolvedFrom = withContactName(contactDirectory, code.from)
   const { ready } = code
   const shown = ready.code
   const busy = verification.busy(code.emailId)
@@ -30,7 +33,7 @@ export function CodeRow({ code, language, now, verification, onOpenEmail }: { co
           className="max-w-full truncate rounded-sm text-left font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => onOpenEmail({ id: code.emailId, accountId: code.accountId })}
         >
-          {displayName(code.from)}
+          {displayName(resolvedFrom)}
         </button>
         <p className="text-xs text-muted-foreground">{relativeTime(code.receivedAt, language, now)}</p>
       </div>
