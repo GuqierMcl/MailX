@@ -25,7 +25,13 @@ const MOVE_LABEL: Record<RecipientRow, 'composer:recipient.moveToTo' | 'composer
   to: 'composer:recipient.moveToTo', cc: 'composer:recipient.moveToCc', bcc: 'composer:recipient.moveToBcc',
 }
 
-export type RecipientFieldHandle = { focus: () => void; /** Whether focus is anywhere in the row. */ hasFocus: () => boolean }
+export type RecipientFieldHandle = {
+  focus: () => void
+  /** Whether focus is anywhere in the row. */
+  hasFocus: () => boolean
+  /** Commits any un-tokenized input text immediately and returns the resulting recipients. */
+  flush: () => Recipient[]
+}
 
 type RecipientFieldProps = {
   label: string
@@ -77,7 +83,16 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
   useImperativeHandle(fieldRef, () => ({
     focus: () => inputRef.current?.focus(),
     hasFocus: () => rowRef.current?.contains(document.activeElement) ?? false,
-  }), [])
+    flush: () => {
+      suggestions.close()
+      const parsed = parseRecipients(text)
+      if (text) setText('')
+      if (!parsed.length) return value
+      const next = mergeRecipients(value, parsed)
+      onChange(next)
+      return next
+    },
+  }), [onChange, suggestions, text, value])
 
   const commit = (incoming: Recipient[]) => {
     if (incoming.length) onChange(mergeRecipients(value, incoming))
@@ -138,9 +153,10 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
         return
       }
       if (event.key === 'Escape') {
-        // Only the list closes: the typed text stays, and nothing else (the send button's confirmation) sees this Esc.
+        // Only the list closes: the typed text stays, and nothing else (the send button's confirmation or a parent modal Dialog) sees this Esc.
         event.preventDefault()
         event.stopPropagation()
+        event.nativeEvent.stopPropagation()
         suggestions.close()
         return
       }

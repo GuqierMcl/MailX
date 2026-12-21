@@ -10,7 +10,7 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   Gesture,
   GestureDetector,
@@ -168,6 +168,27 @@ export function FolderDrawer({
     })),
   });
 
+  const draftsQuery = useQuery({
+    queryKey: ["drafts", null],
+    queryFn: () => mobileClient.draftsList(null),
+    enabled: mounted && accounts.length > 0,
+  });
+
+  const outboxQuery = useQuery({
+    queryKey: ["outbox", "active"],
+    queryFn: () => mobileClient.outboxList({ accountId: null, includeAll: false }),
+    enabled: mounted && accounts.length > 0,
+  });
+
+  const draftCount = draftsQuery.data?.length ?? 0;
+  const activeOutbox = outboxQuery.data ?? [];
+  const hasOutboxAttention = activeOutbox.some(
+    (item) =>
+      item.state === "failed" ||
+      item.state === "unknown" ||
+      (item.state === "accepted" && item.copyStatus === "failed"),
+  );
+
   const foldersByAccount = useMemo(() => {
     const map = new Map<string, Folder[]>();
     accounts.forEach((account, index) => {
@@ -193,6 +214,7 @@ export function FolderDrawer({
     active: boolean,
     onPress: () => void,
     badge?: number,
+    badgeTone?: "default" | "warning",
   ) => (
     <Pressable
       onPress={onPress}
@@ -204,7 +226,13 @@ export function FolderDrawer({
       <Ionicons
         name={icon}
         size={19}
-        color={active ? palette.primary : palette.textMuted}
+        color={
+          active
+            ? palette.primary
+            : badgeTone === "warning"
+              ? palette.destructive
+              : palette.textMuted
+        }
       />
       <Text
         style={[
@@ -216,7 +244,17 @@ export function FolderDrawer({
         {label}
       </Text>
       {badge && badge > 0 ? (
-        <Text style={[styles.badgeText, { color: palette.textSubtle }]}>
+        <Text
+          style={[
+            styles.badgeText,
+            {
+              color:
+                badgeTone === "warning"
+                  ? palette.destructive
+                  : palette.textSubtle,
+            },
+          ]}
+        >
           {badge}
         </Text>
       ) : null}
@@ -286,6 +324,7 @@ export function FolderDrawer({
                     accountId: account.id,
                     folderId: folder.id,
                     folderName: localizedFolderName(folder, t),
+                    folderRole: folder.role,
                   }),
                 folder.countsKnown ? folder.unreadCount : undefined,
               )}
@@ -357,6 +396,25 @@ export function FolderDrawer({
                 scope.kind === "archived",
                 () => selectScope({ kind: "archived" }),
               )}
+              {renderPrimaryRow(
+                t("mail:localDrafts", { defaultValue: "Drafts" }),
+                "document-text-outline",
+                scope.kind === "drafts",
+                () => selectScope({ kind: "drafts" }),
+                draftCount > 0 ? draftCount : undefined,
+              )}
+              {activeOutbox.length > 0
+                ? renderPrimaryRow(
+                    t("mail:outbox", { defaultValue: "Outbox" }),
+                    hasOutboxAttention
+                      ? "alert-circle-outline"
+                      : "paper-plane-outline",
+                    scope.kind === "outbox",
+                    () => selectScope({ kind: "outbox" }),
+                    activeOutbox.length,
+                    hasOutboxAttention ? "warning" : "default",
+                  )
+                : null}
 
               {accounts.map(renderAccountSection)}
             </ScrollView>

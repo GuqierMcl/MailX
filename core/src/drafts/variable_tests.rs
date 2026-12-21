@@ -26,6 +26,7 @@ fn request(name: &str, subject: &str, body_html: String) -> SaveTemplateRequest 
         staged_images: vec![],
         kept_attachments: None,
         staged_attachments: vec![],
+        ..Default::default()
     }
 }
 
@@ -295,6 +296,7 @@ async fn saving_a_draft_can_include_its_files() {
                 draft_id: draft.id.clone(),
                 name: name.into(),
                 include_attachments,
+                include_recipients: false,
             })
             .unwrap()
     };
@@ -346,6 +348,7 @@ async fn a_forwards_originals_stay_out_of_a_template() {
             draft_id: forward.id.clone(),
             name: "FYI".into(),
             include_attachments: true,
+            include_recipients: false,
         })
         .unwrap();
     let names: Vec<&str> = state.templates[0]
@@ -687,6 +690,7 @@ async fn saving_a_draft_as_a_template_keeps_its_variables() {
             draft_id: draft.id.clone(),
             name: "Saved".into(),
             include_attachments: false,
+            include_recipients: false,
         })
         .unwrap();
     let template = saved.templates.iter().find(|t| t.name == "Saved").unwrap();

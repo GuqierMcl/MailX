@@ -18,12 +18,13 @@ export function UndoToast({ bottomOffset = 16 }: { bottomOffset?: number }) {
 
   const handleUndo = async () => {
     if (!undoToast.onUndo || busy) return;
+    const activeId = undoToast.id;
     setBusy(true);
     try {
       await undoToast.onUndo();
     } finally {
       setBusy(false);
-      dismissToast();
+      dismissToast(activeId);
     }
   };
 

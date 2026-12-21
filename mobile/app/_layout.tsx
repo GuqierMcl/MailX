@@ -54,6 +54,14 @@ function RootStack() {
             headerBackButtonDisplayMode: "minimal",
           }}
         />
+        <Stack.Screen
+          name="compose"
+          options={{
+            presentation: "modal",
+            headerShown: false,
+            gestureEnabled: false,
+          }}
+        />
       </Stack>
     </>
   );

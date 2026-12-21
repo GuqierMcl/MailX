@@ -1,7 +1,7 @@
-import { useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Attachment01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Attachment01Icon, Cancel01Icon, UserAdd01Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
@@ -12,6 +12,8 @@ import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import type { SaveTemplateRequest, StagedTemplateAttachment, Template, TemplateAttachment, TemplateVariable } from '@/generated/accounts'
 import { formatSize } from '@/features/mail/format'
+import { recipientsFromAddresses, toMailAddresses, type Recipient } from '@/features/composer/address-parse'
+import { RecipientField, type RecipientFieldHandle } from '@/features/composer/recipient-field'
 import { SUBJECT_VARIABLES, subjectForDisplay, subjectForStorage, variableLabel } from '@/features/composer/template-variables'
 import { VariableMenu } from '@/features/composer/variable-ui'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -36,13 +38,27 @@ export function TemplateDialog({ client, editing, onClose }: TemplateDialogProps
   const save = useTemplateMutation((request: SaveTemplateRequest) => client.saveTemplate(request))
   const [name, setName] = useState(editing?.name ?? '')
   const [subject, setSubject] = useState(() => subjectForDisplay(editing?.subject ?? ''))
+  const [to, setTo] = useState<Recipient[]>(() => recipientsFromAddresses(editing?.to ?? []))
+  const [cc, setCc] = useState<Recipient[]>(() => recipientsFromAddresses(editing?.cc ?? []))
+  const [bcc, setBcc] = useState<Recipient[]>(() => recipientsFromAddresses(editing?.bcc ?? []))
+  const [showRecipients, setShowRecipients] = useState(
+    () => (editing?.to.length ?? 0) + (editing?.cc.length ?? 0) + (editing?.bcc.length ?? 0) > 0,
+  )
   const [files, setFiles] = useState<ListedFile[]>(() => (editing?.attachments ?? []).map((file: TemplateAttachment) => ({ ...file })))
   const [picking, setPicking] = useState(false)
   const [subjectMenu, setSubjectMenu] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const body = useRef<FragmentEditorHandle>(null)
+  const toRef = useRef<RecipientFieldHandle>(null)
+  const ccRef = useRef<RecipientFieldHandle>(null)
+  const bccRef = useRef<RecipientFieldHandle>(null)
   const [subjectInput, setSubjectInput] = useState<HTMLInputElement | null>(null)
   const templateId = editing?.id ?? null
+  const suggest = useCallback((query: string, limit?: number) => client.suggestContacts(query, limit, true), [client])
+  const taken = useMemo(
+    () => new Set([...to, ...cc, ...bcc].map((item) => item.address.toLowerCase())),
+    [to, cc, bcc],
+  )
 
   const addFiles = async () => {
     if (picking) return
@@ -91,12 +107,22 @@ export function TemplateDialog({ client, editing, onClose }: TemplateDialogProps
       setProblem(t('settings:templatesNameRequired'))
       return
     }
+    const finalTo = showRecipients ? (toRef.current?.flush() ?? to) : to
+    const finalCc = showRecipients ? (ccRef.current?.flush() ?? cc) : cc
+    const finalBcc = showRecipients ? (bccRef.current?.flush() ?? bcc) : bcc
+    if ([...finalTo, ...finalCc, ...finalBcc].some((item) => !item.valid)) {
+      setProblem(t('composer:validation.invalidRecipients'))
+      return
+    }
     setProblem(null)
     try {
       await save.mutateAsync({
         id: templateId,
         name: trimmedName,
         subject: subjectForStorage(subject.trim()),
+        to: toMailAddresses(finalTo),
+        cc: toMailAddresses(finalCc),
+        bcc: toMailAddresses(finalBcc),
         bodyHtml: body.current?.html() ?? editing?.bodyHtml ?? '',
         stagedImages: body.current?.stagedImages() ?? [],
         keptAttachments: files.filter((file) => !file.staged).map((file) => file.id),
@@ -129,6 +155,51 @@ export function TemplateDialog({ client, editing, onClose }: TemplateDialogProps
               autoFocus
             />
           </Field>
+          {showRecipients ? (
+            <Field>
+              <FieldLabel>{t('settings:templatesRecipientsLabel')}</FieldLabel>
+              <div className="flex flex-col gap-0.5 rounded-lg bg-background/60 px-2.5 py-1 ring-1 ring-foreground/10">
+                <RecipientField
+                  label={t('composer:field.to')}
+                  value={to}
+                  fieldRef={toRef}
+                  onChange={(next) => { setTo(next); if (problem) setProblem(null) }}
+                  suggest={suggest}
+                  exclude={taken}
+                />
+                <RecipientField
+                  label={t('composer:field.cc')}
+                  value={cc}
+                  fieldRef={ccRef}
+                  onChange={(next) => { setCc(next); if (problem) setProblem(null) }}
+                  suggest={suggest}
+                  exclude={taken}
+                />
+                <RecipientField
+                  label={t('composer:field.bcc')}
+                  value={bcc}
+                  fieldRef={bccRef}
+                  onChange={(next) => { setBcc(next); if (problem) setProblem(null) }}
+                  suggest={suggest}
+                  exclude={taken}
+                />
+              </div>
+              <FieldDescription>{t('settings:templatesRecipientsDescription')}</FieldDescription>
+            </Field>
+          ) : (
+            <div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="-mx-2 gap-1.5 text-muted-foreground hover:text-foreground"
+                onClick={() => setShowRecipients(true)}
+              >
+                <HugeiconsIcon icon={UserAdd01Icon} className="size-4 shrink-0" aria-hidden="true" />
+                {t('settings:templatesRecipientsAdd')}
+              </Button>
+            </div>
+          )}
           <Field>
             <FieldLabel htmlFor="template.subject">{t('settings:templatesSubjectLabel')}</FieldLabel>
             <Input

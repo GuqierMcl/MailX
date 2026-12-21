@@ -42,7 +42,7 @@
 - 其他连接写回已读状态时，服务器可能在正文前后单独推送 FLAGS。下载连接跳过这类通知，继续等待目标 UID 的完整正文和匹配的成功响应。如果只收到标记通知就结束，保留可重试的协议错误。
 - 同一邮件的请求共享结果。来源、账号 revision、可选目录、UIDVALIDITY、present 与任务代际在开始、提交和读取时验证；账号修改会取消旧任务。网络、MIME 解析和 blob I/O 不持全局服务锁。
 - 已知 RFC822.SIZE 超过 100 MiB 时，EWS / Graph 与需要完整原文的 IMAP 请求不发 FETCH；IMAP 的正文读取按上一段的 `BODYSTRUCTURE` 局部计划进行，完整回退在 `BODY.PEEK[]` 之前按已知大小拒绝。接收层在超限 literal 预分配前拒绝，累计 payload 同样受限。正文 FETCH 预算为 `max(30s, size / 64 KiB/s)`，最多 10 分钟；未知大小用 10 分钟硬上限，其余命令仍为 30 秒。
-- 下载完成后净化并缓存正文、附件元数据和摘要，HTML 只经隔离协议提供。失败持久化受控原因码（包括 `providerPolicy`），界面保留手动重试；`tooLarge` 仍为永久失败（不再自动重试）。对于整封超过 100 MiB 的 IMAP 邮件，升级时迁移 0078 一次性清掉旧版本留下的 `tooLarge` 标记以便重新尝试 `BODYSTRUCTURE` 局部读取；后台离线整封下载或整封导出遇到尚未打开过的超限 IMAP 邮件时，只记录 `offline_failure = 'tooLarge'`（或重置回 `missing`）而不把 `body_state` 置为 `failed`，只有前台确实尝试 `BODYSTRUCTURE` 仍无法局部读取时才落为永久 `tooLarge`。EWS / Graph 只能下载完整 MIME，超限时直接记为永久 `tooLarge`。缓存、图片与隔离边界见[存储设计](storage-search.md)和[网络安全](network-security.md)。
+- 下载完成后净化并缓存正文、附件元数据和摘要，HTML 只经隔离协议提供。失败持久化受控原因码（包括 `providerPolicy`），界面保留手动重试；`tooLarge` 仍为永久失败（不再自动重试）。对于整封超过 100 MiB 的 IMAP 邮件，升级时迁移 0079 一次性清掉旧版本留下的 `tooLarge` 标记以便重新尝试 `BODYSTRUCTURE` 局部读取；后台离线整封下载或整封导出遇到尚未打开过的超限 IMAP 邮件时，只记录 `offline_failure = 'tooLarge'`（或重置回 `missing`）而不把 `body_state` 置为 `failed`，只有前台确实尝试 `BODYSTRUCTURE` 仍无法局部读取时才落为永久 `tooLarge`。EWS / Graph 只能下载完整 MIME，超限时直接记为永久 `tooLarge`。缓存、图片与隔离边界见[存储设计](storage-search.md)和[网络安全](network-security.md)。
 
 ### 全局提前下载离线邮件与按文件夹离线保存
 

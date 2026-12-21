@@ -22,13 +22,26 @@ vi.mock('./mail-body-editor', async () => {
 const DRAFT_ID = '3f2b8c1e-9a4d-4e6f-8b1a-2c3d4e5f6a7b'
 const account = exampleAccount()
 
-function template(id: string, name: string, bodyHtml: string, subject = ''): Template {
-  return { id, name, subject, bodyHtml, bodyText: bodyHtml.replace(/<[^>]+>/g, ''), images: [], attachments: [], variables: [], createdAt: 't', updatedAt: 't' }
+function template(
+  id: string,
+  name: string,
+  bodyHtml: string,
+  subject = '',
+  recipients: Partial<Pick<Template, 'to' | 'cc' | 'bcc'>> = {},
+): Template {
+  return {
+    id, name, subject, to: recipients.to ?? [], cc: recipients.cc ?? [], bcc: recipients.bcc ?? [],
+    bodyHtml, bodyText: bodyHtml.replace(/<[^>]+>/g, ''), images: [], attachments: [], variables: [], createdAt: 't', updatedAt: 't',
+  }
 }
 
 const weekly = template('11111111-1111-4111-8111-111111111111', '周报', '<p>本周完成：</p>', '周报')
 const thanks = template('22222222-2222-4222-8222-222222222222', '致谢', '<p>谢谢！</p>')
-const state: TemplatesState = { templates: [weekly, thanks], defaults: [], accountDefaults: [] }
+const autoCc = template('33333333-3333-4333-8333-333333333333', '自动抄送', '<p>请查收</p>', '汇报', {
+  cc: [{ name: '谢总', address: 'xie@corp.test' }],
+  bcc: [{ name: null, address: 'audit@corp.test' }],
+})
+const state: TemplatesState = { templates: [weekly, thanks, autoCc], defaults: [], accountDefaults: [] }
 
 function draft(overrides: Partial<Draft> = {}): Draft {
   const base: Draft = {
@@ -51,7 +64,21 @@ function setup(initial: Draft = draft()) {
     const picked = state.templates.find((item) => item.id === templateId) ?? null
     const bodyHtml = picked?.bodyHtml ?? '<p></p>'
     const subject = picked?.subject ?? ''
-    current = { ...current, subject, bodyHtml, revision: current.revision + 1, templateId: picked?.id ?? null, untouchedFingerprint: untouchedFingerprint(subject, bodyHtml) }
+    const cc = picked?.cc ?? []
+    const bcc = picked?.bcc ?? []
+    const to = picked?.to ?? []
+    const templateRecipients = {
+      to: to.map((item) => item.address.toLowerCase()),
+      cc: cc.map((item) => item.address.toLowerCase()),
+      bcc: bcc.map((item) => item.address.toLowerCase()),
+    }
+    const recipCount = templateRecipients.to.length + templateRecipients.cc.length + templateRecipients.bcc.length
+    current = {
+      ...current, to, cc, bcc, subject, bodyHtml, revision: current.revision + 1,
+      templateId: picked?.id ?? null,
+      templateRecipients: recipCount > 0 ? templateRecipients : undefined,
+      untouchedFingerprint: untouchedFingerprint(subject, bodyHtml, 0, recipCount),
+    }
     return structuredClone(current)
   })
   client.saveTemplateFromDraft.mockResolvedValue(state)
@@ -119,7 +146,7 @@ describe('composer templates', () => {
     expect(within(dialog).getByText('请输入模板名称。')).toBeInTheDocument()
     await userEvent.type(within(dialog).getByRole('textbox', { name: '模板名称' }), '常用')
     await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(client.saveTemplateFromDraft).toHaveBeenCalledWith({ draftId: DRAFT_ID, name: '常用', includeAttachments: false }))
+    await waitFor(() => expect(client.saveTemplateFromDraft).toHaveBeenCalledWith({ draftId: DRAFT_ID, name: '常用', includeAttachments: false, includeRecipients: false }))
     expect(client.updateDraft).toHaveBeenCalled()
     expect(await screen.findByText('已存为模板“常用”')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '存为模板' })).not.toBeInTheDocument())
@@ -164,6 +191,46 @@ describe('composer templates', () => {
     expect(keep).toBeChecked()
     await userEvent.type(within(dialog).getByRole('textbox', { name: '模板名称' }), '报告')
     await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(client.saveTemplateFromDraft).toHaveBeenCalledWith({ draftId: DRAFT_ID, name: '报告', includeAttachments: true }))
+    await waitFor(() => expect(client.saveTemplateFromDraft).toHaveBeenCalledWith({ draftId: DRAFT_ID, name: '报告', includeAttachments: true, includeRecipients: false }))
+  })
+
+  it('applies preset Cc and Bcc from a template, expands those rows, and treats untouched preset recipients as blank on discard', async () => {
+    const { client, onDiscarded } = setup()
+    await body()
+    await openMenu()
+    await userEvent.click(await screen.findByRole('menuitem', { name: '自动抄送' }))
+    await waitFor(() => expect(client.applyDraftTemplate).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: 1, templateId: autoCc.id }))
+    expect(await screen.findByRole('combobox', { name: '抄送' })).toBeInTheDocument()
+    expect(screen.getByText('谢总')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '密送' })).toBeInTheDocument()
+    expect(screen.getByText('audit@corp.test')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '丢弃' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(client.deleteDraft).toHaveBeenCalledWith(DRAFT_ID))
+    expect(onDiscarded).toHaveBeenCalled()
+  })
+
+  it('offers an opt-in checkbox (unchecked by default) to include recipients when saving a draft as template', async () => {
+    const { client } = setup(draft({
+      bodyHtml: '<p>汇报正文</p>',
+      cc: [{ name: '谢总', address: 'xie@corp.test' }],
+    }))
+    await body()
+    await openMenu()
+    await userEvent.click(await screen.findByRole('menuitem', { name: '存为模板…' }))
+    const dialog = await screen.findByRole('dialog', { name: '存为模板' })
+    const keepRecips = within(dialog).getByRole('checkbox', { name: '包括收件人、抄送与密送（1 人）' })
+    expect(keepRecips).not.toBeChecked()
+    await userEvent.click(keepRecips)
+    expect(keepRecips).toBeChecked()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: '模板名称' }), '带抄送模板')
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.saveTemplateFromDraft).toHaveBeenCalledWith({
+      draftId: DRAFT_ID,
+      name: '带抄送模板',
+      includeAttachments: false,
+      includeRecipients: true,
+    }))
   })
 })

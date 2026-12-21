@@ -1483,6 +1483,10 @@ syncWindow: SyncWindow,
  */
 detectActionItems: boolean,
 /**
+ * Show the reply / reply all / forward strip at the bottom of a message card in the reader.
+ */
+quickReplyBar: boolean,
+/**
  * Action for a left swipe on a message in the mail list. Defaults to archive.
  */
 swipeLeft: SwipeAction,
@@ -1848,7 +1852,12 @@ templateId: string | null,
  * templates needs no confirmation. `null` once nothing app-made is left
  * to compare with, e.g. drafts created with text by MCP.
  */
-untouchedFingerprint: string | null, };
+untouchedFingerprint: string | null,
+/**
+ * Lowercased addresses in `to`, `cc`, and `bcc` added by the currently
+ * applied template so switching or clearing templates replaces only them.
+ */
+templateRecipients?: DraftTemplateRecipients, };
 
 export type DraftSummary = { id: string, accountId: string,
 /**
@@ -2324,6 +2333,18 @@ export type Template = { id: string, name: string,
  */
 subject: string,
 /**
+ * Optional preset To recipients merged when this template is applied.
+ */
+to: Array<MailAddress>,
+/**
+ * Optional preset Cc recipients merged when this template is applied.
+ */
+cc: Array<MailAddress>,
+/**
+ * Optional preset Bcc recipients merged when this template is applied.
+ */
+bcc: Array<MailAddress>,
+/**
  * Sanitized composer-whitelist HTML fragment.
  */
 bodyHtml: string,
@@ -2344,7 +2365,7 @@ export type AccountTemplateDefault = { accountId: string, kind: DraftKind, selec
 
 export type TemplatesState = { templates: Array<Template>, defaults: Array<TemplateDefault>, accountDefaults: Array<AccountTemplateDefault>, };
 
-export type SaveTemplateRequest = { id: string | null, name: string, subject: string, bodyHtml: string, stagedImages: Array<StagedSignatureImage>,
+export type SaveTemplateRequest = { id: string | null, name: string, subject: string, to?: Array<MailAddress>, cc?: Array<MailAddress>, bcc?: Array<MailAddress>, bodyHtml: string, stagedImages: Array<StagedSignatureImage>,
 /**
  * Ids of the template's current attachments to keep; omitted keeps all.
  */
@@ -2354,7 +2375,11 @@ export type SaveTemplateFromDraftRequest = { draftId: string, name: string,
 /**
  * Also keep the draft's attachments (its inline images always come along).
  */
-includeAttachments: boolean, };
+includeAttachments: boolean,
+/**
+ * Also keep the draft's To, Cc and Bcc recipients on the template.
+ */
+includeRecipients?: boolean, };
 
 export type SetDefaultTemplateRequest = { kind: DraftKind, templateId: string | null, };
 
@@ -2367,6 +2392,8 @@ export type ApplyDraftTemplateRequest = { draftId: string, expectedRevision: num
 templateId: string | null, };
 
 export type DraftTemplateSelection = { "mode": "default" } | { "mode": "none" } | { "mode": "specific", templateId: string, };
+
+export type DraftTemplateRecipients = { to: Array<string>, cc: Array<string>, bcc: Array<string>, };
 
 export type AttachmentOrigin = "user" | "forwarded" | "mcp" | "ai";
 

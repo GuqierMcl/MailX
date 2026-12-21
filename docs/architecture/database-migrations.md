@@ -316,9 +316,13 @@ frontend/src/features/startup/
 
 `0077_reply_dismissals.sql` 新建仅本机使用的 `message_reply_dismissals` 表，主键为 `(account_id, mailbox_source_id, archive_key)`（身份键同 `message_archives` / `message_snoozes`，优先 `m:<Message-ID>`，缺失时 `i:<id>`），随账号级联删除，记录用户在「此刻 → 等你回复」中标记为“无需回复”的邮件。该表不改动邮件服务器状态，升级无历史回填；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 邮件模板预设收件人
+
+`0078_template_recipients.sql` 为 `templates` 增加 `to_addresses`、`cc_addresses`、`bcc_addresses`（均为 `TEXT NOT NULL DEFAULT '[]'`，JSON 编码的 `MailAddress[]`），为 `drafts` 增加 `template_recipients`（`TEXT NOT NULL DEFAULT '{}'`，JSON 编码的 `DraftTemplateRecipients`，记录当前套用模板实际新写入各栏的小写邮箱地址，用于切换/清除模板时精准替换模板带入的地址，以及在未改动新草稿中区分模板预设收件人与用户手动添加的收件人）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ### 重新尝试被旧版本判定为过大的 IMAP 正文
 
-`0078_retry_oversize_bodies.sql` 只重置 `accounts` 中 IMAP 账号下 `body_state = 'failed'` 且 `body_failure = 'tooLarge'` 的邮件：把 `body_state` 改回 `missing` 并清空 `body_failure`，让解析器在打开这些邮件时重新走 `BODYSTRUCTURE` 局部读取。它不改变表结构，也不删除或改写任何邮件行、标签、星标、已读状态或本地副本；EWS / Graph 账号的 `tooLarge` 保持不变（它们只能下载完整 MIME，仍为永久失败）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+`0079_retry_oversize_bodies.sql` 只重置 `accounts` 中 IMAP 账号下 `body_state = 'failed'` 且 `body_failure = 'tooLarge'` 的邮件：把 `body_state` 改回 `missing` 并清空 `body_failure`，让解析器在打开这些邮件时重新走 `BODYSTRUCTURE` 局部读取。它不改变表结构，也不删除或改写任何邮件行、标签、星标、已读状态或本地副本；EWS / Graph 账号的 `tooLarge` 保持不变（它们只能下载完整 MIME，仍为永久失败）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
 ## 4. 版本与执行规则
 

@@ -63,7 +63,7 @@ describe('sending addresses', () => {
 
   it('sets a template for the address per kind of mail', async () => {
     const client = setup([primary])
-    const weekly = { id: 'tpl-1', name: '周报', subject: '', bodyHtml: '<p>Weekly</p>', bodyText: 'Weekly', images: [], attachments: [], variables: [], createdAt: 't', updatedAt: 't' }
+    const weekly = { id: 'tpl-1', name: '周报', subject: '', to: [], cc: [], bcc: [], bodyHtml: '<p>Weekly</p>', bodyText: 'Weekly', images: [], attachments: [], variables: [], createdAt: 't', updatedAt: 't' }
     client.listTemplates.mockResolvedValue({ templates: [weekly], defaults: [], accountDefaults: [] })
     await userEvent.click(await screen.findByRole('button', { name: '添加别名' }))
     const dialog = await screen.findByRole('dialog', { name: '添加别名' })

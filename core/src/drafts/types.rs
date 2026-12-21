@@ -70,6 +70,51 @@ impl DraftOrigin {
     }
 }
 
+/// Lowercased email addresses added into each recipient row of a draft by
+/// its currently applied template (excluding addresses already present before
+/// the template was applied).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftTemplateRecipients {
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub cc: Vec<String>,
+    #[serde(default)]
+    pub bcc: Vec<String>,
+}
+
+impl DraftTemplateRecipients {
+    pub fn is_empty(&self) -> bool {
+        self.to.is_empty() && self.cc.is_empty() && self.bcc.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.to.len() + self.cc.len() + self.bcc.len()
+    }
+
+    /// Retains only addresses that are still present in the corresponding
+    /// draft recipient lists.
+    pub fn pruned(&self, to: &[MailAddress], cc: &[MailAddress], bcc: &[MailAddress]) -> Self {
+        let keep = |saved: &[String], current: &[MailAddress]| -> Vec<String> {
+            saved
+                .iter()
+                .filter(|addr| {
+                    current
+                        .iter()
+                        .any(|entry| entry.address.trim().eq_ignore_ascii_case(addr))
+                })
+                .cloned()
+                .collect()
+        };
+        Self {
+            to: keep(&self.to, to),
+            cc: keep(&self.cc, cc),
+            bcc: keep(&self.bcc, bcc),
+        }
+    }
+}
+
 /// A message being written. The core sanitizes HTML and derives plain text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +155,11 @@ pub struct Draft {
     /// templates needs no confirmation. `null` once nothing app-made is left
     /// to compare with, e.g. drafts created with text by MCP.
     pub untouched_fingerprint: Option<String>,
+    /// Lowercased addresses in `to`, `cc`, and `bcc` added by the currently
+    /// applied template so switching or clearing templates replaces only them.
+    #[serde(default, skip_serializing_if = "DraftTemplateRecipients::is_empty")]
+    #[ts(as = "Option<DraftTemplateRecipients>", optional)]
+    pub template_recipients: DraftTemplateRecipients,
 }
 
 impl Draft {
@@ -121,6 +171,27 @@ impl Draft {
             .count()
     }
 
+    /// Template-brought recipients still present in `to`, `cc`, and `bcc`.
+    pub fn active_template_recipients(&self) -> usize {
+        self.template_recipients
+            .pruned(&self.to, &self.cc, &self.bcc)
+            .len()
+    }
+
+    /// Whether any recipient in `to`, `cc`, or `bcc` was not brought in by the
+    /// currently applied template.
+    pub fn has_user_recipients(&self) -> bool {
+        let has_other = |entries: &[MailAddress], owned: &[String]| -> bool {
+            entries.iter().any(|entry| {
+                let lower = entry.address.trim().to_ascii_lowercase();
+                !owned.iter().any(|addr| addr == &lower)
+            })
+        };
+        has_other(&self.to, &self.template_recipients.to)
+            || has_other(&self.cc, &self.template_recipients.cc)
+            || has_other(&self.bcc, &self.template_recipients.bcc)
+    }
+
     /// Whether the draft still holds only what the app put there.
     pub fn is_untouched(&self) -> bool {
         self.untouched_fingerprint.as_deref().is_some_and(|saved| {
@@ -129,16 +200,17 @@ impl Draft {
                     &self.subject,
                     &self.body_html,
                     self.template_files(),
+                    self.active_template_recipients(),
                 )
         })
     }
 
-    /// No recipients, no user attachments, and either no subject and no
-    /// non-signature body text (inline images referenced only inside a
+    /// No user-added recipients, no user attachments, and either no subject and
+    /// no non-signature body text (inline images referenced only inside a
     /// signature block do not count), or content still exactly as the app
-    /// made it, such as an untouched template.
+    /// made it, such as an untouched template (including its preset recipients).
     pub fn is_blank(&self) -> bool {
-        if !self.to.is_empty() || !self.cc.is_empty() || !self.bcc.is_empty() {
+        if self.has_user_recipients() {
             return false;
         }
         // Files the user added always count; a template's own files count
@@ -153,6 +225,9 @@ impl Draft {
         // Only new mail: a reply or forward keeps its quote even when untouched.
         if self.kind == DraftKind::New && self.is_untouched() {
             return true;
+        }
+        if !self.to.is_empty() || !self.cc.is_empty() || !self.bcc.is_empty() {
+            return false;
         }
         if !self.subject.trim().is_empty() || self.template_files() > 0 {
             return false;

@@ -138,7 +138,13 @@ function SaveTemplateDialog({ client, draftId, editor, onClose }: {
   const [name, setName] = useState('')
   // A forward's originals stay with that message; only files the user (or a template) added are offered.
   const files = editor.attachments.filter((item) => !item.inline && item.origin !== 'forwarded').length
+  const recipientCount = new Set(
+    [...(editor.fields?.to ?? []), ...(editor.fields?.cc ?? []), ...(editor.fields?.bcc ?? [])]
+      .filter((item) => item.valid)
+      .map((item) => item.address.trim().toLowerCase()),
+  ).size
   const [includeAttachments, setIncludeAttachments] = useState(true)
+  const [includeRecipients, setIncludeRecipients] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
 
   const submit = async () => {
@@ -151,7 +157,12 @@ function SaveTemplateDialog({ client, draftId, editor, onClose }: {
     try {
       const { ok } = await editor.flush()
       if (!ok) throw new DraftUnsavedError()
-      await save.mutateAsync({ draftId, name: trimmed, includeAttachments: files > 0 && includeAttachments })
+      await save.mutateAsync({
+        draftId,
+        name: trimmed,
+        includeAttachments: files > 0 && includeAttachments,
+        includeRecipients: recipientCount > 0 && includeRecipients,
+      })
       toast.success(t('composer:template.saved', { name: trimmed }))
       onClose()
     } catch (error) {
@@ -186,6 +197,12 @@ function SaveTemplateDialog({ client, draftId, editor, onClose }: {
               {editor.kind === 'new' ? t('composer:template.saveDescriptionNew') : t('composer:template.saveDescriptionReply')}
             </FieldDescription>
           </Field>
+          {recipientCount > 0 && (
+            <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+              <Checkbox checked={includeRecipients} onCheckedChange={(value) => setIncludeRecipients(value === true)} />
+              {t('composer:template.includeRecipients', { count: recipientCount })}
+            </label>
+          )}
           {files > 0 && (
             <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
               <Checkbox checked={includeAttachments} onCheckedChange={(value) => setIncludeAttachments(value === true)} />
