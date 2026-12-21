@@ -357,19 +357,35 @@ impl MailxCore {
             Self::start_workers(&sync, &pop3, &outbox, account);
             bodies.notify_offline(&account.id);
         }
-        let reconcile_service = service.clone();
-        let reconcile_sync = sync.clone();
-        let reconcile_pop3 = pop3.clone();
-        let reconcile_outbox = outbox.clone();
-        let reconcile_bodies = bodies.clone();
+        let reconcile_service = Arc::downgrade(&service);
+        let reconcile_sync = Arc::downgrade(&sync);
+        let reconcile_pop3 = Arc::downgrade(&pop3);
+        let reconcile_outbox = Arc::downgrade(&outbox);
+        let reconcile_bodies = Arc::downgrade(&bodies);
         let e2ee_sync = crate::e2ee_sync::CloudSyncManager::new(
             path,
-            service.clone(),
+            &service,
             shared_settings.clone(),
             secrets,
             events.clone(),
             runtime.clone(),
             Arc::new(move |affected_ids| {
+                let (
+                    Some(reconcile_service),
+                    Some(reconcile_sync),
+                    Some(reconcile_pop3),
+                    Some(reconcile_outbox),
+                    Some(reconcile_bodies),
+                ) = (
+                    reconcile_service.upgrade(),
+                    reconcile_sync.upgrade(),
+                    reconcile_pop3.upgrade(),
+                    reconcile_outbox.upgrade(),
+                    reconcile_bodies.upgrade(),
+                )
+                else {
+                    return;
+                };
                 // Collect affected accounts and release the `AccountService` mutex BEFORE
                 // calling `start_workers`, because `SyncManager::restart` locks the same
                 // non-reentrant `AccountService` mutex internally.
@@ -3257,10 +3273,16 @@ mod tests {
             create(&core, closed_port());
             next_failure(&states);
         }
-        for _ in 0..20 {
+        let reopen_started = std::time::Instant::now();
+        for _ in 0..3 {
             let (core, _states) = open(&directory, &runtime);
             let _clone = core.clone();
         }
+        assert!(
+            reopen_started.elapsed() < Duration::from_secs(5),
+            "dropping MailxCore must release its lock promptly instead of hitting Closing's 2s timeout (took {:?})",
+            reopen_started.elapsed()
+        );
     }
 
     fn pop3_request(port: u16, smtp: Option<u16>) -> CreateAccountRequest {

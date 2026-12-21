@@ -60,6 +60,9 @@ pub(crate) struct Script {
     /// the ClientHello with a `handshake_failure` alert, as a server sharing
     /// no cipher suite with the client does.
     pub refuse_handshakes: Arc<AtomicUsize>,
+    /// The next this-many accepted TCP connections close immediately before
+    /// any TLS handshake or greeting, without counting toward `connections`.
+    pub drop_before_greeting: Arc<AtomicUsize>,
 }
 
 impl Script {
@@ -79,6 +82,7 @@ impl Script {
             inject_after_starttls: Vec::new(),
             final_reply: "250 2.0.0 queued as 42",
             refuse_handshakes: Arc::new(AtomicUsize::new(0)),
+            drop_before_greeting: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -131,6 +135,16 @@ pub(crate) async fn start_at(port: u16, script: Script) -> (u16, Seen) {
             let Ok((socket, _)) = listener.accept().await else {
                 return;
             };
+            if script
+                .drop_before_greeting
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+            {
+                drop(socket);
+                continue;
+            }
             record.lock().unwrap().connections += 1;
             let script = script.clone();
             let record = record.clone();

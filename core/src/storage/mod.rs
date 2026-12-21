@@ -65,7 +65,7 @@ mod phase1_tests;
 mod phase2_tests;
 #[cfg(test)]
 mod phase3_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod test_template;
 
 pub(crate) struct Storage {
@@ -171,7 +171,7 @@ impl Storage {
                 ErrorCode::StorageUnavailable
             })
         })?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         test_template::seed(directory);
         let mut db = Connection::open(directory.join("mailx.sqlite3"))?;
         db.busy_timeout(Duration::from_secs(5))?;
