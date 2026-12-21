@@ -53,7 +53,7 @@ import { SelectionHeader, type SelectionActions } from './selection-header'
 import { TagDot } from './tag-badge'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { useLocalDate } from './use-local-date'
-import type { ListSelection } from './use-list-selection'
+import { toSelected, type ListSelection } from './use-list-selection'
 import { useGaveUpVersion } from './preview-gave-up'
 import { usePreviewRequests } from './use-preview-requests'
 import type { VerificationCodes, VerificationTarget } from './use-verification-codes'
@@ -1244,15 +1244,8 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
               if (!canDragEmails || stale || email.senderGroup || email.categoryGroup || email.localOnly) return null
               const fromSelection = Boolean(selection?.active && selection.isSelected(email.id))
               const dragItems = fromSelection
-                ? selection!.items
-                    .filter((pickedItem) => !pickedItem.localOnly)
-                    .map((pickedItem) => ({
-                      id: pickedItem.id,
-                      accountId: pickedItem.accountId,
-                      folderId: pickedItem.folderId,
-                      localOnly: pickedItem.localOnly,
-                    }))
-                : [{ id: email.id, accountId: email.accountId, folderId: email.folderId, localOnly: email.localOnly }]
+                ? selection!.items.filter((pickedItem) => !pickedItem.localOnly)
+                : [toSelected(email)]
               if (dragItems.length === 0) return null
               return {
                 kind: 'mail-item',

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
@@ -42,6 +42,8 @@ import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
 import { FolderContextMenu } from './folder-context-menu'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
+import { useDroppable } from '@dnd-kit/react'
+import { MAIL_DRAG_TYPE, useMailDnd, type SidebarDropData, type SidebarDropTarget } from './folder-dnd'
 import { TagDot } from './tag-badge'
 import { WebSidebarUserMenu } from '@/features/web-auth/web-account-security'
 
@@ -84,7 +86,7 @@ const railButton = (active: boolean) => cn(railBase, active ? railChosen : railI
  * One rail icon with its name in a tooltip. The accessible name carries the
  * count or dot the icon shows, since neither is read out on its own.
  */
-function RailItem({ icon, label, name, active = false, onClick, mark }: {
+function RailItem({ icon, label, name, active = false, onClick, mark, dropId, dropTarget }: {
   icon: IconSvgElement
   label: string
   /** Accessible name, when it says more than `label` (e.g. the unread count). */
@@ -92,11 +94,38 @@ function RailItem({ icon, label, name, active = false, onClick, mark }: {
   active?: boolean
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void
   mark?: React.ReactNode
+  dropId?: string
+  dropTarget?: SidebarDropTarget
 }) {
+  const fallbackId = useId()
+  const { activeMailDrag, canDropOnTarget } = useMailDnd()
+  const { ref: dropRef, isDropTarget } = useDroppable<SidebarDropData>({
+    id: dropId ?? `rail-noop:${fallbackId}`,
+    accept: MAIL_DRAG_TYPE,
+    data: dropTarget ? { kind: 'sidebar-drop', target: dropTarget } : undefined,
+    disabled: !activeMailDrag || !dropTarget,
+  })
+  const dropOutcome = isDropTarget && activeMailDrag && dropTarget ? canDropOnTarget(dropTarget) : undefined
   return (
     <Tooltip>
       <TooltipTrigger
-        render={<button type="button" aria-label={name ?? label} data-active={active || undefined} aria-current={active ? 'page' : undefined} className={railButton(active)} onClick={onClick} />}
+        render={(
+          <button
+            ref={dropTarget ? dropRef : undefined}
+            type="button"
+            aria-label={name ?? label}
+            data-active={active || undefined}
+            data-drop-valid={dropOutcome ? 'true' : undefined}
+            data-drop-invalid={dropOutcome === null ? 'true' : undefined}
+            aria-current={active ? 'page' : undefined}
+            className={cn(
+              railButton(active),
+              dropOutcome && 'bg-sidebar-accent text-sidebar-accent-foreground ring-2 ring-primary/60',
+              dropOutcome === null && 'cursor-not-allowed opacity-45',
+            )}
+            onClick={onClick}
+          />
+        )}
       >
         <HugeiconsIcon icon={icon} />
         {mark}
@@ -167,6 +196,8 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
                 icon={InboxIcon} label={t('mail:inbox')} name={withUnread(t('mail:inbox'), unifiedUnread)}
                 active={isUnified('inbox')} onClick={choose({ kind: 'unified', role: 'inbox' })}
                 mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
+                dropId="drop-rail:inbox"
+                dropTarget={{ kind: 'unifiedRole', role: 'inbox' }}
               />
             </div>
           </FolderContextMenu>
@@ -175,10 +206,19 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
             icon={InboxIcon} label={t('mail:inbox')} name={withUnread(t('mail:inbox'), unifiedUnread)}
             active={isUnified('inbox')} onClick={choose({ kind: 'unified', role: 'inbox' })}
             mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
+            dropId="drop-rail:inbox"
+            dropTarget={{ kind: 'unifiedRole', role: 'inbox' }}
           />
         )}
         <RailItem icon={Mail01Icon} label={t('mail:allUnread')} active={mailbox.kind === 'unread' && !mailbox.accountId} onClick={choose({ kind: 'unread' })} />
-        <RailItem icon={StarIcon} label={t('mail:starredView')} active={mailbox.kind === 'starred' && !mailbox.accountId} onClick={choose({ kind: 'starred' })} />
+        <RailItem
+          icon={StarIcon}
+          label={t('mail:starredView')}
+          active={mailbox.kind === 'starred' && !mailbox.accountId}
+          onClick={choose({ kind: 'starred' })}
+          dropId="drop-rail:star"
+          dropTarget={{ kind: 'star', accountId: null }}
+        />
         {showSnoozed && (
           <RailItem
             icon={Clock01Icon}
