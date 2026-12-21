@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_AUTO_HEIGHT, bodyHeightCacheKey, getCachedBodyHeight, rememberBodyHeight } from './body-height'
+import { MAX_AUTO_HEIGHT, bodyHeightCacheKey, clearBodyHeightCache, getCachedBodyHeight, rememberBodyHeight } from './body-height'
 
 const STORAGE_KEY = 'mailx.bodyHeights.v1'
 
@@ -12,6 +12,10 @@ describe('remembered body heights', () => {
     expect(getCachedBodyHeight(after, bodyHeightCacheKey('one'))).toBe(322)
     expect(getCachedBodyHeight(after, bodyHeightCacheKey('two', 'en'))).toBe(640)
     expect(getCachedBodyHeight(after, bodyHeightCacheKey('three'))).toBeNull()
+
+    clearBodyHeightCache(after)
+    expect(getCachedBodyHeight(after, bodyHeightCacheKey('one'))).toBeNull()
+    expect(getCachedBodyHeight({}, bodyHeightCacheKey('one'))).toBeNull()
   })
 
   it('ignores stored entries that are not plausible heights', () => {

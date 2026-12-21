@@ -103,6 +103,11 @@ export function rememberBodyHeight(client: object, key: string, height: number):
 
 export function clearBodyHeightCache(client: object): void {
   bodyHeightCaches.get(client)?.clear()
+  try {
+    localStorage.removeItem(HEIGHT_STORAGE_KEY)
+  } catch {
+    // Unavailable storage: clearing memory is enough.
+  }
 }
 
 export type BodyHeightPayload = {
