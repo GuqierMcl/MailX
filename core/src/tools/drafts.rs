@@ -41,7 +41,9 @@ pub struct CreateDraftInput {
     #[schemars(length(max = 998))]
     pub subject: String,
     /// HTML body, at most 200000 bytes. MailX sanitizes it to its composer
-    /// whitelist (scripts, styles and remote content are removed).
+    /// whitelist (paragraphs, headings h1-h3, emphasis, lists, quotes, code,
+    /// dividers, links, `cid:` images, and HTML tables with `colspan`/`rowspan`;
+    /// scripts, arbitrary inline styles and remote content are removed).
     pub body_html: String,
     /// UUID that makes retries return the same draft. Generated when omitted.
     pub client_mutation_id: Option<String>,

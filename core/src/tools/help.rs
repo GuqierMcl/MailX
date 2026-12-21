@@ -66,8 +66,10 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "draft_create",
-        "Creates a new draft. Use draft_reply for anything that answers, forwards or reuses an existing mail: it \
-         keeps the thread, quote, recipients and attachments.",
+        "Creates a new draft. bodyHtml accepts paragraphs, headings (h1-h3), emphasis, lists, quotes, code, dividers, \
+         links, cid: inline images and HTML tables (table, thead/tbody, tr, th, td with colspan/rowspan). Use \
+         draft_reply for anything that answers, forwards or reuses an existing mail: it keeps the thread, quote, \
+         recipients and attachments.",
     ),
     (
         "draft_reply",

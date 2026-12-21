@@ -170,6 +170,25 @@
     "indentListShortcut": "增加缩进（Tab）",
     "outdentListShortcut": "减少缩进（Shift+Tab）"
   },
+  "table": {
+    "insert": "插入表格",
+    "insertDimensions": "插入 {{rows}} × {{cols}} 表格",
+    "menu": "表格操作",
+    "rowActions": "行操作",
+    "columnActions": "列操作",
+    "addRowBefore": "在上方插入行",
+    "addRowAfter": "在下方插入行",
+    "addColBefore": "在左侧插入列",
+    "addColAfter": "在右侧插入列",
+    "mergeCells": "合并单元格",
+    "splitCell": "拆分单元格",
+    "toggleHeaderRow": "切换表头行",
+    "toggleHeaderCol": "切换表头列",
+    "cellBackground": "单元格底色",
+    "deleteRow": "删除当前行",
+    "deleteCol": "删除当前列",
+    "deleteTable": "删除表格"
+  },
   "font": {
     "sans": "无衬线",
     "serif": "衬线（宋体）",
