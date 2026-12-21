@@ -778,9 +778,11 @@ fn date_grouping_defaults_and_persists_appearance_choices() {
     let store = SettingsStore::open(directory.path()).unwrap();
     let mut appearance = store.get().unwrap().settings.appearance;
     assert!(appearance.group_by_date);
+    assert!(!appearance.group_by_subject);
     assert_eq!(appearance.week_starts_on, WeekStartsOn::Monday);
 
     appearance.group_by_date = false;
+    appearance.group_by_subject = true;
     appearance.week_starts_on = WeekStartsOn::Sunday;
     store
         .patch(SettingsPatch {
@@ -841,6 +843,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "mailboxLabel": "name",
                     "threadOrder": "oldestFirst",
                     "threadExpand": "all",
+                    "groupBySubject": false,
                     "groupByDate": true,
                     "weekStartsOn": "monday"
                 },

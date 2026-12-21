@@ -193,6 +193,8 @@
   "readingMode": "邮件布局",
   "readingModeSplit": "分屏视图",
   "readingModeSingle": "单栏视图",
+  "groupBySubject": "按邮件主题聚合",
+  "groupBySubjectHint": "在当前列表中合并主题相同的邮件，点开可逐封查看。开启后优先按主题聚合，不区分发件人。",
   "groupByDate": "按日期分组",
   "weekStartsOn": "每周第一天",
   "weekdayMonday": "周一",

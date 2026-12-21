@@ -32,8 +32,13 @@ function detail(summary: EmailSummary): EmailDetail {
   return { summary, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }
 }
 
-async function setup(items: EmailSummary[], folders: Folder[] = [inbox, trash]) {
+async function setup(items: EmailSummary[], folders: Folder[] = [inbox, trash], groupBySubject = false) {
   const client = testClient([account])
+  const initial = await client.getSettings()
+  client.getSettings.mockResolvedValue({
+    ...initial,
+    settings: { ...initial.settings, appearance: { ...initial.settings.appearance, groupBySubject } },
+  })
   client.listFolders.mockResolvedValue(folders)
   client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: folders.map((row) => exampleFolderSyncState(row.id)) })])
   client.listEmails.mockResolvedValue(page(items))
@@ -280,6 +285,18 @@ describe('selecting messages in the list', () => {
     } finally {
       input.remove()
     }
+  })
+
+  it('skips the only unread member of a collapsed subject when selecting unread', async () => {
+    const { client, user } = await setup([
+      email('summary', { isRead: false, senderGroup: { bySubject: true, total: 3, unread: 1, address: 'sender@example.com' } }),
+      email('single', { isRead: false }),
+    ], [inbox, trash], true)
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    await user.click(toolbar().getByRole('button', { name: '选未读' }))
+    expect(await toolbar().findByText('已选 1 封')).toBeInTheDocument()
+    await user.click(toolbar().getByRole('button', { name: '标为已读' }))
+    await waitFor(() => expect(client.setFlags).toHaveBeenCalledWith(['single'], 'read', true))
   })
 
   it('selects unread messages in one click, deselects individual items by avatar, and marks read or deletes', async () => {

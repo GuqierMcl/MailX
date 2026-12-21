@@ -64,6 +64,7 @@ type BodyState = "missing" | "fetching" | "ready" | "failed";
 - `unread=true` 仅未读，false 仅已读，null 不限；`keepIds`（可省略，默认空数组，最多 500 个有效邮件 ID，否则返回 `validation`，字段 `keepIds`）中的邮件不受 `unread` 限制，其他条件照常生效，用于“未读”视图里已打开的邮件读后仍留在列表，直到视图改变；`hasAttachment` 同样按 true / false / null 筛选。`starred` 按 true / false / null 筛选星标，核心 SQL 在分页前处理，本机已发送副本不带星标；标记写回见后文。
 - `text` 为本地全文搜索（[存储与搜索 5.1](../architecture/storage-search.md#51-本地全文搜索第一批已实现尚未手测)）：按 Unicode 空白拆词，所有词都须命中，双引号括起的部分作为整体；最多 16 个词、256 个字符，超出返回 `validation`（字段 `text`）；空白文本视为不限。检索主题、人员（发件人、收件人、抄送的名字与地址）、预览、已缓存正文（每封最多 64 KiB）与附件名，全角 ASCII 与半角互相匹配；不少于 3 个字符的词用 FTS5 trigram，少于 3 个字符的词退回参数化 LIKE；用户文本不作为 SQL 或 FTS 表达式执行，不调用服务商搜索。`EmailSummary.matchSnippet` 为命中片段 `SnippetSegment[] | null`（`{ text, hit }` 纯文本分段，无 HTML，仅在正文或附件名命中时给出），`coverage.indexedBodies` 为作用域内已收进索引的正文数。
 - `fromAddress` 只列发件地址等于它的邮件，不区分大小写（ASCII 小写，与 SQLite `lower()` 一致）；去除首尾空白后须非空、不超过 320 个字符、含 `@` 且无控制字符，否则返回 `validation`（字段 `fromAddress`）。本机已发送副本按入队时冻结的信封发件地址匹配。只按完整地址匹配，不按域名，也不合并同一个人的多个地址。
+- `appearance.groupBySubject` 默认为 false。列表传 `groupSubjects: true` 时优先按当前范围中去掉首尾空格后非空、完全相同的主题聚合，先计数再分页。两封以上返回最新邮件及 `senderGroup.bySubject: true`、`total`、`unread`。地址只代表最新发件人，不能当作联系人规则。选择全部跳过折叠组。传 `exactSubject` 读取组内单封邮件时保留原视图条件，停用聚合。搜索、单个联系人、已屏蔽和延后视图不请求主题聚合。
 - `groupSenders`（缺省 false）为 true 时，有聚合规则的发件人（见下文“联系人聚合”）的邮件在列表中折叠为每个发件人一行；存在 `text` 或 `fromAddress` 时被忽略（搜索和单个联系人视图从不折叠）。
 - `receivedAfter` / `receivedBefore` 为 RFC 3339 时间，规范化为 UTC 毫秒格式后按左闭右开区间过滤；无效时间返回 `validation`。
 - `limit` 为 null 或省略时默认 50，有效范围 1–200；工作台请求 100。越界返回 `validation`。

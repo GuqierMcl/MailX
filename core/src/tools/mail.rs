@@ -668,6 +668,8 @@ fn mail_search(
         from_sender_name: None,
         correspondent_addresses: Vec::new(),
         group_senders: false,
+        group_subjects: None,
+        exact_subject: None,
     })?;
     let catalog = if page.items.iter().any(|item| !item.tag_ids.is_empty()) {
         tag_catalog(call.core)?

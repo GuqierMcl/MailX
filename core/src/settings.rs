@@ -248,6 +248,7 @@ pub struct AppearanceSettings {
     pub thread_order: ThreadOrder,
     /// Which messages open expanded by default when entering a conversation.
     pub thread_expand: ThreadExpand,
+    pub group_by_subject: bool,
     pub group_by_date: bool,
     pub week_starts_on: WeekStartsOn,
 }
@@ -271,6 +272,7 @@ impl Default for AppearanceSettings {
             mailbox_label: MailboxLabel::default(),
             thread_order: ThreadOrder::default(),
             thread_expand: ThreadExpand::default(),
+            group_by_subject: false,
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
         }

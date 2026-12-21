@@ -490,6 +490,11 @@ senderGroup: SenderGroup | null, };
 
 export type SenderGroup = {
 /**
+ * A subject summary reuses the existing non-actionable group row and its counts.
+ * In this case address identifies the latest sender, not a contact rule.
+ */
+bySubject?: boolean,
+/**
  * Normalized (ASCII lowercase) sender address.
  */
 address: string,
@@ -778,7 +783,15 @@ correspondentAddresses?: Array<string>,
  * Collapse messages of aggregated senders into one row each. Ignored in
  * a text search and together with `from_address`.
  */
-groupSenders: boolean, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
+groupSenders: boolean,
+/**
+ * Collapse nonempty identical subjects before paging. Takes precedence over sender rules.
+ */
+groupSubjects?: boolean,
+/**
+ * Drill down into one subject, retaining the original folder and filter scope.
+ */
+exactSubject?: string, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
 
 export type Coverage = { headersComplete: boolean,
 /**
@@ -1171,7 +1184,7 @@ threadOrder: ThreadOrder,
 /**
  * Which messages open expanded by default when entering a conversation.
  */
-threadExpand: ThreadExpand, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
+threadExpand: ThreadExpand, groupBySubject: boolean, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
 
 export type SystemFont = { family: string, label: string, };
 

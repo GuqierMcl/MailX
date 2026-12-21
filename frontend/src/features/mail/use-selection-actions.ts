@@ -7,7 +7,25 @@ import type { MailxClient } from '@/lib/mailx-client'
 import type { SelectionActions } from './selection-header'
 import { canArchive } from './use-archive-email'
 import type { BatchResult, BatchSettle } from './use-delete-email'
-import type { ListSelection } from './use-list-selection'
+import { SELECTION_LIMIT, toSelected, type ListSelection } from './use-list-selection'
+
+// Filtering to unread before grouping could expose the only unread member
+// of a collapsed subject. Pick only single rows of the original scoped list.
+async function selectUnreadRows(client: MailxClient, query: EmailListQuery) {
+  if (!query.groupSubjects) return client.selectEmails({ ...query, unread: true, keepIds: [], limit: null, cursor: null })
+  const items: SelectedEmail[] = []
+  let cursor: string | null = null
+  do {
+    const page = await client.listEmails({ ...query, limit: 200, cursor })
+    for (const row of page.items) {
+      if (row.senderGroup || row.categoryGroup || row.isRead) continue
+      if (items.length === SELECTION_LIMIT) return { items, truncated: true }
+      items.push(toSelected(row))
+    }
+    cursor = page.nextCursor
+  } while (cursor)
+  return { items, truncated: false }
+}
 
 type Options = {
   client: MailxClient
@@ -90,7 +108,7 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
       if (selectingRef.current || busy) return
       selectingRef.current = true
       void selection
-        .selectUnread(() => client.selectEmails({ ...listQuery, unread: true, keepIds: [], limit: null, cursor: null }))
+        .selectUnread(() => selectUnreadRows(client, listQuery))
         .then((selectedCount) => {
           if (selectedCount === 0) toast.info(t('mail:noUnreadToSelect'))
         })

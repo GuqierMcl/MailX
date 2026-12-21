@@ -431,7 +431,8 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       data-picked={selectionMode && !isGroup && picked ? '' : undefined}
       data-dragging={isDragging ? '' : undefined}
       data-menu-open={menuOpen ? '' : undefined}
-      data-sender-group={group ? '' : undefined}
+      data-subject-group={group?.bySubject ? '' : undefined}
+      data-sender-group={group && !group.bySubject ? '' : undefined}
       data-category-group={categoryGroup ? categoryGroup.category : undefined}
       data-density={listDensity}
       className={cn(
@@ -566,7 +567,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 unread: categoryGroup.unread,
               })
             : group
-              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: groupDisplayName ?? displayName(email.from), total: group.total, unread: group.unread })
+              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: group.bySubject ? email.subject : groupDisplayName ?? displayName(email.from), total: group.total, unread: group.unread })
               : undefined}
           className="order-3 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
         >
@@ -585,7 +586,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                       ? categoryTitle
                       : sentView
                         ? <HighlightedRecipients to={email.to} terms={highlightTerms} />
-                        : <HighlightText text={groupDisplayName ?? displayName(resolvedFrom)} terms={highlightTerms} />}
+                        : <HighlightText text={group?.bySubject ? email.subject : groupDisplayName ?? displayName(resolvedFrom)} terms={highlightTerms} />}
                   </span>
                   {categoryGroup && (
                     <>
@@ -643,7 +644,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                         ? `${categorySendersLine} · ${email.subject || t('mail:noSubject')}`
                         : categorySendersLine
                       : (email.subject || t('mail:noSubject'))
-                    : email.subject
+                    : group?.bySubject ? displayName(resolvedFrom) : email.subject
                       ? <HighlightText text={email.subject} terms={highlightTerms} />
                       : t('mail:noSubject')}
                 </span>

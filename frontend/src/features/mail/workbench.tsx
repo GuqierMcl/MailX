@@ -869,7 +869,23 @@ export function Workbench({ client }: { client: MailxClient }) {
     groupSenders: false,
     limit: PAGE_SIZE,
   }), [profileAccountIds, effectiveFilter, globalPriorityFilter, queryText, receivedAfter, receivedBefore])
-  const listQuery = globalSearchActive ? globalListQuery : underlyingListQuery
+  const canGroupSubjects = Boolean(settingsQuery.data?.settings.appearance.groupBySubject)
+    && mailView && !hasActiveSearch && !contactView && !blockedView && !snoozedView
+    && !rawSentView && !tagView && !(activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'drafts')
+  // A drill-down inherits the folder, category and list filters. Drop it when leaving the scope.
+  const subjectScope = canGroupSubjects
+    ? JSON.stringify([sourceIdentity, activeMailbox.kind, folderId, folderRole, selectedAccountId, showingCategoryList, serverArchive])
+    : null
+  const [subjectView, setSubjectView] = useState<{ scope: string; subject: string; scroll: number } | null>(null)
+  if (subjectView && subjectView.scope !== subjectScope) setSubjectView(null)
+  const currentSubject = subjectView?.scope === subjectScope ? subjectView?.subject : undefined
+  const listQuery = useMemo(() => {
+    if (globalSearchActive) return globalListQuery
+    if (!canGroupSubjects) return underlyingListQuery
+    return currentSubject
+      ? { ...underlyingListQuery, groupSenders: false, exactSubject: currentSubject }
+      : { ...underlyingListQuery, groupSubjects: true }
+  }, [globalSearchActive, globalListQuery, canGroupSubjects, underlyingListQuery, currentSubject])
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
@@ -905,6 +921,8 @@ export function Workbench({ client }: { client: MailxClient }) {
       return previousQuery?.queryKey[2] === sourceIdentity &&
         sameCorrespondent &&
         previousListQuery?.fromAddress === listQuery.fromAddress &&
+        previousListQuery?.groupSubjects === listQuery.groupSubjects &&
+        previousListQuery?.exactSubject === listQuery.exactSubject &&
         previousListQuery?.category === listQuery.category &&
         previousListQuery?.focusedInbox === listQuery.focusedInbox &&
         previousListQuery?.tagId === listQuery.tagId ? previous : undefined
@@ -1580,6 +1598,12 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [client, contactRules, contactsQuery.data, openScopedContactView])
   const viewContact = useCallback((email: EmailSummary) => {
     setContactReturnTarget(null)
+    if (email.senderGroup?.bySubject && subjectScope) {
+      setSubjectView({ scope: subjectScope, subject: email.subject, scroll: liveScroll.current })
+      setRestoreScroll(0)
+      setSlide('forward')
+      return
+    }
     if (email.senderGroup) {
       const group = email.senderGroup
       openScopedContactView({
@@ -1590,7 +1614,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       return
     }
     openContactView(email.from)
-  }, [openContactView, openScopedContactView])
+  }, [openContactView, openScopedContactView, subjectScope])
   const openContactInWorkspace = useCallback((contactId: string, edit = false) => {
     setContactReturnTarget(null)
     setContactsSession((prev) => ({
@@ -1615,12 +1639,16 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }, [contactReturnTarget])
   const stepBack = useCallback(() => {
-    if (contactView !== null) leaveContact()
+    if (subjectView) {
+      setRestoreScroll(subjectView.scroll)
+      setSubjectView(null)
+      setSlide('back')
+    } else if (contactView !== null) leaveContact()
     else if (activeCategoryView !== null) leaveCategoryView()
-  }, [activeCategoryView, contactView, leaveCategoryView, leaveContact])
+  }, [activeCategoryView, contactView, leaveCategoryView, leaveContact, subjectView])
   // Esc yields to selection mode, to an open message (the reader closes first) and to anything else that uses it.
   // Mouse side buttons and keyboard Back/Forward are handled uniformly via `useWorkbenchNavigation`.
-  const inSubView = contactView !== null || activeCategoryView !== null
+  const inSubView = Boolean(currentSubject) || contactView !== null || activeCategoryView !== null
   const escapeGoesBack = inSubView && !selecting && !(opened && !readerHidden) && !(singlePane && inlineShown)
   const onSubViewEscape = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== 'Escape' || escapeBelongsToSomethingElse(event)) return
@@ -3004,7 +3032,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             // The whole pane content slides as one piece on a base <-> category <-> contact switch; the
             // key replays it per view. Never the virtual rows themselves.
             <div
-              key={contactView ? `contact:${contactView.address.toLowerCase()}:${contactView.senderName?.toLowerCase() ?? ''}` : activeCategoryView ? `category:${activeCategoryView}` : 'base'}
+              key={currentSubject ? 'subject' : contactView ? `contact:${contactView.address.toLowerCase()}:${contactView.senderName?.toLowerCase() ?? ''}` : activeCategoryView ? `category:${activeCategoryView}` : 'base'}
               data-slot="list-pane"
               className={cn('h-full min-h-0', slide && !reducedMotion && listSlideClass(slide))}
             >
@@ -3014,6 +3042,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               verification={verification ?? undefined}
               onRequestPreviews={requestPreviews}
               onWarmBody={warmBody}
+              subjectHeading={currentSubject ? { subject: currentSubject, onBack: stepBack } : undefined}
               title={globalSearchActive ? t('mail:allMail') : contactView ? contactView.name ?? contactView.address : activeCategoryView ? categoryLabel(activeCategoryView) : baseTitle}
               account={globalSearchActive
                 ? (activeProfile ? { displayName: activeProfile.name, emailAddress: activeProfile.name, color: activeProfile.color } : null)
@@ -3077,8 +3106,8 @@ export function Workbench({ client }: { client: MailxClient }) {
                 },
                 onOpenSettings: () => setSettings({ section: 'receiving' }),
               } : undefined}
-              initialScrollTop={contactView ? undefined : restoreScroll}
-              scrollRestore={contactView ? null : scrollRestore}
+              initialScrollTop={currentSubject || contactView ? undefined : restoreScroll}
+              scrollRestore={currentSubject || contactView ? null : scrollRestore}
               onScrollOffset={contactView ? undefined : trackScroll}
               onViewContact={viewContact}
               onAggregate={contactRules.setAggregated}

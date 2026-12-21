@@ -116,6 +116,7 @@ fn grouping_collapses_a_sender_into_its_newest_message_with_counts() {
     assert_eq!(
         items[1].sender_group,
         Some(SenderGroup {
+            by_subject: None,
             address: "news@example.test".into(),
             sender_name: None,
             display_name: Some("news@example.test".into()),
@@ -810,6 +811,7 @@ fn shared_address_sub_sender_grouping_and_address_wide_replacement() {
     assert_eq!(
         items[2].sender_group,
         Some(SenderGroup {
+            by_subject: None,
             address: "notifications@github.com".into(),
             sender_name: Some("Alice".into()),
             display_name: Some("Alice".into()),
@@ -855,6 +857,7 @@ fn shared_address_sub_sender_grouping_and_address_wide_replacement() {
     assert_eq!(
         two_groups[0].sender_group,
         Some(SenderGroup {
+            by_subject: None,
             address: "notifications@github.com".into(),
             sender_name: Some("dependabot[bot]".into()),
             display_name: Some("Dependabot".into()),
@@ -888,6 +891,7 @@ fn shared_address_sub_sender_grouping_and_address_wide_replacement() {
     assert_eq!(
         merged[0].sender_group,
         Some(SenderGroup {
+            by_subject: None,
             address: "notifications@github.com".into(),
             sender_name: None,
             display_name: Some("notifications@github.com".into()),
@@ -1662,4 +1666,65 @@ fn email_context_attachments_org_peers_and_offline_signature() {
     assert_eq!(ctx.to_correspondent[0].id, sent_to_alice);
     assert_eq!(ctx.shared_attachments.len(), 1);
     assert_eq!(ctx.same_org_peers.len(), 1);
+}
+
+#[test]
+fn subject_groups_span_pages_and_drill_down_without_changing_selection() {
+    let mut f = setup();
+    let mut messages = vec![];
+    for (index, title) in ["  Sale", "Sale", "sale", "", " ", "Re: Sale", "Sale"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut mail = from(
+            index as u32 + 1,
+            &format!("s{index}@example.test"),
+            &format!("2026-10-18T09:0{index}:00.000Z"),
+            index == 1,
+        );
+        mail.subject = title.into();
+        messages.push(mail);
+    }
+    put(&mut f, &messages);
+    let query = EmailListQuery {
+        group_subjects: Some(true),
+        limit: Some(1),
+        ..inbox_query()
+    };
+    let first = f.service.list_emails(&query).unwrap();
+    assert_eq!(uids(&f, &first.items), vec![7]);
+    let group = first.items[0].sender_group.as_ref().unwrap();
+    assert_eq!(
+        (group.by_subject, group.total, group.unread),
+        (Some(true), 3, 2)
+    );
+    assert!(first.next_cursor.is_some());
+    let remaining = rows(
+        &f,
+        &EmailListQuery {
+            cursor: first.next_cursor,
+            limit: None,
+            ..query.clone()
+        },
+    );
+    assert_eq!(uids(&f, &remaining), vec![6, 5, 4, 3]);
+    assert!(remaining.iter().all(|r| r.sender_group.is_none()));
+    let detail = EmailListQuery {
+        exact_subject: Some("Sale".into()),
+        limit: None,
+        ..query.clone()
+    };
+    let children = rows(&f, &detail);
+    assert_eq!(uids(&f, &children), vec![7, 2, 1]);
+    assert!(children.iter().all(|r| r.sender_group.is_none()));
+    assert_eq!(f.service.select_emails(&detail).unwrap().items.len(), 3);
+    assert_eq!(f.service.select_emails(&query).unwrap().items.len(), 4);
+    let unread = rows(
+        &f,
+        &EmailListQuery {
+            unread: Some(true),
+            ..query
+        },
+    );
+    assert_eq!(unread[0].sender_group.as_ref().unwrap().total, 2);
 }

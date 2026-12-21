@@ -194,6 +194,8 @@
   "readingMode": "Mail layout",
   "readingModeSplit": "Split view",
   "readingModeSingle": "Single pane",
+  "groupBySubject": "Group by subject",
+  "groupBySubjectHint": "Combine identical subjects across senders in the current list. Open a group to read individual messages. This takes priority over sender grouping.",
   "groupByDate": "Group by date",
   "weekStartsOn": "First day of the week",
   "weekdayMonday": "Monday",

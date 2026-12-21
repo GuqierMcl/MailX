@@ -914,6 +914,11 @@ pub struct EmailSummary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SenderGroup {
+    /// A subject summary reuses the existing non-actionable group row and its counts.
+    /// In this case address identifies the latest sender, not a contact rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub by_subject: Option<bool>,
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
     /// Trimmed sender display name when scoped to `(address + senderName)`;
@@ -1202,6 +1207,14 @@ pub struct EmailListQuery {
     /// Collapse messages of aggregated senders into one row each. Ignored in
     /// a text search and together with `from_address`.
     pub group_senders: bool,
+    /// Collapse nonempty identical subjects before paging. Takes precedence over sender rules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub group_subjects: Option<bool>,
+    /// Drill down into one subject, retaining the original folder and filter scope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exact_subject: Option<String>,
     pub received_after: Option<String>,
     pub received_before: Option<String>,
     #[ts(type = "number | null")]

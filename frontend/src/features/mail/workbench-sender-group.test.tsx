@@ -228,3 +228,34 @@ describe('grouped sender rows', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Dependabot' })).toBeInTheDocument()
   })
 })
+
+describe('subject grouping', () => {
+  it('drills into the exact subject across senders, then restores the list', async () => {
+    const client = testClient([account])
+    const initial = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...initial,
+      settings: { ...initial.settings, appearance: { ...initial.settings.appearance, groupBySubject: true } },
+    })
+    client.listFolders.mockResolvedValue([inbox])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
+    const subject = 'Weekly report'
+    const newest = email('a3', alice, { subject })
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.exactSubject === subject) return page([newest, email('b1', bob, { subject })])
+      if (!query.groupSubjects) return page([])
+      return page([{ ...newest, senderGroup: { bySubject: true, address: alice.address, total: 2, unread: 1 } }])
+    })
+    render(withTitleBar(<Workbench client={client} />))
+    const name = 'Weekly report，2 封邮件，1 封未读'
+    await userEvent.click(await screen.findByRole('button', { name }))
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(lastQuery(client)).toMatchObject({ exactSubject: subject, folderRole: 'inbox', groupSenders: false })
+    expect(client.getEmail).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: '返回收件箱' }))
+    expect(await screen.findByRole('button', { name })).toBeInTheDocument()
+    expect(rows()).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: '返回收件箱' })).not.toBeInTheDocument()
+    expect(client.listEmails.mock.calls[0][0]).toMatchObject({ groupSubjects: true })
+  })
+})

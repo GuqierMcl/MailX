@@ -141,6 +141,7 @@ type EmailListProps = Pick<
   contact?: ContactHeading
   /** Set in a category sub-view: back button, category title, and batch read/archive actions. */
   categoryHeading?: CategoryHeading
+  subjectHeading?: { subject: string; onBack: () => void }
   /** Set on base Inbox views: turns the header title into a Focused / Classic switcher menu. */
   inboxViewControl?: InboxViewControl
   /** Where the list starts scrolling, in px; used to come back to a remembered position. */
@@ -298,7 +299,14 @@ export function EmailList(props: EmailListProps) {
           </>
         ) : (
           <>
-            {contact ? (
+            {props.subjectHeading ? (
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <IconButton className="-ml-1.5 shrink-0" label={t('mail:backTo', { title })} onClick={props.subjectHeading.onBack}>
+                  <HugeiconsIcon icon={ArrowLeft01Icon} />
+                </IconButton>
+                <h1 className="min-w-0 truncate text-sm font-semibold" title={props.subjectHeading.subject}>{props.subjectHeading.subject}</h1>
+              </div>
+            ) : contact ? (
               <ContactTitle contact={contact} />
             ) : categoryHeading ? (
               <CategoryTitle heading={categoryHeading} account={account} accountName={accountName} />
@@ -1219,7 +1227,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
             // decides whether the message menu opens, and for which row.
             const row = (event.target as HTMLElement).closest<HTMLElement>('[data-index]')
             const item = row ? rows[Number(row.dataset.index)] : undefined
-            if (menuDisabled || !row || !item || 'heading' in item) {
+            if (menuDisabled || !row || !item || 'heading' in item || item.email.senderGroup?.bySubject) {
               event.preventBaseUIHandler()
               return
             }

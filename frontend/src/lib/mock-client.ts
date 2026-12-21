@@ -1346,6 +1346,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return effectiveSortAt(b).localeCompare(effectiveSortAt(a)) || b.id.localeCompare(a.id)
     }
     const matched = inScope
+      .filter(({ summary }) => !query.exactSubject || summary.subject.trim() === query.exactSubject.trim())
       .flatMap((email) => {
         const enriched = summaryWithRules(email.summary)
         if (terms.length === 0) return [{ ...enriched, matchSnippet: null }]
@@ -1369,9 +1370,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const mainRows = focused ? matched.filter((email) => isInMainListSummary(email, now)) : matched
     const foldedRows = focused ? matched.filter((email) => !isInMainListSummary(email, now)) : []
     // Never in a text search, single-sender view, Snoozed due-order view, or Blocked view.
-    const grouping = query.groupSenders && terms.length === 0 && fromAddress == null && snoozeScope !== 'only' && blockedScope !== 'only'
+    const grouping = (query.groupSenders || query.groupSubjects) && !query.exactSubject && terms.length === 0 && fromAddress == null && snoozeScope !== 'only' && blockedScope !== 'only'
     const ruleKeyFor = (email: EmailSummary): string | null => {
       if (!grouping) return null
+      if (query.groupSubjects) return email.subject.trim() || null
       const rule = matchingContactRule(email)
       return rule ? `${rule.address}\t${rule.senderNameKey}` : null
     }
@@ -1394,6 +1396,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     }).map((email) => {
       const key = ruleKeyFor(email)
       if (!key) return email
+      if (query.groupSubjects) {
+        const counts = groups.get(key)!
+        return counts.total > 1 ? { ...email, senderGroup: { bySubject: true, address: email.from.address, ...counts } } : email
+      }
       const rule = contactRules.get(key)!
       const fromName = email.from.name?.trim() || null
       const multiSender = rule.senderNameKey === '' && !rule.customName && addressDistinctSenders(rule.address).length >= 2
@@ -1435,7 +1441,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
     }
     const items = [...regularItems, ...categoryItems].sort(sortRows)
-    return { inScope, items, individual: mainRows.filter((email) => !ruleKeyFor(email)) }
+    return { inScope, items, individual: regularItems.filter((email) => !email.senderGroup) }
   }
 
   const openPgp = createMockOpenPgp(() => [
