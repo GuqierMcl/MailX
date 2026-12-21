@@ -1079,6 +1079,8 @@ async fn declarative_web_branding_serves_fingerprinted_custom_assets_manifest_an
         ("MAILX_CUSTOM_ICON_URL", "/custom/../secret.png", true),
         ("MAILX_CUSTOM_ICON_URL", "/custom/logo.png?x=1", true),
         ("MAILX_CUSTOM_ICON_URL", "/custom/logo.png", false),
+        ("MAILX_CUSTOM_ICON_URL", "/custom/evil.html", true),
+        ("MAILX_CUSTOM_ICON_URL", "/custom/script.js", true),
         ("MAILX_BRAND_NAME", "Acme\nInjected", true),
     ] {
         let (d, c) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1098,7 +1100,7 @@ async fn declarative_web_branding_serves_fingerprinted_custom_assets_manifest_an
     );
     std::fs::write(
         static_dir.path().join("index.html"),
-        "<!doctype html><html><head><link rel=\"icon\" href=\"/favicon.ico\" /><link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon.png\" /><title>MailX</title></head><body><img src=\"/logo.svg\" class=\"boot-splash-logo\" /></body></html>",
+        "<!doctype html><html><head><link rel=\"icon\" type=\"image/x-icon\" href=\"/favicon.ico\" /><link rel=\"icon\" type=\"image/svg+xml\" sizes=\"any\" href=\"/favicon.svg\" /><link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon.png\" /><link rel=\"mask-icon\" href=\"/safari-pinned-tab.svg\" color=\"#000000\" /><title>MailX</title></head><body><img src=\"/logo.svg\" class=\"boot-splash-logo\" /></body></html>",
     ).unwrap();
     std::fs::write(
         static_dir.path().join("site.webmanifest"),
@@ -1106,10 +1108,12 @@ async fn declarative_web_branding_serves_fingerprinted_custom_assets_manifest_an
     )
     .unwrap();
     for (f, b) in [
-        ("icon.webp", b"l"),
-        ("dark.webp", b"d"),
-        ("touch.png", b"t"),
-        ("og.png", b"o"),
+        ("icon.webp", b"l".as_slice()),
+        ("dark.webp", b"d".as_slice()),
+        ("touch.png", b"t".as_slice()),
+        ("og.png", b"o".as_slice()),
+        ("unlisted.png", b"x".as_slice()),
+        ("unlisted.svg", b"<svg/>".as_slice()),
     ] {
         std::fs::write(custom_dir.path().join(f), b).unwrap();
     }
@@ -1150,14 +1154,30 @@ async fn declarative_web_branding_serves_fingerprinted_custom_assets_manifest_an
         asset.headers()[header::CACHE_CONTROL],
         "public, max-age=31536000, immutable"
     );
-    assert_eq!(
-        app.clone()
-            .oneshot(get("/custom/missing.png", None))
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
+    assert_eq!(asset.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let asset_csp = asset.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(
+        asset_csp.contains("default-src 'none'") && asset_csp.contains("sandbox"),
+        "{asset_csp}"
     );
+    // Unconfigured files in MAILX_CUSTOM_STATIC_DIR must never be exposed.
+    for unlisted in [
+        "/custom/missing.png",
+        "/custom/unlisted.png",
+        "/custom/unlisted.svg",
+    ] {
+        assert_eq!(
+            app.clone()
+                .oneshot(get(unlisted, None))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND,
+            "{unlisted}"
+        );
+    }
     assert_eq!(
         body_app
             .oneshot(
@@ -1187,7 +1207,15 @@ async fn declarative_web_branding_serves_fingerprinted_custom_assets_manifest_an
     assert!(
         html.contains("<title>Acme Mail &amp; Co</title>")
             && html.contains(icon_url)
+            && html.contains("media=\"(prefers-color-scheme: light)\"")
+            && html.contains("media=\"(prefers-color-scheme: dark)\"")
             && html.contains("https://mail.acme.test/custom/og.png?v=")
+    );
+    assert!(
+        !html.contains("/favicon.ico")
+            && !html.contains("/favicon.svg")
+            && !html.contains("/safari-pinned-tab.svg"),
+        "{html}"
     );
     assert!(!html.contains("<script") && !html.contains("<style"));
 

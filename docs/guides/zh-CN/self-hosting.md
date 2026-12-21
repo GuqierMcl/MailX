@@ -69,8 +69,6 @@ docker run -d --name mailx \
 | `MAILX_MCP_OAUTH_DCR_ENABLED`、`MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` | DCR 默认关闭。启用要求远程 MCP、内置 OAuth 和非空的逗号分隔回调主机名单。 |
 | `MAILX_ALLOWED_PRIVATE_HOSTS`、`MAILX_ALLOW_PRIVATE_OUTBOUND` | 精确允许访问内网地址的主机名或 IP，以及全局内网访问选项。默认空名单和 `false`。链路本地及已知 EC2 IPv6 元数据地址仍被拦截。 |
 | `MAILX_ALLOW_CUSTOM_PROXIES` | 默认 `false`。开启后可使用对应账号或服务配置的可信 SOCKS5 或 HTTP CONNECT 代理，内网代理也需要内网访问授权。 |
-| `MAILX_BRAND_NAME`、`MAILX_APP_TITLE`、`MAILX_APP_DESCRIPTION` | 可选的实例品牌名（用于初始化页、登录页、授权同意页、标题栏、Web 通知与 TOTP 签发者）、页面标题（默认回退为品牌名）与页面描述。 |
-| `MAILX_CUSTOM_STATIC_DIR`、`MAILX_CUSTOM_ICON_URL`、`MAILX_CUSTOM_ICON_DARK_URL`、`MAILX_CUSTOM_APPLE_TOUCH_ICON_URL`、`MAILX_CUSTOM_OG_IMAGE_URL` | 可选的主站只读 `/custom/*` 静态资源目录（容器内建议 `:ro` 挂载）及同源图标、社交卡片路径；启动时自动附加 `?v=` 内容指纹以启用长效缓存。 |
 
 ### 启用可选访问
 

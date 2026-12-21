@@ -4,9 +4,11 @@
 //! brand name, document title, description, icons, and social preview image
 //! without forking the frontend or injecting `<script>` / `<style>` tags.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs;
 use std::future::{Ready, ready};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::task::{Context, Poll};
 
@@ -18,6 +20,20 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::Service;
+
+const MAX_CUSTOM_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Strict sandbox CSP for allowlisted `/custom/*` brand image responses so even
+/// direct top-level navigation to an `.svg` icon can never execute script on
+/// the main MailX origin.
+pub const CUSTOM_ASSET_CSP: &str =
+    "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomBrandAsset {
+    pub bytes: Bytes,
+    pub content_type: &'static str,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +79,9 @@ pub struct ResolvedWebBranding {
     pub app_description: Option<String>,
     pub og_image_url: Option<String>,
     pub explicit_public_origin: Option<String>,
+    /// Startup-loaded allowlist of explicitly configured `/custom/<file>` image
+    /// assets. Unlisted paths in `MAILX_CUSTOM_STATIC_DIR` are never served.
+    pub assets: HashMap<String, CustomBrandAsset>,
 }
 
 impl ResolvedWebBranding {
@@ -70,7 +89,10 @@ impl ResolvedWebBranding {
         self.app_description.is_some()
             || self.og_image_url.is_some()
             || self.dto.as_ref().is_some_and(|d| {
-                d.app_title.is_some() || d.icon_url.is_some() || d.apple_touch_icon_url.is_some()
+                d.app_title.is_some()
+                    || d.icon_url.is_some()
+                    || d.icon_dark_url.is_some()
+                    || d.apple_touch_icon_url.is_some()
             })
     }
 }
@@ -83,6 +105,27 @@ pub fn validate_plain_text(raw: &str, name: &str, max_chars: usize) -> Result<St
         ));
     }
     Ok(s.to_owned())
+}
+
+fn image_mime_checked(url: &str) -> Option<&'static str> {
+    let ext = url
+        .split('?')
+        .next()?
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)?;
+    if ext.eq_ignore_ascii_case("png") {
+        Some("image/png")
+    } else if ext.eq_ignore_ascii_case("webp") {
+        Some("image/webp")
+    } else if ext.eq_ignore_ascii_case("svg") {
+        Some("image/svg+xml")
+    } else if ext.eq_ignore_ascii_case("ico") {
+        Some("image/x-icon")
+    } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        Some("image/jpeg")
+    } else {
+        None
+    }
 }
 
 fn validate_custom_path(raw: &str, name: &str, has_dir: bool) -> Result<String, String> {
@@ -102,6 +145,11 @@ fn validate_custom_path(raw: &str, name: &str, has_dir: bool) -> Result<String, 
             .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
         return Err(format!("{name} must be a normalized '/custom/<file>' path"));
+    }
+    if image_mime_checked(s).is_none() {
+        return Err(format!(
+            "{name} must reference an allowed image extension (.png, .webp, .svg, .ico, .jpg, .jpeg)"
+        ));
     }
     Ok(s.to_owned())
 }
@@ -128,45 +176,98 @@ impl WebBrandingConfig {
         })
     }
 
-    pub fn resolve(&self, explicit_origin: Option<&str>) -> ResolvedWebBranding {
-        let fp = |u: &Option<String>| {
-            u.as_deref()
-                .map(|p| fingerprint_url(p, self.custom_static_dir.as_deref()))
+    pub fn resolve(&self, explicit_origin: Option<&str>) -> Result<ResolvedWebBranding, String> {
+        let mut assets = HashMap::new();
+        let dir = self.custom_static_dir.as_deref();
+        let mut load = |u: &Option<String>| -> Result<Option<String>, String> {
+            match u.as_deref() {
+                Some(path) => Ok(Some(load_and_fingerprint_asset(path, dir, &mut assets)?)),
+                None => Ok(None),
+            }
         };
+        let icon_url = load(&self.icon_url)?;
+        let icon_dark_url = load(&self.icon_dark_url)?;
+        let apple_touch_icon_url = load(&self.apple_touch_icon_url)?;
+        let og_image_url = load(&self.og_image_url)?;
+
         let dto = WebBrandingDto {
             app_title: self.app_title.clone().or_else(|| self.brand_name.clone()),
             brand_name: self.brand_name.clone(),
-            icon_url: fp(&self.icon_url),
-            icon_dark_url: fp(&self.icon_dark_url),
-            apple_touch_icon_url: fp(&self.apple_touch_icon_url),
+            icon_url,
+            icon_dark_url,
+            apple_touch_icon_url,
         };
-        ResolvedWebBranding {
+        Ok(ResolvedWebBranding {
             brand_name: self.brand_name.clone(),
             app_description: self.app_description.clone(),
-            og_image_url: fp(&self.og_image_url),
+            og_image_url,
             explicit_public_origin: explicit_origin
                 .map(|s| s.trim_end_matches('/').to_owned())
                 .filter(|s| !s.is_empty()),
             dto: (!dto.is_empty()).then_some(dto),
-        }
+            assets,
+        })
     }
 }
 
-fn fingerprint_url(url_path: &str, dir: Option<&Path>) -> String {
+fn load_and_fingerprint_asset(
+    url_path: &str,
+    dir: Option<&Path>,
+    assets: &mut HashMap<String, CustomBrandAsset>,
+) -> Result<String, String> {
     let Some(rel) = url_path.strip_prefix("/custom/") else {
-        return url_path.to_owned();
+        return Ok(url_path.to_owned());
     };
-    let Some(file) = dir.map(|d| d.join(rel)) else {
-        return url_path.to_owned();
+    let Some(base_dir) = dir else {
+        return Ok(url_path.to_owned());
     };
-    if let Ok(meta) = fs::metadata(&file)
-        && meta.is_file()
-        && meta.len() <= 16 * 1024 * 1024
-        && let Ok(bytes) = fs::read(&file)
-    {
-        return format!("{url_path}?v={}", hex::encode(&Sha256::digest(&bytes)[..4]));
+    let Some(content_type) = image_mime_checked(url_path) else {
+        return Err(format!("unsupported custom brand asset type: {url_path}"));
+    };
+    let file = base_dir.join(rel);
+    // Reject symlinks along the path or at the target file so mounted directories
+    // cannot escape `MAILX_CUSTOM_STATIC_DIR`.
+    let mut cursor = base_dir.to_path_buf();
+    for component in rel.split('/') {
+        cursor.push(component);
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "custom brand asset '{url_path}' must not traverse symlinks"
+                    ));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(url_path.to_owned()),
+            Err(err) => {
+                return Err(format!(
+                    "failed to inspect custom brand asset '{url_path}': {err}"
+                ));
+            }
+        }
     }
-    url_path.to_owned()
+    let meta = fs::symlink_metadata(&file)
+        .map_err(|err| format!("failed to inspect custom brand asset '{url_path}': {err}"))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "custom brand asset '{url_path}' must be a regular file"
+        ));
+    }
+    if meta.len() > MAX_CUSTOM_ASSET_BYTES {
+        return Err(format!(
+            "custom brand asset '{url_path}' exceeds maximum size of {MAX_CUSTOM_ASSET_BYTES} bytes"
+        ));
+    }
+    let bytes = fs::read(&file)
+        .map_err(|err| format!("failed to read custom brand asset '{url_path}': {err}"))?;
+    let hash = hex::encode(&Sha256::digest(&bytes)[..4]);
+    assets
+        .entry(url_path.to_owned())
+        .or_insert_with(|| CustomBrandAsset {
+            bytes: Bytes::from(bytes),
+            content_type,
+        });
+    Ok(format!("{url_path}?v={hash}"))
 }
 
 fn escape_html(raw: &str) -> String {
@@ -178,18 +279,47 @@ fn escape_html(raw: &str) -> String {
 }
 
 fn image_mime(url: &str) -> &'static str {
-    match url
-        .split('?')
-        .next()
-        .and_then(|p| p.rsplit_once('.'))
-        .map(|(_, e)| e)
-    {
-        Some(e) if e.eq_ignore_ascii_case("svg") => "image/svg+xml",
-        Some(e) if e.eq_ignore_ascii_case("webp") => "image/webp",
-        Some(e) if e.eq_ignore_ascii_case("ico") => "image/x-icon",
-        Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => "image/jpeg",
-        _ => "image/png",
+    image_mime_checked(url).unwrap_or("image/png")
+}
+
+/// Removes existing `<link ...>` tags matching any `rel="..."` in `rels`
+/// (e.g. built-in `/favicon.ico`, `/favicon.svg`, `/safari-pinned-tab.svg`) so
+/// browsers do not prefer the built-in `type="image/svg+xml" sizes="any"` icon
+/// over a configured custom icon.
+fn strip_link_rels(html: &str, rels: &[&str]) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0;
+    while let Some(rel_offset) = html[cursor..].find("<link") {
+        let tag_start = cursor + rel_offset;
+        let Some(end_offset) = html[tag_start..].find('>') else {
+            break;
+        };
+        let tag_end = tag_start + end_offset + 1;
+        let tag = &html[tag_start..tag_end];
+        let matches_rel = rels.iter().any(|rel| {
+            tag.contains(&format!("rel=\"{rel}\"")) || tag.contains(&format!("rel='{rel}'"))
+        });
+        if matches_rel {
+            out.push_str(&html[cursor..tag_start]);
+            // Trim trailing indentation before the removed tag if it was alone on its line,
+            // and consume one trailing newline if present.
+            let trimmed_len = out.trim_end_matches([' ', '\t']).len();
+            if trimmed_len == 0 || out.as_bytes()[trimmed_len - 1] == b'\n' {
+                out.truncate(trimmed_len);
+            }
+            cursor = tag_end;
+            if html[cursor..].starts_with("\r\n") {
+                cursor += 2;
+            } else if html[cursor..].starts_with('\n') {
+                cursor += 1;
+            }
+        } else {
+            out.push_str(&html[cursor..tag_end]);
+            cursor = tag_end;
+        }
     }
+    out.push_str(&html[cursor..]);
+    out
 }
 
 pub fn render_branded_index_html(base_html: &str, b: &ResolvedWebBranding) -> String {
@@ -209,24 +339,42 @@ pub fn render_branded_index_html(base_html: &str, b: &ResolvedWebBranding) -> St
             "    <meta property=\"og:title\" content=\"{esc}\" />"
         ));
     }
-    if let Some(icon) = dto.and_then(|d| d.icon_url.as_deref()) {
-        let esc = escape_html(icon);
-        let tag = format!(
-            "<link rel=\"icon\" type=\"{}\" href=\"{esc}\" />",
-            image_mime(icon)
-        );
-        if let Some(idx) = html.find("<link rel=\"icon\"") {
-            html.insert_str(idx, &format!("{tag}\n    "));
-        } else {
-            meta.push(format!("    {tag}"));
+
+    let light_icon = dto.and_then(|d| d.icon_url.as_deref());
+    let dark_icon = dto.and_then(|d| d.icon_dark_url.as_deref());
+    if light_icon.is_some() || dark_icon.is_some() {
+        html = strip_link_rels(&html, &["icon", "mask-icon"]);
+        match (light_icon, dark_icon) {
+            (Some(light), Some(dark)) if light != dark => {
+                meta.push(format!(
+                    "    <link rel=\"icon\" type=\"{}\" media=\"(prefers-color-scheme: light)\" href=\"{}\" />",
+                    image_mime(light),
+                    escape_html(light)
+                ));
+                meta.push(format!(
+                    "    <link rel=\"icon\" type=\"{}\" media=\"(prefers-color-scheme: dark)\" href=\"{}\" />",
+                    image_mime(dark),
+                    escape_html(dark)
+                ));
+            }
+            (Some(single), _) | (None, Some(single)) => {
+                meta.push(format!(
+                    "    <link rel=\"icon\" type=\"{}\" href=\"{}\" />",
+                    image_mime(single),
+                    escape_html(single)
+                ));
+            }
+            (None, None) => {}
         }
-        if let Some(sp) = html.find("class=\"boot-splash-logo\"")
+        if let Some(splash_icon) = light_icon.or(dark_icon)
+            && let Some(sp) = html.find("class=\"boot-splash-logo\"")
             && let Some(lp) = html[..sp].rfind("logo.svg\"")
             && let Some(qs) = html[..lp].rfind('"')
         {
-            html.replace_range(qs + 1..lp + 8, &esc);
+            html.replace_range(qs + 1..lp + 8, &escape_html(splash_icon));
         }
     }
+
     if let Some(apple) = dto.and_then(|d| d.apple_touch_icon_url.as_deref()) {
         let tag = format!(
             "<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"{}\" />",
@@ -288,6 +436,7 @@ pub fn render_branded_manifest_json(base_json: &str, b: &ResolvedWebBranding) ->
         .apple_touch_icon_url
         .as_deref()
         .or(dto.icon_url.as_deref())
+        .or(dto.icon_dark_url.as_deref())
     {
         obj.insert(
             "icons".to_owned(),

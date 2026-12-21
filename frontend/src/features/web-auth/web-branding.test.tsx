@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@/test/render'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { WebNotificationsSync } from '@/features/notifications/web-notifications'
+import { OnboardingStage } from '@/features/onboarding/onboarding-stage'
+import { ShellLayout } from '@/features/shell/shell-layout'
 import { TitleBar, TitleBarSlotsProvider } from '@/features/window-chrome/title-bar'
 import { applyLanguage } from '@/i18n/locale'
 import { McpOAuthConsentPage } from './mcp-oauth-consent-page'
@@ -33,7 +35,7 @@ afterEach(() => {
 })
 
 describe('Declarative Web instance branding', () => {
-  it('renders custom brand name and light/dark icons across auth, setup, consent, title bar, and unread tab title', async () => {
+  it('renders custom brand name and light/dark icons across auth, setup, onboarding, consent, title bar, and unread tab title', async () => {
     const jsonResp = (data: unknown) =>
       new Response(JSON.stringify({ ok: true, data }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     vi.spyOn(globalThis, 'fetch')
@@ -55,17 +57,103 @@ describe('Declarative Web instance branding', () => {
     const client = testClient([account])
     client.listFolders.mockResolvedValue([{ id: 'f1', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', origin: 'remote', selectable: true, countsKnown: true, unreadCount: 4, totalCount: 10, archivedCount: 0, archivedUnreadCount: 0 }])
 
-    const unbranded = render(<WebInstanceSecurityContext.Provider value={baseSecurity}><TitleBarSlotsProvider><TitleBar host={null} /><WebWorkbenchTitleBarBrand /></TitleBarSlotsProvider></WebInstanceSecurityContext.Provider>)
+    // Desktop (no WebInstanceSecurityContext): never mounts the Web title-bar brand.
+    const desktopView = render(
+      <TitleBarSlotsProvider>
+        <TitleBar host={null} />
+        <WebWorkbenchTitleBarBrand />
+      </TitleBarSlotsProvider>,
+    )
     expect(document.querySelector('[data-slot="web-title-bar-brand"]')).toBeNull()
-    unbranded.unmount()
+    desktopView.unmount()
+
+    // Default zero-config Web: shows MailX icon + label when expanded, icon-only when folded.
+    const defaultWebExpanded = render(
+      <WebInstanceSecurityContext.Provider value={baseSecurity}>
+        <TitleBarSlotsProvider>
+          <TitleBar host={null} />
+          <ShellLayout
+            navLabel="导航"
+            nav={<p>菜单</p>}
+            rail={<p>图标</p>}
+            navWidth={220}
+            navCollapsed={false}
+            leadingBrand={({ folded }) => <WebWorkbenchTitleBarBrand folded={folded} />}
+            onNavChange={vi.fn()}
+          >
+            <div>mail</div>
+          </ShellLayout>
+        </TitleBarSlotsProvider>
+      </WebInstanceSecurityContext.Provider>,
+    )
+    const defaultBrand = document.querySelector('[data-slot="web-title-bar-brand"]')
+    expect(defaultBrand).not.toBeNull()
+    expect(defaultBrand?.textContent).toBe('MailX')
+    expect(defaultBrand?.querySelector('img[data-brand-icon="default"]')).not.toBeNull()
+    defaultWebExpanded.unmount()
+
+    const defaultWebFolded = render(
+      <WebInstanceSecurityContext.Provider value={baseSecurity}>
+        <TitleBarSlotsProvider>
+          <TitleBar host={null} />
+          <ShellLayout
+            navLabel="导航"
+            nav={<p>菜单</p>}
+            rail={<p>图标</p>}
+            navWidth={220}
+            navCollapsed
+            leadingBrand={({ folded }) => <WebWorkbenchTitleBarBrand folded={folded} />}
+            onNavChange={vi.fn()}
+          >
+            <div>mail</div>
+          </ShellLayout>
+        </TitleBarSlotsProvider>
+      </WebInstanceSecurityContext.Provider>,
+    )
+    const foldedBrand = document.querySelector('[data-slot="web-title-bar-brand"]')
+    expect(foldedBrand).toHaveAttribute('data-folded', 'true')
+    expect(foldedBrand?.textContent).toBe('')
+    expect(foldedBrand?.querySelector('img[data-brand-icon="default"]')).not.toBeNull()
+    defaultWebFolded.unmount()
+
+    // OnboardingStage reflects custom branding in its own island header without outer title-bar duplication.
+    const onboardingView = render(
+      <WebInstanceSecurityContext.Provider value={{ ...baseSecurity, branding: customBranding }}>
+        <TitleBarSlotsProvider>
+          <TitleBar host={null} />
+          <OnboardingStage
+            client={client}
+            initialAct="account"
+            mode="firstRun"
+            accounts={[]}
+            syncStates={{}}
+            onAccountCreated={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onComplete={vi.fn()}
+          />
+        </TitleBarSlotsProvider>
+      </WebInstanceSecurityContext.Provider>,
+    )
+    expect(document.querySelector('[data-slot="web-title-bar-brand"]')).toBeNull()
+    expect(await screen.findByText('Acme Mail')).toBeInTheDocument()
+    onboardingView.unmount()
 
     render(
       <WebInstanceSecurityContext.Provider value={{ ...baseSecurity, branding: customBranding }}>
         <TitleBarSlotsProvider>
           <TitleBar host={null} />
-          <WebWorkbenchTitleBarBrand />
+          <ShellLayout
+            navLabel="导航"
+            nav={<p>菜单</p>}
+            rail={<p>图标</p>}
+            navWidth={220}
+            navCollapsed={false}
+            leadingBrand={({ folded }) => <WebWorkbenchTitleBarBrand folded={folded} />}
+            onNavChange={vi.fn()}
+          >
+            <McpOAuthConsentPage user={{ id: 'u1', email: 'a@acme.test', displayName: 'Alice', role: 'admin', provider: 'local', totpEnabled: true }} client={client} onLoggedOut={vi.fn()} />
+          </ShellLayout>
           <WebNotificationsSync client={client} />
-          <McpOAuthConsentPage user={{ id: 'u1', email: 'a@acme.test', displayName: 'Alice', role: 'admin', provider: 'local', totpEnabled: true }} client={client} onLoggedOut={vi.fn()} />
         </TitleBarSlotsProvider>
       </WebInstanceSecurityContext.Provider>,
     )

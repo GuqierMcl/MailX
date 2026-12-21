@@ -37,7 +37,6 @@ import type { WebAuthUser } from '@/features/web-auth/auth-api'
 import { McpOAuthConsentPage } from '@/features/web-auth/mcp-oauth-consent-page'
 import { WebUserSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
-import { WebWorkbenchTitleBarBrand } from '@/features/web-auth/web-branding-chrome'
 import { WebNotificationsSync } from '@/features/notifications/web-notifications'
 
 // A plain browser in development gets synthetic data so the UI can be designed without the desktop host.
@@ -189,7 +188,6 @@ function AuthenticatedWorkbench({
           <TooltipProvider>
             <div className="app-canvas flex h-svh flex-col overflow-hidden bg-sidebar text-foreground">
               <TitleBar host={windowHost} />
-              {transport === 'http' && <WebWorkbenchTitleBarBrand />}
               {/* Encloses the gate too: Settings → About reads the update state. */}
               <UpdaterProvider client={client}>
                 <UpdaterTitleBar client={client} />

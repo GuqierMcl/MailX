@@ -29,7 +29,7 @@ impl AppState {
             config
                 .public_origin_explicit
                 .then_some(config.public_origin.as_str()),
-        );
+        )?;
         let config = Arc::new(config);
         let oidc = match &config.oidc {
             Some(oidc_cfg) => Some(Arc::new(OidcAuthProvider::new(oidc_cfg.clone())?)),

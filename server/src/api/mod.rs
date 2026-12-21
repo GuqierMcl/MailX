@@ -253,12 +253,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         api_router = api_router
             .merge(crate::body_server::body_routes().with_state(Arc::clone(&state.tenants)));
     }
-    if let Some(custom_dir) = &state.config.web_branding.custom_static_dir {
+    if state.config.web_branding.custom_static_dir.is_some() {
         let custom_router = Router::new()
-            .nest_service(
-                "/custom",
-                ServeDir::new(custom_dir).append_index_html_on_directories(false),
-            )
+            .route("/custom/{*path}", get(serve_custom_brand_asset))
+            .with_state(Arc::clone(&state))
             .layer(axum::middleware::from_fn(apply_static_cache_control));
         api_router = api_router.merge(custom_router);
     }
@@ -337,6 +335,26 @@ fn is_html_entry_path(path: &str) -> bool {
 
 fn has_version_query_param(query: &str) -> bool {
     url::form_urlencoded::parse(query.as_bytes()).any(|(k, v)| k == "v" && !v.is_empty())
+}
+
+async fn serve_custom_brand_asset(
+    State(state): State<Arc<AppState>>,
+    AxumPath(path): AxumPath<String>,
+) -> Response {
+    let key = format!("/custom/{}", path.trim_start_matches('/'));
+    let Some(asset) = state.branding.assets.get(&key) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, asset.content_type)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            crate::web_branding::CUSTOM_ASSET_CSP,
+        )
+        .body(Body::from(asset.bytes.clone()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn apply_static_cache_control(
