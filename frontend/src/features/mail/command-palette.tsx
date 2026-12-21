@@ -53,6 +53,7 @@ import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
 import type { SettingsTarget } from '@/features/settings/settings-dialog'
 import type { EmailTranslation } from './translation/use-email-translation'
 import type { MailxClient } from '@/lib/mailx-client'
+import { matchesTextOrPinyinInitials } from '@/lib/pinyin-match'
 import { contactKeys, mailKeys } from '@/lib/query-client'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { displayName, emailQuery, formatListTime } from './format'
@@ -455,8 +456,8 @@ function PaletteBody({
     for (const contact of contactDirectory.contacts) {
       const primary = contact.emails.find((e) => e.isPrimary) ?? contact.emails[0]
       if (!primary) continue
-      const hit = contact.displayName.toLowerCase().includes(q)
-        || contact.company.toLowerCase().includes(q)
+      const hit = matchesTextOrPinyinInitials(contact.displayName, q)
+        || matchesTextOrPinyinInitials(contact.company, q)
         || contact.emails.some((e) => e.address.toLowerCase().includes(q))
       if (!hit) continue
       if (onOpenContact) {
@@ -482,7 +483,7 @@ function PaletteBody({
     if (onComposeToGroup && contactEntries.length < 8) {
       const byId = new Map(contactDirectory.contacts.map((c) => [c.id, c]))
       for (const group of contactGroupsQuery.data ?? []) {
-        if (!group.name.toLowerCase().includes(q) || group.memberContactIds.length === 0) continue
+        if (!matchesTextOrPinyinInitials(group.name, q) || group.memberContactIds.length === 0) continue
         const recipients: MailAddress[] = []
         for (const cid of group.memberContactIds) {
           const c = byId.get(cid)

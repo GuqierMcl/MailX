@@ -255,7 +255,7 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
       {trailing && <div className="flex h-6 shrink-0 items-center gap-0.5">{trailing}</div>}
       {suggestions.open && (
         <SuggestionList id={listId} anchor={chipArea} items={suggestions.items} active={suggestions.active} query={text}
-          optionId={optionId} onHover={suggestions.setActive} onPick={pick} />
+          resolvedQuery={suggestions.resolvedQuery} optionId={optionId} onHover={suggestions.setActive} onPick={pick} />
       )}
     </div>
   )

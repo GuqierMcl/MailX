@@ -307,4 +307,48 @@ describe('Contacts workspace', () => {
     }))
     expect(await screen.findByText('已从「项目组」移出')).toBeInTheDocument()
   })
+
+  it('filters saved contacts by Chinese pinyin initials across name, company, notes, and groups', async () => {
+    const client = testClient()
+    client.listContacts.mockResolvedValue([
+      contact({
+        id: 'c-1',
+        displayName: '张三',
+        emails: [{ address: '13800138000@163.com', label: 'work', isPrimary: true }],
+        company: '星海科技',
+        notes: '负责华东采购',
+        groupIds: ['g-1'],
+      }),
+      contact({
+        id: 'c-2',
+        displayName: '李四',
+        emails: [{ address: '837492@qq.com', label: 'work', isPrimary: true }],
+        company: '南方物流',
+        notes: '',
+        groupIds: [],
+      }),
+    ])
+    client.listContactGroups.mockResolvedValue([group()])
+
+    render(<><Toaster /><ContactsWorkspace client={client} /></>)
+
+    const list = await screen.findByRole('list', { name: '联系人列表' })
+    expect(await within(list).findByText('张三')).toBeInTheDocument()
+    expect(within(list).getByText('李四')).toBeInTheDocument()
+
+    const search = screen.getByRole('textbox', { name: '搜索姓名、邮箱、公司或备注' })
+    await userEvent.type(search, 'zs')
+    expect(within(list).getByText('张三')).toBeInTheDocument()
+    expect(within(list).queryByText('李四')).not.toBeInTheDocument()
+
+    await userEvent.clear(search)
+    await userEvent.type(search, 'nfwl')
+    expect(within(list).getByText('李四')).toBeInTheDocument()
+    expect(within(list).queryByText('张三')).not.toBeInTheDocument()
+
+    await userEvent.clear(search)
+    await userEvent.type(search, 'hxtd')
+    expect(within(list).getByText('张三')).toBeInTheDocument()
+    expect(within(list).queryByText('李四')).not.toBeInTheDocument()
+  })
 })

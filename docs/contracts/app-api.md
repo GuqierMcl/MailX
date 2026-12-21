@@ -826,11 +826,11 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 
 写信时收件人、抄送、密送输入框的候选，设计见[写信与发送 17.4](../architecture/sending.md#174-收件人自动补全)。候选全部来自本机已缓存的邮件，不新建需要同步维护的联系人表。MCP 的 `mail_contacts` 复用同一规则，并在候选、统计与排序之前限制授权账号，见 [MCP 契约](mcp.md)。
 
-- **命令。** `suggestContacts(query, limit?)` 对应 `contacts_suggest { query: string, limit?: number }`，返回按相关度排序的 `ContactSuggestion[]`，`ContactSuggestion { name: string | null, address }`：`address` 为 ASCII 小写；`name` 取该地址最近一次出现的非空显示名（去首尾空白，不可信文本）。`limit` 默认 8，取值 1–20，否则 `validation`（字段 `limit`）；`query` 去首尾空白后为空时返回空列表，超过 320 个字符返回 `validation`（字段 `query`）。主窗口与写信窗口都可调用，参数拒绝未知字段。
+- **命令。** `suggestContacts(query, limit?)` 对应 `contacts_suggest { query: string, limit?: number }`，返回按相关度排序的 `ContactSuggestion[]`，`ContactSuggestion { name: string | null, nameMatch?: [number, number], address, ... }`：`address` 为 ASCII 小写；`name` 取该地址最近一次出现的非空显示名（去首尾空白，不可信文本），命中名称时 `nameMatch` 返回 UTF-16 `[start, end)` 高亮区间。`limit` 默认 8，取值 1–20，否则 `validation`（字段 `limit`）；`query` 去首尾空白后为空时返回空列表，超过 320 个字符返回 `validation`（字段 `query`）。主窗口与写信窗口都可调用，参数拒绝未知字段。
 - **来源。** 收到的邮件的发件人：所有账号的可见邮件，垃圾邮件和已删除邮件除外（与联系人视图一致，本机归档的仍计入）；本人发出的邮件的收件人：已发送角色文件夹中邮件的收件人与抄送，以及尚未匹配到服务器副本的本机已发送副本的 SMTP 收件人（含密送）。排除本人所有账号的地址，以及本地部分含 `noreply`、`no-reply`、`donotreply`、`do-not-reply`、`mailer-daemon`、`postmaster`（不区分大小写）的地址。
-- **匹配。** 不区分大小写：地址开头、`@` 之后的域名开头，或名称中任一词的开头（以空白、`.`、`-`、`_` 分词，查询可跨词，如 `alice l`）；名称含中日韩文字时按子串匹配。匹配的名称就是返回的 `name`，较早用过的其他名称不参与匹配。
+- **匹配。** 不区分大小写：地址开头、`@` 之后的域名开头，或名称中任一词的开头（以空白、`.`、`-`、`_` 分词，查询可跨词，如 `alice l`）；名称含中日韩文字时支持子串匹配，以及离线汉字拼音首字母与全拼 / 前缀拼音匹配（含多音字与 `ü` 的 `v`/`u` 输入变体）。匹配的名称就是返回的 `name`，较早用过的其他名称不参与匹配。
 - **排序。** 给本人写过信的地址在前；同组内按分数降序（每封发给该地址的邮件算 3，同一封邮件里同时出现在收件人和抄送只算一次；每封收到的邮件算 1），再按最近往来时间降序，最后按地址升序。
-- **代价。** 只读本地数据库，不访问网络。先取可能匹配的地址：发件人一侧从覆盖索引 `messages_by_sender_name`（迁移 0032）读取去重后的（地址，显示名），已发送一侧先对收件人列表去重，再按地址开头、域名开头与名称词首做 SQL 预筛（名称含中日韩文字或非普通空格的空白时退回包含匹配；查询含有大小写的非 ASCII 字符时只用其中最长一段无大小写差异的文字做包含预筛）。随后统计已发送邮件，只为写过信的地址统计收到的邮件（走 `messages_by_sender`）；它们中匹配的已够 `limit` 时不再统计其余地址。精确匹配与排序在核心内完成。一次 10 万封合成邮件的本机计时记录在测试 `contact_suggestions_timing`（默认忽略）中，短查询可能超过 50ms。
+- **代价。** 只读本地数据库，不访问网络。先取可能匹配的地址：发件人一侧从覆盖索引 `messages_by_sender_name`（迁移 0032）读取去重后的（地址，显示名），已发送一侧先对收件人列表去重，再按地址开头、域名开头与名称词首做 SQL 预筛（名称含中日韩文字或非普通空格的空白时退回包含匹配；查询含 ASCII 字母时额外放行含汉字的名称交由核心做拼音匹配；查询含有大小写的非 ASCII 字符时只用其中最长一段无大小写差异的文字做包含预筛）。随后统计已发送邮件，只为写过信的地址统计收到的邮件（走 `messages_by_sender`）；它们中匹配的已够 `limit` 时不再统计其余地址。精确匹配与排序在核心内完成。一次 10 万封合成邮件的本机计时记录在测试 `contact_suggestions_timing`（默认忽略）中，短查询可能超过 50ms。
 - **TypeScript。** 类型由 Rust 生成（`ContactSuggestion`）；`mock-client` 按同样规则从模拟数据计算。
 
 ### 邮件翻译（主窗口）

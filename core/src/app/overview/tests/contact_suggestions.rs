@@ -63,6 +63,7 @@ fn matches_address_domain_name_words_and_cjk_names() {
         suggest(&f, "mix"),
         [ContactSuggestion {
             name: Some("Ölaf".into()),
+            name_match: None,
             address: "mixed@case.test".into(),
             contact_id: None,
             group_id: None,
@@ -454,4 +455,132 @@ fn scoped_contacts_do_not_use_other_account_names_sent_rank_or_own_address_exclu
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn matches_chinese_contacts_and_groups_by_pinyin_initials_full_pinyin_and_polyphones() {
+    let mut f = setup();
+    // History contacts with pure-numeric / unrelated email addresses so only name Pinyin can match.
+    f.put_at(
+        0,
+        "INBOX",
+        &[
+            from("778899@qq.com", Some("É张三"), hours(1)),
+            from("837492@qq.com", Some("单雄信"), hours(2)),
+            from("998877@qq.com", Some("吕布"), hours(3)),
+            from("556677@qq.com", Some("王晓明"), hours(4)),
+            from("13800138000@163.com", Some("张三"), hours(5)),
+            from("665544@qq.com", Some("张-三É郑"), hours(6)),
+        ],
+    );
+
+    // Saved contact & group with unrelated email address.
+    let saved = f
+        .service
+        .upsert_contact(crate::contacts::UpsertContactInput {
+            id: None,
+            display_name: "曾国藩".into(),
+            emails: vec![crate::contacts::ContactEmailInput {
+                address: "10086@corp.test".into(),
+                label: "work".into(),
+                is_primary: true,
+            }],
+            company: "华东采购部".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    f.service
+        .upsert_contact_group(crate::contacts::UpsertContactGroupInput {
+            id: None,
+            name: "华东采购".into(),
+            member_contact_ids: Some(vec![saved.id.clone()]),
+        })
+        .unwrap();
+
+    // Pinyin initials, full pinyin, prefix pinyin, and mixed CJK+pinyin via SQLite prefilter.
+    let zs = suggest(&f, "zs");
+    assert_eq!(
+        addresses(&zs),
+        ["665544@qq.com", "13800138000@163.com", "778899@qq.com"]
+    );
+    assert_eq!(zs[0].name_match, Some([0, 3]));
+    assert_eq!(zs[1].name_match, Some([0, 2]));
+    assert_eq!(zs[2].name_match, Some([1, 3]));
+
+    let zhangsan = suggest(&f, "zhangsan");
+    assert_eq!(
+        addresses(&zhangsan),
+        ["665544@qq.com", "13800138000@163.com", "778899@qq.com"]
+    );
+    assert_eq!(zhangsan[1].name_match, Some([0, 2]));
+
+    let zhangs = suggest(&f, "zhangs");
+    assert_eq!(
+        addresses(&zhangs),
+        ["665544@qq.com", "13800138000@163.com", "778899@qq.com"]
+    );
+    assert_eq!(zhangs[1].name_match, Some([0, 2]));
+
+    let mixed_cjk = suggest(&f, "张s");
+    assert_eq!(
+        addresses(&mixed_cjk),
+        ["665544@qq.com", "13800138000@163.com", "778899@qq.com"]
+    );
+    assert_eq!(mixed_cjk[1].name_match, Some([0, 2]));
+
+    // CandidateFilter::Contains path (non-ASCII cased char + ASCII pinyin).
+    let contains_path = suggest(&f, "ézs");
+    assert_eq!(addresses(&contains_path), ["778899@qq.com"]);
+    assert_eq!(contains_path[0].name_match, Some([0, 3]));
+
+    // CandidateFilter::Contains where longest caseless run ("张三") has no ASCII
+    // letters, yet the full query ("张三Éz") still activates Han Pinyin matching.
+    let contains_han_run = suggest(&f, "张三Éz");
+    assert_eq!(addresses(&contains_han_run), ["665544@qq.com"]);
+    assert_eq!(contains_han_run[0].name_match, Some([0, 5]));
+
+    // Mid-name match span on "王晓明".
+    let xm = suggest(&f, "xm");
+    assert_eq!(addresses(&xm), ["556677@qq.com"]);
+    assert_eq!(xm[0].name_match, Some([1, 3]));
+
+    // Polyphone surname: 单 (shan / dan) and 曾 (zeng / ceng).
+    for q in ["sxx", "shanxx", "dxx"] {
+        let hit = suggest(&f, q);
+        assert_eq!(addresses(&hit), ["837492@qq.com"], "{q}");
+        assert_eq!(hit[0].name_match, Some([0, 3]), "{q}");
+    }
+    for q in ["zgf", "zenggf", "cgf"] {
+        let hit = suggest(&f, q);
+        assert_eq!(addresses(&hit), ["10086@corp.test"], "{q}");
+        assert_eq!(hit[0].name_match, Some([0, 3]), "{q}");
+    }
+
+    // ü mapped to both v and u.
+    for q in ["lb", "lvbu", "lubu"] {
+        let hit = suggest(&f, q);
+        assert_eq!(addresses(&hit), ["998877@qq.com"], "{q}");
+        assert_eq!(hit[0].name_match, Some([0, 2]), "{q}");
+    }
+
+    // Group + company match in suggest_contacts_with_options(include_groups = true).
+    let with_groups = f
+        .service
+        .suggest_contacts_with_options("hdcg", None, true, None)
+        .unwrap();
+    assert_eq!(with_groups.len(), 2);
+    assert_eq!(with_groups[0].name.as_deref(), Some("华东采购"));
+    assert_eq!(with_groups[0].name_match, Some([0, 4]));
+    assert!(with_groups[0].group_id.is_some());
+    // Second match hit saved contact via company "华东采购部", so display_name "曾国藩" has name_match: None.
+    assert_eq!(with_groups[1].address, "10086@corp.test");
+    assert_eq!(with_groups[1].name_match, None);
+
+    // list_collected_contacts also matches via Pinyin initials.
+    let collected = f
+        .service
+        .list_collected_contacts(Some("lvbu"), None)
+        .unwrap();
+    assert_eq!(collected.len(), 1);
+    assert_eq!(collected[0].address, "998877@qq.com");
 }

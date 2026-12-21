@@ -1059,6 +1059,10 @@ pub struct SenderRulesSnapshot {
 pub struct ContactSuggestion {
     /// Display name: saved contact display name, group name, or newest mail display name.
     pub name: Option<String>,
+    /// UTF-16 `[start, end)` code-unit span in `name` matched by the query, when `name` matched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name_match: Option<[u32; 2]>,
     /// ASCII-lowercased address (empty for contact-group suggestions).
     pub address: String,
     /// Saved contact ID when backed by a formal contact.

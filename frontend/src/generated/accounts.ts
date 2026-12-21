@@ -701,6 +701,10 @@ export type ContactSuggestion = {
  */
 name: string | null,
 /**
+ * UTF-16 `[start, end)` code-unit span in `name` matched by the query, when `name` matched.
+ */
+nameMatch?: [number, number],
+/**
  * ASCII-lowercased address (empty for contact-group suggestions).
  */
 address: string,

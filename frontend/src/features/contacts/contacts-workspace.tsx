@@ -38,6 +38,7 @@ import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { supports } from '@/lib/host/capabilities'
 import type { MailxClient } from '@/lib/mailx-client'
+import { matchesTextOrPinyinInitials } from '@/lib/pinyin-match'
 import { contactKeys } from '@/lib/query-client'
 import { ContactCardEditor, type ContactEditorInitial } from './contact-card-editor'
 import { CollectedDetailPane, ContactDetailPane } from './contact-detail-pane'
@@ -505,13 +506,13 @@ export function ContactsWorkspace({
       if (session.tab === 'starred' && !contact.isStarred) return false
       if (session.activeGroupId && !contact.groupIds.includes(session.activeGroupId)) return false
       if (!normalizedQuery) return true
-      return contact.displayName.toLowerCase().includes(normalizedQuery)
-        || contact.company.toLowerCase().includes(normalizedQuery)
-        || contact.title.toLowerCase().includes(normalizedQuery)
+      return matchesTextOrPinyinInitials(contact.displayName, normalizedQuery)
+        || matchesTextOrPinyinInitials(contact.company, normalizedQuery)
+        || matchesTextOrPinyinInitials(contact.title, normalizedQuery)
         || contact.phone.toLowerCase().includes(normalizedQuery)
-        || contact.notes.toLowerCase().includes(normalizedQuery)
+        || matchesTextOrPinyinInitials(contact.notes, normalizedQuery)
         || contact.emails.some((email) => email.address.toLowerCase().includes(normalizedQuery))
-        || contact.groupIds.some((gid) => (groupNameById.get(gid) ?? '').toLowerCase().includes(normalizedQuery))
+        || contact.groupIds.some((gid) => matchesTextOrPinyinInitials(groupNameById.get(gid) ?? '', normalizedQuery))
     })
   }, [contacts, session.tab, session.activeGroupId, normalizedQuery, groupNameById])
 
