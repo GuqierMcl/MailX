@@ -699,6 +699,11 @@ impl BodyManager {
             match wait_for_body(waiter).await {
                 FlightOutcome::Ready if joined && mode == ReadMode::Full => continue,
                 FlightOutcome::Ready => break,
+                FlightOutcome::PreservedFailure(BodyFailureCode::TooLarge)
+                    if joined && mode == ReadMode::Foreground =>
+                {
+                    continue;
+                }
                 FlightOutcome::RecordedFailure(_) | FlightOutcome::PreservedFailure(_)
                     if mode == ReadMode::Full =>
                 {
@@ -914,7 +919,7 @@ impl BodyManager {
         &self,
         email_id: String,
         part_index: usize,
-        sink: &mut (dyn FnMut(&[u8]) -> Result<(), AppError> + Send),
+        sink: &mut dyn crate::app::AttachmentSink,
     ) -> Result<bool, AppError> {
         let Some(read) = self
             .prepare_deferred_attachment(email_id, part_index)
@@ -922,42 +927,42 @@ impl BodyManager {
         else {
             return Ok(false);
         };
-        let Some(mut decoder) = render::DeferredSectionDecoder::for_deferred(&read.deferred) else {
+        if render::DeferredSectionDecoder::for_deferred(&read.deferred).is_none() {
             return Ok(false);
-        };
+        }
         let mut attempt = 1u32;
-        let mut sink_error: Option<AppError> = None;
         loop {
+            let mut emitted_to_sink = false;
             let error = match connect(&self.shared, &read.plan).await {
                 Ok(mut session) => {
-                    let outcome = {
-                        let mut feed = |chunk: &[u8]| -> Result<(), AppError> {
-                            match decoder.push(chunk, &mut *sink) {
-                                Ok(()) => Ok(()),
-                                Err(error) => {
-                                    sink_error = Some(error);
-                                    Err(AppError::new(ErrorCode::Internal))
-                                }
-                            }
-                        };
-                        read_deferred_section_streaming(&mut session, &read, &mut feed).await
+                    let decoder = render::DeferredSectionDecoder::for_deferred(&read.deferred)
+                        .expect("streamable deferred attachment checked above");
+                    let mut decoding = DecodingAttachmentSink {
+                        decoder,
+                        sink,
+                        decoded: Vec::new(),
+                        emitted: false,
                     };
+                    let outcome =
+                        read_deferred_section_streaming(&mut session, &read, &mut decoding).await;
+                    emitted_to_sink = decoding.emitted;
                     match outcome {
                         Ok(()) => {
-                            return match decoder.finish(&mut *sink) {
-                                Ok(()) => Ok(true),
-                                Err(error) => Err(error),
-                            };
+                            decoding.decoder.finish_into(&mut decoding.decoded);
+                            if !decoding.decoded.is_empty() {
+                                decoding.sink.on_chunk(&decoding.decoded).await?;
+                            }
+                            return Ok(true);
                         }
-                        Err(error) => error,
+                        Err(imap::SectionStreamError::Sink(error)) => return Err(error),
+                        Err(imap::SectionStreamError::Imap(error)) => error,
                     }
                 }
                 Err(error) => error,
             };
-            if let Some(error) = sink_error.take() {
-                return Err(error);
-            }
-            if attempt >= MAX_BODY_FETCH_ATTEMPTS || !retryable(&error) {
+            // Never retry after any decoded bytes have reached an un-rewindable sink:
+            // restarting from byte 0 would concatenate a duplicate copy and corrupt the output.
+            if emitted_to_sink || attempt >= MAX_BODY_FETCH_ATTEMPTS || !retryable(&error) {
                 return Err(body_failure_error(imap_failure(error)));
             }
             retry_pause(attempt, Uuid::new_v4()).await;
@@ -1976,17 +1981,13 @@ async fn run(
         };
     }
     // A message above the whole-message bound cannot be downloaded in one
-    // piece. A complete download (`force_full`) stops here, while the reading
-    // path keeps going: IMAP reads it through its BODYSTRUCTURE partial plan,
-    // and the complete fallback refuses the oversize size before any transfer.
-    // EWS and Graph only return the complete MIME, so they still stop below.
+    // piece. Resolve the backend first so EWS/Graph record permanent `tooLarge`
+    // immediately while IMAP can still read via BODYSTRUCTURE partial plans
+    // (and full/offline requests skip without poisoning unread `missing` rows).
     let oversize = token
         .identity
         .size
         .is_some_and(|size| size > MAX_MESSAGE_BYTES as u64);
-    if oversize && token.force_full {
-        return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics).await;
-    }
     enum DirectReadPlan {
         Ews(
             crate::accounts::sync_plan::EwsPlan,
@@ -2090,6 +2091,38 @@ async fn run(
             return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
         }
         Ok(DirectReadPlan::Imap) => {
+            if oversize && token.force_full {
+                if token.preserve_ready_cache {
+                    return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics)
+                        .await;
+                }
+                // An unopened oversize IMAP message cannot be downloaded whole,
+                // but foreground reading can still try BODYSTRUCTURE partial
+                // reading: reset `body_state` back to `missing` (and mark
+                // `offline_failure` for background offline queues) instead of
+                // poisoning `body_state = 'failed'`.
+                let is_offline = token.offline;
+                let reset = store(&shared, &token, move |service, identity| {
+                    let changed = if is_offline {
+                        service.body_reset_with_offline_skip(identity, BodyFailureCode::TooLarge)?
+                    } else {
+                        service.body_reset(identity)?
+                    };
+                    if changed { Ok(()) } else { Err(stale()) }
+                })
+                .await;
+                return match reset {
+                    Ok(()) => {
+                        metrics.emit(
+                            &shared,
+                            BodyFetchOutcome::Failed,
+                            Some(BodyFailureCode::TooLarge),
+                        );
+                        FlightOutcome::PreservedFailure(BodyFailureCode::TooLarge)
+                    }
+                    Err(error) => FlightOutcome::Err(error),
+                };
+            }
             let plan = match store(&shared, &token, |service, identity| {
                 Ok(service.sync_plan(&identity.account_id))
             })
@@ -2784,21 +2817,50 @@ struct DeferredAttachmentRead {
     plan: crate::accounts::sync_plan::SyncPlan,
 }
 
+struct DecodingAttachmentSink<'a> {
+    decoder: render::DeferredSectionDecoder,
+    sink: &'a mut dyn crate::app::AttachmentSink,
+    decoded: Vec<u8>,
+    emitted: bool,
+}
+
+impl crate::app::AttachmentSink for DecodingAttachmentSink<'_> {
+    fn on_chunk<'a>(
+        &'a mut self,
+        chunk: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            self.decoder.decode_chunk(chunk, &mut self.decoded)?;
+            if !self.decoded.is_empty() {
+                self.emitted = true;
+                self.sink.on_chunk(&self.decoded).await?;
+            }
+            Ok(())
+        })
+    }
+}
+
 async fn read_deferred_section_streaming(
     session: &mut imap::Session,
     read: &DeferredAttachmentRead,
-    feed: &mut (dyn FnMut(&[u8]) -> Result<(), AppError> + Send),
-) -> Result<(), ImapError> {
-    let mailbox = session.examine(&read.identity.remote_name).await?;
+    sink: &mut dyn crate::app::AttachmentSink,
+) -> Result<(), imap::SectionStreamError> {
+    let mailbox = session
+        .examine(&read.identity.remote_name)
+        .await
+        .map_err(imap::SectionStreamError::Imap)?;
     if mailbox.uid_validity != read.identity.uid_validity {
-        return Err(ImapError::Protocol("folder generation changed".into()));
+        return Err(imap::SectionStreamError::Imap(ImapError::Protocol(
+            "folder generation changed".into(),
+        )));
     }
     session
         .fetch_section_streaming(
             read.identity.uid,
             &read.deferred.section,
             read.deferred.size,
-            feed,
+            sink,
         )
         .await
 }

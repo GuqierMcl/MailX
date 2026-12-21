@@ -6,7 +6,7 @@ import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
-import { isGraphAccount, isImapAccount } from '@/features/accounts/account-status'
+import { isGraphAccount } from '@/features/accounts/account-status'
 import type { BodyDownloadQueue } from './body-download-queue'
 
 export function bodyFailureMessage(code: BodyFailureCode): string {
@@ -62,17 +62,8 @@ function recordBodyAttempt(attempts: Map<string, number>, flight: string, now: n
   attempts.set(flight, now)
 }
 
-/**
- * `partialRead` marks an account that can still read a message above the
- * whole-message bound (IMAP's BODYSTRUCTURE partial plan). Its `tooLarge`
- * failure is therefore worth another on-demand attempt.
- */
-export function isRetryableBodyFailure(
-  failure: BodyFailureCode | null | undefined,
-  partialRead = false,
-) {
-  return failure == null || failure === 'network' || failure === 'protocol' || failure === 'storage' ||
-    (partialRead && failure === 'tooLarge')
+export function isRetryableBodyFailure(failure: BodyFailureCode | null | undefined) {
+  return failure == null || failure === 'network' || failure === 'protocol' || failure === 'storage'
 }
 
 // The prefix still supports invalidating email(id); the suffix prevents an old
@@ -197,19 +188,13 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   }, [attempts, detail.data, identity, pending, flightKey, key, mutate])
   useEffect(() => {
     const state = detail.data?.summary.bodyState
-    const partialRead = isImapAccount(
-      accounts.find((item) => item.id === detail.data?.summary.accountId),
-    )
-    const retryableFailure = state === 'failed' &&
-      isRetryableBodyFailure(detail.data?.bodyFailure, partialRead)
-    // A failed `tooLarge` body on IMAP is still readable, even though it has
-    // no complete offline copy (`bodyUnavailable`).
-    const canAutoDownload = detail.data?.summary.offlineState !== 'bodyUnavailable' || retryableFailure
+    const canAutoDownload = detail.data?.summary.offlineState !== 'bodyUnavailable'
     const lastAttemptAt = attempts.get(flightKey)
     const cooledDown = lastAttemptAt === undefined || Date.now() - lastAttemptAt >= BODY_AUTO_RETRY_COOLDOWN_MS
+    const retryableFailure = state === 'failed' && isRetryableBodyFailure(detail.data?.bodyFailure)
     if (canAutoDownload && !pending && cooledDown &&
       (state === 'missing' || state === 'fetching' || retryableFailure)) download()
-  }, [accounts, attempts, detail.data, pending, flightKey, download])
+  }, [attempts, detail.data, pending, flightKey, download])
 
   // Reading a message hints that one next to it comes next. The core opens a
   // mail connection ahead of time only when a neighbour still needs its body
@@ -259,7 +244,6 @@ export function useConversationCardBody({
   queue,
   enabled,
   priority,
-  accounts = [],
 }: {
   client: MailxClient
   message: Pick<EmailSummary, 'id' | 'accountId'>
@@ -267,8 +251,6 @@ export function useConversationCardBody({
   queue: BodyDownloadQueue
   enabled: boolean
   priority: number
-  /** Accounts in scope, so an IMAP `tooLarge` failure can still retry. */
-  accounts?: readonly Account[]
 }) {
   const queryClient = useQueryClient()
   const key = useMemo(() => [...mailKeys.email(message.id), identity] as const, [message.id, identity])
@@ -383,19 +365,15 @@ export function useConversationCardBody({
   useEffect(() => {
     if (!enabled) return
     const state = detail.data?.summary.bodyState
-    const partialRead = isImapAccount(accounts.find((item) => item.id === message.accountId))
-    const retryableFailure = state === 'failed' &&
-      isRetryableBodyFailure(detail.data?.bodyFailure, partialRead)
-    // A failed `tooLarge` body on IMAP is still readable, even though it has
-    // no complete offline copy (`bodyUnavailable`).
-    const canAutoDownload = detail.data?.summary.offlineState !== 'bodyUnavailable' || retryableFailure
+    const canAutoDownload = detail.data?.summary.offlineState !== 'bodyUnavailable'
     const lastAttemptAt = attempts.get(flightId)
     const cooledDown = lastAttemptAt === undefined || Date.now() - lastAttemptAt >= BODY_AUTO_RETRY_COOLDOWN_MS
+    const retryableFailure = state === 'failed' && isRetryableBodyFailure(detail.data?.bodyFailure)
     if (canAutoDownload && !pending && cooledDown &&
       (state === 'missing' || state === 'fetching' || retryableFailure)) {
       download()
     }
-  }, [accounts, attempts, enabled, detail.data, message.accountId, pending, flightId, download])
+  }, [attempts, enabled, detail.data, pending, flightId, download])
 
   return { detail, email: detail.data ?? null, pending, refetching, reloadVersion, download, refetch }
 }

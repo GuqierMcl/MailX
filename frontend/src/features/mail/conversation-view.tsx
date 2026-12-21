@@ -1094,7 +1094,6 @@ function ExpandedCard({
     queue: downloadQueue,
     enabled: bodyMounted && !isActive,
     priority: inViewport ? 1 : 0,
-    accounts,
   })
   const email = (isActive && activeBody?.email?.summary.id === message.id ? activeBody.email : null) ?? cardBody.email
   const detailLoading = isActive ? Boolean(activeBody?.loading) : cardBody.detail.isPending

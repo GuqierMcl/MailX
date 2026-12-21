@@ -354,12 +354,12 @@ impl Session {
         let guard = self.body_guard.clone().ok_or_else(protocol)?;
         self.body_tag = self.body_tag.wrapping_add(1).max(1);
         let tag = format!("MAILXB{}", self.body_tag);
-        guard.reset_budget();
-        self.body_poisoned = true;
         let limits = Limits {
             payload: crate::mail::render::MAX_ATTACHMENT_SECTION_BYTES,
             ..Limits::default()
         };
+        guard.reset_budget_with_payload_limit(limits.payload);
+        self.body_poisoned = true;
         let result = timeout(
             body_timeout(size_hint),
             fetch_sections(
@@ -375,6 +375,7 @@ impl Session {
         let checked = guard.check(result);
         if matches!(checked, Ok(_) | Err(ImapError::Rejected)) && guard.is_clean() {
             self.body_poisoned = false;
+            guard.reset_budget();
         }
         checked.map(|sections| sections.and_then(|mut parts| parts.remove(section)))
     }
@@ -386,34 +387,53 @@ impl Session {
         uid: u32,
         section: &str,
         size_hint: Option<u64>,
-        sink: &mut (dyn FnMut(&[u8]) -> Result<(), crate::AppError> + Send),
-    ) -> Result<(), ImapError> {
+        sink: &mut dyn crate::app::AttachmentSink,
+    ) -> Result<(), SectionStreamError> {
         if !self.is_body_reusable() || uid == 0 {
-            return Err(protocol());
+            return Err(SectionStreamError::Imap(protocol()));
         }
-        let guard = self.body_guard.clone().ok_or_else(protocol)?;
+        let guard = self
+            .body_guard
+            .clone()
+            .ok_or_else(|| SectionStreamError::Imap(protocol()))?;
         self.body_tag = self.body_tag.wrapping_add(1).max(1);
         let tag = format!("MAILXB{}", self.body_tag);
-        guard.reset_budget();
-        self.body_poisoned = true;
-        // The sink bounds what it accepts: the payload is never buffered, so
-        // no payload budget applies beyond integer safety.
         let limits = Limits {
-            payload: usize::MAX,
+            payload: usize::try_from(crate::mail::render::MAX_STREAMED_ATTACHMENT_SECTION_BYTES)
+                .unwrap_or(usize::MAX),
             ..Limits::default()
         };
+        guard.reset_budget_with_payload_limit(limits.payload);
+        self.body_poisoned = true;
         let result = timeout(
             body_timeout(size_hint),
             fetch_section_streaming(self.inner.get_mut(), &tag, uid, section, limits, sink),
         )
         .await
-        .map_err(|_| ImapError::Timeout)?;
-        let checked = guard.check(result);
-        if matches!(checked, Ok(_) | Err(ImapError::Rejected)) && guard.is_clean() {
-            self.body_poisoned = false;
+        .map_err(|_| SectionStreamError::Imap(ImapError::Timeout))?;
+        match result {
+            Err(SectionStreamError::Sink(error)) => Err(SectionStreamError::Sink(error)),
+            outcome => {
+                let imap_result = match outcome {
+                    Ok(()) => Ok(()),
+                    Err(SectionStreamError::Imap(error)) => Err(error),
+                    Err(SectionStreamError::Sink(_)) => unreachable!(),
+                };
+                let checked = guard.check(imap_result);
+                if matches!(checked, Ok(_) | Err(ImapError::Rejected)) && guard.is_clean() {
+                    self.body_poisoned = false;
+                    guard.reset_budget();
+                }
+                checked.map_err(SectionStreamError::Imap)
+            }
         }
-        checked
     }
+}
+
+#[derive(Debug)]
+pub(crate) enum SectionStreamError {
+    Imap(ImapError),
+    Sink(crate::AppError),
 }
 
 pub(crate) trait BodyProgress: Send {
@@ -867,66 +887,75 @@ async fn fetch_section_streaming<S>(
     uid: u32,
     section: &str,
     limits: Limits,
-    sink: &mut (dyn FnMut(&[u8]) -> Result<(), crate::AppError> + Send),
-) -> Result<(), ImapError>
+    sink: &mut dyn crate::app::AttachmentSink,
+) -> Result<(), SectionStreamError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     stream
         .write_all(format!("{tag} UID FETCH {uid} (UID BODY.PEEK[{section}])\r\n").as_bytes())
         .await
-        .map_err(|_| network())?;
-    stream.flush().await.map_err(|_| network())?;
+        .map_err(|_| SectionStreamError::Imap(network()))?;
+    stream
+        .flush()
+        .await
+        .map_err(|_| SectionStreamError::Imap(network()))?;
     let mut reader = BufReader::with_capacity(READ_CHUNK, stream);
     let mut budget = Budget::default();
     let mut nesting = 0usize;
     let mut chunk = [0u8; READ_CHUNK];
     let mut delivered = false;
     loop {
-        let line = read_line(&mut reader, &mut budget, limits).await?;
-        if let Some(length) = literal_length(&line, &mut nesting)? {
+        let line = read_line(&mut reader, &mut budget, limits)
+            .await
+            .map_err(SectionStreamError::Imap)?;
+        if let Some(length) =
+            literal_length(&line, &mut nesting).map_err(SectionStreamError::Imap)?
+        {
             if delivered {
-                return Err(protocol());
+                return Err(SectionStreamError::Imap(protocol()));
             }
             // Only the requested section may carry the payload: validate the
             // response head before a single byte reaches the sink.
-            probe_section_literal(&line, tag, uid, section)?;
+            probe_section_literal(&line, tag, uid, section).map_err(SectionStreamError::Imap)?;
             budget.declared = budget
                 .declared
                 .checked_add(length)
                 .filter(|value| *value <= limits.payload)
-                .ok_or(ImapError::TooLarge)?;
+                .ok_or(SectionStreamError::Imap(ImapError::TooLarge))?;
             let mut remaining = length;
             while remaining > 0 {
                 let requested = remaining.min(chunk.len());
                 let received = reader
                     .read(&mut chunk[..requested])
                     .await
-                    .map_err(|_| network())?;
+                    .map_err(|_| SectionStreamError::Imap(network()))?;
                 if received == 0 {
-                    return Err(protocol());
+                    return Err(SectionStreamError::Imap(protocol()));
                 }
                 budget.received = budget
                     .received
                     .checked_add(received)
                     .filter(|value| *value <= limits.payload)
-                    .ok_or(ImapError::TooLarge)?;
-                sink(&chunk[..received]).map_err(|_| protocol())?;
+                    .ok_or(SectionStreamError::Imap(ImapError::TooLarge))?;
+                sink.on_chunk(&chunk[..received])
+                    .await
+                    .map_err(SectionStreamError::Sink)?;
                 remaining -= received;
             }
             delivered = true;
             continue;
         }
         if line.starts_with(tag.as_bytes()) && line.get(tag.len()) == Some(&b' ') {
-            return match classify_sections(&line, tag, uid)? {
+            return match classify_sections(&line, tag, uid).map_err(SectionStreamError::Imap)? {
                 SectionReply::Complete if delivered => Ok(()),
-                _ => Err(protocol()),
+                _ => Err(SectionStreamError::Imap(protocol())),
             };
         }
         if line.starts_with(b"* ") {
-            match classify_sections(&line, tag, uid)? {
+            match classify_sections(&line, tag, uid).map_err(SectionStreamError::Imap)? {
                 SectionReply::Unsolicited => {}
-                _ => return Err(protocol()),
+                _ => return Err(SectionStreamError::Imap(protocol())),
             }
         }
         // Anything else is the tail of the FETCH response just streamed (for

@@ -3,7 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Account, EmailDetail, Folder } from '@/generated/accounts'
-import { exampleAccount, exampleEwsAccount, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
+import { exampleAccount, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { createQueryClient, mailKeys } from '@/lib/query-client'
 import type { MailxClient } from '@/lib/mailx-client'
 import { clearRemovedAccount } from './account-removal'
@@ -209,7 +209,7 @@ describe('on-demand body queries', () => {
     clock.mockRestore()
   })
 
-  it.each(['providerPolicy', 'authentication', 'corrupt'] as const)('does not automatically retry %s after cooldown', async (bodyFailure) => {
+  it.each(['providerPolicy', 'authentication', 'tooLarge', 'corrupt'] as const)('does not automatically retry %s after cooldown', async (bodyFailure) => {
     const { client, wrapper } = setup()
     let now = 5_000
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
@@ -217,55 +217,6 @@ describe('on-demand body queries', () => {
       client.fetchBody.mockResolvedValue({ ...mail(), summary: { ...mail().summary, bodyState: 'failed' }, bodyFailure })
       const { result, rerender } = renderHook(({ id }) => useEmailBody(client, { id, accountId: account.id }, [account], { [account.id]: state }), { wrapper, initialProps: { id: 'one' } })
       await waitFor(() => expect(result.current.email?.bodyFailure).toBe(bodyFailure))
-      now += BODY_AUTO_RETRY_COOLDOWN_MS
-      rerender({ id: 'two' })
-      rerender({ id: 'one' })
-      await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('failed'))
-      expect(client.fetchBody).toHaveBeenCalledTimes(1)
-    } finally {
-      clock.mockRestore()
-    }
-  })
-
-  it('retries a tooLarge body on IMAP, where an oversize message is still readable through the partial plan', async () => {
-    const { client, wrapper } = setup()
-    let now = 5_000
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
-    try {
-      const tooLarge: EmailDetail = {
-        ...mail('one', false),
-        summary: { ...mail('one', false).summary, bodyState: 'failed', offlineState: 'bodyUnavailable' },
-        bodyFailure: 'tooLarge',
-      }
-      client.fetchBody
-        .mockResolvedValueOnce(tooLarge)
-        .mockResolvedValue(mail('one', true))
-      const { result, rerender } = renderHook(({ id }) => useEmailBody(client, { id, accountId: account.id }, [account], { [account.id]: state }), { wrapper, initialProps: { id: 'one' } })
-      await waitFor(() => expect(result.current.email?.bodyFailure).toBe('tooLarge'))
-      expect(client.fetchBody).toHaveBeenCalledTimes(1)
-      now += BODY_AUTO_RETRY_COOLDOWN_MS
-      rerender({ id: 'two' })
-      rerender({ id: 'one' })
-      await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('ready'))
-      expect(client.fetchBody).toHaveBeenCalledTimes(2)
-    } finally {
-      clock.mockRestore()
-    }
-  })
-
-  it('does not automatically retry a tooLarge body on EWS, which only downloads the complete MIME', async () => {
-    const ews = exampleEwsAccount(account)
-    const { client, wrapper } = setup()
-    let now = 5_000
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
-    try {
-      client.fetchBody.mockResolvedValue({
-        ...mail(),
-        summary: { ...mail().summary, bodyState: 'failed', offlineState: 'bodyUnavailable' },
-        bodyFailure: 'tooLarge',
-      })
-      const { result, rerender } = renderHook(({ id }) => useEmailBody(client, { id, accountId: ews.id }, [ews], { [ews.id]: state }), { wrapper, initialProps: { id: 'one' } })
-      await waitFor(() => expect(result.current.email?.bodyFailure).toBe('tooLarge'))
       now += BODY_AUTO_RETRY_COOLDOWN_MS
       rerender({ id: 'two' })
       rerender({ id: 'one' })

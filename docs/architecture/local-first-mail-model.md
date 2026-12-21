@@ -255,7 +255,7 @@ needs_server = capabilities.supports_server_delete
 
 | 类别 | 对应 `BodyFailureCode` 数据库值 | 说明 |
 | --- | --- | --- |
-| 永久失败（不重试） | `tooLarge`、`corrupt`（Phase 2 新增） | 超出 `MAX_MESSAGE_BYTES` 或本地 `authoritative` 原文损坏；IMAP 的 `tooLarge` 例外，打开时仍尝试 `BODYSTRUCTURE` 局部读取 |
+| 永久失败（不重试） | `tooLarge`、`corrupt`（Phase 2 新增） | 超出 `MAX_MESSAGE_BYTES`（IMAP 在落入 `tooLarge` 前会先尝试 `BODYSTRUCTURE` 局部读取）或本地 `authoritative` 原文损坏 |
 | 代际失效（不重试） | `stale` | 旧代际行失效（MCP 仍映射 `NotFound`），不应在旧行上重试 |
 | 瞬时失败（可重试） | `network`、`authentication`、`providerPolicy`、`protocol`、`storage` | 联网或凭据/服务端恢复后允许按需重试 |
 

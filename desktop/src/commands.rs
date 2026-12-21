@@ -1446,6 +1446,62 @@ pub(crate) async fn attachments_open(
     Ok(respond(result))
 }
 
+struct ChannelAttachmentSink {
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+}
+
+impl mailx_core::AttachmentSink for ChannelAttachmentSink {
+    fn on_chunk<'a>(
+        &'a mut self,
+        chunk: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'a>>
+    {
+        let owned = chunk.to_vec();
+        Box::pin(async move {
+            self.tx
+                .send(owned)
+                .await
+                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))
+        })
+    }
+}
+
+/// Streams one attachment into `temp` on a dedicated blocking disk writer task
+/// with bounded backpressure, returning the populated `StreamTempFile` ready
+/// for atomic commit.
+async fn stream_attachment_to_temp(
+    core: mailx_core::MailxCore,
+    email_id: String,
+    attachment_id: String,
+    temp: crate::attachment_save::StreamTempFile,
+) -> Result<crate::attachment_save::StreamTempFile, AppError> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+    let writer_task = tauri::async_runtime::spawn_blocking(move || {
+        let mut temp = temp;
+        while let Some(chunk) = rx.blocking_recv() {
+            temp.write_chunk(&chunk)?;
+        }
+        Ok::<_, AppError>(temp)
+    });
+    let mut sink = ChannelAttachmentSink { tx };
+    let streamed = core
+        .attachment_content_streaming(email_id, attachment_id, &mut sink)
+        .await;
+    drop(sink);
+    let written = writer_task
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    match (streamed, written) {
+        (Ok(_), Ok(temp)) => Ok(temp),
+        // Preserve a disk write error (e.g. ENOSPC) when the channel closed because the writer failed.
+        (_, Err(err)) => Err(err),
+        (Err(err), Ok(temp)) => {
+            drop(temp);
+            Err(err)
+        }
+    }
+}
+
 /// Streams one attachment into a temporary file in `directory` and commits it
 /// under `name`, numbering collisions without overwriting anything.
 async fn write_attachment_unique(
@@ -1461,28 +1517,10 @@ async fn write_attachment_unique(
     })
     .await
     .map_err(|_| AppError::new(ErrorCode::Internal))??;
-    let writer = std::sync::Arc::new(std::sync::Mutex::new(Some(temp)));
-    let sink_writer = writer.clone();
-    core.attachment_content_streaming(email_id, attachment_id, move |chunk| {
-        let mut guard = sink_writer
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-        guard
-            .as_mut()
-            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?
-            .write_chunk(chunk)
-    })
-    .await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let temp = writer
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?
-            .take()
-            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?;
-        temp.commit_unique(&directory, &name)
-    })
-    .await
-    .map_err(|_| AppError::new(ErrorCode::Internal))?
+    let temp = stream_attachment_to_temp(core, email_id, attachment_id, temp).await?;
+    tauri::async_runtime::spawn_blocking(move || temp.commit_unique(&directory, &name))
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
 }
 
 /// Writes one attachment to the destination the user picked in the save
@@ -1499,28 +1537,10 @@ async fn write_attachment_to(
     })
     .await
     .map_err(|_| AppError::new(ErrorCode::Internal))??;
-    let writer = std::sync::Arc::new(std::sync::Mutex::new(Some(temp)));
-    let sink_writer = writer.clone();
-    core.attachment_content_streaming(email_id, attachment_id, move |chunk| {
-        let mut guard = sink_writer
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-        guard
-            .as_mut()
-            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?
-            .write_chunk(chunk)
-    })
-    .await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let temp = writer
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?
-            .take()
-            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?;
-        temp.commit()
-    })
-    .await
-    .map_err(|_| AppError::new(ErrorCode::Internal))?
+    let temp = stream_attachment_to_temp(core, email_id, attachment_id, temp).await?;
+    tauri::async_runtime::spawn_blocking(move || temp.commit())
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
 }
 
 /// Saves one attachment or ZIP archive to either the host-configured default

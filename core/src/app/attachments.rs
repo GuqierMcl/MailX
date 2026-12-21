@@ -22,6 +22,25 @@ pub struct AttachmentFile {
     pub bytes: Vec<u8>,
 }
 
+/// Asynchronous destination for streamed attachment bytes.
+pub trait AttachmentSink: Send {
+    fn on_chunk<'a>(
+        &'a mut self,
+        chunk: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'a>>;
+}
+
+impl AttachmentSink for Vec<u8> {
+    fn on_chunk<'a>(
+        &'a mut self,
+        chunk: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'a>>
+    {
+        self.extend_from_slice(chunk);
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
 fn missing() -> AppError {
     AppError::new(ErrorCode::NotFound)
 }
@@ -157,7 +176,6 @@ impl MailxCore {
         .map_err(|_| AppError::new(ErrorCode::Internal))?
     }
 
-    /// Synchronous equivalent for the shared blocking tool layer.
     /// Streams one listed attachment to `sink` in chunks.
     ///
     /// A normal attachment is decoded from the local copy and handed over as
@@ -169,7 +187,7 @@ impl MailxCore {
         &self,
         email_id: String,
         attachment_id: String,
-        mut sink: impl FnMut(&[u8]) -> Result<(), AppError> + Send,
+        sink: &mut dyn AttachmentSink,
     ) -> Result<AttachmentInfo, AppError> {
         let index = part_index(&email_id, &attachment_id)?;
         let (identity, partial, blob, part) = {
@@ -185,42 +203,30 @@ impl MailxCore {
             let cannot_upgrade = identity
                 .size
                 .is_none_or(|size| size > render::MAX_MESSAGE_BYTES as u64);
-            if cannot_upgrade {
-                let deferred = {
-                    let service = self.read_accounts()?;
-                    let blobs = service.body_blobs();
-                    let raw = blobs.read(&blob).map_err(|_| missing())?;
-                    render::deferred_attachment(&raw, index)
-                };
-                if let Some(deferred) = deferred
-                    && let Some(mut decoder) =
-                        render::DeferredSectionDecoder::for_deferred(&deferred)
-                {
-                    let streamed = {
-                        let mut feed = |chunk: &[u8]| decoder.push(chunk, &mut sink);
-                        self.bodies
-                            .stream_deferred_attachment(email_id.clone(), index, &mut feed)
-                            .await?
-                    };
-                    if streamed {
-                        decoder.finish(&mut sink)?;
-                        let unchanged = self
-                            .read_accounts()?
-                            .body_stamp(&identity)?
-                            .is_some_and(|(current, _)| current == blob);
-                        if !unchanged {
-                            return Err(missing());
-                        }
-                        return Ok(info(&part));
-                    }
+            if cannot_upgrade
+                && self
+                    .bodies
+                    .stream_deferred_attachment(email_id.clone(), index, sink)
+                    .await?
+            {
+                let unchanged = self
+                    .read_accounts()?
+                    .body_stamp(&identity)?
+                    .is_some_and(|(current, _)| current == blob);
+                if !unchanged {
+                    return Err(missing());
                 }
+                return Ok(info(&part));
             }
         }
         let file = self.attachment_content(email_id, attachment_id).await?;
-        sink(&file.bytes)?;
+        if !file.bytes.is_empty() {
+            sink.on_chunk(&file.bytes).await?;
+        }
         Ok(file.info)
     }
 
+    /// Synchronous equivalent for the shared blocking tool layer.
     pub(crate) fn attachment_content_blocking(
         &self,
         email_id: &str,
@@ -368,5 +374,185 @@ mod tests {
             .err()
             .expect("disguised svg rejected");
         assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn attachment_content_streaming_decodes_deferred_binary_base64_once() {
+        use base64::Engine as _;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        const BINARY_PAYLOAD: &[u8] = b"%PDF-1.7\n\x93\x8c\x8b\x9e\x00\xff binary content";
+        const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+        const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <stream-bin@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+
+        let dir = TempDir::new().unwrap();
+        let core = MailxCore::open(
+            dir.path(),
+            std::sync::Arc::new(crate::secrets::test_support::MemorySecrets::default()),
+            tokio::runtime::Handle::current(),
+            std::sync::Arc::new(|_: &crate::events::CoreEvent| {}),
+        )
+        .unwrap();
+        let (connector, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        core.bodies.set_test_connector(connector);
+
+        let oversize = u32::try_from(render::MAX_MESSAGE_BYTES + 1).unwrap();
+        let email_id = {
+            let mut accounts = core.accounts().unwrap();
+            let account = crate::sync::bodies::tests::create_account(&mut accounts, "stream");
+            let (_, ids) =
+                crate::sync::bodies::tests::seed(&mut accounts, &account, &[Some(oversize)]);
+            ids[0].clone()
+        };
+
+        let login = crate::imap::ImapLogin {
+            host: "imap.example.test".into(),
+            port: 993,
+            tls: crate::accounts::types::TlsMode::Implicit,
+            username: "stream".into(),
+            credential: crate::imap::ProtocolCredential::Password(
+                crate::secrets::SecretValue::new("synthetic-password".into()),
+            ),
+            trusted_certificate: None,
+        };
+
+        // 1. Fetch oversize message through BODYSTRUCTURE partial plan.
+        let fetch_core = core.clone();
+        let fetch_id = email_id.clone();
+        let fetch_job = tokio::spawn(async move { fetch_core.bodies.fetch(fetch_id).await });
+        let req = tokio::time::timeout(std::time::Duration::from_secs(3), connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (client, server) = tokio::io::duplex(32 * 1024);
+        let structure = format!(
+            "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 14 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+        );
+        let peer = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+            for (verb, reply) in [
+                ("LOGIN", "{tag} OK\r\n"),
+                ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+                (
+                    "EXAMINE",
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+                ),
+            ] {
+                let mut line = String::new();
+                server.read_line(&mut line).await.unwrap();
+                assert!(line.contains(verb), "expected {verb}, got {line}");
+                let tag = line.split_ascii_whitespace().next().unwrap();
+                server
+                    .get_mut()
+                    .write_all(reply.replace("{tag}", tag).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let mut line = String::new();
+            server.read_line(&mut line).await.unwrap();
+            assert!(line.contains("(UID BODYSTRUCTURE)"), "got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(
+                    format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 1)\r\n{tag} OK\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+            line.clear();
+            server.read_line(&mut line).await.unwrap();
+            assert!(
+                line.contains("(UID BODY.PEEK[HEADER] BODY.PEEK[1])"),
+                "got {line}"
+            );
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            let mut reply =
+                format!("* 1 FETCH (UID 1 BODY[HEADER] {{{}}}\r\n", HEADER.len()).into_bytes();
+            reply.extend_from_slice(HEADER);
+            reply.extend_from_slice(
+                format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+            );
+            server.get_mut().write_all(&reply).await.unwrap();
+        });
+        let session = crate::imap::test_body_session(Box::new(client), &login)
+            .await
+            .unwrap();
+        assert!(req.send(Ok(session)).is_ok());
+        let detail = tokio::time::timeout(std::time::Duration::from_secs(3), fetch_job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        peer.await.unwrap();
+        let attachment = detail
+            .attachments
+            .iter()
+            .find(|a| a.filename == "big.pdf")
+            .expect("deferred pdf attachment");
+
+        // 2. Stream via MailxCore::attachment_content_streaming and confirm exact
+        // binary bytes arrive without double Base64 decoding.
+        let encoded = base64::engine::general_purpose::STANDARD.encode(BINARY_PAYLOAD);
+        let stream_core = core.clone();
+        let stream_email_id = email_id.clone();
+        let stream_att_id = attachment.id.clone();
+        let stream_job = tokio::spawn(async move {
+            let mut out = Vec::new();
+            let info = stream_core
+                .attachment_content_streaming(stream_email_id, stream_att_id, &mut out)
+                .await?;
+            Ok::<_, AppError>((info, out))
+        });
+        let req = tokio::time::timeout(std::time::Duration::from_secs(3), connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (client, server) = tokio::io::duplex(32 * 1024);
+        let peer = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+            for (verb, reply) in [
+                ("LOGIN", "{tag} OK\r\n"),
+                ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+                (
+                    "EXAMINE",
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+                ),
+            ] {
+                let mut line = String::new();
+                server.read_line(&mut line).await.unwrap();
+                assert!(line.contains(verb), "expected {verb}, got {line}");
+                let tag = line.split_ascii_whitespace().next().unwrap();
+                server
+                    .get_mut()
+                    .write_all(reply.replace("{tag}", tag).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let mut line = String::new();
+            server.read_line(&mut line).await.unwrap();
+            assert!(line.contains("(UID BODY.PEEK[2])"), "got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            let mut reply =
+                format!("* 1 FETCH (UID 1 BODY[2] {{{}}}\r\n", encoded.len()).into_bytes();
+            reply.extend_from_slice(encoded.as_bytes());
+            reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+            server.get_mut().write_all(&reply).await.unwrap();
+        });
+        let session = crate::imap::test_body_session(Box::new(client), &login)
+            .await
+            .unwrap();
+        assert!(req.send(Ok(session)).is_ok());
+        let (info, out) = tokio::time::timeout(std::time::Duration::from_secs(3), stream_job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        peer.await.unwrap();
+
+        assert_eq!(info.file_name, "big.pdf");
+        assert_eq!(out, BINARY_PAYLOAD);
     }
 }

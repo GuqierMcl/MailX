@@ -9,15 +9,6 @@ export function isGraphAccount(account: Account | null | undefined): boolean {
   return Boolean(account && 'backend' in account && account.backend === 'graph')
 }
 
-/**
- * True when the account reads mail over IMAP. IMAP keeps reading a message
- * above the whole-message bound through a BODYSTRUCTURE partial plan, so a
- * `tooLarge` body failure is not terminal for it.
- */
-export function isImapAccount(account: Account | null | undefined): boolean {
-  return Boolean(account && 'imap' in account)
-}
-
 /** Whether a saved credential or the route must be confirmed again before MailX uses it. */
 export function needsTrust(account: Account): boolean {
   if (account.authentication.kind === 'local') return false

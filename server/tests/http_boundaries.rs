@@ -1454,3 +1454,98 @@ async fn updater_check_stays_idle_when_update_checks_are_disabled() {
     assert_eq!(payload["data"]["phase"], "idle");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn emails_download_attachment_streams_bytes_without_blocking_runtime_panic() {
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    let harness = Harness::new();
+    let session = setup_admin(&harness).await;
+    let runtime = harness
+        .state
+        .tenants
+        .get_or_open(&session.user_id)
+        .await
+        .expect("tenant opens");
+    let eml_dir = tempfile::tempdir().expect("temp eml dir");
+    let eml_path = eml_dir.path().join("sample.eml");
+    std::fs::write(
+        &eml_path,
+        format!(
+            "From: sender@example.test\r\n\
+             To: admin@example.test\r\n\
+             Subject: Streaming attachment\r\n\
+             Message-ID: <stream-att@example.test>\r\n\
+             MIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=mix\r\n\r\n\
+             --mix\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\n\
+             hello\r\n\
+             --mix\r\n\
+             Content-Type: image/png\r\n\
+             Content-Disposition: attachment; filename=\"pixel.png\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n\
+             {PNG_B64}\r\n\
+             --mix--\r\n"
+        ),
+    )
+    .expect("write eml");
+
+    let (email_id, attachment_id) = tokio::task::spawn_blocking(move || {
+        let folder = runtime
+            .core
+            .create_local_folder("Attachments", None)
+            .expect("local folder creates");
+        runtime
+            .core
+            .import_local_messages(&folder.id, &[eml_path])
+            .expect("eml imports");
+        let page = runtime
+            .core
+            .list_emails(&mailx_core::mail::EmailListQuery {
+                folder_id: Some(folder.id),
+                ..mailx_core::mail::EmailListQuery::default()
+            })
+            .expect("list emails");
+        let email_id = page.items[0].id.clone();
+        let detail = runtime.core.get_email(&email_id).expect("email detail");
+        let attachment_id = detail.attachments[0].id.clone();
+        (email_id, attachment_id)
+    })
+    .await
+    .expect("setup succeeds");
+
+    let response = harness
+        .send(get(
+            &format!("/api/v1/emails/{email_id}/attachments/{attachment_id}/download"),
+            Some(&session),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let disposition = response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        disposition.contains("pixel.png"),
+        "expected filename in Content-Disposition, got {disposition}"
+    );
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("streamed body collects")
+        .to_bytes();
+    assert!(body.starts_with(PNG_HEADER));
+    assert_eq!(body.len(), 69);
+}

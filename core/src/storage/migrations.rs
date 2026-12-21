@@ -3848,12 +3848,13 @@ mod tests {
         }
 
         let started = std::time::Instant::now();
-        apply(&mut db, MIGRATIONS).unwrap();
+        apply(&mut db, &manifest_up_to(76)).unwrap();
         let elapsed = started.elapsed();
         assert!(
             elapsed < std::time::Duration::from_secs(5),
             "migration 76 took too long on 6,000 messages: {elapsed:?}"
         );
+        apply(&mut db, MIGRATIONS).unwrap();
 
         let replied_count: i64 = db
             .query_row(

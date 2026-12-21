@@ -58,7 +58,11 @@ pub const MAX_DATA_IMAGE_URL_BYTES: usize = 4 * 1024 * 1024;
 /// message could claim any value; it sits well above the whole-message bound
 /// because the stub exists precisely for attachments that cannot be downloaded
 /// whole.
-const MAX_DEFERRED_ATTACHMENT_ESTIMATE: u64 = 16 * 1024 * 1024 * 1024;
+pub const MAX_DEFERRED_ATTACHMENT_ESTIMATE: u64 = 16 * 1024 * 1024 * 1024;
+/// Upper bound on the wire bytes read for one streamed deferred attachment
+/// section. Accommodates a 16 GiB decoded attachment in Base64 with MIME CRLF
+/// line breaks while bounding disk writes against an unbounded server literal.
+pub const MAX_STREAMED_ATTACHMENT_SECTION_BYTES: u64 = 22 * 1024 * 1024 * 1024;
 /// Upper bound for one on-demand deferred attachment section. It sits above
 /// the whole-message bound because a deferred stub exists precisely for
 /// attachments that cannot be downloaded together with the whole message.
@@ -301,16 +305,14 @@ impl DeferredSectionDecoder {
         }
     }
 
-    /// Decodes one chunk and hands whatever it completes to `sink`.
-    pub fn push(
-        &mut self,
-        bytes: &[u8],
-        sink: &mut dyn FnMut(&[u8]) -> Result<(), crate::AppError>,
-    ) -> Result<(), crate::AppError> {
+    /// Decodes one chunk into `out` (clearing `out` first).
+    pub fn decode_chunk(&mut self, bytes: &[u8], out: &mut Vec<u8>) -> Result<(), crate::AppError> {
+        out.clear();
         let Some(state) = self.base64.as_mut() else {
-            return sink(bytes);
+            out.extend_from_slice(bytes);
+            return Ok(());
         };
-        let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 3);
+        out.reserve(bytes.len() / 4 * 3 + 3);
         for &byte in bytes {
             if let Some(value) = base64_value(byte) {
                 state.chunk = (state.chunk << 6) | u32::from(value);
@@ -319,26 +321,48 @@ impl DeferredSectionDecoder {
                     out.extend_from_slice(&state.chunk.to_be_bytes()[1..]);
                 }
             } else if byte == b'=' {
-                flush_base64(state, &mut out);
+                flush_base64(state, out);
             } else if matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
             } else {
                 return Err(crate::AppError::new(crate::ErrorCode::Protocol));
             }
         }
+        Ok(())
+    }
+
+    /// Flushes any final incomplete Base64 group into `out` (clearing `out` first).
+    pub fn finish_into(&mut self, out: &mut Vec<u8>) {
+        out.clear();
+        if let Some(state) = self.base64.as_mut() {
+            flush_base64(state, out);
+        }
+    }
+
+    /// Decodes one chunk and hands whatever it completes to `sink`.
+    #[cfg(test)]
+    pub fn push(
+        &mut self,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), crate::AppError>,
+    ) -> Result<(), crate::AppError> {
+        if self.base64.is_none() {
+            return sink(bytes);
+        }
+        let mut out = Vec::new();
+        self.decode_chunk(bytes, &mut out)?;
         if out.is_empty() { Ok(()) } else { sink(&out) }
     }
 
     /// Flushes a final incomplete group and ends the stream.
+    #[cfg(test)]
     pub fn finish(
         mut self,
         sink: &mut dyn FnMut(&[u8]) -> Result<(), crate::AppError>,
     ) -> Result<(), crate::AppError> {
-        if let Some(state) = self.base64.as_mut() {
-            let mut out = Vec::new();
-            flush_base64(state, &mut out);
-            if !out.is_empty() {
-                sink(&out)?;
-            }
+        let mut out = Vec::new();
+        self.finish_into(&mut out);
+        if !out.is_empty() {
+            sink(&out)?;
         }
         Ok(())
     }

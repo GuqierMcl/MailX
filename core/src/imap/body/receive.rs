@@ -5,7 +5,7 @@ use std::fmt;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -13,10 +13,21 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use super::{Budget, ImapError, Limits, READ_CHUNK, literal_length};
 use crate::net::BoxedStream;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(in crate::imap) struct ReceiveGuard {
     state: Arc<AtomicU8>,
     budget_epoch: Arc<AtomicU64>,
+    payload_limit: Arc<AtomicUsize>,
+}
+
+impl Default for ReceiveGuard {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(AtomicU8::new(0)),
+            budget_epoch: Arc::new(AtomicU64::new(0)),
+            payload_limit: Arc::new(AtomicUsize::new(Limits::default().payload)),
+        }
+    }
 }
 
 impl ReceiveGuard {
@@ -31,7 +42,10 @@ impl ReceiveGuard {
             line: Vec::new(),
             nesting: 0,
             budget: Budget::default(),
-            limits: Limits::default(),
+            limits: Limits {
+                payload: self.payload_limit.load(Ordering::Acquire),
+                ..Limits::default()
+            },
         };
         (Box::new(stream), PlaintextGate(active))
     }
@@ -50,7 +64,12 @@ impl ReceiveGuard {
     }
 
     pub(in crate::imap) fn reset_budget(&self) {
+        self.reset_budget_with_payload_limit(Limits::default().payload);
+    }
+
+    pub(in crate::imap) fn reset_budget_with_payload_limit(&self, payload_limit: usize) {
         if self.is_clean() {
+            self.payload_limit.store(payload_limit, Ordering::Release);
             self.budget_epoch.fetch_add(1, Ordering::AcqRel);
         }
     }
@@ -121,6 +140,7 @@ impl AsyncRead for ReceiveStream {
             let epoch = this.guard.budget_epoch.load(Ordering::Acquire);
             if epoch != this.budget_epoch {
                 this.budget = Budget::default();
+                this.limits.payload = this.guard.payload_limit.load(Ordering::Acquire);
                 this.nesting = 0;
                 this.budget_epoch = epoch;
             }
@@ -374,5 +394,33 @@ mod tests {
         gate.disable();
         let received = client.read(&mut bytes).await.unwrap();
         assert_eq!(&bytes[..received], tls_bytes);
+    }
+
+    #[tokio::test]
+    async fn reset_budget_with_payload_limit_allows_oversize_section_and_resets_to_default() {
+        // 1. An elevated per-command limit (256 MiB) admits a >100 MiB literal header.
+        let header = b"* 1 FETCH (UID 42 BODY[2] {200000000}\r\n";
+        let (client, mut server) = tokio::io::duplex(1024);
+        server.write_all(header).await.unwrap();
+        let guard = ReceiveGuard::default();
+        let (mut client, _) = guard.wrap(Box::new(client));
+        guard.reset_budget_with_payload_limit(crate::mail::render::MAX_ATTACHMENT_SECTION_BYTES);
+        let mut buf = [0; 512];
+        let n = client.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], header);
+        assert_eq!(guard.check(Ok(())), Ok(()));
+
+        // 2. Calling `reset_budget()` restores the default 100 MiB ceiling, rejecting >100 MiB
+        // before a single byte of the header line is exposed.
+        let (client, mut server) = tokio::io::duplex(1024);
+        server.write_all(header).await.unwrap();
+        let guard = ReceiveGuard::default();
+        guard.reset_budget_with_payload_limit(crate::mail::render::MAX_ATTACHMENT_SECTION_BYTES);
+        guard.reset_budget();
+        let (mut client, _) = guard.wrap(Box::new(client));
+        let mut buf = [0; 512];
+        assert!(client.read(&mut buf).await.is_err());
+        assert!(buf.iter().all(|byte| *byte == 0));
+        assert_eq!(guard.check(Ok(())), Err(ImapError::TooLarge));
     }
 }

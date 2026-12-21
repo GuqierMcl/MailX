@@ -79,7 +79,7 @@ pub use attachment_store::{
     AttachmentCopyKey, CleanupReport, DECRYPTED_RETENTION_DAYS, OPENED_ATTACHMENTS_DIR,
     OpenedAttachmentStore, REGULAR_RETENTION_DAYS, StageRequest, StagedCopy, unix_now,
 };
-pub use attachments::{AttachmentFile, AttachmentInfo, attachment_part_index};
+pub use attachments::{AttachmentFile, AttachmentInfo, AttachmentSink, attachment_part_index};
 pub use avatars::{AvatarImage, AvatarKind};
 pub use bodies::{BodyBinding, BodyDocument, BodyLinks, RemoteImageStatus};
 pub use draft_bodies::DraftBodyBinding;

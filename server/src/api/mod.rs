@@ -1763,16 +1763,35 @@ async fn emails_download_attachment(
         Ok(info) => info,
         Err(err) => return api_err(StatusCode::NOT_FOUND, err),
     };
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    struct HttpAttachmentSink {
+        tx: tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+    }
+
+    impl mailx_core::AttachmentSink for HttpAttachmentSink {
+        fn on_chunk<'a>(
+            &'a mut self,
+            chunk: &'a [u8],
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'a>>
+        {
+            let owned = Bytes::copy_from_slice(chunk);
+            Box::pin(async move {
+                self.tx
+                    .send(Ok(owned))
+                    .await
+                    .map_err(|_| AppError::new(ErrorCode::Internal))
+            })
+        }
+    }
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
     let core = runtime.core.clone();
     let done = tx.clone();
     tokio::spawn(async move {
+        let mut sink = HttpAttachmentSink { tx };
         let streamed = core
-            .attachment_content_streaming(email_id, attachment_id, move |chunk| {
-                tx.blocking_send(Ok(Bytes::from(chunk.to_vec())))
-                    .map_err(|_| AppError::new(ErrorCode::Internal))
-            })
+            .attachment_content_streaming(email_id, attachment_id, &mut sink)
             .await;
+        drop(sink);
         if let Err(err) = streamed {
             let _ = done.send(Err(std::io::Error::other(err.message))).await;
         }
