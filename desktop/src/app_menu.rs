@@ -14,6 +14,7 @@ fn main_action(id: &str) -> bool {
         "about"
             | "update"
             | "settings"
+            | "aiSettings"
             | "signatures"
             | "accounts"
             | "shortcuts"
@@ -209,6 +210,8 @@ mod tests {
             "about",
             "update",
             "settings",
+            "aiSettings",
+            "signatures",
             "accounts",
             "shortcuts",
             "guide",

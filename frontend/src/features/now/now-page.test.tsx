@@ -1404,6 +1404,7 @@ describe('Now page', () => {
             finishedReason: 'stop',
             completedAt: '2026-12-20T09:00:00.000Z',
             toolsAvailable: false,
+            compacted: false,
           }))
         },
       })
@@ -1424,6 +1425,52 @@ describe('Now page', () => {
 
       await userEvent.click(screen.getByRole('button', { name: '收起简报' }))
       expect(screen.queryByText(/重点关注/)).not.toBeInTheDocument()
+    })
+
+    it('shows the specific error reason and opens AI settings quietly when briefing fails with a key error', async () => {
+      const settingsEvents: unknown[] = []
+      const onSettings = (event: Event) => settingsEvents.push((event as CustomEvent).detail)
+      window.addEventListener('mailx:open-settings', onSettings)
+      try {
+        setup({
+          configure: (c) => {
+            c.aiState.mockResolvedValue({
+              connections: [{ id: 'c1', providerId: 'openai', name: 'OpenAI', protocol: 'openaiCompatible', baseUrl: 'https://api.openai.com/v1', useProxy: false, hasKey: true }],
+              defaultModel: { connectionId: 'c1', modelId: 'gpt-4o', name: 'GPT-4o', contextLength: null, outputLength: null },
+              translationModel: null,
+              route: { kind: 'direct' },
+              proxyPasswordSet: false,
+            })
+            c.assistantStart.mockImplementation(async (req) => ({
+              runId: req.kind.type === 'nowBriefing' ? 'brief-fail' : 'sum-1',
+              kind: req.kind.type === 'nowBriefing' ? 'nowBriefing' : 'nowSummary',
+              state: req.kind.type === 'nowBriefing' ? 'failed' : 'completed',
+              seq: 1,
+              text: req.kind.type === 'nowBriefing' ? '' : '今天很平静。',
+              reasoning: [],
+              tools: [],
+              pending: null,
+              conversationId: null,
+              error: req.kind.type === 'nowBriefing' ? 'aiKeyRejected' : null,
+              finishedReason: req.kind.type === 'nowBriefing' ? null : 'stop',
+              completedAt: '2026-12-20T09:00:00.000Z',
+              toolsAvailable: false,
+              compacted: false,
+            }))
+          },
+        })
+        await userEvent.click(await screen.findByRole('button', { name: '展开今日简报' }))
+        const panel = await waitFor(() => {
+          const el = document.querySelector('[data-slot="now-briefing-panel"]')
+          expect(el).not.toBeNull()
+          return el as HTMLElement
+        })
+        expect(within(panel).getByRole('alert')).toHaveTextContent('没能生成今日简报 · 密钥无效或没有权限')
+        await userEvent.click(within(panel).getByRole('button', { name: '打开 AI 设置' }))
+        expect(settingsEvents).toEqual([{ section: 'ai' }])
+      } finally {
+        window.removeEventListener('mailx:open-settings', onSettings)
+      }
     })
 
     it('shows the Weekly review module on Monday and opens top contact with raw name', async () => {

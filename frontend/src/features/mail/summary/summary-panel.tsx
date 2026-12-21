@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from '@/components/ui/toast'
 import { AiConsentDialog } from '@/features/ai/ai-consent-dialog'
+import { cardErrorNeedsSettings } from '@/features/ai/ai-error-action'
 import { AiGeneratedMark, AiMark } from '@/features/ai/ai-mark'
 import { useDocumentVisible } from '@/features/ai/use-document-visible'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
@@ -236,11 +237,11 @@ export function SummaryCard({ summary, client, onAsk, onOpenSettings }: {
       </div>
     )
   } else if (phase === 'error') {
-    const notConfigured = summary.error === 'aiNotConfigured' || summary.error === 'assistantDisabled'
+    const openAiSettings = cardErrorNeedsSettings(summary.error)
     body = (
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 select-text">{t('mail:summaryFailed')}{summary.error ? ` · ${errorText({ code: summary.error })}` : ''}</span>
-        {notConfigured
+      <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+        <span role="alert" className="min-w-0 flex-1 select-text">{t('mail:summaryFailed')}{summary.error ? ` · ${errorText({ code: summary.error })}` : ''}</span>
+        {openAiSettings
           ? <Button size="sm" variant="outline" className="h-6 text-xs" onClick={onOpenSettings}>{t('mail:summaryOpenSettings')}</Button>
           : <Button size="sm" variant="outline" className="h-6 text-xs" onClick={summary.resume}>{t('mail:summaryRetry')}</Button>}
       </div>

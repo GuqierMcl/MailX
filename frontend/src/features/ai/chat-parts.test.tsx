@@ -27,7 +27,19 @@ const tool = (over: Partial<ToolActivity> & { settledAt?: number | null; at?: nu
 
 function setup(env: Partial<ChatEnv> = {}) {
   const client = testClient([account])
-  const handlers = { onOpenEmail: vi.fn(), onOpenDraft: vi.fn(), respond: vi.fn(), retry: vi.fn(), focusInput: vi.fn(), markUndone: vi.fn(), regenerate: vi.fn(), continueReply: vi.fn(), onEdit: vi.fn() }
+  const handlers = {
+    onOpenEmail: vi.fn(),
+    onOpenDraft: vi.fn(),
+    respond: vi.fn(),
+    retry: vi.fn(),
+    newChat: vi.fn(),
+    openSettings: vi.fn(),
+    focusInput: vi.fn(),
+    markUndone: vi.fn(),
+    regenerate: vi.fn(),
+    continueReply: vi.fn(),
+    onEdit: vi.fn(),
+  }
   const value: ChatEnv = { client, accounts: [], folders: [], onOpenFolder: vi.fn(), undone: new Set(), ...handlers, ...env }
   const view = (children: React.ReactNode) => <TooltipProvider><ChatEnvContext value={value}>{children}</ChatEnvContext></TooltipProvider>
   return { client, ...handlers, view }
@@ -175,9 +187,42 @@ describe('ChatMessages', () => {
     const { rerender } = render(view(<ChatMessages messages={[reply({ state: 'canceled', text: '写到一半' })]} />))
     expect(screen.getByText('已停止')).toBeInTheDocument()
     rerender(view(<ChatMessages messages={[reply({ state: 'failed', error: 'aiNetwork', finishedReason: null })]} />))
-    expect(screen.getByText('连不上服务商')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('连不上服务商')
     await userEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(retry).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a quiet compaction notice and context-appropriate inline recovery actions', async () => {
+    const { view, newChat, openSettings, retry } = setup()
+    const { rerender } = render(view(<ChatMessages messages={[reply({ compacted: true, text: '已汇总。' })]} />))
+    expect(screen.getByText('已自动整理早期对话以继续')).toBeInTheDocument()
+
+    rerender(view(<ChatMessages messages={[reply({ state: 'failed', error: 'assistantContextFull', finishedReason: null })]} />))
+    expect(screen.getByRole('alert')).toHaveTextContent('这段对话已超出模型上下文上限，请开启新对话')
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '新对话' }))
+    expect(newChat).toHaveBeenCalledTimes(1)
+
+    rerender(view(<ChatMessages messages={[reply({ state: 'failed', error: 'aiKeyRejected', finishedReason: null })]} />))
+    expect(screen.getByRole('alert')).toHaveTextContent('密钥无效或没有权限')
+    await userEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }))
+    expect(openSettings).toHaveBeenCalledTimes(1)
+
+    rerender(view(<ChatMessages messages={[reply({ state: 'failed', error: 'aiToolsUnsupported', finishedReason: null })]} />))
+    expect(screen.getByRole('alert')).toHaveTextContent('当前模型不支持工具调用，请在设置中更换模型')
+    expect(screen.getByRole('button', { name: '打开 AI 设置' })).toBeInTheDocument()
+
+    rerender(view(<ChatMessages messages={[reply({ state: 'failed', error: 'aiTimeout', finishedReason: null, saved: { outcomes: [] } })]} />))
+    await userEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(retry).toHaveBeenCalledTimes(1)
+
+    rerender(view(<ChatMessages messages={[reply({
+      state: 'failed',
+      error: 'aiTimeout',
+      finishedReason: null,
+      tools: [{ callId: 't1', name: 'mail_archive', status: 'done', summary: { type: 'changed', count: 1, emailIds: ['e1'], undo: null }, at: 0, settledAt: 0 }],
+    })]} />))
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
   })
 
   it('shows the thinking line before anything arrives', () => {

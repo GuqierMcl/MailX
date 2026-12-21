@@ -30,7 +30,7 @@ With the assistant turned on, you can chat with it to find, organize or draft re
 - **On-demand daily briefing**: click **Expand daily briefing** under the summary line on **Now** to generate a 3–5 bullet briefing with clickable email references on demand (never runs until you click).
 - **What you can ask**: try "Which emails need a reply today?", "Turn these meeting emails into a to-do list", or "Draft a polite decline to Alex". Emails and drafts the assistant mentions appear as cards you can click to open.
 - **Edit and retry**: hover over any chat message to copy it, edit your own message in place, regenerate the last reply, or continue a reply that was stopped.
-- **History**: chats stay on your computer. Click the clock icon to revisit or continue past conversations, or turn off saving and clear history in Settings.
+- **History**: chats stay on your computer. Click the clock icon to revisit or continue past conversations, or turn off saving and clear history in Settings. When a chat grows long or searches many emails, the assistant automatically condenses earlier context so you can keep going smoothly.
 
 :::note[Safety boundaries]
 - Under **Settings → Integrations → AI → Assistant**, choose which mailboxes the assistant is allowed to read, and add custom instructions (such as how to address you) under **Chat & permissions**.

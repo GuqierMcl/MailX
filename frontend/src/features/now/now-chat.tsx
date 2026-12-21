@@ -20,6 +20,7 @@ import type { Account, Folder } from '@/generated/accounts'
 import type { Mailbox } from '@/features/mail/mailbox'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
+import { requestSettings } from '@/features/settings/settings-requests'
 import { cn } from '@/lib/utils'
 import type { NowSuggestion } from './now-suggestions'
 import { useViewSwap } from './use-view-swap'
@@ -33,6 +34,7 @@ const SUGGESTION_STAGGER_MS = 35
 /** What was asked when consent was missing: repeated once the user agrees. */
 type Waiting =
   | { kind: 'send'; message: string }
+  | { kind: 'retry' }
   | { kind: 'regenerate' }
   | { kind: 'continue' }
   | { kind: 'edit'; messageId: string; message: string }
@@ -164,6 +166,13 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
       else if (result === 'failed') toast.error(t('ai:chat.redoFailed'))
     })
   }, [chat])
+  const retry = useCallback(() => {
+    if (!chat) return
+    void chat.retry().then((result) => {
+      if (result === 'consent') setWaiting({ kind: 'retry' })
+      else if (result === 'failed') toast.error(t('ai:chat.redoFailed'))
+    })
+  }, [chat])
   const continueReply = useCallback(() => {
     if (!chat) return
     void chat.continueReply().then((result) => {
@@ -172,7 +181,8 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
     })
   }, [chat])
   const leave = useCallback(() => go('overview'), [go])
-  const newChat = () => { chat?.reset(); go('overview') }
+  const newChat = useCallback(() => { chat?.reset(); go('overview') }, [chat, go])
+  const openSettings = useCallback(() => requestSettings({ section: 'ai' }), [])
   const focusInput = useCallback(() => { input?.focus({ preventScroll: true }) }, [input])
   const editMessage = useCallback((messageId: string, message: string) => {
     if (!chat) return
@@ -234,10 +244,11 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   }, [conversation, pendingId, scroller])
 
   const env = useMemo<ChatEnv | null>(() => chat && {
-    client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }), respond: (approved) => { void chat.respond(approved) }, retry: () => { void chat.retry() },
+    client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }), respond: (approved) => { void chat.respond(approved) }, retry,
+    newChat, openSettings,
     regenerate, continueReply, onEdit: editMessage,
     focusInput, undone: chat.undone, markUndone: chat.markUndone,
-  }, [accounts, chat, client, continueReply, editMessage, focusInput, folders, onOpenDraft, onOpenEmail, onSelectMailbox, regenerate])
+  }, [accounts, chat, client, continueReply, editMessage, focusInput, folders, newChat, onOpenDraft, onOpenEmail, onSelectMailbox, openSettings, regenerate, retry])
 
   const showConfirmPill = chat?.pending && (!conversation || !cardShown)
   const canSuggest = !conversation && !hasMessages && !showConfirmPill && !typing && !mentionOpen && suggestions.length > 0
@@ -438,6 +449,7 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
           const asked = waiting
           if (!asked || !chat) return
           if (asked.kind === 'send') send(asked.message)
+          else if (asked.kind === 'retry') retry()
           else if (asked.kind === 'regenerate') regenerate()
           else if (asked.kind === 'continue') continueReply()
           else editMessage(asked.messageId, asked.message)

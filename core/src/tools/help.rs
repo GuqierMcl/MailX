@@ -151,7 +151,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(spec, help);
 }

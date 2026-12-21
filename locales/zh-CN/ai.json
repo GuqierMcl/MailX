@@ -70,6 +70,8 @@
     "showReasoning": "显示思考过程",
     "hideReasoning": "收起思考过程",
     "stopped": "已停止",
+    "compacted": "已自动整理早期对话以继续",
+    "openSettings": "打开 AI 设置",
     "retry": "重试",
     "actions": "消息操作",
     "copy": "复制",

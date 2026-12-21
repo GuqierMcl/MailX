@@ -88,11 +88,144 @@ pub(crate) fn status_error(status: u16, chat: bool) -> ErrorCode {
         401 | 403 => ErrorCode::AiKeyRejected,
         402 => ErrorCode::AiQuotaExceeded,
         404 if chat => ErrorCode::AiModelNotFound,
+        413 => ErrorCode::AiContextTooLong,
         429 => ErrorCode::AiRateLimited,
+        529 => ErrorCode::AiUnavailable,
         300..=499 => ErrorCode::AiRequestRejected,
         500..=599 => ErrorCode::AiUnavailable,
         _ => ErrorCode::AiInvalidResponse,
     }
+}
+
+fn lower_field(object: &Value, key: &str) -> String {
+    object
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
+}
+
+/// Classifies a parsed JSON error payload from an OpenAI-compatible or
+/// Anthropic server into a fixed [`ErrorCode`]. Provider text is inspected
+/// strictly inside this module and never returned or logged.
+pub(crate) fn classify_error_payload(
+    status: Option<u16>,
+    value: &Value,
+    chat: bool,
+    sent_tools: bool,
+) -> Option<ErrorCode> {
+    let error_obj = value
+        .get("error")
+        .filter(|entry| entry.is_object())
+        .unwrap_or(value);
+    let code = lower_field(error_obj, "code");
+    let kind = lower_field(error_obj, "type");
+    let param = lower_field(error_obj, "param");
+    let message = match value.get("error") {
+        Some(Value::String(text)) => text.to_ascii_lowercase(),
+        _ => lower_field(error_obj, "message"),
+    };
+    let tag_has = |needle: &str| code.contains(needle) || kind.contains(needle);
+    let has_any = |needles: &[&str]| needles.iter().any(|needle| message.contains(needle));
+
+    // Quota/billing must come before rate-limit because OpenAI returns HTTP 429
+    // with `code: "insufficient_quota"` when credits are exhausted.
+    if tag_has("insufficient_quota")
+        || tag_has("insufficient_balance")
+        || tag_has("arrearage")
+        || tag_has("billing_hard_limit")
+        || has_any(&[
+            "insufficient quota",
+            "insufficient balance",
+            "credit balance is too low",
+            "exceeded your current quota",
+            "account balance",
+        ])
+    {
+        return Some(ErrorCode::AiQuotaExceeded);
+    }
+
+    // Check rate limits before context-length patterns so TPM limit errors
+    // ("tokens per min") are not misclassified as context-window overflows.
+    if tag_has("rate_limit")
+        || status == Some(429)
+        || has_any(&["rate limit", "tokens per min", "requests per min"])
+    {
+        return Some(ErrorCode::AiRateLimited);
+    }
+
+    if tag_has("invalid_api_key") || tag_has("authentication_error") || tag_has("permission_error")
+    {
+        return Some(ErrorCode::AiKeyRejected);
+    }
+
+    if chat
+        && (tag_has("model_not_found")
+            || kind == "not_found_error"
+            || (message.contains("model")
+                && (message.contains("does not exist") || message.contains("not found"))))
+    {
+        return Some(ErrorCode::AiModelNotFound);
+    }
+
+    if sent_tools
+        && (matches!(param.as_str(), "tools" | "tool_choice" | "functions")
+            || (code.contains("tool") && code.contains("unsupported"))
+            || has_any(&[
+                "does not support tools",
+                "doesn't support tools",
+                "tool use is not supported",
+                "tool_use is not supported",
+                "tools is not supported",
+                "tools are not supported",
+                "function calling is not supported",
+                "tool calling is not supported",
+                "unsupported parameter: tools",
+                "unrecognized request argument: tools",
+                "not support function call",
+                "not support tool",
+            ]))
+    {
+        return Some(ErrorCode::AiToolsUnsupported);
+    }
+
+    if status == Some(413)
+        || matches!(
+            code.as_str(),
+            "context_length_exceeded" | "string_above_max_length" | "prompt_too_long"
+        )
+        || matches!(kind.as_str(), "context_length_exceeded" | "prompt_too_long")
+        || has_any(&[
+            "maximum context length",
+            "context_length",
+            "context length",
+            "context window",
+            "prompt is too long",
+            "input is too long",
+            "too many tokens",
+            "exceeds the maximum number of tokens",
+            "token limit exceeded",
+            "reduce the length of the messages",
+        ])
+    {
+        return Some(ErrorCode::AiContextTooLong);
+    }
+
+    if tag_has("overloaded") {
+        return Some(ErrorCode::AiUnavailable);
+    }
+
+    None
+}
+
+/// Maps a non-2xx HTTP response status and body to a fixed [`ErrorCode`].
+pub(crate) fn response_error(status: u16, body: &[u8], chat: bool, sent_tools: bool) -> ErrorCode {
+    if let Ok(value) = serde_json::from_slice::<Value>(body)
+        && let Some(classified) = classify_error_payload(Some(status), &value, chat, sent_tools)
+    {
+        return classified;
+    }
+    status_error(status, chat)
 }
 
 fn auth_headers(endpoint: &Endpoint<'_>) -> Result<Vec<(HeaderName, HeaderValue)>, ErrorCode> {
@@ -301,12 +434,17 @@ async fn chat(
         )
         .await?;
     }
-    let retry_plain = proposed.is_some() && matches!(reply.status, 400 | 422);
-    if retry_plain {
+    let mut retry_plain = false;
+    if proposed.is_some() && matches!(reply.status, 400 | 422) {
+        let first_code = response_error(reply.status, &reply.body, true, false);
+        if first_code != ErrorCode::AiRequestRejected {
+            return Err(first_code);
+        }
+        retry_plain = true;
         reply = request_url(endpoint, Method::POST, &target_url, Some(&body), timeout).await?;
     }
     if reply.status != 200 {
-        return Err(status_error(reply.status, true));
+        return Err(response_error(reply.status, &reply.body, true, false));
     }
     let value: Value =
         serde_json::from_slice(&reply.body).map_err(|_| ErrorCode::AiInvalidResponse)?;

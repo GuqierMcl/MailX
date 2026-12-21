@@ -167,6 +167,7 @@ pub(crate) fn map_error(code: ErrorCode) -> ErrorCode {
         ErrorCode::AiTimeout => ErrorCode::TranslationTimeout,
         ErrorCode::AiUnavailable => ErrorCode::TranslationUnavailable,
         ErrorCode::AiInvalidResponse => ErrorCode::TranslationInvalidResponse,
+        ErrorCode::AiContextTooLong => ErrorCode::TranslationTooLarge,
         // The interface already words these two for the AI settings.
         other => other,
     }

@@ -253,7 +253,9 @@ fn statuses_map_to_fixed_codes() {
         (402, false, AiQuotaExceeded),
         (404, true, AiModelNotFound),
         (404, false, AiRequestRejected),
+        (413, true, AiContextTooLong),
         (429, true, AiRateLimited),
+        (529, true, AiUnavailable),
         (400, true, AiRequestRejected),
         (422, false, AiRequestRejected),
         (301, true, AiRequestRejected),
@@ -264,6 +266,69 @@ fn statuses_map_to_fixed_codes() {
     ];
     for (status, chat, code) in cases {
         assert_eq!(status_error(status, chat), code, "{status} chat={chat}");
+    }
+}
+
+#[test]
+fn response_error_classifies_provider_json_into_fixed_codes() {
+    use ErrorCode::*;
+    let cases = [
+        (
+            400,
+            br#"{"error":{"code":"context_length_exceeded","message":"maximum context length is 32768 tokens"}}"#.as_slice(),
+            true,
+            true,
+            AiContextTooLong,
+        ),
+        (
+            400,
+            br#"{"error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+            true,
+            false,
+            AiContextTooLong,
+        ),
+        (
+            400,
+            br#"{"error":{"type":"invalid_request_error","param":"tools","message":"model does not support tools"}}"#,
+            true,
+            true,
+            AiToolsUnsupported,
+        ),
+        (
+            400,
+            br#"{"error":{"type":"invalid_request_error","param":"tools","message":"model does not support tools"}}"#,
+            true,
+            false,
+            AiRequestRejected,
+        ),
+        (
+            429,
+            br#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+            true,
+            true,
+            AiQuotaExceeded,
+        ),
+        (
+            429,
+            br#"{"error":{"code":"rate_limit_exceeded","message":"Request too large for gpt-4o: Limit 30000 tokens per min (TPM)"}}"#,
+            true,
+            true,
+            AiRateLimited,
+        ),
+        (
+            400,
+            br#"{"error":{"code":"model_not_found","message":"The model `nope` does not exist"}}"#,
+            true,
+            true,
+            AiModelNotFound,
+        ),
+    ];
+    for (status, body, chat, sent_tools, expected) in cases {
+        assert_eq!(
+            response_error(status, body, chat, sent_tools),
+            expected,
+            "status={status} sent_tools={sent_tools}"
+        );
     }
 }
 

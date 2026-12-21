@@ -477,6 +477,7 @@ async fn non_success_statuses_map_to_the_usual_codes() {
         (401, ErrorCode::AiKeyRejected),
         (402, ErrorCode::AiQuotaExceeded),
         (404, ErrorCode::AiModelNotFound),
+        (413, ErrorCode::AiContextTooLong),
         (429, ErrorCode::AiRateLimited),
         (400, ErrorCode::AiRequestRejected),
         (503, ErrorCode::AiUnavailable),
@@ -491,6 +492,59 @@ async fn non_success_statuses_map_to_the_usual_codes() {
             assert!(run.events.is_empty());
         }
     }
+}
+
+#[tokio::test]
+async fn stream_non_2xx_json_body_is_classified_for_context_and_tools() {
+    let server = mock_stream(|_| {
+        StreamReply::sse_chunks([
+            br#"{"error":{"code":"context_length_exceeded","message":"prompt is too long"}}"#
+                .to_vec(),
+        ])
+        .status(400)
+    })
+    .await;
+    let run = go(OPENAI, &server).await;
+    assert_eq!(run.result, Err(ErrorCode::AiContextTooLong));
+
+    let server = mock_stream(|_| {
+        StreamReply::sse_chunks([
+            br#"{"error":{"type":"invalid_request_error","message":"This model does not support tools"}}"#
+                .to_vec(),
+        ])
+        .status(400)
+    })
+    .await;
+    let endpoint = Endpoint {
+        thinking: None,
+        protocol: OPENAI,
+        base_url: &format!("{}/v1", server.http.url()),
+        key: Some("k"),
+        extra_headers: &[],
+        route: &NetRoute::default(),
+    };
+    let tools = [ToolDefinition {
+        name: "mail_search".into(),
+        description: "search".into(),
+        input_schema: json!({"type":"object","properties":{}}),
+    }];
+    let origin = ReasoningOrigin {
+        protocol: OPENAI,
+        connection_id: "c".into(),
+        base_url: endpoint.base_url.to_owned(),
+        model: "m".into(),
+    };
+    let messages = [ChatMessage::User("hi".into())];
+    let request = ChatRequest {
+        model: "m",
+        system: None,
+        messages: &messages,
+        tools: &tools,
+        max_output: None,
+        origin: &origin,
+    };
+    let result = stream_chat(&endpoint, &request, CHAT_STREAM_LIMITS, |_| {}).await;
+    assert_eq!(result, Err(ErrorCode::AiToolsUnsupported));
 }
 
 #[tokio::test]

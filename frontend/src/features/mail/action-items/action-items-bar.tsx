@@ -6,6 +6,7 @@ import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { Button } from '@/components/ui/button'
 import { AiConsentDialog } from '@/features/ai/ai-consent-dialog'
+import { cardErrorNeedsSettings } from '@/features/ai/ai-error-action'
 import { AiGeneratedMark, AiMark } from '@/features/ai/ai-mark'
 import { useDocumentVisible } from '@/features/ai/use-document-visible'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
@@ -136,11 +137,11 @@ export function ActionItemsBar({
       {showError && (
         <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
           <AiMark className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 select-text">
+          <span role="alert" className="min-w-0 flex-1 select-text">
             {t('mail:actionItemsFailed')}
             {state.error ? ` · ${errorText({ code: state.error })}` : ''}
           </span>
-          {state.error === 'aiNotConfigured' || state.error === 'assistantDisabled' ? (
+          {cardErrorNeedsSettings(state.error) ? (
             <Button size="sm" variant="outline" className="h-6 text-xs" onClick={onOpenSettings}>
               {t('mail:summaryOpenSettings')}
             </Button>

@@ -119,7 +119,7 @@ pub(super) fn register(tools: &mut Tools) {
             Annotations::READ_ONLY)
             .requires(&[Action::MailRead])
             .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT)
-            .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT),
+            .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT),
         conversation,
     );
     tools.register(
@@ -131,7 +131,7 @@ pub(super) fn register(tools: &mut Tools) {
             Annotations::READ_ONLY)
             .requires(&[Action::MailRead])
             .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT)
-            .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT),
+            .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT),
         contacts,
     );
     tools.register(
@@ -144,7 +144,7 @@ pub(super) fn register(tools: &mut Tools) {
         )
         .requires(&[Action::MailRead])
         .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT)
-        .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT),
+        .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT),
         contacts_search,
     );
 }

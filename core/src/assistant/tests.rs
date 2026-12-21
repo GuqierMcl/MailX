@@ -103,6 +103,7 @@ fn an_text_reply(text: &str) -> Vec<Vec<u8>> {
 #[derive(Default)]
 struct Script {
     replies: Vec<Vec<Vec<u8>>>,
+    statuses: Vec<Option<u16>>,
     next: usize,
     hold: bool,
     status: Option<u16>,
@@ -167,8 +168,12 @@ impl Fx {
                 return StreamReply::sse_chunks(Vec::new());
             }
             let index = script.next.min(script.replies.len() - 1);
+            let step_status = script.statuses.get(index).copied().flatten();
             script.next += 1;
-            let reply = StreamReply::sse_chunks(script.replies[index].clone());
+            let mut reply = StreamReply::sse_chunks(script.replies[index].clone());
+            if let Some(code) = step_status {
+                reply = reply.status(code);
+            }
             if script.hold {
                 reply.hold_open()
             } else {
@@ -235,6 +240,16 @@ impl Fx {
     fn model(&self, replies: Vec<Vec<Vec<u8>>>) {
         *self.script.lock().unwrap() = Script {
             replies,
+            ..Script::default()
+        };
+    }
+
+    /// Replaces what the model answers, with an optional HTTP status per step.
+    fn model_with_statuses(&self, steps: Vec<(Option<u16>, Vec<Vec<u8>>)>) {
+        let (statuses, replies): (Vec<_>, Vec<_>) = steps.into_iter().unzip();
+        *self.script.lock().unwrap() = Script {
+            replies,
+            statuses,
             ..Script::default()
         };
     }
@@ -340,6 +355,7 @@ fn chat_request(conversation_id: Option<&str>, message: &str) -> StartRun {
             regenerate: None,
             continuation: None,
             edit: None,
+            time_zone: None,
         },
     }
 }
@@ -4021,6 +4037,7 @@ fn chat_about(message: &str, context: crate::ChatContext) -> StartRun {
             regenerate: None,
             continuation: None,
             edit: None,
+            time_zone: None,
         },
     }
 }
@@ -4289,6 +4306,7 @@ async fn an_edit_is_saved_over_the_old_message_and_reads_back_without_it() {
                 regenerate: None,
                 continuation: None,
                 edit: Some(1),
+                time_zone: None,
             },
         })
         .await
@@ -4468,4 +4486,252 @@ async fn now_briefing_respects_consent_exclusions_scope_and_cache() {
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::AssistantDisabled);
+}
+
+#[tokio::test]
+async fn multi_step_mail_queries_auto_compact_and_persist_checkpoint() {
+    let fx = Fx::new().await;
+    // Set a tight context window (budget = 9,600 tokens, above tool definitions
+    // + system prompt) so a verbose earlier reply triggers proactive
+    // auto-compaction on the next turn.
+    fx.ai
+        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(12_000))))
+        .await
+        .unwrap();
+    let long_reply =
+        "这是一段很长的邮件汇总记录，包含发票编号 INV-2026-01 与金额 1280 元。".repeat(200);
+    fx.model(vec![say(&long_reply)]);
+    let first = fx.chat_and_wait("帮我整理第一批邮件").await;
+    assert_eq!(first.state, RunState::Completed);
+    let cid = first.conversation_id.clone().unwrap();
+
+    // Turn 2 exceeds the 4,800-token budget before calling the model, so
+    // `chat_loop` runs a silent compaction summary (request 1) and then answers
+    // the second question (request 2).
+    fx.model(vec![
+        say("- 关键事实：第一批邮件包含发票 INV-2026-01，金额 1280 元。"),
+        say("已经结合之前的记录为你整理好了第二批。"),
+    ]);
+    let second_run = fx
+        .assistant
+        .start(chat_request(Some(&cid), "再查一下第二批"))
+        .await
+        .unwrap();
+    let second = fx.finished(&second_run.run_id).await;
+    assert_eq!(second.state, RunState::Completed);
+    assert!(second.compacted, "snapshot marks compaction");
+    assert_eq!(second.text, "已经结合之前的记录为你整理好了第二批。");
+    assert!(
+        fx.run_events(&second.run_id)
+            .iter()
+            .any(|event| matches!(event.kind, AssistantEventKind::Compacted)),
+        "Compacted event emitted"
+    );
+
+    // Persisted history keeps `compacted: true` and reloads the checkpoint from
+    // SQLite even after evicting the in-memory conversation.
+    fx.assistant.inner.conversations.remove(&cid);
+    let detail = fx.assistant.mail_conversation(&cid).await.unwrap();
+    let last_turn = detail.turns.last().unwrap();
+    assert!(matches!(
+        last_turn,
+        ChatTurn::Assistant {
+            compacted: true,
+            ..
+        }
+    ));
+
+    // Continuing after reload reuses the persisted checkpoint without needing
+    // to re-send the huge first reply verbatim.
+    fx.model(vec![say("第三轮也顺利完成。")]);
+    let third_run = fx
+        .assistant
+        .start(chat_request(Some(&cid), "继续"))
+        .await
+        .unwrap();
+    let third = fx.finished(&third_run.run_id).await;
+    assert_eq!(third.state, RunState::Completed);
+    let last_req = fx.request(fx.requests() - 1).to_string();
+    assert!(last_req.contains("INV-2026-01"));
+}
+
+#[tokio::test]
+async fn upstream_context_length_error_triggers_reactive_compaction_and_recovers() {
+    let fx = Fx::new().await;
+    fx.model(vec![say("第一轮回复内容。")]);
+    let first = fx.chat_and_wait("第一轮问题").await;
+    assert_eq!(first.state, RunState::Completed);
+    let cid = first.conversation_id.clone().unwrap();
+
+    // Server unexpectedly rejects the second turn with HTTP 400
+    // `context_length_exceeded`, then accepts the compaction summary call and
+    // the compacted retry.
+    fx.model_with_statuses(vec![
+        (
+            Some(400),
+            vec![
+                br#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#
+                    .to_vec(),
+            ],
+        ),
+        (None, say("- 第一轮摘要：已回答第一轮问题。")),
+        (None, say("压缩后恢复回答成功。")),
+    ]);
+    let run = fx
+        .assistant
+        .start(chat_request(Some(&cid), "第二轮问题"))
+        .await
+        .unwrap();
+    let done = fx.finished(&run.run_id).await;
+    assert_eq!(done.state, RunState::Completed);
+    assert!(done.compacted);
+    assert_eq!(done.text, "压缩后恢复回答成功。");
+}
+
+#[tokio::test]
+async fn unknown_model_rejecting_tools_falls_back_to_toolless_reply() {
+    let fx = Fx::new().await;
+    fx.model_with_statuses(vec![
+        (
+            Some(400),
+            vec![
+                br#"{"error":{"type":"invalid_request_error","param":"tools","message":"This model does not support tools"}}"#
+                    .to_vec(),
+            ],
+        ),
+        (None, say("我可以不用工具直接回答。")),
+    ]);
+    let done = fx.chat_and_wait("你好").await;
+    assert_eq!(done.state, RunState::Completed);
+    assert!(!done.tools_available);
+    assert_eq!(done.text, "我可以不用工具直接回答。");
+    assert_eq!(fx.requests(), 2);
+    assert!(fx.request(0).get("tools").is_some());
+    assert!(fx.request(1).get("tools").is_none());
+}
+
+#[tokio::test]
+async fn chat_injects_client_time_zone_into_system_prompt() {
+    let fx = Fx::new().await;
+    fx.model(vec![say("好的。")]);
+    let run = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::Chat {
+                conversation_id: None,
+                message: "今天有什么邮件？".into(),
+                context: None,
+                regenerate: None,
+                continuation: None,
+                edit: None,
+                time_zone: Some("Asia/Shanghai".into()),
+            },
+        })
+        .await
+        .unwrap();
+    let done = fx.finished(&run.run_id).await;
+    assert_eq!(done.state, RunState::Completed);
+    let sys = system_of(&fx.request(0));
+    assert!(sys.contains("Asia/Shanghai"));
+    assert!(sys.contains("+08:00"));
+}
+
+#[tokio::test]
+async fn regenerating_a_compacted_turn_preserves_checkpoint_across_reload() {
+    let fx = Fx::new().await;
+    fx.ai
+        .set_default_model(Some(model_ref(&fx.connection_id, "m", Some(12_000))))
+        .await
+        .unwrap();
+    let long_reply =
+        "这是一段很长的邮件汇总记录，包含合同编号 CONTRACT-2026-99 与到期日 12 月 31 日。"
+            .repeat(200);
+    fx.model(vec![say(&long_reply)]);
+    let first = fx.chat_and_wait("整理合同邮件").await;
+    assert_eq!(first.state, RunState::Completed);
+    let cid = first.conversation_id.clone().unwrap();
+
+    // Turn 2 triggers compaction and persists the checkpoint on its End row.
+    fx.model(vec![
+        say("- 关键事实：合同编号 CONTRACT-2026-99，到期日 12 月 31 日。"),
+        say("初版第二轮答复。"),
+    ]);
+    let second = fx
+        .assistant
+        .start(chat_request(Some(&cid), "帮我复核一下"))
+        .await
+        .unwrap();
+    let second_done = fx.finished(&second.run_id).await;
+    assert_eq!(second_done.state, RunState::Completed);
+    assert!(second_done.compacted);
+
+    // Regenerating turn 2 overwrites turn 2's End row in SQLite; the checkpoint
+    // covering turn 1 must be re-persisted onto the replacement End row rather
+    // than disappearing on reload.
+    fx.model(vec![say("重新生成的第二轮答复。")]);
+    let regen = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::Chat {
+                conversation_id: Some(cid.clone()),
+                message: String::new(),
+                context: None,
+                regenerate: Some(true),
+                continuation: None,
+                edit: None,
+                time_zone: None,
+            },
+        })
+        .await
+        .unwrap();
+    let regen_done = fx.finished(&regen.run_id).await;
+    assert_eq!(regen_done.state, RunState::Completed);
+    assert_eq!(regen_done.text, "重新生成的第二轮答复。");
+
+    // Evict from memory and reload from SQLite: turn 3 must still reuse the
+    // persisted checkpoint (no extra compaction request and contains the fact).
+    fx.assistant.inner.conversations.remove(&cid);
+    let reqs_before = fx.requests();
+    fx.model(vec![say("第三轮答复。")]);
+    let third = fx
+        .assistant
+        .start(chat_request(Some(&cid), "继续说明"))
+        .await
+        .unwrap();
+    let third_done = fx.finished(&third.run_id).await;
+    assert_eq!(third_done.state, RunState::Completed);
+    assert_eq!(fx.requests(), reqs_before + 1);
+    let last_req = fx.request(fx.requests() - 1).to_string();
+    assert!(last_req.contains("CONTRACT-2026-99"), "{last_req}");
+}
+
+#[tokio::test]
+async fn mid_stream_context_length_error_after_output_does_not_retry_or_duplicate() {
+    let fx = Fx::new().await;
+    fx.model(vec![say("第一轮回复。")]);
+    let first = fx.chat_and_wait("第一轮").await;
+    assert_eq!(first.state, RunState::Completed);
+    let cid = first.conversation_id.clone().unwrap();
+
+    // Emit partial text, then send an SSE context_length_exceeded error event.
+    // Because text was already streamed to the UI, the loop must fail cleanly
+    // with AssistantContextFull rather than re-running and appending duplicate text.
+    fx.model(vec![vec![
+        oa_text("部分输出"),
+        data(
+            json!({"error":{"code":"context_length_exceeded","message":"context length exceeded"}}),
+        ),
+    ]]);
+    let reqs_before = fx.requests();
+    let run = fx
+        .assistant
+        .start(chat_request(Some(&cid), "第二轮"))
+        .await
+        .unwrap();
+    let done = fx.finished(&run.run_id).await;
+    assert_eq!(done.state, RunState::Failed);
+    assert_eq!(done.error, Some(ErrorCode::AssistantContextFull));
+    assert_eq!(done.text, "部分输出");
+    assert!(!done.compacted);
+    assert_eq!(fx.requests(), reqs_before + 1);
 }

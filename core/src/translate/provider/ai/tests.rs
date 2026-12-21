@@ -178,6 +178,7 @@ fn ai_errors_map_to_translation_errors() {
         (AiTimeout, TranslationTimeout),
         (AiUnavailable, TranslationUnavailable),
         (AiInvalidResponse, TranslationInvalidResponse),
+        (AiContextTooLong, TranslationTooLarge),
         (AiModelNotFound, AiModelNotFound),
         (AiRequestRejected, AiRequestRejected),
     ] {
