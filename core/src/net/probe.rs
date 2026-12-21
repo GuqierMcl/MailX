@@ -200,6 +200,14 @@ fn classify_io_protocol_error(error: &std::io::Error) -> StepFailure {
     }
 }
 
+fn classify_tls_handshake_error(error: NetError) -> StepFailure {
+    match error {
+        NetError::Timeout => StepFailure::new(NetworkTestFailureKind::Timeout),
+        NetError::Connect(_) => StepFailure::new(NetworkTestFailureKind::ConnectFailed),
+        _ => StepFailure::new(NetworkTestFailureKind::TlsFailed),
+    }
+}
+
 /// Detects the current operating-system static proxy (on desktop) for
 /// `github.com:443` without blocking async worker threads, then runs the probe.
 pub(crate) async fn probe_system_route() -> NetworkRouteTestResult {
@@ -315,10 +323,7 @@ async fn probe_direct(
         let config = tls_cfg.map_err(|_| StepFailure::new(NetworkTestFailureKind::TlsFailed))?;
         tls_handshake(Box::new(stream), target_host, config)
             .await
-            .map_err(|error| match error {
-                NetError::Timeout => StepFailure::new(NetworkTestFailureKind::Timeout),
-                _ => StepFailure::new(NetworkTestFailureKind::TlsFailed),
-            })?;
+            .map_err(classify_tls_handshake_error)?;
         Ok::<(), StepFailure>(())
     })
     .await;
@@ -545,10 +550,7 @@ async fn probe_via_proxy(
         let config = tls_cfg.map_err(|_| StepFailure::new(NetworkTestFailureKind::TlsFailed))?;
         tls_handshake(Box::new(tunnel_stream), target_host, config)
             .await
-            .map_err(|error| match error {
-                NetError::Timeout => StepFailure::new(NetworkTestFailureKind::Timeout),
-                _ => StepFailure::new(NetworkTestFailureKind::TlsFailed),
-            })?;
+            .map_err(classify_tls_handshake_error)?;
         Ok::<(), StepFailure>(())
     })
     .await;
@@ -1304,5 +1306,71 @@ mod tests {
             Some(NetworkTestFailureKind::BlockedByPolicy)
         );
         assert_eq!(blocked.steps[1].status, NetworkTestStepStatus::Skipped);
+    }
+
+    #[tokio::test]
+    async fn connection_closed_during_tls_handshake_reports_connect_failed() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut hello = [0_u8; 512];
+                    let _ = socket.read(&mut hello).await;
+                });
+            }
+        });
+
+        let direct_tls = TestTls::for_names(&["127.0.0.1"]);
+        let direct = probe_route_with(
+            None,
+            true,
+            None,
+            "127.0.0.1",
+            upstream,
+            &OutboundPolicy::AllowAll,
+            Ok(direct_tls.client.clone()),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(!direct.ok);
+        assert_eq!(direct.steps.len(), 1);
+        assert_eq!(direct.steps[0].step, NetworkTestStepId::TargetConnect);
+        assert_eq!(direct.steps[0].status, NetworkTestStepStatus::Failed);
+        assert_eq!(
+            direct.steps[0].failure,
+            Some(NetworkTestFailureKind::ConnectFailed)
+        );
+
+        let proxied_tls = TestTls::for_names(&["probe.example"]);
+        let (socks5_port, _) = fake_socks5(upstream).await;
+        let (http_port, _) = fake_http_connect(upstream).await;
+        for (kind, port) in [
+            (ProxyKind::Socks5, socks5_port),
+            (ProxyKind::HttpConnect, http_port),
+        ] {
+            let result = probe_route_with(
+                Some(proxy_route(kind, port, None)),
+                false,
+                None,
+                "probe.example",
+                443,
+                &OutboundPolicy::AllowAll,
+                Ok(proxied_tls.client.clone()),
+                Duration::from_secs(5),
+            )
+            .await;
+            assert!(!result.ok, "{kind:?}");
+            assert_eq!(result.steps.len(), 2, "{kind:?}");
+            assert_eq!(result.steps[0].step, NetworkTestStepId::ProxyConnect);
+            assert_eq!(result.steps[0].status, NetworkTestStepStatus::Passed);
+            assert_eq!(result.steps[1].step, NetworkTestStepId::TargetConnect);
+            assert_eq!(result.steps[1].status, NetworkTestStepStatus::Failed);
+            assert_eq!(
+                result.steps[1].failure,
+                Some(NetworkTestFailureKind::ConnectFailed),
+                "{kind:?}"
+            );
+        }
     }
 }

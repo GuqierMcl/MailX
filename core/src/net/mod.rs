@@ -742,6 +742,7 @@ fn transport_dropped(kind: std::io::ErrorKind) -> bool {
             | ErrorKind::ConnectionAborted
             | ErrorKind::BrokenPipe
             | ErrorKind::NotConnected
+            | ErrorKind::WriteZero
     )
 }
 
@@ -834,6 +835,7 @@ mod tests {
             ErrorKind::ConnectionAborted,
             ErrorKind::BrokenPipe,
             ErrorKind::NotConnected,
+            ErrorKind::WriteZero,
         ] {
             let mapped = tls_handshake_error(Error::new(kind, "tls handshake eof"));
             assert_eq!(
