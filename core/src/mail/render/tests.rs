@@ -1112,6 +1112,43 @@ fn web_body_binding_rejects_invalid_origins_prefixes_and_routes() {
 }
 
 #[test]
+fn web_body_binding_supports_root_relative_single_port_prefix_and_blocks_escapes() {
+    let html = concat!(
+        r#"<img data-mailx-part="0">"#,
+        r#"<a data-mailx-link="1">Open</a>"#,
+    );
+    let prefix = "/body/message/token";
+    let bound = bind_resources_with_prefix(html, prefix, |binding| match binding {
+        ResourceBinding::PartIndex { index } => Some(format!("{prefix}/partindex/{index}")),
+        ResourceBinding::Link { index } => Some(format!("{prefix}/link/{index}")),
+        _ => None,
+    });
+    assert!(
+        bound.contains(r#"src="/body/message/token/partindex/0""#),
+        "{bound}"
+    );
+    assert!(
+        bound.contains(r#"href="/body/message/token/link/1""#),
+        "{bound}"
+    );
+
+    let img_html = r#"<img data-mailx-part="0">"#;
+    for bad in [
+        "//evil.example/body/message/token/partindex/0",
+        "https://evil.example/body/message/token/partindex/0",
+        "http://mailx-relative.invalid/body/message/token/partindex/0",
+        "/body/other/token/partindex/0",
+        "/body/message/token/../token/partindex/0",
+        "/body/message/token/partindex/0?extra=1",
+        "/body/message/token/partindex/0#frag",
+        r"/body/message/token\partindex/0",
+    ] {
+        let out = bind_resources_with_prefix(img_html, prefix, |_| Some(bad.to_owned()));
+        assert_eq!(out, "<img>", "{bad}");
+    }
+}
+
+#[test]
 fn gif_and_webp_preserve_their_native_formats() {
     use image::{DynamicImage, ImageFormat};
     for (format, mime) in [

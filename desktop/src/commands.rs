@@ -108,6 +108,7 @@ desktop_rpc_commands!(
     emails_unsnooze,
     emails_undo_snooze,
     emails_acknowledge_snooze,
+    emails_set_reply_dismissed,
     emails_set_flags,
     emails_set_tags,
     emails_mark_scope_read,
@@ -137,6 +138,15 @@ desktop_rpc_commands!(
     contacts_set_suppression,
     contacts_import_vcard,
     contacts_export_vcard,
+    contacts_merge,
+    contacts_import_csv,
+    contacts_export_csv,
+    contacts_list_stats,
+    contacts_list_attachments,
+    contacts_list_org_peers,
+    contacts_email_context,
+    contacts_extract_signature,
+    contacts_ai_extract_signature,
     contacts_set_auto_save_preference,
     contacts_list_aggregations,
     contacts_set_aggregation,
@@ -795,6 +805,69 @@ pub(crate) async fn contacts_save_vcard_file(
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
         let destination = with_extension_if_missing(destination, "vcf");
         let bytes = exported.vcard_text.into_bytes();
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(VcardSaveOutcome {
+            status: SaveOutcome::Saved,
+            count: exported.count,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Exports saved contacts (all or selected IDs) as a UTF-8 `.csv` file through the native save dialog.
+#[tauri::command]
+pub(crate) async fn contacts_save_csv_file(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<VcardSaveOutcome>, ()> {
+    use crate::attachment_save::{SaveOutcome, with_extension_if_missing, write_atomically};
+    use tauri_plugin_dialog::DialogExt;
+    let args = authorize(&window, "contacts_save_csv_file")
+        .and_then(|_| parse::<ContactsSaveVcardArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let contact_ids = args.contact_ids;
+        let exported = tauri::async_runtime::spawn_blocking(move || {
+            core.export_contacts_csv(contact_ids.as_deref())
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        if exported.count == 0 {
+            return Ok(VcardSaveOutcome {
+                status: SaveOutcome::Saved,
+                count: 0,
+            });
+        }
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_file_name("mailx-contacts.csv")
+            .add_filter("CSV", &["csv"])
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(VcardSaveOutcome {
+                status: SaveOutcome::Cancelled,
+                count: 0,
+            });
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination = with_extension_if_missing(destination, "csv");
+        let bytes = exported.csv_text.into_bytes();
         tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;

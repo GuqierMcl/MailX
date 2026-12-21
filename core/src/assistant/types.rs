@@ -47,6 +47,11 @@ pub enum RunKind {
         #[serde(default)]
         #[ts(optional)]
         day_starts: Option<Vec<String>>,
+        /// Optional profile/account scope. Omitted or null includes all
+        /// assistant-visible accounts.
+        #[serde(default)]
+        #[ts(optional = nullable)]
+        account_ids: Option<Vec<String>>,
         /// Skip the cached answer and ask the model again (the refresh
         /// button); the new answer replaces the cached one.
         #[serde(default)]
@@ -54,6 +59,26 @@ pub enum RunKind {
         /// What today is on the user's calendar, when it is something: the
         /// interface works it out the same way as for the preset line. A closed
         /// list, never free text, so it cannot carry anything into the prompt.
+        #[serde(default)]
+        #[ts(optional)]
+        occasion: Option<Occasion>,
+    },
+    /// On-demand structured 3–5 bullet briefing on the Now page with inline
+    /// `mailx://email/<id>` citations; uses only local overview metadata (never
+    /// bodies, attachments, verification codes, or excluded accounts).
+    NowBriefing {
+        since: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        day_starts: Option<Vec<String>>,
+        /// Optional profile/account scope. Omitted or null includes all
+        /// assistant-visible accounts.
+        #[serde(default)]
+        #[ts(optional = nullable)]
+        account_ids: Option<Vec<String>>,
+        /// Skip the cached briefing and ask the model again.
+        #[serde(default)]
+        fresh: bool,
         #[serde(default)]
         #[ts(optional)]
         occasion: Option<Occasion>,
@@ -280,6 +305,7 @@ pub enum Occasion {
 #[serde(rename_all = "camelCase")]
 pub enum RunKindTag {
     NowSummary,
+    NowBriefing,
     Chat,
     EmailSummary,
     ComposeAssist,

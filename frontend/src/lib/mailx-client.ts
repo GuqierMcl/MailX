@@ -23,6 +23,7 @@ import type {
   ActionItemStatus,
   AiCatalog,
   AiConsent,
+  AiContactSignatureResult,
   AssistantEvent,
   AssistantPurpose,
   CachedEmailActionItems,
@@ -157,9 +158,17 @@ import type {
   Contact,
   ContactAggregation,
   ContactGroup,
+  ContactInteractionStats,
   ContactSenderPreview,
   ContactSuggestion,
   CollectedContact,
+  CorrespondentAttachmentsPage,
+  CsvExportResult,
+  CsvImportResult,
+  EmailContextSnapshot,
+  ExtractedContactProfile,
+  MergeContactsInput,
+  OrganizationPeer,
   UpsertContactGroupInput,
   UpsertContactInput,
   VcardExportResult,
@@ -243,6 +252,24 @@ export type NativeAddOutcome = 'added' | 'permissionDenied' | 'unavailable' | 'u
 
 /** The host's native save dialog for an exported file. */
 export type LocalSaveOutcome = 'saved' | 'cancelled'
+
+/** One error record in the local diagnostic log, newest first in the overview. */
+export interface DiagnosticsErrorSummary {
+  timestamp: string
+  event: string
+  detail: string | null
+}
+
+/** Summary of the typed diagnostic logs kept in the local data directory. */
+export interface DiagnosticsOverview {
+  fileCount: number
+  totalBytes: number
+  entryCount: number
+  errorCount: number
+  lastRecordedAt: string | null
+  lastErrorAt: string | null
+  recentErrors: DiagnosticsErrorSummary[]
+}
 
 /** Current-user OS login registration, managed only by the desktop host. */
 export interface AutostartSnapshot {
@@ -499,6 +526,40 @@ export interface MailxClient {
   exportContactsVcard(contactIds?: string[]): Promise<VcardExportResult>
   /** Desktop-only: saves contacts directly as a `.vcf` file through the OS save dialog. */
   saveContactsVcardFile?: (contactIds?: string[]) => Promise<{ status: LocalSaveOutcome; count: number }>
+  /** Merges one or more duplicate source contacts into a target contact. */
+  mergeContacts(request: MergeContactsInput): Promise<Contact>
+  /** Imports RFC 4180 UTF-8 CSV contacts into the local address book. */
+  importContactsCsv(csvText: string): Promise<CsvImportResult>
+  /** Exports all (or selected) contacts as UTF-8 CSV with BOM. */
+  exportContactsCsv(contactIds?: string[]): Promise<CsvExportResult>
+  /** Desktop-only: saves contacts directly as a `.csv` file through the OS save dialog. */
+  saveContactsCsvFile?: (contactIds?: string[]) => Promise<{ status: LocalSaveOutcome; count: number }>
+  /** Aggregated sent/received/last-interaction stats per correspondent address. */
+  listContactStats(accountIds?: string[] | null): Promise<ContactInteractionStats[]>
+  /** Cached non-inline attachments exchanged bidirectionally with the given addresses. */
+  listCorrespondentAttachments(options: {
+    addresses: string[]
+    accountIds?: string[] | null
+    limit?: number
+  }): Promise<CorrespondentAttachmentsPage>
+  /** Saved or frequently contacted peers sharing the same company or corporate domain. */
+  listOrganizationPeers(options: {
+    addresses: string[]
+    company?: string | null
+    accountIds?: string[] | null
+    excludeContactId?: string | null
+    limit?: number
+  }): Promise<OrganizationPeer[]>
+  /** Anchor-email Context Inspector snapshot (#379). */
+  getEmailContext(options: {
+    emailId: string
+    accountIds?: string[] | null
+    focusAddress?: string | null
+  }): Promise<EmailContextSnapshot>
+  /** Pure offline heuristic extraction of signature fields from recent cached inbound mail. */
+  extractContactSignature(addresses: string[]): Promise<ExtractedContactProfile>
+  /** Manual AI extraction of signature fields from recent permitted inbound mail. */
+  extractContactSignatureAi(addresses: string[]): Promise<AiContactSignatureResult>
   /** Updates only the compose auto-save-contacts preference fields (safe for composer windows). */
   setContactAutoSavePreference(options: {
     autoSaveContacts?: boolean
@@ -547,6 +608,7 @@ export interface MailxClient {
   undoSnooze(undoToken: string): Promise<void>
   /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
   acknowledgeSnooze(emailIds: string[]): Promise<void>
+  setReplyDismissed(emailIds: string[], dismissed: boolean): Promise<void>
   /** Fires when one or more snoozed emails reach their reminder time. */
   onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */
@@ -989,6 +1051,10 @@ export interface MailxClient {
   diagnoseMcp(): Promise<McpDiagnostic>
   /** Logs that an area of the interface failed to render; only its name is sent. */
   reportUiFailure(area: UiArea): Promise<void>
+  /** Summarizes the diagnostic logs kept on this device; fields only, never metadata. */
+  getDiagnosticsOverview(): Promise<DiagnosticsOverview>
+  /** Exports the local diagnostic logs through the host's save dialog. */
+  exportDiagnostics(): Promise<LocalSaveOutcome>
   /** Status changes: connections coming and going, start failures, stop. */
   onMcpStatus(listener: (status: McpStatus) => void): () => void
   /** Every change of the update state. */
@@ -1111,6 +1177,7 @@ export function createDesktopClient(): MailxClient {
     exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
     exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
     saveContactsVcardFile: (contactIds) => call<{ status: LocalSaveOutcome; count: number }>('contacts_save_vcard_file', contactIds ? { contactIds } : {}),
+    saveContactsCsvFile: (contactIds) => call<{ status: LocalSaveOutcome; count: number }>('contacts_save_csv_file', contactIds ? { contactIds } : {}),
     copyVerificationCode: (emailId, recognitionId) => call<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId }),
     undoVerificationCodeDelete: (batchId) => call<void>('emails_undo_verification_code_delete', { batchId }),
     saveAttachmentArchive: (emailId, attachmentIds, options) =>
@@ -1311,6 +1378,8 @@ export function createDesktopClient(): MailxClient {
     removeMcpAgent: (id) => call<McpSetupResult>('mcp_agent_remove', { id }),
     diagnoseMcp: () => call<McpDiagnostic>('mcp_diagnose'),
     reportUiFailure: (area) => call<void>('diagnostics_report_ui_failure', { area }),
+    getDiagnosticsOverview: () => call<DiagnosticsOverview>('diagnostics_overview'),
+    exportDiagnostics: () => call<LocalSaveOutcome>('diagnostics_export'),
     onMcpStatus: (listener) => subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
 
     // --- Desktop Native Encrypted Backup Dialogs ---

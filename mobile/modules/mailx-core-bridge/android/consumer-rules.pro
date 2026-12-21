@@ -1,0 +1,2 @@
+-keep,includedescriptorclasses class org.rustls.platformverifier.** { *; }
+-keep,includedescriptorclasses class com.mailxapp.mobile.bridge.** { *; }

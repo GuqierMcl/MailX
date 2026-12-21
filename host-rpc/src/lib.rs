@@ -276,6 +276,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_unsnooze",
     "emails_undo_snooze",
     "emails_acknowledge_snooze",
+    "emails_set_reply_dismissed",
     "emails_set_flags",
     "emails_set_tags",
     "emails_mark_scope_read",
@@ -294,7 +295,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "sync_backfill_tasks",
     "sync_load_older_folder",
     "sync_control_backfill",
-    // contacts (19)
+    // contacts (28)
     "contacts_list",
     "contacts_upsert",
     "contacts_delete",
@@ -306,6 +307,15 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "contacts_set_suppression",
     "contacts_import_vcard",
     "contacts_export_vcard",
+    "contacts_merge",
+    "contacts_import_csv",
+    "contacts_export_csv",
+    "contacts_list_stats",
+    "contacts_list_attachments",
+    "contacts_list_org_peers",
+    "contacts_email_context",
+    "contacts_extract_signature",
+    "contacts_ai_extract_signature",
     "contacts_set_auto_save_preference",
     "contacts_list_aggregations",
     "contacts_set_aggregation",
@@ -533,6 +543,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_unsnooze"
         | "emails_undo_snooze"
         | "emails_acknowledge_snooze"
+        | "emails_set_reply_dismissed"
         | "emails_set_flags"
         | "emails_set_tags"
         | "emails_mark_scope_read"
@@ -561,6 +572,15 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "contacts_set_suppression"
         | "contacts_import_vcard"
         | "contacts_export_vcard"
+        | "contacts_merge"
+        | "contacts_import_csv"
+        | "contacts_export_csv"
+        | "contacts_list_stats"
+        | "contacts_list_attachments"
+        | "contacts_list_org_peers"
+        | "contacts_email_context"
+        | "contacts_extract_signature"
+        | "contacts_ai_extract_signature"
         | "contacts_set_auto_save_preference"
         | "contacts_list_aggregations"
         | "contacts_set_aggregation"

@@ -456,6 +456,12 @@ pub(super) fn flags(item: &EwsItem) -> Vec<String> {
     if item.is_flagged {
         flags.push("\\Flagged".into());
     }
+    if item.is_replied {
+        flags.push("\\Answered".into());
+    }
+    if item.is_forwarded {
+        flags.push("$Forwarded".into());
+    }
     flags
 }
 

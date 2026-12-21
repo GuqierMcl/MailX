@@ -11,6 +11,7 @@ import type {
   FolderExportOutcome,
   InlineImage,
   LocalImportReport,
+  NewMail,
   OAuthSignInResult,
   RemoteImageStatus,
   StagedSignatureImage,
@@ -33,6 +34,7 @@ import {
   getActiveCsrfToken,
   notifyWebSessionExpired,
 } from '@/features/web-auth/auth-api'
+import { t } from '@/i18n'
 import { createCoreRpcMethods } from './core-rpc-client'
 import {
   HOST_EVENTS,
@@ -40,6 +42,7 @@ import {
   type AttachmentSaveOutcome,
   type AutostartSnapshot,
   type DefaultMailClientSnapshot,
+  type DiagnosticsOverview,
   type BodyActionItemRequest,
   type BodyLinkIdentity,
   type BodyLinkRequest,
@@ -57,41 +60,46 @@ import {
 } from './mailx-client'
 import { RECOVERY_KEY_FILE_NAME } from './recovery-key'
 
-export type WebComposerModalState = {
+export type WebComposerOpenRequest = {
   draftId: string
   fresh: boolean
   scheduledAt?: string | null
-} | null
-
-let webComposerState: WebComposerModalState = null
-const webComposerListeners = new Set<(state: WebComposerModalState) => void>()
-const closeRequestListeners = new Set<(request: { generation: number }) => void>()
-let closeGeneration = 0
-
-export function getWebComposerState(): WebComposerModalState {
-  return webComposerState
 }
 
-export function setWebComposerState(next: WebComposerModalState): void {
-  webComposerState = next
-  webComposerListeners.forEach((fn) => fn(next))
-}
+const webComposerOpenListeners = new Set<(request: WebComposerOpenRequest) => void>()
+const webNotificationOpenListeners = new Set<(request: NotificationOpen) => void>()
+const httpClientSseHubs = new WeakMap<MailxClient, SseHub>()
+const MAX_WEB_BACKUP_BYTES = 64 * 1024 * 1024
 
-export function requestWebComposerClose(): void {
-  if (!webComposerState) return
-  if (closeRequestListeners.size === 0) {
-    setWebComposerState(null)
-    return
+function generateBackupToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
   }
-  closeGeneration += 1
-  const genNum = closeGeneration
-  closeRequestListeners.forEach((fn) => fn({ generation: genNum }))
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
-export function subscribeWebComposer(listener: (state: WebComposerModalState) => void): () => void {
-  webComposerListeners.add(listener)
+export function dispatchWebNotificationOpen(request: NotificationOpen): void {
+  webNotificationOpenListeners.forEach((listener) => listener(request))
+}
+
+export function subscribeWebNewMail(
+  client: MailxClient,
+  listener: (mail: NewMail) => void,
+): () => void {
+  const hub = httpClientSseHubs.get(client)
+  if (!hub) return () => undefined
+  return hub.subscribe<NewMail>('mailx://new-mail', listener)
+}
+
+export function subscribeWebComposerOpen(listener: (request: WebComposerOpenRequest) => void): () => void {
+  webComposerOpenListeners.add(listener)
   return () => {
-    webComposerListeners.delete(listener)
+    webComposerOpenListeners.delete(listener)
   }
 }
 
@@ -450,6 +458,7 @@ export class SseHub {
 export function createHttpClient(): MailxClient {
   const sse = new SseHub()
   const canceledOAuthSessions = new Set<string>()
+  const stagedBackups = new Map<string, File>()
 
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const method = (init?.method ?? 'GET').toUpperCase()
@@ -551,7 +560,7 @@ export function createHttpClient(): MailxClient {
     return sse.subscribe<T>(event, listener)
   }
 
-  return {
+  const client: MailxClient = {
     available: true,
     ...createCoreRpcMethods({ call: rpc, subscribe }),
 
@@ -785,13 +794,42 @@ export function createHttpClient(): MailxClient {
     getDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
     setDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
     onSettingsChanged: async (listener) => sse.subscribe<{ revision: number }>(HOST_EVENTS.settingsChanged, listener),
-    // The browser shows no notifications of its own, so both fail rather than
-    // let the settings pane report a sample that was never delivered.
-    testNotification: () => unsupportedInWeb<void>(),
+    async testNotification(): Promise<void> {
+      if (typeof window === 'undefined' || !('Notification' in window)) {
+        throw new MailxClientError({
+          code: 'unsupported',
+          message: t('settings:webNotificationUnsupportedHint'),
+          field: null,
+        })
+      }
+      let permission = window.Notification.permission
+      if (permission === 'default') {
+        permission = await window.Notification.requestPermission()
+      }
+      if (permission !== 'granted') {
+        throw new MailxClientError({
+          code: 'forbidden',
+          message: t('settings:webNotificationDeniedHint'),
+          field: null,
+        })
+      }
+      const notification = new window.Notification('MailX', {
+        body: t('notifications:test'),
+        icon: `${import.meta.env.BASE_URL}apple-touch-icon.png`,
+        tag: 'mailx-test',
+      })
+      notification.onclick = () => {
+        window.focus()
+        notification.close()
+      }
+    },
     previewSound: () => unsupportedInWeb<void>(),
-    onNotificationOpen: (_listener: (request: NotificationOpen) => void, onReady?: () => void) => {
+    onNotificationOpen: (listener: (request: NotificationOpen) => void, onReady?: () => void) => {
+      webNotificationOpenListeners.add(listener)
       onReady?.()
-      return () => undefined
+      return () => {
+        webNotificationOpenListeners.delete(listener)
+      }
     },
 
     // --- Browser Multipart Uploads & Binary Previews ---
@@ -902,28 +940,22 @@ export function createHttpClient(): MailxClient {
     },
     onFilesDropped: () => () => undefined,
 
-    // --- Web Composer Modal Lifecycle ---
+    // --- Web Floating Composer Routing ---
     async openComposer(draftId, fresh = false, scheduledAt = null) {
-      setWebComposerState({ draftId, fresh, scheduledAt })
+      webComposerOpenListeners.forEach((listener) => listener({ draftId, fresh, scheduledAt }))
     },
-    async focusComposer(draftId) {
-      if (webComposerState?.draftId === draftId) return true
+    async focusComposer() {
       return false
     },
     setInlineComposer: (draftId) => rpc<void>('composer_set_inline', { draftId }),
     async closeComposer() {
-      setWebComposerState(null)
+      // In-window composers close through Workbench state rather than a native window.
     },
     async cancelComposerClose() {
-      // No-op in browser modal mode; state remains open.
+      // No-op on Web.
     },
     onAppClosing: () => () => undefined,
-    onComposerCloseRequested(listener) {
-      closeRequestListeners.add(listener)
-      return () => {
-        closeRequestListeners.delete(listener)
-      }
-    },
+    onComposerCloseRequested: () => () => undefined,
     onAppCloseCancelled: () => () => undefined,
 
     // --- Updater (unsupported in browser) & External Links ---
@@ -974,11 +1006,66 @@ export function createHttpClient(): MailxClient {
     },
     diagnoseMcp: () => unsupportedInWeb<McpDiagnostic>(),
     reportUiFailure: () => Promise.resolve(),
+    getDiagnosticsOverview: () => unsupportedInWeb<DiagnosticsOverview>(),
+    exportDiagnostics: () => unsupportedInWeb<LocalSaveOutcome>(),
     onMcpStatus: (listener) => sse.subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
-    e2eeBackupExport: () => unsupportedInWeb(),
-    e2eeBackupPick: () => unsupportedInWeb(),
-    e2eeBackupPreview: () => unsupportedInWeb(),
-    e2eeBackupImport: () => unsupportedInWeb(),
+    async e2eeBackupExport(request): Promise<LocalSaveOutcome> {
+      const { blob, filename } = await requestBinary('/api/v1/e2ee/backup/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      })
+      triggerBrowserDownload(blob, filename || 'mailx-backup.mailxbak')
+      return 'saved'
+    },
+    async e2eeBackupPick() {
+      const files = await pickBrowserFiles({ accept: '.mailxbak,application/octet-stream', multiple: false })
+      const file = files?.[0]
+      if (!file) return null
+      if (file.size > MAX_WEB_BACKUP_BYTES) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'backup' })
+      }
+      stagedBackups.clear()
+      const backupToken = generateBackupToken()
+      stagedBackups.set(backupToken, file)
+      return {
+        backupToken,
+        fileName: file.name || 'backup.mailxbak',
+        sizeBytes: file.size,
+      }
+    },
+    async e2eeBackupPreview(request) {
+      const file = stagedBackups.get(request.backupToken)
+      if (!file) {
+        throw new MailxClientError({ code: 'notFound', message: '', field: 'backupToken' })
+      }
+      const form = new FormData()
+      form.append('file', file, file.name || 'backup.mailxbak')
+      form.append('request', JSON.stringify({
+        ...(request.passphrase !== undefined ? { passphrase: request.passphrase } : {}),
+        ...(request.recoveryKey !== undefined ? { recoveryKey: request.recoveryKey } : {}),
+      }))
+      return requestJson('/api/v1/e2ee/backup/preview', { method: 'POST', body: form })
+    },
+    async e2eeBackupImport(request) {
+      const file = stagedBackups.get(request.backupToken)
+      if (!file) {
+        throw new MailxClientError({ code: 'notFound', message: '', field: 'backupToken' })
+      }
+      const form = new FormData()
+      form.append('file', file, file.name || 'backup.mailxbak')
+      form.append('request', JSON.stringify({
+        ...(request.passphrase !== undefined ? { passphrase: request.passphrase } : {}),
+        ...(request.recoveryKey !== undefined ? { recoveryKey: request.recoveryKey } : {}),
+        ...(request.strategy !== undefined ? { strategy: request.strategy } : {}),
+      }))
+      const outcome = await requestJson<Awaited<ReturnType<MailxClient['e2eeBackupImport']>>>(
+        '/api/v1/e2ee/backup/import',
+        { method: 'POST', body: form },
+      )
+      stagedBackups.delete(request.backupToken)
+      return outcome
+    },
     // The phrase never leaves the page here: it is already on screen, so the
     // browser writes the same text to a download the user keeps.
     async saveSyncRecoveryKey(text: string): Promise<LocalSaveOutcome> {
@@ -986,4 +1073,6 @@ export function createHttpClient(): MailxClient {
       return 'saved'
     },
   }
+  httpClientSseHubs.set(client, sse)
+  return client
 }

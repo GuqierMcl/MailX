@@ -381,6 +381,43 @@ impl GraphClient {
         check_status(&reply, false)
     }
 
+    /// Sets MAPI `PidTagIconIndex` (`0x1080`) and `PidTagLastVerbExecuted` (`0x1081`)
+    /// via `singleValueExtendedProperties` to reflect replied or forwarded status.
+    pub(crate) async fn set_response_flags(
+        &self,
+        item_id: &str,
+        answered: bool,
+        forwarded: bool,
+    ) -> Result<(), GraphError> {
+        let (icon_index, last_verb) = if answered {
+            ("261", "102")
+        } else if forwarded {
+            ("262", "104")
+        } else {
+            return Ok(());
+        };
+        let encoded = encode_path_segment(item_id);
+        let url = self.endpoint(&format!("/me/messages/{encoded}"))?;
+        let body = json!({
+            "singleValueExtendedProperties": [
+                { "id": "Integer 0x1080", "value": icon_index },
+                { "id": "Integer 0x1081", "value": last_verb }
+            ]
+        });
+        let bytes = serde_json::to_vec(&body).map_err(|_| GraphError::Protocol)?;
+        let reply = self
+            .request(
+                Method::PATCH,
+                &url,
+                &[],
+                Some(bytes),
+                DEFAULT_TIMEOUT,
+                256 * 1024,
+            )
+            .await?;
+        check_status(&reply, false)
+    }
+
     pub(crate) async fn move_message(
         &self,
         item_id: &str,

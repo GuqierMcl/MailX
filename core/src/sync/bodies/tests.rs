@@ -1837,22 +1837,46 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     .unwrap();
     assert!(req.send(Ok(sess)).is_ok());
     peer.await.unwrap();
-    // Wait briefly for message 0 to commit, then stop prefetch so message 1 stays uncached.
-    for _ in 0..40 {
-        if service
+    // Wait for message 0 to commit, then stop offline window downloads so message 1 stays uncached.
+    timeout(Duration::from_secs(5), async {
+        while service
             .lock()
             .unwrap()
             .get_email(&messages[0])
             .unwrap()
             .summary
             .body_state
-            == BodyState::Ready
+            != BodyState::Ready
         {
-            break;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await
+    .expect("offline window download of message 0 must commit");
     manager.set_offline_window(OfflineWindow::Off, 2).unwrap();
+    // Wait for any aborted offline flight and the account's offline worker to finish
+    // tearing down (releasing the per-account semaphore permit and dropping any stale
+    // connection receiver) before starting the foreground fetch.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let settled = {
+                let flights = manager.shared.flights.lock().unwrap();
+                flights.offline_workers.is_empty()
+                    && flights.messages.is_empty()
+                    && flights
+                        .accounts
+                        .get(&account.id)
+                        .is_none_or(|sem| sem.available_permits() == 1)
+            };
+            if settled {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("aborted offline work must settle after disabling offline window");
+    while connections.try_recv().is_ok() {}
     manager.shared.flights.lock().unwrap().idle_sessions.clear();
     assert!(
         recorded.lock().unwrap().is_empty(),
@@ -1863,11 +1887,6 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     let fg_manager = manager.clone();
     let msg1 = messages[1].clone();
     let full = tokio::spawn(async move { fg_manager.fetch_full(msg1).await });
-    // Drain any idle-reused/stale connection request if prefetch had asked for msg 1, or accept the fg one.
-    let req2 = timeout(Duration::from_secs(5), connections.recv())
-        .await
-        .unwrap()
-        .unwrap();
     let (client2, server2) = tokio::io::duplex(8 * 1024);
     let peer2 = tokio::spawn(async move {
         let mut server = BufReader::new(server2);
@@ -1923,7 +1942,18 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     )
     .await
     .unwrap();
-    assert!(req2.send(Ok(sess2)).is_ok());
+    // Deliver the session atomically so any stale closed sender is skipped without losing `sess2`.
+    let mut pending = Ok(sess2);
+    loop {
+        let req = timeout(Duration::from_secs(5), connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match req.send(pending) {
+            Ok(()) => break,
+            Err(returned) => pending = returned,
+        }
+    }
     finished(full).await.unwrap();
     peer2.await.unwrap();
 

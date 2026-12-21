@@ -23,7 +23,7 @@ Under **Settings → Notifications**:
 - **Mute notifications and sender rules**: click a sender’s address in a message header and turn off **New mail notifications** to silence desktop alerts and verification code prompts from that sender; you can also jump directly from **Settings → Notifications → Muted senders** to **Settings → Rules** to manage **Priority**, **Categories**, **Grouped**, **Muted**, and **Blocked** rules.
 - **New mail notification scope**: choose under **Settings → Notifications** whether alerts fire for **All new mail** (default), **Main list only** (silencing folded Notifications and Newsletters), or **Priority senders only** (which also limits tray flashing and automatic verification code copying).
 - **Inbox view and unread count scope**: under **Settings → Mail → Receiving**, choose between **Focused List** (default) and **Simple List**, and optionally turn on **Count only main-list mail in unread badges** (off by default) to exclude folded Notifications and Newsletters from sidebar Inbox unread counts and the app icon badge.
-- **App icon badge**: shows the unified inbox unread count. Turn it off or pick which accounts count under **Settings → Notifications → App icon badge**. On macOS it appears on the Dock icon and on supported Linux desktops on the launcher icon. On Windows it appears on the taskbar button ("9+" past nine), and the tray icon gets a blue dot; hover over it to see the count.
+- **App icon badge**: shows the unified inbox unread count. Turn it off or pick which accounts count under **Settings → Notifications → App icon badge**. On macOS it appears on the Dock icon and on supported Linux desktops on the launcher icon. On Windows it appears on the taskbar button ("9+" past nine), and the tray icon gets a blue dot; hover over it to see the count. In the self-hosted Web app, you can enable browser notifications and display the unread count in the browser tab title (for example, `(3) MailX`).
 - **Flash the tray icon (Windows)**: off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window. Windows 11 hides tray icons by default; to see the dot and the flashing at a glance, turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons**.
 - **Notification quick actions (Windows)**: **Star**, **Mark read**, and **Archive** are enabled by default; you can also add **Delete** or uncheck any button. Buttons appear only on single new-mail notifications when **Show notification contents** is enabled (and are previewed by **Send test notification** without touching real mail). **Delete** only moves mail to Trash and never deletes permanently.
 
@@ -110,6 +110,14 @@ When you open a message encrypted with OpenPGP, either as an encrypted attachmen
 Signed messages that are not encrypted show the same signature line above the message. A signature only counts when it covers everything the message shows; a signed block next to other text or a formatted version is not reported as signed.
 
 To send encrypted or signed mail, see [Writing mail](writing.md#encrypting-and-signing).
+
+## Diagnostic logs
+
+Under **Settings → About → Diagnostic logs**, MailX summarizes the errors it records automatically so you can attach diagnostics to a report:
+
+- **Recorded logs and recent errors**: the page shows the number of recorded events, how many are errors, space used, the time of the latest error, and the 10 most recent errors (such as sync failures, message body load failures, interface render failures or internal errors). The exported file holds every record.
+- **Export diagnostic logs**: click **Export diagnostic logs** and choose where to save the `mailx-diagnostics-<date>-<time>.jsonl` file. It contains the current and older diagnostic records in time order and can be attached to a report; cancelling the save dialog writes nothing.
+- **Fields included and excluded**: the export contains only time, app version, a random session ID, event type and fixed error codes, an anonymous numeric account ID and backend type (IMAP / Exchange / POP3), timings and byte/retry counts, source error locations and interface area names. It never contains email addresses, account display names, passwords, authorization codes, sync passphrases, AI keys, message subjects or bodies, attachments, verification codes, folder names, raw server replies, or model input and output. Logs stay on this device and are never uploaded automatically.
 
 ## Keyboard shortcuts
 

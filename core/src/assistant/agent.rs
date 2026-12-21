@@ -974,6 +974,47 @@ async fn summary_turn(inner: &Arc<Inner>, run_id: &str, input: String, key: Stri
     Outcome::Finished(FinishedReason::Stop)
 }
 
+pub(crate) async fn briefing(inner: Arc<Inner>, run_id: String, input: String, key: String) {
+    let _end = EndGuard {
+        inner: inner.clone(),
+        run_id: run_id.clone(),
+    };
+    let outcome = briefing_turn(&inner, &run_id, input, key).await;
+    report(&inner, &run_id, outcome);
+}
+
+async fn briefing_turn(inner: &Arc<Inner>, run_id: &str, input: String, key: String) -> Outcome {
+    let ready = match inner.gate(AssistantPurpose::Summary).await {
+        Ok(Gate::Ready(ready)) => ready,
+        Ok(Gate::NeedsConsent) => return Outcome::NeedsConsent,
+        Err(error) => return Outcome::Failed(error.code),
+    };
+    let system = prompt::briefing_system(ready.locale);
+    let messages = [ChatMessage::User(input)];
+    let cap = super::briefing::BRIEFING_OUTPUT_CAP;
+    let max_output = ready.target.output_length.map_or(cap, |n| n.min(cap));
+    let turn = match model_turn(
+        inner,
+        run_id,
+        &ready,
+        &system,
+        &messages,
+        &[],
+        Some(max_output),
+    )
+    .await
+    {
+        Ok(turn) => turn,
+        Err(code) => return Outcome::Failed(code),
+    };
+    let answer = turn.text.trim().to_owned();
+    if answer.is_empty() || turn.reason == Some(FinishReason::Length) {
+        return Outcome::Failed(ErrorCode::AiInvalidResponse);
+    }
+    inner.summaries.put(key, answer, super::runs::now_rfc3339());
+    Outcome::Finished(FinishedReason::Stop)
+}
+
 /// What an email summary run needs from `start`.
 pub(crate) struct EmailSummaryJob {
     pub source: super::email_summary::Source,

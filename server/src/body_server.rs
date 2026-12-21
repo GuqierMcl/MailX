@@ -21,7 +21,7 @@ use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::response::Response;
 use axum::routing::get;
-use http::{StatusCode, header};
+use http::{HeaderMap, StatusCode, header};
 use mailx_core::mail::render::{self, ResourceBinding};
 use mailx_core::mail::{
     BODY_TOKEN_LIFETIME, BodySource, action_detect, body_dark_css, prune_body_tokens,
@@ -33,6 +33,7 @@ use mailx_core::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::config::ServerConfig;
 use crate::tenant_manager::TenantManager;
 
 const MAX_DOCUMENTS_PER_USER: usize = 128;
@@ -121,7 +122,7 @@ pub struct ServeDocumentOptions<'a> {
     pub locale: SupportedLocale,
     pub detect_action_items: bool,
     pub body_origin: &'a str,
-    pub public_origin: &'a str,
+    pub csp: &'a str,
 }
 
 impl BodyTokenStore {
@@ -529,7 +530,7 @@ impl BodyTokenStore {
             locale,
             detect_action_items,
             body_origin,
-            public_origin,
+            csp,
         } = opts;
         let document = self.resolve(email_id, token)?;
         let allow_remote = document.remote_images;
@@ -637,11 +638,11 @@ impl BodyTokenStore {
             "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}</style></head><body><div class=\"mailx-page\">{html}</div></body></html>"
         );
         document.delivered.store(true, Ordering::SeqCst);
-        Ok(sandbox_response(
+        Ok(sandbox_response_with_csp(
             StatusCode::OK,
             "text/html; charset=utf-8",
             full_doc.into_bytes(),
-            public_origin,
+            csp,
         ))
     }
 
@@ -651,16 +652,16 @@ impl BodyTokenStore {
         email_id: &str,
         token: &str,
         cid: &str,
-        public_origin: &str,
+        csp: &str,
     ) -> Result<Response, AppError> {
         let doc = self.resolve(email_id, token)?;
         let image = doc.binding.part(core, cid.to_owned()).await?;
         self.resolve(email_id, token)?;
-        Ok(sandbox_response(
+        Ok(sandbox_response_with_csp(
             StatusCode::OK,
             &image.mime_type,
             image.bytes,
-            public_origin,
+            csp,
         ))
     }
 
@@ -670,16 +671,16 @@ impl BodyTokenStore {
         email_id: &str,
         token: &str,
         index: usize,
-        public_origin: &str,
+        csp: &str,
     ) -> Result<Response, AppError> {
         let doc = self.resolve(email_id, token)?;
         let image = doc.binding.part_index(core, index).await?;
         self.resolve(email_id, token)?;
-        Ok(sandbox_response(
+        Ok(sandbox_response_with_csp(
             StatusCode::OK,
             &image.mime_type,
             image.bytes,
-            public_origin,
+            csp,
         ))
     }
 
@@ -690,7 +691,7 @@ impl BodyTokenStore {
         token: &str,
         index: usize,
         policy: RemoteImagePolicy,
-        public_origin: &str,
+        csp: &str,
     ) -> Result<Response, AppError> {
         let doc = self.resolve(email_id, token)?;
         let policy_allows = doc.remote_images
@@ -706,11 +707,11 @@ impl BodyTokenStore {
         if !self.resolve(email_id, token)?.remote_images {
             return Err(missing());
         }
-        Ok(sandbox_response(
+        Ok(sandbox_response_with_csp(
             StatusCode::OK,
             &image.mime_type,
             image.bytes,
-            public_origin,
+            csp,
         ))
     }
 
@@ -720,18 +721,18 @@ impl BodyTokenStore {
         email_id: &str,
         token: &str,
         index: usize,
-        public_origin: &str,
+        csp: &str,
     ) -> Result<(Response, LinkRequestEvent), AppError> {
         let doc = self.resolve(email_id, token)?;
         let event = self
             .prepare_link(core, doc, email_id.to_owned(), index)
             .await?;
         Ok((
-            sandbox_response(
+            sandbox_response_with_csp(
                 StatusCode::NO_CONTENT,
                 "text/plain; charset=utf-8",
                 Vec::new(),
-                public_origin,
+                csp,
             ),
             event,
         ))
@@ -742,15 +743,15 @@ impl BodyTokenStore {
         email_id: &str,
         token: &str,
         index: usize,
-        public_origin: &str,
+        csp: &str,
     ) -> Result<(Response, ActionItemRequestEvent), AppError> {
         let event = self.prepare_action(email_id, token, index)?;
         Ok((
-            sandbox_response(
+            sandbox_response_with_csp(
                 StatusCode::NO_CONTENT,
                 "text/plain; charset=utf-8",
                 Vec::new(),
-                public_origin,
+                csp,
             ),
             event,
         ))
@@ -767,21 +768,111 @@ pub fn sandbox_csp(public_origin: &str) -> String {
     )
 }
 
+fn sanitize_host_authority(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('@')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains(';')
+        || trimmed.contains(',')
+        || trimmed.contains('%')
+        || trimmed.contains('*')
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let parsed = url::Url::parse(&format!("http://{trimmed}")).ok()?;
+    if parsed.path() != "/" || parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
+    let host = match parsed.host()? {
+        url::Host::Ipv4(ip) => ip.to_string(),
+        url::Host::Ipv6(ip) => format!("[{ip}]"),
+        url::Host::Domain(domain) => {
+            if domain.is_empty()
+                || domain.starts_with('.')
+                || domain.ends_with('.')
+                || !domain.split('.').all(|label| {
+                    !label.is_empty()
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                })
+            {
+                return None;
+            }
+            domain.to_owned()
+        }
+    };
+    Some(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
+}
+
+/// Computes the hardened CSP for `/body/*` responses:
+/// - Explicit dual-origin mode (`MAILX_BODY_ORIGIN` set): keeps `sandbox allow-same-origin`
+///   and restricts `frame-ancestors` to the configured public origin(s).
+/// - Zero-config single-port mode (`body_origin` empty): emits opaque `sandbox` WITHOUT
+///   `allow-same-origin` or `allow-scripts`, locking `img-src` to this server's own host
+///   (plus `data:` and `blob:`) so external tracking pixels remain blocked.
+pub fn resolve_body_csp(headers: &HeaderMap, config: &ServerConfig) -> String {
+    let frame_ancestors = if config.public_origin_explicit {
+        config.allowed_public_origins.join(" ")
+    } else if config.separate_body_listener {
+        config.public_origin.clone()
+    } else {
+        "'self'".to_owned()
+    };
+
+    if config.separate_body_listener {
+        return sandbox_csp(&frame_ancestors);
+    }
+
+    let img_src = if config.public_origin_explicit {
+        format!("{} data: blob:", config.allowed_public_origins.join(" "))
+    } else if let Some(authority) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(sanitize_host_authority)
+    {
+        format!("https://{authority} http://{authority} data: blob:")
+    } else {
+        format!("{} data: blob:", config.public_origin)
+    };
+
+    format!(
+        "default-src 'none'; script-src 'none'; img-src {img_src}; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors {frame_ancestors}; sandbox"
+    )
+}
+
+pub fn sandbox_response_with_csp(
+    status: StatusCode,
+    content_type: &str,
+    bytes: Vec<u8>,
+    csp: &str,
+) -> Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_SECURITY_POLICY, csp)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
 pub fn sandbox_response(
     status: StatusCode,
     content_type: &str,
     bytes: Vec<u8>,
     public_origin: &str,
 ) -> Response {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_SECURITY_POLICY, sandbox_csp(public_origin))
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header(header::REFERRER_POLICY, "no-referrer")
-        .header(header::CACHE_CONTROL, "private, no-store")
-        .body(Body::from(bytes))
-        .unwrap_or_else(|_| Response::new(Body::empty()))
+    sandbox_response_with_csp(status, content_type, bytes, &sandbox_csp(public_origin))
 }
 
 #[derive(Deserialize, Default)]
@@ -792,9 +883,10 @@ pub struct BodyDocumentQuery {
     pub bilingual: Option<String>,
 }
 
-pub fn router(tenants: Arc<TenantManager>) -> Router {
+/// Mountable `/body/*` routes shared between the standalone body listener (dual-origin mode)
+/// and the main HTTP router (zero-config single-port opaque-sandbox mode).
+pub fn body_routes() -> Router<Arc<TenantManager>> {
     Router::new()
-        .route("/healthz", get(body_healthz))
         .route("/body/{email_id}/{token}", get(handle_document))
         .route("/body/{email_id}/{token}/document", get(handle_document))
         .route("/body/{email_id}/{token}/part/{cid}", get(handle_part))
@@ -811,31 +903,39 @@ pub fn router(tenants: Arc<TenantManager>) -> Router {
             "/body/{email_id}/{token}/action/{index}",
             get(handle_action),
         )
+}
+
+pub fn router(tenants: Arc<TenantManager>) -> Router {
+    Router::new()
+        .route("/healthz", get(body_healthz))
+        .merge(body_routes())
         .with_state(tenants)
 }
 
-async fn body_healthz(State(tenants): State<Arc<TenantManager>>) -> Response {
-    sandbox_response(
+async fn body_healthz(State(tenants): State<Arc<TenantManager>>, headers: HeaderMap) -> Response {
+    let csp = resolve_body_csp(&headers, tenants.config());
+    sandbox_response_with_csp(
         StatusCode::OK,
         "application/json",
         br#"{"ok":true}"#.to_vec(),
-        &tenants.config().public_origin,
+        &csp,
     )
 }
 
 async fn handle_document(
     State(tenants): State<Arc<TenantManager>>,
+    headers: HeaderMap,
     AxumPath((email_id, token)): AxumPath<(String, String)>,
     Query(query): Query<BodyDocumentQuery>,
 ) -> Response {
-    let public_origin = tenants.config().public_origin.clone();
+    let csp = resolve_body_csp(&headers, tenants.config());
     let body_origin = tenants.config().body_origin.clone();
     let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) else {
-        return sandbox_response(
+        return sandbox_response_with_csp(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             Vec::new(),
-            &public_origin,
+            &csp,
         );
     };
     runtime.touch();
@@ -861,11 +961,11 @@ async fn handle_document(
         Some(raw) => match TranslationComparisonStyle::from_query(raw) {
             Some(style) => Some(style),
             None => {
-                return sandbox_response(
+                return sandbox_response_with_csp(
                     StatusCode::NOT_FOUND,
                     "text/plain; charset=utf-8",
                     Vec::new(),
-                    &public_origin,
+                    &csp,
                 );
             }
         },
@@ -883,84 +983,87 @@ async fn handle_document(
                 locale,
                 detect_action_items: detect_actions,
                 body_origin: &body_origin,
-                public_origin: &public_origin,
+                csp: &csp,
             },
         )
         .await
     {
         Ok(resp) => resp,
-        Err(_) => sandbox_response(
+        Err(_) => sandbox_response_with_csp(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             Vec::new(),
-            &public_origin,
+            &csp,
         ),
     }
 }
 
 async fn handle_part(
     State(tenants): State<Arc<TenantManager>>,
+    headers: HeaderMap,
     AxumPath((email_id, token, cid)): AxumPath<(String, String, String)>,
 ) -> Response {
-    let public_origin = tenants.config().public_origin.clone();
+    let csp = resolve_body_csp(&headers, tenants.config());
     let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) else {
-        return sandbox_response(
+        return sandbox_response_with_csp(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             Vec::new(),
-            &public_origin,
+            &csp,
         );
     };
     runtime.touch();
     match runtime
         .body_store
-        .serve_part(&runtime.core, &email_id, &token, &cid, &public_origin)
+        .serve_part(&runtime.core, &email_id, &token, &cid, &csp)
         .await
     {
         Ok(resp) => resp,
-        Err(_) => sandbox_response(
+        Err(_) => sandbox_response_with_csp(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             Vec::new(),
-            &public_origin,
+            &csp,
         ),
     }
 }
 
 async fn handle_part_index(
     State(tenants): State<Arc<TenantManager>>,
+    headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let public_origin = &tenants.config().public_origin;
+    let csp = resolve_body_csp(&headers, tenants.config());
     if let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) {
         runtime.touch();
         if let Ok(response) = runtime
             .body_store
-            .serve_part_index(&runtime.core, &email_id, &token, index, public_origin)
+            .serve_part_index(&runtime.core, &email_id, &token, index, &csp)
             .await
         {
             return response;
         }
     }
-    sandbox_response(
+    sandbox_response_with_csp(
         StatusCode::NOT_FOUND,
         "text/plain; charset=utf-8",
         Vec::new(),
-        public_origin,
+        &csp,
     )
 }
 
 async fn handle_remote(
     State(tenants): State<Arc<TenantManager>>,
+    headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let public_origin = tenants.config().public_origin.clone();
+    let csp = resolve_body_csp(&headers, tenants.config());
     let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) else {
-        return sandbox_response(
+        return sandbox_response_with_csp(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             Vec::new(),
-            &public_origin,
+            &csp,
         );
     };
     runtime.touch();
@@ -970,43 +1073,37 @@ async fn handle_remote(
         .unwrap_or(RemoteImagePolicy::Ask);
     match runtime
         .body_store
-        .serve_remote(
-            &runtime.core,
-            &email_id,
-            &token,
-            index,
-            policy,
-            &public_origin,
-        )
+        .serve_remote(&runtime.core, &email_id, &token, index, policy, &csp)
         .await
     {
         Ok(resp) => resp,
-        Err(_) => sandbox_response(
+        Err(_) => sandbox_response_with_csp(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             Vec::new(),
-            &public_origin,
+            &csp,
         ),
     }
 }
 
 async fn handle_link(
     State(tenants): State<Arc<TenantManager>>,
+    headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let public_origin = tenants.config().public_origin.clone();
+    let csp = resolve_body_csp(&headers, tenants.config());
     let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) else {
-        return sandbox_response(
+        return sandbox_response_with_csp(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             Vec::new(),
-            &public_origin,
+            &csp,
         );
     };
     runtime.touch();
     match runtime
         .body_store
-        .trigger_link(&runtime.core, &email_id, &token, index, &public_origin)
+        .trigger_link(&runtime.core, &email_id, &token, index, &csp)
         .await
     {
         Ok((resp, event)) => {
@@ -1015,32 +1112,33 @@ async fn handle_link(
             }
             resp
         }
-        Err(_) => sandbox_response(
+        Err(_) => sandbox_response_with_csp(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             Vec::new(),
-            &public_origin,
+            &csp,
         ),
     }
 }
 
 async fn handle_action(
     State(tenants): State<Arc<TenantManager>>,
+    headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let public_origin = tenants.config().public_origin.clone();
+    let csp = resolve_body_csp(&headers, tenants.config());
     let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) else {
-        return sandbox_response(
+        return sandbox_response_with_csp(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             Vec::new(),
-            &public_origin,
+            &csp,
         );
     };
     runtime.touch();
     match runtime
         .body_store
-        .trigger_action(&email_id, &token, index, &public_origin)
+        .trigger_action(&email_id, &token, index, &csp)
     {
         Ok((resp, event)) => {
             if let Ok(value) = serde_json::to_value(event) {
@@ -1048,11 +1146,11 @@ async fn handle_action(
             }
             resp
         }
-        Err(_) => sandbox_response(
+        Err(_) => sandbox_response_with_csp(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
             Vec::new(),
-            &public_origin,
+            &csp,
         ),
     }
 }
@@ -1089,7 +1187,8 @@ mod tests {
             .unwrap();
         let token = &prepared.document_token;
         let public_origin = "https://mail.example";
-        for origin in ["http://127.0.0.1:8081", "https://body.mail.example"] {
+        let csp = sandbox_csp(public_origin);
+        for origin in ["http://127.0.0.1:8081", "https://body.mail.example", ""] {
             let response = store
                 .serve_document(
                     &core,
@@ -1102,7 +1201,7 @@ mod tests {
                         locale: SupportedLocale::default(),
                         detect_action_items: false,
                         body_origin: origin,
-                        public_origin,
+                        csp: &csp,
                     },
                 )
                 .await
@@ -1123,7 +1222,7 @@ mod tests {
             let index = index.parse::<usize>().unwrap();
 
             let image = store
-                .serve_part_index(&core, email_id, token, index, public_origin)
+                .serve_part_index(&core, email_id, token, index, &csp)
                 .await
                 .unwrap();
             assert_eq!(image.status(), StatusCode::OK);
@@ -1133,15 +1232,52 @@ mod tests {
             assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 
             let other_document = store
-                .serve_part_index(&core, &ids[1], token, index, public_origin)
+                .serve_part_index(&core, &ids[1], token, index, &csp)
                 .await
                 .unwrap_err();
             assert_eq!(other_document.code, ErrorCode::NotFound);
             let unknown_index = store
-                .serve_part_index(&core, email_id, token, 999, public_origin)
+                .serve_part_index(&core, email_id, token, 999, &csp)
                 .await
                 .unwrap_err();
             assert_eq!(unknown_index.code, ErrorCode::NotFound);
         }
+    }
+
+    #[test]
+    fn sanitize_host_authority_blocks_csp_injection_wildcards_and_accepts_valid_hosts() {
+        for bad in [
+            "",
+            "a%3Bdefault-src",
+            "a,b",
+            "*",
+            "*.example.com",
+            "evil.com/path",
+            "evil.com;script-src 'unsafe-inline'",
+            "user@evil.com",
+            "evil.com?x=1",
+            "evil.com#frag",
+            "bad host",
+            ".leading.dot",
+            "trailing.dot.",
+        ] {
+            assert_eq!(sanitize_host_authority(bad), None, "should reject {bad:?}");
+        }
+        assert_eq!(
+            sanitize_host_authority("localhost:8080").as_deref(),
+            Some("localhost:8080")
+        );
+        assert_eq!(
+            sanitize_host_authority("192.168.1.50:8080").as_deref(),
+            Some("192.168.1.50:8080")
+        );
+        assert_eq!(
+            sanitize_host_authority("[::1]:8080").as_deref(),
+            Some("[::1]:8080")
+        );
+        assert_eq!(
+            sanitize_host_authority("my-nas.fnid.5ddd.com").as_deref(),
+            Some("my-nas.fnid.5ddd.com")
+        );
     }
 }

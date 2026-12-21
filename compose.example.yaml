@@ -1,16 +1,32 @@
+# Minimal zero-config MailX Server deployment (single port :8080).
+#
+# Quick start:
+#   docker compose -f compose.example.yaml up -d --build
+#   docker compose -f compose.example.yaml logs mailx
+#
+# Copy the one-time setup token from the logs, open http://localhost:8080
+# (or your NAS/LAN IP), and finish the first-run setup wizard in your browser.
 services:
   mailx:
     image: ${MAILX_IMAGE:-mailx-server:local}
     build: .
     ports:
-      - "127.0.0.1:8080:8080"
-      - "127.0.0.1:8081:8081"
-    environment:
-      MAILX_PUBLIC_ORIGIN: ${MAILX_PUBLIC_ORIGIN:?set the main HTTPS origin}
-      MAILX_BODY_ORIGIN: ${MAILX_BODY_ORIGIN:?set the separate body HTTPS origin}
-      MAILX_TRUSTED_PROXIES: ${MAILX_TRUSTED_PROXIES:?set the proxy peer IP as seen from the container}
-      MAILX_MASTER_KEY_FILE: /run/secrets/mailx_master_key
+      - "8080:8080"
+      # Optional hardened dual-origin body listener (only when MAILX_BODY_ORIGIN is set):
+      # - "127.0.0.1:8081:8081"
     volumes:
       - ./mailx-data:/data
-      - ./secrets/mailx-master-key:/run/secrets/mailx_master_key:ro
+      # Optional external vault key file (otherwise auto-generated at /data/auth/master.key):
+      # - ./secrets/mailx-master-key:/run/secrets/mailx_master_key:ro
+    # environment:
+    #   # Match your NAS user UID/GID if needed (defaults to 10001:10001):
+    #   PUID: "1000"
+    #   PGID: "1000"
+    #   # Optional explicit public origin(s) (required for OIDC or Remote MCP OAuth):
+    #   MAILX_PUBLIC_ORIGIN: https://mail.example.com
+    #   # MAILX_PUBLIC_ORIGINS: https://my-nas.fnid.5ddd.com,http://192.168.1.50:8080
+    #   # Optional hardened separate body origin (enterprise dual-domain isolation):
+    #   # MAILX_BODY_ORIGIN: https://mail-body.example.net
+    #   # MAILX_TRUSTED_PROXIES: 172.17.0.1/32
+    #   # MAILX_MASTER_KEY_FILE: /run/secrets/mailx_master_key
     restart: unless-stopped

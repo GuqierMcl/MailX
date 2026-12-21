@@ -7,6 +7,22 @@ export interface WebAuthUser {
   totpEnabled: boolean
 }
 
+export interface WebBrandingMetadata {
+  appTitle?: string | null
+  brandName?: string | null
+  iconUrl?: string | null
+  iconDarkUrl?: string | null
+  appleTouchIconUrl?: string | null
+}
+
+export function resolveWebBrandName(branding?: WebBrandingMetadata | null): string {
+  return branding?.brandName?.trim() || 'MailX'
+}
+
+export function resolveWebAppTitle(branding?: WebBrandingMetadata | null): string {
+  return branding?.appTitle?.trim() || branding?.brandName?.trim() || 'MailX'
+}
+
 export interface WebInstanceSecurity {
   remoteMcpEnabled: boolean
   mcpOAuthMode: 'disabled' | 'builtin' | 'external_oidc'
@@ -15,6 +31,7 @@ export interface WebInstanceSecurity {
   allowPrivateOutbound: boolean
   allowedPrivateHosts: string[]
   allowCustomProxies: boolean
+  branding?: WebBrandingMetadata | null
 }
 
 export interface AuthSessionResponse extends WebInstanceSecurity {
@@ -27,6 +44,14 @@ export interface AuthSessionResponse extends WebInstanceSecurity {
   bodyOrigin: string
   csrfToken: string | null
   user: WebAuthUser | null
+}
+
+export interface PreparedLocalSetup {
+  prepareToken: string
+  email: string
+  displayName: string
+  totpSecret: string
+  otpauthUri: string
 }
 
 export interface LocalSetupResult {
@@ -171,6 +196,30 @@ export async function fetchAuthSession(): Promise<AuthSessionResponse> {
   const session = await authRequest<AuthSessionResponse>('/api/v1/auth/session')
   applySessionMetadata(session)
   return session
+}
+
+export async function prepareLocalAdminSetup(input: {
+  setupToken: string
+  email: string
+  displayName: string
+  password: string
+}): Promise<PreparedLocalSetup> {
+  return authRequest<PreparedLocalSetup>('/api/v1/auth/local/setup/prepare', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function completeLocalAdminSetup(input: {
+  prepareToken: string
+  totpCode: string
+}): Promise<LocalSetupResult> {
+  const result = await authRequest<LocalSetupResult>('/api/v1/auth/local/setup/complete', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+  applySessionMetadata(result.session)
+  return result
 }
 
 export async function setupLocalAdmin(input: {

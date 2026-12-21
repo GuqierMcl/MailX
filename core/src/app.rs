@@ -90,9 +90,9 @@ pub use organize::{
     ArchiveOutcome, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome,
 };
 pub use overview::{
-    AccountMailCount, CodeCandidate, DayActivity, MailOverview, MailOverviewQuery, NewMailOverview,
-    OverviewActivity, OverviewCode, OverviewContact, OverviewSender, RecentAttachment,
-    TodayActivity,
+    AccountMailCount, AwaitingReplyItem, CodeCandidate, DayActivity, MailOverview,
+    MailOverviewQuery, NewMailOverview, OverviewActionItem, OverviewActivity, OverviewCode,
+    OverviewContact, OverviewSender, OverviewSnoozes, RecentAttachment, TodayActivity,
 };
 pub use snooze::SnoozeOutcome;
 pub use translation::{
@@ -333,6 +333,11 @@ impl MailxCore {
         let weak_sync = Arc::downgrade(&sync);
         let handle = runtime.clone();
         outbox.on_accepted(move |account_id| {
+            // Push any queued `\Answered` / `$Forwarded` flag changes right away
+            // without waiting for the Sent-copy sync delay (safe no-op on POP3).
+            if let Some(sync) = weak_sync.upgrade() {
+                sync.changes_waiting(account_id);
+            }
             let (weak_sync, account_id) = (weak_sync.clone(), account_id.to_owned());
             handle.spawn(async move {
                 tokio::time::sleep(SENT_SYNC_DELAY).await;
@@ -1525,6 +1530,104 @@ impl MailxCore {
         self.read_accounts()?.export_contacts_vcard(contact_ids)
     }
 
+    pub fn merge_contacts(
+        &self,
+        input: crate::MergeContactsInput,
+    ) -> Result<crate::Contact, AppError> {
+        let (merged, deleted_sources) = self.accounts()?.merge_contacts(input)?;
+        if merged.book_id == crate::LOCAL_DEFAULT_BOOK_ID {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT,
+                &merged.id,
+                false,
+            );
+            for src_id in deleted_sources {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::CONTACT,
+                    &src_id,
+                    true,
+                );
+            }
+        }
+        Ok(merged)
+    }
+
+    pub fn import_contacts_csv(&self, csv_text: &str) -> Result<crate::CsvImportResult, AppError> {
+        let (result, touched_contacts, created_groups) =
+            self.accounts()?.import_contacts_csv(csv_text)?;
+        for gid in created_groups {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_GROUP,
+                &gid,
+                false,
+            );
+        }
+        for cid in touched_contacts {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, &cid, false);
+        }
+        Ok(result)
+    }
+
+    pub fn export_contacts_csv(
+        &self,
+        contact_ids: Option<&[String]>,
+    ) -> Result<crate::CsvExportResult, AppError> {
+        self.read_accounts()?.export_contacts_csv(contact_ids)
+    }
+
+    pub fn list_contact_interaction_stats(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<crate::ContactInteractionStats>, AppError> {
+        self.read_accounts()?
+            .list_contact_interaction_stats(account_ids)
+    }
+
+    pub fn list_correspondent_attachments(
+        &self,
+        addresses: &[String],
+        account_ids: Option<&[String]>,
+        limit: Option<u32>,
+    ) -> Result<crate::CorrespondentAttachmentsPage, AppError> {
+        self.read_accounts()?
+            .list_correspondent_attachments(addresses, account_ids, limit)
+    }
+
+    pub fn list_organization_peers(
+        &self,
+        addresses: &[String],
+        company: Option<&str>,
+        account_ids: Option<&[String]>,
+        exclude_contact_id: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<crate::OrganizationPeer>, AppError> {
+        self.read_accounts()?.list_organization_peers(
+            addresses,
+            company,
+            account_ids,
+            exclude_contact_id,
+            limit,
+        )
+    }
+
+    pub fn email_context_snapshot(
+        &self,
+        email_id: &str,
+        account_ids: Option<&[String]>,
+        focus_address: Option<&str>,
+    ) -> Result<crate::EmailContextSnapshot, AppError> {
+        self.read_accounts()?
+            .email_context_snapshot(email_id, account_ids, focus_address)
+    }
+
+    pub fn extract_contact_signature_offline(
+        &self,
+        addresses: &[String],
+    ) -> Result<crate::ExtractedContactProfile, AppError> {
+        self.read_accounts()?
+            .extract_contact_signature_offline(addresses)
+    }
+
     /// Starts or stops aggregating an email address or `(address + senderName)`
     /// pair across all accounts, returning the replaced/removed rules for undo.
     pub fn set_contact_aggregation(
@@ -2536,10 +2639,9 @@ impl MailxCore {
             if !matches!(caller, Caller::Composer | Caller::MainWindow) {
                 self.outbox.mark_non_ui(&item.id);
             }
-            self.outbox.shared.announce(vec![Changed {
-                item: item.clone(),
-                draft: Some(locked),
-            }]);
+            self.outbox
+                .shared
+                .announce(vec![Changed::plain(item.clone(), Some(locked))]);
             self.outbox.wake(&item.account_id);
         }
         Ok(item)
@@ -2635,10 +2737,9 @@ impl MailxCore {
         let item =
             self.accounts()?
                 .outbox_commit_send_now(id, rewritten.as_ref(), self.outbox.now())?;
-        self.outbox.shared.announce(vec![Changed {
-            item: item.clone(),
-            draft: None,
-        }]);
+        self.outbox
+            .shared
+            .announce(vec![Changed::plain(item.clone(), None)]);
         self.outbox.wake(&item.account_id);
         Ok(item)
     }
@@ -2663,10 +2764,9 @@ impl MailxCore {
     /// Skips the backoff wait of a `queued` item.
     pub fn retry_outbox_now(&self, id: &str) -> Result<OutboxItem, AppError> {
         let item = self.accounts()?.retry_outbox_now(id, self.outbox.now())?;
-        self.outbox.shared.announce(vec![Changed {
-            item: item.clone(),
-            draft: None,
-        }]);
+        self.outbox
+            .shared
+            .announce(vec![Changed::plain(item.clone(), None)]);
         self.outbox.wake(&item.account_id);
         Ok(item)
     }
@@ -2700,15 +2800,16 @@ impl MailxCore {
             }
         };
         let item = changed.item.clone();
+        let wake_writeback = changed.queued_flag_writeback;
         let mut announced = Vec::new();
         if request.resolution == UnknownResolution::Resend {
-            announced.push(Changed {
-                item: old,
-                draft: None,
-            });
+            announced.push(Changed::plain(old, None));
         }
         announced.push(changed);
         self.outbox.shared.announce(announced);
+        if wake_writeback {
+            self.sync.changes_waiting(&item.account_id);
+        }
         self.outbox.wake(&item.account_id);
         Ok(item)
     }

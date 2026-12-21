@@ -47,6 +47,15 @@ impl AccountService {
         self.storage.acknowledge_snooze_by_ids(ids)
     }
 
+    pub(crate) fn set_reply_dismissed(
+        &mut self,
+        ids: &[String],
+        dismissed: bool,
+    ) -> Result<ArchiveEffects, AppError> {
+        let now = now_utc();
+        self.storage.set_reply_dismissed(ids, dismissed, &now)
+    }
+
     pub(crate) fn next_snooze_due(&self) -> Result<Option<String>, AppError> {
         self.storage.next_snooze_due()
     }

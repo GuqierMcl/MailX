@@ -44,6 +44,7 @@
 | DATA 后断线、提交后应用崩溃 | unknown，不自动重发 |
 | SMTP 成功后服务器没有已发送副本 | 本地副本仍在；归档失败也不重发 SMTP |
 | 删除时服务器无 UIDPLUS / MOVE、撤销与执行赛跑 | 从不发普通 EXPUNGE；无法执行时恢复显示并提示 |
+| 移到废纸篓：无 MOVE 时 COPY 超时、断线、退出，或 COPY 后 EXPUNGE 被拒 | 同一封邮件最多复制一次，Trash 不堆积重复副本；重试只补删原件，答复未知时恢复显示 |
 | 移动到文件夹：无 COPYUID、执行中断线或退出、目标同步抢先 | 本地 id 与缓存保留或明确落为墓碑；不重复移动、不认领移动前已有的同 Message-ID 邮件 |
 | 断网编辑、进程退出、磁盘满 | 草稿可恢复或明确未保存，不伪报成功 |
 | FTS 删除 / 重建、中文查询、未缓存正文 | 结果不越权，短词与覆盖限制可见 |
@@ -105,6 +106,10 @@ cargo check -p mailx-core --locked
 cargo test -p mailx-core --locked
 bun run server:check
 bun run server:test
+bun run mobile:typecheck
+bun run mobile:test
+bun run mobile:ios:rust
+bun run mobile:android:rust
 bun run frontend:test
 bun run types:generate
 bun run types:check
@@ -140,8 +145,8 @@ CI、手动 Linux 打包检查与 Release 共用 `scripts/install-linux-build-de
   - **纯前端改动**（仅修改 `frontend/` 且不含 `frontend/src/generated/`）：`frontend=true`、`rust=false`，跳过全部 Rust 矩阵与 Docker 构建，仅运行前端与仓库门禁。
   - **仅改桌面宿主**（例如 `desktop/`、`mcp-server/`、`mcp-bridge/`）：`frontend=false`，跳过前端界面检查、macOS 上的 `mobile-ffi` iOS 目标交叉检查（`mobile_ios=false`）与服务端 Docker 构建（`server_docker=false`），运行仓库门禁与桌面四平台 Rust 矩阵（`desktop_matrix=true`）。
   - **仅改服务端 / 容器配置**（`server/`、`Dockerfile`、`.dockerignore`、`compose*.yml`）：`frontend=false`，运行仓库门禁、Ubuntu Rust 检查与 `Server Docker image`（`docker build`）验证，不触发前端界面检查、Windows 桌面矩阵与 iOS 目标检查。
-  - **仅改移动端**（`mobile-ffi/`、`mobile/`）：`frontend=false`，运行仓库门禁、Ubuntu Rust 检查与 macOS 上的 `mobile-ffi` iOS 目标交叉检查（`aarch64-apple-ios` 与 `aarch64-apple-ios-sim`），不触发前端界面检查、Windows 桌面矩阵与 Docker 构建。
-  - **共享核心 / RPC / 构建清单改动**（`core/`、`host-rpc/`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`package.json` 等）：同时触发完整桌面四平台 Rust 矩阵、`mobile-ffi` iOS 目标检查与 `Server Docker image` 构建，确保所有宿主同步保持可编译与一致；其中仅改 Rust 核心或 Cargo 清单时 `frontend=false`，改动 `package.json` 等前端共享清单时 `frontend=true`。
+  - **仅改移动端**（`mobile-ffi/`、`mobile/`）：`frontend=false`，运行仓库门禁、Ubuntu Rust 检查（含 `cargo-ndk` 检查 `mobile-ffi` Android `aarch64-linux-android` 目标）、`Mobile TypeScript checks` 与 macOS 上的 `mobile-ffi` iOS 目标交叉检查（`aarch64-apple-ios` 与 `aarch64-apple-ios-sim`），不触发前端界面检查、Windows 桌面矩阵与 Docker 构建。
+  - **共享核心 / RPC / 构建清单改动**（`core/`、`host-rpc/`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`package.json` 等）：同时触发完整桌面四平台 Rust 矩阵、`mobile-ffi` Android / iOS 目标检查与 `Server Docker image` 构建，确保所有宿主同步保持可编译与一致；其中仅改 Rust 核心或 Cargo 清单时 `frontend=false`，改动 `package.json` 等前端共享清单时 `frontend=true`。
 - Rust 检查与测试：进入 Rust 矩阵的桌面平台运行 `rust:clippy`（`-D warnings`），Ubuntu 另外运行 `rust:fmt` 与 `types:check`（Linux 任务安装 WebKitGTK、libdbus 等 Tauri 与 Secret Service 依赖，并用 mold 链接）。推送到 `main` 的代码改动会运行四平台完整 `rust:test:ci` 与 `Server Docker image`。PR 上当 `rust=true` 时，Ubuntu 运行完整测试，其余进入矩阵的桌面平台默认只运行 clippy（用占位前端目录省去前端安装和构建）；当 PR 改到 `PLATFORM` 路径（`Cargo.lock`、工具链、`.cargo/` 构建设置、nextest 配置、根 `package.json`、CI 配置与 Linux 构建依赖脚本）或改动处及其前后五行含平台条件编译（`cfg(windows)`、`cfg(target_os = ...)` 等）的 Rust 代码时，进入矩阵的桌面平台都运行完整测试。
 - 草稿 PR 不运行检查，`CI result` 直接通过；转为可审阅时重新运行。
 
@@ -225,6 +230,7 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 - 持锁 panic 后仍可使用：自动测试 `accounts::lock_tests` 覆盖持有服务锁时 panic 且事务未结束的情况，之后的调用应正常返回、事务已回滚。新增对服务锁的访问须经 `lock_service`，不直接调用 `lock()`。
 - 附加功能出错不影响阅读：在开发构建中让日期与待办识别、引用折叠或日历邀请解析抛出 panic，打开邮件后正文、信头和附件照常显示，只少了对应功能；让摘要、日程与待办条或验证码条在渲染时抛错，或让翻译、摘要、验证码的数据钩子抛错，确认只有该部分消失，邮件列表和正文不受影响。检查日志里分别有 `panic`（只有源码位置，不含消息和邮件文字）和 `ui_failure`（只有区域名）事件。
 - 用临时目录触发轮转，检查当前文件和最多四个历史文件各不超过 1 MiB，最旧文件按顺序淘汰。模拟目录或文件不可写，确认邮件功能仍可使用。
+- 打开 **设置 → 诊断日志**：触发一次同步失败和一次界面区域渲染失败后返回该页，核对事件数、报错数与最近报错列表只显示固定字段（错误码、界面区域名或源码位置），页面同时列出导出包含与不包含的字段。点击 **导出诊断日志** 并保存，确认文件按时间先后拼接当前与历史记录、不含写入中的未完成末行、内容与 `logs/` 一致；取消保存不提示成功，日志目录不可读时显示可重试的错误。
 
 ## 6. 本地化与界面手册
 
@@ -320,6 +326,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 - deb / rpm 安装后，以及 AppImage 设为默认邮件应用后，在 GNOME、KDE 与第三方 Dock（如 Budgie 下的 Crystal Dock）的 X11 和 Wayland 会话中，运行中的窗口显示 MailX 图标而不是通用图标。
 - 应用菜单中的 MailX 条目有图标：写入后立即出现，注销并重新登录桌面会话后仍然存在（确认图标已落到用户 hicolor 主题，且不依赖 AppImage 挂载或临时缓存）。
+- 用户 hicolor 主题的图标缓存：`~/.local/share/icons/hicolor` 原本没有 `icon-theme.cache` 时，MailX 写入图标后仍没有该文件，之后其他应用放进 `256x256/apps/` 等已有子目录的图标在 GTK 程序中照常显示；原本已有缓存时，缓存随之刷新，MailX 图标同样立即出现。
 - 由旧版 AppImage 写入的默认邮件条目只在同一路径升级后首次启动时刷新：补上 `Icon=` 与 `StartupWMClass=` 两行，用户手工修改的其他内容保持不变，系统默认处理程序不变；指向旧路径（例如改名或移动后的 AppImage）的条目不会刷新，仍由设置页提示重新设置。
 
 ## 8. 附件保存
@@ -492,6 +499,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 - 三平台用测试白名单收件人实际发送：中文主题与正文、纯文本与富文本、附件与内嵌图片、多条收件人、Bcc。
 - 各服务商的 `RCPT` 拒绝、发送后断线、进程在 DATA 中途被强杀后的恢复（受控服务器模拟）与系统时钟跳变。
+- 代理接受隧道后在 TLS 握手完成前断开（如出口不放行 `465` / `587`）：受控测试覆盖直连与 SOCKS5 两种路径，结果为可重试的 `connect`，不重试系统 TLS；实机用一条屏蔽发信端口的代理线路做连接检查，发信一项显示网络失败而不是加密配置错误，队列按临时失败退避重试。
 - 已发送副本：服务器没有副本时保留本机副本，服务器对上后释放本地快照；列表显示“致：收件人”与本机标识，打开后无已读 / 星标按钮，“从本机移除”确认后该行消失且不再弹出“已发送”提示。
 - 各服务商是否自动保存已发送副本、本机副本与服务器副本的交接时机；发送成功后约 10 秒的同步唤醒单独确认。
 - 富文本在真实邮件客户端中的呈现：空段、嵌套列表、引用、链接、标题、对齐、颜色与高亮；跨应用粘贴与长正文滚动。
@@ -518,10 +526,11 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 ## 15. 删除、归档与批量处理
 
-删除、撤销、永久删除、归档与本机归档的存储与写回测试覆盖：有 MOVE / UIDPLUS / 两者都没有时的命令选择（从不发普通 EXPUNGE）、整批拒绝时不隐藏任何邮件、领取后撤销返回 `alreadyDeleting`、成功变为墓碑、UIDVALIDITY / Trash 变化时恢复显示、未读数不重复加回、归档后 UIDVALIDITY 重置仍按 `Message-ID` 保持、未读数扣减与搜索标记。真机检查：
+删除、撤销、永久删除、归档与本机归档的存储与写回测试覆盖：有 MOVE / UIDPLUS / 两者都没有时的命令选择（从不发普通 EXPUNGE）、大批量按 UID 分块并逐块确认、无 MOVE 时移到 Trash 的 `UID COPY` 每封最多发送一次（COPY 后 EXPUNGE 被拒只重试删除原件、COPY 答复未知时下次领取恢复显示、COPY 被明确拒绝可再试）、命令发出后断线计入失败次数并在达到上限后恢复显示、诊断日志记录失败的命令、结果类别、邮件数、尝试次数与服务器能力且不含文件夹名、UID 或服务器原文、整批拒绝时不隐藏任何邮件、领取后撤销返回 `alreadyDeleting`、成功变为墓碑、UIDVALIDITY / Trash 变化时恢复显示、未读数不重复加回、归档后 UIDVALIDITY 重置仍按 `Message-ID` 保持、未读数扣减与搜索标记。真机检查：
 
 - 各服务商的 MOVE / UIDPLUS 支持与实际行为，尤其 Gmail（`[Gmail]/Trash`、标签语义）、Outlook、QQ、网易 163。
 - 删除后在网页版确认邮件进入已删除或被永久删除，且没有误删同目录其他邮件。
+- 在没有 MOVE 的服务商上经 MCP 或多选连续删除数百封邮件：网页版原文件夹中邮件消失，已删除中每封只有一份；删除过程中断网或退出应用后，邮件要么已删除，要么恢复显示，已删除中不出现重复副本。
 - 撤销窗口内退出应用、重启后删除照常执行；断网时删除保持隐藏，恢复网络后执行。
 - 归档、撤销、移回收件箱与两个“已归档”入口；Windows / Linux 桌面行为。
 - 多选批量：Shift 连选、全选与会话内 500 封上限、部分失败保持选中与单条提示、混合状态按钮文案、永久删除数量确认、部分处理后的撤销。
@@ -640,6 +649,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 架构见[自建 Exchange](../architecture/exchange-ews.md)与[服务商兼容层](../architecture/provider-compatibility.md)。受控测试覆盖 OAuth 的 `id_token` 校验、租户互斥、以受信 IMAP 求证邮箱、会话生命周期与取消，以及 EWS 的 NTLM MIC、SPNEGO mechListMIC、TLS channel binding、SOAP 属性顺序、分页与循环父级、失败后不回退 IMAP。真实环境检查：
 
 - Outlook.com 个人账号与 Microsoft 365 租户：授权页与回调、登录得出的地址、IMAP / SMTP 收发与 IDLE、`smtp-mail.outlook.com` 与 `smtp.office365.com`、管理员批准或关闭 IMAP / SMTP 时的表现、`login_hint` / `prompt` 行为。
+- Outlook.com 个人账号与 Microsoft 365 的 Microsoft Graph 登录：发件箱中的邮件经 Graph 发出并转为已发送，不长期停在“等待发送”；令牌失效或被撤销后，发件箱列表以提醒色显示“等待发送”、详情显示需要重新登录的原因，重新登录后自动继续发送。自动测试覆盖 Graph 账号的发送前授权预检，以及经发送队列调用 `POST /me/sendMail` 后转为 `accepted`。
 - 令牌轮换与过期后的“重新登录”；Windows 凭据管理器中分条目存放的真实刷新令牌。
 - 自建 Exchange：真实服务器登录、收发、密送投递、已发送副本对账、EPA 组合、系统信任库中的企业 CA、TLS 终止代理、多前端拓扑与服务器重写 `Message-ID`。
 - EWS 固定 30 天起始窗口与每轮上限达到时的行为；达到上限时不能根据缺失项推断删除。

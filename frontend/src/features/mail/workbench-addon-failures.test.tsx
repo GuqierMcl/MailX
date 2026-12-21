@@ -7,7 +7,7 @@ import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
 
 // Each add-on hook can be made to throw while the workbench renders it.
-const broken = vi.hoisted(() => ({ translation: false, summary: false, verification: false, actionItems: false }))
+const broken = vi.hoisted(() => ({ translation: false, summary: false, verification: false, actionItems: false, contextInspector: false }))
 vi.mock('./translation/use-email-translation', async (load) => {
   const actual = await load<typeof import('./translation/use-email-translation')>()
   return { ...actual, useEmailTranslation: (...args: Parameters<typeof actual.useEmailTranslation>) => {
@@ -34,6 +34,13 @@ vi.mock('./use-verification-codes', async (load) => {
   return { ...actual, useVerificationCodes: (...args: Parameters<typeof actual.useVerificationCodes>) => {
     if (broken.verification) throw new Error('verification bug')
     return actual.useVerificationCodes(...args)
+  } }
+})
+vi.mock('./context-inspector', async (load) => {
+  const actual = await load<typeof import('./context-inspector')>()
+  return { ...actual, ContextInspector: (props: Parameters<typeof actual.ContextInspector>[0]) => {
+    if (broken.contextInspector) throw new Error('context inspector bug')
+    return actual.ContextInspector(props)
   } }
 })
 
@@ -70,7 +77,7 @@ function setup() {
 describe('reader add-ons whose hooks fail', () => {
   beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => undefined) })
   afterEach(() => {
-    Object.assign(broken, { translation: false, summary: false, verification: false, actionItems: false })
+    Object.assign(broken, { translation: false, summary: false, verification: false, actionItems: false, contextInspector: false })
     vi.restoreAllMocks()
   })
 
@@ -121,6 +128,24 @@ describe('reader add-ons whose hooks fail', () => {
     }
     expect(screen.getByRole('button', { name: '回复' })).toBeEnabled()
     expect(screen.queryByText('这封邮件没能显示出来')).not.toBeInTheDocument()
+  })
+
+  it('isolates ContextInspector failures while keeping the email readable', async () => {
+    broken.contextInspector = true
+    const client = setup()
+    const base = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...base,
+      settings: { ...base.settings, layout: { ...base.settings.layout, contextInspectorOpen: true } },
+    })
+    render(withTitleBar(<Workbench client={client} />))
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list).getAllByRole('listitem')[0])
+    expect(await screen.findByRole('heading', { level: 2, name: '生日快乐' })).toBeInTheDocument()
+    expect(screen.getByText('今天(11月22日)是你的生日')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '回复' })).toBeInTheDocument()
+    expect(screen.queryByText('这封邮件没能显示出来')).not.toBeInTheDocument()
+    await waitFor(() => expect(client.reportUiFailure).toHaveBeenCalledWith('contextInspector'))
   })
 
   it('report nothing while they work', async () => {

@@ -5,6 +5,8 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
 import { SettingsDialog } from './settings-dialog'
 
+vi.mock('@/lib/host', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/host')>()), supports: () => true }))
+
 const REPOSITORY = 'https://github.com/GuqierMcl/MailX'
 const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
 
@@ -65,6 +67,18 @@ describe('About project links', () => {
     await userEvent.click(await screen.findByRole('button', { name: '复制链接' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${REPOSITORY}/issues/new?template=bug_report.md`))
     expect(await screen.findByText('已复制链接')).toBeInTheDocument()
+  })
+
+  it('opens the diagnostic logs page from the About page', async () => {
+    const client = testClient()
+    client.getDiagnosticsOverview.mockResolvedValue({
+      fileCount: 0, totalBytes: 0, entryCount: 0, errorCount: 0,
+      lastRecordedAt: null, lastErrorAt: null, recentErrors: [],
+    })
+    renderAbout(client)
+    await userEvent.click(screen.getByText('查看运行中记录的报错并导出，方便反馈问题'))
+    expect(await screen.findByText('暂无诊断记录')).toBeInTheDocument()
+    expect(client.getDiagnosticsOverview).toHaveBeenCalled()
   })
 
   it('reports clipboard failure and leaves the public URL available', async () => {
