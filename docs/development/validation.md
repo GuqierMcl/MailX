@@ -322,6 +322,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 - deb / rpm 安装后，以及 AppImage 设为默认邮件应用后，在 GNOME、KDE 与第三方 Dock（如 Budgie 下的 Crystal Dock）的 X11 和 Wayland 会话中，运行中的窗口显示 MailX 图标而不是通用图标。
 - 应用菜单中的 MailX 条目有图标：写入后立即出现，注销并重新登录桌面会话后仍然存在（确认图标已落到用户 hicolor 主题，且不依赖 AppImage 挂载或临时缓存）。
+- 用户 hicolor 主题的图标缓存：`~/.local/share/icons/hicolor` 原本没有 `icon-theme.cache` 时，MailX 写入图标后仍没有该文件，之后其他应用放进 `256x256/apps/` 等已有子目录的图标在 GTK 程序中照常显示；原本已有缓存时，缓存随之刷新，MailX 图标同样立即出现。
 - 由旧版 AppImage 写入的默认邮件条目只在同一路径升级后首次启动时刷新：补上 `Icon=` 与 `StartupWMClass=` 两行，用户手工修改的其他内容保持不变，系统默认处理程序不变；指向旧路径（例如改名或移动后的 AppImage）的条目不会刷新，仍由设置页提示重新设置。
 
 ## 8. 附件保存
