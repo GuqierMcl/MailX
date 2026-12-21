@@ -10,7 +10,7 @@ Your contacts live on this computer and work alongside your existing accounts an
 Click **Contacts** at the top of the sidebar to open the resizable two-pane address book workspace:
 
 - **List header**: click **Contacts ▾** to filter or manage custom **groups** (create, rename, delete, or compose to a group). On the right, use **Select** for batch actions, **More** to import or export vCard and CSV files, and **New contact**.
-- **Search and sorting**: filter by name, notes, email, company, phone, or group (press `/` to focus search). Switch between **All contacts**, **Starred**, and **Correspondents**, and sort by **Name (A–Z)**, **Recent activity**, **Most frequent**, or **Company / domain**.
+- **Search and sorting**: filter by name (including Pinyin initials for Chinese names), notes, email, company, phone, or group (press `/` to focus search). Switch between **All contacts**, **Starred**, and **Correspondents**, and sort by **Name (A–Z)**, **Recent activity**, **Most frequent**, or **Company / domain**.
 - **Details pane**: the top profile card switches cleanly into edit mode in place (click **Edit** or press `E`) while keeping rules, organization peers, correspondence, and attachments visible below.
 
 ## Saved contacts, correspondents and batch actions

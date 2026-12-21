@@ -1,5 +1,6 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { createMockOpenPgp } from './mock-openpgp'
+import { matchNameRange } from './pinyin-match'
 import type {
   AiCatalogProvider,
   AiConnectionState,
@@ -2669,7 +2670,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       const q = options?.query?.trim().toLowerCase() ?? ''
       return [...byAddr.entries()]
-        .filter(([addr, info]) => !q || addr.includes(q) || (info.name?.toLowerCase().includes(q) ?? false))
+        .filter(([addr, info]) => !q || contactMatches(q, addr, info.name))
         .map(([address, info]) => ({
           address,
           name: info.name,
@@ -3013,7 +3014,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (includeGroups) {
         for (const group of savedContactGroups.values()) {
           if (out.length >= cap) break
-          if (!group.memberContactIds.length || !group.name.toLowerCase().includes(q)) continue
+          const nameMatch = matchNameRange(group.name, q)
+          if (!group.memberContactIds.length || !nameMatch) continue
           const members: MailAddress[] = []
           for (const cid of group.memberContactIds) {
             const c = savedContacts.get(cid)
@@ -3021,18 +3023,25 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             if (c && primary) members.push({ name: c.displayName, address: primary.address })
           }
           if (members.length) {
-            out.push({ name: group.name, address: '', groupId: group.id, groupMembers: members, isSaved: true })
+            out.push({ name: group.name, nameMatch, address: '', groupId: group.id, groupMembers: members, isSaved: true })
           }
         }
       }
       for (const c of savedContacts.values()) {
         if (out.length >= cap) break
-        const nameHit = c.displayName.toLowerCase().includes(q) || c.company.toLowerCase().includes(q)
+        const nameMatch = matchNameRange(c.displayName, q)
+        const nameOrCompanyHit = nameMatch !== null || matchNameRange(c.company, q) !== null
         for (const e of c.emails) {
           if (out.length >= cap) break
-          if ((nameHit || e.address.includes(q)) && !seen.has(e.address)) {
+          if ((nameOrCompanyHit || e.address.includes(q)) && !seen.has(e.address)) {
             seen.add(e.address)
-            out.push({ name: c.displayName, address: e.address, contactId: c.id, isSaved: true })
+            out.push({
+              name: c.displayName,
+              ...(nameMatch ? { nameMatch } : {}),
+              address: e.address,
+              contactId: c.id,
+              isSaved: true,
+            })
           }
         }
       }
@@ -5875,19 +5884,13 @@ function mockActivity(
 }
 
 const NO_REPLY = ['noreply', 'no-reply', 'donotreply', 'do-not-reply', 'mailer-daemon', 'postmaster']
-const CJK = /[\u1100-\u11ff\u2e80-\u2fdf\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/u
 
 /** The core's matching for `contacts_suggest` (accounts/contacts.rs); `wanted` is lowercased. */
 function contactMatches(wanted: string, address: string, name: string | null): boolean {
   const domain = address.includes('@') ? address.slice(address.lastIndexOf('@') + 1) : null
   if (address.startsWith(wanted) || domain?.startsWith(wanted)) return true
   if (!name) return false
-  const lower = name.toLowerCase()
-  if (CJK.test(lower)) return lower.includes(wanted)
-  for (let at = lower.indexOf(wanted); at >= 0; at = lower.indexOf(wanted, at + 1)) {
-    if (at === 0 || /[\s._-]/u.test(lower[at - 1])) return true
-  }
-  return false
+  return matchNameRange(name, wanted) !== null
 }
 
 /**
@@ -5942,7 +5945,11 @@ function mockContactSuggestions(
       || y.last.localeCompare(x.last)
       || (a < b ? -1 : a > b ? 1 : 0))
     .slice(0, limit)
-    .map(([address, row]) => ({ name: row.name?.value ?? null, address }))
+    .map(([address, row]) => {
+      const name = row.name?.value ?? null
+      const nameMatch = name ? matchNameRange(name, wanted) : null
+      return { name, ...(nameMatch ? { nameMatch } : {}), address }
+    })
 }
 
 /** Browser preview only (`?seed=outbox`): one rich draft plus sends that end failed, unknown and retrying. */

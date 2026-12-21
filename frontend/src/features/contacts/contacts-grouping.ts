@@ -1,5 +1,6 @@
 import type { CollectedContact, Contact, ContactInteractionStats, WeekStartsOn } from '@/generated/accounts'
 import { dateGroupBoundaries, emailDateGroup, type DateGroup } from '@/features/mail/date-groups'
+import { getPinyinCollator, hanPrimaryInitial } from '@/lib/pinyin-match'
 
 export type ContactSortMode = 'name' | 'recent' | 'frequency' | 'organization'
 
@@ -22,27 +23,6 @@ const PUBLIC_EMAIL_DOMAINS = new Set([
   'aol.com', 'naver.com', 'daum.net', 'hanmail.net', 'hey.com', 'duck.com',
   'example.com', 'example.org', 'example.net',
 ])
-
-// Standard GB2312 / pinyin first-letter boundary characters for `Intl.Collator('zh-CN-u-co-pinyin')`.
-// Letters I, U, V have no Mandarin pinyin initials.
-const PINYIN_BOUNDARIES: readonly [string, string][] = [
-  ['A', '阿'], ['B', '八'], ['C', '嚓'], ['D', '哒'], ['E', '妸'], ['F', '发'],
-  ['G', '旮'], ['H', '铪'], ['J', '讥'], ['K', '咔'], ['L', '垃'], ['M', '妈'],
-  ['N', '拿'], ['O', '噢'], ['P', '趴'], ['Q', '七'], ['R', '然'], ['S', '仨'],
-  ['T', '他'], ['W', '哇'], ['X', '夕'], ['Y', '丫'], ['Z', '匝'],
-]
-
-let cachedPinyinCollator: Intl.Collator | null | undefined
-
-function getPinyinCollator(): Intl.Collator | null {
-  if (cachedPinyinCollator !== undefined) return cachedPinyinCollator
-  try {
-    cachedPinyinCollator = new Intl.Collator('zh-CN-u-co-pinyin')
-  } catch {
-    cachedPinyinCollator = null
-  }
-  return cachedPinyinCollator
-}
 
 export function primaryAddressOf(contact: Contact): string {
   return (contact.emails.find((e) => e.isPrimary) ?? contact.emails[0])?.address ?? ''
@@ -69,19 +49,8 @@ export function nameInitialBucket(rawName: string): string {
   if (!trimmed) return '#'
   const first = Array.from(trimmed)[0] ?? ''
   if (/^[A-Za-z]$/.test(first)) return first.toUpperCase()
-  const code = first.codePointAt(0) ?? 0
-  if (code >= 0x4e00 && code <= 0x9fff) {
-    const collator = getPinyinCollator()
-    if (collator) {
-      let bucket = '#'
-      for (const [letter, boundary] of PINYIN_BOUNDARIES) {
-        if (collator.compare(first, boundary) >= 0) bucket = letter
-        else break
-      }
-      return bucket
-    }
-  }
-  return '#'
+  const initial = hanPrimaryInitial(first)
+  return initial ? initial.toUpperCase() : '#'
 }
 
 export function compareContactNames(a: string, b: string): number {

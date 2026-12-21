@@ -255,6 +255,20 @@ fn percent_decode_path(input: &str) -> Result<String, AppError> {
     String::from_utf8(decoded).map_err(|_| AppError::validation("files"))
 }
 
+fn strip_windows_drive_uri_slash(decoded: &str) -> &str {
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 4
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && (bytes[3] == b'/' || bytes[3] == b'\\')
+    {
+        &decoded[1..]
+    } else {
+        decoded
+    }
+}
+
 fn resolve_local_file_path(raw: &str) -> Result<PathBuf, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
@@ -268,7 +282,12 @@ fn resolve_local_file_path(raw: &str) -> Result<PathBuf, AppError> {
         } else {
             return Err(AppError::validation("files"));
         };
-        percent_decode_path(raw_path)?
+        let decoded = percent_decode_path(raw_path)?;
+        if cfg!(windows) {
+            strip_windows_drive_uri_slash(&decoded).to_owned()
+        } else {
+            decoded
+        }
     } else if trimmed.contains("://") {
         return Err(AppError::validation("files"));
     } else {
@@ -490,5 +509,30 @@ pub(crate) fn dispatch(
         }
 
         _ => Err(AppError::validation("command")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_windows_drive_uri_slash;
+
+    #[test]
+    fn strip_windows_drive_uri_slash_handles_rfc8089_drive_paths() {
+        assert_eq!(
+            strip_windows_drive_uri_slash("/C:/Users/runner/cached uuid 01.bin"),
+            "C:/Users/runner/cached uuid 01.bin"
+        );
+        assert_eq!(
+            strip_windows_drive_uri_slash("/d:\\temp\\a.txt"),
+            "d:\\temp\\a.txt"
+        );
+        assert_eq!(
+            strip_windows_drive_uri_slash("/var/folders/a.txt"),
+            "/var/folders/a.txt"
+        );
+        assert_eq!(
+            strip_windows_drive_uri_slash("/C:relative.txt"),
+            "/C:relative.txt"
+        );
     }
 }

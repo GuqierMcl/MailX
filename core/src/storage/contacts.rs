@@ -60,14 +60,17 @@ fn newest_name(time: &str, name: &str) -> String {
 pub(crate) enum CandidateFilter {
     /// Every address.
     All,
-    /// The value contains this ASCII-lowercased text.
-    Contains(String),
+    /// The value contains this ASCII-lowercased text; when `pinyin` is true,
+    /// names containing Han ideographs are also passed through for Rust Pinyin
+    /// matching.
+    Contains { text: String, pinyin: bool },
     /// The whole query, already lowercased, where SQLite's ASCII-only
     /// `lower()` folds it exactly as Rust does: the address or its domain
     /// starts with it, or the name has it at the start of a word. Names with
     /// other whitespace than a plain space, or with CJK text, fall back to
-    /// containing it.
-    Prefix(String),
+    /// containing it; when `pinyin` is true, names containing Han ideographs
+    /// are also passed through for Rust Pinyin matching.
+    Prefix { text: String, pinyin: bool },
 }
 
 /// Characters `char::is_whitespace` accepts besides the plain space, as a
@@ -77,54 +80,81 @@ const OTHER_WHITESPACE: &str =
 /// A superset of the CJK ranges the exact match treats as CJK, as a GLOB class.
 const CJK: &str =
     "*[\u{1100}-\u{11ff}\u{2e80}-\u{9fff}\u{ac00}-\u{d7af}\u{f900}-\u{faff}\u{20000}-\u{3134f}]*";
+/// Han ideographs (plus `〇`) that can match Pinyin queries, excluding Kana
+/// and Hangul so ASCII queries do not pull all JP/KR contacts through SQLite.
+const HAN: &str =
+    "*[\u{3007}\u{3400}-\u{4dbf}\u{4e00}-\u{9fff}\u{f900}-\u{faff}\u{20000}-\u{3134f}]*";
 
 impl CandidateFilter {
     /// The condition on one address expression and its name expression.
-    /// Parameters: ?1 the text, ?2 the text escaped for LIKE, ?3 and ?4 the
-    /// GLOB classes.
+    /// Parameters: ?1 the text, ?2 the text escaped for LIKE, ?3..=?5 the
+    /// GLOB classes (`OTHER_WHITESPACE`, `CJK`, `HAN`).
     fn sql(&self, address: &str, name: Option<&str>) -> String {
         let address = format!("lower(COALESCE({address}, ''))");
         let name = name.map(|name| format!("lower(COALESCE({name}, ''))"));
         match self {
             Self::All => "1".into(),
-            Self::Contains(_) => {
+            Self::Contains { pinyin, .. } => {
                 let mut sql = format!("instr({address}, ?1) > 0");
                 if let Some(name) = name {
-                    sql.push_str(&format!(" OR instr({name}, ?1) > 0"));
+                    if *pinyin {
+                        sql.push_str(&format!(" OR instr({name}, ?1) > 0 OR {name} GLOB ?5"));
+                    } else {
+                        sql.push_str(&format!(" OR instr({name}, ?1) > 0"));
+                    }
                 }
                 sql
             }
-            Self::Prefix(_) => {
+            Self::Prefix { pinyin, .. } => {
                 let mut sql = format!(
                     "{address} LIKE ?2 || '%' ESCAPE '\\' OR {address} LIKE '%@' || ?2 || '%' ESCAPE '\\'"
                 );
                 if let Some(name) = name {
-                    sql.push_str(&format!(
-                        " OR (instr({name}, ?1) > 0 AND ({name} LIKE ?2 || '%' ESCAPE '\\'
-                           OR {name} LIKE '% ' || ?2 || '%' ESCAPE '\\'
-                           OR {name} LIKE '%.' || ?2 || '%' ESCAPE '\\'
-                           OR {name} LIKE '%-' || ?2 || '%' ESCAPE '\\'
-                           OR {name} LIKE '%\\_' || ?2 || '%' ESCAPE '\\'
-                           OR {name} GLOB ?3 OR {name} GLOB ?4))"
-                    ));
+                    if *pinyin {
+                        sql.push_str(&format!(
+                            " OR {name} GLOB ?5
+                              OR (instr({name}, ?1) > 0 AND ({name} LIKE ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '% ' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%.' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%-' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%\\_' || ?2 || '%' ESCAPE '\\'
+                               OR {name} GLOB ?3 OR {name} GLOB ?4))"
+                        ));
+                    } else {
+                        sql.push_str(&format!(
+                            " OR (instr({name}, ?1) > 0 AND ({name} LIKE ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '% ' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%.' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%-' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%\\_' || ?2 || '%' ESCAPE '\\'
+                               OR {name} GLOB ?3 OR {name} GLOB ?4))"
+                        ));
+                    }
                 }
                 sql
             }
         }
     }
 
-    /// Exactly the parameters [`Self::sql`] refers to.
+    /// Exactly the parameters [`Self::sql`] refers to (`?1`..=`?5`).
     fn params(&self) -> Vec<String> {
         match self {
-            Self::All => vec![String::new(); 4],
-            Self::Contains(text) => vec![text.clone(), String::new(), String::new(), String::new()],
-            Self::Prefix(text) => vec![
+            Self::All => vec![String::new(); 5],
+            Self::Contains { text, .. } => vec![
+                text.clone(),
+                String::new(),
+                String::new(),
+                String::new(),
+                HAN.into(),
+            ],
+            Self::Prefix { text, .. } => vec![
                 text.clone(),
                 text.replace('\\', "\\\\")
                     .replace('%', "\\%")
                     .replace('_', "\\_"),
                 OTHER_WHITESPACE.into(),
                 CJK.into(),
+                HAN.into(),
             ],
         }
     }
@@ -612,18 +642,18 @@ impl Storage {
         // distinct recipient lists of sent-role rows.
         let sql = format!(
             "WITH p AS MATERIALIZED (SELECT DISTINCT from_address AS address, from_name AS name
-                                       FROM messages WHERE (?5 IS NULL OR account_id IN (SELECT value FROM json_each(?5)))),
+                                       FROM messages WHERE (?6 IS NULL OR account_id IN (SELECT value FROM json_each(?6)))),
                   u AS MATERIALIZED (SELECT DISTINCT to_addresses AS to_list, cc_addresses AS cc_list
                                        FROM messages
                                       WHERE folder_id IN (SELECT id FROM folders WHERE role = 'sent')
-                                        AND (?5 IS NULL OR account_id IN (SELECT value FROM json_each(?5)))),
+                                        AND (?6 IS NULL OR account_id IN (SELECT value FROM json_each(?6)))),
                   t AS (SELECT to_list AS list FROM u UNION SELECT cc_list FROM u)
              SELECT lower(p.address) FROM p WHERE p.address <> '' AND ({})
              UNION
              SELECT lower({address}) FROM t, json_each(t.list) j WHERE ({})
              UNION
              SELECT lower(j.value) FROM outbox o, json_each(o.envelope, '$.recipients') j
-              WHERE o.state = 'accepted' AND {EXPLICIT_RECIPIENT} AND (?5 IS NULL OR o.account_id IN (SELECT value FROM json_each(?5))) AND ({})",
+              WHERE o.state = 'accepted' AND {EXPLICIT_RECIPIENT} AND (?6 IS NULL OR o.account_id IN (SELECT value FROM json_each(?6))) AND ({})",
             filter.sql("p.address", Some("p.name")),
             filter.sql(address, Some(name)),
             filter.sql("j.value", None),
