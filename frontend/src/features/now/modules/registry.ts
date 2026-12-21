@@ -9,6 +9,7 @@ import { draftsModule } from './drafts'
 import { inboxModule } from './inbox'
 import { repliesModule } from './replies'
 import { scheduleModule } from './schedule'
+import { weeklyModule } from './weekly'
 import type { NowModule, NowModuleId } from './types'
 
 /**
@@ -27,6 +28,7 @@ export const NOW_MODULES: readonly NowModule[] = [
   scheduleModule,
   cleanupModule,
   activityModule,
+  weeklyModule,
   attachmentsModule,
 ]
 

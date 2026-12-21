@@ -2914,7 +2914,16 @@ fresh: boolean,
  * interface works it out the same way as for the preset line. A closed
  * list, never free text, so it cannot carry anything into the prompt.
  */
-occasion?: Occasion, } | { "type": "chat", conversationId?: string, message: string,
+occasion?: Occasion, } | { "type": "nowBriefing", since: string | null, dayStarts?: Array<string>,
+/**
+ * Optional profile/account scope. Omitted or null includes all
+ * assistant-visible accounts.
+ */
+accountIds?: Array<string> | null,
+/**
+ * Skip the cached briefing and ask the model again.
+ */
+fresh: boolean, occasion?: Occasion, } | { "type": "chat", conversationId?: string, message: string,
 /**
  * What the user is looking at as they write. The core reads it
  * itself, within the assistant's accounts, for this run only.
@@ -2968,7 +2977,7 @@ service: string, };
 
 export type Occasion = "newYear" | "springFestival" | "lantern" | "dragonBoat" | "qixi" | "midAutumn" | "xiaohan" | "dahan" | "lichun" | "yushui" | "jingzhe" | "chunfen" | "qingming" | "guyu" | "lixia" | "xiaoman" | "mangzhong" | "xiazhi" | "xiaoshu" | "dashu" | "liqiu" | "chushu" | "bailu" | "qiufen" | "hanlu" | "shuangjiang" | "lidong" | "xiaoxue" | "daxue" | "dongzhi";
 
-export type RunKindTag = "nowSummary" | "chat" | "emailSummary" | "composeAssist" | "extractActionItems";
+export type RunKindTag = "nowSummary" | "nowBriefing" | "chat" | "emailSummary" | "composeAssist" | "extractActionItems";
 
 export type CachedEmailSummary = { style: SummaryStyle,
 /**

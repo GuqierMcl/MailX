@@ -21,7 +21,7 @@ const ATTENTION = { id: 'failed' } as NowData['attention'][number]
 const SENDER = { address: 'shop@example.test', name: 'Shop', count: 4 }
 const TODAY = '2026-11-26'
 const AUTO: NowSettings = { arrangement: 'auto', order: [], hidden: [] }
-const DEFAULT_ORDER = ['attention', 'codes', 'drafts', 'actions', 'replies', 'away', 'inbox', 'schedule', 'cleanup', 'activity', 'attachments']
+const DEFAULT_ORDER = ['attention', 'codes', 'drafts', 'actions', 'replies', 'away', 'inbox', 'schedule', 'cleanup', 'activity', 'weekly', 'attachments']
 
 const by = (id: string) => NOW_MODULES.find((module) => module.id === id)!
 const score = (id: string, ctx: NowContext = context()) => by(id).score(ctx)
@@ -81,6 +81,17 @@ describe('scores (the table in now-page.md 4.3)', () => {
 
   it('attachments: 90', () => {
     expect(score('attachments')).toBe(90)
+  })
+
+  it('weekly: 225 on Monday firstToday or Friday evening, else 95', () => {
+    const monday = new Date(2026, 10, 23, 9)
+    const fridayAfternoon = new Date(2026, 10, 27, 16, 59)
+    const fridayEvening = new Date(2026, 10, 27, 17, 0)
+    expect(score('weekly', context(BUSY, { now: monday, firstToday: true }))).toBe(225)
+    expect(score('weekly', context(BUSY, { now: monday, firstToday: false }))).toBe(95)
+    expect(score('weekly', context(BUSY, { now: fridayAfternoon }))).toBe(95)
+    expect(score('weekly', context(BUSY, { now: fridayEvening }))).toBe(225)
+    expect(score('weekly', context(BUSY))).toBe(95)
   })
 
   it('activity: 100 on a busy weekday morning', () => {
@@ -149,9 +160,9 @@ describe('automatic order', () => {
 
   it('puts a boosted activity after inbox and cleanup but before attachments', () => {
     const order = orderModules(NOW_MODULES, context(BUSY, { now: new Date(2026, 10, 26, 20) }), AUTO)
-    expect(order).toEqual(['attention', 'codes', 'drafts', 'actions', 'replies', 'away', 'inbox', 'schedule', 'cleanup', 'activity', 'attachments'])
+    expect(order).toEqual(['attention', 'codes', 'drafts', 'actions', 'replies', 'away', 'inbox', 'schedule', 'cleanup', 'activity', 'weekly', 'attachments'])
     // Without the boost it drops below, with attachments still last.
-    expect(orderModules(NOW_MODULES, context(BUSY), AUTO).slice(-2)).toEqual(['activity', 'attachments'])
+    expect(orderModules(NOW_MODULES, context(BUSY), AUTO).slice(-3)).toEqual(['activity', 'weekly', 'attachments'])
   })
 
   it('orders empty modules too, so a module that gains content later has its slot', () => {
@@ -171,7 +182,7 @@ describe('automatic order', () => {
         for (const newMail of [0, 5, 20, 500]) {
           const ctx = context({ codes: [CODE], draftCount: 2, inbox: { newMail, unread: newMail, starredUnread: 0, rows: [] }, unreadSenders: [SENDER] }, { now: new Date(2026, 10, day, hour), firstToday: true, awayMs: 99 * 3_600_000 })
           const order = orderModules(NOW_MODULES, ctx, AUTO)
-          for (const id of ['away', 'inbox', 'schedule', 'cleanup', 'activity', 'attachments'] as NowModuleId[]) {
+          for (const id of ['away', 'inbox', 'schedule', 'cleanup', 'activity', 'weekly', 'attachments'] as NowModuleId[]) {
             expect(order.indexOf(id)).toBeGreaterThan(order.indexOf('codes'))
             expect(order.indexOf(id)).toBeGreaterThan(order.indexOf('drafts'))
           }
@@ -199,17 +210,17 @@ describe('fixed order', () => {
 
   it('follows the user order with attention first, whatever the order says', () => {
     expect(orderModules(NOW_MODULES, context(), fixed(['activity', 'inbox', 'attention', 'drafts', 'codes', 'attachments'])))
-      .toEqual(['attention', 'activity', 'inbox', 'drafts', 'codes', 'attachments', 'actions', 'replies', 'away', 'schedule', 'cleanup'])
+      .toEqual(['attention', 'activity', 'inbox', 'drafts', 'codes', 'attachments', 'actions', 'replies', 'away', 'schedule', 'cleanup', 'weekly'])
   })
 
   it('appends modules missing from the order in the default order', () => {
     expect(orderModules(NOW_MODULES, context(), fixed(['activity', 'drafts'])))
-      .toEqual(['attention', 'activity', 'drafts', 'codes', 'actions', 'replies', 'away', 'inbox', 'schedule', 'cleanup', 'attachments'])
+      .toEqual(['attention', 'activity', 'drafts', 'codes', 'actions', 'replies', 'away', 'inbox', 'schedule', 'cleanup', 'weekly', 'attachments'])
   })
 
   it('ignores unknown ids and repeats, and an empty order is the default order', () => {
     expect(orderModules(NOW_MODULES, context(), fixed(['future', 'inbox', 'inbox', 'x'])))
-      .toEqual(['attention', 'inbox', 'codes', 'drafts', 'actions', 'replies', 'away', 'schedule', 'cleanup', 'activity', 'attachments'])
+      .toEqual(['attention', 'inbox', 'codes', 'drafts', 'actions', 'replies', 'away', 'schedule', 'cleanup', 'activity', 'weekly', 'attachments'])
     expect(orderModules(NOW_MODULES, context(), fixed([]))).toEqual(DEFAULT_ORDER)
   })
 
@@ -228,9 +239,9 @@ describe('hiding', () => {
 
   it('removes modules the user hid for good, in either arrangement', () => {
     expect(arrange(NOW_MODULES, context(), { ...AUTO, hidden: ['codes', 'activity'] }, {}, TODAY))
-      .toEqual(['attention', 'drafts', 'actions', 'replies', 'away', 'inbox', 'schedule', 'cleanup', 'attachments'])
+      .toEqual(['attention', 'drafts', 'actions', 'replies', 'away', 'inbox', 'schedule', 'cleanup', 'weekly', 'attachments'])
     expect(arrange(NOW_MODULES, context(), { arrangement: 'fixed', order: ['activity', 'codes'], hidden: ['codes'] }, {}, TODAY))
-      .toEqual(['attention', 'activity', 'drafts', 'actions', 'replies', 'away', 'inbox', 'schedule', 'cleanup', 'attachments'])
+      .toEqual(['attention', 'activity', 'drafts', 'actions', 'replies', 'away', 'inbox', 'schedule', 'cleanup', 'weekly', 'attachments'])
   })
 
   it('never removes a module that cannot be hidden', () => {

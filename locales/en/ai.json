@@ -269,5 +269,12 @@
       "subject": "Suggest a subject",
       "typos": "Any typos or grammar slips?"
     }
+  },
+  "mentions": {
+    "label": "Reference a contact, email, folder, or tag",
+    "contact": "Contact",
+    "email": "Email",
+    "folder": "Folder",
+    "tag": "Tag"
   }
 }

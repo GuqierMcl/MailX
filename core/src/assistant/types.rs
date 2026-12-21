@@ -63,6 +63,26 @@ pub enum RunKind {
         #[ts(optional)]
         occasion: Option<Occasion>,
     },
+    /// On-demand structured 3–5 bullet briefing on the Now page with inline
+    /// `mailx://email/<id>` citations; uses only local overview metadata (never
+    /// bodies, attachments, verification codes, or excluded accounts).
+    NowBriefing {
+        since: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        day_starts: Option<Vec<String>>,
+        /// Optional profile/account scope. Omitted or null includes all
+        /// assistant-visible accounts.
+        #[serde(default)]
+        #[ts(optional = nullable)]
+        account_ids: Option<Vec<String>>,
+        /// Skip the cached briefing and ask the model again.
+        #[serde(default)]
+        fresh: bool,
+        #[serde(default)]
+        #[ts(optional)]
+        occasion: Option<Occasion>,
+    },
     /// One user message in a conversation; `conversationId` `None` opens a
     /// new conversation.
     Chat {
@@ -285,6 +305,7 @@ pub enum Occasion {
 #[serde(rename_all = "camelCase")]
 pub enum RunKindTag {
     NowSummary,
+    NowBriefing,
     Chat,
     EmailSummary,
     ComposeAssist,
