@@ -115,6 +115,14 @@ export const contactKeys = {
   groups: () => [...contactKeys.all, 'groups'] as const,
   collected: (query: string | null) => [...contactKeys.all, 'collected', query] as const,
   suppressions: () => [...contactKeys.all, 'suppressions'] as const,
+  stats: (accountIds?: readonly string[] | null) => [...contactKeys.all, 'stats', accountIds ?? 'all'] as const,
+  attachments: (addresses: readonly string[], accountIds?: readonly string[] | null) =>
+    [...contactKeys.all, 'attachments', addresses, accountIds ?? 'all'] as const,
+  orgPeers: (addresses: readonly string[], company: string | null, accountIds?: readonly string[] | null) =>
+    [...contactKeys.all, 'org-peers', addresses, company ?? '', accountIds ?? 'all'] as const,
+  emailContext: (emailId: string, focusAddress?: string | null, accountIds?: readonly string[] | null) =>
+    [...contactKeys.all, 'email-context', emailId, focusAddress ?? '', accountIds ?? 'all'] as const,
+  signature: (addresses: readonly string[]) => [...contactKeys.all, 'signature', addresses] as const,
   aggregations: () => [...contactKeys.all, 'aggregations'] as const,
   senderRules: () => [...contactKeys.all, 'sender-rules'] as const,
 }

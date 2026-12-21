@@ -19,8 +19,10 @@
 //! request, so a revocation also stops runs that are already going.
 mod action_items;
 mod agent;
+mod briefing;
 mod compose;
 mod confirm;
+mod contact_signature;
 mod conversations;
 mod email_summary;
 mod history;
@@ -109,6 +111,18 @@ impl Inner {
     ) -> Result<T, AppError> {
         let core = self.core.clone();
         tokio::task::spawn_blocking(move || f(&mut *core.accounts()?))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+
+    /// Runs a read-only closure on a blocking thread using the WAL reader pool,
+    /// avoiding contention with the primary writer lock.
+    pub(crate) async fn with_read_store<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&AccountService) -> Result<T, AppError> + Send + 'static,
+    ) -> Result<T, AppError> {
+        let core = self.core.clone();
+        tokio::task::spawn_blocking(move || f(&*core.read_accounts()?))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))?
     }
@@ -256,10 +270,11 @@ impl Assistant {
                 }
                 None
             }
-            RunKind::NowSummary { .. } => None,
+            RunKind::NowSummary { .. } | RunKind::NowBriefing { .. } => None,
         };
         let tag = match request.kind {
             RunKind::NowSummary { .. } => RunKindTag::NowSummary,
+            RunKind::NowBriefing { .. } => RunKindTag::NowBriefing,
             RunKind::Chat { .. } => RunKindTag::Chat,
             RunKind::EmailSummary { .. } => RunKindTag::EmailSummary,
             RunKind::ComposeAssist { .. } => RunKindTag::ComposeAssist,
@@ -272,6 +287,7 @@ impl Assistant {
         let purpose = match tag {
             RunKindTag::Chat => AssistantPurpose::Chat,
             RunKindTag::NowSummary
+            | RunKindTag::NowBriefing
             | RunKindTag::EmailSummary
             | RunKindTag::ComposeAssist
             | RunKindTag::ExtractActionItems => AssistantPurpose::Summary,
@@ -284,6 +300,7 @@ impl Assistant {
                         conversation_id, ..
                     } => conversation_id.clone(),
                     RunKind::NowSummary { .. }
+                    | RunKind::NowBriefing { .. }
                     | RunKind::EmailSummary { .. }
                     | RunKind::ComposeAssist { .. }
                     | RunKind::ExtractActionItems { .. } => None,
@@ -301,10 +318,21 @@ impl Assistant {
             RunKind::NowSummary {
                 since,
                 day_starts,
+                account_ids,
                 fresh,
                 occasion,
             } => {
-                self.start_summary(*ready, since, day_starts, fresh, occasion)
+                self.start_summary(*ready, since, day_starts, account_ids, fresh, occasion)
+                    .await
+            }
+            RunKind::NowBriefing {
+                since,
+                day_starts,
+                account_ids,
+                fresh,
+                occasion,
+            } => {
+                self.start_briefing(*ready, since, day_starts, account_ids, fresh, occasion)
                     .await
             }
             RunKind::EmailSummary {
@@ -541,28 +569,53 @@ impl Assistant {
         ready: Ready,
         since: Option<String>,
         day_starts: Option<Vec<String>>,
+        account_ids: Option<Vec<String>>,
         fresh: bool,
         occasion: Option<Occasion>,
     ) -> Result<RunSnapshot, AppError> {
         let inner = &self.inner;
+        let scoped_ids = match account_ids {
+            Some(ids) => {
+                for id in &ids {
+                    crate::accounts::validate_uuid(id, "accountIds")?;
+                }
+                let mut filtered: Vec<String> = ids
+                    .into_iter()
+                    .filter(|id| !ready.settings.excluded_accounts.contains(id))
+                    .collect();
+                filtered.sort();
+                filtered.dedup();
+                if filtered.is_empty() {
+                    return Err(AppError::new(ErrorCode::AssistantDisabled));
+                }
+                Some(filtered)
+            }
+            None => None,
+        };
         let query = MailOverviewQuery {
             since: since.clone(),
             day_starts,
-            account_ids: None,
+            account_ids: scoped_ids.clone(),
         };
         let core = inner.core.clone();
         let overview = tokio::task::spawn_blocking(move || core.mail_overview(&query))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
-        let input = summary::build_input(
-            &overview,
-            &ready.settings.excluded_accounts,
-            since.as_deref(),
-            occasion,
+        let hidden: &[String] = if scoped_ids.is_some() {
+            &[]
+        } else {
+            &ready.settings.excluded_accounts
+        };
+        let input = summary::build_input(&overview, hidden, since.as_deref(), occasion);
+        // The key is made from the facts alone (plus explicit profile scope when
+        // scoped): the lines shown lately are added when the model is asked, and
+        // must not change what is cached.
+        let key = SummaryCache::key_scoped(
+            &input,
+            scoped_ids.as_deref(),
+            &ready.target.model_id,
+            ready.locale,
         );
-        // The key is made from the facts alone: the lines shown lately are
-        // added when the model is asked, and must not change what is cached.
-        let key = SummaryCache::key(&input, &ready.target.model_id, ready.locale);
         // A refresh asks the model again; its answer replaces the cached one.
         if !fresh && let Some((text, completed_at)) = inner.summaries.get(&key) {
             return Ok(inner
@@ -573,6 +626,70 @@ impl Assistant {
             .runs
             .create(RunKindTag::NowSummary, None, RunState::Running)?;
         let task = tokio::spawn(agent::summary(inner.clone(), run_id.clone(), input, key));
+        inner.runs.set_abort(&run_id, task.abort_handle());
+        inner.runs.snapshot(&run_id)
+    }
+
+    async fn start_briefing(
+        &self,
+        ready: Ready,
+        since: Option<String>,
+        day_starts: Option<Vec<String>>,
+        account_ids: Option<Vec<String>>,
+        fresh: bool,
+        occasion: Option<Occasion>,
+    ) -> Result<RunSnapshot, AppError> {
+        let inner = &self.inner;
+        let scoped_ids = match account_ids {
+            Some(ids) => {
+                for id in &ids {
+                    crate::accounts::validate_uuid(id, "accountIds")?;
+                }
+                let mut filtered: Vec<String> = ids
+                    .into_iter()
+                    .filter(|id| !ready.settings.excluded_accounts.contains(id))
+                    .collect();
+                filtered.sort();
+                filtered.dedup();
+                if filtered.is_empty() {
+                    return Err(AppError::new(ErrorCode::AssistantDisabled));
+                }
+                Some(filtered)
+            }
+            None => None,
+        };
+        let query = MailOverviewQuery {
+            since: since.clone(),
+            day_starts,
+            account_ids: scoped_ids.clone(),
+        };
+        let core = inner.core.clone();
+        let overview = tokio::task::spawn_blocking(move || core.mail_overview(&query))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        let hidden: &[String] = if scoped_ids.is_some() {
+            &[]
+        } else {
+            &ready.settings.excluded_accounts
+        };
+        let input = briefing::build_input(&overview, hidden, since.as_deref(), occasion);
+        let key = SummaryCache::key_namespaced(
+            "briefing",
+            prompt::BRIEFING_PROMPT_VERSION,
+            &input,
+            scoped_ids.as_deref(),
+            &ready.target.model_id,
+            ready.locale,
+        );
+        if !fresh && let Some((text, completed_at)) = inner.summaries.get(&key) {
+            return Ok(inner
+                .runs
+                .create_completed(RunKindTag::NowBriefing, text, completed_at));
+        }
+        let run_id = inner
+            .runs
+            .create(RunKindTag::NowBriefing, None, RunState::Running)?;
+        let task = tokio::spawn(agent::briefing(inner.clone(), run_id.clone(), input, key));
         inner.runs.set_abort(&run_id, task.abort_handle());
         inner.runs.snapshot(&run_id)
     }
@@ -816,6 +933,26 @@ impl Assistant {
             })
             .await?;
         Ok(found)
+    }
+
+    /// Manually extracts contact signature fields (displayName, company, title, phone)
+    /// from the newest permitted inbound email using the configured AI model.
+    /// Enforces consent and `assistant.excluded_accounts` scope.
+    pub async fn extract_contact_signature(
+        &self,
+        addresses: Vec<String>,
+    ) -> Result<crate::AiContactSignatureResult, AppError> {
+        if addresses.is_empty() || addresses.len() > crate::MAX_CONTACT_EMAILS {
+            return Err(AppError::validation("addresses"));
+        }
+        let mut normalized = Vec::with_capacity(addresses.len());
+        for raw in &addresses {
+            let addr = crate::accounts::contacts::normalize_exact_sender_address(raw, "addresses")?;
+            if !normalized.contains(&addr) {
+                normalized.push(addr);
+            }
+        }
+        contact_signature::extract(&self.inner, normalized).await
     }
 
     /// Answers the confirmation a run is waiting on: `approved` runs the

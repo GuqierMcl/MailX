@@ -5,29 +5,46 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from '@/components/ui/toast'
 import type { ComposerController } from '@/features/composer/composer'
 import { InlineDraftUnsaved, registerQuitSave } from '@/features/lifecycle/prepare-quit'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
 
-/** The draft the main window's reader is writing. `fresh`: created for it, as a composer window's `fresh=1`. */
-export type InlineDraft = { draftId: string; fresh: boolean; key: number }
+/** Where an in-window composer sits: docked inside the reading pane or floating above the workbench. */
+export type InlineComposerSurface = 'inline' | 'floating'
+
+/** The draft the main window is writing. `fresh`: created for it, as a composer window's `fresh=1`. */
+export type InlineDraft = {
+  draftId: string
+  fresh: boolean
+  surface: InlineComposerSurface
+  key: number
+  initialScheduledAt?: string | null
+}
 
 export type InlineComposer = {
   current: InlineDraft | null
-  /** Saving before it goes away (or moves to a window); the editor is inert meanwhile. */
+  /** True when a floating composer is collapsed to its bottom-right bar. */
+  minimized: boolean
+  setMinimized: (minimized: boolean) => void
+  /** Saving before it goes away (or moves surface / window); the editor is inert meanwhile. */
   busy: boolean
   controllerRef: RefObject<ComposerController | null>
   /** The draft on screen right now, read without waiting for a render. */
   draftId: () => string | null
-  /** Shows a draft. Only after `leave()` succeeded: there is one inline composer at a time. */
-  show: (draftId: string, fresh: boolean) => void
+  /** Which surface is currently active, read without waiting for a render. */
+  surface: () => InlineComposerSurface | null
+  /** Shows a draft. Only after `leave()` succeeded: there is one in-window composer at a time. */
+  show: (draftId: string, fresh: boolean, surface?: InlineComposerSurface, initialScheduledAt?: string | null) => void
   /**
    * Saves and closes (sending.md section 17.7): a blank draft is deleted quietly,
    * anything else stays in Drafts with a "已存为草稿" toast. False when the save
    * failed; the composer then stays open with the failure in its bottom bar.
    */
   leave: () => Promise<boolean>
-  /** Unfolds the reader for the draft already shown, keeping its editor as it is. */
+  /** Unfolds the reader (for inline) or restores from minimized (for floating), keeping its editor as it is. */
   reveal: () => void
+  /** Flushes pending edits and moves the active draft between inline and floating surfaces. */
+  switchSurface: (surface: InlineComposerSurface) => Promise<boolean>
   /** Writes what is pending and hands the draft to its own composer window. */
   popOut: () => Promise<boolean>
   /** Gone without saving: it was sent or discarded from inside. */
@@ -35,9 +52,10 @@ export type InlineComposer = {
 }
 
 /**
- * Owns the main window's inline composer: which draft it shows and how it goes
- * away. `onShow` runs whenever a draft appears (the reader unfolds for it);
- * `onContinue` is the toast's "继续编辑", which reopens per the current setting.
+ * Owns the main window's in-window composer (both reading-pane inline and
+ * non-modal floating): which draft it shows and how it goes away. `onShow` runs
+ * whenever an inline draft appears (the reader unfolds for it); `onContinue` is
+ * the toast's "继续编辑", which reopens per the current setting.
  */
 export function useInlineComposer(
   client: MailxClient,
@@ -45,6 +63,7 @@ export function useInlineComposer(
 ): InlineComposer {
   const queryClient = useQueryClient()
   const [current, setCurrentState] = useState<InlineDraft | null>(null)
+  const [minimized, setMinimized] = useState(false)
   const [busy, setBusy] = useState(false)
   const currentRef = useRef<InlineDraft | null>(null)
   const controllerRef = useRef<ComposerController | null>(null)
@@ -58,6 +77,7 @@ export function useInlineComposer(
   const setCurrent = useCallback((next: InlineDraft | null) => {
     currentRef.current = next
     gone.current = false
+    setMinimized(false)
     setCurrentState(next)
   }, [])
   // Only the draft a step started with may be closed by it.
@@ -65,7 +85,7 @@ export function useInlineComposer(
     if (currentRef.current === draft) setCurrent(null)
   }, [setCurrent])
 
-  // One leave or pop-out at a time; a second request joins the one running.
+  // One leave, surface switch or pop-out at a time; a second request joins the one running.
   const exclusive = useCallback((step: (draft: InlineDraft) => Promise<boolean>): Promise<boolean> => {
     if (pending.current) return pending.current
     const draft = currentRef.current
@@ -133,6 +153,33 @@ export function useInlineComposer(
     return true
   }), [closeIf, exclusive, queryClient])
 
+  const switchSurface = useCallback((surface: InlineComposerSurface) => exclusive(async (draft) => {
+    if (draft.surface === surface) {
+      setMinimized(false)
+      if (surface === 'inline') callbacks.current.onShow()
+      return true
+    }
+    const controller = controllerRef.current
+    if (controller && !gone.current && !controller.isReadOnly() && controller.isLoaded()) {
+      let ok: boolean
+      try {
+        ok = (await controller.flush()).ok
+      } catch {
+        ok = false
+      }
+      if (currentRef.current !== draft) return false
+      if (!ok) {
+        toast.error(t('mail:inlineComposeSaveFailed'), { description: t('mail:inlineComposeSaveFailedDescription') })
+        return false
+      }
+    }
+    const scheduledAt = controller?.getScheduledAt() ?? draft.initialScheduledAt ?? null
+    seq.current += 1
+    setCurrent({ draftId: draft.draftId, fresh: draft.fresh, surface, key: seq.current, initialScheduledAt: scheduledAt })
+    if (surface === 'inline') callbacks.current.onShow()
+    return true
+  }), [exclusive, setCurrent])
+
   const popOut = useCallback(() => exclusive(async (draft) => {
     const controller = controllerRef.current
     if (controller && !gone.current && !controller.isReadOnly()) {
@@ -148,7 +195,7 @@ export function useInlineComposer(
         return false
       }
     }
-    const scheduledAt = controller?.getScheduledAt() ?? null
+    const scheduledAt = controller?.getScheduledAt() ?? draft.initialScheduledAt ?? null
     try {
       // `fresh` and any chosen schedule travel along into the standalone window.
       await (scheduledAt ? client.openComposer(draft.draftId, draft.fresh, scheduledAt) : client.openComposer(draft.draftId, draft.fresh))
@@ -160,15 +207,24 @@ export function useInlineComposer(
     return true
   }), [client, closeIf, exclusive])
 
-  const show = useCallback((draftId: string, fresh: boolean) => {
+  const show = useCallback((
+    draftId: string,
+    fresh: boolean,
+    surface: InlineComposerSurface = 'inline',
+    initialScheduledAt: string | null = null,
+  ) => {
     seq.current += 1
-    setCurrent({ draftId, fresh, key: seq.current })
-    callbacks.current.onShow()
+    setCurrent({ draftId, fresh, surface, key: seq.current, initialScheduledAt })
+    if (surface === 'inline') callbacks.current.onShow()
   }, [setCurrent])
 
-  const reveal = useCallback(() => callbacks.current.onShow(), [])
+  const reveal = useCallback(() => {
+    setMinimized(false)
+    if (currentRef.current?.surface === 'inline') callbacks.current.onShow()
+  }, [])
   const close = useCallback(() => setCurrent(null), [setCurrent])
   const draftId = useCallback(() => currentRef.current?.draftId ?? null, [])
+  const surface = useCallback(() => currentRef.current?.surface ?? null, [])
 
   // The host keeps agent tools (MCP, the assistant) from changing or sending the
   // draft on screen, as it does for a composer window. Reported on every change,
@@ -187,8 +243,28 @@ export function useInlineComposer(
     if (draft && report.draftIds.includes(draft.draftId)) setCurrent(null)
   }), [client, setCurrent])
   useEffect(() => client.onDrafts((change) => {
-    if (change.change === 'deleted' && change.draftId === currentRef.current?.draftId) gone.current = true
-  }), [client])
+    if (change.change === 'deleted' && change.draftId === currentRef.current?.draftId) {
+      gone.current = true
+      if (currentRef.current.surface === 'floating' && !pending.current) {
+        setCurrent(null)
+      }
+    }
+  }), [client, setCurrent])
+
+  // On Web, guard against closing or reloading the tab while edits are still unsaved.
+  const hasDraft = current !== null
+  useEffect(() => {
+    if (!hasDraft || supports('windowChrome')) return
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const controller = controllerRef.current
+      if (!controller || gone.current || controller.isReadOnly() || !controller.hasUnsavedChanges?.()) return
+      void controller.flush()
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [hasDraft])
 
   // An explicit quit writes the draft like a composer window does; a failure
   // cancels the quit and keeps the editor. Blank drafts are kept until then
@@ -205,5 +281,8 @@ export function useInlineComposer(
     if (!ok) throw new InlineDraftUnsaved()
   }), [queryClient])
 
-  return useMemo(() => ({ current, busy, controllerRef, draftId, show, reveal, leave, popOut, close }), [busy, close, current, draftId, leave, popOut, reveal, show])
+  return useMemo(
+    () => ({ current, minimized, setMinimized, busy, controllerRef, draftId, surface, show, reveal, switchSurface, leave, popOut, close }),
+    [busy, close, current, draftId, leave, minimized, popOut, reveal, show, surface, switchSurface],
+  )
 }

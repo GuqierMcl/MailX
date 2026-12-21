@@ -1277,7 +1277,14 @@ async fn reusable_session(
             let Some((tag, value)) = command.trim_end().split_once(' ') else {
                 break;
             };
-            if value == "EXAMINE \"INBOX\"" {
+            if value == "NOOP" {
+                events.send("NOOP".into()).unwrap();
+                server
+                    .get_mut()
+                    .write_all(format!("{tag} OK\r\n").as_bytes())
+                    .await
+                    .unwrap();
+            } else if value == "EXAMINE \"INBOX\"" {
                 events.send("EXAMINE".into()).unwrap();
                 server
                     .get_mut()
@@ -1837,22 +1844,46 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     .unwrap();
     assert!(req.send(Ok(sess)).is_ok());
     peer.await.unwrap();
-    // Wait briefly for message 0 to commit, then stop prefetch so message 1 stays uncached.
-    for _ in 0..40 {
-        if service
+    // Wait for message 0 to commit, then stop offline window downloads so message 1 stays uncached.
+    timeout(Duration::from_secs(5), async {
+        while service
             .lock()
             .unwrap()
             .get_email(&messages[0])
             .unwrap()
             .summary
             .body_state
-            == BodyState::Ready
+            != BodyState::Ready
         {
-            break;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await
+    .expect("offline window download of message 0 must commit");
     manager.set_offline_window(OfflineWindow::Off, 2).unwrap();
+    // Wait for any aborted offline flight and the account's offline worker to finish
+    // tearing down (releasing the per-account semaphore permit and dropping any stale
+    // connection receiver) before starting the foreground fetch.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let settled = {
+                let flights = manager.shared.flights.lock().unwrap();
+                flights.offline_workers.is_empty()
+                    && flights.messages.is_empty()
+                    && flights
+                        .accounts
+                        .get(&account.id)
+                        .is_none_or(|sem| sem.available_permits() == 1)
+            };
+            if settled {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("aborted offline work must settle after disabling offline window");
+    while connections.try_recv().is_ok() {}
     manager.shared.flights.lock().unwrap().idle_sessions.clear();
     assert!(
         recorded.lock().unwrap().is_empty(),
@@ -1863,16 +1894,6 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     let fg_manager = manager.clone();
     let msg1 = messages[1].clone();
     let full = tokio::spawn(async move { fg_manager.fetch_full(msg1).await });
-    // Skip any stale connection request whose receiver was cancelled when prefetch stopped.
-    let req2 = loop {
-        let req = timeout(Duration::from_secs(5), connections.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        if !req.is_closed() {
-            break req;
-        }
-    };
     let (client2, server2) = tokio::io::duplex(8 * 1024);
     let peer2 = tokio::spawn(async move {
         let mut server = BufReader::new(server2);
@@ -1928,7 +1949,18 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     )
     .await
     .unwrap();
-    assert!(req2.send(Ok(sess2)).is_ok());
+    // Deliver the session atomically so any stale closed sender is skipped without losing `sess2`.
+    let mut pending = Ok(sess2);
+    loop {
+        let req = timeout(Duration::from_secs(5), connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match req.send(pending) {
+            Ok(()) => break,
+            Err(returned) => pending = returned,
+        }
+    }
     finished(full).await.unwrap();
     peer2.await.unwrap();
 
@@ -2065,6 +2097,7 @@ async fn neighbor_prefetch_does_not_connect_when_no_matching_warm_session_is_ope
                 account_revision: fixture.account.revision,
                 selected: Some(("Archive".into(), 7)),
                 last_used: Instant::now(),
+                last_alive: Instant::now(),
                 session,
             },
         );
@@ -2113,6 +2146,7 @@ async fn neighbor_prefetch_warm_session_loss_resets_without_failure_diagnostic()
                 account_revision: fixture.account.revision,
                 selected: Some(("INBOX".into(), 7)),
                 last_used: Instant::now(),
+                last_alive: Instant::now(),
                 session,
             },
         );
@@ -2183,6 +2217,7 @@ async fn neighbor_prefetch_warm_session_loss_resets_without_failure_diagnostic()
                 account_revision: fixture.account.revision,
                 selected: Some(("INBOX".into(), 7)),
                 last_used: Instant::now(),
+                last_alive: Instant::now(),
                 session: session2,
             },
         );
@@ -2202,4 +2237,322 @@ async fn neighbor_prefetch_warm_session_loss_resets_without_failure_diagnostic()
 
     server.abort();
     server2.abort();
+}
+
+fn set_timing(fixture: &Fixture, timing: SessionTiming) {
+    fixture.manager.shared.flights.lock().unwrap().timing = timing;
+}
+
+fn parked(fixture: &Fixture) -> (bool, bool) {
+    let flights = fixture.manager.shared.flights.lock().unwrap();
+    (
+        flights.idle_sessions.contains_key(&fixture.account.id),
+        flights.session_tasks.contains_key(&fixture.account.id),
+    )
+}
+
+fn reused_downloads(fixture: &Fixture) -> Vec<(u32, bool)> {
+    fixture
+        .diagnostics
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            crate::diagnostics::DiagnosticEvent::BodyFetch {
+                attempts,
+                session_reused,
+                ..
+            } => Some((*attempts, *session_reused)),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn next_besides_noop(observed: &mut mpsc::UnboundedReceiver<String>) -> String {
+    loop {
+        let event = timeout(Duration::from_secs(3), observed.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if event != "NOOP" {
+            return event;
+        }
+    }
+}
+
+async fn begin_warm_for(fixture: &Fixture, index: usize) {
+    let shared = fixture.manager.shared.clone();
+    let runtime = fixture.manager.runtime.clone();
+    let id = fixture.messages[index].clone();
+    tokio::task::spawn_blocking(move || begin_warm(&shared, &runtime, &id))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_parked_session_answers_keepalive_noop_and_stays_reusable() {
+    let mut fixture = fixture(&[None, None]);
+    set_timing(
+        &fixture,
+        SessionTiming {
+            keepalive: Duration::from_millis(20),
+            ..SessionTiming::default()
+        },
+    );
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 1"));
+    // Several keep-alive rounds pass while the connection is parked.
+    for _ in 0..2 {
+        let noop = timeout(Duration::from_secs(3), observed.recv()).await;
+        assert_eq!(noop.unwrap().as_deref(), Some("NOOP"));
+    }
+    assert_eq!(parked(&fixture), (true, true));
+
+    let second = fetch(&fixture, 1);
+    assert_ready(&finished(second).await.unwrap());
+    assert_eq!(next_besides_noop(&mut observed).await, "FETCH 2");
+    assert!(fixture.connections.try_recv().is_err());
+    assert_eq!(reused_downloads(&fixture), [(1, false), (1, true)]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_parked_session_that_fails_keepalive_is_closed() {
+    let mut fixture = fixture(&[None, None]);
+    set_timing(
+        &fixture,
+        SessionTiming {
+            keepalive: Duration::from_millis(20),
+            ..SessionTiming::default()
+        },
+    );
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    // This peer goes away after serving its one message.
+    let (peer, release, server) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(peer)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(first).await.unwrap());
+    server.await.unwrap();
+    wait_until(|| parked(&fixture) == (false, false)).await;
+
+    let second = fetch(&fixture, 1);
+    let request = connection(&mut fixture).await;
+    let (peer, release, server) = session(2, 7, RAW).await;
+    assert!(request.send(Ok(peer)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(second).await.unwrap());
+    server.await.unwrap();
+    // The dead connection was found before it was needed: no wasted attempt.
+    assert_eq!(reused_downloads(&fixture), [(1, false), (1, false)]);
+}
+
+#[tokio::test]
+async fn a_parked_session_closes_once_its_idle_lifetime_ends() {
+    let mut fixture = fixture(&[None]);
+    set_timing(
+        &fixture,
+        SessionTiming {
+            idle_ttl: Duration::from_millis(50),
+            ..SessionTiming::default()
+        },
+    );
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (events, _observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    wait_until(|| parked(&fixture) == (false, false)).await;
+    // Dropping the connection closes it, which ends the peer's command loop.
+    timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_long_quiet_session_is_probed_before_reuse() {
+    let mut fixture = fixture(&[None, None]);
+    set_timing(
+        &fixture,
+        SessionTiming {
+            probe_after: Duration::ZERO,
+            ..SessionTiming::default()
+        },
+    );
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 1"));
+
+    let second = fetch(&fixture, 1);
+    assert_ready(&finished(second).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("NOOP"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 2"));
+    assert!(fixture.connections.try_recv().is_err());
+    assert_eq!(reused_downloads(&fixture), [(1, false), (1, true)]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_failed_reuse_probe_reconnects_without_spending_an_attempt() {
+    let mut fixture = fixture(&[None, None]);
+    set_timing(
+        &fixture,
+        SessionTiming {
+            probe_after: Duration::ZERO,
+            ..SessionTiming::default()
+        },
+    );
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (peer, release, server) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(peer)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(first).await.unwrap());
+    server.await.unwrap();
+
+    let second = fetch(&fixture, 1);
+    let request = connection(&mut fixture).await;
+    let (peer, release, server) = session(2, 7, RAW).await;
+    assert!(request.send(Ok(peer)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(second).await.unwrap());
+    server.await.unwrap();
+    assert_eq!(reused_downloads(&fixture), [(1, false), (1, false)]);
+}
+
+#[tokio::test]
+async fn warming_parks_an_examined_session_that_the_next_download_reuses() {
+    let mut fixture = fixture(&[None, None]);
+    fixture.manager.warm_session(fixture.messages[0].clone());
+    let request = connection(&mut fixture).await;
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    wait_until(|| {
+        fixture
+            .manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .idle_sessions
+            .get(&fixture.account.id)
+            .is_some_and(|idle| idle.selected == Some(("INBOX".into(), 7)))
+    })
+    .await;
+    // Warming never downloads or changes a message.
+    assert_eq!(state(&fixture, 0), BodyState::Missing);
+
+    let first = fetch(&fixture, 0);
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(next_besides_noop(&mut observed).await, "FETCH 1");
+    assert!(fixture.connections.try_recv().is_err());
+    assert_eq!(reused_downloads(&fixture), [(1, true)]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_download_during_warm_up_waits_for_and_reuses_that_connection() {
+    let mut fixture = fixture(&[None, None]);
+    begin_warm_for(&fixture, 0).await;
+    let request = connection(&mut fixture).await;
+    // The warm-up holds the account's download gate while it connects.
+    let first = fetch(&fixture, 1);
+    assert!(
+        timeout(Duration::from_millis(50), fixture.connections.recv())
+            .await
+            .is_err()
+    );
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(next_besides_noop(&mut observed).await, "FETCH 2");
+    assert!(fixture.connections.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn warming_is_skipped_when_nothing_needs_a_connection() {
+    let mut fixture = fixture(&[None, None]);
+    // A parked connection already exists after a download.
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (events, _observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    let task = |fixture: &Fixture| {
+        fixture
+            .manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .session_tasks
+            .get(&fixture.account.id)
+            .map(|(id, _)| *id)
+    };
+    let keeper = task(&fixture);
+    assert!(keeper.is_some());
+    begin_warm_for(&fixture, 1).await;
+    assert_eq!(task(&fixture), keeper);
+    server.abort();
+
+    // Without a connection, a cached message with no missing neighbour is not
+    // worth one either.
+    {
+        let mut service = fixture.service.lock().unwrap();
+        fixture
+            .manager
+            .restart(&fixture.account.id, &mut service)
+            .unwrap();
+        let identity = service.body_identity(&fixture.messages[1]).unwrap();
+        let blob = service.body_blobs().put(RAW).unwrap();
+        let rendered = crate::mail::render::render(RAW, &identity.message_id).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, false, false)
+                .unwrap()
+        );
+    }
+    assert_eq!(parked(&fixture), (false, false));
+    begin_warm_for(&fixture, 1).await;
+    assert_eq!(parked(&fixture), (false, false));
+    assert!(fixture.connections.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn restart_cancels_a_warm_up_and_nothing_is_parked_afterwards() {
+    let mut fixture = fixture(&[None]);
+    begin_warm_for(&fixture, 0).await;
+    let mut request = connection(&mut fixture).await;
+    {
+        let mut service = fixture.service.lock().unwrap();
+        fixture
+            .manager
+            .restart(&fixture.account.id, &mut service)
+            .unwrap();
+    }
+    timeout(Duration::from_secs(3), request.closed())
+        .await
+        .unwrap();
+    assert_eq!(parked(&fixture), (false, false));
 }

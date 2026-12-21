@@ -138,6 +138,14 @@ export function createMockAssistant(deps: MockAssistantDeps) {
     finish(run)
   }
 
+  async function nowBriefing(run: Run) {
+    const { unread, starred } = deps.overview()
+    await say(run, zh()
+      ? `- 收件箱当前共有 ${unread} 封未读邮件，其中 ${starred} 封标星待处理。\n- 近期个人来信和日程提醒已在下方按优先级列出。`
+      : `- You have ${unread} unread messages (${starred} starred) waiting in your inbox.\n- Recent personal messages and upcoming items are highlighted below.`)
+    finish(run)
+  }
+
   function summaryText(style: CachedEmailSummary['style'], subject: string, sender: string): string {
     if (zh()) {
       if (style === 'points') return `- ${sender}发来「${subject}」。\n- 内容涉及本周的安排与几项需要确认的细节。\n- 附带了相关链接和联系方式。\n\n**需要你做的**：周五前回复确认。`
@@ -311,7 +319,11 @@ export function createMockAssistant(deps: MockAssistantDeps) {
         return structuredClone(run.snap)
       }
       const run = create(tag, 'running', conversationId)
-      const body = kind.type === 'chat' ? chat(run, kind.message.trim()) : nowSummary(run)
+      const body = kind.type === 'chat'
+        ? chat(run, kind.message.trim())
+        : kind.type === 'nowBriefing'
+          ? nowBriefing(run)
+          : nowSummary(run)
       void body.catch(() => { emit(run, { type: 'failed', code: 'internal' }); emit(run, { type: 'state', state: 'failed' }) })
       return structuredClone(run.snap)
     },

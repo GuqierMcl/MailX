@@ -349,6 +349,7 @@ fn summary_request() -> StartRun {
         kind: RunKind::NowSummary {
             since: Some("2000-01-01T00:00:00.000Z".into()),
             day_starts: None,
+            account_ids: None,
             fresh: false,
             occasion: None,
         },
@@ -360,6 +361,7 @@ fn fresh_summary_request() -> StartRun {
         kind: RunKind::NowSummary {
             since: Some("2000-01-01T00:00:00.000Z".into()),
             day_starts: None,
+            account_ids: None,
             fresh: true,
             occasion: None,
         },
@@ -2307,6 +2309,7 @@ fn summary_with(occasion: Option<Occasion>, fresh: bool) -> StartRun {
         kind: RunKind::NowSummary {
             since: Some("2000-01-01T00:00:00.000Z".into()),
             day_starts: None,
+            account_ids: None,
             fresh,
             occasion,
         },
@@ -2470,6 +2473,7 @@ async fn the_local_moment_comes_from_the_day_starts() {
             kind: RunKind::NowSummary {
                 since: Some((now - chrono::Duration::minutes(42)).to_rfc3339()),
                 day_starts: Some(starts),
+                account_ids: None,
                 fresh: false,
                 occasion: None,
             },
@@ -2686,6 +2690,7 @@ async fn a_summary_with_a_bad_query_is_a_validation_error() {
             kind: RunKind::NowSummary {
                 since: Some("yesterday".into()),
                 day_starts: None,
+                account_ids: None,
                 fresh: false,
                 occasion: None,
             },
@@ -2694,6 +2699,79 @@ async fn a_summary_with_a_bad_query_is_a_validation_error() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Validation);
     assert_eq!(fx.requests(), 0);
+}
+
+#[tokio::test]
+async fn summary_respects_account_ids_and_exclusions() {
+    let fx = Fx::new().await;
+    let other = fx.other_account();
+    fx.model(vec![say("Scoped line.")]);
+    // Invalid UUID in accountIds is rejected with validation error.
+    let err = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowSummary {
+                since: Some("2000-01-01T00:00:00.000Z".into()),
+                day_starts: None,
+                account_ids: Some(vec!["not-a-uuid".into()]),
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    // Exclude fx.account; requesting a profile with only excluded accounts returns AssistantDisabled.
+    fx.configure(|a| a.excluded_accounts = vec![fx.account.clone()]);
+    let err = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowSummary {
+                since: Some("2000-01-01T00:00:00.000Z".into()),
+                day_starts: None,
+                account_ids: Some(vec![fx.account.clone()]),
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::AssistantDisabled);
+    assert_eq!(fx.requests(), 0);
+    // Partial exclusion: requesting both accounts sends facts only from the allowed account (`other`), never leaking `fx.account`'s mail subjects.
+    let started = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowSummary {
+                since: Some("2000-01-01T00:00:00.000Z".into()),
+                day_starts: None,
+                account_ids: Some(vec![fx.account.clone(), other]),
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap();
+    fx.finished(&started.run_id).await;
+    let facts = summary_message(&fx, 0);
+    assert!(
+        facts.contains("New mail since the user last looked: 0"),
+        "excluded account mail leaked into scoped summary facts:\n{facts}"
+    );
+    // Scoped cache keys differ across distinct account lists even with identical input.
+    let k1 = summary::SummaryCache::key_scoped(
+        "same",
+        Some(&["11111111-1111-1111-1111-111111111111".into()]),
+        "m",
+        SupportedLocale::ZhCn,
+    );
+    let k2 = summary::SummaryCache::key_scoped(
+        "same",
+        Some(&["22222222-2222-2222-2222-222222222222".into()]),
+        "m",
+        SupportedLocale::ZhCn,
+    );
+    assert_ne!(k1, k2);
 }
 
 // -------------------------------------------------------------- bookkeeping
@@ -4281,4 +4359,113 @@ async fn mail_tags_confirms_and_reports_tag_undo() {
         }
         other => panic!("expected Changed summary with ToolUndo::Tags, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn now_briefing_respects_consent_exclusions_scope_and_cache() {
+    let fx = Fx::new().await;
+    let second = fx.other_account();
+    // 1. Revoke consent: NowBriefing returns AwaitingConsent without calling the model.
+    fx.assistant.revoke_consent().unwrap();
+    let blocked = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowBriefing {
+                since: None,
+                day_starts: None,
+                account_ids: None,
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(blocked.kind, RunKindTag::NowBriefing);
+    assert_eq!(blocked.state, RunState::AwaitingConsent);
+    assert_eq!(fx.requests(), 0);
+
+    // 2. Grant summary consent, exclude `second`, and run scoped briefing for `fx.account`.
+    fx.assistant.grant_consent().await.unwrap();
+    fx.configure(|a| a.excluded_accounts = vec![second.clone()]);
+    fx.model(vec![
+        say(&format!(
+            "- Review [hello world](mailx://email/{})",
+            fx.emails[0]
+        )),
+        say("- Refreshed briefing"),
+    ]);
+
+    let first = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowBriefing {
+                since: None,
+                day_starts: None,
+                account_ids: Some(vec![fx.account.clone()]),
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap();
+    let done = fx.finished(&first.run_id).await;
+    assert_eq!(done.state, RunState::Completed);
+    assert_eq!(done.kind, RunKindTag::NowBriefing);
+    assert!(done.text.contains(&fx.emails[0]));
+    let prompt_json = fx.request(0).to_string();
+    assert!(prompt_json.contains("<briefing_facts>"));
+    assert!(prompt_json.contains(&fx.emails[0]));
+
+    // 3. Second call with same scope hits cache (no new model request).
+    let cached = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowBriefing {
+                since: None,
+                day_starts: None,
+                account_ids: Some(vec![fx.account.clone()]),
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(cached.state, RunState::Completed);
+    assert_eq!(cached.text, done.text);
+    assert_eq!(fx.requests(), 1);
+
+    // 4. `fresh: true` bypasses cache and calls the model again.
+    let refreshed = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowBriefing {
+                since: None,
+                day_starts: None,
+                account_ids: Some(vec![fx.account.clone()]),
+                fresh: true,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap();
+    let done2 = fx.finished(&refreshed.run_id).await;
+    assert_eq!(done2.state, RunState::Completed);
+    assert_eq!(done2.text, "- Refreshed briefing");
+    assert_eq!(fx.requests(), 2);
+
+    // 5. All-excluded profile scope returns AssistantDisabled without calling the model.
+    let err = fx
+        .assistant
+        .start(StartRun {
+            kind: RunKind::NowBriefing {
+                since: None,
+                day_starts: None,
+                account_ids: Some(vec![second]),
+                fresh: false,
+                occasion: None,
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::AssistantDisabled);
 }

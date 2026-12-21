@@ -36,7 +36,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useQuery } from '@tanstack/react-query'
-import type { Account, EmailListQuery, EmailSummary, Folder, MailTag, ThemeMode } from '@/generated/accounts'
+import type { Account, EmailListQuery, EmailSummary, Folder, MailAddress, MailTag, ThemeMode } from '@/generated/accounts'
 import {
   Command,
   CommandDialog,
@@ -53,7 +53,7 @@ import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
 import type { SettingsTarget } from '@/features/settings/settings-dialog'
 import type { EmailTranslation } from './translation/use-email-translation'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys } from '@/lib/query-client'
+import { contactKeys, mailKeys } from '@/lib/query-client'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { displayName, emailQuery, formatListTime } from './format'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
@@ -107,6 +107,9 @@ export type CommandPaletteProps = {
   onAddAccount: () => void
   onOpenSettings: (target: SettingsTarget) => void
   onCompose: () => void
+  onComposeTo?: (recipient: MailAddress) => void
+  onComposeToGroup?: (recipients: MailAddress[]) => void
+  onOpenContact?: (contactId: string) => void
   /** "问 AI": the caller opens the Now page and focuses its input. Offered only while the assistant is usable. */
   onAskAi?: () => void
   /** Opens the snooze picker for the currently open/selected inbox email(s). */
@@ -149,7 +152,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, allScope, allScopeQuery, allSourceIdentity, preferCurrentScope = false, preferredScope, onPreferredScopeChange, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onEditAsNewCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onEditAsNewCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -251,6 +254,11 @@ function PaletteBody({
     enabled: previewEnabled,
     placeholderData: (previous, prior) =>
       prior?.queryKey[2] === previewScope.identity && prior?.queryKey[3] === previewScope.mode ? previous : undefined,
+  })
+  const contactGroupsQuery = useQuery({
+    queryKey: contactKeys.groups(),
+    queryFn: () => client.listContactGroups(),
+    enabled: open && !calendarOpen && trimmed.length > 0 && Boolean(onComposeToGroup),
   })
 
   const close = () => onOpenChange(false)
@@ -441,10 +449,62 @@ function PaletteBody({
   const profileEntries = profileCommands.map((profile) => ({ ...profile, icon: Layers01Icon, keywords: 'profile 邮箱分组 分组 账号组' }))
   const exactSwitch = profileEntries.find((entry) => entry.preferExactMatch && entry.title.toLowerCase() === trimmed.toLowerCase())
   const shownCommands = [...commands, ...profileEntries].filter((entry) => entry !== exactSwitch && matches(trimmed, entry))
+  const contactEntries: { id: string; title: string; subtitle?: string; icon: Entry['icon']; run: () => void }[] = []
+  if (trimmed) {
+    const q = trimmed.toLowerCase()
+    for (const contact of contactDirectory.contacts) {
+      const primary = contact.emails.find((e) => e.isPrimary) ?? contact.emails[0]
+      if (!primary) continue
+      const hit = contact.displayName.toLowerCase().includes(q)
+        || contact.company.toLowerCase().includes(q)
+        || contact.emails.some((e) => e.address.toLowerCase().includes(q))
+      if (!hit) continue
+      if (onOpenContact) {
+        contactEntries.push({
+          id: `contact:open:${contact.id}`,
+          title: contact.displayName,
+          subtitle: contact.company.trim() || primary.address,
+          icon: UserMultiple02Icon,
+          run: () => onOpenContact(contact.id),
+        })
+      }
+      if (onComposeTo) {
+        contactEntries.push({
+          id: `contact:compose:${contact.id}`,
+          title: t('mail:paletteContactCompose', { name: contact.displayName }),
+          subtitle: primary.address,
+          icon: PencilEdit02Icon,
+          run: () => onComposeTo({ name: contact.displayName, address: primary.address }),
+        })
+      }
+      if (contactEntries.length >= 6) break
+    }
+    if (onComposeToGroup && contactEntries.length < 8) {
+      const byId = new Map(contactDirectory.contacts.map((c) => [c.id, c]))
+      for (const group of contactGroupsQuery.data ?? []) {
+        if (!group.name.toLowerCase().includes(q) || group.memberContactIds.length === 0) continue
+        const recipients: MailAddress[] = []
+        for (const cid of group.memberContactIds) {
+          const c = byId.get(cid)
+          const p = c?.emails.find((e) => e.isPrimary) ?? c?.emails[0]
+          if (c && p) recipients.push({ name: c.displayName, address: p.address })
+        }
+        if (recipients.length > 0) {
+          contactEntries.push({
+            id: `contact-group:compose:${group.id}`,
+            title: t('mail:paletteGroupCompose', { name: group.name, count: recipients.length }),
+            icon: Mail01Icon,
+            run: () => onComposeToGroup(recipients),
+          })
+        }
+        if (contactEntries.length >= 8) break
+      }
+    }
+  }
   const mails = previewEnabled ? results.data?.items ?? [] : []
   // The search item is always offered, so this only reports that nothing else matched.
   const nothingElse = trimmed !== '' && debounced === trimmed && !results.isFetching &&
-    !exactSwitch && mails.length === 0 && shownJumps.length === 0 && shownCommands.length === 0
+    !exactSwitch && mails.length === 0 && contactEntries.length === 0 && shownJumps.length === 0 && shownCommands.length === 0
 
   const entryItem = (entry: Entry) => (
     <CommandItem key={entry.id} value={entry.id} onSelect={entry.keepOpen ? entry.run : act(entry.run)}>
@@ -566,6 +626,19 @@ function PaletteBody({
                 </CommandItem>
               )
             })}
+          </CommandGroup>
+        )}
+        {contactEntries.length > 0 && (
+          <CommandGroup heading={t('mail:paletteContactsGroup')}>
+            {contactEntries.map((entry) => (
+              <CommandItem key={entry.id} value={entry.id} onSelect={act(entry.run)}>
+                <HugeiconsIcon icon={entry.icon} strokeWidth={2} />
+                <span className="truncate">{entry.title}</span>
+                {entry.subtitle && (
+                  <span className="ml-auto max-w-44 truncate text-xs text-muted-foreground">{entry.subtitle}</span>
+                )}
+              </CommandItem>
+            ))}
           </CommandGroup>
         )}
         {/* With nothing typed the short command list comes first; the folder list can be long. */}

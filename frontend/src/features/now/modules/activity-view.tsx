@@ -1,6 +1,7 @@
 import { t } from '@/i18n'
 import type { OverviewActivity } from '@/generated/accounts'
 import { SenderAvatar } from '@/features/mail/sender-avatar'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { cn } from '@/lib/utils'
 import { compareWeeks } from '../activity'
 import { ActivityChart } from '../activity-chart'
@@ -45,6 +46,7 @@ export function ActivityView({ activity, language, mode, contactAccountId, onOpe
   contactAccountId: string
   onOpenContact: NowRenderEnv['actions']['onOpenContact']
 }) {
+  const contactDirectory = useContactDirectory()
   const complete = activity.previousWeekComplete
   const received = compareWeeks(activity.receivedLastWeek, activity.receivedPreviousWeek, complete)
   const sent = compareWeeks(activity.sentLastWeek, activity.sentPreviousWeek, complete)
@@ -77,17 +79,21 @@ export function ActivityView({ activity, language, mode, contactAccountId, onOpe
         {activity.topContacts.length > 0 && (
           <div className="flex flex-wrap items-center gap-x-1 gap-y-1 pt-0.5">
             <span className="mr-1">{t('now:topContacts')}</span>
-            {activity.topContacts.map((contact) => (
-              <button
-                key={contact.address}
-                type="button"
-                onClick={() => onOpenContact(contact)}
-                className="flex max-w-48 items-center gap-1.5 rounded-full bg-background/60 py-0.5 pr-2.5 pl-0.5 text-foreground outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <SenderAvatar sender={{ name: contact.name, address: contact.address }} accountId={contactAccountId} size="sm" className="size-5 text-[9px]" />
-                <span className="truncate">{contact.name?.trim() || contact.address}</span>
-              </button>
-            ))}
+            {activity.topContacts.map((contact) => {
+              const resolved = withContactName(contactDirectory, { name: contact.name, address: contact.address })
+              const display = resolved.name?.trim() || resolved.address
+              return (
+                <button
+                  key={contact.address}
+                  type="button"
+                  onClick={() => onOpenContact(contact)}
+                  className="flex max-w-48 items-center gap-1.5 rounded-full bg-background/60 py-0.5 pr-2.5 pl-0.5 text-foreground outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <SenderAvatar sender={resolved} accountId={contactAccountId} size="sm" className="size-5 text-[9px]" />
+                  <span className="truncate">{display}</span>
+                </button>
+              )
+            })}
           </div>
         )}
       </div>

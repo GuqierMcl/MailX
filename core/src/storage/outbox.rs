@@ -94,6 +94,21 @@ pub(crate) enum Claim {
 pub(crate) struct Changed {
     pub item: OutboxItem,
     pub draft: Option<DraftChanged>,
+    /// Source messages newly marked replied / forwarded when an outbox send was accepted.
+    pub marked_source_emails: Vec<String>,
+    /// Whether `flag_changes` received a new pending response-flag write-back.
+    pub queued_flag_writeback: bool,
+}
+
+impl Changed {
+    pub(crate) fn plain(item: OutboxItem, draft: Option<DraftChanged>) -> Self {
+        Self {
+            item,
+            draft,
+            marked_source_emails: Vec::new(),
+            queued_flag_writeback: false,
+        }
+    }
 }
 
 fn parse(row: &Row<'_>) -> rusqlite::Result<Result<OutboxItem, AppError>> {
@@ -889,10 +904,8 @@ impl Storage {
             )?;
             if rows == 1 {
                 let item = item_in(&tx, &id)?;
-                changed.push(Changed {
-                    draft: unlocked(&item),
-                    item,
-                });
+                let draft = unlocked(&item);
+                changed.push(Changed::plain(item, draft));
             }
         }
         tx.commit()?;
@@ -967,10 +980,7 @@ impl Storage {
             )?;
             let retry_started_at = crate::send::clock::parse_stamp(&retry_started).unwrap_or(now);
             tx.commit()?;
-            let changed = Changed {
-                item: item.clone(),
-                draft: None,
-            };
+            let changed = Changed::plain(item.clone(), None);
             return Ok((
                 Claim::Job(Box::new(ClaimedJob {
                     item,
@@ -1089,7 +1099,7 @@ impl Storage {
         }
         let item = item_in(&tx, id)?;
         tx.commit()?;
-        Ok(Some(Changed { item, draft: None }))
+        Ok(Some(Changed::plain(item, None)))
     }
 
     /// `queued` to `canceled`. The only way out of `queued` besides the worker's
@@ -1110,10 +1120,8 @@ impl Storage {
             }));
         }
         tx.commit()?;
-        Ok(Changed {
-            draft: unlocked(&item),
-            item,
-        })
+        let draft = unlocked(&item);
+        Ok(Changed::plain(item, draft))
     }
 
     /// "Delete" on a `failed` item in the outbox: removes it and the draft
@@ -1416,7 +1424,7 @@ impl Storage {
         }
         let item = item_in(&tx, id)?;
         tx.commit()?;
-        Ok(Some(Changed { item, draft: None }))
+        Ok(Some(Changed::plain(item, None)))
     }
 
     /// Clears the backoff wait of a queued item.
@@ -1468,10 +1476,7 @@ impl Storage {
                  WHERE id = ?1 AND state = 'sending'",
                 params![id, encode(&interrupted)?, stamp(now)],
             )?;
-            changed.push(Changed {
-                item: item_in(&tx, &id)?,
-                draft: None,
-            });
+            changed.push(Changed::plain(item_in(&tx, &id)?, None));
         }
         // Shift active retry windows forward by offline downtime so closing
         // MailX across days does not burn the 24-hour active retry budget.
@@ -1525,6 +1530,8 @@ impl Storage {
         Ok(Changed {
             item,
             draft: changed.draft,
+            marked_source_emails: changed.marked_source_emails,
+            queued_flag_writeback: changed.queued_flag_writeback,
         })
     }
 
@@ -1565,7 +1572,7 @@ impl Storage {
         )?;
         let item = item_in(&tx, new_id)?;
         tx.commit()?;
-        Ok(Changed { item, draft: None })
+        Ok(Changed::plain(item, None))
     }
 
     /// Replays a resolution: the item a settled `unknown` row led to.
@@ -1599,17 +1606,27 @@ fn accept_in(
     from: &str,
 ) -> Result<Option<Changed>, AppError> {
     let before = item_in(tx, id)?;
+    let stamp_now = stamp(now);
     let rows = tx.execute(
         "UPDATE outbox SET state = 'accepted', accepted_at = ?3, server_reply = ?4,
             next_attempt_at = NULL, last_error = NULL, updated_at = ?3
          WHERE id = ?1 AND state = ?2",
-        params![id, from, stamp(now), reply.map(encode).transpose()?],
+        params![id, from, stamp_now, reply.map(encode).transpose()?],
     )?;
     if rows == 0 {
         return Ok(None);
     }
-    reconcile_sent_copies(tx, &before.account_id, None, &stamp(now))?;
+    reconcile_sent_copies(tx, &before.account_id, None, &stamp_now)?;
     super::search_index::refresh_local(tx, id)?;
+    let (marked_source_emails, queued_flag_writeback) = match &before.draft_id {
+        Some(draft_id) => super::flag_changes::record_accepted_draft_response(
+            tx,
+            &before.account_id,
+            draft_id,
+            &stamp_now,
+        )?,
+        None => (Vec::new(), false),
+    };
     let mut draft = None;
     if let Some(draft_id) = &before.draft_id
         && delete_draft_and_dead_sends(tx, draft_id)?
@@ -1623,5 +1640,7 @@ fn accept_in(
     Ok(Some(Changed {
         item: item_in(tx, id)?,
         draft,
+        marked_source_emails,
+        queued_flag_writeback,
     }))
 }

@@ -44,6 +44,7 @@
 | DATA 后断线、提交后应用崩溃 | unknown，不自动重发 |
 | SMTP 成功后服务器没有已发送副本 | 本地副本仍在；归档失败也不重发 SMTP |
 | 删除时服务器无 UIDPLUS / MOVE、撤销与执行赛跑 | 从不发普通 EXPUNGE；无法执行时恢复显示并提示 |
+| 移到废纸篓：无 MOVE 时 COPY 超时、断线、退出，或 COPY 后 EXPUNGE 被拒 | 同一封邮件最多复制一次，Trash 不堆积重复副本；重试只补删原件，答复未知时恢复显示 |
 | 移动到文件夹：无 COPYUID、执行中断线或退出、目标同步抢先 | 本地 id 与缓存保留或明确落为墓碑；不重复移动、不认领移动前已有的同 Message-ID 邮件 |
 | 断网编辑、进程退出、磁盘满 | 草稿可恢复或明确未保存，不伪报成功 |
 | FTS 删除 / 重建、中文查询、未缓存正文 | 结果不越权，短词与覆盖限制可见 |
@@ -105,7 +106,12 @@ cargo check -p mailx-core --locked
 cargo test -p mailx-core --locked
 bun run server:check
 bun run server:test
+bun run mobile:typecheck
+bun run mobile:test
+bun run mobile:ios:rust
+bun run mobile:android:rust
 bun run frontend:test
+bun run test:changed
 bun run types:generate
 bun run types:check
 cargo fmt --all -- --check
@@ -117,6 +123,7 @@ git diff --check
 
 各项能证明什么：
 
+- `bun run test:changed`（`scripts/test-changed.mjs`）按当前分支及工作区相对 `origin/main` 的改动范围自动调度最小测试集：纯文档跳过测试，局部前端改动走 `vitest related`，Rust 按 Cargo 依赖图仅运行受影响包（本机有 `cargo-nextest` 时优先使用，否则回退 `cargo test`）；支持 `--dry-run` 预览命令。提交前全量验证仍以完整命令与 CI 为准。
 - `bun run check` 串起版本、脚本测试、资源、多宿主 / 后端门禁（`guardrails:check`）、生成类型、TypeScript、lint、前端测试、生产构建与 `cargo check`；它通过说明这些自动门禁通过，不说明窗口、通知或系统凭据库在某个平台上实测过。
 - `bun run guardrails:check`（`scripts/check-backend-guardrails.mjs`）校验多宿主 `host-rpc` 对齐与后端分层门禁：确认 `host-rpc/src/lib.rs` 声明的共享领域命令与前端 `frontend/src/lib/core-rpc-client.ts` 一一对齐，禁止在 `server/src/api/rpc.rs` 或 `mobile-ffi/src/commands.rs` 复制共享分发分支或为桌面专属系统命令添加伪桩，并校验 `mail_backend` 与 `uid_validity` 的访问边界。
 - `bun run tauri dev` 验证 Vite 开发服务器、Tauri 配置、桌面编译与窗口启动；`desktop:dev:isolated` 用独立数据目录与凭据 service 启动，适合不碰正式用户数据的验收。
@@ -136,18 +143,18 @@ CI、手动 Linux 打包检查与 Release 共用 `scripts/install-linux-build-de
 
 - 官网：构建所用的文件有变化时运行 `version:check`、`site:check` 与 `site:build`，计入 `CI result`；没有变化时跳过。只改官网时不运行下面的应用检查。
 - Ubuntu 前端与仓库门禁（`Frontend and repository checks`）：任意代码改动都运行 `version:check`、`version:test`、`i18n:check` 与 `guardrails:check`（多宿主 `host-rpc` 对齐与后端分层门禁）；当改动涉及前端输入（`frontend=true`，即触及 `frontend/`、`locales/`、`branding/`、前端依赖 / CI 清单、通用脚本或未分类路径）时，继续运行 `typecheck`、`frontend:lint:ci`、`frontend:test` 与 Vite 打包（`frontend:build:bundle`，跳过与 `typecheck` 重复的 `tsc -b`）。仅改 Rust / 后端 / 容器 / 移动端代码（`frontend=false`，含推送到已通过 CI 的 `main` 且 `frontend=false`）在通过仓库门禁后跳过前端界面检查（跨边界 DTO 一致性仍由 Ubuntu Rust 任务的 `types:check` 校验）。
-- 多宿主变更范围裁剪（由基准提交上的 `scripts/check-change-scope.mjs` 与 `scripts/lib/change-scope.mjs` 的 `hostScopes` 判定，出错时回退为全量检查）：
+- 多宿主变更范围裁剪（由基准提交上的 `scripts/check-change-scope.mjs` 与 `scripts/lib/change-scope.mjs` 的 `hostScopes` 与 `rustTestPackages` 判定，出错时回退为全量检查）：
   - **纯前端改动**（仅修改 `frontend/` 且不含 `frontend/src/generated/`）：`frontend=true`、`rust=false`，跳过全部 Rust 矩阵与 Docker 构建，仅运行前端与仓库门禁。
-  - **仅改桌面宿主**（例如 `desktop/`、`mcp-server/`、`mcp-bridge/`）：`frontend=false`，跳过前端界面检查、macOS 上的 `mobile-ffi` iOS 目标交叉检查（`mobile_ios=false`）与服务端 Docker 构建（`server_docker=false`），运行仓库门禁与桌面四平台 Rust 矩阵（`desktop_matrix=true`）。
-  - **仅改服务端 / 容器配置**（`server/`、`Dockerfile`、`.dockerignore`、`compose*.yml`）：`frontend=false`，运行仓库门禁、Ubuntu Rust 检查与 `Server Docker image`（`docker build`）验证，不触发前端界面检查、Windows 桌面矩阵与 iOS 目标检查。
-  - **仅改移动端**（`mobile-ffi/`、`mobile/`）：`frontend=false`，运行仓库门禁、Ubuntu Rust 检查与 macOS 上的 `mobile-ffi` iOS 目标交叉检查（`aarch64-apple-ios` 与 `aarch64-apple-ios-sim`），不触发前端界面检查、Windows 桌面矩阵与 Docker 构建。
-  - **共享核心 / RPC / 构建清单改动**（`core/`、`host-rpc/`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`package.json` 等）：同时触发完整桌面四平台 Rust 矩阵、`mobile-ffi` iOS 目标检查与 `Server Docker image` 构建，确保所有宿主同步保持可编译与一致；其中仅改 Rust 核心或 Cargo 清单时 `frontend=false`，改动 `package.json` 等前端共享清单时 `frontend=true`。
-- Rust 检查与测试：进入 Rust 矩阵的桌面平台运行 `rust:clippy`（`-D warnings`），Ubuntu 另外运行 `rust:fmt` 与 `types:check`（Linux 任务安装 WebKitGTK、libdbus 等 Tauri 与 Secret Service 依赖，并用 mold 链接）。推送到 `main` 的代码改动会运行四平台完整 `rust:test:ci` 与 `Server Docker image`。PR 上当 `rust=true` 时，Ubuntu 运行完整测试，其余进入矩阵的桌面平台默认只运行 clippy（用占位前端目录省去前端安装和构建）；当 PR 改到 `PLATFORM` 路径（`Cargo.lock`、工具链、`.cargo/` 构建设置、nextest 配置、根 `package.json`、CI 配置与 Linux 构建依赖脚本）或改动处及其前后五行含平台条件编译（`cfg(windows)`、`cfg(target_os = ...)` 等）的 Rust 代码时，进入矩阵的桌面平台都运行完整测试。
+  - **仅改桌面宿主**（例如 `desktop/`、`mcp-server/`、`mcp-bridge/`）：`frontend=false`，跳过前端界面检查、macOS 上的 `mobile-ffi` iOS 目标交叉检查（`mobile_ios=false`）与服务端 Docker 构建（`server_docker=false`），运行仓库门禁与桌面四平台 Rust 矩阵（`desktop_matrix=true`）；PR 上仅跑受影响 Rust 包的测试（如 `mailx-desktop`），不再重跑未改动的 `mailx-core`。
+  - **仅改服务端 / 容器配置**（`server/`、`docker/`、`Dockerfile`、`.dockerignore`、`compose*.yml`）：`frontend=false`，运行仓库门禁、Ubuntu Rust 检查（PR 上仅跑 `mailx-server` 测试）与 `Server Docker image`（`docker build` + `--help` 冒烟）验证，不触发前端界面检查、Windows 桌面矩阵与 iOS 目标检查。
+  - **仅改移动端**（`mobile-ffi/`、`mobile/`）：`frontend=false`，运行仓库门禁、Ubuntu Rust 检查（PR 上仅跑 `mailx-mobile-ffi` 测试，并含 `cargo-ndk` 检查 `mobile-ffi` Android `aarch64-linux-android` 目标）、`Mobile TypeScript checks` 与 macOS 上的 `mobile-ffi` iOS 目标交叉检查（`aarch64-apple-ios` 与 `aarch64-apple-ios-sim`），不触发前端界面检查、Windows 桌面矩阵与 Docker 构建。
+  - **共享核心 / RPC / 构建清单改动**（`core/`、`host-rpc/`、`Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`package.json` 等）：同时触发完整桌面四平台 Rust 矩阵与 `mobile-ffi` Android / iOS 目标检查；其中仅改 `host-rpc/` 时 PR 测试跳过未改动的 `mailx-core`，改 `core/` 或根构建清单时跑全量 `--workspace`。`Server Docker image` 仅在触及 `server/`、`docker/`、`Dockerfile`、`.dockerignore`、`compose*.yml` 或根/成员 `Cargo.toml` / 锁文件等构建清单时运行（共享 `core/` / `host-rpc/` 变更的 `mailx-server` 编译兼容性已由全工作区 `rust:clippy` 与测试保障）。
+- Rust 检查与测试：进入 Rust 矩阵的桌面平台运行 `rust:clippy`（`-D warnings`），Ubuntu 另外运行 `rust:fmt` 与 `types:check`（Linux 任务安装 WebKitGTK、libdbus 等 Tauri 与 Secret Service 依赖，并用 mold 链接）。Rust 矩阵统一使用占位 `frontend/dist` 满足 Tauri 编译期检查，不在各平台重复安装和构建前端（真前端构建由 `Frontend and repository checks` 负责）。推送到 `main` 的代码改动会运行四平台完整 `--workspace` 测试。PR 上当 `rust=true` 时，Ubuntu 运行受影响包（`rust_packages`）的测试，其余进入矩阵的桌面平台默认只运行 clippy；当 PR 改到 `PLATFORM` 路径（`Cargo.lock`、工具链、`.cargo/` 构建设置、nextest 配置、根 `package.json`、CI 配置与 Linux 构建依赖脚本）或改动处及其前后五行含平台条件编译（`cfg(windows)`、`cfg(target_os = ...)` 等）的 Rust 代码时，进入矩阵的桌面平台都运行对应范围的测试。
 - 草稿 PR 不运行检查，`CI result` 直接通过；转为可审阅时重新运行。
 
 PR 上只编译不测试的平台，测试失败要到合入 main 后才会发现；此时 main 的 `CI result` 失败，发版工作流会拒绝该提交，需追加修复。修复时优先让测试不依赖真实时间与平台计时精度（如使用 tokio 的暂停时钟）；如果某类改动反复只在某个平台失败，把相应路径加进 `scripts/lib/change-scope.mjs` 的 `PLATFORM`。
 
-`rust:test:ci` 用 [cargo-nextest](https://nexte.st/) 运行与 `rust:test` 相同的测试，配置在 `.config/nextest.toml` 的 `ci` 档：每个测试单独进程、失败后继续跑完、超过 30 秒标记为慢测试、超过 5 分钟判为失败，结束时列出慢测试。仓库没有文档测试，nextest 不运行文档测试不影响覆盖。依赖在开发与测试构建中也按 `opt-level = 2` 编译（`.cargo/config.toml`），工作区自身的 crate 不优化。Rust 缓存只在推送到 main 时保存，PR 只读取；缓存键包含 `.cargo/config.toml` 的哈希，改动构建档后不会复用旧设置编译的产物；版本号变化不影响缓存。缓存失效后的首次冷编译在 Windows 上要 40 多分钟，任务上限为 60 分钟。
+`rust:test:ci` 用 [cargo-nextest](https://nexte.st/) 运行与 `rust:test` 相同的测试，配置在 `.config/nextest.toml` 的 `ci` 档：每个测试单独进程、失败后继续跑完、超过 30 秒标记为慢测试、超过 5 分钟判为失败，结束时列出慢测试。仓库没有文档测试，nextest 不运行文档测试不影响覆盖。测试构建（`cfg(test)` 与 `test-support`）会在临时目录按迁移清单哈希跨进程共享一份已迁移并 checkpoint 的空 SQLite 模板，避免每个测试进程重复重放全部迁移与刷盘，同时 `Storage::open` 照常校验迁移历史、校验和与必需表。依赖在开发与测试构建中按 `opt-level = 2` 编译，工作区自身 crate 不优化并统一使用 `debug = "line-tables-only"`（`.cargo/config.toml`），保留完整行号栈回溯同时大幅减轻链接与缓存体积。Rust 缓存只在推送到 main 时保存，PR 只读取；缓存键包含 `.cargo/config.toml` 的哈希，改动构建档后不会复用旧设置编译的产物；版本号变化不影响缓存。缓存失效后的首次冷编译在 Windows 上耗时较长，任务上限为 60 分钟。
 
 `.github/workflows/linux-appimage.yml` 通过 `workflow_dispatch` 手动触发，在原生 `ubuntu-24.04` 与 `ubuntu-24.04-arm` runner 上通过 `scripts/build-linux-installers.sh` 在同架构 `ubuntu:22.04` 容器中构建无更新签名的 x64 和 ARM64 AppImage、DEB、RPM。检查安装包架构、DEB `Depends` / `Recommends` 与 RPM 结构化 `REQUIRENAME` / `RECOMMENDNAME` 依赖元数据、以及包内全部 ELF 与 AppImage runtime 的架构和 `GLIBC_2.35` 需求上限；并在干净的同架构 `ubuntu:22.04`、`debian:12`、`ubuntu:24.04` 容器中用 APT 安装 DEB（验证已安装状态与动态库解析），在干净的 `fedora:41` 容器中用 DNF 安装 RPM。图形界面启动与各国产桌面发行版仍需在目标发行版上实测。
 
@@ -198,6 +205,10 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 - 下载时将邮件标为已读，在正文前后插入同一封或其他邮件的独立 FLAGS 通知。确认完整正文可缓存、已读状态保留。仅有标记通知和完成响应时，下载仍应失败且可重试。
 - `core/src/imap/preview/` 与 `core/src/sync/previews/`：在预览批次前后与中间插入同 UID、无 UID 及其他 UID 的独立 FLAGS 通知，以及忽略 `<0.16384>` 直接返回无 `<0>` 的 `BODY[TEXT]` 响应；确认本批与后续队列均正常落库、超限项记为 `Oversized`/`failed`、已读状态不变，同时非零偏移 `BODY[TEXT]<16>`、重复 `BODY[TEXT]` 及夹带非标志属性的异常 FETCH 仍按协议错误拒绝。
 - `core/src/storage/bodies/` 与 `core/src/sync/bodies/`：blob 原子保存与复用、事务失败、启动恢复与孤立文件清理、离线缓存读取与净化版本重建、同邮件单飞、每账号串行、来源 / revision / UIDVALIDITY / 删除保护。
+- 正文会话保活与预热（`core/src/sync/bodies/`）：停放的会话按周期发 `NOOP` 后仍可被下一封复用且不新建连接；`NOOP` 失败的会话在被需要前关闭，下一封新建连接且不多计尝试；空闲期满后连接关闭；长时间未应答的会话复用前先探测，探测失败直接新建连接且不计入重试；预热只建连并 EXAMINE、不改变正文状态，下一封复用且跳过 EXAMINE；预热建连期间到达的下载等待并复用同一连接；已有空闲会话、正文已缓存且邻居不缺正文时不预热；账号重置取消进行中的预热且之后不停放连接。
+- 重新打开已缓存正文（`frontend/src/features/mail/body-document*.test.*`、`body-height.test.ts`、`use-email-body.test.tsx`、`core/src/app/bodies/tests.rs`、`desktop/src/body_protocol/tests.rs`）：离开后 30 秒内回到同一封复用已送达的文档令牌，不再 prepare；复用的文档重新加载未送达时重新 prepare，未确认送达的令牌在离开时立即释放，重新加载正文不复用旧令牌；同一令牌重新请求失败时 `bodyDelivered` 返回 false；测得高度跨客户端（重启）保留并忽略不合理的存储值，有记忆高度时不加遮罩；读取邮件时已出现的骨架交给正文后立即显示；悬停预取的详情供打开时直接使用；持有写锁时读取链接、发件人屏蔽状态、正文文档与识别上下文都不等待。
+- 重新打开已缓存正文的真实环境检查：同步进行中（例如刚收到新邮件或手动刷新时）反复打开几封已读邮件，正文不应停在加载中；在两封邮件之间来回切换、重启应用后再打开读过的邮件，确认没有骨架屏闪烁且高度不跳动；指针在行上停留后再点击时信头与正文应立即显示。记录平台与机器负载。
+- 正文会话保活与预热的真实环境检查：用诊断日志的 `body_fetch` 事件对比开启前后，阅读一封超过 30 秒再打开同目录下一封未缓存邮件时应为 `session_reused: true` 且 `connect_ms` 接近 0；指针在缺正文的行上停留后再点击，或先打开已缓存邮件再点其相邻的未缓存邮件，首次打开同样应复用连接。另在睡眠唤醒、切换网络和经代理连接后各打开一封未缓存邮件，确认不会长时间停在加载中（探测失败后应在数秒内新建连接）。记录服务商、平台与网络环境；连接数受限的服务商（如 QQ、163、139）需确认多保留的正文连接不会导致同步或 IDLE 被拒。
 - 桌面收件箱预取：用合成 IMAP 与 EWS 邮件检查默认关闭、开启后先同步列表再按能力筛选（POP3 / 本地跳过）、超大邮件跳过、完整正文入库且保留未读状态、按批通知已缓存 ID。人工打开同一封时共用下载，打开同账号另一封时优先开始用户下载。检查单封超限/失效仅跳过本封不阻塞后续、网络失败中止本轮、关闭设置/修改连接/退出时取消外层循环与活动任务，且中断项仍可按需打开。
 - `desktop/src/body_protocol/`：两种平台 URL、响应头、当前邮件资源范围、跨邮件拒绝、文档令牌、一次性链接请求、失效身份重检与远程图片策略。
 - 图片失败提示用合成邮件验证：仅 1×1 或隐藏图失败时正文保持安静，封面或有明确用途的二维码失败时提供恢复入口。检查重复资源、未知尺寸、三张及半数阈值两侧、成功与失败混合、加载中及采样截止。分别在原文与译文检查键盘查看详情、手动重试及成功后恢复；尚未授权和离开邮件后的旧会话不能产生提示。
@@ -321,6 +332,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 - deb / rpm 安装后，以及 AppImage 设为默认邮件应用后，在 GNOME、KDE 与第三方 Dock（如 Budgie 下的 Crystal Dock）的 X11 和 Wayland 会话中，运行中的窗口显示 MailX 图标而不是通用图标。
 - 应用菜单中的 MailX 条目有图标：写入后立即出现，注销并重新登录桌面会话后仍然存在（确认图标已落到用户 hicolor 主题，且不依赖 AppImage 挂载或临时缓存）。
+- 用户 hicolor 主题的图标缓存：`~/.local/share/icons/hicolor` 原本没有 `icon-theme.cache` 时，MailX 写入图标后仍没有该文件，之后其他应用放进 `256x256/apps/` 等已有子目录的图标在 GTK 程序中照常显示；原本已有缓存时，缓存随之刷新，MailX 图标同样立即出现。
 - 由旧版 AppImage 写入的默认邮件条目只在同一路径升级后首次启动时刷新：补上 `Icon=` 与 `StartupWMClass=` 两行，用户手工修改的其他内容保持不变，系统默认处理程序不变；指向旧路径（例如改名或移动后的 AppImage）的条目不会刷新，仍由设置页提示重新设置。
 
 ## 8. 附件保存
@@ -493,6 +505,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 - 三平台用测试白名单收件人实际发送：中文主题与正文、纯文本与富文本、附件与内嵌图片、多条收件人、Bcc。
 - 各服务商的 `RCPT` 拒绝、发送后断线、进程在 DATA 中途被强杀后的恢复（受控服务器模拟）与系统时钟跳变。
+- 代理接受隧道后在 TLS 握手完成前断开（如出口不放行 `465` / `587`）：受控测试覆盖直连与 SOCKS5 两种路径，结果为可重试的 `connect`，不重试系统 TLS；实机用一条屏蔽发信端口的代理线路做连接检查，发信一项显示网络失败而不是加密配置错误，队列按临时失败退避重试。
 - 已发送副本：服务器没有副本时保留本机副本，服务器对上后释放本地快照；列表显示“致：收件人”与本机标识，打开后无已读 / 星标按钮，“从本机移除”确认后该行消失且不再弹出“已发送”提示。
 - 各服务商是否自动保存已发送副本、本机副本与服务器副本的交接时机；发送成功后约 10 秒的同步唤醒单独确认。
 - 富文本在真实邮件客户端中的呈现：空段、嵌套列表、引用、链接、标题、对齐、颜色与高亮；跨应用粘贴与长正文滚动。
@@ -519,10 +532,11 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 ## 15. 删除、归档与批量处理
 
-删除、撤销、永久删除、归档与本机归档的存储与写回测试覆盖：有 MOVE / UIDPLUS / 两者都没有时的命令选择（从不发普通 EXPUNGE）、整批拒绝时不隐藏任何邮件、领取后撤销返回 `alreadyDeleting`、成功变为墓碑、UIDVALIDITY / Trash 变化时恢复显示、未读数不重复加回、归档后 UIDVALIDITY 重置仍按 `Message-ID` 保持、未读数扣减与搜索标记。真机检查：
+删除、撤销、永久删除、归档与本机归档的存储与写回测试覆盖：有 MOVE / UIDPLUS / 两者都没有时的命令选择（从不发普通 EXPUNGE）、大批量按 UID 分块并逐块确认、无 MOVE 时移到 Trash 的 `UID COPY` 每封最多发送一次（COPY 后 EXPUNGE 被拒只重试删除原件、COPY 答复未知时下次领取恢复显示、COPY 被明确拒绝可再试）、命令发出后断线计入失败次数并在达到上限后恢复显示、诊断日志记录失败的命令、结果类别、邮件数、尝试次数与服务器能力且不含文件夹名、UID 或服务器原文、整批拒绝时不隐藏任何邮件、领取后撤销返回 `alreadyDeleting`、成功变为墓碑、UIDVALIDITY / Trash 变化时恢复显示、未读数不重复加回、归档后 UIDVALIDITY 重置仍按 `Message-ID` 保持、未读数扣减与搜索标记。真机检查：
 
 - 各服务商的 MOVE / UIDPLUS 支持与实际行为，尤其 Gmail（`[Gmail]/Trash`、标签语义）、Outlook、QQ、网易 163。
 - 删除后在网页版确认邮件进入已删除或被永久删除，且没有误删同目录其他邮件。
+- 在没有 MOVE 的服务商上经 MCP 或多选连续删除数百封邮件：网页版原文件夹中邮件消失，已删除中每封只有一份；删除过程中断网或退出应用后，邮件要么已删除，要么恢复显示，已删除中不出现重复副本。
 - 撤销窗口内退出应用、重启后删除照常执行；断网时删除保持隐藏，恢复网络后执行。
 - 归档、撤销、移回收件箱与两个“已归档”入口；Windows / Linux 桌面行为。
 - 多选批量：Shift 连选、全选与会话内 500 封上限、部分失败保持选中与单条提示、混合状态按钮文案、永久删除数量确认、部分处理后的撤销。
@@ -641,6 +655,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 架构见[自建 Exchange](../architecture/exchange-ews.md)与[服务商兼容层](../architecture/provider-compatibility.md)。受控测试覆盖 OAuth 的 `id_token` 校验、租户互斥、以受信 IMAP 求证邮箱、会话生命周期与取消，以及 EWS 的 NTLM MIC、SPNEGO mechListMIC、TLS channel binding、SOAP 属性顺序、分页与循环父级、失败后不回退 IMAP。真实环境检查：
 
 - Outlook.com 个人账号与 Microsoft 365 租户：授权页与回调、登录得出的地址、IMAP / SMTP 收发与 IDLE、`smtp-mail.outlook.com` 与 `smtp.office365.com`、管理员批准或关闭 IMAP / SMTP 时的表现、`login_hint` / `prompt` 行为。
+- Outlook.com 个人账号与 Microsoft 365 的 Microsoft Graph 登录：发件箱中的邮件经 Graph 发出并转为已发送，不长期停在“等待发送”；令牌失效或被撤销后，发件箱列表以提醒色显示“等待发送”、详情显示需要重新登录的原因，重新登录后自动继续发送。自动测试覆盖 Graph 账号的发送前授权预检，以及经发送队列调用 `POST /me/sendMail` 后转为 `accepted`。
 - 令牌轮换与过期后的“重新登录”；Windows 凭据管理器中分条目存放的真实刷新令牌。
 - 自建 Exchange：真实服务器登录、收发、密送投递、已发送副本对账、EPA 组合、系统信任库中的企业 CA、TLS 终止代理、多前端拓扑与服务器重写 `Message-ID`。
 - EWS 固定 30 天起始窗口与每轮上限达到时的行为；达到上限时不能根据缺失项推断删除。

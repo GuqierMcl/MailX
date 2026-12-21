@@ -127,7 +127,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 
 ### 会话与探针结论（保留的探针证据）
 
-原探针（直连 / SOCKS5 / HTTP CONNECT、不回退直连、STARTTLS 与隐式 TLS 经 SOCKS5）已由正式测试取代并删除 `smtp_probe.rs`；代理与 TLS 假件移入 `core/src/net/test_support.rs`，假 SMTP 服务器在 `core/src/smtp/fake_server.rs`（仅测试编译，只监听 127.0.0.1）。
+原探针（直连 / SOCKS5 / HTTP CONNECT、不回退直连、STARTTLS 与隐式 TLS 经 SOCKS5）已由正式测试取代并删除 `smtp_probe.rs`；代理与 TLS 假件移入 `core/src/net/test_support.rs`，假 SMTP 服务器在 `core/src/smtp/fake_server.rs`（仅测试编译，只监听回环地址：127.0.0.1，主机有 IPv6 回环时同一端口也监听 ::1，测试按证书名 `localhost` 连接时不必先等 ::1 被拒）。
 
 ### 会话步骤
 
@@ -146,7 +146,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 
 | 结果 | 含义 | 第 5 节处理 |
 | --- | --- | --- |
-| `Transient(原因)` | 正文开始前：连接失败、代理失败、超时、网络中断、任意 4xx、握手前的协议错误、`dataMarkFailed`、凭证库暂不可用 | 回到 `queued`，退避重试 |
+| `Transient(原因)` | 正文开始前：连接失败（含 TLS 握手完成前连接被关闭或重置）、代理失败、超时、网络中断、任意 4xx、握手前的协议错误、`dataMarkFailed`、凭证库暂不可用 | 回到 `queued`，退避重试 |
 | `Permanent(原因)` | 正文开始前：5xx、`authRejected`、`tlsVerification`、`certificate`（系统拒绝服务器证书，可在账号设置中查看并信任）、`tlsUnavailable`、`authUnavailable`、`messageTooLarge`、`protocol`（含 STARTTLS 后的明文注入）、`credentialUntrusted`、`credentialMissing`、`invalidMessage` | `failed` |
 | `RecipientsRejected(列表)` | RCPT 有拒绝：已 `RSET`，未进入 DATA，列表含每个被拒地址与回复码 | `failed`，附全部被拒地址 |
 | `Accepted(码, 文本)` | 正文后 2xx | `accepted` |
@@ -202,7 +202,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 
 ### 第 3 步的实现（`core/src/send/`、`core/src/storage/outbox.rs`、`core/src/accounts/outbox.rs`）
 
-- OAuth 发送在领取队列项与增加 `attempts` 前取得有效 token；需要重新授权或授权网络暂时不可用时保持 `queued`，记录 `authorizationRequired` / `authorizationUnavailable` 并等待唤醒或有界重试，不消耗 SMTP 尝试次数。只在该账号确有到期项时才检查授权，退出暂停领取期间不刷新 token；凭证缺失、无法解码或不再受信记为 `authorizationRequired`，只有本机存储 / 凭据库暂时故障或授权服务网络不可用才记为 `authorizationUnavailable`。领取后才发现需要重新授权的竞态按可重试失败处理，不让邮件永久失败。恢复授权会发出解除阻塞事件，授权等待时长不计入已开始的 24 小时重试预算。用户主动“立即重试”会重启该预算；明确重新发送创建新行，启动恢复保留原窗口及未结束的授权暂停时段。
+- OAuth 发送在领取队列项与增加 `attempts` 前取得有效 token；需要重新授权或授权网络暂时不可用时保持 `queued`，记录 `authorizationRequired` / `authorizationUnavailable` 并等待唤醒或有界重试，不消耗 SMTP 尝试次数。只在该账号确有到期项时才检查授权，退出暂停领取期间不刷新 token；凭证缺失、无法解码或不再受信记为 `authorizationRequired`，只有本机存储 / 凭据库暂时故障或授权服务网络不可用才记为 `authorizationUnavailable`。领取后才发现需要重新授权的竞态按可重试失败处理，不让邮件永久失败。恢复授权会发出解除阻塞事件，授权等待时长不计入已开始的 24 小时重试预算。用户主动“立即重试”会重启该预算；明确重新发送创建新行，启动恢复保留原窗口及未结束的授权暂停时段。预检使用账号自身投递通道的授权：Microsoft Graph 账号检查 Graph 授权，其余账号检查 SMTP 授权；Graph 账号没有 SMTP 端点，不能因此被判为需要重新授权。因授权暂停的项保留 `queued` 且没有 `nextAttemptAt`，发件箱据其 `error` 显示原因。
 - **每账号一个串行 worker**（`send::worker::OutboxManager`）：循环为“取下一项并解析登录计划（持锁、短事务）→ 不持锁发送 → 短事务记录结果”。启动时、新入队、撤销、立即重试、账号连接更新时唤醒；没有到期项时睡到最早的 `max(not_before, next_attempt_at)`，最长睡 60 秒（系统时钟被调整时不会长期滞留）。账号被删除时 worker 退出。
 - **竞争点是一条带条件的 `UPDATE`**：worker 的 `queued → sending` 与 `cancel` 的 `queued → canceled` 都带 `WHERE state = 'queued'`，同一行只能有一个成功；输家得到 `alreadySending`（撤销时已在发送）或 `conflict`（已处于其他状态）。取走时 `attempts` 加一。
 - **`DataStarted` 钩子**在 `spawn_blocking` 里写 `data_started_at`，提交后才返回 `Ok`；写失败或该行已不是 `sending` 时返回 `Err`，会话按 `dataMarkFailed` 在正文前停止。
@@ -215,7 +215,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 
 - 设置项 `compose.undoSendSeconds`，可选 0 / 5 / 10 / 20 / 30 秒，**默认 0（立即发送）**，与默认发件账号一起放在设置弹窗新增的"发信"页。
 - 入队时记录 `notBefore = 入队时间 + N 秒`，等待期间仍是 `queued`。
-- 写信窗口在第二次点击后总是立即关闭。主窗口显示提示："正在发送"；N > 0 时显示"将在 N 秒后发送 · 撤销"。**已实现（4b）**：toast 为“将在 N 秒后发送”加“撤销”按钮（N 为入队时 `notBefore` 与入队时间之差向上取整；N = 0 不显示这条），随后“正在发送…”“已发送”；失败显示“发送失败：<当前语言的受控原因>”、`unknown` 显示“可能已发送，需要确认”，二者带“查看”并在发件箱标出；撤销成功后重新打开写信窗口，`alreadySending` 提示“已开始发送，无法撤销”。上述为中文示例，新提示和系统通知按生成时的有效语言显示；已出现的 toast 沿用原语言，切换不重发提示或重置撤销倒计时。发送成功显示"已发送"，失败或 `unknown` 时提示并在发件箱中标出；主窗口不在前台时，经现有通知通道发系统通知。
+- 写信窗口在第二次点击后总是立即关闭。主窗口显示提示："正在发送"；N > 0 时显示"将在 N 秒后发送 · 撤销"。**已实现（4b）**：toast 为“将在 N 秒后发送”加“撤销”按钮（N 从 `notBefore` 与当前时间之差向上取整开始，每秒按同一时刻递减倒计时，归零后由后续的“正在发送…”状态收起；基于墙上时钟而非 toast 的悬停暂停计时；N = 0 不显示这条），随后“正在发送…”“已发送”；失败显示“发送失败：<当前语言的受控原因>”、`unknown` 显示“可能已发送，需要确认”，二者带“查看”并在发件箱标出；撤销成功后重新打开写信窗口，`alreadySending` 提示“已开始发送，无法撤销”。上述为中文示例，新提示和系统通知按生成时的有效语言显示；已出现的 toast 沿用原语言，切换不重发提示或重置撤销倒计时。发送成功显示"已发送"，失败或 `unknown` 时提示并在发件箱中标出；主窗口不在前台时，经现有通知通道发系统通知。
 - 撤销调用 `outbox.cancel`：仍是 `queued` 时转为 `canceled`，草稿回到可编辑状态并重新打开写信窗口。已开始发送时返回 `alreadySending`，提示"已开始发送，无法撤销"。
 
 ## 7. 草稿
@@ -922,17 +922,18 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 ### 17.7 写信打开方式
 
-- 设置项 `compose.openMode`：`"window"`（新窗口，**默认**）或 `"inline"`（主窗口内）。位于“设置 → 发信 → 写信”，标签“写信打开方式”，选项“新窗口 / 主窗口内”。旧设置文件没有该字段时按 `window` 处理；其他值为 `validation`。
-- 适用于所有入口：写邮件、`Cmd/Ctrl+N`、命令面板、回复 / 全部回复 / 转发（按钮、右键菜单、`R` / `A` / `F`）、草稿的“继续编辑”、发件箱的编辑、撤销发送后重新打开。**按住 `Shift` 点击**写邮件、回复类按钮或“继续编辑”时，本次改用另一种方式打开。
-- **主窗口内写信占用阅读区**（岛的右侧），新邮件和回复都一样；阅读区折叠时自动展开。写信区顶部右侧有两个图标按钮：“在新窗口中打开”和“关闭”。左侧邮件列表照常可用。
-- **同一时间只有一个内嵌写信区**。在列表里打开别的邮件、切换邮箱、点“关闭”或从别处再打开写信时，当前内容先保存：空白的新建草稿直接删除；其余保存为草稿并显示提示“已存为草稿”，带“继续编辑”按钮；保存失败时不关闭写信区，并在写信区底栏显示失败与“重试”。`Esc` 不关闭写信区，避免误关。
+- 设置项 `compose.openMode`：`"window"`（新窗口，桌面端**默认**）、`"floating"`（主窗口内非模态悬浮小窗，自托管 Web 端默认且运行时将 `"window"` 映射为 `"floating"`）或 `"inline"`（阅读区内嵌）。位于“设置 → 发信 → 写信”，标签“写信打开方式”；桌面端提供“新窗口 / 悬浮小窗 / 阅读区内”，Web 端提供“悬浮小窗 / 阅读区内”。旧设置文件没有该字段时按 `window` 处理；其他值为 `validation`。
+- 适用于所有入口：写邮件、`Cmd/Ctrl+N`、命令面板、回复 / 全部回复 / 转发（按钮、右键菜单、`R` / `A` / `F`）、草稿的“继续编辑”、发件箱的编辑与撤销、撤销发送后重新打开。**按住 `Shift` 点击**写邮件、回复类按钮或“继续编辑”时，本次临时切换打开方式：桌面端为 `window ↔ floating`、`inline → window`；Web 端为 `floating ↔ inline`。
+- **悬浮小窗（`floating`）**：桌面端与自托管 Web 共用的非模态悬浮岛（无背景遮罩，`z-40`，不遮挡顶层菜单与弹窗），默认停靠主窗口右下角（约 `560×540`，按视口钳制），支持按住顶栏自由拖动、八向边角缩放、双击顶栏或点最小化收起为右下角紧凑标题条、一键展开为居中大窗/还原小窗，桌面端还提供“在新窗口中打开”。与阅读区内嵌不同，悬浮小窗在切换邮件、切换文件夹或进入「此刻」/「联系人」页时保持打开，可全程边浏览边写；点“关闭”时按相同自动保存协议（空白新建草稿静默删除，其余自动存为草稿并提示“已存为草稿”）。
+- **阅读区内嵌（`inline`）**占用阅读区（岛的右侧），新邮件和回复都一样；阅读区折叠时自动展开。写信区顶部右侧有两个图标按钮（桌面端）：“在新窗口中打开”和“关闭”（Web 端只显示“关闭”）。左侧邮件列表照常可用。
+- **主窗口内同一时间只有一个写信实例**（悬浮小窗与阅读区内嵌共用单槽位与 `composer_set_inline` 锁）。阅读区内嵌在列表里打开别的邮件、切换邮箱、点“关闭”或从别处再打开写信时，当前内容先保存；悬浮小窗在点“关闭”或再打开另一封主窗口内写信时先保存：空白的新建草稿直接删除；其余保存为草稿并显示提示“已存为草稿”，带“继续编辑”按钮；保存失败时不关闭写信区，并在写信区底栏显示失败与“重试”。`Esc` 不关闭写信区或悬浮窗，也不关闭其后方的阅读区邮件。
 - **一份草稿同时只在一个地方编辑**：草稿已在写信窗口中打开时，从主窗口打开它就聚焦那个窗口，而不是再开一个内嵌写信区。“在新窗口中打开”先写出未保存内容，再打开写信窗口（新建的草稿把 `fresh` 一并带过去，以便窗口里不保存直接关闭时仍会删除），然后收起内嵌写信区。
 - 发送：第二次点击入队后收起写信区，阅读区回到之前的内容；发送结果的提示与撤销不变。
 - 主窗口隐藏到后台不影响内嵌写信区。明确退出应用时，内嵌写信区与写信窗口一样先保存，失败则取消退出并保留编辑器（见[后台运行设计](desktop-lifecycle.md)）。
 - 主窗口的单键快捷键在写信区内输入时不触发；`Cmd/Ctrl+Enter` 只在焦点位于写信区内时作用于它。
-- 权限取舍：内嵌写信区与主窗口共用 IPC 权限，没有写信窗口那样按窗口最小授权；写信区不渲染邮件正文，正文仍只在隔离 iframe 中显示，所以不扩大不可信内容的权限。为此主窗口获得写信窗口原有的入队与附件命令（`outbox_queue_send`、`attachments_add` / `attachments_remove` / `attachments_policy`、`inline_images_add` / `inline_images_add_bytes` / `inline_image_preview`，可用于任意草稿），核心 `Caller::MainWindow` 可以入队；另加只读的 `composer_focus` 与报告内嵌草稿的 `composer_set_inline`（见下）。以后的 Web 宿主不能开系统窗口，只能使用主窗口内写信。
+- 权限取舍：主窗口内写信（阅读区内嵌与悬浮小窗）与主窗口共用 IPC 权限，没有写信窗口那样按窗口最小授权；写信区不渲染邮件正文，正文仍只在隔离 iframe 中显示，所以不扩大不可信内容的权限。为此主窗口获得写信窗口原有的入队与附件命令（`outbox_queue_send`、`attachments_add` / `attachments_remove` / `attachments_policy`、`inline_images_add` / `inline_images_add_bytes` / `inline_image_preview`，可用于任意草稿），核心 `Caller::MainWindow` 可以入队；另加只读的 `composer_focus` 与报告主窗口内草稿的 `composer_set_inline`（见下）。自托管 Web 宿主不能开系统窗口，使用悬浮小窗与阅读区内嵌。
 
-**已实现（前端 `features/outbox/use-inline-composer.ts`、`inline-composer.tsx`、`use-compose.ts`，主窗口工作台接入；只有自动测试，三平台实机未验证）：**
+**已实现（前端 `features/outbox/use-inline-composer.ts`、`inline-composer.tsx`、`floating-composer.tsx`、`use-compose.ts`，主窗口工作台接入；只有自动测试，三平台实机未验证）：**
 
 - 设置行在“设置 → 发信 → 写邮件”组（与默认发件账号同组），下拉“新窗口 / 主窗口内”。
 - `Shift` 反转只认鼠标点击（事件 `detail > 0`）：导航与图标栏的“写邮件”、阅读区工具栏和右键菜单的回复类项、草稿的“继续编辑”、发件箱的“编辑并重新发送”。键盘激活、`Cmd/Ctrl+N`、`R` / `A` / `F`、命令面板、托盘菜单的“写邮件”和撤销发送后重新打开都按设置。

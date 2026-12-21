@@ -567,6 +567,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     reload,
     remove,
     changed,
+    hasUnsavedChanges: () => dirty.current || Boolean(saving.current) || failed.current,
     restoreBaseline,
     markLocked: () => setLocked(true),
     isLocked: () => lockedRef.current,

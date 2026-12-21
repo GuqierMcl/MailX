@@ -37,16 +37,16 @@ function Harness({ props }: { props: NowPageProps }) {
 }
 
 /** The Now page with an assistant whose events the test sends by hand. */
-function setup({ ai = ready, assistant = {}, start = [snapshot()], accountIds }: { accountIds?: string[]; ai?: AiState; assistant?: Partial<{ enabled: boolean }>; start?: Array<RunSnapshot | Error> } = {}) {
+function setup({ ai = ready, assistant = {}, start = [snapshot()], accountIds }: { accountIds?: string[]; ai?: AiState; assistant?: Partial<{ enabled: boolean; excludedAccounts: string[] }>; start?: Array<RunSnapshot | Error> } = {}) {
   const client = testClient([account])
   client.getMailOverview.mockResolvedValue(empty)
   client.listEmails.mockResolvedValue(noMail)
   client.aiState.mockResolvedValue(ai)
-  if (assistant.enabled === false) {
+  if (assistant.enabled === false || assistant.excludedAccounts) {
     const read = client.getSettings.getMockImplementation()!
     client.getSettings.mockImplementation(async () => {
       const current = await read()
-      return { ...current, settings: { ...current.settings, assistant: { ...current.settings.assistant, enabled: false } } }
+      return { ...current, settings: { ...current.settings, assistant: { ...current.settings.assistant, ...assistant } } }
     })
   }
   let send: (event: AssistantEvent) => void = () => undefined
@@ -93,22 +93,46 @@ afterEach(() => {
 })
 
 describe('Now page: AI summary line', () => {
-  it('leaves the local preset in a profile without starting the global summary', async () => {
+  it('starts a profile-scoped summary when viewing a profile', async () => {
     const { client } = setup({ accountIds: [account.id] })
+    await settled()
+    await waitFor(() => expect(client.assistantStart).toHaveBeenCalledTimes(1))
+    expect(client.assistantStart).toHaveBeenCalledWith({
+      kind: expect.objectContaining({ type: 'nowSummary', accountIds: [account.id], fresh: false }),
+    })
+  })
+
+  it('stays on the local preset when every account in the active profile is excluded from AI', async () => {
+    const { client } = setup({ accountIds: [account.id], assistant: { excludedAccounts: [account.id] } })
     await settled()
     expect(client.assistantStart).not.toHaveBeenCalled()
   })
 
-  it('cancels an all-accounts run whose ID arrives after switching profiles', async () => {
-    const { client } = setup()
+  it('cancels an all-accounts run whose ID arrives after switching profiles and starts the scoped run', async () => {
+    const { client } = setup({ start: [snapshot({ runId: 'r1' }), snapshot({ runId: 'r2' })] })
     let started!: (run: RunSnapshot) => void
     client.assistantStart.mockReturnValueOnce(new Promise((resolve) => { started = resolve }))
     await settled()
     await waitFor(() => expect(client.assistantStart).toHaveBeenCalledTimes(1))
     await userEvent.click(screen.getByRole('button', { name: 'Work profile' }))
-    await act(async () => started(snapshot()))
+    await waitFor(() => expect(client.assistantStart).toHaveBeenCalledWith({
+      kind: expect.objectContaining({ type: 'nowSummary', accountIds: [account.id] }),
+    }))
+    await act(async () => started(snapshot({ runId: 'r1' })))
     await waitFor(() => expect(client.assistantCancel).toHaveBeenCalledWith('r1'))
-    expect(workingLine()).not.toBeInTheDocument()
+    expect(client.assistantCancel).not.toHaveBeenCalledWith('r2')
+  })
+
+  it('never bleeds a completed summary from one profile into another after switching', async () => {
+    const { emit } = setup({ start: [snapshot({ runId: 'r1' }), snapshot({ runId: 'r2' })] })
+    await settled()
+    emit(event(2, { type: 'text', delta: SENTENCE }), event(3, { type: 'finished', reason: 'stop' }), event(4, { type: 'state', state: 'completed' }))
+    await waitFor(() => expect(sentence(SENTENCE)).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('button', { name: 'Work profile' }))
+    // Previous profile's completed text must immediately disappear while the new profile's run is in flight.
+    await waitFor(() => expect(within(aiLayer() as HTMLElement).queryByText(SENTENCE)).not.toBeInTheDocument())
+    emit(event(2, { type: 'text', delta: '工作分组一切顺利。' }, 'r2'), event(3, { type: 'finished', reason: 'stop' }, 'r2'), event(4, { type: 'state', state: 'completed' }, 'r2'))
+    await waitFor(() => expect(sentence('工作分组一切顺利。')).toBeInTheDocument())
   })
 
   it('starts one summary run with the page\'s own since and dayStarts once the overview is in', async () => {

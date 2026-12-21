@@ -104,6 +104,11 @@ export function unwrapApiResult<T>(rawJson: string): T {
   throw new MailxApiError(parsed.error, parsed.requestId);
 }
 
+export {
+  ANDROID_BODY_ORIGIN_PREFIX,
+  bodyOriginPrefixForPlatform,
+} from "@/lib/body-origin";
+
 export { MailxClientError };
 
 async function rpcCall<T>(

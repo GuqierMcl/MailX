@@ -80,6 +80,8 @@ export type ComposerController = {
   isLoaded: () => boolean
   /** Whether the content differs from what the window opened with. */
   hasChanges: () => boolean
+  /** Whether edits are still waiting to be written, currently saving, or failed to save. */
+  hasUnsavedChanges?: () => boolean
   /** Writes the content the window opened with back to the draft. */
   restoreBaseline: () => Promise<void>
   /** Deletes the draft (not while the send queue holds it). */
@@ -162,6 +164,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     isEmpty: () => editor.isEmpty(),
     isLoaded: () => editor.latest() !== null,
     hasChanges: () => editor.changed(),
+    hasUnsavedChanges: () => editor.hasUnsavedChanges(),
     restoreBaseline: () => editor.restoreBaseline(),
     discard: () => editor.remove(),
     isReadOnly: () => editor.readOnly,

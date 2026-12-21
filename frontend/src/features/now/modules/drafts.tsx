@@ -1,8 +1,8 @@
-import { HugeiconsIcon } from '@hugeicons/react'
-import { File01Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
-import { rowClass } from '../mail-row-card'
+import { DraftsView } from './drafts-view'
 import type { NowModule } from './types'
+
+const MAX_RECENT_DRAFTS = 3
 
 /** Unfinished drafts; they pile up and never clear themselves, so this is no alarm. */
 export const draftsModule: NowModule = {
@@ -11,16 +11,18 @@ export const draftsModule: NowModule = {
   hideable: true,
   title: () => t('now:draftsTitle'),
   score: () => 300,
-  signature: ({ draftCount }) => String(draftCount),
+  signature: ({ draftCount, drafts }) => (drafts && drafts.length > 0
+    ? `${draftCount}|${[...drafts].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, MAX_RECENT_DRAFTS).map((d) => `${d.id}:${d.updatedAt}`).join(',')}`
+    : String(draftCount)),
   hasContent: ({ draftCount }) => draftCount > 0,
-  render: ({ data, actions }) => (
-    <ul className="flex flex-col rounded-2xl bg-muted/50 p-1.5">
-      <li>
-        <button type="button" onClick={() => actions.onSelectMailbox({ kind: 'drafts' })} className={rowClass}>
-          <HugeiconsIcon icon={File01Icon} className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate">{t('now:drafts', { count: data.draftCount })}</span>
-        </button>
-      </li>
-    </ul>
+  render: ({ data, accountsById, language, minute, actions }) => (
+    <DraftsView
+      draftCount={data.draftCount}
+      drafts={data.drafts ?? []}
+      accountsById={accountsById}
+      language={language}
+      minute={minute}
+      actions={actions}
+    />
   ),
 }

@@ -7,7 +7,7 @@ import { exampleAccount, exampleSyncState, testClient } from '@/features/account
 import { createQueryClient, mailKeys } from '@/lib/query-client'
 import type { MailxClient } from '@/lib/mailx-client'
 import { clearRemovedAccount } from './account-removal'
-import { BODY_AUTO_RETRY_COOLDOWN_MS, bodyIdentity, canRefetchEmailBody, useConversationCardBody, useEmailBody } from './use-email-body'
+import { BODY_AUTO_RETRY_COOLDOWN_MS, bodyIdentity, canRefetchEmailBody, useConversationCardBody, useEmailBody, usePrefetchEmail } from './use-email-body'
 import { createBodyDownloadQueue } from './body-download-queue'
 
 const account = exampleAccount()
@@ -131,6 +131,48 @@ describe('on-demand body queries', () => {
     const { result } = renderHook(() => useEmailBody(client, null, [account], { [account.id]: state }), { wrapper })
     expect(result.current.email).toBeNull()
     expect(client.getEmail).not.toHaveBeenCalled()
+    expect(client.warmBodySession).not.toHaveBeenCalled()
+  })
+
+  it('opens a prefetched message from the cache without reading it again', async () => {
+    const { client, wrapper } = setup()
+    client.getEmail.mockImplementation(async (id) => mail(id, true))
+    const { result } = renderHook(() => {
+      const prefetch = usePrefetchEmail(client, [account], { [account.id]: state })
+      return { prefetch }
+    }, { wrapper })
+    await act(async () => { result.current.prefetch({ id: 'one', accountId: account.id }) })
+    await waitFor(() => expect(client.getEmail).toHaveBeenCalledTimes(1))
+    // A message of an unknown account is not read.
+    await act(async () => { result.current.prefetch({ id: 'other', accountId: 'gone' }) })
+    expect(client.getEmail).toHaveBeenCalledTimes(1)
+
+    const opened = renderHook(() => useEmailBody(client, { id: 'one', accountId: account.id }, [account], { [account.id]: state }), { wrapper })
+    expect(opened.result.current.email?.body?.text).toBe('cached text')
+    expect(client.getEmail).toHaveBeenCalledTimes(1)
+    expect(client.fetchBody).not.toHaveBeenCalled()
+  })
+
+  it('hints a connection warm-up only once the opened body is ready, never for a local copy', async () => {
+    const { client, wrapper } = setup()
+    const download = deferred<EmailDetail>()
+    client.fetchBody.mockReturnValue(download.promise)
+    const { result, rerender } = renderHook(({ id }) => useEmailBody(client, { id, accountId: account.id }, [account], { [account.id]: state }), { wrapper, initialProps: { id: 'one' } })
+    await waitFor(() => expect(client.fetchBody).toHaveBeenCalledTimes(1))
+    // A missing body is downloaded, not warmed.
+    expect(client.warmBodySession).not.toHaveBeenCalled()
+    await act(async () => { download.resolve(mail('one', true)) })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('ready'))
+    await waitFor(() => expect(client.warmBodySession).toHaveBeenCalledWith('one'))
+
+    client.warmBodySession.mockClear()
+    client.getEmail.mockImplementation(async (id) => {
+      const local = mail(id, true)
+      return { ...local, summary: { ...local.summary, localOnly: true } }
+    })
+    rerender({ id: 'local-sent:copy' })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('local-sent:copy'))
+    expect(client.warmBodySession).not.toHaveBeenCalled()
   })
 
   it('keeps failed body attempts locked during cooldown and retries transient failures after it', async () => {

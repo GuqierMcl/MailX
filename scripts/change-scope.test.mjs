@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { changeScope, hostScopes, platformScope } from "./lib/change-scope.mjs";
+import { changeScope, hostScopes, platformScope, rustTestPackages } from "./lib/change-scope.mjs";
 import { gitIn } from "./lib/release-pr.mjs";
 
 describe("changeScope", () => {
@@ -76,7 +76,7 @@ describe("hostScopes", () => {
     [
       "locales",
       ["locales/en/notifications.json"],
-      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: true, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: true, serverDocker: false },
     ],
     [
       "branding",
@@ -104,8 +104,8 @@ describe("hostScopes", () => {
       { frontend: false, rust: true, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: true },
     ],
     [
-      "Dockerfile, .dockerignore and compose.example.yaml",
-      ["Dockerfile", ".dockerignore", "compose.example.yaml", "docs/architecture/web-server.md"],
+      "Dockerfile, docker/, .dockerignore and compose.example.yaml",
+      ["Dockerfile", "docker/entrypoint.sh", ".dockerignore", "compose.example.yaml", "docs/architecture/web-server.md"],
       { frontend: false, rust: true, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: true },
     ],
     [
@@ -131,12 +131,12 @@ describe("hostScopes", () => {
     [
       "core shared crate",
       ["core/src/lib.rs"],
-      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: false },
     ],
     [
       "host-rpc shared crate",
       ["host-rpc/src/accounts.rs"],
-      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: false },
     ],
     [
       "CI workflow",
@@ -174,6 +174,16 @@ describe("hostScopes", () => {
       { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, mobileTs: false, serverDocker: false },
     ],
     [
+      "desktop member Cargo.toml affects Docker dependency pre-build",
+      ["desktop/Cargo.toml"],
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: true },
+    ],
+    [
+      "mailto shared fixture embedded by mailx-core",
+      ["frontend/src/features/mail/__fixtures__/mailto-vectors.json"],
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, mobileTs: false, serverDocker: false },
+    ],
+    [
       "docs-only",
       ["README.md", "docs/architecture/overview.md"],
       { frontend: false, rust: false, desktopMatrix: false, mobileIos: false, mobileTs: false, serverDocker: false },
@@ -191,6 +201,37 @@ describe("hostScopes", () => {
   ];
   for (const [name, files, expected] of cases) {
     test(name, () => expect(hostScopes(files)).toEqual(expected));
+  }
+});
+
+describe("rustTestPackages", () => {
+  const cases = [
+    ["no files (fail-safe)", [], ["workspace"]],
+    ["docs-only", ["README.md", "docs/architecture/overview.md"], []],
+    ["frontend-only", ["frontend/src/App.tsx"], []],
+    ["non-embedded locale", ["locales/en/settings.json"], []],
+    ["generated TS", ["frontend/src/generated/accounts.ts"], []],
+    ["JS script", ["scripts/check-i18n.mjs"], []],
+    ["desktop-only", ["desktop/src/main.rs"], ["mailx-desktop"]],
+    ["mcp icon asset shared with bridge", ["desktop/icons/mcp/mailx-mcp.ico"], ["mailx-desktop", "mailx-mcp-bridge"]],
+    ["branding shared with bridge", ["branding/logo.svg"], ["mailx-desktop", "mailx-mcp-bridge"]],
+    ["mailto fixture embedded by core", ["frontend/src/features/mail/__fixtures__/mailto-vectors.json"], ["workspace"]],
+    ["desktop embedded locale", ["locales/zh-CN/desktop.json"], ["mailx-desktop"]],
+    ["server-only", ["server/src/main.rs"], ["mailx-server"]],
+    ["docker entrypoint", ["docker/entrypoint.sh"], ["mailx-server"]],
+    ["mobile-ffi-only", ["mobile-ffi/src/lib.rs"], ["mailx-mobile-ffi"]],
+    ["mobile rust build scripts", ["scripts/build-mobile-android-rust.mjs", "scripts/build-mobile-ios-rust.mjs"], ["mailx-mobile-ffi"]],
+    ["mcp-bridge-only", ["mcp-bridge/src/main.rs"], ["mailx-desktop", "mailx-mcp-bridge"]],
+    ["mcp-server-only", ["mcp-server/src/handler.rs"], ["mailx-desktop", "mailx-mcp-server", "mailx-mcp-bridge", "mailx-server"]],
+    ["host-rpc-only", ["host-rpc/src/accounts.rs"], ["mailx-host-rpc", "mailx-desktop", "mailx-mobile-ffi", "mailx-server"]],
+    ["desktop + server", ["desktop/src/tray.rs", "server/src/api/mod.rs"], ["mailx-desktop", "mailx-server"]],
+    ["core shared crate", ["core/src/app.rs"], ["workspace"]],
+    ["core embedded locale", ["locales/en/notifications.json"], ["workspace"]],
+    ["Cargo.lock", ["Cargo.lock"], ["workspace"]],
+    ["unknown root code path (fail-safe)", ["custom-crate/src/lib.rs"], ["workspace"]],
+  ];
+  for (const [name, files, expected] of cases) {
+    test(name, () => expect(rustTestPackages(files)).toEqual(expected));
   }
 });
 
@@ -231,7 +272,7 @@ describe("check-change-scope", () => {
     const far = commit();
     const farOut = run(`${near}...${far}`).stdout.toString();
     expect(farOut).toContain("platform=false\n");
-    expect(farOut).toContain("frontend=false\nrust=true\ndesktop_matrix=true\nmobile_ios=true\nmobile_ts=false\nserver_docker=true\n");
+    expect(farOut).toContain("frontend=false\nrust=true\ndesktop_matrix=true\nmobile_ios=true\nmobile_ts=false\nserver_docker=false\nrust_packages=workspace\n");
   });
 
   test("CLI emits narrowed host scopes for frontend-only and server-only commits", () => {
@@ -242,12 +283,12 @@ describe("check-change-scope", () => {
     writeFileSync(join(dir, "frontend/src/App.tsx"), "export const a = 2;\n");
     const c2 = commit();
     expect(run(`${c1}...${c2}`).stdout.toString()).toContain(
-      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nfrontend=true\nrust=false\ndesktop_matrix=false\nmobile_ios=false\nmobile_ts=false\nserver_docker=false\n",
+      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nfrontend=true\nrust=false\ndesktop_matrix=false\nmobile_ios=false\nmobile_ts=false\nserver_docker=false\nrust_packages=none\n",
     );
     writeFileSync(join(dir, "server/src/main.rs"), "fn main() {}\n");
     const c3 = commit();
     expect(run(`${c2}...${c3}`).stdout.toString()).toContain(
-      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nfrontend=false\nrust=true\ndesktop_matrix=false\nmobile_ios=false\nmobile_ts=false\nserver_docker=true\n",
+      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nfrontend=false\nrust=true\ndesktop_matrix=false\nmobile_ios=false\nmobile_ts=false\nserver_docker=true\nrust_packages=mailx-server\n",
     );
   });
 

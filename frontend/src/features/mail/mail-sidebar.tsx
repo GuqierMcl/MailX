@@ -118,6 +118,7 @@ import { canManageRemoteFolders, isGmailAccount } from './folder-capabilities'
 import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions'
 import { TagDot } from './tag-badge'
 import { nextTagColor, TAG_COLORS } from './tag-utils'
+import { WebSidebarUserMenu } from '@/features/web-auth/web-account-security'
 import { TagDialog } from './tag-dialog'
 
 /** What the right-click menu can do with a folder. */
@@ -317,7 +318,7 @@ export function MailSidebar(props: MailSidebarProps) {
   )
 }
 
-function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false }: MailSidebarProps) {
+function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false }: MailSidebarProps) {
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { activeMailDrag } = useMailDnd()
@@ -1572,6 +1573,12 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
               <span>{t('mail:settings')}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          <WebSidebarUserMenu
+            variant="sidebar"
+            onOpenWebAccount={onOpenWebAccount}
+            onOpenMailAccounts={() => onOpenAccounts()}
+            onOpenSettings={onOpenSettings}
+          />
         </SidebarMenu>
       </SidebarFooter>
       {client && creatingLocalFolder && (

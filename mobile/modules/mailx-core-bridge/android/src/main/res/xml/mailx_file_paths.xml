@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+  <!-- Expose only exported attachment cache directories, never the core SQLite database. -->
+  <files-path
+    name="mailx_attachment_cache"
+    path="mailx/attachment-cache/" />
+  <cache-path
+    name="cache_attachment_cache"
+    path="attachment-cache/" />
+</paths>

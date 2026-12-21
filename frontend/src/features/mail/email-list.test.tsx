@@ -457,6 +457,40 @@ describe('which mailbox a message belongs to', () => {
     expect(rows[1].querySelector('[data-slot="email-state"]')).toHaveClass('w-3')
   })
 
+  it('shows replied and forwarded markers at a fixed slot beneath the unread dot regardless of read state', () => {
+    const rows = renderList([
+      email('replied-read', { isRead: true, isReplied: true }),
+      email('replied-unread', { isRead: false, isReplied: true }),
+      email('forwarded', { isRead: true, isForwarded: true }),
+      email('both', { isRead: true, isReplied: true, isForwarded: true }),
+      email('local-sent', { isRead: true, isReplied: true, localOnly: true }),
+    ], null)
+
+    const readStrip = rows[0].querySelector('[data-slot="email-state"]') as HTMLElement
+    expect(readStrip).toHaveClass('w-3')
+    const readMarker = within(readStrip).getByRole('img', { name: '已回复' })
+    expect(readMarker).toHaveAttribute('data-response-state', 'replied')
+    expect(readMarker).toHaveClass('text-violet-600/75', 'top-[calc(100%+4px)]')
+
+    const unreadStrip = rows[1].querySelector('[data-slot="email-state"]') as HTMLElement
+    expect(unreadStrip).toHaveClass('w-3')
+    expect(within(unreadStrip).getByLabelText('未读')).toBeInTheDocument()
+    const unreadMarker = within(unreadStrip).getByRole('img', { name: '已回复' })
+    expect(unreadMarker).toHaveClass('text-violet-600/75', 'top-[calc(100%+4px)]')
+
+    const forwardedMarker = within(rows[2].querySelector('[data-slot="email-state"]') as HTMLElement)
+      .getByRole('img', { name: '已转发' })
+    expect(forwardedMarker).toHaveAttribute('data-response-state', 'forwarded')
+    expect(forwardedMarker).toHaveClass('text-orange-600/75', 'top-[calc(100%+4px)]')
+
+    const bothMarker = within(rows[3].querySelector('[data-slot="email-state"]') as HTMLElement)
+      .getByRole('img', { name: '已回复并转发' })
+    expect(bothMarker).toHaveAttribute('data-response-state', 'replied-forwarded')
+    expect(bothMarker).toHaveClass('text-violet-600/75')
+
+    expect(rows[4].querySelector('[data-response-state]')).toBeNull()
+  })
+
   it('is not shown in a single-account view', () => {
     const [row] = renderList([email('a')], null)
     expect(within(row).queryByText('工作邮箱')).not.toBeInTheDocument()
