@@ -85,12 +85,15 @@ pub use assistant::{
     ConversationsChanged, TurnState,
 };
 pub use contacts::{
-    CollectedContact, Contact, ContactEmail, ContactEmailInput, ContactGroup, ContactSource,
-    LOCAL_DEFAULT_BOOK_ID, MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS,
-    MAX_CONTACT_EMAILS, MAX_CONTACT_FIELD_CHARS, MAX_CONTACT_GROUP_NAME_CHARS,
-    MAX_CONTACT_NOTES_CHARS, MAX_CORRESPONDENT_ADDRESSES, MAX_VCARD_EXTRA_BYTES,
-    MAX_VCARD_IMPORT_BYTES, MAX_VCARD_IMPORT_CARDS, UpsertContactGroupInput, UpsertContactInput,
-    VcardExportResult, VcardImportResult,
+    AiContactSignatureResult, CollectedContact, Contact, ContactEmail, ContactEmailInput,
+    ContactGroup, ContactInteractionStats, ContactSource, ContextParticipant,
+    ContextParticipantRole, CorrespondentAttachment, CorrespondentAttachmentsPage, CsvExportResult,
+    CsvImportResult, EmailContextSnapshot, ExtractedContactProfile, LOCAL_DEFAULT_BOOK_ID,
+    MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS, MAX_CONTACT_EMAILS,
+    MAX_CONTACT_FIELD_CHARS, MAX_CONTACT_GROUP_NAME_CHARS, MAX_CONTACT_NOTES_CHARS,
+    MAX_CORRESPONDENT_ADDRESSES, MAX_VCARD_EXTRA_BYTES, MAX_VCARD_IMPORT_BYTES,
+    MAX_VCARD_IMPORT_CARDS, MergeContactsInput, OrganizationPeer, UpsertContactGroupInput,
+    UpsertContactInput, VcardExportResult, VcardImportResult,
 };
 pub use drafts::attachments::{
     AddAttachmentRequest, AttachmentOrigin, AttachmentPolicy, DraftAttachmentSummary, InlineImage,
