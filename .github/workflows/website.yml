@@ -8,11 +8,15 @@ name: Website
 #     Every passing head deploys, not only website changes: CI on main cancels
 #     superseded queued runs, so a path filter could skip a website change for
 #     good. Cloudflare only uploads assets that changed.
-#   - release published, or run by hand: deploys the head of main, again only
-#     if its CI result passed, so the download page and changelog show the new
-#     version. If CI on that commit is still running when a release is
-#     published, the release run skips without failing: the CI-triggered run
-#     deploys the commit once CI passes, and by then the release is out.
+#   - release published: deploys the head of main if its CI result passed, so
+#     the download page and changelog show the new version. If main moved ahead
+#     onto a newer commit whose CI is still running or failed after the release
+#     tag was cut, it falls back to the newest passing main commit down to the
+#     release tag commit itself (which release.yml already verified passed CI).
+#     If even that commit's CI is still running, the release run skips without
+#     failing so the CI-triggered run deploys once CI passes.
+#   - workflow_dispatch (run by hand): deploys the head of main only if its CI
+#     result passed.
 # Pull requests are checked by the Website job in ci.yml.
 on:
   workflow_run:
@@ -51,7 +55,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
+          ci_status_for() {
+            gh api "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?check_name=CI%20result&filter=all" \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions") | (.conclusion // .status)] | join(" ")'
+          }
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           sha=${TRIGGER_SHA:-$head}
           if [ "$sha" != "$head" ]; then
@@ -59,26 +68,58 @@ jobs:
             echo "deploy=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          conclusions=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=CI%20result&filter=all" \
-            --jq '[.check_runs[] | select(.app.slug == "github-actions") | (.conclusion // .status)] | join(" ")')
+          conclusions=$(ci_status_for "$sha")
           echo "CI result on $sha: ${conclusions:-none}"
           case " $conclusions " in
             *" success "*) ;;
-            *" failure "*|*" cancelled "*|*" timed_out "*|*" action_required "*|*" startup_failure "*|*" stale "*|*" skipped "*|*" neutral "*)
-              echo "::error::CI on main did not pass for $sha (${conclusions}). Fix main; the site deploys once its CI passes."
-              exit 1
-              ;;
             *)
-              # CI on this commit is still queued or running. When it passes, the
-              # CI-triggered run deploys this commit, after the release was
-              # published, so a release has nothing to do here.
-              if [ "$GITHUB_EVENT_NAME" = "release" ]; then
-                echo "::notice::CI on main is still running for $sha (${conclusions:-no run yet}). The site deploys when it passes."
-                echo "deploy=false" >> "$GITHUB_OUTPUT"
-                exit 0
+              if [ "$GITHUB_EVENT_NAME" = "release" ] && [ -n "$RELEASE_TAG" ]; then
+                tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha 2>/dev/null || true)
+                echo "main HEAD $head is not green yet (${conclusions:-no run}); searching main down to $RELEASE_TAG (${tag_sha:-unknown}) for a verified commit."
+                fallback=""
+                for candidate in $(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&per_page=30" --jq '.[].sha'); do
+                  if [ "$candidate" != "$head" ]; then
+                    cand_status=$(ci_status_for "$candidate")
+                    echo "CI result on $candidate: ${cand_status:-none}"
+                    case " $cand_status " in
+                      *" success "*)
+                        fallback="$candidate"
+                        break
+                        ;;
+                    esac
+                  fi
+                  if [ -n "$tag_sha" ] && [ "$candidate" = "$tag_sha" ]; then
+                    break
+                  fi
+                done
+                if [ -n "$fallback" ]; then
+                  echo "::notice::main HEAD $head has not passed CI yet (${conclusions:-no run}); deploying verified main commit $fallback for release $RELEASE_TAG."
+                  sha="$fallback"
+                else
+                  case " $conclusions " in
+                    *" failure "*|*" cancelled "*|*" timed_out "*|*" action_required "*|*" startup_failure "*|*" stale "*|*" skipped "*|*" neutral "*)
+                      echo "::error::CI on main did not pass for $head (${conclusions}) and no verified fallback commit down to $RELEASE_TAG was found."
+                      exit 1
+                      ;;
+                    *)
+                      echo "::notice::CI on main is still running for $head (${conclusions:-no run yet}). The site deploys when it passes."
+                      echo "deploy=false" >> "$GITHUB_OUTPUT"
+                      exit 0
+                      ;;
+                  esac
+                fi
+              else
+                case " $conclusions " in
+                  *" failure "*|*" cancelled "*|*" timed_out "*|*" action_required "*|*" startup_failure "*|*" stale "*|*" skipped "*|*" neutral "*)
+                    echo "::error::CI on main did not pass for $sha (${conclusions}). Fix main; the site deploys once its CI passes."
+                    exit 1
+                    ;;
+                  *)
+                    echo "::error::CI on main has not finished for $sha yet (${conclusions:-no run}). Run this workflow again once it passes."
+                    exit 1
+                    ;;
+                esac
               fi
-              echo "::error::CI on main has not finished for $sha yet (${conclusions:-no run}). Run this workflow again once it passes."
-              exit 1
               ;;
           esac
           { echo "deploy=true"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"

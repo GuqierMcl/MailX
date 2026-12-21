@@ -170,6 +170,29 @@ pub enum DiagnosticEvent {
     StartupFailure {
         code: crate::ErrorCode,
     },
+    /// Pending schema migrations began upgrading an existing user database
+    /// (`from_version > 0`). Emitted before opening the migration transaction
+    /// so an interrupted or slow upgrade still leaves its version range in the log.
+    MigrationStarted {
+        from_version: u32,
+        to_version: u32,
+    },
+    /// Pending schema migrations committed cleanly on an existing database.
+    MigrationFinished {
+        from_version: u32,
+        to_version: u32,
+        elapsed_ms: u64,
+    },
+    /// A schema migration step failed and rolled back the pending upgrade batch
+    /// (including fresh database initialization when `from_version == 0`).
+    /// `failed_version` names the step whose execution failed, or `to_version`
+    /// if committing the batch failed.
+    MigrationFailed {
+        from_version: u32,
+        to_version: u32,
+        failed_version: u32,
+        elapsed_ms: u64,
+    },
     /// The main window's WebView was created. `elapsed_ms` counts from the
     /// moment the host asked for the window, so a large value means WebView2
     /// itself was slow rather than the page.
@@ -446,6 +469,48 @@ mod tests {
             })
             .unwrap(),
             serde_json::json!({"event": "window_build_failed", "code": "internal"})
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::MigrationStarted {
+                from_version: 74,
+                to_version: 77,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "migration_started",
+                "from_version": 74,
+                "to_version": 77,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::MigrationFinished {
+                from_version: 74,
+                to_version: 77,
+                elapsed_ms: 42,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "migration_finished",
+                "from_version": 74,
+                "to_version": 77,
+                "elapsed_ms": 42,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::MigrationFailed {
+                from_version: 74,
+                to_version: 77,
+                failed_version: 76,
+                elapsed_ms: 15,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "migration_failed",
+                "from_version": 74,
+                "to_version": 77,
+                "failed_version": 76,
+                "elapsed_ms": 15,
+            })
         );
         assert_eq!(
             serde_json::to_value(DiagnosticEvent::BodyFetch {

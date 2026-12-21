@@ -10,6 +10,7 @@ fn main() {
     export!(
         ErrorCode,
         AppError,
+        StartupMigrationStatus,
         StartupStatus,
         ApiSuccess<String>,
         ApiFailure,

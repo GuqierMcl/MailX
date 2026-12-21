@@ -2,6 +2,17 @@ use crate::AppError;
 use serde::Serialize;
 use ts_rs::TS;
 
+/// Read-only progress snapshot while an existing local database is being
+/// upgraded across schema versions during startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct StartupMigrationStatus {
+    pub from_version: u32,
+    pub to_version: u32,
+    pub current_version: u32,
+}
+
 /// Host-owned startup state shared with clients as a read-only DTO.
 ///
 /// The desktop host controls the transitions and service lifetime; keeping
@@ -11,7 +22,12 @@ use ts_rs::TS;
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum StartupStatus {
     #[serde(rename = "initializing")]
-    Initializing { revision: u32 },
+    Initializing {
+        revision: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        migration: Option<StartupMigrationStatus>,
+    },
     #[serde(rename = "ready")]
     Ready { revision: u32 },
     #[serde(rename = "failed")]

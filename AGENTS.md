@@ -18,6 +18,7 @@ MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库�
 - 官网与文档站在 `website/`（Astro + Starlight，部署到 Cloudflare Workers），约定见 `website/README.md`。官网文案面向所有人，不写协议名和术语；语言目录与 URL 统一用 `zh-CN`、`en`。应用新增对外连接时，同步更新两种语言的 `docs/guides/<语言>/privacy.md` 与 README 的隐私一节。
 - `docs/guides/` 是官网文档的构建源（构建时直接读取），只写面向用户的稳定使用说明；用户可见行为变化时同步更新。架构、开发、契约等文档保持中文，暂不做双语。
 - 普通 PR **禁止修改** `CHANGELOG.md`（由 CI 强制拦截，仅发版 PR 或带 `changelog-fix` 标签的 PR 可修改）；更新日志在发版 PR 中通过 `bun run release:collect` 与 `release` skill 按上一个版本标签以来的合并记录统一汇总。每条中英文写在同一行，英文在前、中文在后，用 ` / ` 分隔，末尾附完整 PR 链接。数据库升级、迁移编号与内部数据格式记在[数据库迁移文档](docs/architecture/database-migrations.md)，不写进更新日志。升级或回退需要用户操作时，同步更新用户指南。
+- 阻塞启动的编号 SQL 迁移（`core/src/storage/migrations/00XX_*.sql`）原则上只做 $O(1)$ 结构变更与轻量配置表转换，禁止对 `messages` 等大表编写无索引关联扫描或耗时回填；历史邮件派生状态优先由 `StartupReady` 后的后台分批任务（类似 `spawn_search_backfill` / `spawn_rethread_backfill`）或按需惰性读取补齐。同一次升级的待执行迁移在单个 `IMMEDIATE` 事务内原子提交。
 - 不把规划中的功能写成已经可用，不编造启动命令、测试结果、发布地址或性能数据。常规文档描述稳定行为并链接权威来源，不绑定某个版本或提交的临时信息；具体版本与变更写入 CHANGELOG，实际验证结果写入 PR 描述与 CI，验证要求写入验证指引。
 - 分发名称与产物规则以 `docs/development/release.md` 和实际构建配置为准；`mailx-app`、`mx` 等初始示例不代表现有命名，服务器程序与镜像名称仍待设计。
 - Rust 核心合并原 core / infra 职责，存储、协议、共享工具层与共享正文源（`core/src/mail/body_source.rs` 中的 `BodySource` 与 `mail_body_css`）在 `core` 内按需分模块；`core` 不依赖 Tauri、Axum 或 UI。宿主无关的领域 RPC 命令统一收口在 `host-rpc/`（`mailx-host-rpc`）与前端 `frontend/src/lib/core-rpc-client.ts`，由 `desktop`、`server` 与 `mobile-ffi` 共用。

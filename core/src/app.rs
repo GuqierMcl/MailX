@@ -242,11 +242,31 @@ impl MailxCore {
         runtime: Handle,
         events: Events,
     ) -> Result<Self, AppError> {
-        Self::open_with(path, secrets, runtime, events, SendConfig::default())
+        Self::open_with_progress(path, secrets, runtime, events, None)
+    }
+
+    /// Opens the store like [`Self::open`], reporting per-step schema migration
+    /// progress when an existing local database is being upgraded.
+    pub fn open_with_progress(
+        path: &Path,
+        secrets: Arc<dyn SecretStore>,
+        runtime: Handle,
+        events: Events,
+        on_migration_progress: Option<&dyn Fn(crate::MigrationProgress)>,
+    ) -> Result<Self, AppError> {
+        Self::open_with_options(
+            path,
+            secrets,
+            runtime,
+            events,
+            SendConfig::default(),
+            on_migration_progress,
+        )
     }
 
     /// `open` with the send queue's clock, SMTP budgets and trust store
     /// replaced; tests use it with local fakes.
+    #[cfg(test)]
     pub(crate) fn open_with(
         path: &Path,
         secrets: Arc<dyn SecretStore>,
@@ -254,13 +274,30 @@ impl MailxCore {
         events: Events,
         send: SendConfig,
     ) -> Result<Self, AppError> {
+        Self::open_with_options(path, secrets, runtime, events, send, None)
+    }
+
+    fn open_with_options(
+        path: &Path,
+        secrets: Arc<dyn SecretStore>,
+        runtime: Handle,
+        events: Events,
+        send: SendConfig,
+        on_migration_progress: Option<&dyn Fn(crate::MigrationProgress)>,
+    ) -> Result<Self, AppError> {
         // Create and lock the profile before touching its shared image cache.
         // On first launch the profile directory may not exist yet.
         let translation = Arc::new(translation::Translations::new(secrets.clone()));
         let shared_settings =
             Arc::new(std::sync::RwLock::new(Arc::new(SettingsStore::open(path)?)));
-        let mut service = AccountService::open(path, secrets.clone())?;
-        service.set_diagnostics(events.diagnostics());
+        let diagnostics = events.diagnostics();
+        let mut service = AccountService::open_with(
+            path,
+            secrets.clone(),
+            diagnostics.clone(),
+            on_migration_progress,
+        )?;
+        service.set_diagnostics(diagnostics.clone());
         let initial_settings = shared_settings
             .read()
             .ok()
@@ -281,8 +318,7 @@ impl MailxCore {
             crate::accounts::messages::spawn_rethread_backfill(&service, &runtime);
         let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
         let bodies = Arc::new(
-            BodyManager::new(&service, runtime.clone(), events.diagnostics())
-                .with_events(events.clone()),
+            BodyManager::new(&service, runtime.clone(), diagnostics).with_events(events.clone()),
         );
         let previews = Arc::new(PreviewManager::new(
             &service,
