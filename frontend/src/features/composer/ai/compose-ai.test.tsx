@@ -323,6 +323,53 @@ describe('writing help', () => {
     }
   })
 
+  it('renders CJK bold labels ending with punctuation in preview and accepted body without literal stars', async () => {
+    const { started, emit, body } = await setup({ bodyHtml: '<p>原文内容</p>' })
+    fireEvent.click(screen.getByRole('button', { name: 'AI 写作' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '自定义要求…' }))
+    const prompt = await screen.findByRole('textbox', { name: '改写要求' })
+    fireEvent.change(prompt, { target: { value: '分点优化' } })
+    fireEvent.submit(prompt.closest('form')!)
+    await waitFor(() => expect(started).toHaveLength(1))
+    await emit(
+      text('**1.** 整体 UI 较为混乱，需要优化。\n\n**2. 智能体：**知识库稳定性较差。\n\n请确认**[时间]**并点击**“提测”**按钮。'),
+      { ...done(), seq: 3 },
+      { ...completed, seq: 4 },
+    )
+    await waitFor(() => expect(cardRegion().querySelector('.mail-ai-preview')).not.toBeNull())
+    const preview = cardRegion().querySelector('.mail-ai-preview')!
+    expect(preview.textContent).not.toContain('**')
+    expect([...preview.querySelectorAll('strong')].map((node) => node.textContent)).toEqual([
+      '1.',
+      '2. 智能体：',
+      '[时间]',
+      '“提测”',
+    ])
+    fireEvent.click(within(cardRegion()).getByRole('button', { name: /采用/ }))
+    await waitFor(() => expect(body.textContent).toContain('知识库稳定性较差。'))
+    expect(body.textContent).not.toContain('**')
+    expect([...body.querySelectorAll('strong')].map((node) => node.textContent)).toEqual([
+      '1.',
+      '2. 智能体：',
+      '[时间]',
+      '“提测”',
+    ])
+  })
+
+  it('round-trips existing CJK bold text through rangeMarkdown and answerHtml', async () => {
+    const { Editor } = await import('@tiptap/core')
+    const { mailEditorOptions } = await import('../mail-body-editor-schema')
+    const { answerHtml, rangeMarkdown } = await import('./compose-ai')
+    const editor = new Editor({ ...mailEditorOptions(), content: '<p><strong>2. 智能体：</strong>原内容</p>' })
+    try {
+      const markdown = rangeMarkdown(editor, { from: 0, to: editor.state.doc.content.size })
+      expect(markdown).toBe('**2. 智能体：**原内容')
+      expect(answerHtml(editor, '**2. 智能体：**新内容')).toBe('<p><strong>2. 智能体：</strong>新内容</p>')
+    } finally {
+      editor.destroy()
+    }
+  })
+
   it('isolates an unexpected ComposeAi failure under FailureBoundary so composing keeps working', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {

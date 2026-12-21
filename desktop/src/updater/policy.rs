@@ -1,22 +1,23 @@
-//! Updater decisions that need no Tauri and no updater plugin: the state
-//! machine, version comparison, manifest parsing and the check schedule.
-//! A server edition can later reuse them as they are.
+//! Desktop-only updater policy: the automatic-download retry budget, the check
+//! schedule, progress throttling and release-asset mirroring. Version ordering,
+//! manifest parsing and the snapshot wire types live in `mailx_core::updater`
+//! so the server edition uses the same rules.
 
-use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+pub(crate) use mailx_core::updater::{
+    CHECK_ATTEMPT_TIMEOUT, FailureStage, InstalledUpdate, ReleaseDetails, Snapshot, UpdateState,
+    cap_notes, check_endpoints, is_newer,
+};
+#[cfg(test)]
+use mailx_core::updater::{
+    CHECK_TIMEOUT, CNB_MANIFEST_URL, GITHUB_MANIFEST_URL, NOTES_LIMIT, Version, parse_manifest,
+};
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
 const FIRST_CHECK_RETRY_DELAY: Duration = Duration::from_secs(60);
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
-/// The release manifest is a few kilobytes: a slow answer means a broken
-/// network, not a slow link.
-pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
-/// Each source gets half of the check budget so primary + fallback still
-/// completes within `CHECK_TIMEOUT`.
-pub(crate) const CHECK_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(CHECK_TIMEOUT.as_secs() / 2);
 /// If no chunk arrives for this long during an active download, treat the
 /// transfer as stalled and fall back to the secondary mirror.
 pub(crate) const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -27,21 +28,10 @@ pub(crate) const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// can cancel, so the ceiling can be generous.
 pub(crate) const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
-pub(crate) const GITHUB_MANIFEST_URL: &str =
-    "https://github.com/GuqierMcl/MailX/releases/latest/download/latest.json";
-pub(crate) const CNB_MANIFEST_URL: &str =
-    "https://cnb.cool/NIEEX/MailX/-/releases/latest/download/latest.json";
 pub(crate) const GITHUB_RELEASE_DOWNLOAD_PREFIX: &str =
     "https://github.com/GuqierMcl/MailX/releases/download/";
 pub(crate) const CNB_RELEASE_DOWNLOAD_PREFIX: &str =
     "https://cnb.cool/NIEEX/MailX/-/releases/download/";
-
-pub(crate) fn check_endpoints(source: mailx_core::UpdateSource) -> [&'static str; 2] {
-    match source {
-        mailx_core::UpdateSource::Github => [GITHUB_MANIFEST_URL, CNB_MANIFEST_URL],
-        mailx_core::UpdateSource::Cnb => [CNB_MANIFEST_URL, GITHUB_MANIFEST_URL],
-    }
-}
 
 fn valid_segment(segment: &str) -> bool {
     if segment.is_empty()
@@ -96,86 +86,6 @@ pub(crate) fn download_candidates(
 }
 
 pub(crate) const PROGRESS_EMIT_GAP: Duration = Duration::from_millis(250);
-/// The release notes come from a remote manifest: cap what reaches the UI.
-pub(crate) const NOTES_LIMIT: usize = 20_000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum FailureStage {
-    Check,
-    Download,
-    Install,
-}
-
-/// Release information stays available while its package is downloading or ready.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ReleaseDetails {
-    pub(crate) current: String,
-    pub(crate) notes: Option<String>,
-    /// Publication time, seconds since the Unix epoch.
-    pub(crate) date: Option<i64>,
-}
-
-/// What the frontend may know. Download failures retain the release details,
-/// while remote and system error text never reaches the UI or the logs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "phase", rename_all = "camelCase")]
-pub(crate) enum UpdateState {
-    Idle,
-    Checking,
-    #[serde(rename_all = "camelCase")]
-    Available {
-        version: String,
-        #[serde(flatten)]
-        details: ReleaseDetails,
-    },
-    #[serde(rename_all = "camelCase")]
-    Downloading {
-        version: String,
-        #[serde(flatten)]
-        details: ReleaseDetails,
-        downloaded: u64,
-        total: Option<u64>,
-    },
-    Ready {
-        version: String,
-        #[serde(flatten)]
-        details: ReleaseDetails,
-    },
-    Failed {
-        stage: FailureStage,
-        /// The version whose download failed, so the modal can still name it.
-        version: Option<String>,
-        #[serde(flatten)]
-        details: Option<ReleaseDetails>,
-    },
-}
-
-impl UpdateState {
-    /// Recheck known releases too: a release can be withdrawn or superseded.
-    pub(crate) fn may_check(&self) -> bool {
-        !matches!(self, Self::Checking | Self::Downloading { .. })
-    }
-
-    pub(crate) fn may_download(&self) -> bool {
-        matches!(
-            self,
-            Self::Available { .. }
-                | Self::Failed {
-                    stage: FailureStage::Download | FailureStage::Install,
-                    ..
-                }
-        )
-    }
-
-    pub(crate) fn may_cancel(&self) -> bool {
-        matches!(self, Self::Downloading { .. })
-    }
-
-    pub(crate) fn may_restart(&self) -> bool {
-        matches!(self, Self::Ready { .. })
-    }
-}
 
 /// A bounded retry budget belongs to the target, not to a periodic check.
 /// User cancellation suppresses that version for the rest of this process.
@@ -318,154 +228,6 @@ pub(crate) fn progress_due(
         None => true,
         Some(at) => percent != last_percent || now.duration_since(at) >= PROGRESS_EMIT_GAP,
     }
-}
-
-pub(crate) fn cap_notes(notes: Option<String>) -> Option<String> {
-    let notes = notes?;
-    let notes = notes.trim();
-    if notes.is_empty() {
-        return None;
-    }
-    Some(notes.chars().take(NOTES_LIMIT).collect())
-}
-
-/// Details of the version that was just installed so the app can render
-/// localized release notes offline even after the one-time toast is dismissed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct InstalledUpdate {
-    pub(crate) version: String,
-    #[serde(flatten)]
-    pub(crate) details: ReleaseDetails,
-}
-
-/// What the frontend receives: the state plus what this edition can do with
-/// it. A server edition reports `can_install: false` and only notifies.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Snapshot {
-    pub(crate) can_install: bool,
-    pub(crate) install_on_quit: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) installed_update_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) installed_update: Option<InstalledUpdate>,
-    #[serde(flatten)]
-    pub(crate) state: UpdateState,
-}
-
-/// The manifest parts below are what a notify-only edition builds on; the
-/// desktop uses the plugin for fetching and only the comparison.
-///
-/// `MAJOR.MINOR.PATCH[-prerelease]`, ordered like semver (build metadata is
-/// ignored). A leading `v` is tolerated.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Version {
-    core: [u64; 3],
-    pre: Vec<PreIdent>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum PreIdent {
-    Number(u64),
-    Text(String),
-}
-
-impl Version {
-    pub(crate) fn parse(text: &str) -> Option<Self> {
-        let text = text.trim();
-        let text = text.strip_prefix('v').unwrap_or(text);
-        let text = text.split('+').next()?;
-        let (core, pre) = match text.split_once('-') {
-            Some((core, pre)) => (core, Some(pre)),
-            None => (text, None),
-        };
-        let mut numbers = core.split('.');
-        let mut parts = [0_u64; 3];
-        for part in &mut parts {
-            *part = numbers.next()?.parse().ok()?;
-        }
-        if numbers.next().is_some() {
-            return None;
-        }
-        let pre = match pre {
-            None => Vec::new(),
-            Some(pre) => pre
-                .split('.')
-                .map(|ident| match ident.parse::<u64>() {
-                    Ok(number) => Some(PreIdent::Number(number)),
-                    Err(_) if !ident.is_empty() => Some(PreIdent::Text(ident.to_string())),
-                    Err(_) => None,
-                })
-                .collect::<Option<Vec<_>>>()?,
-        };
-        Some(Self { core: parts, pre })
-    }
-}
-
-impl PartialOrd for Version {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Version {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.core.cmp(&other.core).then_with(|| {
-            match (self.pre.is_empty(), other.pre.is_empty()) {
-                (true, true) => Ordering::Equal,
-                // A release outranks its own pre-releases.
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => self.pre.cmp(&other.pre),
-            }
-        })
-    }
-}
-
-impl PartialOrd for PreIdent {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for PreIdent {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Number(a), Self::Number(b)) => a.cmp(b),
-            (Self::Text(a), Self::Text(b)) => a.cmp(b),
-            (Self::Number(_), Self::Text(_)) => Ordering::Less,
-            (Self::Text(_), Self::Number(_)) => Ordering::Greater,
-        }
-    }
-}
-
-/// Whether `candidate` is a newer version than `current`. Unparseable input
-/// is never newer.
-pub(crate) fn is_newer(current: &str, candidate: &str) -> bool {
-    match (Version::parse(current), Version::parse(candidate)) {
-        (Some(current), Some(candidate)) => candidate > current,
-        _ => false,
-    }
-}
-
-/// The part of `latest.json` every edition reads. `platforms` is not here:
-/// a notify-only edition has no use for it and must not require it.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct Manifest {
-    pub(crate) version: String,
-    #[serde(default)]
-    pub(crate) notes: Option<String>,
-    #[serde(default)]
-    pub(crate) pub_date: Option<String>,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn parse_manifest(text: &str) -> Option<Manifest> {
-    let manifest: Manifest = serde_json::from_str(text).ok()?;
-    Version::parse(&manifest.version)?;
-    Some(manifest)
 }
 
 #[cfg(test)]

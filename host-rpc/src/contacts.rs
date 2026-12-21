@@ -2,8 +2,8 @@
 //! and priority/block rule commands.
 
 use mailx_core::{
-    AppError, MailCategory, SenderRuleState, SettingsPatch, UpsertContactGroupInput,
-    UpsertContactInput,
+    AppError, MailCategory, MergeContactsInput, SenderRuleState, SettingsPatch,
+    UpsertContactGroupInput, UpsertContactInput,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -47,6 +47,66 @@ pub struct ImportContactsVcardArgs {
 pub struct ExportContactsVcardArgs {
     #[serde(default)]
     pub contact_ids: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportContactsCsvArgs {
+    pub csv_text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportContactsCsvArgs {
+    #[serde(default)]
+    pub contact_ids: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListContactStatsArgs {
+    #[serde(default)]
+    pub account_ids: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListCorrespondentAttachmentsArgs {
+    pub addresses: Vec<String>,
+    #[serde(default)]
+    pub account_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListOrganizationPeersArgs {
+    pub addresses: Vec<String>,
+    #[serde(default)]
+    pub company: Option<String>,
+    #[serde(default)]
+    pub account_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub exclude_contact_id: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EmailContextArgs {
+    pub email_id: String,
+    #[serde(default)]
+    pub account_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub focus_address: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtractContactSignatureArgs {
+    pub addresses: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -211,6 +271,121 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                         core.export_contacts_vcard(args.contact_ids.as_deref())
                     })
                     .await?,
+                )
+            }
+            .await,
+        ),
+        "contacts_merge" => Some(
+            async {
+                let args: WriteArgs<MergeContactsInput> = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.merge_contacts(args.request))
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "contacts_import_csv" => Some(
+            async {
+                let args: ImportContactsCsvArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.import_contacts_csv(&args.csv_text))
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "contacts_export_csv" => Some(
+            async {
+                let args: ExportContactsCsvArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.export_contacts_csv(args.contact_ids.as_deref()))
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "contacts_list_stats" => Some(
+            async {
+                let args: ListContactStatsArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.list_contact_interaction_stats(args.account_ids.as_deref())
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "contacts_list_attachments" => Some(
+            async {
+                let args: ListCorrespondentAttachmentsArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.list_correspondent_attachments(
+                            &args.addresses,
+                            args.account_ids.as_deref(),
+                            args.limit,
+                        )
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "contacts_list_org_peers" => Some(
+            async {
+                let args: ListOrganizationPeersArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.list_organization_peers(
+                            &args.addresses,
+                            args.company.as_deref(),
+                            args.account_ids.as_deref(),
+                            args.exclude_contact_id.as_deref(),
+                            args.limit,
+                        )
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "contacts_email_context" => Some(
+            async {
+                let args: EmailContextArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.email_context_snapshot(
+                            &args.email_id,
+                            args.account_ids.as_deref(),
+                            args.focus_address.as_deref(),
+                        )
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "contacts_extract_signature" => Some(
+            async {
+                let args: ExtractContactSignatureArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.extract_contact_signature_offline(&args.addresses)
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "contacts_ai_extract_signature" => Some(
+            async {
+                let args: ExtractContactSignatureArgs = parse_args(payload)?;
+                to_json(
+                    ctx.assistant()?
+                        .extract_contact_signature(args.addresses)
+                        .await?,
                 )
             }
             .await,

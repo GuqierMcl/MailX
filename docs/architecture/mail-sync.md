@@ -35,7 +35,9 @@
 
 ## 已实现：按需正文
 
-- 打开缺少正文的邮件时，按账号路由建立只读正文会话并 EXAMINE 目录、核对 UIDVALIDITY，不改变已读标记。同账号正文请求仍由 `Semaphore(1)` 串行，健康会话在完成后最多空闲保留 30 秒；来源或账号 revision 不匹配、超时或连接不可用时丢弃。复用会话中已选中同一目录与代际时跳过重复 EXAMINE；空闲断连立即新建会话，不占用新连接的三次重试预算。
+- 打开缺少正文的邮件时，按账号路由建立只读正文会话并 EXAMINE 目录、核对 UIDVALIDITY，不改变已读标记。同账号正文请求仍由 `Semaphore(1)` 串行，健康会话在完成后最多空闲保留 5 分钟（从最近一次下载或预热起算）；来源或账号 revision 不匹配、超时或连接不可用时丢弃。复用会话中已选中同一目录与代际时跳过重复 EXAMINE；空闲断连立即新建会话，不占用新连接的三次重试预算。
+- 空闲会话由每账号唯一的维护任务照看：每 30 秒在持有该账号正文闸门时发一次 `NOOP`（单次上限 5 秒），既防止服务器与 NAT / 代理表把连接判为空闲而断开，也提前发现已断开的连接；失败、超时或连接不再干净即关闭，不重连。维护期间到达的下载等这一个往返后复用该连接。复用前若该连接超过 45 秒未应答（如睡眠唤醒、切网后保活未能按时进行），先发同样受 5 秒上限约束的 `NOOP` 探测，失败时直接新建会话且不计入重试次数，避免在静默断开的连接上等满正文 FETCH 预算。账号修改、删除与核心退出会同时取消维护任务并关闭空闲会话。
+- 预热：`emails_warm_body_session { emailId }` 只是提示，立即返回，从不下载正文、不改变已读状态。核心仅对 IMAP 账号、且该邮件仍需下载正文或同目录前后两封内有缺正文的邮件时，在后台按账号路由建连并 EXAMINE 该目录（建连与 EXAMINE 各受 10 秒上限），成功后作为空闲会话停放并交给维护任务；账号已有空闲会话、正在进行的下载或另一个预热时不做任何事。预热建连期间持有该账号正文闸门，期间到达的下载会等待并复用这条连接。桌面前端在指针停留在缺正文的列表行约 150 毫秒后，以及阅读区打开的邮件正文就绪后发出该提示。
 - 普通邮件直接用 `UID FETCH <uid> (UID BODY.PEEK[])` 下载完整 MIME。带附件且大小至少 96 KiB，或任何邮件大小至少 256 KiB 时，先读取 `BODYSTRUCTURE`；只有可延迟附件的编码体积合计至少 64 KiB，才合并抓取根头、正文和内联部件并把大附件写成内部占位（合成前先经 MIME 解析校验，异常立即回退完整原文）。被拒绝、语法不支持、嵌套 `MESSAGE/RFC822` / `MESSAGE/GLOBAL`、`MULTIPART/ENCRYPTED` / `MULTIPART/SIGNED` 与 PGP / S/MIME 加密签名载荷或可延迟附件不足阈值时，同一会话回退完整原文。用户显式触发重新拉取正文时始终拉取完整原文；按需缓存中的附件、OpenPGP 解密验签与 `.eml` 导出、转发和本地复制在需要完整原文时自动升级（升级失败时复用 `preserve_ready_cache` 保留已有可读局部缓存，已脱离远端的局部缓存拒绝导出或转发 0 字节占位附件），正文读取、内联图片与搜索无需等待大附件。前台与完整补齐下载期间通过 `CoreEvent::BodyDownloadProgress`（`mailx://body-download-progress`）节流推送字节进度与完成标记，后台预取保持静默。
 - 其他连接写回已读状态时，服务器可能在正文前后单独推送 FLAGS。下载连接跳过这类通知，继续等待目标 UID 的完整正文和匹配的成功响应。如果只收到标记通知就结束，保留可重试的协议错误。
 - 同一邮件的请求共享结果。来源、账号 revision、可选目录、UIDVALIDITY、present 与任务代际在开始、提交和读取时验证；账号修改会取消旧任务。网络、MIME 解析和 blob I/O 不持全局服务锁。
@@ -47,7 +49,7 @@
 - **全局时间窗口（`mail.offlineWindow`）**：可选 `off`（默认，仅打开时加载）、`days7`、`days30`、`days90`、`year1`、`all`；读取旧配置文件时，缺失 `offlineWindow` 且旧字段 `prefetchInboxBodies: true` 自动迁移为 `days30` 并清理旧字段。开启后，并入每账号同一串行离线队列，作用于所有支持按需正文的常规远端文件夹（**跳过**虚拟镜像目录、本地 / POP3 目录、已暂停同步目录，以及默认跳过 `junk` / `trash`），按 **收件箱 → 显式 `keep_offline` / 一次性下载 → 已发送 → 其余文件夹** 的优先级、每文件夹内按 `received_at DESC` 下载完整原文（`is_partial = 0`，受 `MAX_MESSAGE_BYTES` 100 MiB 保护，保留已读 / 星标与远程图片策略）。全局窗口命中的邮件保持 `body_retention = 'cache'`，不污染单夹 `keep_offline` 状态；窗口关闭时仅取消未被前台阅读合并（`flight.interruptible == true`）的 `window_only` 飞行任务。打开邮件时，若已有可复用的同目录 IMAP 连接且 `offlineWindow` 已开启，仍会顺手预取前后各两封未缓存邮件（`ReadMode::Neighbor`）。
 - **单夹显式离线保存与一次性离线下载**：本地偏好在 `folder_preferences.keep_offline` 中按文件夹保存（仅本机，不做 E2EE 同步）；只有 `origin = 'remote'`、可选且后端支持按需正文（IMAP / EWS / Microsoft Graph）的文件夹可启用，虚拟镜像目录与本地 / POP3 文件夹拒绝或本来即 `authoritative`、无需下载。设置 `sync_paused = 1` 的文件夹不做离线下载：队列显示暂停原因，恢复后台同步后继续。
 - 待下载清单不另建任务表，每次扫描都从数据库推导：`keep_offline = 1`（或一次性下载条目）的文件夹覆盖全部 `remote_state = 'present'`、`sync_link_state = 'linked'`、非永久失败且尚未完整固定的邮件（无时间截断）；仅命中全局 `offlineWindow` 的文件夹按 `received_at >= cutoff` 筛选，且任意完整正文（`body_state = 'ready'` 且 `is_partial = 0`）即算完成。重启、断网或崩溃后自动从本机状态续传；队列在无待下载邮件时退出，成功或部分成功的信头同步轮次、确实存下新邮件的历史回填轮次、以及前台把局部正文落盘后都会唤醒对应账号的离线队列；循环内用 `skipped_in_pass` 避免 `Skipped` 条目 150ms 空转。
-- 每账号一个串行离线队列，适度节拍并共享 `BodyManager` 的 `BodyFlights` 去重与 `IdleBodySession` 只读会话复用（复用期内通常每个文件夹只 EXAMINE 一次，空闲会话 30 秒后释放）。离线模式始终请求完整原文（`BODY.PEEK[]`，`is_partial = 1` 的局部缓存同样升级为完整原文）。永远不改变已读、星标等邮件状态。前台打开同一封邮件复用同一 flight（并清除 `interruptible`，保证取消/切换窗口不会打断前台阅读）；打开同账号另一封需要下载的邮件会抢占可中断的离线任务，离线队列随后重试被抢占的邮件。
+- 每账号一个串行离线队列，适度节拍并共享 `BodyManager` 的 `BodyFlights` 去重与 `IdleBodySession` 只读会话复用（复用期内通常每个文件夹只 EXAMINE 一次，空闲会话 5 分钟后释放）。离线模式始终请求完整原文（`BODY.PEEK[]`，`is_partial = 1` 的局部缓存同样升级为完整原文）。永远不改变已读、星标等邮件状态。前台打开同一封邮件复用同一 flight（并清除 `interruptible`，保证取消/切换窗口不会打断前台阅读）；打开同账号另一封需要下载的邮件会抢占可中断的离线任务，离线队列随后重试被抢占的邮件。
 - 显式 `keep_offline` / 一次性下载落盘后把 `body_retention` 置为 `pinned`（`authoritative` 永不改写；置为 `pinned` 前再次确认文件夹仍在离线队列中，避免并发清除缓存后又被迟到的提交重新固定）。失败沿用 `BodyFailureCode` 分类：`tooLarge` / `corrupt` / `stale` 为永久跳过，界面列出原因且不再重试；局部缓存升级失败时保留可读的局部缓存并记录受控的 `messages.offline_failure` 跳过原因。一次性下载即使已结束，只要存在永久失败就以仅展示（不入队）的状态保留该文件夹的完成情况与失败原因，直到用户再次发起、后续运行成功或清除缓存。`network` / `authentication` / `providerPolicy` / `protocol` / `storage` 为瞬时失败，暂停整个账号的离线队列，按退避重试（`authentication` / `providerPolicy` 等待重新登录、策略恢复或显式刷新）。
 - 关闭 `keep_offline` 或调小 `offlineWindow` 只停止后续下载，不删除已下载内容。`offline_storage_summary` 统计全部远端文件夹中 `body_state = 'ready'` 且 `body_retention IN ('pinned', 'cache')` 的正文（含局部缓存，不含 `authoritative`）。显式清除某文件夹或全部离线缓存时，只选取远端文件夹中确实持有 `message_bodies` 行、`body_state = 'ready'` 或 `offline_failure IS NOT NULL` 的 `'pinned'` / `'cache'` 行（绝不扫描无正文的 `missing` 信头行，也不触碰 `authoritative` 本地 / POP3 行），删除正文与附件索引行、`body_state` 恢复 `missing`，原 `raw_sha256` 记入 `blob_retirements` 由引用计数回收释放空间，并在同一事务内关闭 `keep_offline`；`folders_offline_clear_all` 会先在 `host-rpc` 中把 `mail.offlineWindow` 重置为 `off` 并同步通知前端与核心，避免清空后立即重新下载。
 - 进度通过节流的 `CoreEvent::OfflineDownload`（`mailx://offline-download`）按账号推送各文件夹的 `done / total / failed / bytes / phase / pauseReason / failureReasons / windowOnly` 及本批新缓存的 `cachedEmailIds`。仅因全局 `offlineWindow` 参与的文件夹在 `pending > 0` 时以 `windowOnly = true` 经单次分组 SQL 汇总出现、完成后自动省略，侧栏文件夹树忽略 `windowOnly = true`；主窗口右上角 `SyncTasksButton` 汇总历史信头回填与活跃/暂停的离线下载进度。`folders_offline_status` 返回同一形状快照，`folders_offline_estimate` 依据已同步信头的 `size` 估算下载量与磁盘剩余空间。
@@ -89,7 +91,7 @@
 已知限制：
 
 - 只监视 INBOX；其他文件夹仍靠轮询（前台 3 分钟）。
-- 正文连接不是常驻连接。按需正文最多保留一条 30 秒空闲会话；与其他任务同时运行时，每账号仍可能同时使用头部同步、正文、预览、写回和 IDLE 五条连接。QQ、163、139 等服务商的并发连接上限未验证，可能触发拒绝；拒绝会按上文停用该账号的 IDLE。
+- 正文连接不是常驻连接。按需正文每账号最多保留一条空闲会话，最近一次下载或预热后 5 分钟内保活，之后关闭；与其他任务同时运行时，每账号仍可能同时使用头部同步、正文、预览、写回和 IDLE 五条连接。QQ、163、139 等服务商的并发连接上限未验证，可能触发拒绝；拒绝会按上文停用该账号的 IDLE。
 - 代理或网关可能静默切断空闲 TCP，此时要等 10 分钟的重新 IDLE 或系统层面的超时才发现；睡眠检测与手动刷新能缓解。
 - 没有用户可见的开关，也没有界面上的 IDLE 状态。
 - 新邮件到达、睡眠唤醒、代理、切网及服务商连接限制的证据见[验证指引](../development/validation.md)。
@@ -150,8 +152,10 @@ UID 只在文件夹及其 `UIDVALIDITY` 世代内有效，不能拿序号或邮�
 - 用户删除后，核心在 `message_deletions` 写一行，邮件立即从所有列表、计数、搜索和详情中隐藏（`VISIBLE_MESSAGES` 过滤），不改 `remote_state`，因此撤销窗口内的头部同步不会让它重新出现。行在 `DELETE_UNDO_WINDOW`（5 秒）后到期；未开始前可整批撤销，邮件原样恢复。
 - 语义：不在“已删除”中且账号有可选的 Trash 角色文件夹 → 移到 Trash；已在 Trash 中，或账号没有 Trash → 永久删除，核心要求调用方声明用户已确认（否则 `confirmationRequired`），永久删除同样有撤销窗口。
 - 执行由每账号的写回任务承担：先推送已读 / 星标，再领取到期删除（领取后撤销返回 `alreadyDeleting`）。有尚未到期的删除时，写回任务按最早到期时间定时唤醒；应用退出时未执行的删除保留，重启后照常执行。
-- 服务器命令按来源文件夹与目标分组：有 `MOVE` 用 `UID MOVE`；否则在 `UIDPLUS` 下用 `UID COPY` + `UID STORE +FLAGS.SILENT (\Deleted)` + `UID EXPUNGE`；永久删除为 `\Deleted` + `UID EXPUNGE`。**从不发送普通 `EXPUNGE`**，它会连带删掉其他客户端标了 `\Deleted` 的邮件；能力不足时不碰服务器，邮件恢复显示并提示。
-- `SELECT` 后核对 UIDVALIDITY，不一致则不执行、恢复显示；Trash 文件夹消失、账号换了来源世代同样恢复。服务器拒绝按次计数，`MAX_DELETION_ATTEMPTS`（5）次后恢复显示；网络、认证失败不计次，邮件保持隐藏直到下次能连上。恢复的数量随 `CoreEvent::Deletions` 的 `givenBack` 推送，前端提示用户。
+- 服务器命令按来源文件夹与目标分组，每组再按 UID 分块（与 `UID STORE` 相同，每块最多 100 个 UID 且 UID 集合不超过约 800 字节），每块单独确认：有 `MOVE` 用 `UID MOVE`；否则在 `UIDPLUS` 下用 `UID COPY` + `UID STORE +FLAGS.SILENT (\Deleted)` + `UID EXPUNGE`；永久删除为 `\Deleted` + `UID EXPUNGE`。**从不发送普通 `EXPUNGE`**，它会连带删掉其他客户端标了 `\Deleted` 的邮件；能力不足时不碰服务器，邮件恢复显示并提示。
+- 移到 Trash 的 `UID COPY` 每封邮件**最多发送一次**，进度记在 `message_deletions.trash_copy`：发送前以 `synchronous=FULL` 记为“已发出”，服务器确认后记为“已落地”。已落地的行重试时只补发 `\Deleted` + `UID EXPUNGE`；已发出却没收到答复的行（超时、断线、退出或断电）可能已经在 Trash 里，下次写回时不打开文件夹、直接恢复显示并记入诊断日志，不再复制；服务器明确拒绝的 `COPY` 不改动 Trash（RFC 3501 6.4.7），记回“未发出”，可以再试。这样不会因重试在 Trash 中堆积重复副本。
+- `SELECT` 后核对 UIDVALIDITY，不一致则不执行、恢复显示；Trash 文件夹消失、账号换了来源世代同样恢复。服务器拒绝按次计数，`MAX_DELETION_ATTEMPTS`（5）次后恢复显示；命令已发出后连接中断（超时、断线）同样计一次，达到上限的行在下次领取时恢复显示。连不上服务器、认证失败等命令尚未发出的失败不计次，邮件保持隐藏直到下次能连上。恢复的数量随 `CoreEvent::Deletions` 的 `givenBack` 推送，前端提示用户。
+- IMAP 删除写回在诊断日志中记录 `imap_deletion_failure`（失败的命令：`select` / `uid_move` / `uid_copy` / `uid_store` / `uid_expunge`，结果类别如 `rejected` / `timeout` / `transport`，该命令携带的邮件数，其中重试最多一封的第几次尝试，以及服务器是否声明 `MOVE` / `UIDPLUS`）和 `imap_deletion_given_back`（未请求服务器就恢复显示的原因：能力不足、UIDVALIDITY 变化、此前复制未获答复，以及数量）。账号与轮次只用进程内不透明别名，不记录文件夹名、UID 或服务器原文。
 - 成功后源记录变为 `deleted` 墓碑并移出搜索索引，丢弃该邮件仍在排队的标记变更，并唤醒该账号的头部同步刷新 Trash 和计数。移到 Trash 的邮件在 Trash 中是新的本地记录（正文缓存不随之迁移）；不在 Trash 同步窗口内的旧邮件不会出现在 MailX 的 Trash 中。尚未使用 `COPYUID` 保留本地身份。
 - 已知竞态：若某轮头部同步在 MOVE 之前取得 UID 列表、在本地记为墓碑之后才写库，该邮件可能短暂重新出现，下一轮对账会再次移除。
 - 撤销窗口内被隐藏的未读邮件不计入未读数，期间服务器计数不覆盖本地值。

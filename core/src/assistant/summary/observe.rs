@@ -10,7 +10,7 @@
 use chrono::Duration;
 
 use super::{
-    MAX_SENDER_CHARS, clip,
+    MAX_SENDER_CHARS, MAX_SUBJECT_CHARS, clip,
     moment::{Moment, ago, weekday_name},
 };
 use crate::MailOverview;
@@ -41,6 +41,8 @@ const BUSIEST_LEAD: (u32, u32) = (3, 2);
 /// What the observations are computed from.
 pub(super) struct Inputs<'a> {
     pub overview: &'a MailOverview,
+    /// Accounts hidden from the assistant.
+    pub hidden: &'a [String],
     /// Some account is hidden from the assistant.
     pub any_hidden: bool,
     /// New mail since the user last looked, visible accounts only; `None`
@@ -54,8 +56,11 @@ pub(super) struct Inputs<'a> {
 /// The observations that hold, most interesting first, at most
 /// [`MAX_OBSERVATIONS`].
 pub(super) fn observe(inputs: &Inputs) -> Vec<String> {
-    let rules: [fn(&Inputs) -> Option<String>; 11] = [
+    let rules: [fn(&Inputs) -> Option<String>; 14] = [
         away,
+        awakened_snoozes,
+        pending_action_items,
+        awaiting_replies,
         busy_today,
         quiet,
         received_week,
@@ -72,6 +77,79 @@ pub(super) fn observe(inputs: &Inputs) -> Vec<String> {
         .filter_map(|rule| rule(inputs))
         .take(MAX_OBSERVATIONS)
         .collect()
+}
+
+fn visible(inputs: &Inputs, account_id: &str) -> bool {
+    !inputs.hidden.iter().any(|id| id == account_id)
+}
+
+fn awakened_snoozes(inputs: &Inputs) -> Option<String> {
+    let count = inputs
+        .overview
+        .snoozes
+        .as_ref()?
+        .awakened
+        .iter()
+        .filter(|mail| visible(inputs, &mail.account_id))
+        .count() as u32;
+    if count == 0 {
+        return None;
+    }
+    Some(format!(
+        "{} awakened and waiting for attention.",
+        plural(count, "snoozed reminder has", "snoozed reminders have")
+    ))
+}
+
+fn pending_action_items(inputs: &Inputs) -> Option<String> {
+    let items: Vec<_> = inputs
+        .overview
+        .action_items
+        .iter()
+        .filter(|entry| visible(inputs, &entry.email.account_id))
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    let count = items.len() as u32;
+    let first_title = clip(&items[0].item.title, MAX_SUBJECT_CHARS);
+    Some(format!(
+        "{} waiting from recent mail (starting with \"{}\").",
+        plural(
+            count,
+            "calendar event or task is",
+            "calendar events or tasks are"
+        ),
+        first_title,
+    ))
+}
+
+fn awaiting_replies(inputs: &Inputs) -> Option<String> {
+    let items: Vec<_> = inputs
+        .overview
+        .awaiting_replies
+        .iter()
+        .filter(|entry| visible(inputs, &entry.email.account_id))
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    let count = items.len() as u32;
+    let from = &items[0].email.from;
+    let sender = from
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&from.address);
+    Some(format!(
+        "{} awaiting a reply, including one from \"{}\".",
+        plural(
+            count,
+            "read personal message is",
+            "read personal messages are"
+        ),
+        clip(sender, MAX_SENDER_CHARS),
+    ))
 }
 
 fn plural(count: u32, one: &str, many: &str) -> String {
@@ -357,6 +435,9 @@ mod tests {
             verification_codes: vec![],
             code_candidates: vec![],
             recent_attachments: vec![],
+            snoozes: None,
+            action_items: vec![],
+            awaiting_replies: vec![],
             activity,
             generated_at: "2026-11-18T06:00:00.000Z".into(),
         }
@@ -388,8 +469,14 @@ mod tests {
         }
 
         fn run(&self) -> Vec<String> {
+            let hidden: Vec<String> = if self.any_hidden {
+                vec!["hidden".into()]
+            } else {
+                vec![]
+            };
             observe(&Inputs {
                 overview: &self.overview,
+                hidden: &hidden,
                 any_hidden: self.any_hidden,
                 new_total: self.new_total,
                 away: self.away,

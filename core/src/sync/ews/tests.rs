@@ -91,6 +91,8 @@ pub(crate) fn item(id: &str, now: DateTime<Utc>) -> EwsItem {
         sent_at: Some(now),
         is_read: false,
         is_flagged: false,
+        is_replied: false,
+        is_forwarded: false,
         size: 100,
         has_attachments: false,
         preview: None,

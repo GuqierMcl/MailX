@@ -501,6 +501,52 @@ impl Storage {
         Ok(effects)
     }
 
+    /// Marks or unmarks inbox messages as dismissed from the Now page's
+    /// "Awaiting reply" module (`message_reply_dismissals`, migration 0076).
+    pub(crate) fn set_reply_dismissed(
+        &mut self,
+        message_ids: &[String],
+        dismissed: bool,
+        now: &str,
+    ) -> Result<ArchiveEffects, AppError> {
+        if message_ids.is_empty() {
+            return Ok(ArchiveEffects::default());
+        }
+        let tx = self.db.transaction()?;
+        let mut effects = ArchiveEffects::default();
+        let mut keys = BTreeSet::new();
+        for id in message_ids {
+            if let Some((account_id, source_id, key)) = inbox_key(&tx, id)? {
+                keys.insert(ArchiveKey {
+                    account_id,
+                    source_id,
+                    key,
+                });
+            }
+        }
+        for key in &keys {
+            let changed = if dismissed {
+                tx.prepare_cached(
+                    "INSERT OR REPLACE INTO message_reply_dismissals
+                        (account_id, mailbox_source_id, archive_key, dismissed_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )?
+                .execute(params![key.account_id, key.source_id, key.key, now])?
+            } else {
+                tx.prepare_cached(
+                    "DELETE FROM message_reply_dismissals
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
+                )?
+                .execute(params![key.account_id, key.source_id, key.key])?
+            };
+            if changed > 0 {
+                super::archives::collect_effects(&tx, key, &mut effects)?;
+            }
+        }
+        tx.commit()?;
+        Ok(effects)
+    }
+
     pub(crate) fn next_snooze_due(&self) -> Result<Option<String>, AppError> {
         Ok(self
             .db

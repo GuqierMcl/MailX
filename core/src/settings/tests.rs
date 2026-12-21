@@ -845,7 +845,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "weekStartsOn": "monday"
                 },
                 "security": { "remoteImages": "ask", "senderAvatars": false, "trustedImageSenders": [], "trustedImageDomains": [] },
-                "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "accountOrder": [] },
+                "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "contactsListWidth": 320, "contextInspectorOpen": false, "accountOrder": [] },
                 "notifications": {
                     "enabled": true,
                     "showPreview": true,
@@ -952,6 +952,55 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
     );
     assert_eq!(restored.settings.appearance.interface_font_size, 18);
     assert_eq!(restored.settings.appearance.mail_font_size, 16);
+}
+
+#[test]
+fn contacts_layout_fields_validate_patch_and_clamp_on_load() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    // Out-of-range contacts_list_width is rejected on explicit patch.
+    let err = store
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                contacts_list_width: Some(100),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+
+    // Valid patch updates both contacts_list_width and context_inspector_open while preserving other fields.
+    let updated = store
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                contacts_list_width: Some(420),
+                context_inspector_open: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.settings.layout.contacts_list_width, 420);
+    assert!(updated.settings.layout.context_inspector_open);
+    assert_eq!(updated.settings.layout.list_width, 420);
+
+    // Corrupted on-disk value is clamped cleanly to [CONTACTS_LIST_WIDTH_MIN, CONTACTS_LIST_WIDTH_MAX].
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"layout":{"contactsListWidth":9999,"contextInspectorOpen":true}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        sanitized.settings.layout.contacts_list_width,
+        CONTACTS_LIST_WIDTH_MAX
+    );
+    assert!(sanitized.settings.layout.context_inspector_open);
 }
 
 #[test]
@@ -1940,6 +1989,31 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     let persisted: serde_json::Value =
         serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
     assert_eq!(persisted["settings"]["compose"]["openMode"], "inline");
+
+    let floating = ComposeSettings {
+        default_account_id: "account-1".into(),
+        undo_send_seconds: 20,
+        open_mode: ComposeOpenMode::Floating,
+        ..ComposeSettings::default()
+    };
+    let saved = store
+        .patch(SettingsPatch {
+            compose: Some(floating),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(saved.settings.compose.open_mode, ComposeOpenMode::Floating);
+    let reloaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        reloaded.settings.compose.open_mode,
+        ComposeOpenMode::Floating
+    );
+    let persisted: serde_json::Value =
+        serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
+    assert_eq!(persisted["settings"]["compose"]["openMode"], "floating");
 }
 
 #[test]
@@ -2007,12 +2081,13 @@ fn hand_edited_invalid_compose_values_fall_back_to_defaults() {
 
 #[test]
 fn compose_open_mode_rejects_unknown_input_and_repairs_hand_edited_files() {
-    // Client input: only the two modes, reported as `compose.openMode`.
+    // Client input: only the three modes, reported as `compose.openMode`.
     let directory = TempDir::new().unwrap();
     let store = SettingsStore::open(directory.path()).unwrap();
     for value in [
         serde_json::json!("tab"),
         serde_json::json!("Window"),
+        serde_json::json!("Floating"),
         serde_json::json!(""),
         serde_json::json!(1),
         serde_json::json!(null),
@@ -2041,6 +2116,7 @@ fn compose_open_mode_rejects_unknown_input_and_repairs_hand_edited_files() {
     // Stored files: unknown values fall back to a window, the rest is kept.
     for (value, expected) in [
         (serde_json::json!("inline"), ComposeOpenMode::Inline),
+        (serde_json::json!("floating"), ComposeOpenMode::Floating),
         (serde_json::json!("window"), ComposeOpenMode::Window),
         (serde_json::json!("sheet"), ComposeOpenMode::Window),
         (serde_json::json!(7), ComposeOpenMode::Window),

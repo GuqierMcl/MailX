@@ -151,6 +151,8 @@ struct LogLineView<'a> {
     #[serde(borrow)]
     outcome: Option<&'a str>,
     #[serde(borrow)]
+    reason: Option<&'a str>,
+    #[serde(borrow)]
     failure: Option<&'a str>,
 }
 
@@ -229,12 +231,46 @@ fn is_known_imap_command(verb: &str) -> bool {
             | "UID STORE"
             | "UID COPY"
             | "UID MOVE"
+            | "UID EXPUNGE"
             | "APPEND"
             | "CAPABILITY"
             | "NOOP"
             | "IDLE"
             | "LOGIN"
             | "LOGOUT"
+    )
+}
+
+fn deletion_command_label(command: &str) -> Option<&'static str> {
+    match command {
+        "select" => Some("SELECT"),
+        "uid_move" => Some("UID MOVE"),
+        "uid_copy" => Some("UID COPY"),
+        "uid_store" => Some("UID STORE"),
+        "uid_expunge" => Some("UID EXPUNGE"),
+        _ => None,
+    }
+}
+
+fn is_known_imap_outcome(outcome: &str) -> bool {
+    matches!(
+        outcome,
+        "timeout"
+            | "transport"
+            | "authentication"
+            | "policy"
+            | "unsupported"
+            | "protocol"
+            | "rejected"
+            | "mailbox"
+            | "too_large"
+    )
+}
+
+fn is_known_deletion_give_back(reason: &str) -> bool {
+    matches!(
+        reason,
+        "unsupported" | "uid_validity_changed" | "copy_unconfirmed"
     )
 }
 
@@ -275,6 +311,20 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
             }
             owned(record.failure)
         }
+        "imap_deletion_failure" => {
+            let outcome = record.outcome.filter(|value| is_known_imap_outcome(value));
+            let command = record.command.and_then(deletion_command_label);
+            match (outcome, command) {
+                (Some(outcome), Some(command)) => Some(format!("{outcome} · {command}")),
+                (Some(outcome), None) => Some(outcome.to_owned()),
+                (None, Some(command)) => Some(command.to_owned()),
+                (None, None) => None,
+            }
+        }
+        "imap_deletion_given_back" => record
+            .reason
+            .filter(|value| is_known_deletion_give_back(value))
+            .map(str::to_owned),
         _ => return None,
     };
     Some(detail)

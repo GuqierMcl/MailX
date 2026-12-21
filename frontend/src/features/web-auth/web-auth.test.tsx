@@ -106,7 +106,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
     expect(getActiveCsrfToken()).toBeNull()
   })
 
-  it('renders initial local admin setup flow, displays one-time TOTP + recovery codes, and enters workbench', async () => {
+  it('renders unified 2-step local admin setup flow with QR + live TOTP check + recovery codes and enters workbench', async () => {
     const fetchMock = vi.fn<typeof fetch>()
     fetchMock.mockResolvedValueOnce(
       new Response(
@@ -119,7 +119,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
             localEnabled: true,
             setupRequired: true,
             ...instanceSecurity,
-            bodyOrigin: 'https://mail-body.example.com',
+            bodyOrigin: '',
             csrfToken: null,
             user: null,
           },
@@ -132,8 +132,21 @@ describe('HttpMailxClient and WebAuthGate', () => {
         JSON.stringify({
           ok: true,
           data: {
+            prepareToken: 'prep-tok-1',
             totpSecret: 'JBSWY3DPEHPK3PXP',
-            otpauthUri: 'otpauth://totp/MailX:admin@example.com?secret=JBSWY3DPEHPK3PXP',
+            otpauthUri: 'otpauth://totp/MailX:admin@example.com?secret=JBSWY3DPEHPK3PXP&issuer=MailX',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            totpSecret: 'JBSWY3DPEHPK3PXP',
+            otpauthUri: 'otpauth://totp/MailX:admin@example.com?secret=JBSWY3DPEHPK3PXP&issuer=MailX',
             recoveryCodes: ['AAAA-1111', 'BBBB-2222'],
             session: {
               authenticated: true,
@@ -142,7 +155,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
               localEnabled: true,
               setupRequired: false,
               ...instanceSecurity,
-              bodyOrigin: 'https://mail-body.example.com',
+              bodyOrigin: '',
               csrfToken: 'csrf-after-setup',
               user: {
                 id: 'admin-1',
@@ -170,15 +183,32 @@ describe('HttpMailxClient and WebAuthGate', () => {
     await userEvent.type(screen.getByPlaceholderText(/Setup Token/i), 'setup-secret-token')
     await userEvent.type(screen.getByPlaceholderText(/邮箱|Email/i), 'admin@example.com')
     await userEvent.type(screen.getByPlaceholderText(/密码|Password/i), 'StrongPass!123')
-    await userEvent.click(screen.getByRole('button', { name: /初始化管理员|Create admin/i }))
+    await userEvent.click(screen.getByRole('button', { name: /下一步：绑定两步验证|Next: Set up 2FA/i }))
 
     expect(await screen.findByText('JBSWY3DPEHPK3PXP')).toBeInTheDocument()
-    expect(screen.getByText('AAAA-1111')).toBeInTheDocument()
+    expect(screen.getByTestId('totp-qr-code')).toBeInTheDocument()
+    await userEvent.type(screen.getByPlaceholderText(/123456/), '654321')
+    await userEvent.click(screen.getByRole('button', { name: /验证并创建管理员|Verify & create admin/i }))
 
-    await userEvent.click(screen.getByRole('button', { name: /进入 MailX|continue to MailX/i }))
+    expect(await screen.findByText('AAAA-1111')).toBeInTheDocument()
+    const continueBtn = screen.getByRole('button', { name: /继续：连接我的邮箱|Continue: Connect mailboxes/i })
+    expect(continueBtn).toBeDisabled()
+
+    await userEvent.click(screen.getByRole('checkbox'))
+    expect(continueBtn).toBeEnabled()
+    await userEvent.click(continueBtn)
+
     await waitFor(() => {
       expect(screen.getByTestId('authed-user')).toHaveTextContent('admin@example.com')
     })
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/auth/local/setup/prepare',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/auth/local/setup/complete',
+      expect.objectContaining({ method: 'POST' }),
+    )
   })
 
   it('displays configured oidcProviderName in WebAccountButton and falls back safely', async () => {

@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:tools="http://schemas.android.com/tools">
+  <application
+    android:networkSecurityConfig="@xml/mailx_debug_network_security_config"
+    tools:replace="android:networkSecurityConfig" />
+</manifest>

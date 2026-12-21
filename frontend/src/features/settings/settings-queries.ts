@@ -7,6 +7,8 @@ import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/d
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 import { DEFAULT_APPEARANCE, applyAppearance, cacheAppearance, clearLegacyTheme, legacyTheme } from '@/lib/appearance'
+import { consumePreauthTheme } from '@/features/web-auth/preauth-preferences'
+import { transport } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { settingsKeys } from '@/lib/query-client'
 import { acceptSettingsSnapshot, beginSettingsEdit, committedSettings, finishSettingsEdit, latestSettingsSnapshot, settingsSession } from '@/lib/settings-cache'
@@ -206,7 +208,19 @@ export function AppearanceSync({ client, importLegacy = true }: { client: MailxC
 
   useEffect(() => {
     // Only the main window may write settings; a composer window just follows them.
-    if (!importLegacy || !data || data.stored) return
+    if (!importLegacy || !data) return
+    if (transport === 'http') {
+      const preauthTheme = consumePreauthTheme()
+      if (preauthTheme && data.settings.appearance.theme !== preauthTheme) {
+        clearLegacyTheme()
+        const next = { ...data.settings.appearance, theme: preauthTheme }
+        applyAppearance(next)
+        cacheAppearance(next)
+        mutate({ theme: preauthTheme })
+        return
+      }
+    }
+    if (data.stored) return
     const theme = legacyTheme()
     if (theme) mutate({ ...data.settings.appearance, theme }, { onSuccess: clearLegacyTheme })
   }, [data, mutate, importLegacy])

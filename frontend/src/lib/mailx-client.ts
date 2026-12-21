@@ -23,6 +23,7 @@ import type {
   ActionItemStatus,
   AiCatalog,
   AiConsent,
+  AiContactSignatureResult,
   AssistantEvent,
   AssistantPurpose,
   CachedEmailActionItems,
@@ -157,9 +158,17 @@ import type {
   Contact,
   ContactAggregation,
   ContactGroup,
+  ContactInteractionStats,
   ContactSenderPreview,
   ContactSuggestion,
   CollectedContact,
+  CorrespondentAttachmentsPage,
+  CsvExportResult,
+  CsvImportResult,
+  EmailContextSnapshot,
+  ExtractedContactProfile,
+  MergeContactsInput,
+  OrganizationPeer,
   UpsertContactGroupInput,
   UpsertContactInput,
   VcardExportResult,
@@ -517,6 +526,40 @@ export interface MailxClient {
   exportContactsVcard(contactIds?: string[]): Promise<VcardExportResult>
   /** Desktop-only: saves contacts directly as a `.vcf` file through the OS save dialog. */
   saveContactsVcardFile?: (contactIds?: string[]) => Promise<{ status: LocalSaveOutcome; count: number }>
+  /** Merges one or more duplicate source contacts into a target contact. */
+  mergeContacts(request: MergeContactsInput): Promise<Contact>
+  /** Imports RFC 4180 UTF-8 CSV contacts into the local address book. */
+  importContactsCsv(csvText: string): Promise<CsvImportResult>
+  /** Exports all (or selected) contacts as UTF-8 CSV with BOM. */
+  exportContactsCsv(contactIds?: string[]): Promise<CsvExportResult>
+  /** Desktop-only: saves contacts directly as a `.csv` file through the OS save dialog. */
+  saveContactsCsvFile?: (contactIds?: string[]) => Promise<{ status: LocalSaveOutcome; count: number }>
+  /** Aggregated sent/received/last-interaction stats per correspondent address. */
+  listContactStats(accountIds?: string[] | null): Promise<ContactInteractionStats[]>
+  /** Cached non-inline attachments exchanged bidirectionally with the given addresses. */
+  listCorrespondentAttachments(options: {
+    addresses: string[]
+    accountIds?: string[] | null
+    limit?: number
+  }): Promise<CorrespondentAttachmentsPage>
+  /** Saved or frequently contacted peers sharing the same company or corporate domain. */
+  listOrganizationPeers(options: {
+    addresses: string[]
+    company?: string | null
+    accountIds?: string[] | null
+    excludeContactId?: string | null
+    limit?: number
+  }): Promise<OrganizationPeer[]>
+  /** Anchor-email Context Inspector snapshot (#379). */
+  getEmailContext(options: {
+    emailId: string
+    accountIds?: string[] | null
+    focusAddress?: string | null
+  }): Promise<EmailContextSnapshot>
+  /** Pure offline heuristic extraction of signature fields from recent cached inbound mail. */
+  extractContactSignature(addresses: string[]): Promise<ExtractedContactProfile>
+  /** Manual AI extraction of signature fields from recent permitted inbound mail. */
+  extractContactSignatureAi(addresses: string[]): Promise<AiContactSignatureResult>
   /** Updates only the compose auto-save-contacts preference fields (safe for composer windows). */
   setContactAutoSavePreference(options: {
     autoSaveContacts?: boolean
@@ -565,6 +608,7 @@ export interface MailxClient {
   undoSnooze(undoToken: string): Promise<void>
   /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
   acknowledgeSnooze(emailIds: string[]): Promise<void>
+  setReplyDismissed(emailIds: string[], dismissed: boolean): Promise<void>
   /** Fires when one or more snoozed emails reach their reminder time. */
   onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */
@@ -674,6 +718,13 @@ export interface MailxClient {
    * preview are ignored.
    */
   requestPreviews(emailIds: string[]): Promise<void>
+  /**
+   * Hints that this message's body, or one next to it, is likely to be opened
+   * soon, so the core may open the mail connection ahead of time. Returns at
+   * once and downloads nothing; the core decides whether a connection is
+   * needed and ignores ids it cannot use.
+   */
+  warmBodySession(emailId: string): Promise<void>
   onEmailPreviews(listener: (previews: EmailPreviews) => void): () => void
   /** Throttled byte progress of an active foreground or full body download. */
   onBodyDownloadProgress?(listener: (progress: BodyDownloadProgress) => void): () => void
@@ -1133,6 +1184,7 @@ export function createDesktopClient(): MailxClient {
     exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
     exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
     saveContactsVcardFile: (contactIds) => call<{ status: LocalSaveOutcome; count: number }>('contacts_save_vcard_file', contactIds ? { contactIds } : {}),
+    saveContactsCsvFile: (contactIds) => call<{ status: LocalSaveOutcome; count: number }>('contacts_save_csv_file', contactIds ? { contactIds } : {}),
     copyVerificationCode: (emailId, recognitionId) => call<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId }),
     undoVerificationCodeDelete: (batchId) => call<void>('emails_undo_verification_code_delete', { batchId }),
     saveAttachmentArchive: (emailId, attachmentIds, options) =>

@@ -39,6 +39,10 @@ const FORBIDDEN_DESKTOP_ONLY_HOST_PREFIXES = ["server/src/", "mobile-ffi/src/"];
 /**
  * Desktop-only shell/OS RPC commands that must never be stubbed or handled as
  * RPC match arms in `server/src/` or `mobile-ffi/src/`.
+ *
+ * `updater_get_state` and `updater_check` are intentionally absent: the server
+ * implements them as a real notify-only (`canInstall: false`) update notice
+ * that never downloads or installs. Downloading and restarting stay desktop-only.
  */
 export const FORBIDDEN_DESKTOP_ONLY_RPC_COMMANDS = new Set([
   "autostart_get",
@@ -48,8 +52,6 @@ export const FORBIDDEN_DESKTOP_ONLY_RPC_COMMANDS = new Set([
   "window_get_chrome",
   "window_perform",
   "window_set_theme",
-  "updater_get_state",
-  "updater_check",
   "updater_download",
   "updater_restart",
   "mcp_agents",

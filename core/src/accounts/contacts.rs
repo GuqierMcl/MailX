@@ -6,11 +6,13 @@ use super::AccountService;
 use crate::{
     AppError,
     contacts::{
-        CollectedContact, Contact, ContactEmail, ContactGroup, ContactSource,
-        LOCAL_DEFAULT_BOOK_ID, MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS,
-        MAX_CONTACT_EMAILS, MAX_CONTACT_FIELD_CHARS, MAX_CONTACT_GROUP_NAME_CHARS,
-        MAX_CONTACT_NOTES_CHARS, UpsertContactGroupInput, UpsertContactInput, VcardExportResult,
-        VcardImportResult, vcard,
+        CollectedContact, Contact, ContactEmail, ContactGroup, ContactInteractionStats,
+        ContactSource, CorrespondentAttachmentsPage, CsvExportResult, CsvImportResult,
+        EmailContextSnapshot, ExtractedContactProfile, LOCAL_DEFAULT_BOOK_ID,
+        MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS, MAX_CONTACT_EMAILS,
+        MAX_CONTACT_FIELD_CHARS, MAX_CONTACT_GROUP_NAME_CHARS, MAX_CONTACT_NOTES_CHARS,
+        MAX_CORRESPONDENT_ADDRESSES, MergeContactsInput, OrganizationPeer, UpsertContactGroupInput,
+        UpsertContactInput, VcardExportResult, VcardImportResult, csv, signature_extract, vcard,
     },
     mail::{
         ContactAggregation, ContactSenderPreview, ContactSuggestion, MailAddress, MailCategory,
@@ -18,7 +20,7 @@ use crate::{
     },
     storage::{
         contacts::{CandidateFilter, ContactStats},
-        contacts_book::{ValidatedContactUpsert, ValidatedGroupUpsert},
+        contacts_book::{ValidatedContactUpsert, ValidatedGroupUpsert, ValidatedMergeContacts},
     },
 };
 
@@ -879,6 +881,207 @@ impl AccountService {
         let vcard_text = vcard::export_vcards(&contacts, &group_names, &extras);
         let count = u32::try_from(contacts.len()).unwrap_or(u32::MAX);
         Ok(VcardExportResult { vcard_text, count })
+    }
+
+    pub fn merge_contacts(
+        &mut self,
+        input: MergeContactsInput,
+    ) -> Result<(Contact, Vec<String>), AppError> {
+        let target_id = input.target_id.trim();
+        if target_id.is_empty() {
+            return Err(AppError::validation("targetId"));
+        }
+        if input.source_ids.is_empty() || input.source_ids.len() > 32 {
+            return Err(AppError::validation("sourceIds"));
+        }
+        let mut source_ids = Vec::with_capacity(input.source_ids.len());
+        let mut seen = HashSet::new();
+        for raw in &input.source_ids {
+            let sid = raw.trim();
+            if sid.is_empty() || sid == target_id || !seen.insert(sid.to_owned()) {
+                return Err(AppError::validation("sourceIds"));
+            }
+            source_ids.push(sid.to_owned());
+        }
+        let display_name = clean_required_field(
+            &input.display_name,
+            MAX_CONTACT_DISPLAY_NAME_CHARS,
+            "displayName",
+        )?;
+        let primary_address = match input.primary_address.as_deref().map(str::trim) {
+            Some(addr) if !addr.is_empty() => {
+                Some(normalize_exact_sender_address(addr, "primaryAddress")?)
+            }
+            _ => None,
+        };
+        let company = clean_optional_field(&input.company, MAX_CONTACT_FIELD_CHARS, "company")?;
+        let title = clean_optional_field(&input.title, MAX_CONTACT_FIELD_CHARS, "title")?;
+        let phone = clean_optional_field(&input.phone, MAX_CONTACT_FIELD_CHARS, "phone")?;
+        let notes = clean_notes_field(&input.notes, MAX_CONTACT_NOTES_CHARS, "notes")?;
+
+        self.storage.merge_contacts(ValidatedMergeContacts {
+            target_id: target_id.to_owned(),
+            source_ids,
+            display_name,
+            primary_address,
+            company,
+            title,
+            phone,
+            notes,
+            is_starred: input.is_starred,
+        })
+    }
+
+    pub fn import_contacts_csv(
+        &mut self,
+        csv_text: &str,
+    ) -> Result<(CsvImportResult, Vec<String>, Vec<String>), AppError> {
+        let parsed = csv::parse_csv_contacts(csv_text)?;
+        let (res, touched, groups) = self
+            .storage
+            .import_parsed_vcards(parsed.cards, parsed.skipped)?;
+        Ok((
+            CsvImportResult {
+                imported: res.imported,
+                updated: res.updated,
+                skipped: res.skipped,
+            },
+            touched,
+            groups,
+        ))
+    }
+
+    pub fn export_contacts_csv(
+        &self,
+        contact_ids: Option<&[String]>,
+    ) -> Result<CsvExportResult, AppError> {
+        let mut contacts = self.storage.list_contacts()?;
+        if let Some(ids) = contact_ids {
+            let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            contacts.retain(|c| wanted.contains(c.id.as_str()));
+        }
+        let groups = self.storage.list_contact_groups()?;
+        let group_names: HashMap<String, String> =
+            groups.into_iter().map(|g| (g.id, g.name)).collect();
+        let csv_text = csv::export_csv_contacts(&contacts, &group_names);
+        let count = u32::try_from(contacts.len()).unwrap_or(u32::MAX);
+        Ok(CsvExportResult { csv_text, count })
+    }
+
+    pub fn list_contact_interaction_stats(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<ContactInteractionStats>, AppError> {
+        self.storage.list_contact_interaction_stats(account_ids)
+    }
+
+    pub fn list_correspondent_attachments(
+        &self,
+        addresses: &[String],
+        account_ids: Option<&[String]>,
+        limit: Option<u32>,
+    ) -> Result<CorrespondentAttachmentsPage, AppError> {
+        if addresses.is_empty() || addresses.len() > MAX_CORRESPONDENT_ADDRESSES {
+            return Err(AppError::validation("addresses"));
+        }
+        let limit = limit.unwrap_or(40).clamp(1, 100);
+        let mut normalized = Vec::with_capacity(addresses.len());
+        for raw in addresses {
+            let addr = normalize_exact_sender_address(raw, "addresses")?;
+            if !normalized.contains(&addr) {
+                normalized.push(addr);
+            }
+        }
+        self.storage
+            .list_correspondent_attachments(&normalized, account_ids, limit)
+    }
+
+    pub fn list_organization_peers(
+        &self,
+        addresses: &[String],
+        company: Option<&str>,
+        account_ids: Option<&[String]>,
+        exclude_contact_id: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<OrganizationPeer>, AppError> {
+        if addresses.len() > MAX_CORRESPONDENT_ADDRESSES {
+            return Err(AppError::validation("addresses"));
+        }
+        let mut normalized = Vec::with_capacity(addresses.len());
+        for raw in addresses {
+            if let Ok(addr) = normalize_exact_sender_address(raw, "addresses")
+                && !normalized.contains(&addr)
+            {
+                normalized.push(addr);
+            }
+        }
+        let limit = limit.unwrap_or(8).clamp(1, 32) as usize;
+        self.storage.list_organization_peers(
+            &normalized,
+            company,
+            account_ids,
+            exclude_contact_id,
+            limit,
+        )
+    }
+
+    pub fn email_context_snapshot(
+        &self,
+        email_id: &str,
+        account_ids: Option<&[String]>,
+        focus_address: Option<&str>,
+    ) -> Result<EmailContextSnapshot, AppError> {
+        let email_id = email_id.trim();
+        if email_id.is_empty() {
+            return Err(AppError::validation("emailId"));
+        }
+        let focus = match focus_address.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(addr) => Some(normalize_exact_sender_address(addr, "focusAddress")?),
+            None => None,
+        };
+        self.storage
+            .email_context_snapshot(email_id, account_ids, focus.as_deref())
+    }
+
+    pub fn extract_contact_signature_offline(
+        &self,
+        addresses: &[String],
+    ) -> Result<ExtractedContactProfile, AppError> {
+        if addresses.is_empty() || addresses.len() > MAX_CONTACT_EMAILS {
+            return Err(AppError::validation("addresses"));
+        }
+        let mut normalized = Vec::with_capacity(addresses.len());
+        for raw in addresses {
+            let addr = normalize_exact_sender_address(raw, "addresses")?;
+            if !normalized.contains(&addr) {
+                normalized.push(addr);
+            }
+        }
+        let bodies = self
+            .storage
+            .latest_inbound_plain_bodies(&normalized, None, 3)?;
+        for (email_id, received_at, plain_text) in bodies {
+            let extracted = signature_extract::extract_from_plain_text(
+                &plain_text,
+                Some(email_id),
+                Some(received_at),
+            );
+            if extracted.phone.is_some() || extracted.company.is_some() || extracted.title.is_some()
+            {
+                return Ok(extracted);
+            }
+        }
+        Ok(ExtractedContactProfile::default())
+    }
+
+    pub(crate) fn latest_inbound_plain_bodies(
+        &self,
+        addresses: &[String],
+        allowed_account_ids: Option<&[String]>,
+        limit: usize,
+    ) -> Result<Vec<(String, String, String)>, AppError> {
+        self.storage
+            .latest_inbound_plain_bodies(addresses, allowed_account_ids, limit)
     }
 
     /// Saves explicit UI-composed draft recipients into `local-default` when

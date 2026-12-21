@@ -458,6 +458,60 @@ fn a_folder_failure_names_the_command_that_broke() {
     );
 }
 
+#[test]
+fn deletion_diagnostic_events_surface_only_allowlisted_details() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let events = [
+        serde_json::json!({
+            "event": "imap_deletion_failure",
+            "timestamp": "2026-12-16T10:00:00.000Z",
+            "command": "uid_expunge",
+            "outcome": "rejected"
+        }),
+        serde_json::json!({
+            "event": "imap_deletion_failure",
+            "timestamp": "2026-12-16T10:00:01.000Z",
+            "command": "INBOX",
+            "outcome": "server text"
+        }),
+        serde_json::json!({
+            "event": "imap_deletion_given_back",
+            "timestamp": "2026-12-16T10:00:02.000Z",
+            "reason": "copy_unconfirmed"
+        }),
+        serde_json::json!({
+            "event": "imap_deletion_given_back",
+            "timestamp": "2026-12-16T10:00:03.000Z",
+            "reason": "raw server text"
+        }),
+    ];
+    let lines = events
+        .iter()
+        .map(|event| event.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(logs.join("diagnostics.jsonl"), format!("{lines}\n")).unwrap();
+
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(summary.error_count, 4);
+    let details: Vec<_> = summary
+        .recent_errors
+        .iter()
+        .map(|entry| (entry.event.as_str(), entry.detail.as_deref()))
+        .collect();
+    assert_eq!(
+        details,
+        vec![
+            ("imap_deletion_given_back", None),
+            ("imap_deletion_given_back", Some("copy_unconfirmed")),
+            ("imap_deletion_failure", None),
+            ("imap_deletion_failure", Some("rejected · UID EXPUNGE")),
+        ]
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn reading_logs_rejects_a_symlinked_log_directory() {

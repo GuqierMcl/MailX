@@ -7,9 +7,10 @@ Click **Compose** at the top of the sidebar — or click Reply, Reply all or For
 
 ## Where you write
 
-- New messages open in a separate compose window by default so you can look at other mail while writing.
-- Prefer to write inside the main window? Choose **Main window** under **Settings → Sending → Open composer in**.
-- Hold `Shift` while clicking **Compose** or a reply button to use the other option just once.
+- **New window** (Desktop default): opens in a separate compose window, handy for side-by-side reference or multi-monitor setups.
+- **Floating** (Web default, also available on Desktop): opens a non-modal floating card at the bottom-right of the main window that you can drag, resize, minimize into a compact bar, or expand to a larger centered editor while continuing to browse and copy from other emails. On Desktop, you can also pop it out into a separate window in one click.
+- **Reading pane**: composes inline inside the right-hand reading pane.
+- Change your preference anytime under **Settings → Sending → Open composer in**. Hold `Shift` while clicking **Compose**, a reply button, or **Continue editing** to switch once (Desktop: New window ↔ Floating, Reading pane → New window; Web: Floating ↔ Reading pane).
 
 ## Recipients, attachments and drafts
 
@@ -64,6 +65,7 @@ If the address you send from has a personal OpenPGP key (see [Settings](settings
 
 - **Outbox**: shows messages that are queued, scheduled to send later, failed or have an uncertain outcome.
 - A message that failed to send can be edited and sent again. If you no longer want to send it, choose **Delete**: the message and its draft are deleted together.
+- If a message keeps showing **Waiting to send** in a highlighted color, MailX can't confirm that mailbox's sign-in right now. Select the message to see why. If the sign-in has expired, choose **Sign in again** in account settings and the message continues sending on its own. You don't need to write it again.
 - If a message shows an **uncertain outcome**, the connection dropped at a critical moment and your server may already have accepted it. MailX will not resend it on its own — check with the recipient or your provider's webmail Sent folder before retrying manually.
 - **Sent**: right after sending, MailX shows a local copy. Once your provider's saved copy syncs back, MailX merges them automatically so you don't see duplicates.
 

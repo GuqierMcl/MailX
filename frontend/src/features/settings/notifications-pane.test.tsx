@@ -199,15 +199,16 @@ describe('notification settings', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('发送失败')
   })
 
-  it('offers no notification sample in a browser, which raises none of its own', async () => {
+  it('adapts notification controls for the Web host without desktop sound selectors', async () => {
     hostSupports.mockImplementation(() => false)
     try {
       const { dialog } = renderPane()
       await within(dialog).findByRole('switch', { name: '显示通知内容' })
+      expect(within(dialog).getByText('浏览器通知权限')).toBeInTheDocument()
+      expect(within(dialog).getByText('标签页未读提示')).toBeInTheDocument()
       expect(within(dialog).queryByRole('button', { name: '发送测试通知' })).not.toBeInTheDocument()
       expect(within(dialog).queryByRole('button', { name: '试听' })).not.toBeInTheDocument()
-      // The sound choice itself stays: it is what a desktop host would play later.
-      expect(within(dialog).getByRole('combobox', { name: '提示音' })).toBeInTheDocument()
+      expect(within(dialog).queryByRole('combobox', { name: '提示音' })).not.toBeInTheDocument()
       expect(within(dialog).getByRole('combobox', { name: '新邮件通知范围' })).toBeInTheDocument()
     } finally {
       hostSupports.mockImplementation(() => true)

@@ -5,6 +5,7 @@ import { ArrowRight01Icon, ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, 
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
 import { AutoUpdateRow, InstalledReleaseNotesButton, UpdateSourceRow, UpdateStatusRow } from '@/features/updater/about-updates'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { SETTINGS_CARD_CLASS, SettingsPage } from './settings-layout'
 
@@ -22,6 +23,7 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
 }) {
   const { t } = useTranslation('settings')
   const id = useId()
+  const inAppUpdate = supports('inAppUpdate')
 
   return (
     <SettingsPage>
@@ -31,18 +33,32 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
           <h3 className="text-2xl font-semibold tracking-tight">MailX</h3>
           <p className="mt-1 text-xs text-muted-foreground">{t('version')} <span className="select-text tabular-nums">{__APP_VERSION__}</span></p>
         </div>
-        <InstalledReleaseNotesButton />
+        {inAppUpdate && <InstalledReleaseNotesButton />}
       </div>
-      <section aria-labelledby={`${id}-updates`} className="flex flex-col gap-2">
-        <h3 id={`${id}-updates`} className="px-1 text-xs font-medium text-muted-foreground">{t('aboutPage.updates')}</h3>
-        <div className={`${SETTINGS_CARD_CLASS} px-4`}>
-          <FieldGroup className="settings-group-body gap-0">
-            <UpdateStatusRow client={client} />
-            <UpdateSourceRow client={client} />
-            <AutoUpdateRow client={client} />
-          </FieldGroup>
-        </div>
-      </section>
+      {inAppUpdate ? (
+        <section aria-labelledby={`${id}-updates`} className="flex flex-col gap-2">
+          <h3 id={`${id}-updates`} className="px-1 text-xs font-medium text-muted-foreground">{t('aboutPage.updates')}</h3>
+          <div className={`${SETTINGS_CARD_CLASS} px-4`}>
+            <FieldGroup className="settings-group-body gap-0">
+              <UpdateStatusRow client={client} />
+              <UpdateSourceRow client={client} />
+              <AutoUpdateRow client={client} />
+            </FieldGroup>
+          </div>
+        </section>
+      ) : (
+        <section aria-labelledby={`${id}-self-hosted`} className="flex flex-col gap-2">
+          <h3 id={`${id}-self-hosted`} className="px-1 text-xs font-medium text-muted-foreground">{t('webSelfHostedAboutTitle')}</h3>
+          <div className={`${SETTINGS_CARD_CLASS} px-4 py-3 text-xs leading-relaxed text-muted-foreground`}>
+            {t('webSelfHostedAboutHint')}
+          </div>
+          <div className={`${SETTINGS_CARD_CLASS} px-4`}>
+            <FieldGroup className="settings-group-body gap-0">
+              <UpdateStatusRow client={client} />
+            </FieldGroup>
+          </div>
+        </section>
+      )}
       <section aria-labelledby={`${id}-project`} className="flex flex-col gap-2">
         <h3 id={`${id}-project`} className="px-1 text-xs font-medium text-muted-foreground">{t('aboutPage.project')}</h3>
         <div className={`${SETTINGS_CARD_CLASS} px-2 py-1.5`}>

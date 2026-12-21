@@ -98,6 +98,7 @@ import { VerificationCodeBar } from './verification-code-bar'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, ReaderStatusBand } from './reader-card-parts'
 import { useSettings } from '@/features/settings/settings-queries'
+import { ResponseMarker } from './response-marker'
 
 /** Reading this close to the top with newest-on-top means new mail may move the view. */
 const NEW_MAIL_TOP_OFFSET = 120
@@ -922,6 +923,9 @@ function CollapsedRow({
       <SenderAvatar sender={resolvedSender} accountId={message.accountId} size="default" />
       <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
+      {!mine && !message.localOnly && (message.isReplied || message.isForwarded) && (
+        <ResponseMarker isReplied={message.isReplied} isForwarded={message.isForwarded} size="list" />
+      )}
       {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
       <time
         dateTime={message.receivedAt}
@@ -1268,6 +1272,7 @@ function ExpandedCard({
         }}
         setImageDetailsSlot={setImageDetailsSlot}
         hideAttachmentButton={attachmentPosition === 'top'}
+        compactResponse
         trailingActions={(
           <>
             <IconButton

@@ -1,0 +1,469 @@
+# Builds and publishes native multi-arch (`linux/amd64` + `linux/arm64`)
+# `ghcr.io/guqiermcl/mailx-server` container images AFTER a GitHub Release is
+# manually verified and published.
+#
+# Keeping container publishing in a standalone workflow (mirroring
+# `sync-cnb-release.yml`) preserves the release invariants from
+# `docs/development/release.md`:
+#   1. `release.yml` runs inside the privileged `release` environment holding
+#      Apple Developer ID and Tauri updater signing keys and only creates a
+#      Draft Release on tag push; draft tags never leak public GHCR images.
+#   2. `latest` and `X.Y` tags track GitHub's actual Latest non-prerelease
+#      Release (`releases/latest`). Promoting a Pre-release to a formal Release
+#      updates `:latest` and `:X.Y`, while demoting or withdrawing a bad release
+#      restores `:latest` to GitHub's current Latest tag (editing only the text
+#      of an existing Pre-release is ignored).
+name: Publish server container image
+
+on:
+  release:
+    types: [published, unpublished, deleted, released, prereleased, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build (e.g. v0.9.6)
+        required: true
+        type: string
+      push:
+        description: Push images to GHCR (leave false for a dry-run build and smoke test)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  # Keep skipped plain-text `edited` runs out of the per-tag lock so paired
+  # `published` + `released` events never overflow GitHub's single pending slot.
+  group: >-
+    ${{
+      (
+        github.event_name == 'release' &&
+        github.event.action == 'edited' &&
+        github.event.release.draft != true &&
+        github.event.changes.prerelease == null &&
+        github.event.changes.make_latest == null
+      ) && format('publish-server-image-skip-{0}', github.run_id)
+      || format('publish-server-image-{0}', github.event.release.tag_name || inputs.tag)
+    }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan server image action
+    if: >-
+      github.repository == 'GuqierMcl/MailX' &&
+      (
+        github.event_name == 'workflow_dispatch' ||
+        github.event.action == 'published' ||
+        github.event.action == 'unpublished' ||
+        github.event.action == 'deleted' ||
+        github.event.action == 'released' ||
+        github.event.action == 'prereleased' ||
+        (
+          github.event.action == 'edited' &&
+          (
+            github.event.release.draft == true ||
+            github.event.changes.prerelease != null ||
+            github.event.changes.make_latest != null
+          )
+        )
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+      packages: read
+    outputs:
+      mode: ${{ steps.decide.outputs.mode }}
+      tag: ${{ steps.decide.outputs.tag }}
+      version: ${{ steps.decide.outputs.version }}
+      revision: ${{ steps.decide.outputs.revision }}
+      push: ${{ steps.decide.outputs.push }}
+      make_latest: ${{ steps.decide.outputs.make_latest }}
+      restore_latest_tag: ${{ steps.decide.outputs.restore_latest_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry (read check)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_IS_DRAFT: ${{ github.event.release.draft || false }}
+          EVENT_IS_PRERELEASE: ${{ github.event.release.prerelease || false }}
+          CHANGED_PRERELEASE: ${{ github.event.changes.prerelease != null }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          INPUT_PUSH: ${{ inputs.push || false }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAG}" ]; then
+            echo "::error::No release tag provided."
+            exit 1
+          fi
+
+          github_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+
+          manifest_digest() {
+            local raw
+            raw=$({ docker buildx imagetools inspect "$1" --raw 2>/dev/null || true; })
+            if [ -n "$raw" ]; then
+              printf '%s' "$raw" | sha256sum | awk '{print $1}'
+            fi
+          }
+
+          # Withdrawal / demotion path: reverting a published release to Draft,
+          # demoting a formal release to Pre-release (`prereleased` or
+          # `changes.prerelease != null`), or deleting it never builds draft code;
+          # it only restores `:latest` (and `:X.Y`) to GitHub's current Latest tag
+          # when GHCR differs. Plain text edits on an existing Pre-release do not
+          # set `CHANGED_PRERELEASE` and stay a no-op.
+          if [ "$EVENT_NAME" = "release" ] && {
+            [ "$EVENT_ACTION" = "deleted" ] ||
+            [ "$EVENT_ACTION" = "unpublished" ] ||
+            [ "$EVENT_ACTION" = "prereleased" ] ||
+            [ "$EVENT_IS_DRAFT" = "true" ] ||
+            { [ "$EVENT_ACTION" = "edited" ] && [ "$CHANGED_PRERELEASE" = "true" ] && [ "$EVENT_IS_PRERELEASE" = "true" ]; };
+          }; then
+            mode="noop"
+            restore_tag=""
+            if [ -n "$github_latest" ] && [ "$github_latest" != "$TAG" ]; then
+              target_digest=$(manifest_digest "ghcr.io/guqiermcl/mailx-server:${github_latest#v}")
+              latest_digest=$(manifest_digest "ghcr.io/guqiermcl/mailx-server:latest")
+              if [ -n "$target_digest" ] && [ "$target_digest" != "$latest_digest" ]; then
+                mode="restore-latest"
+                restore_tag="$github_latest"
+              fi
+            fi
+            {
+              echo "mode=$mode"
+              echo "tag=$TAG"
+              echo "version=${TAG#v}"
+              echo "revision="
+              echo "push=false"
+              echo "make_latest=false"
+              echo "restore_latest_tag=$restore_tag"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git fetch origin main "refs/tags/${TAG}:refs/tags/${TAG}"
+          git checkout --detach "refs/tags/${TAG}"
+          revision=$(git rev-parse HEAD)
+          bun scripts/check-version.mjs --release --tag "$TAG"
+          pkg_version="${TAG#v}"
+
+          should_push="false"
+          is_prerelease="true"
+          if [ "$EVENT_NAME" = "release" ]; then
+            should_push="true"
+          elif [ "$INPUT_PUSH" = "true" ]; then
+            should_push="true"
+          fi
+
+          if [ "$should_push" = "true" ]; then
+            # Match release.yml guardrails on manual push backfills: the tagged
+            # commit must point into main and have a green `CI result` on main.
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              if ! git merge-base --is-ancestor "$revision" origin/main; then
+                echo "::error::Tag $TAG ($revision) does not point into main."
+                exit 1
+              fi
+              conclusions=$(gh api "repos/$GITHUB_REPOSITORY/commits/$revision/check-runs?check_name=CI%20result&filter=all" \
+                --jq '[.check_runs[] | select(.app.slug == "github-actions") | (.conclusion // .status)] | join(" ")')
+              echo "CI result on $revision: ${conclusions:-none}"
+              case " $conclusions " in
+                *" success "*) ;;
+                *)
+                  echo "::error::CI on main has not passed for $TAG ($revision: ${conclusions:-no run})."
+                  exit 1
+                  ;;
+              esac
+            fi
+
+            release_json="$RUNNER_TEMP/release.json"
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --json tagName,isDraft,isPrerelease > "$release_json"
+            is_draft=$(bun -e 'console.log(Boolean(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).isDraft))' "$release_json")
+            if [ "$is_draft" = "true" ]; then
+              echo "::error::Release $TAG is still a draft; refusing to publish GHCR images before manual verification."
+              exit 1
+            fi
+            is_prerelease=$(bun -e 'console.log(Boolean(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).isPrerelease))' "$release_json")
+          fi
+
+          make_latest="false"
+          case "$pkg_version" in
+            *-*) ;;
+            *)
+              if [ "$should_push" = "true" ] && [ "$is_prerelease" = "false" ] && [ "$TAG" = "$github_latest" ]; then
+                make_latest="true"
+              fi
+              ;;
+          esac
+
+          # Fast-path for paired `published` + `released` events (in either queue
+          # order) and Pre-release -> formal Release promotion: if `:<version>` is
+          # already published on GHCR, avoid a duplicate multi-arch Rust rebuild
+          # and only promote `:X.Y`/`:latest` when `:latest` does not already point
+          # to `:<version>`'s manifest digest. Manual `workflow_dispatch` runs keep
+          # `mode=build` so maintainers can dry-run or backfill explicitly.
+          mode="build"
+          if [ "$EVENT_NAME" = "release" ]; then
+            ver_digest=$(manifest_digest "ghcr.io/guqiermcl/mailx-server:${pkg_version}")
+            if [ -n "$ver_digest" ]; then
+              latest_digest=$(manifest_digest "ghcr.io/guqiermcl/mailx-server:latest")
+              if [ "$make_latest" = "true" ] && [ "$ver_digest" != "$latest_digest" ]; then
+                mode="promote-latest"
+              else
+                mode="noop"
+              fi
+            fi
+          fi
+
+          {
+            echo "mode=$mode"
+            echo "tag=$TAG"
+            echo "version=$pkg_version"
+            echo "revision=$revision"
+            echo "push=$should_push"
+            echo "make_latest=$make_latest"
+            echo "restore_latest_tag="
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build server image (${{ matrix.slug }})
+    needs: plan
+    if: needs.plan.outputs.mode == 'build'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { platform: linux/amd64, slug: amd64, os: ubuntu-24.04 }
+          - { platform: linux/arm64, slug: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Build server Docker image for native verification
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: mailx-server:verify
+          # Ephemeral runner-local disk cache only (never touches the shared 10 GB
+          # GitHub Actions cache pool) so the post-smoke digest push reuses layers.
+          cache-to: type=local,dest=${{ runner.temp }}/buildx-cache,mode=max
+          labels: |
+            org.opencontainers.image.title=MailX Server
+            org.opencontainers.image.description=Self-hosted multi-user MailX web server and remote MCP host
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.plan.outputs.revision }}
+            org.opencontainers.image.licenses=Apache-2.0
+      - name: Smoke-check zero-config startup and HTTP healthcheck before push
+        run: |
+          set -euo pipefail
+          help_out="$(docker run --rm mailx-server:verify --help 2>&1)"
+          case "$help_out" in
+            *"Usage:"*"mailx-server"*) ;;
+            *)
+              printf '%s\n' "$help_out" >&2
+              echo "::error::Unexpected --help output from mailx-server:verify."
+              exit 1
+              ;;
+          esac
+          cid="$(docker run -d -p 127.0.0.1:18080:8080 mailx-server:verify)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          ok=0
+          for _ in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || echo false)" != "true" ]; then
+              docker logs "$cid" >&2 || true
+              echo "::error::mailx-server container exited unexpectedly during zero-config smoke check."
+              exit 1
+            fi
+            if docker exec "$cid" /app/mailx-server healthcheck >/dev/null 2>&1; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ok" -ne 1 ]; then
+            docker logs "$cid" >&2 || true
+            echo "::error::mailx-server failed healthcheck within 30s."
+            exit 1
+          fi
+          key_stat="$(docker exec "$cid" stat -c '%u:%g %a' /data/auth/master.key)"
+          if [ "$key_stat" != "10001:10001 600" ]; then
+            docker logs "$cid" >&2 || true
+            echo "::error::Expected /data/auth/master.key to have '10001:10001 600', got '$key_stat'."
+            exit 1
+          fi
+          logs="$(docker logs "$cid" 2>&1)"
+          case "$logs" in
+            *"One-time setup token: "*) ;;
+            *)
+              printf '%s\n' "$logs" >&2
+              echo "::error::Expected zero-config startup logs to include the one-time setup token banner."
+              exit 1
+              ;;
+          esac
+          session_json="$(curl -fsS http://127.0.0.1:18080/api/v1/auth/session)"
+          case "$session_json" in
+            *'"setupRequired":true'*) ;;
+            *)
+              printf '%s\n' "$session_json" >&2
+              echo "::error::Expected /api/v1/auth/session to report setupRequired=true."
+              exit 1
+              ;;
+          esac
+          index_html="$(curl -fsS http://127.0.0.1:18080/)"
+          case "${index_html,,}" in
+            *"<!doctype html"*) ;;
+            *)
+              printf '%.500s\n' "$index_html" >&2
+              echo "::error::Expected GET / to serve the frontend HTML entrypoint."
+              exit 1
+              ;;
+          esac
+      - name: Log in to GitHub Container Registry
+        if: needs.plan.outputs.push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push verified single-arch image by digest
+        id: push_digest
+        if: needs.plan.outputs.push == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          cache-from: type=local,src=${{ runner.temp }}/buildx-cache
+          labels: |
+            org.opencontainers.image.title=MailX Server
+            org.opencontainers.image.description=Self-hosted multi-user MailX web server and remote MCP host
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.plan.outputs.revision }}
+            org.opencontainers.image.licenses=Apache-2.0
+          outputs: type=image,name=ghcr.io/guqiermcl/mailx-server,push-by-digest=true,name-canonical=true,push=true
+      - name: Export image digest
+        if: needs.plan.outputs.push == 'true'
+        run: |
+          mkdir -p digests
+          digest="${{ steps.push_digest.outputs.digest }}"
+          test -n "$digest"
+          touch "digests/${digest#sha256:}"
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.push == 'true'
+        with:
+          name: server-image-digest-${{ matrix.slug }}
+          path: digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  manifest:
+    name: Publish multi-arch server manifest
+    needs: [plan, build]
+    if: needs.plan.outputs.mode == 'build' && needs.plan.outputs.push == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      MAKE_LATEST: ${{ needs.plan.outputs.make_latest }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: server-image-digest-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create and inspect multi-arch manifest list
+        run: |
+          set -euo pipefail
+          image="ghcr.io/guqiermcl/mailx-server"
+          tags=("-t" "${image}:${VERSION}" "-t" "${image}:v${VERSION}")
+          if [ "$MAKE_LATEST" = "true" ]; then
+            major_minor="${VERSION%.*}"
+            tags+=("-t" "${image}:${major_minor}" "-t" "${image}:latest")
+          fi
+          sources=()
+          for file in digests/*; do
+            sources+=("${image}@sha256:$(basename "$file")")
+          done
+          test "${#sources[@]}" -eq 2
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "${image}:${VERSION}"
+
+  update-latest-alias:
+    name: Sync latest server image alias
+    needs: plan
+    if: needs.plan.outputs.mode == 'promote-latest' || needs.plan.outputs.mode == 'restore-latest'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      MODE: ${{ needs.plan.outputs.mode }}
+      PROMOTE_VER: ${{ needs.plan.outputs.version }}
+      RESTORE_TAG: ${{ needs.plan.outputs.restore_latest_tag }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update latest and minor aliases on GHCR
+        run: |
+          set -euo pipefail
+          image="ghcr.io/guqiermcl/mailx-server"
+          if [ "$MODE" = "promote-latest" ]; then
+            target_ver="$PROMOTE_VER"
+          else
+            target_ver="${RESTORE_TAG#v}"
+          fi
+          if ! docker buildx imagetools inspect "${image}:${target_ver}" >/dev/null 2>&1; then
+            echo "::notice::${image}:${target_ver} is not published on GHCR yet; skipping latest alias update."
+            exit 0
+          fi
+          tags=("-t" "${image}:latest")
+          case "$target_ver" in
+            *-*) ;;
+            *) tags+=("-t" "${image}:${target_ver%.*}") ;;
+          esac
+          docker buildx imagetools create "${tags[@]}" "${image}:${target_ver}"
+          docker buildx imagetools inspect "${image}:latest"

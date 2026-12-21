@@ -45,7 +45,6 @@ const PREFETCH_NOTIFY_BATCH: usize = 4;
 const PREFETCH_SKIPPED_CAP: usize = 256;
 const MAX_BODY_FETCH_ATTEMPTS: u32 = 3;
 const LOCAL_REBUILD_CONCURRENCY: usize = 4;
-const BODY_SESSION_IDLE_TTL: Duration = Duration::from_secs(30);
 #[cfg(not(test))]
 const PREFETCH_PACE: Duration = Duration::from_millis(250);
 #[cfg(test)]
@@ -130,11 +129,46 @@ struct OfflineWorker {
     pause_reason: Option<crate::mail::OfflinePauseReason>,
 }
 
+/// How long a healthy IMAP body connection is kept and how it is looked after
+/// while parked. Kept with the flights so tests can shorten it.
+#[derive(Clone, Copy)]
+struct SessionTiming {
+    /// A parked connection closes this long after its last download or warm-up,
+    /// so opening the next message soon after reading one skips the new
+    /// connection, TLS handshake, login and EXAMINE.
+    idle_ttl: Duration,
+    /// A parked connection sends NOOP this often. That keeps servers and NAT or
+    /// proxy tables from dropping it and finds a dead one before it is needed.
+    keepalive: Duration,
+    /// Reusing a connection that has not answered for this long first sends
+    /// NOOP, so one that died silently (sleep, network change) costs a short
+    /// probe instead of a full body-fetch timeout.
+    probe_after: Duration,
+    /// Upper bound for one keep-alive or reuse NOOP.
+    probe_timeout: Duration,
+}
+
+impl Default for SessionTiming {
+    fn default() -> Self {
+        Self {
+            idle_ttl: Duration::from_secs(5 * 60),
+            keepalive: Duration::from_secs(30),
+            probe_after: Duration::from_secs(45),
+            probe_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Flights {
     messages: HashMap<String, Flight>,
     accounts: HashMap<String, Arc<Semaphore>>,
     idle_sessions: HashMap<String, IdleBodySession>,
+    /// The one task per account that warms up a body connection or keeps the
+    /// parked one alive. Only the registered task may park a connection, so
+    /// removing its entry (restart, retire, shutdown) also stops a late park.
+    session_tasks: HashMap<String, (Uuid, AbortHandle)>,
+    timing: SessionTiming,
     offline_window: OfflineWindow,
     offline_window_revision: u64,
     prefetch_accounts: HashMap<String, (Uuid, AbortHandle)>,
@@ -146,23 +180,53 @@ struct Flights {
     offline_one_shot_failures: HashMap<String, HashSet<String>>,
 }
 
+impl Flights {
+    fn owns_session_task(&self, account_id: &str, task: Uuid) -> bool {
+        self.session_tasks
+            .get(account_id)
+            .is_some_and(|(id, _)| *id == task)
+    }
+
+    fn release_session_task(&mut self, account_id: &str, task: Uuid) {
+        if self.owns_session_task(account_id, task) {
+            self.session_tasks.remove(account_id);
+        }
+    }
+
+    fn stop_session_task(&mut self, account_id: &str) {
+        if let Some((_, abort)) = self.session_tasks.remove(account_id) {
+            abort.abort();
+        }
+    }
+
+    fn account_gate(&mut self, account_id: &str) -> Arc<Semaphore> {
+        self.accounts
+            .entry(account_id.to_owned())
+            .or_insert_with(|| Arc::new(Semaphore::new(1)))
+            .clone()
+    }
+}
+
 struct IdleBodySession {
     mailbox_source_id: String,
     account_revision: u32,
     selected: Option<(String, u32)>,
+    /// The last download or warm-up; the idle lifetime counts from here.
     last_used: Instant,
+    /// The last time the server answered on this connection, NOOP included.
+    last_alive: Instant,
     session: imap::Session,
 }
 
 impl IdleBodySession {
-    fn matches_account(&self, identity: &BodyIdentity) -> bool {
+    fn matches_account(&self, identity: &BodyIdentity, ttl: Duration) -> bool {
         self.mailbox_source_id == identity.mailbox_source_id
             && self.account_revision == identity.account_revision
-            && self.last_used.elapsed() < BODY_SESSION_IDLE_TTL
+            && self.last_used.elapsed() < ttl
     }
 
-    fn selected_matches(&self, identity: &BodyIdentity) -> bool {
-        self.matches_account(identity)
+    fn selected_matches(&self, identity: &BodyIdentity, ttl: Duration) -> bool {
+        self.matches_account(identity, ttl)
             && self.selected.as_ref().is_some_and(|(folder, validity)| {
                 folder == &identity.remote_name && *validity == identity.uid_validity
             })
@@ -459,6 +523,9 @@ impl BodyManager {
     pub(crate) fn clear_sessions_for_bench(&self) {
         if let Ok(mut flights) = self.shared.flights.lock() {
             flights.idle_sessions.clear();
+            for (_, (_, abort)) in flights.session_tasks.drain() {
+                abort.abort();
+            }
         }
     }
 
@@ -892,7 +959,7 @@ impl BodyManager {
                 flights
                     .idle_sessions
                     .get(&identity.account_id)
-                    .is_some_and(|idle| idle.selected_matches(&identity))
+                    .is_some_and(|idle| idle.selected_matches(&identity, flights.timing.idle_ttl))
             }) {
                 manager.start_prefetch(identity.account_id, id, on_cached);
             }
@@ -1035,6 +1102,7 @@ impl BodyManager {
         flights.offline_one_shot.remove(account_id);
         flights.offline_one_shot_failures.remove(account_id);
         flights.idle_sessions.remove(account_id);
+        flights.stop_session_task(account_id);
         flights.prefetch_skipped.remove(account_id);
         let ids: Vec<_> = flights
             .messages
@@ -1084,6 +1152,7 @@ impl BodyManager {
         flights.offline_one_shot.remove(account_id);
         flights.offline_one_shot_failures.remove(account_id);
         flights.idle_sessions.remove(account_id);
+        flights.stop_session_task(account_id);
         flights.prefetch_skipped.remove(account_id);
         flights.messages.retain(|_, flight| {
             if flight.token.identity.account_id != account_id {
@@ -1108,6 +1177,10 @@ impl BodyManager {
             flights.idle_sessions.clear();
             flights.prefetch_skipped.clear();
             for (_, (_, abort)) in flights.prefetch_accounts.drain() {
+                abort.abort();
+                stopped.push(abort);
+            }
+            for (_, (_, abort)) in flights.session_tasks.drain() {
                 abort.abort();
                 stopped.push(abort);
             }
@@ -1197,11 +1270,12 @@ fn register(
         {
             return Err(AppError::new(ErrorCode::Conflict));
         }
+        let ttl = flights.timing.idle_ttl;
         if warm_only
             && !flights
                 .idle_sessions
                 .get(&identity.account_id)
-                .is_some_and(|idle| idle.selected_matches(&identity))
+                .is_some_and(|idle| idle.selected_matches(&identity, ttl))
         {
             return Ok(None);
         }
@@ -1441,11 +1515,7 @@ fn register(
     let gate = if run_cached.is_some() {
         shared.rebuild_gate.clone()
     } else {
-        flights
-            .accounts
-            .entry(identity.account_id.clone())
-            .or_insert_with(|| Arc::new(Semaphore::new(1)))
-            .clone()
+        flights.account_gate(&identity.account_id)
     };
     let token = Token {
         id: Uuid::new_v4(),
@@ -1970,25 +2040,47 @@ async fn fetch_imap_body(
 ) -> Result<Result<ImapBodyFetch, ImapError>, AppError> {
     let identity = &token.identity;
     let mut force_full = token.force_full;
-    let idle = {
+    let (idle, timing) = {
         let mut flights = shared.flights.lock().map_err(|_| internal())?;
+        let timing = flights.timing;
         if token.warm_only
             && !flights
                 .idle_sessions
                 .get(&identity.account_id)
-                .is_some_and(|idle| idle.selected_matches(identity))
+                .is_some_and(|idle| idle.selected_matches(identity, timing.idle_ttl))
         {
             return Ok(Ok(ImapBodyFetch::WarmSessionUnavailable));
         }
-        flights
+        // Taking the connection out also ends its keep-alive task.
+        let idle = flights
             .idle_sessions
             .remove(&identity.account_id)
-            .filter(|idle| idle.matches_account(identity) && idle.session.is_body_reusable())
+            .filter(|idle| {
+                idle.matches_account(identity, timing.idle_ttl) && idle.session.is_body_reusable()
+            });
+        (idle, timing)
     };
     let limit = if token.prefetch {
         PREFETCH_MAX_BYTES
     } else {
         MAX_MESSAGE_BYTES
+    };
+    // A connection that has not answered for a while may have died without
+    // notice (sleep, network change). A short NOOP finds out, instead of a body
+    // fetch waiting for its full timeout on a dead socket.
+    let idle = match idle {
+        Some(mut idle) if idle.last_alive.elapsed() >= timing.probe_after => {
+            let started = Instant::now();
+            let alive = idle
+                .session
+                .body_keepalive(timing.probe_timeout)
+                .await
+                .is_ok()
+                && idle.session.is_body_reusable();
+            metrics.connect += started.elapsed();
+            alive.then_some(idle)
+        }
+        idle => idle,
     };
     if let Some(mut idle) = idle {
         metrics.attempts += 1;
@@ -2047,6 +2139,7 @@ async fn fetch_imap_body(
                     account_revision: identity.account_revision,
                     selected: None,
                     last_used: Instant::now(),
+                    last_alive: Instant::now(),
                     session,
                 };
                 match fetch_selected(&mut idle, token, force_full, limit, metrics, progress).await {
@@ -2153,23 +2246,251 @@ fn cache_idle_session(shared: &Arc<Shared>, token: &Token, mut idle: IdleBodySes
     {
         return;
     }
-    idle.last_used = Instant::now();
-    let idle_since = idle.last_used;
+    let now = Instant::now();
+    idle.last_used = now;
+    idle.last_alive = now;
     let account = token.identity.account_id.clone();
     flights.idle_sessions.insert(account.clone(), idle);
-    let shared = Arc::downgrade(shared);
-    tokio::spawn(async move {
-        tokio::time::sleep(BODY_SESSION_IDLE_TTL).await;
-        if let Some(shared) = shared.upgrade()
-            && let Ok(mut flights) = shared.flights.lock()
-            && flights
-                .idle_sessions
-                .get(&account)
-                .is_some_and(|idle| idle.last_used == idle_since)
-        {
-            flights.idle_sessions.remove(&account);
+    // A fresh task looks after the newly parked connection; whatever task
+    // looked after an earlier one is stopped.
+    let task = Uuid::new_v4();
+    let job = tokio::spawn(keep_alive(Arc::downgrade(shared), account.clone(), task));
+    if let Some((_, previous)) = flights
+        .session_tasks
+        .insert(account, (task, job.abort_handle()))
+    {
+        previous.abort();
+    }
+}
+
+/// Looks after the account's parked body connection until it expires, dies or
+/// is taken by a download. Every `keepalive` it sends NOOP while holding the
+/// account's download gate, so a download that arrives meanwhile waits for one
+/// round trip and then reuses the connection instead of opening another.
+async fn keep_alive(shared: Weak<Shared>, account: String, task: Uuid) {
+    let mut gate_busy = false;
+    loop {
+        let wait = {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            let Ok(mut flights) = shared.flights.lock() else {
+                return;
+            };
+            if !flights.owns_session_task(&account, task) {
+                return;
+            }
+            let timing = flights.timing;
+            let Some(idle) = flights.idle_sessions.get(&account) else {
+                // A download took the connection; it parks a new one, if any,
+                // with a task of its own.
+                flights.release_session_task(&account, task);
+                return;
+            };
+            let used = idle.last_used.elapsed();
+            if used >= timing.idle_ttl {
+                flights.idle_sessions.remove(&account);
+                flights.release_session_task(&account, task);
+                return;
+            }
+            let due = timing.keepalive.saturating_sub(idle.last_alive.elapsed());
+            let due = if gate_busy {
+                due.max(timing.keepalive.min(Duration::from_secs(1)))
+            } else {
+                due
+            };
+            due.min(timing.idle_ttl - used)
+        };
+        gate_busy = false;
+        tokio::time::sleep(wait).await;
+        let taken = {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            let Ok(mut flights) = shared.flights.lock() else {
+                return;
+            };
+            if !flights.owns_session_task(&account, task) {
+                return;
+            }
+            let timing = flights.timing;
+            let Some(idle) = flights.idle_sessions.get(&account) else {
+                flights.release_session_task(&account, task);
+                return;
+            };
+            if idle.last_used.elapsed() >= timing.idle_ttl {
+                flights.idle_sessions.remove(&account);
+                flights.release_session_task(&account, task);
+                return;
+            }
+            if idle.last_alive.elapsed() < timing.keepalive {
+                None
+            } else if let Ok(permit) = flights.account_gate(&account).try_acquire_owned() {
+                flights
+                    .idle_sessions
+                    .remove(&account)
+                    .map(|idle| (idle, permit, timing.probe_timeout))
+            } else {
+                // A download is starting and will take the connection.
+                gate_busy = true;
+                None
+            }
+        };
+        let Some((mut idle, permit, limit)) = taken else {
+            continue;
+        };
+        let alive =
+            idle.session.body_keepalive(limit).await.is_ok() && idle.session.is_body_reusable();
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let Ok(mut flights) = shared.flights.lock() else {
+            return;
+        };
+        if !flights.owns_session_task(&account, task) {
+            return;
         }
-    });
+        if !alive || flights.idle_sessions.contains_key(&account) {
+            flights.release_session_task(&account, task);
+            return;
+        }
+        idle.last_alive = Instant::now();
+        flights.idle_sessions.insert(account.clone(), idle);
+        drop(flights);
+        drop(permit);
+    }
+}
+
+impl BodyManager {
+    /// Opens and parks an IMAP body connection ahead of a likely download: the
+    /// message itself still needs its body, or one next to it in its folder
+    /// does. Returns at once and never downloads anything. Does nothing when the
+    /// account already has a parked connection, a download or a warm-up, and
+    /// for accounts that do not read bodies over IMAP.
+    pub(crate) fn warm_session(&self, email_id: String) {
+        let shared = self.shared.clone();
+        let runtime = self.runtime.clone();
+        self.runtime.spawn_blocking(move || {
+            let _ = begin_warm(&shared, &runtime, &email_id);
+        });
+    }
+}
+
+fn begin_warm(shared: &Arc<Shared>, runtime: &Handle, id: &str) -> Outcome {
+    let service = shared.service.upgrade().ok_or_else(internal)?;
+    let service = crate::accounts::lock_service(&service);
+    let identity = service.body_identity(id)?;
+    if service.account_backend(&identity.account_id)? != MailBackend::ImapSmtp {
+        return Ok(());
+    }
+    let account = identity.account_id.clone();
+    let occupied = |flights: &Flights| {
+        flights.session_tasks.contains_key(&account)
+            || flights.idle_sessions.contains_key(&account)
+            || flights
+                .messages
+                .values()
+                .any(|flight| !flight.cached && flight.token.identity.account_id == account)
+    };
+    if occupied(&*shared.flights.lock().map_err(|_| internal())?) {
+        return Ok(());
+    }
+    if !service.body_can_fetch_remote(&identity)? && service.body_prefetch_neighbors(id)?.is_empty()
+    {
+        return Ok(());
+    }
+    let Ok(plan) = service.sync_plan(&account) else {
+        return Ok(());
+    };
+    let mut flights = shared.flights.lock().map_err(|_| internal())?;
+    if occupied(&flights) {
+        return Ok(());
+    }
+    let gate = flights.account_gate(&account);
+    let task = Uuid::new_v4();
+    let job = runtime.spawn(warm(Arc::downgrade(shared), identity, plan, gate, task));
+    flights
+        .session_tasks
+        .insert(account, (task, job.abort_handle()));
+    Ok(())
+}
+
+/// Connects and EXAMINEs the message's folder while holding the account's
+/// download gate, so a download that starts meanwhile waits and then reuses
+/// the connection. The connection is parked only while this task is still the
+/// registered one; it then stays to keep the connection alive.
+async fn warm(
+    shared: Weak<Shared>,
+    identity: BodyIdentity,
+    plan: crate::accounts::sync_plan::SyncPlan,
+    gate: Arc<Semaphore>,
+    task: Uuid,
+) {
+    let account = identity.account_id.clone();
+    let opened = match gate.try_acquire_owned() {
+        Ok(permit) => open_warm_session(&shared, &identity, &plan)
+            .await
+            .map(|idle| (idle, permit)),
+        Err(_) => None,
+    };
+    {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let Ok(mut flights) = shared.flights.lock() else {
+            return;
+        };
+        if !flights.owns_session_task(&account, task) {
+            return;
+        }
+        match opened {
+            Some((mut idle, permit)) if !flights.idle_sessions.contains_key(&account) => {
+                let now = Instant::now();
+                idle.last_used = now;
+                idle.last_alive = now;
+                flights.idle_sessions.insert(account.clone(), idle);
+                drop(flights);
+                drop(permit);
+            }
+            _ => {
+                flights.release_session_task(&account, task);
+                return;
+            }
+        }
+    }
+    keep_alive(shared, account, task).await;
+}
+
+async fn open_warm_session(
+    shared: &Weak<Shared>,
+    identity: &BodyIdentity,
+    plan: &crate::accounts::sync_plan::SyncPlan,
+) -> Option<IdleBodySession> {
+    let session = {
+        let shared = shared.upgrade()?;
+        tokio::time::timeout(PREFETCH_CONNECT_TIMEOUT, connect(&shared, plan))
+            .await
+            .ok()?
+            .ok()?
+    };
+    let now = Instant::now();
+    let mut idle = IdleBodySession {
+        mailbox_source_id: identity.mailbox_source_id.clone(),
+        account_revision: identity.account_revision,
+        selected: None,
+        last_used: now,
+        last_alive: now,
+        session,
+    };
+    let mailbox = tokio::time::timeout(
+        PREFETCH_FETCH_TIMEOUT,
+        idle.session.examine(&identity.remote_name),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    idle.selected = Some((identity.remote_name.clone(), mailbox.uid_validity));
+    idle.session.is_body_reusable().then_some(idle)
 }
 
 async fn fetch_ews(

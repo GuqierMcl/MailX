@@ -42,10 +42,13 @@ pub(crate) enum SendAdmission {
     NotRequired,
     /// This particular item can proceed independently of the account grant.
     Independent(String),
-    /// Resolve this plan's credential before claiming at this account revision.
+    /// Resolve this credential over this route before claiming at this
+    /// account revision. It is the one the account's own server submits with:
+    /// Microsoft Graph for a Graph account, SMTP for IMAP/POP3 accounts.
     Ready {
         revision: u32,
-        plan: crate::smtp::SmtpPlan,
+        credential: crate::auth::credential::ProtocolCredential,
+        route: crate::net::NetRoute,
     },
     /// Keep queued messages waiting with this outbox reason.
     Blocked(&'static str),
@@ -645,10 +648,27 @@ impl AccountService {
                 break;
             }
         }
-        match self.smtp_plan(id) {
-            Ok(plan) => Ok(SendAdmission::Ready {
+        // Check the grant the submission will actually use. Exhaustively match
+        // `MailBackend` so adding or changing a backend forces revisiting send
+        // admission instead of silently falling back to `smtp_plan`.
+        use crate::accounts::backend::MailBackend;
+        let submit = match account.connection.backend() {
+            MailBackend::Graph => self.graph_plan(id).and_then(|plan| {
+                plan.map(|plan| (plan.credential, plan.route))
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible).into())
+            }),
+            MailBackend::ImapSmtp | MailBackend::Pop3 => self
+                .smtp_plan(id)
+                .map(|plan| (plan.login.credential, plan.route)),
+            MailBackend::Ews | MailBackend::Local => {
+                Err(AppError::new(ErrorCode::Unsupported).into())
+            }
+        };
+        match submit {
+            Ok((credential, route)) => Ok(SendAdmission::Ready {
                 revision: account.revision,
-                plan,
+                credential,
+                route,
             }),
             // Missing, undecodable or no longer trusted grants never recover on
             // their own: the user must reauthorize the mailbox.
@@ -701,7 +721,7 @@ impl AccountService {
                         .is_none_or(|not_before| not_before <= now)
                     && uses_account_server(&identities, &overrides, &item.sender_email_address)
             })
-            .map(|item| Changed { item, draft: None })
+            .map(|item| Changed::plain(item, None))
             .collect())
     }
 
@@ -739,7 +759,7 @@ impl AccountService {
             .list_outbox(Some(account_id), false)?
             .into_iter()
             .filter(|item| resumed_ids.contains(&item.id))
-            .map(|item| Changed { item, draft: None })
+            .map(|item| Changed::plain(item, None))
             .collect())
     }
 

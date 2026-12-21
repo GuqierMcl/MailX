@@ -27,7 +27,7 @@ import { formatFullTime } from '@/features/mail/format'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
-import { copyErrorText, copyStatusText, errorSummary, recipientsPreview, STATE_LABELS } from './outbox-text'
+import { copyErrorText, copyStatusText, errorSummary, heldReason, recipientsPreview, STATE_LABELS } from './outbox-text'
 import { DraftBodyPreview } from './draft-body-preview'
 import { DraftAttachmentList } from './draft-attachment-list'
 import { openIntent, type OpenIntent } from './use-compose'
@@ -225,7 +225,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
   const undo = () => act.mutate({
     run: async () => {
       await client.cancelOutbox(item.id)
-      if (item.draftId) await client.openComposer(item.draftId)
+      if (item.draftId) onEdit(item.draftId)
     },
   })
   const editScheduled = (intent?: OpenIntent) => act.mutate({
@@ -243,7 +243,8 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
   const resolve = (resolution: 'markSent' | 'resend') => act.mutate({ run: () => client.resolveUnknown({ id: item.id, resolution, clientMutationId: crypto.randomUUID() }) })
   const previewDraft = draftId ? draft.data ?? null : null
   const showBodyPreview = Boolean(previewDraft && (previewDraft.bodyText.trim() || /<img\b/i.test(previewDraft.bodyHtml) || previewDraft.attachments.length > 0))
-  const statusLabel = isScheduled && !item.nextAttemptAt ? t('composer:state.scheduled') : STATE_LABELS[item.state]
+  const held = heldReason(item)
+  const statusLabel = isScheduled && !item.nextAttemptAt && !held ? t('composer:state.scheduled') : STATE_LABELS[item.state]
 
   const headerAndStatus = (
     <div className="flex flex-col gap-4 p-4">
@@ -270,16 +271,18 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
           <AlertTitle>
             {item.nextAttemptAt
               ? t('composer:detail.retryLater')
-              : isScheduled
+              : isScheduled && !held
                 ? t('composer:detail.scheduledTitle')
                 : t('composer:detail.waiting')}
           </AlertTitle>
           <AlertDescription className="select-text">
             {item.nextAttemptAt
               ? t('composer:detail.nextAttempt', { previous: error ? t('composer:detail.previousAttempt', { reason: errorSummary(error) }) : '', date: formatFullTime(item.nextAttemptAt) })
-              : isScheduled
-                ? t('composer:detail.scheduledDescription', { date: formatFullTime(item.scheduledAt!) })
-                : t('composer:detail.scheduledSend', { date: formatFullTime(item.notBefore) })}
+              : held
+                ? held
+                : isScheduled
+                  ? t('composer:detail.scheduledDescription', { date: formatFullTime(item.scheduledAt!) })
+                  : t('composer:detail.scheduledSend', { date: formatFullTime(item.notBefore) })}
           </AlertDescription>
         </Alert>
       )}
@@ -325,7 +328,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
             <IconButton label={t('composer:schedule.cancel')} disabled={act.isPending} onClick={cancelScheduled}>
               <HugeiconsIcon icon={Cancel01Icon} />
             </IconButton>
-            {!canRetry && (
+            {!canRetry && !held && (
               <IconButton label={t('composer:schedule.sendNow')} disabled={act.isPending} onClick={() => act.mutate({ run: () => client.sendOutboxNow(item.id), sendNow: true })}>
                 <HugeiconsIcon icon={SentIcon} />
               </IconButton>

@@ -31,6 +31,7 @@ import {
   Tag01Icon,
   UnfoldLessIcon,
   UnfoldMoreIcon,
+  UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import type { EmailSummary, MailTag, ThreadOrder, UiArea, WeekStartsOn } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
@@ -115,6 +116,11 @@ export type ReaderToolbarProps = {
   refetchingBody?: boolean
   /** Pinned right-hand slot rendered immediately before the Close button (e.g., Single / Thread Tabs). */
   pinnedRight?: ReactNode
+  /** Optional toggle for the reader's Context Inspector side panel (#379). */
+  contextInspector?: {
+    open: boolean
+    onToggle: () => void
+  }
   report: (area: UiArea) => void
 }
 
@@ -210,6 +216,7 @@ export function ReaderToolbar({
   onRefetchBody,
   refetchingBody = false,
   pinnedRight,
+  contextInspector,
   report,
 }: ReaderToolbarProps) {
   useTranslation()
@@ -763,6 +770,17 @@ export function ReaderToolbar({
       {/* Pinned right controls — NEVER pushed off-screen */}
       <div className="flex shrink-0 items-center gap-1">
         {pinnedRight}
+        {contextInspector && (
+          <IconButton
+            label={t('mail:contextInspectorToggle')}
+            tip={`${t('mail:contextInspectorToggle')} · I`}
+            aria-pressed={contextInspector.open}
+            className={contextInspector.open ? 'bg-accent text-accent-foreground' : undefined}
+            onClick={contextInspector.onToggle}
+          >
+            <HugeiconsIcon icon={UserMultiple02Icon} />
+          </IconButton>
+        )}
         {!backButton && (
           <IconButton label={t('mail:closeMessage')} tip={t('mail:closeMessageShortcut')} onClick={onClose}>
             <HugeiconsIcon icon={Cancel01Icon} />

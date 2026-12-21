@@ -1,7 +1,11 @@
 //! Embedded, ordered database migrations.
 //!
 //! Migration SQL is part of the binary. Once a migration has shipped, its SQL
-//! and checksum are immutable; schema changes are added as a new numbered entry.
+//! and checksum are normally immutable; schema changes are added as a new
+//! numbered entry. When an already-shipped migration's SQL must be rewritten
+//! strictly for execution performance with identical resulting schema and data
+//! semantics, its retired SHA-256 is accepted by `verify_history` so
+//! already-migrated databases continue to open without re-running.
 
 use crate::{AppError, ErrorCode};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -503,6 +507,24 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["folders", "folder_preferences", "messages"],
         sql: include_str!("migrations/0074_folder_offline.sql"),
     },
+    Migration {
+        version: 75,
+        description: "trash copy progress of pending deletions",
+        required_tables: &["message_deletions"],
+        sql: include_str!("migrations/0075_deletion_trash_copy.sql"),
+    },
+    Migration {
+        version: 76,
+        description: "message replied and forwarded flags with server write-back",
+        required_tables: &["messages", "flag_changes"],
+        sql: include_str!("migrations/0076_message_response_flags.sql"),
+    },
+    Migration {
+        version: 77,
+        description: "local awaiting-reply dismissals for the Now page",
+        required_tables: &["message_reply_dismissals"],
+        sql: include_str!("migrations/0077_reply_dismissals.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -709,6 +731,23 @@ fn verify_required_tables(
     Ok(())
 }
 
+/// Original SHA-256 of `0076_message_response_flags.sql` shipped in v0.9.7,
+/// retained so databases that already completed migration 76 on v0.9.7 pass
+/// history verification after the O(N^2) Sent backfill query rewrite.
+const LEGACY_0076_V0_9_7_CHECKSUM: &str =
+    "3198dc801915b1a5b09df55f038ef0a82fba977a3be557c12261c5cd2b3ea1c5";
+
+fn matches_migration_checksum(migration: Migration, saved_checksum: &str) -> bool {
+    if saved_checksum == checksum(migration.sql) {
+        return true;
+    }
+    migration.version == 76
+        && MIGRATIONS
+            .get(75)
+            .is_some_and(|prod_76| migration.sql == prod_76.sql)
+        && saved_checksum == LEGACY_0076_V0_9_7_CHECKSUM
+}
+
 fn verify_history(
     db: &Connection,
     user_version: u32,
@@ -738,7 +777,7 @@ fn verify_history(
         };
         if *version != i64::from(expected_version)
             || migration.version != expected_version
-            || saved_checksum != &checksum(migration.sql)
+            || !matches_migration_checksum(*migration, saved_checksum)
         {
             return Err(AppError::new(ErrorCode::StorageIncompatible));
         }
@@ -1176,7 +1215,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -2092,7 +2131,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            74
+            77
         );
     }
 
@@ -2319,7 +2358,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2519,7 +2558,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(66)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         db.execute(
             "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
@@ -2564,7 +2603,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2633,7 +2672,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -2676,7 +2715,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -2700,7 +2739,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -2717,7 +2756,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(64)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
         for table in [
             "e2ee_sync_state",
             "e2ee_sync_records",
@@ -2747,7 +2786,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
         let preserved: (String, String, Option<String>, Option<String>, String) = db
             .query_row(
                 "SELECT address, sender_name_key, sender_name, custom_name, created_at
@@ -2834,7 +2873,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
 
         let direct_route: (u32, String) = db
             .query_row(
@@ -2937,7 +2976,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(69)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
         let (not_null, default): (bool, String) = db
             .query_row(
                 "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
@@ -3044,7 +3083,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
         db.execute(
             "INSERT INTO folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)
              VALUES ('f-72', 0, 'Tech', 1, 1, 2, '2026-12-16T00:00:00.000Z')",
@@ -3104,7 +3143,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
 
         // keep_offline defaults to 0, accepts 1, and rejects other values.
         db.execute(
@@ -3186,7 +3225,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 74);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
 
         // Default local address book is seeded.
         let book_kind: String = db
@@ -3269,6 +3308,90 @@ mod tests {
         assert_eq!(remaining_members, 0);
 
         // Idempotent second run.
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn trash_copy_migration_keeps_waiting_deletions_unsent() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(74)).unwrap();
+        // Parents are irrelevant here; the row only needs to survive the
+        // column being added.
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        db.execute(
+            "INSERT INTO message_deletions(
+                message_id, batch_id, account_id, mailbox_source_id, folder_id,
+                uid_validity, uid, target_folder_id, permanent, due_at, started,
+                attempts, created_at
+             ) VALUES (
+                'm-73', 'b-73', 'acct-73', 'src-73', 'f-73', 9, 4, 't-73', 0,
+                '2026-12-17T00:00:00.000Z', 1, 2, '2026-12-17T00:00:00.000Z'
+             )",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
+        let (trash_copy, attempts): (i64, i64) = db
+            .query_row(
+                "SELECT trash_copy, attempts FROM message_deletions WHERE message_id = 'm-73'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((trash_copy, attempts), (0, 2));
+        db.execute(
+            "UPDATE message_deletions SET trash_copy = 2 WHERE message_id = 'm-73'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "UPDATE message_deletions SET trash_copy = 3 WHERE message_id = 'm-73'",
+                [],
+            )
+            .is_err()
+        );
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_77_creates_reply_dismissals_and_cascades_on_account_delete() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &MIGRATIONS[..76]).unwrap();
+        db.execute(
+            "INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+             VALUES ('acct-77', 1, 'Test', 'u@example.test', 'src-77', '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
+        db.execute(
+            "INSERT INTO message_reply_dismissals(account_id, mailbox_source_id, archive_key, dismissed_at)
+             VALUES ('acct-77', 'src-77', 'm:abc@example.test', '2026-12-20T01:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        // PK uniqueness enforced.
+        assert!(
+            db.execute(
+                "INSERT INTO message_reply_dismissals(account_id, mailbox_source_id, archive_key, dismissed_at)
+                 VALUES ('acct-77', 'src-77', 'm:abc@example.test', '2026-12-20T02:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+        // Deleting the owning account cascades to reply dismissals.
+        db.execute("DELETE FROM accounts WHERE id = 'acct-77'", [])
+            .unwrap();
+        let remaining: i64 = db
+            .query_row("SELECT COUNT(*) FROM message_reply_dismissals", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 0);
+        // Re-applying migrations is idempotent.
         apply(&mut db, MIGRATIONS).unwrap();
     }
 
@@ -3431,5 +3554,246 @@ mod tests {
             ErrorCode::NotFound
         );
         assert_eq!(read_sync(&storage.db), 1);
+    }
+
+    #[test]
+    fn migration_76_backfills_response_flags_and_expands_flag_changes() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(75)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','me@example.test','src','t','t'),
+                    ('b',1,'Other','other@example.test','src-b','t','t');
+             INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,attributes,unread_count,total_count,synced_at)
+             VALUES ('inbox','a','src','INBOX','INBOX','inbox',1,'[]',0,0,'t'),
+                    ('sent','a','src','Sent','Sent','sent',1,'[]',0,0,'t'),
+                    ('drafts','a','src','Drafts','Drafts','drafts',1,'[]',0,0,'t'),
+                    ('sent-b','b','src-b','Sent','Sent','sent',1,'[]',0,0,'t');
+             INSERT INTO messages(id,account_id,mailbox_source_id,folder_id,uid_validity,uid,message_id_header,subject,from_name,from_address,to_addresses,cc_addresses,reply_to_addresses,received_at,sent_at,size,is_read,is_flagged,flags,has_attachment,remote_state,updated_at)
+             VALUES ('m-answered','a','src','inbox',1,1,'ans@example.test','One','Alice','alice@example.test','[]','[]','[]','2026-10-01T00:00:00.000Z',NULL,10,1,0,'[\"\\\\Seen\",\"\\\\answered\"]',0,'present','t'),
+                    ('m-forwarded','a','src','inbox',1,2,'fwd@example.test','Two','Bob','bob@example.test','[]','[]','[]','2026-10-01T00:01:00.000Z',NULL,10,1,0,'[\"\\\\Seen\",\"$Forwarded\"]',0,'present','t'),
+                    ('m-forwarded-plain','a','src','inbox',1,5,'fwd2@example.test','Two B','Bob','bob@example.test','[]','[]','[]','2026-10-01T00:01:30.000Z',NULL,10,1,0,'[\"\\\\Seen\",\"forwarded\"]',0,'present','t'),
+                    ('m-sent-linked','a','src','inbox',1,3,'orig@example.test','Three','Cara','cara@example.test','[]','[]','[]','2026-10-01T00:02:00.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t'),
+                    ('m-plain','a','src','inbox',1,4,'plain@example.test','Four','Dan','dan@example.test','[]','[]','[]','2026-10-01T00:03:00.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t'),
+                    ('m-null-mid','a','src','inbox',1,6,NULL,'Null Mid','Eve','eve@example.test','[]','[]','[]','2026-10-01T00:03:10.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t'),
+                    ('m-empty-mid','a','src','inbox',1,7,'','Empty Mid','Eve','eve@example.test','[]','[]','[]','2026-10-01T00:03:20.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t'),
+                    ('m-deleted-reply-target','a','src','inbox',1,8,'del-target@example.test','Deleted Reply Target','Eve','eve@example.test','[]','[]','[]','2026-10-01T00:03:30.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t'),
+                    ('m-draft-reply-target','a','src','inbox',1,9,'draft-target@example.test','Draft Reply Target','Eve','eve@example.test','[]','[]','[]','2026-10-01T00:03:40.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t');
+             INSERT INTO messages(id,account_id,mailbox_source_id,folder_id,uid_validity,uid,message_id_header,in_reply_to,subject,from_name,from_address,to_addresses,cc_addresses,reply_to_addresses,received_at,sent_at,size,is_read,is_flagged,flags,has_attachment,remote_state,updated_at)
+             VALUES ('m-reply','a','src','sent',1,10,'reply@example.test','orig@example.test','Re: Three','Me','me@example.test','[]','[]','[]','2026-10-01T00:05:00.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t'),
+                    ('m-reply-deleted','a','src','sent',1,11,'reply-del@example.test','del-target@example.test','Re: Del','Me','me@example.test','[]','[]','[]','2026-10-01T00:05:10.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'deleted','t'),
+                    ('m-reply-draft','a','src','drafts',1,12,'reply-draft@example.test','draft-target@example.test','Re: Draft','Me','me@example.test','[]','[]','[]','2026-10-01T00:05:20.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t'),
+                    ('m-reply-empty-irt','a','src','sent',1,13,'reply-empty@example.test','','Empty IRT','Me','me@example.test','[]','[]','[]','2026-10-01T00:05:30.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t'),
+                    ('m-reply-other-account','b','src-b','sent-b',1,1,'reply-b@example.test','plain@example.test','Re: Cross Account','Other','other@example.test','[]','[]','[]','2026-10-01T00:05:40.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t');
+             INSERT INTO flag_changes(message_id,flag,wanted,state,attempts,created_at,updated_at)
+             VALUES ('m-plain','seen',0,'pending',1,'t','t');",
+        )
+        .unwrap();
+
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 77);
+
+        let flags_of = |id: &str| -> (bool, bool) {
+            db.query_row(
+                "SELECT is_replied, is_forwarded FROM messages WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(flags_of("m-answered"), (true, false));
+        assert_eq!(flags_of("m-forwarded"), (false, true));
+        assert_eq!(flags_of("m-forwarded-plain"), (false, true));
+        assert_eq!(flags_of("m-sent-linked"), (true, false));
+        assert_eq!(flags_of("m-plain"), (false, false));
+        assert_eq!(flags_of("m-null-mid"), (false, false));
+        assert_eq!(flags_of("m-empty-mid"), (false, false));
+        assert_eq!(flags_of("m-deleted-reply-target"), (false, false));
+        assert_eq!(flags_of("m-draft-reply-target"), (false, false));
+
+        let preserved: (String, i64, i64) = db
+            .query_row(
+                "SELECT flag, wanted, attempts FROM flag_changes WHERE message_id = 'm-plain'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(preserved, ("seen".into(), 0, 1));
+
+        db.execute(
+            "INSERT INTO flag_changes(message_id,flag,wanted,state,attempts,created_at,updated_at)
+             VALUES ('m-plain','answered',1,'pending',0,'t','t'),
+                    ('m-plain','forwarded',1,'pending',0,'t','t')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO flag_changes(message_id,flag,wanted,state,attempts,created_at,updated_at)
+                 VALUES ('m-plain','bogus',1,'pending',0,'t','t')",
+                [],
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn migration_76_accepts_v0_9_7_legacy_checksum_and_rejects_tampered_checksum() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(76)).unwrap();
+        db.execute(
+            "UPDATE schema_migrations SET checksum = ?1 WHERE version = 76",
+            [LEGACY_0076_V0_9_7_CHECKSUM],
+        )
+        .unwrap();
+
+        // Upgrades from v76 with the retired v0.9.7 checksum to latest without re-running 76.
+        apply(&mut db, MIGRATIONS).unwrap();
+        let user_version: u32 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(user_version, MIGRATIONS.last().unwrap().version);
+        let saved: String = db
+            .query_row(
+                "SELECT checksum FROM schema_migrations WHERE version = 76",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved, LEGACY_0076_V0_9_7_CHECKSUM);
+
+        // Re-opening at latest with the legacy v0.9.7 checksum succeeds as a no-op.
+        apply(&mut db, MIGRATIONS).unwrap();
+
+        // Any other checksum mismatch at version 76 is still rejected.
+        db.execute(
+            "UPDATE schema_migrations SET checksum = ?1 WHERE version = 76",
+            ["0000000000000000000000000000000000000000000000000000000000000000"],
+        )
+        .unwrap();
+        assert_eq!(
+            apply(&mut db, MIGRATIONS).unwrap_err().code,
+            ErrorCode::StorageIncompatible
+        );
+    }
+
+    #[test]
+    fn migration_76_sent_backfill_uses_folder_and_message_id_indexes() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(75)).unwrap();
+
+        // Verify the SQLite query plan for the Sent In-Reply-To backfill uses
+        // `messages_by_folder` and `messages_by_message_id` instead of an O(N^2)
+        // correlated scan over `messages_by_account`.
+        {
+            let tx = db.transaction().unwrap();
+            tx.execute_batch(
+                "ALTER TABLE messages ADD COLUMN is_replied INTEGER NOT NULL DEFAULT 0 CHECK (is_replied IN (0, 1));",
+            )
+            .unwrap();
+            let mut stmt = tx
+                .prepare(
+                    "EXPLAIN QUERY PLAN
+                     WITH replied_targets(account_id, message_id_header) AS MATERIALIZED (
+                         SELECT DISTINCT sent.account_id, sent.in_reply_to
+                         FROM folders sf
+                         CROSS JOIN messages sent
+                           ON sent.folder_id = sf.id
+                          AND sent.account_id = sf.account_id
+                          AND sent.mailbox_source_id = sf.mailbox_source_id
+                         WHERE sf.role = 'sent'
+                           AND sent.remote_state = 'present'
+                           AND COALESCE(sent.in_reply_to, '') <> ''
+                     )
+                     UPDATE messages
+                     SET is_replied = 1
+                     WHERE (account_id, message_id_header) IN (
+                         SELECT account_id, message_id_header FROM replied_targets
+                     )
+                       AND is_replied = 0",
+                )
+                .unwrap();
+            let details: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let plan = details.join("\n");
+            assert!(
+                plan.contains("messages_by_folder"),
+                "expected messages_by_folder in query plan:\n{plan}"
+            );
+            assert!(
+                plan.contains("messages_by_message_id"),
+                "expected messages_by_message_id in query plan:\n{plan}"
+            );
+            assert!(
+                !plan.contains("CORRELATED SCALAR SUBQUERY"),
+                "unexpected correlated subquery in query plan:\n{plan}"
+            );
+            // Roll back the temporary column before running the real migration.
+        }
+
+        // Seed 5,000 inbox messages and 1,000 sent messages (200 replies) and confirm
+        // migration 76 completes quickly and backfills the exact 200 targets.
+        {
+            let tx = db.transaction().unwrap();
+            tx.execute_batch(
+                "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+                 VALUES ('a',1,'Work','me@example.test','src','t','t');
+                 INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,attributes,unread_count,total_count,synced_at)
+                 VALUES ('inbox','a','src','INBOX','INBOX','inbox',1,'[]',0,0,'t'),
+                        ('sent','a','src','Sent','Sent','sent',1,'[]',0,0,'t');",
+            )
+            .unwrap();
+            let mut insert_msg = tx
+                .prepare(
+                    "INSERT INTO messages(id,account_id,mailbox_source_id,folder_id,uid_validity,uid,message_id_header,in_reply_to,subject,from_name,from_address,to_addresses,cc_addresses,reply_to_addresses,received_at,sent_at,size,is_read,is_flagged,flags,has_attachment,remote_state,updated_at)
+                     VALUES (?1,'a','src',?2,1,?3,?4,?5,'Subj','Sender','s@example.test','[]','[]','[]','2026-10-01T00:00:00.000Z',NULL,10,1,0,'[\"\\\\Seen\"]',0,'present','t')",
+                )
+                .unwrap();
+            for i in 0..5_000i64 {
+                insert_msg
+                    .execute(rusqlite::params![
+                        format!("in-{i}"),
+                        "inbox",
+                        i + 1,
+                        format!("<in-{i}@example.test>"),
+                        Option::<String>::None,
+                    ])
+                    .unwrap();
+            }
+            for i in 0..1_000i64 {
+                let irt = (i < 200).then(|| format!("<in-{i}@example.test>"));
+                insert_msg
+                    .execute(rusqlite::params![
+                        format!("sent-{i}"),
+                        "sent",
+                        i + 1,
+                        format!("<sent-{i}@example.test>"),
+                        irt,
+                    ])
+                    .unwrap();
+            }
+            drop(insert_msg);
+            tx.commit().unwrap();
+        }
+
+        let started = std::time::Instant::now();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "migration 76 took too long on 6,000 messages: {elapsed:?}"
+        );
+
+        let replied_count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM messages WHERE is_replied = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(replied_count, 200);
     }
 }

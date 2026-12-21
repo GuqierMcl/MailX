@@ -1,10 +1,13 @@
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react'
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowUp02Icon, StopIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
+import type { UiArea } from '@/generated/accounts'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { cn } from '@/lib/utils'
+import { applyMention, buildMentionCandidates, detectActiveMention, mentionOptionId, type ChatMentionSources, type MentionCandidate } from './chat-mention-utils'
+import { ChatMentionsPopover } from './chat-mentions'
 import { useDocumentVisible } from './use-document-visible'
 
 /** Taller than this (`max-h-36` = `9rem`, about six lines) and the field scrolls inside. */
@@ -25,7 +28,7 @@ const composing = (event: KeyboardEvent) => event.nativeEvent.isComposing || eve
  * behind it (only then; still when the window is hidden or motion is reduced).
  * The field stays focusable while a reply runs, but ignores typing: stopping with Esc must keep working.
  */
-export function ChatInput({ working, onSend, onStop, onEscape, inputRef, placeholder, restore, className }: {
+export function ChatInput({ working, onSend, onStop, onEscape, inputRef, placeholder, restore, mentionSources, onReportFailure, onMentionOpenChange, className }: {
   working: boolean
   /** Receives the trimmed text; the field clears at once. */
   onSend: (text: string) => void
@@ -36,12 +39,22 @@ export function ChatInput({ working, onSend, onStop, onEscape, inputRef, placeho
   placeholder?: string
   /** Puts words back into the field (a message that could not be sent yet); a new `key` is a new request. */
   restore?: { text: string; key: number } | null
+  /** Optional local mention sources (contacts, emails, folders, tags) for `@` lookup. */
+  mentionSources?: ChatMentionSources
+  onReportFailure?: (area: UiArea) => void
+  /** Fires whenever the `@` mention popover opens or closes. */
+  onMentionOpenChange?: (open: boolean) => void
   className?: string
 }) {
   useTranslation()
   const reduced = usePrefersReducedMotion()
   const visible = useDocumentVisible()
   const [text, setText] = useState(() => restore?.text ?? '')
+  const [caret, setCaret] = useState(() => (restore?.text ?? '').length)
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null)
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const pendingCaret = useRef<number | null>(null)
+  const listboxId = useId()
   const field = useRef<HTMLTextAreaElement | null>(null)
   const canSend = !working && text.trim() !== ''
 
@@ -52,8 +65,50 @@ export function ChatInput({ working, onSend, onStop, onEscape, inputRef, placeho
   const [seen, setSeen] = useState(restore)
   if (restore !== seen) {
     setSeen(restore)
-    if (restore) setText(restore.text)
+    if (restore) {
+      setText(restore.text)
+      setCaret(restore.text.length)
+      setDismissedAt(null)
+    }
   }
+
+  const activeMention = useMemo(
+    () => (!working && mentionSources ? detectActiveMention(text, caret) : null),
+    [working, mentionSources, text, caret],
+  )
+  const mentionCandidates = useMemo(
+    () => (activeMention && mentionSources && dismissedAt !== activeMention.start
+      ? buildMentionCandidates(activeMention.query, mentionSources)
+      : []),
+    [activeMention, mentionSources, dismissedAt],
+  )
+  const mentionOpen = mentionCandidates.length > 0
+  const safeMentionIndex = mentionOpen ? Math.min(mentionIndex, mentionCandidates.length - 1) : 0
+
+  useEffect(() => {
+    onMentionOpenChange?.(mentionOpen)
+  }, [mentionOpen, onMentionOpenChange])
+
+  const selectMention = (item: MentionCandidate) => {
+    if (!activeMention) return
+    const next = applyMention(text, activeMention, item.insertText)
+    pendingCaret.current = next.caret
+    setText(next.text)
+    setCaret(next.caret)
+    setDismissedAt(null)
+    setMentionIndex(0)
+  }
+
+  // Restore focus and caret after React commits the updated textarea value.
+  useLayoutEffect(() => {
+    const targetCaret = pendingCaret.current
+    if (targetCaret === null) return
+    pendingCaret.current = null
+    const el = field.current
+    if (!el) return
+    el.focus()
+    el.setSelectionRange(targetCaret, targetCaret)
+  }, [text])
 
   // Fit the height to the text. Setting the old pixel height back before the new one lets it ease between them.
   useLayoutEffect(() => {
@@ -92,9 +147,39 @@ export function ChatInput({ working, onSend, onStop, onEscape, inputRef, placeho
     if (!canSend) return
     const message = text.trim()
     setText('')
+    setCaret(0)
+    setDismissedAt(null)
+    setMentionIndex(0)
     onSend(message)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionOpen && !composing(event)) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        event.stopPropagation()
+        setMentionIndex((index) => (index + 1) % mentionCandidates.length)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        event.stopPropagation()
+        setMentionIndex((index) => (index - 1 + mentionCandidates.length) % mentionCandidates.length)
+        return
+      }
+      if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault()
+        event.stopPropagation()
+        const picked = mentionCandidates[safeMentionIndex]
+        if (picked) selectMention(picked)
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setDismissedAt(activeMention?.start ?? null)
+        return
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !composing(event)) {
       event.preventDefault()
       submit()
@@ -108,6 +193,17 @@ export function ChatInput({ working, onSend, onStop, onEscape, inputRef, placeho
   const fade = reduced ? 'duration-100' : 'duration-150'
   return (
     <div data-slot="chat-input" data-working={working} className={cn('group/chat-input relative isolate rounded-[1.375rem]', className)}>
+      {mentionOpen && (
+        <ChatMentionsPopover
+          listboxId={listboxId}
+          items={mentionCandidates}
+          activeIndex={safeMentionIndex}
+          onHover={setMentionIndex}
+          onSelect={selectMention}
+          onReportFailure={onReportFailure}
+          resetKey={activeMention ? `${activeMention.start}:${activeMention.query}` : ''}
+        />
+      )}
       {/* Behind everything: a faint, fixed blur of the gradient that only fades in while working. */}
       <div aria-hidden className={cn('ai-glow absolute -inset-0.5 -z-10 rounded-[inherit] opacity-0 transition-opacity', fade, working && 'opacity-[0.28]')} />
       <div className="relative rounded-[inherit] bg-background shadow-xs ring-1 ring-foreground/10 dark:bg-card">
@@ -117,8 +213,29 @@ export function ChatInput({ working, onSend, onStop, onEscape, inputRef, placeho
           value={text}
           readOnly={working}
           aria-label={placeholder ?? t('ai:chat.placeholder')}
+          aria-expanded={mentionSources ? mentionOpen : undefined}
+          aria-controls={mentionOpen ? listboxId : undefined}
+          aria-activedescendant={mentionOpen ? mentionOptionId(listboxId, safeMentionIndex) : undefined}
           placeholder={placeholder ?? t('ai:chat.placeholder')}
-          onChange={(event) => { if (!working) setText(event.target.value) }}
+          onChange={(event) => {
+            if (working) return
+            const nextValue = event.target.value
+            const nextCaret = event.target.selectionStart ?? nextValue.length
+            setText(nextValue)
+            setCaret(nextCaret)
+            setMentionIndex(0)
+            if (dismissedAt !== null) {
+              const detected = detectActiveMention(nextValue, nextCaret)
+              if (!detected || detected.start !== dismissedAt) setDismissedAt(null)
+            }
+          }}
+          onSelect={(event) => {
+            const nextCaret = event.currentTarget.selectionStart ?? text.length
+            setCaret(nextCaret)
+          }}
+          onBlur={() => {
+            if (activeMention) setDismissedAt(activeMention.start)
+          }}
           onKeyDown={onKeyDown}
           className={cn(
             'block max-h-36 min-h-11 w-full resize-none bg-transparent py-2.75 pr-13 pl-4 text-[0.9375rem] leading-[1.375rem] outline-none placeholder:text-muted-foreground',
