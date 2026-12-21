@@ -1550,7 +1550,8 @@ fn register(
                 flight.result.subscribe(),
                 flight.token.prefetch
                     || (matches!(mode, ReadMode::Full | ReadMode::Offline { .. })
-                        && !flight.token.force_full),
+                        && !flight.token.force_full)
+                    || (mode == ReadMode::Foreground && flight.token.force_full),
             )));
         }
     }

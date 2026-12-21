@@ -192,7 +192,7 @@ pub(crate) fn render_stored(
                 .part
                 .headers()
                 .iter()
-                .find(|header| {
+                .rfind(|header| {
                     header
                         .name()
                         .eq_ignore_ascii_case("X-MailX-Deferred-Attachment")
@@ -256,7 +256,7 @@ pub fn partial_text(raw: &[u8]) -> Result<String, RenderError> {
 pub struct DeferredAttachment {
     /// The IMAP `BODY[...]` section path of the part, e.g. `1.2`.
     pub section: String,
-    /// The transfer-encoded size the stub estimated, used as a timeout hint.
+    /// The decoded size estimate from the stub, used as a timeout hint.
     pub size: Option<u64>,
     /// `Content-*` headers of the stub, already terminated by a blank line.
     pub headers: Vec<u8>,
@@ -281,6 +281,7 @@ pub struct DeferredSectionDecoder {
 struct Base64State {
     chunk: u32,
     count: u8,
+    padded: bool,
 }
 
 impl DeferredSectionDecoder {
@@ -298,7 +299,11 @@ impl DeferredSectionDecoder {
             .as_str()
         {
             "base64" => Some(Self {
-                base64: Some(Base64State { chunk: 0, count: 0 }),
+                base64: Some(Base64State {
+                    chunk: 0,
+                    count: 0,
+                    padded: false,
+                }),
             }),
             "7bit" | "8bit" | "binary" => Some(Self { base64: None }),
             _ => None,
@@ -315,12 +320,16 @@ impl DeferredSectionDecoder {
         out.reserve(bytes.len() / 4 * 3 + 3);
         for &byte in bytes {
             if let Some(value) = base64_value(byte) {
+                if state.padded {
+                    return Err(crate::AppError::new(crate::ErrorCode::Protocol));
+                }
                 state.chunk = (state.chunk << 6) | u32::from(value);
                 state.count = (state.count + 1) & 3;
                 if state.count == 0 {
                     out.extend_from_slice(&state.chunk.to_be_bytes()[1..]);
                 }
             } else if byte == b'=' {
+                state.padded = true;
                 flush_base64(state, out);
             } else if matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
             } else {
@@ -388,6 +397,36 @@ fn flush_base64(state: &mut Base64State, out: &mut Vec<u8>) {
     state.count = 0;
 }
 
+/// Returns `true` when `part_index` is a listed deferred attachment stub
+/// (empty payload carrying `X-MailX-Deferred-Attachment`), whether or not it
+/// also carries `X-MailX-Section`.
+pub fn is_deferred_attachment_stub(raw: &[u8], part_index: usize) -> bool {
+    let Ok(message) = parse(raw) else {
+        return false;
+    };
+    let Ok(entities) = entities(&message) else {
+        return false;
+    };
+    entities
+        .into_iter()
+        .find(|entity| entity.index == part_index)
+        .is_some_and(|entity| listed_attachment(&entity) && entity_has_deferred_stub(&entity))
+}
+
+fn entity_has_deferred_stub(entity: &Entity<'_>) -> bool {
+    part_bytes(entity.part).is_empty()
+        && entity
+            .part
+            .headers()
+            .iter()
+            .rfind(|header| {
+                header
+                    .name()
+                    .eq_ignore_ascii_case("X-MailX-Deferred-Attachment")
+            })
+            .is_some()
+}
+
 /// Reads the deferred stub of one listed attachment, when the cached body is a
 /// partial plan and the part's bytes have not been downloaded yet.
 pub fn deferred_attachment(raw: &[u8], part_index: usize) -> Option<DeferredAttachment> {
@@ -403,12 +442,15 @@ pub fn deferred_attachment(raw: &[u8], part_index: usize) -> Option<DeferredAtta
 }
 
 fn deferred_attachment_of(entity: &Entity<'_>) -> Option<DeferredAttachment> {
+    if !entity_has_deferred_stub(entity) {
+        return None;
+    }
     let header = |name: &str| -> Option<&str> {
         entity
             .part
             .headers()
             .iter()
-            .find(|header| header.name().eq_ignore_ascii_case(name))
+            .rfind(|header| header.name().eq_ignore_ascii_case(name))
             .and_then(|header| header.value().as_text())
     };
     let section = header("X-MailX-Section").map(str::trim)?;
@@ -624,8 +666,11 @@ pub struct ListedAttachment {
     pub mime_type: String,
     pub bytes: Vec<u8>,
     /// `Some` when the cached body is a partial plan and this part was not
-    /// downloaded with it; `bytes` is empty then.
+    /// downloaded with it and carries an `X-MailX-Section` path; `bytes` is empty then.
     pub deferred: Option<DeferredAttachment>,
+    /// `true` whenever the part is a deferred stub (`X-MailX-Deferred-Attachment`
+    /// with empty payload), even if an older cached partial body lacks `X-MailX-Section`.
+    pub is_deferred_stub: bool,
 }
 
 /// Every listed attachment of a message, in one parse, with the part index and
@@ -644,6 +689,7 @@ pub fn listed_attachments(raw: &[u8]) -> Result<Vec<ListedAttachment>, RenderErr
                 mime_type,
                 bytes: part_bytes(entity.part).to_vec(),
                 deferred: deferred_attachment_of(&entity),
+                is_deferred_stub: entity_has_deferred_stub(&entity),
             }
         })
         .collect())

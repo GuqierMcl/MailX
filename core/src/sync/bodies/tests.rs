@@ -1235,6 +1235,121 @@ async fn full_or_offline_fetch_skips_unopened_oversize_imap_message_without_bloc
     }
 }
 
+/// When a foreground open joins an in-flight `Full` flight on an unopened
+/// oversize IMAP message, `register` must mark it `joined` so `fetch_with_mode`
+/// loops once and launches its BODYSTRUCTURE partial read instead of returning `Missing`.
+#[tokio::test]
+async fn foreground_joining_inflight_full_flight_on_unopened_oversize_imap_retries_partial_read() {
+    const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+    const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <join-oversize@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+    let structure = format!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 14 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+    );
+    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
+    let mut fixture = fixture(&[Some(oversize)]);
+
+    // Hold the account gate so the `Full` flight stays registered in `flights.messages`
+    // until our foreground `fetch` joins it.
+    let gate = fixture
+        .manager
+        .shared
+        .flights
+        .lock()
+        .unwrap()
+        .account_gate(&fixture.account.id);
+    let permit = gate.acquire_owned().await.unwrap();
+
+    let full_manager = fixture.manager.clone();
+    let full_id = fixture.messages[0].clone();
+    let full_job = tokio::spawn(async move { full_manager.fetch_full_outcome(full_id).await });
+
+    // Wait until the `Full` flight is registered in `flights.messages`.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if fixture
+            .manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .messages
+            .contains_key(&fixture.messages[0])
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "full flight did not register");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    // Start foreground open while `Full` is in-flight; it joins the `Full` flight.
+    let fg_job = fetch(&fixture, 0);
+    // Let foreground subscribe to the in-flight `Full` channel before releasing the gate.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    drop(permit);
+
+    assert_eq!(
+        timeout(Duration::from_secs(3), full_job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        FullBodyFetchOutcome::PermanentFailure(BodyFailureCode::TooLarge)
+    );
+
+    // Foreground must loop on `PreservedFailure(TooLarge)` and launch BODYSTRUCTURE partial read.
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (_verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        server
+            .get_mut()
+            .write_all(
+                format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 1)\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let line = read_command(&mut server).await.unwrap();
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply =
+            format!("* 1 FETCH (UID 1 BODY[HEADER] {{{}}}\r\n", HEADER.len()).into_bytes();
+        reply.extend_from_slice(HEADER);
+        reply.extend_from_slice(
+            format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+        );
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let detail = finished(fg_job).await.unwrap();
+    peer.await.unwrap();
+    assert_eq!(detail.summary.body_state, BodyState::Ready);
+    assert_eq!(
+        detail.body.as_ref().and_then(|b| b.text.as_deref()),
+        Some("synthetic body")
+    );
+}
+
 fn fixture_login() -> ImapLogin {
     ImapLogin {
         host: "imap.example.test".into(),

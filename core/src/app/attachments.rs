@@ -202,7 +202,7 @@ impl MailxCore {
         if partial && !part.is_inline {
             let cannot_upgrade = identity
                 .size
-                .is_none_or(|size| size > render::MAX_MESSAGE_BYTES as u64);
+                .is_some_and(|size| size > render::MAX_MESSAGE_BYTES as u64);
             if cannot_upgrade
                 && self
                     .bodies
@@ -244,28 +244,40 @@ impl MailxCore {
         };
         if partial && !part.is_inline {
             // A deferred attachment lives only on the server. When the message
-            // is above the whole-message bound the body can never be upgraded,
-            // so read just that MIME section instead; otherwise the existing
-            // whole-body upgrade keeps the cache complete.
+            // is above the whole-message bound the body can never be upgraded:
+            // read a deferred stub through its MIME section, reject an
+            // unfetchable stub rather than returning 0 bytes, and read small
+            // non-deferred attachments directly from the local partial blob.
             let cannot_upgrade = identity
                 .size
-                .is_none_or(|size| size > render::MAX_MESSAGE_BYTES as u64);
-            if cannot_upgrade
-                && let Some(bytes) = self.deferred_attachment_blocking(email_id, index)?
-            {
-                let unchanged = self
-                    .read_accounts()?
-                    .body_stamp(&identity)?
-                    .is_some_and(|(current, _)| current == blob);
-                if !unchanged {
-                    return Err(missing());
+                .is_some_and(|size| size > render::MAX_MESSAGE_BYTES as u64);
+            if cannot_upgrade {
+                let blobs = self.read_accounts()?.body_blobs();
+                let raw = self.read_attachment_snapshot(&identity, &blob, &blobs)?;
+                let has_section = render::deferred_attachment(&raw, index).is_some();
+                let is_deferred_stub = render::is_deferred_attachment_stub(&raw, index);
+                if has_section {
+                    let bytes = self
+                        .deferred_attachment_blocking(email_id, index)?
+                        .ok_or_else(|| AppError::new(ErrorCode::BodyFetchFailed))?;
+                    let unchanged = self
+                        .read_accounts()?
+                        .body_stamp(&identity)?
+                        .is_some_and(|(current, _)| current == blob);
+                    if !unchanged {
+                        return Err(missing());
+                    }
+                    return Ok(AttachmentFile {
+                        info: info(&part),
+                        bytes,
+                    });
                 }
-                return Ok(AttachmentFile {
-                    info: info(&part),
-                    bytes,
-                });
+                if is_deferred_stub {
+                    return Err(AppError::new(ErrorCode::BodyFetchFailed));
+                }
+            } else {
+                self.ensure_full_body_blocking(email_id)?;
             }
-            self.ensure_full_body_blocking(email_id)?;
         }
         let (raw, blobs, part) = {
             let service = self.read_accounts()?;
@@ -554,5 +566,92 @@ mod tests {
 
         assert_eq!(info.file_name, "big.pdf");
         assert_eq!(out, BINARY_PAYLOAD);
+    }
+
+    #[tokio::test]
+    async fn oversize_partial_body_reads_inline_small_attachment_locally_and_rejects_legacy_stub() {
+        const PARTIAL: &[u8] = b"From: sender@example.test\r\n\
+            Subject: mixed oversize partial\r\n\
+            Message-ID: <mixed-partial@example.test>\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: multipart/mixed; boundary=\"mix\"\r\n\r\n\
+            --mix\r\n\
+            Content-Type: text/plain; charset=\"utf-8\"\r\n\r\n\
+            body\r\n\
+            --mix\r\n\
+            Content-Type: text/calendar; name=\"invite.ics\"\r\n\
+            Content-Disposition: attachment; filename=\"invite.ics\"\r\n\r\n\
+            BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n\
+            --mix\r\n\
+            Content-Type: application/pdf; name=\"legacy.pdf\"\r\n\
+            Content-Disposition: attachment; filename=\"legacy.pdf\"\r\n\
+            Content-Transfer-Encoding: base64\r\n\
+            X-MailX-Deferred-Attachment: 150000000\r\n\r\n\r\n\
+            --mix--\r\n";
+
+        let dir = TempDir::new().unwrap();
+        let core = MailxCore::open(
+            dir.path(),
+            std::sync::Arc::new(crate::secrets::test_support::MemorySecrets::default()),
+            tokio::runtime::Handle::current(),
+            std::sync::Arc::new(|_: &crate::events::CoreEvent| {}),
+        )
+        .unwrap();
+        let (connector, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        core.bodies.set_test_connector(connector);
+
+        let oversize = u32::try_from(render::MAX_MESSAGE_BYTES + 1).unwrap();
+        let email_id = {
+            let mut accounts = core.accounts().unwrap();
+            let account = crate::sync::bodies::tests::create_account(&mut accounts, "mixed");
+            let (_, ids) =
+                crate::sync::bodies::tests::seed(&mut accounts, &account, &[Some(oversize)]);
+            let email_id = ids[0].clone();
+            let identity = accounts.body_identity(&email_id).unwrap();
+            assert!(accounts.body_begin(&identity).unwrap());
+            let blobs = accounts.body_blobs();
+            let blob = blobs.put(PARTIAL).unwrap();
+            let rendered = render::render_stored(PARTIAL, &email_id, true).unwrap();
+            assert!(
+                accounts
+                    .body_commit_download(&identity, &blob, &rendered, true, false)
+                    .unwrap()
+            );
+            email_id
+        };
+
+        let detail = core.get_email(&email_id).unwrap();
+        let small = detail
+            .attachments
+            .iter()
+            .find(|a| a.filename == "invite.ics")
+            .expect("small non-deferred attachment");
+        let legacy = detail
+            .attachments
+            .iter()
+            .find(|a| a.filename == "legacy.pdf")
+            .expect("legacy deferred stub");
+
+        // 1. Small non-deferred attachment on oversize partial body reads and streams locally.
+        let file = core
+            .attachment_content(email_id.clone(), small.id.clone())
+            .await
+            .expect("small local attachment succeeds without full upgrade");
+        assert_eq!(file.bytes, b"BEGIN:VCALENDAR\r\nEND:VCALENDAR");
+        let mut streamed = Vec::new();
+        core.attachment_content_streaming(email_id.clone(), small.id.clone(), &mut streamed)
+            .await
+            .expect("small local attachment streams without full upgrade");
+        assert_eq!(streamed, b"BEGIN:VCALENDAR\r\nEND:VCALENDAR");
+        assert!(connections.try_recv().is_err());
+
+        // 2. Legacy deferred stub without X-MailX-Section fails with BodyFetchFailed (never 0 bytes).
+        let err = core
+            .attachment_content(email_id.clone(), legacy.id.clone())
+            .await
+            .err()
+            .expect("legacy stub without section must fail");
+        assert_eq!(err.code, ErrorCode::BodyFetchFailed);
+        assert!(connections.try_recv().is_err());
     }
 }

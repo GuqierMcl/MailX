@@ -174,10 +174,13 @@ pub(crate) fn forwarded_files_with_deferred(
         .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
     let mut files = Vec::with_capacity(listed.len());
     for attachment in listed {
-        let bytes = match attachment.deferred {
-            Some(_) => fetch(attachment.part_index)?
-                .ok_or_else(|| AppError::new(ErrorCode::BodyFetchFailed))?,
-            None => attachment.bytes,
+        let bytes = if attachment.deferred.is_some() {
+            fetch(attachment.part_index)?
+                .ok_or_else(|| AppError::new(ErrorCode::BodyFetchFailed))?
+        } else if attachment.is_deferred_stub {
+            return Err(AppError::new(ErrorCode::BodyFetchFailed));
+        } else {
+            attachment.bytes
         };
         files.push(forwarded_file(
             attachment.file_name.as_deref(),
@@ -408,6 +411,38 @@ mod tests {
             blobs.read(&files[0].blob).unwrap(),
             b"%PDF-1.7 from the server"
         );
+    }
+
+    #[test]
+    fn forwarded_files_with_deferred_rejects_legacy_stub_without_section_and_keeps_inline_small_files()
+     {
+        let directory = tempfile::TempDir::new().unwrap();
+        let blobs = BlobStore::open(directory.path()).unwrap();
+        const LEGACY_PARTIAL: &[u8] = b"From: sender@example.test\r\n\
+            Subject: legacy stub\r\n\
+            Message-ID: <legacy-stub@example.test>\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n\
+            --outer\r\n\
+            Content-Type: text/plain; charset=\"utf-8\"\r\n\r\n\
+            body\r\n\
+            --outer\r\n\
+            Content-Type: text/plain; name=\"small.txt\"\r\n\
+            Content-Disposition: attachment; filename=\"small.txt\"\r\n\r\n\
+            small local note\r\n\
+            --outer\r\n\
+            Content-Type: application/pdf; name=\"legacy.pdf\"\r\n\
+            Content-Disposition: attachment; filename=\"legacy.pdf\"\r\n\
+            Content-Transfer-Encoding: BASE64\r\n\
+            X-MailX-Deferred-Attachment: 150000000\r\n\r\n\r\n\
+            --outer--\r\n";
+
+        let err = forwarded_files_with_deferred(LEGACY_PARTIAL, &blobs, |_| {
+            panic!("legacy stub without section cannot call section fetcher")
+        })
+        .err()
+        .expect("legacy stub must fail instead of attaching 0 bytes");
+        assert_eq!(err.code, ErrorCode::BodyFetchFailed);
     }
 
     #[test]

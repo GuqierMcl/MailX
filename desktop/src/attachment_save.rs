@@ -444,6 +444,8 @@ fn copy_create_new(temporary: &Path, destination: &Path) -> std::io::Result<()> 
         .create_new(true)
         .open(destination)?;
     let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
+    drop(target);
+    drop(source);
     if let Err(error) = copied {
         let _ = fs::remove_file(destination);
         return Err(error);

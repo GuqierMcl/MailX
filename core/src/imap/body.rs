@@ -905,6 +905,7 @@ where
     let mut nesting = 0usize;
     let mut chunk = [0u8; READ_CHUNK];
     let mut delivered = false;
+    let mut pending_head: Option<Vec<u8>> = None;
     loop {
         let line = read_line(&mut reader, &mut budget, limits)
             .await
@@ -912,12 +913,15 @@ where
         if let Some(length) =
             literal_length(&line, &mut nesting).map_err(SectionStreamError::Imap)?
         {
-            if delivered {
+            if delivered || pending_head.is_some() {
                 return Err(SectionStreamError::Imap(protocol()));
             }
             // Only the requested section may carry the payload: validate the
-            // response head before a single byte reaches the sink.
-            probe_section_literal(&line, tag, uid, section).map_err(SectionStreamError::Imap)?;
+            // response head before a single byte reaches the sink, then keep
+            // the empty-literal prefix so the actual tail line (including any
+            // trailing `UID`) is verified once the literal ends.
+            let head_prefix = probe_section_literal(&line, tag, uid, section)
+                .map_err(SectionStreamError::Imap)?;
             budget.declared = budget
                 .declared
                 .checked_add(length)
@@ -943,8 +947,24 @@ where
                     .map_err(SectionStreamError::Sink)?;
                 remaining -= received;
             }
-            delivered = true;
+            pending_head = Some(head_prefix);
             continue;
+        }
+        nesting = 0;
+        if let Some(mut head) = pending_head.take() {
+            head.extend_from_slice(&line);
+            match classify_sections(&head, tag, uid).map_err(SectionStreamError::Imap)? {
+                SectionReply::Bodies(values)
+                    if values.len() == 1
+                        && values[0].0 == section
+                        && values[0].1.is_empty()
+                        && !values[0].2 =>
+                {
+                    delivered = true;
+                    continue;
+                }
+                _ => return Err(SectionStreamError::Imap(protocol())),
+            }
         }
         if line.starts_with(tag.as_bytes()) && line.get(tag.len()) == Some(&b' ') {
             return match classify_sections(&line, tag, uid).map_err(SectionStreamError::Imap)? {
@@ -955,27 +975,58 @@ where
         if line.starts_with(b"* ") {
             match classify_sections(&line, tag, uid).map_err(SectionStreamError::Imap)? {
                 SectionReply::Unsolicited => {}
+                SectionReply::Bodies(values)
+                    if !delivered && values.len() == 1 && values[0].0 == section =>
+                {
+                    let mut value = line[values[0].1.clone()].to_vec();
+                    if values[0].2 {
+                        unescape_quoted(&mut value);
+                    }
+                    budget.declared = budget
+                        .declared
+                        .checked_add(value.len())
+                        .filter(|v| *v <= limits.payload)
+                        .ok_or(SectionStreamError::Imap(ImapError::TooLarge))?;
+                    budget.received = budget
+                        .received
+                        .checked_add(value.len())
+                        .filter(|v| *v <= limits.payload)
+                        .ok_or(SectionStreamError::Imap(ImapError::TooLarge))?;
+                    if !value.is_empty() {
+                        sink.on_chunk(&value)
+                            .await
+                            .map_err(SectionStreamError::Sink)?;
+                    }
+                    delivered = true;
+                }
                 _ => return Err(SectionStreamError::Imap(protocol())),
             }
+            continue;
         }
-        // Anything else is the tail of the FETCH response just streamed (for
-        // example its closing parenthesis): it carries no payload.
+        return Err(SectionStreamError::Imap(protocol()));
     }
 }
 
-/// Checks that a literal head line describes exactly the requested section:
-/// the literal is replaced by an empty one and closed like a FETCH response,
-/// then classified by the same parser a buffered fetch uses. A server may put
-/// `UID` before or after the section, so both shapes are probed.
-fn probe_section_literal(line: &[u8], tag: &str, uid: u32, section: &str) -> Result<(), ImapError> {
+/// Checks that a literal head line describes the requested section and returns
+/// the head with its literal length replaced by `{0}\r\n` so the caller can
+/// append and validate the actual tail line (including any trailing `UID`)
+/// once the literal finishes.
+fn probe_section_literal(
+    line: &[u8],
+    tag: &str,
+    uid: u32,
+    section: &str,
+) -> Result<Vec<u8>, ImapError> {
     let marker = line
         .iter()
         .rposition(|byte| *byte == b'{')
         .ok_or_else(protocol)?;
+    let mut head_prefix = Vec::with_capacity(marker + 5);
+    head_prefix.extend_from_slice(&line[..marker]);
+    head_prefix.extend_from_slice(b"{0}\r\n");
     for trailing_uid in [None, Some(uid)] {
-        let mut probe = Vec::with_capacity(line.len() + 32);
-        probe.extend_from_slice(&line[..marker]);
-        probe.extend_from_slice(b"{0}\r\n");
+        let mut probe = Vec::with_capacity(head_prefix.len() + 32);
+        probe.extend_from_slice(&head_prefix);
         if let Some(uid) = trailing_uid {
             probe.extend_from_slice(format!(" UID {uid}").as_bytes());
         }
@@ -985,7 +1036,7 @@ fn probe_section_literal(line: &[u8], tag: &str, uid: u32, section: &str) -> Res
             && values[0].0 == section
             && values[0].1.is_empty()
         {
-            return Ok(());
+            return Ok(head_prefix);
         }
     }
     Err(protocol())

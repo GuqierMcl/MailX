@@ -2174,7 +2174,7 @@ impl MailxCore {
                     service.body_is_partial(&identity)?,
                     identity
                         .size
-                        .is_none_or(|size| size > crate::mail::render::MAX_MESSAGE_BYTES as u64),
+                        .is_some_and(|size| size > crate::mail::render::MAX_MESSAGE_BYTES as u64),
                 )
             };
             if partial && !cannot_upgrade {

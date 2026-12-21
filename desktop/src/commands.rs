@@ -1502,27 +1502,6 @@ async fn stream_attachment_to_temp(
     }
 }
 
-/// Streams one attachment into a temporary file in `directory` and commits it
-/// under `name`, numbering collisions without overwriting anything.
-async fn write_attachment_unique(
-    core: mailx_core::MailxCore,
-    email_id: String,
-    attachment_id: String,
-    directory: std::path::PathBuf,
-    name: String,
-) -> Result<std::path::PathBuf, AppError> {
-    let temp = tauri::async_runtime::spawn_blocking({
-        let directory = directory.clone();
-        move || crate::attachment_save::StreamTempFile::create_in(&directory)
-    })
-    .await
-    .map_err(|_| AppError::new(ErrorCode::Internal))??;
-    let temp = stream_attachment_to_temp(core, email_id, attachment_id, temp).await?;
-    tauri::async_runtime::spawn_blocking(move || temp.commit_unique(&directory, &name))
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))?
-}
-
 /// Writes one attachment to the destination the user picked in the save
 /// dialog, streaming its payload straight to the temporary file.
 async fn write_attachment_to(
@@ -1670,40 +1649,66 @@ pub(crate) async fn attachments_save(
         if !force_prompt && !ask_location && configured_dir.is_some() {
             if let Some(dir) = usable_dir.clone() {
                 let direct_name = name.clone();
-                let saved = match &content {
+                match &content {
                     PendingSave::Bytes { bytes, .. } => {
                         let direct_bytes = bytes.clone();
-                        tauri::async_runtime::spawn_blocking(move || {
+                        let saved = tauri::async_runtime::spawn_blocking(move || {
                             write_unique_in_dir(&dir, &direct_name, &direct_bytes)
                         })
                         .await
-                        .map_err(|_| AppError::new(ErrorCode::Internal))?
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                        match saved {
+                            Ok(destination) => {
+                                let token = state.register_attachment_reveal(destination);
+                                return Ok(AttachmentSaveOutcome::Saved {
+                                    reveal_token: Some(token),
+                                    used_default_directory: true,
+                                    fallback_from_missing_directory: false,
+                                });
+                            }
+                            Err(_) => {
+                                fallback_from_missing_directory = true;
+                            }
+                        }
                     }
                     PendingSave::Attachment {
                         email_id,
                         attachment_id,
                     } => {
-                        write_attachment_unique(
-                            core.clone(),
-                            email_id.clone(),
-                            attachment_id.clone(),
-                            dir.clone(),
-                            direct_name.clone(),
-                        )
+                        // Validate directory writability before starting any network
+                        // stream: only a missing/unwritable directory falls back to
+                        // the save dialog; download errors surface directly.
+                        let created = tauri::async_runtime::spawn_blocking({
+                            let dir = dir.clone();
+                            move || crate::attachment_save::StreamTempFile::create_in(&dir)
+                        })
                         .await
-                    }
-                };
-                match saved {
-                    Ok(destination) => {
-                        let token = state.register_attachment_reveal(destination);
-                        return Ok(AttachmentSaveOutcome::Saved {
-                            reveal_token: Some(token),
-                            used_default_directory: true,
-                            fallback_from_missing_directory: false,
-                        });
-                    }
-                    Err(_) => {
-                        fallback_from_missing_directory = true;
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                        match created {
+                            Ok(temp) => {
+                                let temp = stream_attachment_to_temp(
+                                    core.clone(),
+                                    email_id.clone(),
+                                    attachment_id.clone(),
+                                    temp,
+                                )
+                                .await?;
+                                let destination = tauri::async_runtime::spawn_blocking(move || {
+                                    temp.commit_unique(&dir, &direct_name)
+                                })
+                                .await
+                                .map_err(|_| AppError::new(ErrorCode::Internal))??;
+                                let token = state.register_attachment_reveal(destination);
+                                return Ok(AttachmentSaveOutcome::Saved {
+                                    reveal_token: Some(token),
+                                    used_default_directory: true,
+                                    fallback_from_missing_directory: false,
+                                });
+                            }
+                            Err(_) => {
+                                fallback_from_missing_directory = true;
+                            }
+                        }
                     }
                 }
             } else {
