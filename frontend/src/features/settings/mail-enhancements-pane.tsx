@@ -17,6 +17,14 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
   const update = useUpdateMailSettings(client)
   const swipeOptions = Object.fromEntries(SWIPE_ACTIONS.map((action) => [action, t(`swipeOption.${action}`)]))
   return <SettingsPage>
+    <SettingsGroup title={t('readerQuickReply')}>
+      <SettingsRow label={t('quickReplyBar')} description={t('quickReplyBarHint')} htmlFor="mail.quickReplyBar">
+        <Switch id="mail.quickReplyBar" checked={settings.data?.settings.mail.quickReplyBar ?? true}
+          disabled={!settings.data}
+          onCheckedChange={(quickReplyBar) => update.mutate({ quickReplyBar })} />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['quickReplyBar']} />
+    </SettingsGroup>
     <SettingsGroup title={t('inboxSwipes')} description={t('inboxSwipesHint')}>
       {(['swipeLeft', 'swipeRight'] as const).map((direction) => (
         <SettingsRow key={direction} label={t(direction)} htmlFor={`mail.${direction}`}>

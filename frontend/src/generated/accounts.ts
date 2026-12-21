@@ -1483,6 +1483,10 @@ syncWindow: SyncWindow,
  */
 detectActionItems: boolean,
 /**
+ * Show the reply / reply all / forward strip at the bottom of a message card in the reader.
+ */
+quickReplyBar: boolean,
+/**
  * Action for a left swipe on a message in the mail list. Defaults to archive.
  */
 swipeLeft: SwipeAction,

@@ -64,11 +64,16 @@ import type { EmailActionItemsState } from './action-items/use-email-action-item
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
 import { buildSnoozePresets, snoozePresetLabelKey } from './snooze-presets'
 import { TagPickerDialog, TagPickerPopover } from './tag-picker'
-
-const ICON_SLOT_PX = 36
-const GROUP_GAP_PX = 12
-const TRANSLATION_SLOT_PX = 56
-const OVERFLOW_BUTTON_PX = 40
+import {
+  GROUP_GAP_PX,
+  ICON_SLOT_PX,
+  OVERFLOW_BUTTON_PX,
+  TRANSLATION_SLOT_PX,
+  labelledSlotPx,
+  pickLabelMode,
+  type TierWidths,
+  type ToolbarLabelMode,
+} from './reader-toolbar-metrics'
 
 export type ReaderToolbarThreadControls = {
   canExpandAll: boolean
@@ -214,7 +219,8 @@ export function ReaderToolbar({
   contextInspector,
   report,
 }: ReaderToolbarProps) {
-  useTranslation()
+  const { i18n } = useTranslation()
+  const language = i18n.language
   const actionsAreaRef = useRef<HTMLDivElement>(null)
   const [availableWidth, setAvailableWidth] = useState(0)
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false)
@@ -248,30 +254,53 @@ export function ReaderToolbar({
     return () => observer.disconnect()
   }, [])
 
-  const tierWidths = useMemo((): Record<1 | 2 | 3 | 4, number> => {
-    // Tier 4 (highest priority — last to collapse): Archive, Snooze, Delete, Reply (or RemoveLocal + Reply)
-    const t4Count = localOnly ? (onRemoveLocal ? 2 : 1) : 4
-    const t4 = t4Count * ICON_SLOT_PX + GROUP_GAP_PX
-    // Tier 3: Move/Save/Export + ReplyAll + Forward (+ Edit as New for sent mail)
-    const moveCount = (canMoveToInbox ? 1 : 0) + (canMove ? 1 : 0) + (canSave ? 1 : 0) + (canExport ? 1 : 0)
-    const t3 = (moveCount + 2 + (editAsNewProminent ? 1 : 0)) * ICON_SLOT_PX
-    // Tier 2: Read/Unread + Star + Tags (Tags also applies to local-only copies)
-    const t2Slots = (localOnly ? 0 : 2) + (hasTagging ? 1 : 0)
-    const t2 = t2Slots > 0 ? t2Slots * ICON_SLOT_PX + GROUP_GAP_PX : 0
-    // Tier 1 (lowest priority — first to collapse): AI Summary, Translation, Light preview toggle, ExpandAll, ThreadOrder
-    let t1 = 0
-    if (hasAiSummary) t1 += ICON_SLOT_PX + GROUP_GAP_PX
-    if (hasTranslation) t1 += TRANSLATION_SLOT_PX + GROUP_GAP_PX
-    if (hasLightPreview) t1 += ICON_SLOT_PX
-    if (hasExpandAll) t1 += ICON_SLOT_PX
-    if (hasThreadOrder) t1 += ICON_SLOT_PX
-    return { 1: t1, 2: t2, 3: t3, 4: t4 }
-  }, [localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
+  const layoutWidths = useMemo(() => {
+    // Names follow the active language, so re-measure whenever it changes.
+    const label = i18n.getFixedT(language, 'mail')
+    const text = {
+      reply: label('reply'),
+      replyAll: label('replyAll'),
+      forward: label('forward'),
+      editAsNew: label('editAsNew'),
+    }
+    const build = (mode: ToolbarLabelMode): TierWidths => {
+      const slot = (value: string, labelled: boolean) => (labelled ? labelledSlotPx(value) : ICON_SLOT_PX)
+      const respondLabels = mode === 'respond'
+      // Tier 4 (highest priority — last to collapse): Archive, Snooze, Delete, Reply (or RemoveLocal + Reply)
+      const t4 = localOnly
+        ? (onRemoveLocal ? ICON_SLOT_PX : 0) + slot(text.reply, respondLabels) + GROUP_GAP_PX
+        : ICON_SLOT_PX + ICON_SLOT_PX + ICON_SLOT_PX + slot(text.reply, respondLabels) + GROUP_GAP_PX
+      // Tier 3: Move/Save/Export + ReplyAll + Forward (+ Edit as New for sent mail)
+      let t3 = 0
+      if (canMoveToInbox) t3 += ICON_SLOT_PX
+      if (canMove) t3 += ICON_SLOT_PX
+      if (canSave) t3 += ICON_SLOT_PX
+      if (canExport) t3 += ICON_SLOT_PX
+      t3 += slot(text.replyAll, respondLabels) + slot(text.forward, respondLabels)
+      if (editAsNewProminent) t3 += slot(text.editAsNew, respondLabels)
+      // Tier 2: Read/Unread + Star + Tags (Tags also applies to local-only copies)
+      const read = localOnly ? 0 : ICON_SLOT_PX
+      const star = localOnly ? 0 : ICON_SLOT_PX
+      const tag = hasTagging ? ICON_SLOT_PX : 0
+      const t2 = read + star + tag > 0 ? read + star + tag + GROUP_GAP_PX : 0
+      // Tier 1 (lowest priority — first to collapse): AI Summary, Translation, Light preview toggle, ExpandAll, ThreadOrder
+      let t1 = 0
+      if (hasAiSummary) t1 += ICON_SLOT_PX + GROUP_GAP_PX
+      if (hasTranslation) t1 += TRANSLATION_SLOT_PX + GROUP_GAP_PX
+      if (hasLightPreview) t1 += ICON_SLOT_PX
+      if (hasExpandAll) t1 += ICON_SLOT_PX
+      if (hasThreadOrder) t1 += ICON_SLOT_PX
+      return { 1: t1, 2: t2, 3: t3, 4: t4 }
+    }
+    return { none: build('none'), respond: build('respond') }
+  }, [i18n, language, localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
 
   const hasRefetchBody = Boolean(onRefetchBody && summary && !localOnly)
   const hasEditAsNew = Boolean(summary && onRespond)
   const alwaysShowMoreMenu = hasRefetchBody || (hasEditAsNew && !editAsNewProminent)
-  const minTier = computeMinVisibleTier(availableWidth, tierWidths, alwaysShowMoreMenu)
+  const minTier = computeMinVisibleTier(availableWidth, layoutWidths.none, alwaysShowMoreMenu)
+  const labelMode: ToolbarLabelMode = minTier === 1 ? pickLabelMode(availableWidth, layoutWidths, alwaysShowMoreMenu) : 'none'
+  const showRespondLabels = labelMode === 'respond'
   const showT4 = minTier <= 4
   const showT3 = minTier <= 3
   const showT2 = minTier <= 2
@@ -367,6 +396,7 @@ export function ReaderToolbar({
                 <IconButton
                   key={kind}
                   label={t(key)}
+                  showLabel={showRespondLabels}
                   disabled={!summary}
                   onClick={(event) => onRespond(kind, openIntent(event))}
                 >
@@ -377,6 +407,7 @@ export function ReaderToolbar({
             {showEditAsNewInline && (
               <IconButton
                 label={t('mail:editAsNew')}
+                showLabel={showRespondLabels}
                 disabled={!summary}
                 onClick={(event) => onRespond('editAsNew', openIntent(event))}
               >
