@@ -194,6 +194,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const rowRef = useRef<HTMLDivElement | null>(null)
   const hideTimer = useRef<number | null>(null)
   const armTimer = useRef<number | null>(null)
+  const draggedAt = useRef(0)
   const { ref: dragRef, isDragging } = useDraggable<MailDragData>({
     id: `mail-drag:${email.id}`,
     type: MAIL_DRAG_TYPE,
@@ -282,6 +283,15 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
     registerHover(email.id, controller)
     return () => { registerHover(email.id, null) }
   }, [email.id, registerHover])
+  useLayoutEffect(() => {
+    if (!isDragging) return
+    pointerDown.current = false
+    latestHover.current.hideActions()
+    draggedAt.current = Date.now()
+    return () => {
+      draggedAt.current = Date.now()
+    }
+  }, [isDragging])
   useEffect(() => {
     if (!actionsMounted) return
     // Paint the transparent controls once before fading them in.
@@ -423,6 +433,13 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       onMouseDown={(event) => {
         // Shift+click picks a range; it must not also select the text in between.
         if (event.shiftKey) event.preventDefault()
+      }}
+      onClickCapture={(event) => {
+        // Swallow stray clicks fired immediately after a drag ends or is Escape-canceled.
+        if (isDragging || Date.now() - draggedAt.current < 250) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
       }}
       onClick={(event) => {
         if ((event.target as HTMLElement).closest('[data-row-action]')) return

@@ -7,7 +7,7 @@ import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
-import { Accessibility, PointerSensor } from '@dnd-kit/dom'
+import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Mail01Icon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -92,19 +92,21 @@ import {
   type NavigationDirection,
   type NavigationSnapshot,
 } from './use-workbench-navigation'
-import { useDeleteEmail } from './use-delete-email'
+import { useDeleteEmail, type BatchResult, type BatchSettle } from './use-delete-email'
 import { accountMoveAbility, canMove, canRestoreToInbox, inboxOf, useMoveEmail, type MoveAbility, type MoveItem } from './use-move-email'
 import {
-  MAIL_DND_ACTIVATION,
   MAIL_DRAG_TYPE,
+  MAIL_POINTER_SENSOR,
   MailDndContext,
   resolveMailDrop,
+  resolveSidebarDrop,
   type ActiveMailDrag,
-  type FolderDropData,
   type MailDndContextValue,
   type MailDragData,
+  type MailDragItem,
   type PinnedDragData,
   type SiblingDragData,
+  type SidebarDropData,
 } from './folder-dnd'
 import { pinnedFolderLabel } from './folder-tree'
 import { ROLE_ICONS } from './sidebar-shared'
@@ -1169,6 +1171,9 @@ export function Workbench({ client }: { client: MailxClient }) {
     activeMailDrag,
     canDropOnFolder: (targetFolder) => (
       activeMailDrag ? resolveMailDrop(activeMailDrag.items, targetFolder, accountsById, folders) : null
+    ),
+    canDropOnTarget: (target) => (
+      activeMailDrag ? resolveSidebarDrop(activeMailDrag.items, target, accountsById, folders) : null
     ),
   }), [activeMailDrag, accountsById, folders])
   // Export needs the complete original; the marker already says when it is on disk.
@@ -2660,7 +2665,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       <ContactDirectoryProvider client={client}>
       <MailDndContext.Provider value={mailDndValue}>
       <DragDropProvider
-        sensors={[PointerSensor.configure({ activationConstraints: MAIL_DND_ACTIVATION })]}
+        sensors={[MAIL_POINTER_SENSOR]}
         plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility)}
         onDragStart={({ operation: { source } }) => {
           if (source?.type === MAIL_DRAG_TYPE) {
@@ -2677,26 +2682,82 @@ export function Workbench({ client }: { client: MailxClient }) {
           const target = event.operation.target
           if (source?.type !== MAIL_DRAG_TYPE) return
           const sourceData = source.data as MailDragData | undefined
-          const targetData = target?.data as FolderDropData | undefined
-          if (sourceData?.kind !== 'mail-item' || targetData?.kind !== 'folder-drop') return
-          const outcome = resolveMailDrop(sourceData.items, targetData.folder, accountsById, folders)
+          const targetData = target?.data as SidebarDropData | undefined
+          if (sourceData?.kind !== 'mail-item' || targetData?.kind !== 'sidebar-drop') return
+          const outcome = resolveSidebarDrop(sourceData.items, targetData.target, accountsById, folders)
           if (!outcome) return
+          const settleSelection: BatchSettle | undefined = sourceData.fromSelection
+            ? ({ done, failed }) => {
+                if (failed.length === 0) selection.exit()
+                else if (done.length > 0) selection.keep(failed)
+              }
+            : undefined
+          const toSelectedItems = (items: MailDragItem[]): import('@/generated/accounts').SelectedEmail[] => items.map((item) => ({
+            id: item.id,
+            accountId: item.accountId,
+            folderId: item.folderId,
+            isRead: item.isRead ?? false,
+            isStarred: item.isStarred ?? false,
+            archived: item.archived ?? false,
+            localOnly: item.localOnly ?? false,
+            ...(item.tagIds ? { tagIds: [...item.tagIds] } : {}),
+          }))
           if (outcome.kind === 'move') {
-            void moveEmail.moveTo(
-              outcome.items,
-              outcome.target,
-              sourceData.fromSelection
-                ? ({ done, failed }) => {
-                    if (failed.length === 0) selection.exit()
-                    else if (done.length > 0) selection.keep(failed)
-                  }
-                : undefined,
-            )
+            void moveEmail.moveTo(outcome.items, outcome.target, settleSelection)
             return
           }
-          void saveLocal.saveTo(outcome.emailIds, outcome.target.id, false).then((ok) => {
-            if (ok && sourceData.fromSelection) selection.exit()
-          })
+          if (outcome.kind === 'moveByAccount') {
+            const tasks: Promise<BatchResult>[] = outcome.moves.map(
+              (group) => new Promise<BatchResult>((resolve) => {
+                void moveEmail.moveTo(group.items, group.target, resolve)
+              }),
+            )
+            if (outcome.unarchiveItems && outcome.unarchiveItems.length > 0) {
+              const unarchiveSelected = toSelectedItems(outcome.unarchiveItems)
+              tasks.push(
+                new Promise<BatchResult>((resolve) => {
+                  void archiveEmails(unarchiveSelected, false, () => true, resolve)
+                }),
+              )
+            }
+            void Promise.all(tasks).then((results) => {
+              if (!settleSelection) return
+              const done = results.flatMap((result) => result.done)
+              const failed = results.flatMap((result) => result.failed)
+              settleSelection({ done, failed })
+            })
+            return
+          }
+          if (outcome.kind === 'copyToLocal') {
+            void saveLocal.saveTo(outcome.emailIds, outcome.target.id, false).then((ok) => {
+              if (ok && sourceData.fromSelection) selection.exit()
+            })
+            return
+          }
+          if (outcome.kind === 'trashBatch') {
+            deleteEmail.requestBatch(toSelectedItems(outcome.items), settleSelection ?? (() => {}))
+            return
+          }
+          if (outcome.kind === 'archive' || outcome.kind === 'unarchive') {
+            const archiving = outcome.kind === 'archive'
+            if (!sourceData.fromSelection && outcome.items.length === 1 && outcome.items[0].id === sourceData.email.id) {
+              void changeArchive(sourceData.email, archiving)
+              return
+            }
+            void archiveEmails(toSelectedItems(outcome.items), archiving, () => true, settleSelection ?? (() => {}))
+            return
+          }
+          if (outcome.kind === 'star') {
+            if (!sourceData.fromSelection && outcome.items.length === 1 && outcome.items[0].id === sourceData.email.id) {
+              void setFlag(sourceData.email, 'starred', true)
+              return
+            }
+            void setFlags(toSelectedItems(outcome.items), 'starred', true, settleSelection ?? (() => {}))
+            return
+          }
+          void toggleTagForIds(outcome.emailIds, outcome.tagId, true, outcome.emailIds.length > 1)
+            .then(() => { if (sourceData.fromSelection) selection.exit() })
+            .catch(() => undefined)
         }}
       >
       <ShellLayout

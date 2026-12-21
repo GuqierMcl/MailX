@@ -1,16 +1,28 @@
-import { fireEvent, render, screen, waitFor, within } from '@/test/render'
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DragDropProvider } from '@dnd-kit/react'
+import { Accessibility } from '@dnd-kit/dom'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Account, Folder } from '@/generated/accounts'
+import type { Account, EmailSummary, Folder } from '@/generated/accounts'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { MailSidebar } from './mail-sidebar'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
 import { EmailList } from './email-list'
 import { canManageRemoteFolders } from './folder-capabilities'
 import { accountMoveAbility } from './use-move-email'
+import type { SelectionActions } from './selection-header'
+import type { ListSelection } from './use-list-selection'
 import { buildFolderTree, partitionFolderTree } from './folder-tree'
-import { resolveMailDrop } from './folder-dnd'
+import {
+  dragExpandableAccountIds,
+  MAIL_POINTER_SENSOR,
+  MailDndContext,
+  resolveMailDrop,
+  resolveSidebarDrop,
+  type ActiveMailDrag,
+  type MailDragItem,
+} from './folder-dnd'
 
 const imapAccount: Account = exampleAccount({
   id: 'acc-imap',
@@ -391,6 +403,134 @@ describe('mailbox folder operations', () => {
     expect(resolveMailDrop([item], srcInbox, accountsById, allFolders)).toBeNull()
   })
 
+  it('resolves drops onto unified Inbox, Trash, Junk, Archive, Starred, Tags, POP3 restore, and eligible auto-expand accounts', () => {
+    const otherImap = exampleAccount({ id: 'acc-imap-2', displayName: 'Personal', emailAddress: 'p@example.com' })
+    const localAccount: Account = {
+      ...exampleAccount({ id: 'acc-local', displayName: 'Local Folders', emailAddress: 'local@mailx.local' }),
+      authentication: { kind: 'local' },
+      backend: 'local',
+    }
+    const accountsById = new Map([imapAccount, otherImap, pop3Account, localAccount].map((a) => [a.id, a]))
+    const srcInbox = makeFolder({ id: 'f-src-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox' })
+    const srcTrash = makeFolder({ id: 'f-src-trash', accountId: imapAccount.id, name: 'Trash', role: 'trash' })
+    const srcJunk = makeFolder({ id: 'f-src-junk', accountId: imapAccount.id, name: 'Junk', role: 'junk' })
+    const srcWork = makeFolder({ id: 'f-src-work', accountId: imapAccount.id, name: 'Work', role: 'other' })
+    const otherInbox = makeFolder({ id: 'f-other-inbox', accountId: otherImap.id, name: 'INBOX', role: 'inbox' })
+    const otherTrash = makeFolder({ id: 'f-other-trash', accountId: otherImap.id, name: 'Trash', role: 'trash' })
+    const popInbox = makeFolder({ id: 'f-pop-inbox', accountId: pop3Account.id, name: 'INBOX', role: 'inbox', origin: 'remote' })
+    const popTrash = makeFolder({ id: 'f-pop-trash', accountId: pop3Account.id, name: 'Trash', role: 'trash', origin: 'local' })
+    const localArchive = makeFolder({ id: 'f-local-arch', accountId: localAccount.id, name: '2026', role: 'other', origin: 'local' })
+    const allFolders = [srcInbox, srcTrash, srcJunk, srcWork, otherInbox, otherTrash, popInbox, popTrash, localArchive]
+
+    const inboxMail: MailDragItem = { id: 'm-inbox', accountId: imapAccount.id, folderId: srcInbox.id, archived: false, isStarred: false, tagIds: [] }
+    const archivedMail: MailDragItem = { id: 'm-arch', accountId: imapAccount.id, folderId: srcInbox.id, archived: true, isStarred: true, tagIds: ['tag-1'] }
+    const trashMail: MailDragItem = { id: 'm-trash', accountId: imapAccount.id, folderId: srcTrash.id, archived: false, isStarred: false, tagIds: [] }
+    const otherInboxMail: MailDragItem = { id: 'm-other', accountId: otherImap.id, folderId: otherInbox.id, archived: false, isStarred: false, tagIds: [] }
+    const popTrashMail: MailDragItem = { id: 'm-pop-trash', accountId: pop3Account.id, folderId: popTrash.id, archived: false, isStarred: false, tagIds: [] }
+
+    // Unified & per-account Inbox: rejects unarchived inbox mail, unarchives locally archived mail, moves Trash/POP3 Trash mail back.
+    expect(resolveSidebarDrop([inboxMail], { kind: 'unifiedRole', role: 'inbox' }, accountsById, allFolders)).toBeNull()
+    expect(resolveSidebarDrop([archivedMail], { kind: 'unifiedRole', role: 'inbox' }, accountsById, allFolders)).toEqual({
+      kind: 'unarchive',
+      items: [archivedMail],
+    })
+    expect(resolveSidebarDrop([archivedMail], { kind: 'folder', folder: srcInbox }, accountsById, allFolders)).toEqual({
+      kind: 'unarchive',
+      items: [archivedMail],
+    })
+    expect(resolveSidebarDrop([trashMail], { kind: 'unifiedRole', role: 'inbox' }, accountsById, allFolders)).toEqual({
+      kind: 'move',
+      items: [trashMail],
+      target: srcInbox,
+    })
+    expect(resolveSidebarDrop([popTrashMail], { kind: 'folder', folder: popInbox }, accountsById, allFolders)).toEqual({
+      kind: 'move',
+      items: [popTrashMail],
+      target: popInbox,
+    })
+
+    // Unified Trash: single-account moves to Trash, multi-account uses trashBatch, and mail already in Trash
+    // or from accounts without a selectable Trash folder is rejected (never permanently deleted).
+    const noTrashAccount = exampleAccount({ id: 'acc-no-trash', displayName: 'NoTrash', emailAddress: 'nt@example.com' })
+    const noTrashInbox = makeFolder({ id: 'f-nt-inbox', accountId: noTrashAccount.id, name: 'INBOX', role: 'inbox' })
+    const noTrashMail: MailDragItem = { id: 'm-nt', accountId: noTrashAccount.id, folderId: noTrashInbox.id, archived: false, isStarred: false, tagIds: [] }
+    const extendedAccounts = new Map([...accountsById, [noTrashAccount.id, noTrashAccount]])
+    const extendedFolders = [...allFolders, noTrashInbox]
+
+    expect(resolveSidebarDrop([inboxMail], { kind: 'unifiedRole', role: 'trash' }, extendedAccounts, extendedFolders)).toEqual({
+      kind: 'move',
+      items: [inboxMail],
+      target: srcTrash,
+    })
+    expect(resolveSidebarDrop([inboxMail, otherInboxMail], { kind: 'unifiedRole', role: 'trash' }, extendedAccounts, extendedFolders)).toEqual({
+      kind: 'trashBatch',
+      items: [inboxMail, otherInboxMail],
+    })
+    expect(resolveSidebarDrop([trashMail], { kind: 'unifiedRole', role: 'trash' }, extendedAccounts, extendedFolders)).toBeNull()
+    expect(resolveSidebarDrop([noTrashMail], { kind: 'unifiedRole', role: 'trash' }, extendedAccounts, extendedFolders)).toBeNull()
+    expect(resolveSidebarDrop([inboxMail, noTrashMail], { kind: 'unifiedRole', role: 'trash' }, extendedAccounts, extendedFolders)).toEqual({
+      kind: 'move',
+      items: [inboxMail],
+      target: srcTrash,
+    })
+
+    // Mixed non-Inbox + locally-archived Inbox dropped onto Inbox moves the non-Inbox mail and unarchives the archived mail.
+    const workMail: MailDragItem = { id: 'm-work', accountId: imapAccount.id, folderId: srcWork.id, archived: false, isStarred: false, tagIds: [] }
+    expect(resolveSidebarDrop([workMail, archivedMail], { kind: 'folder', folder: srcInbox }, accountsById, allFolders)).toEqual({
+      kind: 'moveByAccount',
+      moves: [{ items: [workMail], target: srcInbox }],
+      unarchiveItems: [archivedMail],
+    })
+
+    // Local Container same-container move vs mixed Local Container + online account drop onto a Local Folder (rejected).
+    const localArchive2 = makeFolder({ id: 'f-local-2025', accountId: localAccount.id, name: '2025', role: 'other', origin: 'local' })
+    const localFolders = [...allFolders, localArchive2]
+    const localMail: MailDragItem = { id: 'm-local', accountId: localAccount.id, folderId: localArchive2.id, archived: false, isStarred: false, tagIds: [] }
+    expect(resolveSidebarDrop([localMail], { kind: 'folder', folder: localArchive }, accountsById, localFolders)).toEqual({
+      kind: 'move',
+      items: [localMail],
+      target: localArchive,
+    })
+    expect(resolveSidebarDrop([localMail, inboxMail], { kind: 'folder', folder: localArchive }, accountsById, localFolders)).toBeNull()
+
+    // Unified Junk: moves to Junk for IMAP and rejects POP3 (no junk folder).
+    expect(resolveSidebarDrop([inboxMail], { kind: 'unifiedRole', role: 'junk' }, accountsById, allFolders)).toEqual({
+      kind: 'move',
+      items: [inboxMail],
+      target: srcJunk,
+    })
+    expect(resolveSidebarDrop([popTrashMail], { kind: 'unifiedRole', role: 'junk' }, accountsById, allFolders)).toBeNull()
+
+    // Archive (unified and per-account): accepts unarchived Inbox mail only, respects accountId.
+    expect(resolveSidebarDrop([inboxMail], { kind: 'archive', accountId: null }, accountsById, allFolders)).toEqual({
+      kind: 'archive',
+      items: [inboxMail],
+    })
+    expect(resolveSidebarDrop([inboxMail], { kind: 'archive', accountId: otherImap.id }, accountsById, allFolders)).toBeNull()
+    expect(resolveSidebarDrop([archivedMail], { kind: 'archive', accountId: null }, accountsById, allFolders)).toBeNull()
+    expect(resolveSidebarDrop([trashMail], { kind: 'archive', accountId: null }, accountsById, allFolders)).toBeNull()
+
+    // Starred (unified and per-account): accepts unstarred mail, rejects already starred or wrong account.
+    expect(resolveSidebarDrop([inboxMail], { kind: 'star', accountId: null }, accountsById, allFolders)).toEqual({
+      kind: 'star',
+      items: [inboxMail],
+    })
+    expect(resolveSidebarDrop([archivedMail], { kind: 'star', accountId: null }, accountsById, allFolders)).toBeNull()
+    expect(resolveSidebarDrop([inboxMail], { kind: 'star', accountId: otherImap.id }, accountsById, allFolders)).toBeNull()
+
+    // Tags: applies tag when missing and rejects when every dragged message already has it.
+    expect(resolveSidebarDrop([inboxMail], { kind: 'tag', tagId: 'tag-1' }, accountsById, allFolders)).toEqual({
+      kind: 'tag',
+      emailIds: ['m-inbox'],
+      tagId: 'tag-1',
+    })
+    expect(resolveSidebarDrop([archivedMail], { kind: 'tag', tagId: 'tag-1' }, accountsById, allFolders)).toBeNull()
+
+    // Auto-expandable accounts: only the dragged mail's source account + Local Folders (not unrelated online accounts).
+    expect([...dragExpandableAccountIds([inboxMail], accountsById, allFolders)].sort()).toEqual([imapAccount.id, localAccount.id].sort())
+    expect([...dragExpandableAccountIds([inboxMail, otherInboxMail], accountsById, allFolders)]).toEqual([localAccount.id])
+  })
+
   it('pins, aliases, hides/reveals, pauses sync, and resets folder order in the sidebar', async () => {
     const inbox = makeFolder({ id: 'f-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox', unreadCount: 1 })
     const pinned = makeFolder({ id: 'f-pin', accountId: imapAccount.id, name: 'Newsletters', role: 'other', pinnedPosition: 0, pinnedAlias: 'Tech', unreadCount: 4 })
@@ -577,5 +717,352 @@ describe('mailbox folder operations', () => {
     await userEvent.click(clearFailed)
     const failedClearDialog = await screen.findByRole('dialog', { name: '清除「FailedOnly」的离线缓存？' })
     await userEvent.click(within(failedClearDialog).getByRole('button', { name: '取消' }))
+  })
+})
+
+describe('mail and folder pointer drag-and-drop', () => {
+  const originalPointerEvent = globalThis.PointerEvent
+  const originalIntersectionObserver = globalThis.IntersectionObserver
+  const originalElementFromPoint = document.elementFromPoint
+  const originalDocumentGetAnimations = document.getAnimations
+  const originalAnimate = Element.prototype.animate
+  const originalSetPointerCapture = Element.prototype.setPointerCapture
+  const originalReleasePointerCapture = Element.prototype.releasePointerCapture
+
+  beforeEach(() => {
+    // jsdom lacks PointerEvent, pointer capture, IntersectionObserver, elementFromPoint, and Web Animations;
+    // @dnd-kit/dom's PointerSensor, Scroller, Feedback, and PositionObserver rely on them once drag starts.
+    if (typeof globalThis.PointerEvent === 'undefined') {
+      class TestPointerEvent extends MouseEvent {
+        readonly pointerId: number
+        readonly pointerType: string
+        readonly isPrimary: boolean
+        constructor(type: string, init: PointerEventInit = {}) {
+          super(type, init)
+          this.pointerId = init.pointerId ?? 1
+          this.pointerType = init.pointerType ?? 'mouse'
+          this.isPrimary = init.isPrimary ?? true
+        }
+      }
+      vi.stubGlobal('PointerEvent', TestPointerEvent)
+    }
+    if (typeof globalThis.IntersectionObserver === 'undefined') {
+      class TestIntersectionObserver {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+        takeRecords() { return [] }
+      }
+      vi.stubGlobal('IntersectionObserver', TestIntersectionObserver)
+    }
+    document.elementFromPoint = vi.fn(() => null)
+    document.getAnimations = vi.fn(() => [])
+    Element.prototype.animate = vi.fn(() => ({
+      finished: Promise.resolve(),
+      cancel: vi.fn(),
+      finish: vi.fn(),
+    }) as unknown as Animation)
+    Element.prototype.setPointerCapture = vi.fn()
+    Element.prototype.releasePointerCapture = vi.fn()
+  })
+
+  afterEach(() => {
+    if (originalPointerEvent) vi.stubGlobal('PointerEvent', originalPointerEvent)
+    else Reflect.deleteProperty(globalThis, 'PointerEvent')
+    if (originalIntersectionObserver) vi.stubGlobal('IntersectionObserver', originalIntersectionObserver)
+    else Reflect.deleteProperty(globalThis, 'IntersectionObserver')
+    document.elementFromPoint = originalElementFromPoint
+    document.getAnimations = originalDocumentGetAnimations
+    Element.prototype.animate = originalAnimate
+    Element.prototype.setPointerCapture = originalSetPointerCapture
+    Element.prototype.releasePointerCapture = originalReleasePointerCapture
+  })
+
+  function dispatchPointer(target: Document | Element, type: 'pointerdown' | 'pointermove' | 'pointerup', x: number, y: number) {
+    const event = new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+      clientX: x,
+      clientY: y,
+    })
+    fireEvent(target, event)
+  }
+
+  function sampleEmail(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary {
+    return {
+      senderGroup: null,
+      id,
+      accountId: imapAccount.id,
+      folderId: 'f-inbox',
+      subject: '季度预算评审',
+      from: { name: 'Alice', address: 'alice@example.com' },
+      preview: '请查收本季度预算拆分详情',
+      receivedAt: '2026-12-20T08:00:00Z',
+      isRead: false,
+      isStarred: false,
+      hasAttachment: false,
+      bodyState: 'ready',
+      previewState: 'ready',
+      offlineState: 'offlineReady',
+      pendingChanges: false,
+      matchSnippet: null,
+      to: { addresses: [], total: 0 },
+      localOnly: false,
+      archived: false,
+      ...overrides,
+    }
+  }
+
+  it('activates drag from EmailCard subject and preview text, skips hover quick-actions, and keeps normal clicks working', async () => {
+    const onDragStart = vi.fn()
+    const onSelect = vi.fn()
+    const onFlag = vi.fn()
+    const idleSelection: ListSelection = {
+      active: false,
+      count: 0,
+      items: [],
+      isSelected: () => false,
+      allSelected: false,
+      unreadSelected: false,
+      truncated: false,
+      start: vi.fn(),
+      enter: vi.fn(),
+      exit: vi.fn(),
+      toggle: vi.fn(),
+      extend: vi.fn(),
+      deselectAll: vi.fn(),
+      selectAll: vi.fn(),
+      selectUnread: vi.fn(),
+      drop: vi.fn(),
+      keep: vi.fn(),
+      updateTags: vi.fn(),
+    }
+    const idleSelectionActions: SelectionActions = {
+      busy: false,
+      archiveMode: 'archive',
+      canArchiveItem: () => true,
+      canMovePicked: false,
+      canRestorePicked: false,
+      canSavePicked: false,
+      onSelectAll: vi.fn(),
+      onFlag: vi.fn(),
+      onArchive: vi.fn(),
+      onDelete: vi.fn(),
+    }
+    render(
+      <TooltipProvider>
+        <DragDropProvider
+          sensors={[MAIL_POINTER_SENSOR]}
+          plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility)}
+          onDragStart={onDragStart}
+        >
+          <EmailList
+            title="收件箱"
+            emails={[sampleEmail('m-1')]}
+            accounts={null}
+            loading={false}
+            syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+            error={null}
+            filter="all"
+            search=""
+            selectedId={null}
+            previewLines="one"
+            canDragEmails
+            selection={idleSelection}
+            selectionActions={idleSelectionActions}
+            onFlag={onFlag}
+            onFilterChange={vi.fn()}
+            onSelect={onSelect}
+            onLoadMore={vi.fn()}
+            hasMore={false}
+            loadingMore={false}
+            refreshing={false}
+            stale={false}
+            loadMoreError={null}
+          />
+        </DragDropProvider>
+      </TooltipProvider>,
+    )
+
+    // Normal click (< 6px movement) opens the message and does not start a drag.
+    const subject = screen.getByText('季度预算评审')
+    await userEvent.click(subject)
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(onDragStart).not.toHaveBeenCalled()
+
+    // Dragging > 6px starting on the subject text inside the main row <button> activates drag.
+    act(() => {
+      dispatchPointer(subject, 'pointerdown', 120, 40)
+      dispatchPointer(document, 'pointermove', 150, 40)
+    })
+    await waitFor(() => expect(onDragStart).toHaveBeenCalledTimes(1))
+    const row = screen.getByRole('listitem')
+    await waitFor(() => expect(row).toHaveAttribute('data-dragging', ''))
+    act(() => {
+      dispatchPointer(document, 'pointerup', 150, 40)
+    })
+    await waitFor(() => expect(row).not.toHaveAttribute('data-dragging'))
+    // A stray synthetic click firing right after drag end is swallowed.
+    onSelect.mockClear()
+    fireEvent.click(subject)
+    expect(onSelect).not.toHaveBeenCalled()
+
+    // Dragging > 6px starting on the sender avatar button also activates drag without toggling selection.
+    const avatarButton = row.querySelector('[data-slot="email-avatar-select"]') as HTMLElement
+    expect(avatarButton).not.toBeNull()
+    onDragStart.mockClear()
+    act(() => {
+      dispatchPointer(avatarButton, 'pointerdown', 40, 40)
+      dispatchPointer(document, 'pointermove', 70, 40)
+    })
+    await waitFor(() => expect(onDragStart).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(row).toHaveAttribute('data-dragging', ''))
+    act(() => {
+      dispatchPointer(document, 'pointerup', 70, 40)
+    })
+    await waitFor(() => expect(row).not.toHaveAttribute('data-dragging'))
+    fireEvent.click(avatarButton)
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(idleSelection.start).not.toHaveBeenCalled()
+
+    // Dragging from a hover quick-action button (e.g. Star) does NOT start dragging the row.
+    fireEvent.mouseEnter(row)
+    const starButton = await screen.findByRole('button', { name: '加星标' })
+    onDragStart.mockClear()
+    act(() => {
+      dispatchPointer(starButton, 'pointerdown', 240, 40)
+      dispatchPointer(document, 'pointermove', 280, 40)
+      dispatchPointer(document, 'pointerup', 280, 40)
+    })
+    expect(onDragStart).not.toHaveBeenCalled()
+  })
+
+  it('activates sortable drag from a PinnedFolderItem button label', async () => {
+    const onDragStart = vi.fn()
+    const inbox = makeFolder({ id: 'f-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox' })
+    const pinA = makeFolder({ id: 'f-pin-a', accountId: imapAccount.id, name: 'Projects', pinnedPosition: 0 })
+    const pinB = makeFolder({ id: 'f-pin-b', accountId: imapAccount.id, name: 'Finance', pinnedPosition: 1 })
+    const client = testClient([imapAccount])
+    const dndValue = {
+      hasProvider: true,
+      activeMailDrag: null,
+      canDropOnFolder: () => null,
+      canDropOnTarget: () => null,
+    }
+
+    render(
+      <TooltipProvider>
+        <MailDndContext.Provider value={dndValue}>
+          <DragDropProvider
+            sensors={[MAIL_POINTER_SENSOR]}
+            plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility)}
+            onDragStart={onDragStart}
+          >
+            <MailSidebar
+              accounts={[imapAccount]}
+              folders={[inbox, pinA, pinB]}
+              loading={false}
+              syncStates={{}}
+              mailbox={{ kind: 'unified', role: 'inbox' }}
+              onSelect={vi.fn()}
+              onOpenAccounts={vi.fn()}
+              onOpenSettings={vi.fn()}
+              onCompose={vi.fn()}
+              draftCount={0}
+              outboxCount={0}
+              onRefresh={vi.fn().mockResolvedValue(undefined)}
+              client={client}
+            />
+          </DragDropProvider>
+        </MailDndContext.Provider>
+      </TooltipProvider>,
+    )
+
+    const pinnedGroup = document.querySelector('[data-slot="sidebar-pinned-group"]') as HTMLElement
+    const pinLabel = within(pinnedGroup).getByText('Projects')
+    act(() => {
+      dispatchPointer(pinLabel, 'pointerdown', 60, 80)
+      dispatchPointer(document, 'pointermove', 60, 110)
+    })
+    await waitFor(() => expect(onDragStart).toHaveBeenCalledTimes(1))
+    act(() => {
+      dispatchPointer(document, 'pointerup', 60, 110)
+    })
+  })
+
+  it('temporarily expands only eligible accounts during an active mail drag and restores without persisting', () => {
+    const otherImap = exampleAccount({ id: 'acc-imap-2', displayName: '个人邮箱', emailAddress: 'other@example.com' })
+    const localAccount: Account = {
+      ...exampleAccount({ id: 'acc-local', displayName: 'Local Folders', emailAddress: 'local@mailx.local' }),
+      authentication: { kind: 'local' },
+      backend: 'local',
+    }
+    const folders = [
+      makeFolder({ id: 'f-1-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox' }),
+      makeFolder({ id: 'f-1-work', accountId: imapAccount.id, name: 'WorkProj', role: 'other' }),
+      makeFolder({ id: 'f-2-inbox', accountId: otherImap.id, name: 'INBOX', role: 'inbox' }),
+      makeFolder({ id: 'f-2-other', accountId: otherImap.id, name: 'OtherSecret', role: 'other' }),
+      makeFolder({ id: 'f-local-2026', accountId: localAccount.id, name: 'Archive2026', role: 'other', origin: 'local' }),
+    ]
+    const accountsById = new Map([imapAccount, otherImap, localAccount].map((a) => [a.id, a]))
+
+    const renderSidebar = (activeMailDrag: ActiveMailDrag | null) => (
+      <TooltipProvider>
+        <MailDndContext.Provider
+          value={{
+            hasProvider: true,
+            activeMailDrag,
+            canDropOnFolder: (folder) => (activeMailDrag ? resolveMailDrop(activeMailDrag.items, folder, accountsById, folders) : null),
+            canDropOnTarget: (target) => (activeMailDrag ? resolveSidebarDrop(activeMailDrag.items, target, accountsById, folders) : null),
+          }}
+        >
+          <DragDropProvider
+            sensors={[MAIL_POINTER_SENSOR]}
+            plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility)}
+          >
+            <MailSidebar
+              accounts={[imapAccount, otherImap, localAccount]}
+              folders={folders}
+              loading={false}
+              syncStates={{}}
+              mailbox={{ kind: 'unified', role: 'inbox' }}
+              onSelect={vi.fn()}
+              onOpenAccounts={vi.fn()}
+              onOpenSettings={vi.fn()}
+              onCompose={vi.fn()}
+              draftCount={0}
+              outboxCount={0}
+              onRefresh={vi.fn().mockResolvedValue(undefined)}
+            />
+          </DragDropProvider>
+        </MailDndContext.Provider>
+      </TooltipProvider>
+    )
+
+    // Initially all accounts are collapsed.
+    const { rerender } = render(renderSidebar(null))
+    expect(screen.queryByRole('button', { name: 'WorkProj' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'OtherSecret' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Archive2026' })).not.toBeInTheDocument()
+
+    // While dragging an email from imapAccount, only imapAccount and Local Folders expand.
+    rerender(renderSidebar({
+      items: [{ id: 'm-1', accountId: imapAccount.id, folderId: 'f-1-inbox', archived: false, isStarred: false, tagIds: [] }],
+      label: '季度预算评审',
+      fromSelection: false,
+    }))
+    expect(screen.getByRole('button', { name: 'WorkProj' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Archive2026' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'OtherSecret' })).not.toBeInTheDocument()
+
+    // On drop/cancel, accounts restore immediately and nothing is persisted to localStorage.
+    rerender(renderSidebar(null))
+    expect(screen.queryByRole('button', { name: 'WorkProj' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Archive2026' })).not.toBeInTheDocument()
+    expect(localStorage.getItem('mailx.sidebar.expanded')).toBeNull()
   })
 })
