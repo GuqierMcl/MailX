@@ -680,6 +680,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - **macOS 签名与公证**：发布工作流在构建后要求 `.app` 与 `.dmg` 通过 `codesign --verify --deep --strict`、`spctl --assess` 和 `stapler validate`，内嵌的 `mailx-mcp` 带同样的签名，任何一项不通过即不出包（见[发版流程](release.md#9-macos-代码签名与公证)）。真实 macOS 上另需确认：下载的 `.dmg` 直接打开无需右键；从更早的未签名版本升级时钥匙串只请求一次授权、之后升级不再询问；断网时公证票据仍可通过验证；Intel 与 Apple 芯片两种构建都覆盖。Windows 的 Authenticode 签名尚未实现。
 - **实机升级**：在 macOS、Windows、AppImage 用带更新器的旧版分别验证自动下载、关闭自动更新后手动下载、立即重启和退出安装，核对新版本与原有数据。覆盖取消、断网重试、系统代理、缓存恢复、安装失败及写信和发信中的退出保护。分别记录相邻与跨版本升级；deb / rpm 核对仅提示和手动更新入口。
 - **成功提示与单语更新说明**：两种安装路径均须在主窗口就绪并切到前台时只提示一次，包括离线和静默启动后唤醒。“更新说明”在存在本地保存说明时打开应用内「已更新至」弹窗（并可在「设置 → 关于」再次打开），无说明时回退打开实际安装版本的 GitHub 发布页；全新安装、同版重开、安装失败不应显示成功提示。另核对更新说明在简体中文与英文之间切换时正确拆分单语条目、分类标题与多 PR 链接，其他语言或自由格式回退原文，且发布日期跟随应用语言。
+- **自托管更新提示**：服务端单测覆盖清单解析、SemVer 比较（含预发布）、快照序列化（`canInstall: false` 与 camelCase 字段）、`MAILX_UPDATE_CHECK` 关闭、主源失败回退与并发检查复用；HTTP 边界测试覆盖登录后调用 `updater_get_state` / `updater_check`、未登录拒绝与下载 / 重启命令返回 `unsupported`。前端测试覆盖 HTTP 传输下标题栏在 `available` 时显示更新图标、点击打开只读弹窗与 GitHub 链接、不弹 toast 且不自动打开弹窗、`checkForUpdates` 调用 `updater_check`，以及自托管关于页的手动检查。部署实例上另核对：有新版本时标题栏提示与 GitHub Release 链接可用；`MAILX_UPDATE_CHECK=off` 时服务端不发出任何版本检查请求且状态保持 `idle`。
 
 ## 21. 官网
 

@@ -11,6 +11,7 @@
 //! that one stays in `BodyTokenStore`'s unit tests until the fixture grows.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::Body;
@@ -73,6 +74,29 @@ impl Harness {
             .expect("local setup token was written on first open")
             .trim()
             .to_owned()
+    }
+
+    fn with_updater(updater: Arc<mailx_server::updater::Updater>) -> Self {
+        let data = tempfile::tempdir().expect("temp data dir");
+        let data_dir = data.path().to_string_lossy().into_owned();
+        let config = ServerConfig::from_lookup(|key| {
+            let value = match key {
+                "MAILX_DATA_DIR" => data_dir.clone(),
+                "MAILX_MASTER_KEY" => "ab".repeat(32),
+                "MAILX_PUBLIC_ORIGIN" => PUBLIC_ORIGIN.to_owned(),
+                "MAILX_BODY_ORIGIN" => BODY_ORIGIN.to_owned(),
+                _ => return None,
+            };
+            Some(value)
+        })
+        .expect("test configuration is valid");
+        let state = AppState::with_updater(config, updater).expect("app state opens");
+        let app = mailx_server::api::router(Arc::clone(&state));
+        Self {
+            state,
+            app,
+            _data: data,
+        }
     }
 }
 
@@ -1249,4 +1273,184 @@ async fn declarative_web_branding_serves_fingerprinted_custom_assets_manifest_an
             .unwrap()
             .contains("issuer=Acme%20Mail")
     );
+}
+
+fn manifest_fetch(
+    calls: Arc<AtomicUsize>,
+    version: &'static str,
+    notes: Option<&'static str>,
+    pub_date: Option<&'static str>,
+) -> Arc<mailx_server::updater::ManifestFetch> {
+    let notes = notes.map(str::to_owned);
+    let pub_date = pub_date.map(str::to_owned);
+    Arc::new(move |endpoint| {
+        let notes = notes.clone();
+        let pub_date = pub_date.clone();
+        calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            assert_eq!(endpoint, mailx_core::updater::GITHUB_MANIFEST_URL);
+            Some(mailx_core::updater::Manifest {
+                version: version.to_owned(),
+                notes,
+                pub_date,
+            })
+        })
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn updater_rpc_requires_a_session_and_reports_a_notify_only_snapshot() {
+    let harness = Harness::new();
+
+    for command in ["updater_get_state", "updater_check"] {
+        let anonymous = harness
+            .send(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/rpc/{command}"))
+                    .header(header::ORIGIN, PUBLIC_ORIGIN)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .expect("request builds"),
+            )
+            .await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED, "{command}");
+    }
+
+    let session = setup_admin(&harness).await;
+
+    let without_csrf = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/updater_get_state",
+            &session,
+            None,
+            json!({}),
+        ))
+        .await;
+    assert_eq!(without_csrf.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(&body_json(without_csrf).await), "csrf_invalid");
+
+    let state = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/updater_get_state",
+            &session,
+            Some(&session.csrf),
+            json!({}),
+        ))
+        .await;
+    assert_eq!(state.status(), StatusCode::OK);
+    let payload = body_json(state).await;
+    assert_eq!(payload["ok"], true);
+    assert_eq!(
+        payload["data"],
+        json!({ "canInstall": false, "installOnQuit": false, "phase": "idle" })
+    );
+
+    for command in [
+        "updater_download",
+        "updater_cancel",
+        "updater_restart",
+        "updater_acknowledge_installed",
+    ] {
+        let response = harness
+            .send(write(
+                "POST",
+                &format!("/api/v1/rpc/{command}"),
+                &session,
+                Some(&session.csrf),
+                json!({}),
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{command}");
+        let payload = body_json(response).await;
+        assert_eq!(payload["ok"], false, "{command}");
+        assert_eq!(error_code(&payload), "unsupported", "{command}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn updater_check_announces_a_newer_release_without_installing() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let updater = mailx_server::updater::Updater::with_fetcher(
+        true,
+        "0.9.7",
+        manifest_fetch(
+            Arc::clone(&calls),
+            "0.10.0",
+            Some("- Faster sync"),
+            Some("2026-01-01T00:00:00Z"),
+        ),
+        mailx_core::UpdateSource::Github,
+    );
+    let harness = Harness::with_updater(updater);
+    let session = setup_admin(&harness).await;
+
+    let response = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/updater_check",
+            &session,
+            Some(&session.csrf),
+            json!({}),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_json(response).await;
+    assert_eq!(payload["ok"], true);
+    assert_eq!(
+        payload["data"],
+        json!({
+            "canInstall": false,
+            "installOnQuit": false,
+            "phase": "available",
+            "version": "0.10.0",
+            "current": "0.9.7",
+            "notes": "- Faster sync",
+            "date": 1767225600i64,
+        })
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // The notice is global: a later read returns the same snapshot.
+    let state = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/updater_get_state",
+            &session,
+            Some(&session.csrf),
+            json!({}),
+        ))
+        .await;
+    assert_eq!(body_json(state).await["data"], payload["data"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn updater_check_stays_idle_when_update_checks_are_disabled() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let updater = mailx_server::updater::Updater::with_fetcher(
+        false,
+        "0.9.7",
+        manifest_fetch(Arc::clone(&calls), "0.10.0", None, None),
+        mailx_core::UpdateSource::Github,
+    );
+    let harness = Harness::with_updater(updater);
+    let session = setup_admin(&harness).await;
+
+    let response = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/updater_check",
+            &session,
+            Some(&session.csrf),
+            json!({}),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_json(response).await;
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["phase"], "idle");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

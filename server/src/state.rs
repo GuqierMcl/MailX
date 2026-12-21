@@ -21,10 +21,21 @@ pub struct AppState {
     pub(crate) dcr_rate_limiter: OAuthRateLimiter,
     pub(crate) oauth_token_rate_limiter: OAuthRateLimiter,
     pub(crate) oauth_revoke_rate_limiter: OAuthRateLimiter,
+    /// Process-wide notify-only update notice (`canInstall: false`).
+    pub updater: Arc<crate::updater::Updater>,
 }
 
 impl AppState {
     pub fn new(config: ServerConfig) -> Result<Arc<Self>, String> {
+        let updater = crate::updater::Updater::new(config.update_check_enabled);
+        Self::with_updater(config, updater)
+    }
+
+    /// Builds state with a supplied updater, so tests can drive its checks.
+    pub fn with_updater(
+        config: ServerConfig,
+        updater: Arc<crate::updater::Updater>,
+    ) -> Result<Arc<Self>, String> {
         let branding = config.web_branding.resolve(
             config
                 .public_origin_explicit
@@ -52,6 +63,7 @@ impl AppState {
             dcr_rate_limiter: OAuthRateLimiter::dcr_default(),
             oauth_token_rate_limiter: OAuthRateLimiter::token_endpoint(),
             oauth_revoke_rate_limiter: OAuthRateLimiter::revoke_endpoint(),
+            updater,
         }))
     }
 

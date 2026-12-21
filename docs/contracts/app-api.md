@@ -439,6 +439,20 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 `restartToUpdate()` 在没有就绪包时返回 `validation`，有在途发送时返回 `alreadySending`。成功只是进入现有安全退出协调器，保存失败、取消或超时会取消该轮退出及重启标记，后台隐藏不触发安装。安装尝试未完成且下次仍运行旧版时，宿主恢复 `failed / install`，同一目标不自动重试；跨进程恢复缓存必须先获取新发布清单并重新验签。
 
+#### 自托管 Web 端（只提示，不安装）
+
+`mailx-server` 通过同一个 `/api/v1/rpc/{command}` 分发实现 `updater_get_state` 与 `updater_check`，要求正常登录会话（与其它 RPC 相同的会话、CSRF 与来源校验），全局共享、不要求管理员权限，不修改账号、设置或邮件数据（`updater_check` 会触发一次服务端版本检查并更新全局快照）。服务端由自身进程检查与桌面相同的 `latest.json`（GitHub 优先、CNB 回退），启动约 5 秒后及之后每小时一次，失败静默；环境变量 `MAILX_UPDATE_CHECK` 默认开启，设为 `off` / `false` / `0` / `no` 时关闭全部对外检查且状态保持 `idle`。检查规则与网络边界见[更新器设计](../architecture/updater.md)。
+
+| MailxClient 方法 | 服务端 RPC 命令 | 成功结果 |
+| --- | --- | --- |
+| `getUpdateState()` | `updater_get_state`，空对象 | `UpdateSnapshot`，`canInstall: false`、`installOnQuit: false` |
+| `checkForUpdates()` | `updater_check`，空对象 | 手动检查完成后的 `UpdateSnapshot`；关闭检查时返回 `idle` |
+| `downloadUpdate()` / `cancelUpdate()` / `restartToUpdate()` / `acknowledgeUpdateInstalled()` | 不实现 | 服务端返回 `unsupported`；Web 端 `canInstall: false` 不会调用 |
+
+- `UpdateSnapshot` 与桌面端同形（camelCase 平铺），但 `canInstall` 恒为 `false`，`phase` 只会是 `idle`、`checking`、`available` 或 `failed`（`stage: check`、`version: null`）；不出现 `downloading`、`ready`、`installedUpdateVersion` 或 `installedUpdate`。`available` 携带 `version`、`current`、`notes: string | null`、`date: number | null`。手动检查失败只向调用方返回 `failed / check`，全局快照保留已公告的 `available`；已有 `available` 时重新检查不会把全局状态改成 `checking`。
+- `onUpdateState(listener)` 在 Web 端不接收服务端推送：客户端在启动读取、窗口聚焦、页面重新可见及每 5 分钟拉取 `updater_get_state`，仅在快照变化时通知（快照仍为 `checking` 时约 3 秒后补拉一次）；手动检查先发出本地的 `checking` 快照，再直接使用 `updater_check` 的返回值，期间暂停后台轮询。
+- 浏览器端不直接访问 GitHub 或 CNB；不自动下载、不自动安装；发现新版本时不弹自动 toast、不自动打开弹窗，只显示标题栏更新图标，并在「设置 → 关于」显示只读状态与手动「检查更新」。
+
 ### 后续应用操作草案
 
 启动状态查询 `app_get_startup_status`、手动重试 `app_retry_startup`、`StartupStatus` 和 `coreNotReady` 错误已按[数据库迁移与启动方案](../architecture/database-migrations.md#6-启动-ipc-与前端边界)注册并生成。账号、文件夹和邮件操作通过宿主的 Ready 检查；这不是前端可修改的权限状态。

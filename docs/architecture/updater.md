@@ -5,7 +5,7 @@
 ## 1. 目标与边界
 
 - 桌面版固定检查新版本，默认在后台下载并验签，完成后提醒用户重启；也可在正常退出时安装。不会为了更新自动重启或打断工作。
-- 只覆盖桌面宿主（`desktop/`）。核心库不感知更新；`server/` 以后另行设计。
+- 桌面宿主（`desktop/`）负责下载、验签与安装；自托管服务端（`server/`）只检测并提示新版本、展示更新说明，不下载、不安装（见第 11 节）。版本比较、清单解析与快照结构等纯策略位于 `core/src/updater.rs`，由桌面与服务端共用；核心库不访问更新网络，也不感知下载与安装。
 - 不包含 Windows 的代码签名。macOS 安装包已使用 Developer ID 签名并公证，见[发版流程](../development/release.md#9-macos-代码签名与公证)；未签名阶段 macOS 更新后会被当作新应用，钥匙串会再请求一次授权这一点只在升级路径的第一个签名版本上出现，之后不再重复。
 - “自动更新”只控制自动下载与相应的退出安装，不关闭版本检查；关闭后仍可手动下载。取消下载可暂停本次运行中的该版本，不提供永久“跳过此版本”或独立测试通道。
 
@@ -120,7 +120,7 @@
 | 安装未完成 | “查看更新”打开失败详情和重试入口。 |
 | 安装成功 | “MailX 已更新至 {{version}}”显示一次，约 8 秒后消失。“更新说明”在存在本地保存的说明时直接打开应用内「已更新至」弹窗（离线可用、按语言显示），无说明时回退在系统浏览器打开该版本的 GitHub Release。 |
 
-前三种提示不会自动关闭；每次运行，同一版本的每个阶段最多提示一次，更新弹窗打开时不另提示。成功提示等工作台就绪且主窗口在前台才展示，静默启动不消费提示。更新通知不主动抢焦点。
+前三种提示不会自动关闭；每次运行，同一版本的每个阶段最多提示一次，更新弹窗打开时不另提示。成功提示等工作台就绪且主窗口在前台才展示，静默启动不消费提示。更新通知不主动抢焦点。自托管 Web 版不弹这些自动 toast（见第 11 节）。
 
 ### 8.2 更新弹窗
 
@@ -147,6 +147,7 @@
 - 无闪烁、无脉冲动画；`aria-label` 与提示文字一致，包含版本号。
 - 点击任一阶段都打开同一个更新弹窗。
 - 不在设置齿轮上加小圆点，同一件事只有一个常驻提示。
+- 自托管 Web 版也使用这个标题栏位置，只在 `canInstall: false` 的 `available` 状态显示“发现”外观（见第 11 节）。
 
 ### 8.4 更新说明的轻量 Markdown 渲染
 
@@ -162,6 +163,7 @@
 - 品牌与当前版本卡片在存在已安装版本的本地说明时提供“本次更新内容”按钮，可直接回看该版本更新日志。下方的“软件更新”区显示状态行：已是最新 / 正在检查 / 有可用更新 / 正在下载（含实时百分比）/ 已下载就绪 / 失败原因；除常驻的“检查更新”按钮外，按阶段并列提供“立即更新 / 查看更新”“查看进度”“立即重启”或“重试”按钮。手动检查确认已是最新版本时，额外弹出一次成功提示。**不显示上次检查时间**。
 - 提供“更新源”分段切换（简体中文显示“官方源（GitHub）” / “国内源（CNB）”，英文显示“GitHub” / “CNB”），对不支持应用内安装的方式保持可用；不在更新弹窗内重复放置切换器。
 - 提供“自动更新”开关，说明自动下载、退出安装、不会自动重启与关闭后仍检查的行为；不支持应用内安装时禁用并提示使用发布页或原包管理渠道。
+- 自托管 Web 版（`!supports('inAppUpdate')`）不显示“更新源”和“自动更新”，保留管理员升级提示，并显示只读更新状态与“检查更新”按钮（见第 11 节）。
 - 关于页项目链接、更新弹窗“在 GitHub 查看”与更新说明始终固定指向 GitHub，使用通用的 `MailxClient.openExternalLink`（`links_open_external`），由系统浏览器打开，更新器不再提供自己的外链命令；更新说明里哪些链接可点仍按上文只放行 `https:`。界面布局见[界面设计](ui-design.md)。
 
 ## 9. 权限与安全
@@ -175,12 +177,16 @@
 
 自动测试、签名产物与实机升级的步骤和通过标准统一见[更新验证指引](../development/validation.md#desktop-updates)。
 
-## 11. 服务端兼容
+## 11. 自托管 Web 版（只提示、不安装）
 
-状态：**规划，未实现**。未来服务器 / Web 版只做“提示有新版本并显示更新说明”，不下载、不安装；界面上用 `canInstall: false` 表达这一点。
+状态：**Implemented**。`mailx-server` 与浏览器前端（`transport === 'http'`）检测新版本并提示，不下载、不安装；所有界面以 `canInstall: false` 分支。`updater_get_state` / `updater_check` 是服务端真实实现的只读命令，不是桌面命令的空桩；`updater_download`、`updater_cancel`、`updater_restart`、`updater_acknowledge_installed` 在服务端返回 `unsupported`。
 
-- **能力开关而不是写死安装**：宿主发给前端的更新状态带 `canInstall`（macOS、Windows、AppImage 为 `true`，deb / rpm 为 `false`）。前端所有更新界面（标题栏图标、弹窗、通知、关于页）都经 `MailxClient` 取状态，并按 `canInstall` 分支：为 `false` 时弹窗只有版本、渲染后的更新说明和“在 GitHub 查看”链接，没有下载 / 重启按钮与进度，标题栏图标只会出现“有新版本”一种状态。前端测试覆盖了 `canInstall: false` 不出现任何下载 / 安装控件。
-- **检查由服务端进程发起，浏览器不检查**：避免把访问者的 IP 暴露给 GitHub（隐私），也不需要放宽页面的 CSP。检查沿用标准代理环境变量（`HTTPS_PROXY` / `NO_PROXY` 等），不使用任何邮箱账号的代理。
-- **可由服务端配置关闭自动检查**：离线或自托管部署必须能关掉，不留任何出站请求。
-- **读同一份 `latest.json`**：服务端只读 `version`、`notes`（可选 `pub_date`），不要求 `platforms`；版本比较与清单解析是桌面宿主里不依赖 Tauri 的纯函数（`desktop/src/updater/policy.rs`），日后可原样移到 `core` 供服务端使用，当前**没有**移动。
+- **服务端检查**：`server/src/updater.rs` 在服务端进程内持有全局快照（`canInstall: false`、`installOnQuit: false`），所有登录用户共享。只读 `latest.json` 的 `version`、`notes`、`pub_date`，不要求 `platforms`；版本比较、清单解析与快照序列化复用 `core/src/updater.rs`（与桌面端 `is_newer` 同一实现）。只有远端版本按 SemVer 高于当前服务端版本（workspace 的 `CARGO_PKG_VERSION`）时才进入 `available`，不会降级，rc/预发布规则与桌面一致。
+- **检查源与网络边界**：与桌面端相同的两个固定地址，GitHub 优先（`https://github.com/GuqierMcl/MailX/releases/latest/download/latest.json`），失败回退 CNB 镜像（`https://cnb.cool/NIEEX/MailX/-/releases/latest/download/latest.json`）。单源超时 15 秒，总预算 30 秒；网络失败、超时、非 2xx 或非法清单时回退另一源，主源返回合法清单后不再请求另一源。只允许 HTTPS 访问上述发布域名及其 Release 资产重定向目标（`objects.githubusercontent.com`、`release-assets.githubusercontent.com`、`github-releases.githubusercontent.com`、`asset.cnb.cool`），最多跟随 5 次重定向；不访问其他域名，不发送任何用户数据，不读取账号凭据、账号代理或账号路由。浏览器端不直接请求 GitHub 或 CNB。
+- **调度**：服务启动约 5 秒后检查一次，之后运行期间每 1 小时检查一次；自动检查失败静默（保持 idle 或上一次已发现的版本），等待下一轮。手动检查（`updater_check`）立即触发；检查不并发，进行中的检查被后续手动或自动请求复用，调用方等待其完成并拿到结果快照（最长约 30 秒）。手动检查失败返回 `failed / check` 给调用方，但不会清除已经公告的可用版本（全局状态保留 `available`）；已有 `available` 时的重新检查也不把全局状态改成 `checking`，避免所有用户的标题栏图标闪掉。
+- **开关**：环境变量 `MAILX_UPDATE_CHECK` 默认开启；设为 `off` / `false` / `0` / `no` 时关闭全部对外检查，自动与手动检查都不发出任何请求，状态保持 `idle`（`updater_check` 直接返回 `idle` 快照）。无效布尔值使服务端配置校验失败（fail-closed）。
+- **RPC 契约**：`updater_get_state`（空参数）返回当前 `UpdateSnapshot`；`updater_check`（空参数）触发一次手动检查并返回完成后的快照。两者只需正常登录会话（与其它 `/api/v1/rpc/{command}` 一样校验会话、CSRF 与来源），全局共享，不要求管理员权限；不修改账号、设置或邮件数据（`updater_check` 会触发一次服务端版本检查并更新全局快照）。快照与桌面端 `UpdateSnapshot` 同形：`canInstall: false`、`installOnQuit: false`、`phase` 为 `idle | checking | available | failed`；`available` 携带 `version`、`current`、`notes`、`date`（Unix 秒，可空）；`failed` 只有 `stage: "check"` 与 `version: null`。`updater_download`、`updater_cancel`、`updater_restart`、`updater_acknowledge_installed` 在服务端返回 `unsupported`。
+- **前端刷新**：浏览器端 `getUpdateState` 调 `updater_get_state`，`checkForUpdates` 调 `updater_check`；`onUpdateState` 在存在订阅时于窗口聚焦、页面重新可见以及每 5 分钟拉取一次 `updater_get_state`，仅在快照变化时通知监听者（聚焦拉取距上次至少 30 秒，避免频繁轮询；快照仍为 `checking` 时约 3 秒后补拉一次）。手动检查会先向监听者发出本地的 `checking` 快照（使关于页显示进行中并禁用按钮），再直接使用 `updater_check` 的返回值；手动检查进行期间后台轮询暂停，避免旧快照抢占结果。
+- **界面与不打扰**：只在标题栏原有更新图标位置（`UpdateIndicator`）显示 `available` 提示；点击打开同一个 `UpdateDialog`，因 `canInstall: false` 只显示版本、更新说明、GitHub Release 链接与关闭按钮，不出现下载、重启、进度或取消控件。Web 端发现新版本不弹 toast、不自动打开更新弹窗；提示只出现在标题栏图标，以及用户主动打开「设置 → 关于」时。关于页的自托管分支保留管理员升级提示，并显示只读更新状态与「检查更新」按钮。命令面板的「检查更新」在 Web 端同样可用。
+- **GitHub 链接**：复用更新弹窗的「在 GitHub 查看」，通过 `MailxClient.openExternalLink`（Web 端为 `openSafeExternalTab`）在新标签页打开 `https://github.com/GuqierMcl/MailX/releases/tag/v<version>`；更新说明中的链接同样只放行 `https:`。
 - **统一版本号的副作用**：只改桌面端的发布也会让服务端用户收到“有新版本”。CHANGELOG 条目可以用 `[桌面端]` / `[服务端]` 前缀，让更新说明里一眼看出与自己有无关系。

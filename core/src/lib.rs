@@ -40,6 +40,7 @@ mod storage;
 mod sync;
 pub mod tools;
 pub mod translate;
+pub mod updater;
 
 pub use accounts::AccountService;
 pub use accounts::backend::{BackendCapabilities, MailBackend, OwnershipMode};

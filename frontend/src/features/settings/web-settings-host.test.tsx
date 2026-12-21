@@ -4,6 +4,7 @@ import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { FloatingComposer } from '@/features/outbox/floating-composer'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
+import { UpdaterProvider } from '@/features/updater/updater-provider'
 import { AboutPane } from './about-pane'
 import { ComposePane } from './compose-pane'
 import { NetworkPane } from './network-pane'
@@ -32,9 +33,10 @@ describe('Web host-scoped settings panes', () => {
 
     const client = testClient([exampleAccount()])
 
-    const aboutView = render(<AboutPane client={client} />)
+    const aboutView = render(<UpdaterProvider client={client}><AboutPane client={client} /></UpdaterProvider>)
     expect(screen.getByText('自托管实例')).toBeInTheDocument()
     expect(screen.queryByText('自动更新')).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '检查更新' })).toBeInTheDocument()
     aboutView.unmount()
 
     const composeView = render(<ComposePane client={client} />)

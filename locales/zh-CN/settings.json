@@ -1156,7 +1156,7 @@
   "webTabBadgeHint": "在浏览器标签页标题显示未读邮件数（例如 (3) MailX）。",
   "composeOpenModeDescriptionWeb": "写邮件、回复、转发和继续编辑草稿时的打开方式。按住 Shift 点击可在悬浮小窗与阅读区内间临时切换。",
   "webSelfHostedAboutTitle": "自托管实例",
-  "webSelfHostedAboutHint": "当前运行在自托管 MailX Web 服务端上，版本升级由实例管理员通过容器镜像或服务端程序统一完成。",
+  "webSelfHostedAboutHint": "当前运行在自托管 MailX Web 服务端上，版本升级由实例管理员通过容器镜像或服务端程序统一完成。检测到新版本时会在主界面标题栏提示，你也可以在这里检查更新并查看 GitHub 上的发布说明。",
   "networkModeSystemDescWeb": "跟随服务端宿主机的默认出站网络环境。",
   "webCustomProxyDisabledNotice": "当前实例未开启自定义出站代理（由管理员通过 MAILX_ALLOW_CUSTOM_PROXIES 控制）。",
   "webTotpSectionTitle": "TOTP 两步验证",

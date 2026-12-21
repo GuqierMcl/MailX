@@ -1165,7 +1165,7 @@
   "webTabBadgeHint": "Display the unread mail count in the browser tab title (e.g. (3) MailX).",
   "composeOpenModeDescriptionWeb": "Where new mail, replies, forwards and continued drafts open. Shift-click switches once between Floating and Reading pane.",
   "webSelfHostedAboutTitle": "Self-hosted instance",
-  "webSelfHostedAboutHint": "You are using a self-hosted MailX Web instance. Server updates are managed by the instance administrator via container image or binary upgrades.",
+  "webSelfHostedAboutHint": "You are using a self-hosted MailX Web instance. Server updates are managed by the instance administrator via container image or binary upgrades. When a newer version is detected, the main window title bar shows a notice, and you can check for updates and read the release notes on GitHub here.",
   "networkModeSystemDescWeb": "Follow the server host's default outbound network configuration.",
   "webCustomProxyDisabledNotice": "Custom outbound proxies are disabled on this instance (controlled by the administrator via MAILX_ALLOW_CUSTOM_PROXIES).",
   "webTotpSectionTitle": "Two-factor authentication (TOTP)",
