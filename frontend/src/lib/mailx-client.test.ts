@@ -178,6 +178,7 @@ describe('desktop client boundary', () => {
     await client.fetchBody('email')
     await client.fetchBody('email', { force: true })
     await client.requestPreviews(['email', 'other'])
+    await client.warmBodySession('email')
     await client.prepareBody('email')
     await client.bodyDelivered('email', 'document')
     await client.imageStatus('email', 'document')
@@ -197,6 +198,7 @@ describe('desktop client boundary', () => {
       ['emails_fetch_body', { emailId: 'email' }],
       ['emails_fetch_body', { emailId: 'email', force: true }],
       ['emails_request_previews', { emailIds: ['email', 'other'] }],
+      ['emails_warm_body_session', { emailId: 'email' }],
       ['emails_prepare_body', { emailId: 'email', loadRemoteImages: false }],
       ['emails_body_delivered', { emailId: 'email', documentToken: 'document' }],
       ['emails_image_status', { emailId: 'email', documentToken: 'document' }],
@@ -641,6 +643,132 @@ describe('http client local folders', () => {
       ])
     } finally {
       click.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('http client self-hosted updates', () => {
+  const jsonResponse = (data: unknown) => new Response(
+    JSON.stringify({ ok: true, data, requestId: 'r' }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  )
+  const idle = { canInstall: false, phase: 'idle' }
+  const available = {
+    canInstall: false,
+    phase: 'available',
+    version: '0.10.0',
+    current: '0.9.7',
+    notes: '- Faster sync',
+    date: 1767254400,
+  }
+
+  it('reads and triggers update checks through the server RPC commands', async () => {
+    setActiveCsrfToken('csrf-update-test')
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(idle))
+      .mockResolvedValueOnce(jsonResponse(available))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await expect(client.getUpdateState()).resolves.toEqual(idle)
+      await expect(client.checkForUpdates()).resolves.toEqual(available)
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/v1/rpc/updater_get_state',
+        '/api/v1/rpc/updater_check',
+      ])
+      const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers)
+      expect(headers.get('X-CSRF-Token')).toBe('csrf-update-test')
+
+      // The Web edition never downloads or installs; these stay local no-ops.
+      await expect(client.downloadUpdate()).resolves.toEqual({ canInstall: false, phase: 'idle' })
+      await expect(client.cancelUpdate()).resolves.toEqual({ canInstall: false, phase: 'idle' })
+      await expect(client.restartToUpdate()).resolves.toEqual({ canInstall: false, phase: 'idle' })
+      await client.acknowledgeUpdateInstalled('0.10.0')
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+      setActiveCsrfToken(null)
+    }
+  })
+
+  it('polls updater_get_state while subscribed and stops after unsubscribing', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse(idle))
+        .mockResolvedValueOnce(jsonResponse(available))
+      vi.stubGlobal('fetch', fetchMock)
+      const client = createHttpClient()
+      const listener = vi.fn()
+      const stop = client.onUpdateState(listener)
+      await client.getUpdateState()
+
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+      expect(listener).toHaveBeenCalledWith(available)
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/v1/rpc/updater_get_state',
+        '/api/v1/rpc/updater_get_state',
+      ])
+
+      stop()
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('polls on focus and visibility only while subscribed', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse(idle))
+        .mockResolvedValueOnce(jsonResponse(available))
+        .mockResolvedValueOnce(jsonResponse(idle))
+      vi.stubGlobal('fetch', fetchMock)
+      const client = createHttpClient()
+      // Nothing polls while no listener is attached.
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
+      expect(fetchMock).not.toHaveBeenCalled()
+
+      const listener = vi.fn()
+      const stop = client.onUpdateState(listener)
+      await client.getUpdateState()
+
+      // Focusing after the minimum gap refreshes the snapshot.
+      await vi.advanceTimersByTimeAsync(31 * 1000)
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(listener).toHaveBeenCalledWith(available)
+
+      // Becoming visible refreshes immediately.
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(listener).toHaveBeenCalledWith(idle)
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+
+      stop()
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('announces the in-progress phase and the result to update listeners', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(available))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      const seen: unknown[] = []
+      const stop = client.onUpdateState((snapshot) => seen.push(snapshot))
+      await expect(client.checkForUpdates()).resolves.toEqual(available)
+      expect(seen).toEqual([{ canInstall: false, phase: 'checking' }, available])
+      stop()
+    } finally {
       vi.unstubAllGlobals()
     }
   })

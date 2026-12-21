@@ -145,6 +145,30 @@ describe('toast wall-clock expiry', () => {
     expect(screen.queryByText('托盘清除悬停测试')).not.toBeInTheDocument()
   })
 
+  it('updates a toast title in place without extending its deadline', async () => {
+    render(<Toaster />)
+    let id = ''
+    act(() => {
+      id = toast.info('将在 10 秒后发送', { timeout: 3000, action: { label: '撤销', onClick: vi.fn() } })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500)
+    })
+    act(() => {
+      toast.update(id, '将在 9 秒后发送')
+    })
+    expect(screen.getByText('将在 9 秒后发送')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1400)
+    })
+    expect(screen.getByText('将在 9 秒后发送')).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    expect(screen.queryByText('将在 9 秒后发送')).not.toBeInTheDocument()
+  })
+
   it('keeps toasts with timeout: 0 open until explicitly closed', async () => {
     render(<Toaster />)
     let id = ''

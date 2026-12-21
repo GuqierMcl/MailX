@@ -308,9 +308,17 @@ frontend/src/features/startup/
 
 `0075_deletion_trash_copy.sql` 为 `message_deletions` 增加 `trash_copy INTEGER NOT NULL DEFAULT 0 CHECK (trash_copy IN (0, 1, 2))`：0 为尚未发出，1 为 `UID COPY` 已发出但没有收到答复，2 为服务器已确认复制。该列只在 IMAP 服务器没有 `MOVE`、用 `UID COPY` + `\Deleted` + `UID EXPUNGE` 移到 Trash 时变化；值 1 在发出 `COPY` 前以 `synchronous=FULL` 写入。写回时值为 1 的行不打开文件夹、直接恢复显示并记入诊断日志，值为 2 的行只补发 `\Deleted` + `UID EXPUNGE`，因此重试不会在 Trash 中留下第二份副本（见[删除邮件](mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)）。升级时已排队的删除取默认值 0，照常执行；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 邮件已回复与已转发状态标记
+
+`0076_message_response_flags.sql` 为 `messages` 增加 `is_replied INTEGER NOT NULL DEFAULT 0 CHECK (is_replied IN (0, 1))` 与 `is_forwarded INTEGER NOT NULL DEFAULT 0 CHECK (is_forwarded IN (0, 1))`，并用已缓存的 `messages.flags`（`\Answered`、`$Forwarded` / `Forwarded`）以及同账号已发送文件夹中 `in_reply_to` 匹配的记录一次性回填历史状态；其中已发送 `in_reply_to` 回填以 `folders(role = 'sent')` 驱动 `messages_by_folder` 再按 `messages_by_message_id` 定位目标邮件，避免在大缓存邮箱上触发全表关联扫描；`verify_history` 同时接受优化后的 SQL 校验和与 `v0.9.7` 首发的原始 `0076` 校验和，使已完成 `v0.9.7` 迁移与停留在 `0075` 待继续迁移的数据库均可直接打开。同时重建 `flag_changes` 表保留既有待写回记录，并将 `flag` 约束扩展为 `('seen', 'flagged', 'answered', 'forwarded')`，用于发信送达后向服务器异步写回 `\Answered` / `$Forwarded` 或 MAPI 扩展属性（服务器不支持时静默降级为 `local` 保留在本机）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 「等你回复」的本机忽略标记
+
+`0077_reply_dismissals.sql` 新建仅本机使用的 `message_reply_dismissals` 表，主键为 `(account_id, mailbox_source_id, archive_key)`（身份键同 `message_archives` / `message_snoozes`，优先 `m:<Message-ID>`，缺失时 `i:<id>`），随账号级联删除，记录用户在「此刻 → 等你回复」中标记为“无需回复”的邮件。该表不改动邮件服务器状态，升级无历史回填；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ### 重新尝试被旧版本判定为过大的 IMAP 正文
 
-`0076_retry_oversize_bodies.sql` 只重置 `accounts` 中 IMAP 账号下 `body_state = 'failed'` 且 `body_failure = 'tooLarge'` 的邮件：把 `body_state` 改回 `missing` 并清空 `body_failure`，让解析器在打开这些邮件时重新走 `BODYSTRUCTURE` 局部读取。它不改变表结构，也不删除或改写任何邮件行、标签、星标、已读状态或本地副本；EWS / Graph 账号的 `tooLarge` 保持不变（它们只能下载完整 MIME，仍为永久失败）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+`0078_retry_oversize_bodies.sql` 只重置 `accounts` 中 IMAP 账号下 `body_state = 'failed'` 且 `body_failure = 'tooLarge'` 的邮件：把 `body_state` 改回 `missing` 并清空 `body_failure`，让解析器在打开这些邮件时重新走 `BODYSTRUCTURE` 局部读取。它不改变表结构，也不删除或改写任何邮件行、标签、星标、已读状态或本地副本；EWS / Graph 账号的 `tooLarge` 保持不变（它们只能下载完整 MIME，仍为永久失败）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
 ## 4. 版本与执行规则
 

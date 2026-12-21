@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -9,12 +9,15 @@ import {
   fetchMcpOAuthAuthorizeContext,
   logoutWebSession,
   notifyWebSessionExpired,
+  resolveWebBrandName,
   submitMcpOAuthAuthorizeDecision,
   WebAuthApiError,
   type McpOAuthAuthorizeContext,
   type WebAuthUser,
 } from './auth-api'
 import { WebAuthControls } from './web-auth-controls'
+import { WebBrandMark } from './web-branding-chrome'
+import { WebInstanceSecurityContext } from './web-instance-security-context'
 
 export function McpOAuthConsentPage({
   user,
@@ -26,6 +29,8 @@ export function McpOAuthConsentPage({
   client?: MailxClient
 }) {
   const { t } = useTranslation('settings')
+  const branding = useContext(WebInstanceSecurityContext)?.branding
+  const brandName = resolveWebBrandName(branding)
   const [ctx, setCtx] = useState<McpOAuthAuthorizeContext | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -110,16 +115,14 @@ export function McpOAuthConsentPage({
       >
         <div data-slot="mcp-oauth-brand" className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">
-            <img
-              src={`${import.meta.env.BASE_URL}logo.svg`}
-              alt=""
+            <WebBrandMark
+              branding={branding}
               width={22}
               height={22}
-              draggable={false}
-              className="size-5.5 shrink-0 select-none"
+              className="size-5.5 rounded-[5px] select-none"
             />
             <span className="text-xs font-semibold tracking-tight text-muted-foreground">
-              MailX
+              {brandName}
             </span>
           </div>
           <h1 className="text-lg font-semibold tracking-tight">{t('webMcpOAuthTitle')}</h1>

@@ -607,3 +607,74 @@ async fn ews_move_item_retry_with_missing_folder_gives_message_back_instead_of_t
     let kept = guard.get_email(&msg_id).unwrap();
     assert_eq!(kept.summary.folder_id, inbox_id);
 }
+
+#[tokio::test]
+async fn ews_response_flag_rejection_degrades_locally_without_blocking_seen_writeback() {
+    let mut f = fixture_with_ews(Some("https://controlled.example/EWS/Exchange.asmx"));
+    let remote = item("one", f.now);
+    store(&mut f, &[remote], false);
+    let id = emails(&f).remove(0).id;
+    f.service.set_message_flag(&id, Flag::Seen, true).unwrap();
+    f.service
+        .set_message_flag(&id, Flag::Answered, true)
+        .unwrap();
+    let changes = f
+        .service
+        .pending_flag_changes(&f.target.account_id, 10)
+        .unwrap();
+    assert_eq!(changes.len(), 2);
+
+    let service = Arc::new(Mutex::new(f.service));
+    let (stream, peer) = tokio::io::duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let mut peer = BufReader::new(peer);
+        let first = request(&mut peer).await;
+        assert!(first.contains("<t:IsRead>true</t:IsRead>"));
+        success(&mut peer, "UpdateItem").await;
+
+        let second = request(&mut peer).await;
+        assert!(second.contains("PropertyTag=\"0x1080\""));
+        assert!(second.contains("<t:Value>261</t:Value>"));
+        let err_body = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\"><s:Body><m:UpdateItemResponse><m:ResponseMessages><m:UpdateItemResponseMessage ResponseClass=\"Error\"><m:ResponseCode>ErrorInvalidPropertySet</m:ResponseCode></m:UpdateItemResponseMessage></m:ResponseMessages></m:UpdateItemResponse></s:Body></s:Envelope>";
+        peer.get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{err_body}",
+                    err_body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let mut client = EwsClient::test_stream(Box::new(stream)).await;
+    let result = push(
+        &service,
+        &f.target.account_id,
+        &f.target.mailbox_source_id,
+        &mut client,
+        changes,
+        Vec::new(),
+        Vec::new(),
+        WriteBackReport::default(),
+    )
+    .await;
+    server.await.unwrap();
+    assert!(matches!(
+        result,
+        RoundEnd::Done(WriteBackReport {
+            sent: 1,
+            waiting: 0,
+            local_only_stars: 0,
+            ..
+        })
+    ));
+    assert!(
+        service
+            .lock()
+            .unwrap()
+            .pending_flag_changes(&f.target.account_id, 10)
+            .unwrap()
+            .is_empty()
+    );
+}

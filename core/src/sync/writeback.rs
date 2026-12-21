@@ -125,6 +125,9 @@ pub(crate) trait Queue: Send + Sync {
     }
     fn unflaggable(&self, folder_id: &str) -> Result<usize, AppError>;
     fn flaggable(&self, folder_id: &str) -> Result<(), AppError>;
+    fn local_many(&self, _changes: &[PendingChange]) -> Result<(), AppError> {
+        Ok(())
+    }
 }
 
 /// Splits one `(flag, wanted)` group into `UID STORE` chunks whose UID set stays
@@ -203,10 +206,23 @@ pub(crate) async fn push_changes(
             }
             None => {}
         }
-        let remaining: Vec<PendingChange> = folder_changes
-            .into_iter()
-            .filter(|change| !(change.flag == Flag::Flagged && can_flag == Some(false)))
-            .collect();
+        let mut unsupported_response: Vec<PendingChange> = Vec::new();
+        let mut remaining: Vec<PendingChange> = Vec::new();
+        for change in folder_changes {
+            if change.flag == Flag::Flagged && can_flag == Some(false) {
+                continue;
+            }
+            if matches!(change.flag, Flag::Answered | Flag::Forwarded)
+                && mailbox.keeps(change.flag.imap()) == Some(false)
+            {
+                unsupported_response.push(change);
+                continue;
+            }
+            remaining.push(change);
+        }
+        if !unsupported_response.is_empty() {
+            queue.local_many(&unsupported_response).ok();
+        }
         if remaining.is_empty() {
             continue;
         }
@@ -253,6 +269,13 @@ pub(crate) async fn push_changes(
                         }
                     }
                     Err(ImapError::Rejected)
+                        if chunk.len() == 1 && matches!(flag, Flag::Answered | Flag::Forwarded) =>
+                    {
+                        // Server refused `\Answered` or `$Forwarded`: keep locally
+                        // without retrying forever or showing the star-only warning.
+                        queue.local_many(chunk).ok();
+                    }
+                    Err(ImapError::Rejected)
                         if chunk.len() == 1
                             && flag == Flag::Flagged
                             && can_flag.is_none()
@@ -281,6 +304,11 @@ pub(crate) async fn push_changes(
                                         queue.flaggable(&folder_id).ok();
                                     }
                                     group_done.push(change.clone());
+                                }
+                                Err(ImapError::Rejected)
+                                    if matches!(flag, Flag::Answered | Flag::Forwarded) =>
+                                {
+                                    queue.local_many(std::slice::from_ref(change)).ok();
                                 }
                                 Err(ImapError::Rejected)
                                     if flag == Flag::Flagged
@@ -371,6 +399,12 @@ impl Queue for Mutex<AccountService> {
 
     fn flaggable(&self, folder_id: &str) -> Result<(), AppError> {
         crate::accounts::lock_service(self).mark_folder_flaggable(folder_id)
+    }
+
+    fn local_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
+        crate::accounts::lock_service(self)
+            .mark_flag_changes_local(changes)
+            .map(|_| ())
     }
 }
 
@@ -1008,6 +1042,13 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("flaggable {folder_id}"));
+            Ok(())
+        }
+        fn local_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
+            let mut calls = self.calls.lock().unwrap();
+            for change in changes {
+                calls.push(format!("local {} {:?}", change.uid, change.flag));
+            }
             Ok(())
         }
     }
@@ -2141,6 +2182,63 @@ mod tests {
             .map(|m| m.subject)
             .collect();
         assert_eq!(visible_subjects, ["Subject 1"]);
+        drop(session);
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn writable_mailbox_keeps_handles_keyword_wildcard_separately_from_system_flags() {
+        let with_wildcard = crate::imap::WritableMailbox {
+            uid_validity: 9,
+            permanent_flags: vec!["\\Seen".into(), "\\Flagged".into(), "\\*".into()],
+            read_only: false,
+            exists: None,
+        };
+        assert_eq!(with_wildcard.keeps("$Forwarded"), Some(true));
+        assert_eq!(with_wildcard.keeps("\\Answered"), Some(false));
+
+        let without_wildcard = crate::imap::WritableMailbox {
+            uid_validity: 9,
+            permanent_flags: vec!["\\Seen".into(), "\\Flagged".into(), "\\Answered".into()],
+            read_only: false,
+            exists: None,
+        };
+        assert_eq!(without_wildcard.keeps("\\Answered"), Some(true));
+        assert_eq!(without_wildcard.keeps("$Forwarded"), Some(false));
+    }
+
+    #[tokio::test]
+    async fn imap_writeback_pushes_answered_and_silently_degrades_unsupported_forwarded() {
+        let (mut session, server) = test_writable_session(vec![
+            select("\\Seen \\Flagged \\Answered", 9, "READ-WRITE"),
+            (
+                "UID STORE 10 +FLAGS (\\Answered)".into(),
+                "* 1 FETCH (UID 10 FLAGS (\\Seen \\Answered))\r\n{tag} OK done\r\n".into(),
+            ),
+        ])
+        .await;
+        let queue = Recorder::default();
+        let report = push_changes(
+            &mut session,
+            &queue,
+            vec![
+                change(10, Flag::Answered, true),
+                change(11, Flag::Forwarded, true),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.sent, 1);
+        assert_eq!(report.local_only_stars, 0);
+        assert_eq!(report.waiting, 0);
+        assert_eq!(
+            queue.calls(),
+            vec![
+                "flaggable folder",
+                "local 11 Forwarded",
+                "finish 10 Answered",
+            ]
+        );
         drop(session);
         server.await.unwrap();
     }

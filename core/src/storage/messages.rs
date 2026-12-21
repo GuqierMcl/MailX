@@ -24,7 +24,8 @@ mod sent_copies;
 
 pub(crate) use backfill::BackfillFolderJob;
 pub(crate) use overview::{
-    CodeSource, NewMailRows, OverviewScope, SenderCount, SentRecipient, TopSender,
+    CodeSource, NewMailRows, OverviewScope, SenderCount, SentRecipient, SnoozeOverviewRows,
+    TopSender,
 };
 
 /// The folder a message shows in: where it is moving to, else where it is.
@@ -105,6 +106,18 @@ macro_rules! local_priority_sql {
     () => {
         "EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(json_extract(o.envelope, '$.from')) AND sr.is_priority = 1)"
     };
+}
+
+pub(crate) fn flags_have_answered(flags: &[String]) -> bool {
+    flags
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("\\Answered"))
+}
+
+pub(crate) fn flags_have_forwarded(flags: &[String]) -> bool {
+    flags.iter().any(|flag| {
+        flag.eq_ignore_ascii_case("$Forwarded") || flag.eq_ignore_ascii_case("Forwarded")
+    })
 }
 
 /// Identity captured before network I/O; every write checks it again in its transaction.
@@ -522,10 +535,10 @@ impl Storage {
         let mut statement = tx.prepare(
             "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
              message_id_header, subject, from_name, from_address, to_addresses, cc_addresses, reply_to_addresses,
-             received_at, sent_at, size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+             received_at, sent_at, size, is_read, is_flagged, is_replied, is_forwarded, flags, has_attachment, remote_state, updated_at,
              original_message_id, sent_identity_policy, in_reply_to, references_header,
              detected_category, is_code_candidate, list_unsubscribe)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?29, ?30, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
              ON CONFLICT (folder_id, uid_validity, uid) DO UPDATE SET
              in_reply_to = excluded.in_reply_to, references_header = excluded.references_header,
              message_id_header = excluded.message_id_header, subject = excluded.subject,
@@ -533,7 +546,10 @@ impl Storage {
              from_name = excluded.from_name, from_address = excluded.from_address,
              to_addresses = excluded.to_addresses, cc_addresses = excluded.cc_addresses, reply_to_addresses = excluded.reply_to_addresses,
              received_at = excluded.received_at, sent_at = excluded.sent_at, size = excluded.size,
-             is_read = excluded.is_read, is_flagged = excluded.is_flagged, flags = excluded.flags,
+             is_read = excluded.is_read, is_flagged = excluded.is_flagged,
+             is_replied = CASE WHEN messages.is_replied = 1 THEN 1 ELSE excluded.is_replied END,
+             is_forwarded = CASE WHEN messages.is_forwarded = 1 THEN 1 ELSE excluded.is_forwarded END,
+             flags = excluded.flags,
              -- Once the body is downloaded, has_attachment comes from the real MIME parts;
              -- a revived message must not fall back to the header-based estimate.
              has_attachment = CASE WHEN messages.body_state = 'ready' THEN messages.has_attachment ELSE excluded.has_attachment END,
@@ -572,9 +588,35 @@ impl Storage {
                 record.detected_category.as_db_str(),
                 record.is_code_candidate,
                 record.list_unsubscribe,
+                flags_have_answered(&record.flags),
+                flags_have_forwarded(&record.flags),
             ])?;
         }
         drop(statement);
+        let target_is_sent: bool = tx
+            .query_row(
+                "SELECT role = 'sent' FROM folders WHERE id = ?1",
+                [&target.folder_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if target_is_sent {
+            let mut mark_replied = tx.prepare_cached(
+                "UPDATE messages
+                 SET is_replied = 1, updated_at = ?3
+                 WHERE account_id = ?1 AND is_replied = 0 AND message_id_header = ?2",
+            )?;
+            for record in records {
+                if let Some(in_reply_to) = record
+                    .in_reply_to
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
+                {
+                    mark_replied.execute(params![&target.account_id, in_reply_to, &timestamp])?;
+                }
+            }
+        }
         for record in records {
             super::search_index::refresh_by_uid(
                 &tx,
@@ -793,11 +835,15 @@ impl Storage {
                                THEN is_read ELSE ?1 END,
                 is_flagged = CASE WHEN {flagged_guard}
                                   THEN is_flagged ELSE ?2 END,
+                is_replied = CASE WHEN is_replied = 1 THEN 1 ELSE ?8 END,
+                is_forwarded = CASE WHEN is_forwarded = 1 THEN 1 ELSE ?9 END,
                 flags = ?3, updated_at = ?4
              WHERE folder_id = ?5 AND uid_validity = ?6 AND uid = ?7 AND remote_state = 'present'
                AND (flags <> ?3
                     OR (is_read <> ?1 AND NOT {seen_guard})
-                    OR (is_flagged <> ?2 AND NOT {flagged_guard}))"
+                    OR (is_flagged <> ?2 AND NOT {flagged_guard})
+                    OR (is_replied = 0 AND ?8 = 1)
+                    OR (is_forwarded = 0 AND ?9 = 1))"
         ))?;
         for (uid, values) in flags {
             changed += statement.execute(params![
@@ -811,7 +857,9 @@ impl Storage {
                 timestamp,
                 target.folder_id,
                 target.uid_validity,
-                uid
+                uid,
+                flags_have_answered(values),
+                flags_have_forwarded(values),
             ])?;
         }
         drop(statement);
@@ -2285,10 +2333,10 @@ impl Storage {
     }
 }
 
-const AWAKENED_SORT_AT: &str =
+pub(super) const AWAKENED_SORT_AT: &str =
     "CASE WHEN s.awakened_at > m.received_at THEN s.awakened_at ELSE m.received_at END";
 
-const SNOOZED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
+pub(super) const SNOOZED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
  CROSS JOIN messages m ON m.account_id = s.account_id AND m.message_id_header = substr(s.archive_key, 3)
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
@@ -2298,7 +2346,7 @@ const SNOOZED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
    AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
-const SNOOZED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
+pub(super) const SNOOZED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
  CROSS JOIN messages m ON m.id = substr(s.archive_key, 3)
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
@@ -2309,7 +2357,7 @@ const SNOOZED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
    AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
-const AWAKENED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
+pub(super) const AWAKENED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
  CROSS JOIN messages m ON m.account_id = s.account_id AND m.message_id_header = substr(s.archive_key, 3)
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
@@ -2319,7 +2367,7 @@ const AWAKENED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
    AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
-const AWAKENED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
+pub(super) const AWAKENED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
  CROSS JOIN messages m ON m.id = substr(s.archive_key, 3)
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
@@ -2333,7 +2381,7 @@ const AWAKENED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
 const SUMMARY_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
-    ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
+    ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag IN ('seen', 'flagged') AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
     archived_sql!(),
     ", EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id), m.body_failure, m.sync_link_state, ",
     priority_sql!(),
@@ -2341,15 +2389,15 @@ const SUMMARY_COLUMNS: &str = concat!(
     blocked_sql!(),
     ", ",
     effective_category_sql!(),
-    ", EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1)"
+    ", EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1), m.is_replied, m.is_forwarded"
 );
-const SUMMARY_LEN: usize = 25;
-/// Same 25 columns for a local Sent copy; `to` is the stored recipient preview
+pub(super) const SUMMARY_LEN: usize = 27;
+/// Same 27 columns for a local Sent copy; `to` is the stored recipient preview
 /// (plain addresses) and the id carries the `local-sent:` prefix.
 const LOCAL_SUMMARY_COLUMNS: &str = concat!(
     "'local-sent:' || o.id, o.account_id, f.id, o.subject, json_extract(o.envelope, '$.fromName'), json_extract(o.envelope, '$.from'), o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), o.recipient_count), 1, 0, 0, NULL, 'local_only', ",
     local_priority_sql!(),
-    ", 0, 'personal', 0"
+    ", 0, 'personal', 0, 0, 0"
 );
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
 const SELECTED_COLUMNS: &str = concat!(
@@ -2358,20 +2406,21 @@ const SELECTED_COLUMNS: &str = concat!(
     ", m.received_at, m.is_read, m.is_flagged, ",
     archived_sql!(),
     ", 0, ",
-    snoozed_sql!()
+    snoozed_sql!(),
+    ", m.from_address"
 );
 const AWAKENED_SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
-    ", CASE WHEN s.awakened_at > m.received_at THEN s.awakened_at ELSE m.received_at END, m.is_read, m.is_flagged, 0, 0, 0"
+    ", CASE WHEN s.awakened_at > m.received_at THEN s.awakened_at ELSE m.received_at END, m.is_read, m.is_flagged, 0, 0, 0, m.from_address"
 );
 const SNOOZED_SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
-    ", s.snoozed_until, m.is_read, m.is_flagged, 0, 0, 1"
+    ", s.snoozed_until, m.is_read, m.is_flagged, 0, 0, 1, m.from_address"
 );
 const LOCAL_SELECTED_COLUMNS: &str =
-    "'local-sent:' || o.id, o.account_id, f.id, o.accepted_at, 1, 0, 0, 1, 0";
+    "'local-sent:' || o.id, o.account_id, f.id, o.accepted_at, 1, 0, 0, 1, 0, NULL";
 /// Messages on their way to another folder of the same account (see
 /// `storage::moves`), joined to the folder they are moving to: lists show them
 /// there while the messages row still names the source. Pair with
@@ -2487,6 +2536,8 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
             received_at: row.get(6)?,
             is_read: row.get(7)?,
             is_starred: row.get(8)?,
+            is_replied: row.get(25)?,
+            is_forwarded: row.get(26)?,
             has_attachment: row.get(9)?,
             preview: row.get(10)?,
             body_state: state,
@@ -2528,6 +2579,10 @@ fn selected_row(row: &Row<'_>) -> rusqlite::Result<SelectedEmail> {
         local_only: row.get(7)?,
         snoozed: row.get::<_, bool>(8)?.then_some(true),
         tag_ids: Vec::new(),
+        sender_address: row
+            .get::<_, Option<String>>(9)?
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()),
     })
 }
 

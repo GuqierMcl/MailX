@@ -153,6 +153,8 @@ pub(crate) struct EwsItem {
     pub sent_at: Option<DateTime<Utc>>,
     pub is_read: bool,
     pub is_flagged: bool,
+    pub is_replied: bool,
+    pub is_forwarded: bool,
     pub size: u64,
     pub has_attachments: bool,
     pub preview: Option<String>,
@@ -397,6 +399,22 @@ impl EwsClient {
         let response = self
             .http
             .post("UpdateItem", soap::flags(id, read, flagged))
+            .await?;
+        soap::check(&response, "UpdateItemResponseMessage")
+    }
+
+    pub(crate) async fn set_response_flags(
+        &mut self,
+        id: &str,
+        answered: bool,
+        forwarded: bool,
+    ) -> Result<(), EwsError> {
+        if !answered && !forwarded {
+            return Ok(());
+        }
+        let response = self
+            .http
+            .post("UpdateItem", soap::response_flags(id, answered, forwarded))
             .await?;
         soap::check(&response, "UpdateItemResponseMessage")
     }

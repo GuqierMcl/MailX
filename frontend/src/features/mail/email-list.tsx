@@ -44,6 +44,7 @@ import { useMinuteClock } from '@/features/now/visit'
 import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
 import { EmailCard, type RowClick, type RowHoverController } from './email-card'
 import { InboxViewCards } from './inbox-view-picker'
+import { useBodyWarmup } from './use-body-warmup'
 import type { MailDragData } from './folder-dnd'
 import { parseHighlightTerms, type HighlightTerm } from './search-highlight'
 import { AccountTag } from '@/features/accounts/account-mark'
@@ -53,7 +54,7 @@ import { SelectionHeader, type SelectionActions } from './selection-header'
 import { TagDot } from './tag-badge'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { useLocalDate } from './use-local-date'
-import type { ListSelection } from './use-list-selection'
+import { toSelected, type ListSelection } from './use-list-selection'
 import { useGaveUpVersion } from './preview-gave-up'
 import { usePreviewRequests } from './use-preview-requests'
 import type { VerificationCodes, VerificationTarget } from './use-verification-codes'
@@ -196,6 +197,10 @@ type EmailListProps = Pick<
   weekStartsOn?: WeekStartsOn
   /** Asks for the previews of the listed rows; the complete wanted set every time. */
   onRequestPreviews?: (emailIds: string[]) => void
+  /** The pointer rests on a row whose body still has to be downloaded. */
+  onWarmBody?: (emailId: string) => void
+  /** The pointer rests on a row: read it into the reader's cache ahead of opening. */
+  onPrefetchEmail?: (email: EmailSummary) => void
   verification?: VerificationCodes
   /** Changes a message read or starred flag from the row action rail. */
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
@@ -636,7 +641,7 @@ function useSelectionKeys(
   }, [enabled])
 }
 
-function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, scrollRestore, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, scrollRestore, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const highlightTerms = useMemo(() => parseHighlightTerms(search), [search])
   const metrics = DENSITY_METRICS[listDensity]
@@ -728,7 +733,7 @@ function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tag
   }
   return (
     <VirtualRows
-      sentView={sentView} snoozedView={snoozedView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} listDividers={listDividers} showOfflineMarker={showOfflineMarker} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
+      sentView={sentView} snoozedView={snoozedView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} listDividers={listDividers} showOfflineMarker={showOfflineMarker} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews} onWarmBody={onWarmBody} onPrefetchEmail={onPrefetchEmail}
       groupByDate={snoozedView ? false : groupByDate} weekStartsOn={weekStartsOn}
       onFlag={onFlag} onArchive={onArchive} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onOpenCustomSnooze={onOpenCustomSnooze} canSnooze={canSnooze} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
       swipe={swipe} moving={moving}
@@ -806,6 +811,8 @@ type VirtualRowsProps = {
   groupByDate: boolean
   weekStartsOn: WeekStartsOn
   onRequestPreviews?: (emailIds: string[]) => void
+  onWarmBody?: (emailId: string) => void
+  onPrefetchEmail?: (email: EmailSummary) => void
   verification?: VerificationCodes
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -869,7 +876,7 @@ type VirtualRowsProps = {
   tagsById?: ReadonlyMap<string, MailTag>
 }
 
-function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightTerms, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightTerms, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -903,15 +910,24 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     if (controller) hoverControllers.current.set(emailId, controller)
     else hoverControllers.current.delete(emailId)
   }, [])
+  const bodyWarmup = useBodyWarmup(onWarmBody, onPrefetchEmail)
+  const latestRows = useRef({ rows, rowIndexes })
+  useLayoutEffect(() => { latestRows.current = { rows, rowIndexes } })
   const onPointerHoverStart = useCallback((emailId: string, point: { x: number; y: number }) => {
     pointerRef.current = point
     const previous = hoveredRowRef.current
     if (previous && previous !== emailId) hoverControllers.current.get(previous)?.leaveFromShift()
     hoveredRowRef.current = emailId
-  }, [])
+    const index = latestRows.current.rowIndexes.get(emailId)
+    const row = index === undefined ? undefined : latestRows.current.rows[index]
+    bodyWarmup.hover(row && 'email' in row ? row.email : undefined)
+  }, [bodyWarmup])
   const onPointerHoverEnd = useCallback((emailId: string) => {
-    if (hoveredRowRef.current === emailId) hoveredRowRef.current = null
-  }, [])
+    if (hoveredRowRef.current === emailId) {
+      hoveredRowRef.current = null
+      bodyWarmup.leave()
+    }
+  }, [bodyWarmup])
   // One right-click menu serves the whole list. The snapshot outlives the open
   // state so the closing animation keeps its content.
   const [menu, setMenu] = useState<{ email: EmailSummary; open: boolean; openedAt: Date } | null>(null)
@@ -1244,15 +1260,8 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
               if (!canDragEmails || stale || email.senderGroup || email.categoryGroup || email.localOnly) return null
               const fromSelection = Boolean(selection?.active && selection.isSelected(email.id))
               const dragItems = fromSelection
-                ? selection!.items
-                    .filter((pickedItem) => !pickedItem.localOnly)
-                    .map((pickedItem) => ({
-                      id: pickedItem.id,
-                      accountId: pickedItem.accountId,
-                      folderId: pickedItem.folderId,
-                      localOnly: pickedItem.localOnly,
-                    }))
-                : [{ id: email.id, accountId: email.accountId, folderId: email.folderId, localOnly: email.localOnly }]
+                ? selection!.items.filter((pickedItem) => !pickedItem.localOnly)
+                : [toSelected(email)]
               if (dragItems.length === 0) return null
               return {
                 kind: 'mail-item',

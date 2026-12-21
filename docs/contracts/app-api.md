@@ -87,7 +87,7 @@ type EmailPage = {
 };
 ```
 
-`EmailSummary` 包含 id、accountId、folderId、subject、from、preview、receivedAt、isRead、isStarred、hasAttachment、bodyState、previewState、offlineState、pendingChanges。`preview` 为纯文本前 200 个 Unicode 字符，尚无时为空；`previewState` 为 missing / ready / failed：ready 表示 `preview` 已就绪（来自正文下载或列表预览的部分抓取，完整正文的摘要总是覆盖部分抓取的结果），failed 表示已取到邮件开头但没有可显示文字，不再自动重试，missing 表示尚未取过（含临时失败）；`bodyState` 为 missing / fetching / ready / failed；`offlineState` 为只读派生属性 `offlineReady | headersOnly | bodyUnavailable`（`bodyState=ready` 且 `is_partial=0` 时为 `offlineReady`，不受渲染截断 `EmailBody.truncated` 影响；`bodyState=ready` 但 `is_partial=1` 的按需局部缓存在远端仍关联时为 `headersOnly`、已脱离远端时为 `bodyUnavailable`，待补齐完整原文后转为 `offlineReady`；未就绪但远端仍关联且可按需拉取或重试为 `headersOnly`；永久失败 `tooLarge`/`corrupt`、代际失效 `stale` 或已脱离远端但未缓存正文为 `bodyUnavailable`，不再触发自动下载或展示重试按钮；IMAP 的 `tooLarge` 例外，打开邮件时仍以 `BODYSTRUCTURE` 局部计划尝试读取正文，`offlineState` 保持 `bodyUnavailable`）；`pendingChanges=false`，`isRead` / `isStarred` 来自服务器的 Seen / Flagged；附件标志来自 MIME 结构，不表示附件内容已缓存。缺主题保持空字符串，由 UI 显示“（无主题）”。
+`EmailSummary` 包含 id、accountId、folderId、subject、from、preview、receivedAt、isRead、isStarred、isReplied?、isForwarded?、hasAttachment、bodyState、previewState、offlineState、pendingChanges。`preview` 为纯文本前 200 个 Unicode 字符，尚无时为空；`previewState` 为 missing / ready / failed：ready 表示 `preview` 已就绪（来自正文下载或列表预览的部分抓取，完整正文的摘要总是覆盖部分抓取的结果），failed 表示已取到邮件开头但没有可显示文字，不再自动重试，missing 表示尚未取过（含临时失败）；`bodyState` 为 missing / fetching / ready / failed；`offlineState` 为只读派生属性 `offlineReady | headersOnly | bodyUnavailable`（`bodyState=ready` 且 `is_partial=0` 时为 `offlineReady`，不受渲染截断 `EmailBody.truncated` 影响；`bodyState=ready` 但 `is_partial=1` 的按需局部缓存在远端仍关联时为 `headersOnly`、已脱离远端时为 `bodyUnavailable`，待补齐完整原文后转为 `offlineReady`；未就绪但远端仍关联且可按需拉取或重试为 `headersOnly`；永久失败 `tooLarge`/`corrupt`、代际失效 `stale` 或已脱离远端但未缓存正文为 `bodyUnavailable`，不再触发自动下载或展示重试按钮）；`pendingChanges=false`，`isRead` / `isStarred` 来自服务器的 Seen / Flagged，`isReplied` / `isForwarded` 反映该邮件是否已回复或已转发（来自服务器标记同步、同账号已发送关联或本机发信送达确认，且不因后续拉取被抹掉）；附件标志来自 MIME 结构，不表示附件内容已缓存。缺主题保持空字符串，由 UI 显示“（无主题）”。
 
 已发送副本（发信设计第 9 节，已实现，macOS 用户手测通过）：`EmailSummary` 新增 `to`（`EmailRecipients { addresses, total }`，最多 3 个地址与总数；已发送角色文件夹的列表行据此显示“致：收件人”）与 `localOnly`（本机已发送副本为 true）。本机副本的 `id` 为 `local-sent:<outbox id>`，恒为已读、无星标、`bodyState=ready`、`pendingChanges=false`；`emails_get`、正文准备、附件保存、回复与转发按 ID 前缀改从快照读取；`emails_fetch_body` 直接返回已就绪，`emails_request_previews` 忽略本机副本，`emails_set_flag` 对其返回 `validation`。本机副本的收件人 `name` 为空。没有已发送角色文件夹的账号不返回本机副本。新增 `outbox_remove_local_copy { emailId }` → `ApiResult<null>`（仅主窗口）：写入 `deleted_locally_at` 并释放快照，不影响服务器，重复调用无副作用；ID 必须是 `local-sent:` 加小写标准 UUID，否则 `validation`（字段 `emailId`），不是可移除的本机副本时 `notFound`。移除成功后宿主向主窗口发出 `mailx://sent-copies` 事件（`SentCopiesChanged { accountId }`），显示已发送的列表据此重新获取。
 
@@ -114,12 +114,13 @@ type EmailPage = {
 | --- | --- | --- |
 | `fetchBody(emailId, options?)` | `emails_fetch_body`，`{ emailId, force?: boolean }` | 最新 `EmailDetail`；`force: true` 时仅对支持按需正文的远端关联邮件（IMAP / EWS）重新向服务器拉取原文，若已有本机 `ready` 正文则重拉失败时保持本机正文不变，仅在本次返回 DTO 上附带瞬时 `bodyFailure` |
 | `requestPreviews(emailIds)` | `emails_request_previews`，`{ emailIds: string[] }`（仅 main 窗口） | null；立即返回，结果经 `mailx://email-previews` 推送 |
+| `warmBodySession(emailId)` | `emails_warm_body_session`，`{ emailId }`（仅 main 窗口） | null；立即返回。只是提示核心提前建立 IMAP 正文连接，从不下载正文；该邮件及其同目录前后邻居都不缺正文、账号已有空闲连接或下载、非 IMAP 账号或 ID 无效时忽略，不返回错误详情。见[按需正文](../architecture/mail-sync.md#已实现按需正文) |
 | `onEmailPreviews(listener)` | `mailx://email-previews`，`{ items: [{ emailId, preview, previewState }] }` | 取消监听函数 |
 | `onInboxBodiesCached(listener)`（桌面可选） | `mailx://inbox-bodies-cached`，`string[]`（仅 main 窗口） | 取消监听函数；正文已写入本机缓存的邮件 ID，用于刷新列表和详情 |
 | `prepareBody(emailId, loadRemoteImages?, translation?)` | `emails_prepare_body`，`{ emailId, loadRemoteImages?: boolean, translation?: string }`；`translation` 是译文的目标语言，见[邮件翻译](#邮件翻译主窗口) | `{ documentToken }` |
 | `prepareDraftBody(draftId, expectedRevision)` | `drafts_prepare_body`，`{ draftId, expectedRevision }`（仅 main 窗口） | `{ documentToken }`，绑定当前已保存的草稿版本 |
 | `releaseBody(emailId, documentToken)` | `emails_release_body`，`{ emailId, documentToken }` | null；幂等释放本次阅读 |
-| `bodyDelivered(emailId, documentToken)` | `emails_body_delivered`，`{ emailId, documentToken }`（仅 main 窗口） | `boolean`：该令牌的文档是否已由协议返回；令牌已释放、过期或撤销时返回 `notFound` |
+| `bodyDelivered(emailId, documentToken)` | `emails_body_delivered`，`{ emailId, documentToken }`（仅 main 窗口） | `boolean`：该令牌最近一次文档请求是否已由协议返回（每次请求开始时先清除，复用的令牌重新加载失败时返回 false）；令牌已释放、过期或撤销时返回 `notFound` |
 | `imageStatus(emailId, documentToken)` | `emails_image_status`，`{ emailId, documentToken }` | `RemoteImageStatus[]`：`{ index, group, role, loading, error }`；仅含当前获准文档中已尝试的远程图片 |
 | `retryImages(emailId, documentToken)` | `emails_retry_images`，`{ emailId, documentToken }` | `{ documentToken }`，复用成功图片、清理失败状态、撤销旧令牌 |
 | `bodyLinks(emailId, documentToken)` | `emails_body_links`，`{ emailId, documentToken }` | `{ documentToken, links: [{ emailId, index, url }] }` |
@@ -146,7 +147,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 下载使用独立的账号路由连接、EXAMINE 和 UID BODY.PEEK[]，不改变服务端已读状态。同一邮件共享 flight，每账号正文串行，账号之间无全局限额。已缓存正文只读本地数据；失败通常以 bodyState=failed 的成功详情返回，前端不能仅靠 Promise rejection 判断失败。邮件不可见时返回 notFound，存储不可写时返回受控错误，不假称已保存失败状态。
 
-每次 HTML 阅读先 prepare，随后用 `new URL(convertFileSrc('', 'mailx-body'))` 设置 pathname `/document/<emailId>` 和 token 查询参数。带静态脚本哈希白名单的 opaque sandbox iframe（`sandbox="allow-scripts"`，无 `allow-same-origin`）只访问该文档；协议 GET 不创建或重绑令牌。离开本次阅读时调用 release，删除令牌、待处理链接授权并释放远程图片内存；迟到的 prepare 结果同样释放，重复 release 无副作用。WebView 在 iframe 中显示自身错误页时同样触发 `load`，所以正文 iframe 首次 `load` 后前端调用 `bodyDelivered` 核对文档是否真的返回：未返回时释放旧令牌、重新 prepare 一次；再次未返回则以居中提示替换 iframe，提供重试。协议响应的 `frame-ancestors` 固定为本构建的应用来源（`tauri://localhost`、`http://tauri.localhost`，调试构建另含 `http://localhost:5173`），不随请求读取窗口地址。令牌有效期 30 分钟、最多 128 个，作为清理后备，各自独立；来源、revision、目录、UIDVALIDITY、present 和净化版本变化会令旧绑定失效。桌面保存账号连接成功后还会主动撤销该账号的文档和待处理链接授权，并取消旧阅读的排队/网络图片请求。
+每次 HTML 阅读先 prepare，随后用 `new URL(convertFileSrc('', 'mailx-body'))` 设置 pathname `/document/<emailId>` 和 token 查询参数。带静态脚本哈希白名单的 opaque sandbox iframe（`sandbox="allow-scripts"`，无 `allow-same-origin`）只访问该文档；协议 GET 不创建或重绑令牌。离开本次阅读时调用 release，删除令牌、待处理链接授权并释放远程图片内存；迟到的 prepare 结果同样释放，重复 release 无副作用。已确认送达（`bodyDelivered` 为 true）的收件邮件文档在离开后最多保留 30 秒：在此期间回到同一封、同一远程图片决定、同一译文且未重新加载或重新下载正文的阅读直接复用该令牌，不再 prepare；超时、被同一变体的新文档取代、超出 8 份保留上限或令牌签发已满 10 分钟时才 release。复用的文档加载未送达时按上述规则释放并重新 prepare，重试从不复用。草稿预览与 OpenPGP 解密正文不复用。WebView 在 iframe 中显示自身错误页时同样触发 `load`，所以正文 iframe 首次 `load` 后前端调用 `bodyDelivered` 核对文档是否真的返回：未返回时释放旧令牌、重新 prepare 一次；再次未返回则以居中提示替换 iframe，提供重试。协议响应的 `frame-ancestors` 固定为本构建的应用来源（`tauri://localhost`、`http://tauri.localhost`，调试构建另含 `http://localhost:5173`），不随请求读取窗口地址。令牌有效期 30 分钟、最多 128 个，作为清理后备，各自独立；来源、revision、目录、UIDVALIDITY、present 和净化版本变化会令旧绑定失效。桌面保存账号连接成功后还会主动撤销该账号的文档和待处理链接授权，并取消旧阅读的排队/网络图片请求。
 
 **引用折叠**：邮件（非草稿）的 HTML 文档在提供时，会把回复末尾的被引用邮件折叠到原生 `<details class="mailx-quote">` 中，`<summary>` 为宿主按界面语言生成的“显示引用内容 / Show quoted text”；该处理只在显示时进行，在资源绑定之前完成，不改写缓存的净化结果，回复 / 转发草稿与草稿预览不受影响。识别为尽力而为，无法识别、转发邮件、插入式回复或整封都是引用时原样显示（规则见 `docs/architecture/mail-sync.md`）。接口、令牌、CSP 与链接拦截均无变化。
 
@@ -437,6 +438,20 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 后台检查期间收到 `downloadUpdate()` 时保留手动下载意图并显示 checking，检查成功后按手动来源准备目标包，不丢弃点击或被自动策略提前消费；检查失败显示 check 错误。显式下载与正在进行的自动传输重叠时复用该传输，并将同意来源转为手动，后续关闭自动更新不会中止它。
 
 `restartToUpdate()` 在没有就绪包时返回 `validation`，有在途发送时返回 `alreadySending`。成功只是进入现有安全退出协调器，保存失败、取消或超时会取消该轮退出及重启标记，后台隐藏不触发安装。安装尝试未完成且下次仍运行旧版时，宿主恢复 `failed / install`，同一目标不自动重试；跨进程恢复缓存必须先获取新发布清单并重新验签。
+
+#### 自托管 Web 端（只提示，不安装）
+
+`mailx-server` 通过同一个 `/api/v1/rpc/{command}` 分发实现 `updater_get_state` 与 `updater_check`，要求正常登录会话（与其它 RPC 相同的会话、CSRF 与来源校验），全局共享、不要求管理员权限，不修改账号、设置或邮件数据（`updater_check` 会触发一次服务端版本检查并更新全局快照）。服务端由自身进程检查与桌面相同的 `latest.json`（GitHub 优先、CNB 回退），启动约 5 秒后及之后每小时一次，失败静默；环境变量 `MAILX_UPDATE_CHECK` 默认开启，设为 `off` / `false` / `0` / `no` 时关闭全部对外检查且状态保持 `idle`。检查规则与网络边界见[更新器设计](../architecture/updater.md)。
+
+| MailxClient 方法 | 服务端 RPC 命令 | 成功结果 |
+| --- | --- | --- |
+| `getUpdateState()` | `updater_get_state`，空对象 | `UpdateSnapshot`，`canInstall: false`、`installOnQuit: false` |
+| `checkForUpdates()` | `updater_check`，空对象 | 手动检查完成后的 `UpdateSnapshot`；关闭检查时返回 `idle` |
+| `downloadUpdate()` / `cancelUpdate()` / `restartToUpdate()` / `acknowledgeUpdateInstalled()` | 不实现 | 服务端返回 `unsupported`；Web 端 `canInstall: false` 不会调用 |
+
+- `UpdateSnapshot` 与桌面端同形（camelCase 平铺），但 `canInstall` 恒为 `false`，`phase` 只会是 `idle`、`checking`、`available` 或 `failed`（`stage: check`、`version: null`）；不出现 `downloading`、`ready`、`installedUpdateVersion` 或 `installedUpdate`。`available` 携带 `version`、`current`、`notes: string | null`、`date: number | null`。手动检查失败只向调用方返回 `failed / check`，全局快照保留已公告的 `available`；已有 `available` 时重新检查不会把全局状态改成 `checking`。
+- `onUpdateState(listener)` 在 Web 端不接收服务端推送：客户端在启动读取、窗口聚焦、页面重新可见及每 5 分钟拉取 `updater_get_state`，仅在快照变化时通知（快照仍为 `checking` 时约 3 秒后补拉一次）；手动检查先发出本地的 `checking` 快照，再直接使用 `updater_check` 的返回值，期间暂停后台轮询。
+- 浏览器端不直接访问 GitHub 或 CNB；不自动下载、不自动安装；发现新版本时不弹自动 toast、不自动打开弹窗，只显示标题栏更新图标，并在「设置 → 关于」显示只读状态与手动「检查更新」。
 
 ### 后续应用操作草案
 
@@ -741,16 +756,19 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 | `getMailOverview(query)` | `emails_overview`，`{ query: MailOverviewQuery }` | `MailxCore::mail_overview`（`core/src/app/overview.rs`） | `MailOverview` |
 
 - **参数。** `MailOverviewQuery { since: string | null, dayStarts?: string[], accountIds?: string[] | null }` 拒绝未知字段。`accountIds` 为空数组时统计零个账号，省略或传 `null` 时统计所有账号。所有计数、排序及条数限制都在筛选账号之后计算。`since` 为 RFC 3339 时间（页面“上次查看时间”），规范化为 UTC 毫秒形式；不可解析返回 `validation`，`field` 为 `since`。`null` 表示不需要新邮件一节，`newMail` 返回空（`total` 为 0）；首次使用时统计起点（如本地今天零点）由调用方决定。验证码与附件的时间窗口以 core 的系统时钟为准，调用方不能指定“现在”。`dayStarts` 为本机最近 14 天每天零点（RFC 3339，升序，最后一个为今天零点，不晚于现在），由调用方按本机时区计算，core 不需要知道时区，夏令时当天为 23 或 25 小时；数量、格式、顺序不符或晚于现在返回 `validation`，`field` 为 `dayStarts`。省略时不返回 `activity`。
-- **结果。** `MailOverview { newMail, starredUnread, priorityUnread, focusedUnread, categoryUnread, unreadSenders, verificationCodes, codeCandidates, recentAttachments, activity?, generatedAt }`，`generatedAt` 为计算时 core 的时钟（RFC 3339）。
+- **结果。** `MailOverview { newMail, starredUnread, priorityUnread, focusedUnread, categoryUnread, unreadSenders, verificationCodes, codeCandidates, recentAttachments, snoozes?, actionItems?, awaitingReplies?, activity?, generatedAt }`，`generatedAt` 为计算时 core 的时钟（RFC 3339）。
   - `focusedUnread?: EmailSummary[]`：聚焦收件箱主列表口径下最新的未读收件箱邮件（至多 6 封），供「此刻」页面在开启聚焦收件箱时展示高优先待处理邮件。
   - `categoryUnread?: CategoryUnreadCounts { notifications, newsletters }`：被折叠的非主列表「通知」与「订阅」收件箱未读数，供「此刻」页面渲染可点击的分类未读胶囊。
   - `newMail: { total, accounts: [{ accountId, count }], latest: EmailSummary[], senders: OverviewSender[] }`：`since` 之后（不含等于）到达的收件箱邮件，所有账号；`accounts` 只列有新邮件的账号，按账号 id 排序；`latest` 为最新 5 封，最新在前。`senders` 按发件地址（ASCII 小写）汇总这些邮件（与 `total` 同一范围与过滤，已读的也算，不含本机归档），按封数从多到少、再按最近到达排序，最多 5 位；没有 `since` 时为空。
-  - `OverviewSender { address, name, count }`：`address` 为小写地址，`name` 为计入邮件中最近一封非空的显示名（来自发件人，不可信，按纯文本显示），`count` 为封数。
+  - `OverviewSender { address, name, count, unsubscribe?, sampleAccountId? }`：`address` 为小写地址，`name` 为计入邮件中最近一封非空的显示名（来自发件人，不可信，按纯文本显示），`count` 为封数；`unsubscribe` 由 `messages.list_unsubscribe` 列解析出合法退订目标（无 `.eml` 读取），`sampleAccountId` 为对应账号 id（优先取携带 `unsubscribe` 的邮件所属账号）。
   - `unreadSenders: OverviewSender[]`：统一收件箱（不含本机归档）里按发件地址汇总的未读邮件，只列未读不少于 3 封的发件人，按未读从多到少、再按最近到达排序，最多 5 位；不依赖 `since`。「一键清理」据此显示；标为已读不需要新接口：页面用 `emails_select`（`folderRole: inbox`、`archive: exclude`、`unread: true`、`fromAddress`）取出该发件人的未读邮件 id（至多 500 封），再走既有的 `emails_set_flags` 批量写回，撤销则把同一批 id 标回未读。
   - `starredUnread`：星标且未读的邮件数，范围同星标视图（含本机归档，不含垃圾邮件与已删除）。收件箱未读数来自文件夹树，这里不重复提供。
   - `priorityUnread`：来自优先发件人（`sender_rules.is_priority = 1`）的收件箱未读邮件数（不含本机归档、延后中与已屏蔽发件人）。
   - `verificationCodes: [{ emailId, accountId, folderId, from, code, receivedAt }]`：最近 15 分钟内收件箱邮件中由[验证码识别](../architecture/verification-codes.md)的 `detect(主题, 正文)` 返回唯一结果（`Found`）的，最多 3 条，最新在前。正文已缓存时用缓存的纯文本正文，否则用已保存的预览；从不为此下载正文。缓存正文超过识别预算（64 KiB）、歧义、未找到或识别出错的邮件静默跳过；最多检查最近 50 封。验证码不写日志，`OverviewCode` 的调试输出隐藏码值。
-  - `recentAttachments: [{ email: EmailSummary, fileNames }]`：最近 7 天带附件（`hasAttachment`）的收件箱邮件，最多 5 封，最新在前；`fileNames` 为已下载正文中非内嵌附件的文件名（按部件顺序，每封最多 20 个），正文未下载时为空数组。文件名来自发件人，按纯文本显示。
+  - `recentAttachments: [{ email: EmailSummary, fileNames, attachments?: AttachmentSummary[] }]`：最近 7 天带附件（`hasAttachment`）的收件箱邮件，最多 5 封，最新在前；`fileNames` 与 `attachments` 为已下载正文中非内嵌附件的文件名与元数据（`id`、`filename`、`mimeType`、`size`，按部件顺序，每封最多 20 个），正文未下载时为空数组。文件名来自发件人，按纯文本显示。
+  - `snoozes?: OverviewSnoozes { awakened: EmailSummary[], dueTodayCount, activeCount, nextDueAt }`：无到期唤醒且无活跃延后时省略；`awakened` 为至多 5 封到期未确认提醒的收件箱延后邮件，`dueTodayCount` / `activeCount` / `nextDueAt` 为当前账号范围内尚未到期的活跃延后统计。
+  - `actionItems?: OverviewActionItem[]`（`{ email: EmailSummary, item: DetectedActionItem }`）：至多 6 条来自近 14 天可见收件箱的待处理日程（今日至未来 7 天）与待办，合并有界 L0 `.ics` 解析（至多 10 封已缓存且 `<= 2 MiB` 的邮件）与已缓存的 L2 AI 提取结果（至多 20 封），过滤已添加、已忽略与已取消项。
+  - `awaitingReplies?: AwaitingReplyItem[]`（`{ email: EmailSummary, draftId? }`）：至多 5 封近 14 天内已读、个人分类、直接 `To:` 给自己地址/别名的收件箱邮件，排除自动发件地址、含退订头、同会话已有更新消息、发件箱已有回复及已标记「无需回复」的邮件；存在未发送回复草稿时附带 `draftId`。配套共享 RPC `emails_set_reply_dismissed`（`setReplyDismissed(emailIds, dismissed)`，仅主窗口、`server`、`mobile-ffi` 共用）写入或撤销本机 `message_reply_dismissals`（迁移 `0076`）。
   - `verificationCodes` 每项另带 `bodyState`，供页面向共用的验证码识别请求可复制结果。
   - `codeCandidates: [{ emailId, accountId, folderId, from, receivedAt, bodyState }]`：同一 15 分钟窗口内（同样只查最近 50 封）、主题通过 `verification_code::is_candidate_subject`（回复 / 转发主题不算）、但本次没有出现在 `verificationCodes` 的收件箱邮件，最新在前，最多 5 条，可见性与本机归档规则同其他概况查询。这是新邮件还没有预览和缓存正文时的情形：概况从不下载正文，页面把候选和 `verificationCodes` 一起交给共用的验证码识别（`allowFetch: true`，core 可为像验证码的主题下载正文），识别返回 `ready` 才显示为验证码。候选不带主题与正文，只含页面定位邮件所需的字段。
   - `activity?: { days: [{ start, received }], receivedLastWeek, receivedPreviousWeek, sentLastWeek, sentPreviousWeek, previousWeekComplete, topContacts: [{ address, name, count }], today: { received, unread } }`（仅在传入 `dayStarts` 时返回）：第 i 天为 `[dayStarts[i], dayStarts[i+1])`，今天为 `[dayStarts[13], 现在]`；前 7 天为第 0–6 天，近 7 天为第 7–13 天。`days` 为每天收到的收件箱邮件数，含本机归档。发信数与“已发送”视图同口径：已发送角色文件夹的邮件加未与服务器副本对上的本机已发送副本，对上后只算一次。`previousWeekComplete` 仅当每个账号都有收件箱，且每个收件箱和已发送文件夹的当前代际都完成过一轮未超同步上限的同步（游标 `history_complete`，迁移 0031，后续每轮进行期间保持不变）、同步窗口起点不晚于 `dayStarts[0]` 前一天时为真。`topContacts` 最多 3 人：近 7 天收到其来信数加你发给对方的邮件数（每封按收件人计，同一封中重复的地址只算一次），只算本机缓存中你发过信的地址，不含自己账号的地址，地址按 ASCII 小写合并，按数量、最近往来时间排序，`name` 为最近一次出现的显示名。`today.received` / `today.unread` 为今天收到的收件箱邮件（不含本机归档）及其中未读数。
@@ -979,7 +997,8 @@ type AiProviderIcon = { mimeType: "image/svg+xml"; data: string }; // data 为 S
 ```ts
 type StartRun = { kind: RunKind };
 type RunKind =
-  | { type: "nowSummary"; since: string | null; dayStarts?: string[]; fresh?: boolean; occasion?: Occasion }  // 参数同 emails_overview；邮件概况由核心自己算，界面不传邮件内容。fresh 为 true（「重新生成」）时跳过 30 分钟缓存、重新请求模型，新答案替换缓存项；省略为 false。occasion 是今天的节日或节气（可省略），界面按预设句的同一规则算出：节日按界面语言，节气只在中文界面发送；核心把它变成一行事实，缓存键随之不同
+  | { type: "nowSummary"; since: string | null; dayStarts?: string[]; accountIds?: string[] | null; fresh?: boolean; occasion?: Occasion }  // 参数同 emails_overview（传入 accountIds 时在核心侧与助手排除账号取交集并参与缓存键区分，交集为空时返回 assistantDisabled）；邮件概况由核心自己算，界面不传邮件内容。fresh 为 true（「重新生成」）时跳过 30 分钟缓存、重新请求模型，新答案替换缓存项；省略为 false。occasion 是今天的节日或节气（可省略），界面按预设句的同一规则算出：节日按界面语言，节气只在中文界面发送；核心把它变成一行事实，缓存键随之不同
+  | { type: "nowBriefing"; since: string | null; dayStarts?: string[]; accountIds?: string[] | null; fresh?: boolean; occasion?: Occasion }  // 按需展开的「此刻」今日简报，参数与隐私/范围过滤规则同 nowSummary，复用 Summary 同意与 30 分钟独立命名空间缓存；仅发送本地概况元数据（不含正文、附件与验证码），流式返回 3–5 条 Markdown 要点并可内联 [主题](mailx://email/<id>) 引用
   | { type: "chat"; conversationId?: string; message: string;          // 不带 conversationId 即新对话；message 1–20000 字符
       context?: ChatContext;                                           // 用户正在看的内容，只用于本次运行
       regenerate?: boolean; continuation?: boolean;                    // 见下方“重做、继续与编辑”：两者都要 conversationId，且 message 必须为空
@@ -1010,7 +1029,7 @@ type Occasion =
   | "xiaoshu" | "dashu" | "liqiu" | "chushu" | "bailu" | "qiufen" | "hanlu" | "shuangjiang" | "lidong" | "xiaoxue" | "daxue" | "dongzhi";
 type RunState = "awaitingConsent" | "running" | "awaitingConfirmation" | "completed" | "failed" | "canceled";
 type RunSnapshot = {
-  runId: string; kind: RunKindTag; state: RunState;   // RunKindTag = "nowSummary" | "chat" | "emailSummary" | "composeAssist"
+  runId: string; kind: RunKindTag; state: RunState;   // RunKindTag = "nowSummary" | "nowBriefing" | "chat" | "emailSummary" | "composeAssist" | "extractActionItems"
   text: string;                     // 模型到目前为止写的全部文字
   tools: ToolActivity[];            // 按调用顺序，同一 callId 只留最新一条
   reasoning: RunReasoning[];        // 模型的思考，一段一段按顺序（每轮模型请求可有一段，例如工具调用前后各一段）

@@ -1353,3 +1353,38 @@ fn move_item_soap_request_and_response_parse_cleanly() {
         None
     );
 }
+
+#[test]
+fn find_item_parses_mapi_replied_and_forwarded_properties_and_builds_response_update() {
+    let find_req = soap::items_range("inbox", None, None, 0, 50);
+    assert!(find_req.contains("PropertyTag=\"0x1080\" PropertyType=\"Integer\""));
+    assert!(find_req.contains("PropertyTag=\"0x1081\" PropertyType=\"Integer\""));
+
+    let xml = success(
+        "FindItem",
+        concat!(
+            "<m:RootFolder IncludesLastItemInRange=\"true\"><t:Items>",
+            "<t:Message><t:ItemId Id=\"replied-hex\"/><t:Subject>R1</t:Subject><t:IsRead>true</t:IsRead>",
+            "<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=\"0x1080\" PropertyType=\"Integer\"/><t:Value>261</t:Value></t:ExtendedProperty></t:Message>",
+            "<t:Message><t:ItemId Id=\"forwarded-dec\"/><t:Subject>F1</t:Subject><t:IsRead>true</t:IsRead>",
+            "<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=\"4225\" PropertyType=\"Integer\"/><t:Value>104</t:Value></t:ExtendedProperty></t:Message>",
+            "<t:Message><t:ItemId Id=\"plain\"/><t:Subject>P1</t:Subject><t:IsRead>false</t:IsRead></t:Message>",
+            "</t:Items></m:RootFolder>"
+        ),
+    );
+    let page = soap::parse_items(xml.as_bytes(), 0).unwrap();
+    assert_eq!(page.items.len(), 3);
+    assert!((page.items[0].is_replied, page.items[0].is_forwarded) == (true, false));
+    assert!((page.items[1].is_replied, page.items[1].is_forwarded) == (false, true));
+    assert!((page.items[2].is_replied, page.items[2].is_forwarded) == (false, false));
+
+    let reply_update = soap::response_flags("item-1", true, false);
+    assert!(reply_update.contains("PropertyTag=\"0x1080\""));
+    assert!(reply_update.contains("<t:Value>261</t:Value>"));
+    assert!(reply_update.contains("PropertyTag=\"0x1081\""));
+    assert!(reply_update.contains("<t:Value>102</t:Value>"));
+
+    let fwd_update = soap::response_flags("item-1", false, true);
+    assert!(fwd_update.contains("<t:Value>262</t:Value>"));
+    assert!(fwd_update.contains("<t:Value>104</t:Value>"));
+}

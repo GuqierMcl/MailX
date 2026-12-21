@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -28,6 +29,7 @@ import { UndoToast } from "@/features/mail/UndoToast";
 import { formatBytes } from "@/lib/date-groups";
 import { formatMobileError } from "@/lib/errors";
 import {
+  bodyOriginPrefixForPlatform,
   MailxApiError,
   mobileClient,
   type PreparedMobileBody,
@@ -123,6 +125,7 @@ export default function EmailReaderScreen() {
         const prep = await mobileClient.emailPrepareBody({
           emailId: activeEmailId,
           loadRemoteImages,
+          originPrefix: bodyOriginPrefixForPlatform(Platform.OS),
           darkMode: mailBodyDark,
         });
         if (cancelled) {

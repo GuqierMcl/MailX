@@ -845,6 +845,12 @@ pub struct EmailSummary {
     pub received_at: String,
     pub is_read: bool,
     pub is_starred: bool,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_replied: bool,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_forwarded: bool,
     pub has_attachment: bool,
     pub body_state: BodyState,
     pub preview_state: PreviewState,
@@ -1256,6 +1262,9 @@ pub struct SelectedEmail {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub tag_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_address: Option<String>,
 }
 
 /// The first messages of a list query, in list order; `truncated` says more

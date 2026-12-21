@@ -46,7 +46,10 @@ it('copies from a card without opening or reading, then restores the hidden mail
   await waitFor(() => expect(row.querySelector('[data-slot="email-quick-actions"]')).toHaveAttribute('data-armed'))
   await userEvent.click(button)
   expect(client.copyVerificationCode).toHaveBeenCalledWith('otp', 'recognized')
-  expect(client.getEmail).not.toHaveBeenCalled()
+  // Resting on the card may read it into the reader's cache ahead of time, but
+  // copying never opens the message, downloads its body or marks it read.
+  expect(screen.getByText(t('mail:noMessageSelected'))).toBeInTheDocument()
+  expect(client.fetchBody).not.toHaveBeenCalled()
   expect(client.setFlag).not.toHaveBeenCalled()
   await waitFor(() => expect(screen.queryByRole('list', { name: t('mail:messageList') })).not.toBeInTheDocument())
   await userEvent.click(await screen.findByRole('button', { name: t('mail:undo') }))

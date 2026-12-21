@@ -69,6 +69,7 @@ Defaults work out of the box for most deployments. All variables below are optio
 | `MAILX_MCP_OAUTH_DCR_ENABLED`, `MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` | DCR is off by default. Enabling it requires remote MCP, built-in OAuth and a nonempty comma-separated list of exact callback hosts. |
 | `MAILX_ALLOWED_PRIVATE_HOSTS`, `MAILX_ALLOW_PRIVATE_OUTBOUND` | Exact hostnames or IPs allowed to reach private addresses, and a broad private-network opt-in. Default to an empty list and `false`. Link-local and known EC2 IPv6 metadata addresses remain blocked. |
 | `MAILX_ALLOW_CUSTOM_PROXIES` | Defaults to `false`. Enable it for trusted SOCKS5 or HTTP CONNECT proxies configured on the relevant account or service. A private proxy also needs a private host exception. |
+| `MAILX_UPDATE_CHECK` | On by default. Set to `off` or `false` to disable all outbound version checks (automatic and manual); the state stays `idle`. Checks only contact MailX's GitHub / CNB release addresses and never use account credentials or account proxies. |
 
 ### Enable optional access
 
@@ -77,6 +78,12 @@ To expose remote MCP, set `MAILX_REMOTE_MCP_ENABLED=true` and choose the OAuth m
 For dynamic registration, additionally set `MAILX_MCP_OAUTH_DCR_ENABLED=true` in built-in mode and set `MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` to your clients' exact callback hostnames. Each callback must use HTTPS or loopback HTTP. The list uses exact host matching without wildcards or implicit subdomains.
 
 For private mail, identity or AI endpoints, set `MAILX_ALLOWED_PRIVATE_HOSTS` to just the trusted hosts. Use the broad setting only on an instance whose users you trust to reach its private network. Enable custom proxies separately. Web Account & Security and MCP Settings show the instance's current choices.
+
+### Update notice
+
+About 5 seconds after startup, the server checks whether a newer release than the running server version exists, then checks hourly while running. The check runs in the server process and only reads MailX's release manifest (GitHub first, falling back to the CNB mirror). It never uses account credentials or account proxies, the browser never contacts those addresses directly, and failures stay silent until the next round. When a newer version is found, the update icon in the Web title bar shows a notice; click it to read the release notes and open the GitHub release page in a new tab. Users can also check manually in **Settings → About**.
+
+The server only notifies; it never downloads or installs automatically. Upgrades are still done by the instance administrator by updating the container image or server binary. For offline deployments or when checks are not wanted, set `MAILX_UPDATE_CHECK=off` to disable all outbound checks (manual checks stay `idle` as well).
 
 ### Network compatibility
 

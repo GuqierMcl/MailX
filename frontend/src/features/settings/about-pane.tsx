@@ -52,6 +52,11 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
           <div className={`${SETTINGS_CARD_CLASS} px-4 py-3 text-xs leading-relaxed text-muted-foreground`}>
             {t('webSelfHostedAboutHint')}
           </div>
+          <div className={`${SETTINGS_CARD_CLASS} px-4`}>
+            <FieldGroup className="settings-group-body gap-0">
+              <UpdateStatusRow client={client} />
+            </FieldGroup>
+          </div>
         </section>
       )}
       <section aria-labelledby={`${id}-project`} className="flex flex-col gap-2">

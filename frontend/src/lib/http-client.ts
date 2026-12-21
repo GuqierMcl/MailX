@@ -460,6 +460,87 @@ export function createHttpClient(): MailxClient {
   const canceledOAuthSessions = new Set<string>()
   const stagedBackups = new Map<string, File>()
 
+  // Self-hosted update notice: the server checks on its own schedule, so the
+  // page only reads `updater_get_state` at startup, on focus/visibility, and
+  // on a slow interval. Nothing here polls while no listener is attached.
+  const updateListeners = new Set<(snapshot: UpdateSnapshot) => void>()
+  let lastUpdateSnapshot: UpdateSnapshot | null = null
+  let updatePollTimer: number | null = null
+  let updateFollowUpTimer: number | null = null
+  let updatePollInFlight = false
+  let updateManualCheckInFlight = false
+  let lastUpdatePollAt = 0
+  const UPDATE_POLL_INTERVAL_MS = 5 * 60 * 1000
+  const UPDATE_FOCUS_POLL_GAP_MS = 30 * 1000
+  const UPDATE_CHECKING_FOLLOW_UP_MS = 3 * 1000
+
+  const scheduleUpdateFollowUp = (): void => {
+    if (updateFollowUpTimer !== null || updateListeners.size === 0) return
+    updateFollowUpTimer = window.setTimeout(() => {
+      updateFollowUpTimer = null
+      void pollUpdateState()
+    }, UPDATE_CHECKING_FOLLOW_UP_MS)
+  }
+
+  const noteUpdateSnapshot = (snapshot: UpdateSnapshot): void => {
+    lastUpdateSnapshot = snapshot
+    if (snapshot.phase === 'checking') scheduleUpdateFollowUp()
+  }
+
+  const emitUpdateSnapshot = (snapshot: UpdateSnapshot): void => {
+    noteUpdateSnapshot(snapshot)
+    for (const listener of [...updateListeners]) listener(snapshot)
+  }
+
+  const pollUpdateState = async (): Promise<void> => {
+    if (updatePollInFlight || updateManualCheckInFlight || updateListeners.size === 0) return
+    updatePollInFlight = true
+    lastUpdatePollAt = Date.now()
+    try {
+      const next = await rpc<UpdateSnapshot>('updater_get_state')
+      if (updateListeners.size === 0) return
+      const changed = lastUpdateSnapshot === null
+        || JSON.stringify(next) !== JSON.stringify(lastUpdateSnapshot)
+      noteUpdateSnapshot(next)
+      if (!changed) return
+      for (const listener of [...updateListeners]) listener(next)
+    } catch {
+      // Background refresh is best-effort; the next focus or interval retries.
+    } finally {
+      updatePollInFlight = false
+    }
+  }
+
+  const onUpdateVisibility = (): void => {
+    if (document.visibilityState === 'visible') void pollUpdateState()
+  }
+
+  const onUpdateFocus = (): void => {
+    if (Date.now() - lastUpdatePollAt >= UPDATE_FOCUS_POLL_GAP_MS) void pollUpdateState()
+  }
+
+  const startUpdatePolling = (): void => {
+    if (updatePollTimer !== null) return
+    updatePollTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') void pollUpdateState()
+    }, UPDATE_POLL_INTERVAL_MS)
+    document.addEventListener('visibilitychange', onUpdateVisibility)
+    window.addEventListener('focus', onUpdateFocus)
+  }
+
+  const stopUpdatePolling = (): void => {
+    if (updatePollTimer !== null) {
+      window.clearInterval(updatePollTimer)
+      updatePollTimer = null
+    }
+    if (updateFollowUpTimer !== null) {
+      window.clearTimeout(updateFollowUpTimer)
+      updateFollowUpTimer = null
+    }
+    document.removeEventListener('visibilitychange', onUpdateVisibility)
+    window.removeEventListener('focus', onUpdateFocus)
+  }
+
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const method = (init?.method ?? 'GET').toUpperCase()
     const headers = new Headers(init?.headers)
@@ -958,17 +1039,48 @@ export function createHttpClient(): MailxClient {
     onComposerCloseRequested: () => () => undefined,
     onAppCloseCancelled: () => () => undefined,
 
-    // --- Updater (unsupported in browser) & External Links ---
-    getUpdateState: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,
+    // --- Updater (notify only on Web) & External Links ---
+    async getUpdateState(): Promise<UpdateSnapshot> {
+      const snapshot = await rpc<UpdateSnapshot>('updater_get_state')
+      noteUpdateSnapshot(snapshot)
+      return snapshot
+    },
     acknowledgeUpdateInstalled: async () => undefined,
-    checkForUpdates: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,
+    async checkForUpdates(): Promise<UpdateSnapshot> {
+      // The server RPC answers only when the check finishes; announce the
+      // in-progress phase locally so the About page can show it and disable
+      // its button, and keep background polls from racing this manual check.
+      updateManualCheckInFlight = true
+      if (updateFollowUpTimer !== null) {
+        window.clearTimeout(updateFollowUpTimer)
+        updateFollowUpTimer = null
+      }
+      emitUpdateSnapshot({ canInstall: false, phase: 'checking' })
+      try {
+        const snapshot = await rpc<UpdateSnapshot>('updater_check')
+        emitUpdateSnapshot(snapshot)
+        return snapshot
+      } catch (error) {
+        emitUpdateSnapshot({ canInstall: false, phase: 'failed', stage: 'check', version: null })
+        throw error
+      } finally {
+        updateManualCheckInFlight = false
+      }
+    },
     downloadUpdate: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,
     cancelUpdate: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,
     restartToUpdate: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,
     async openExternalLink(url) {
       openSafeExternalTab(url)
     },
-    onUpdateState: () => () => undefined,
+    onUpdateState: (listener) => {
+      updateListeners.add(listener)
+      startUpdatePolling()
+      return () => {
+        updateListeners.delete(listener)
+        if (updateListeners.size === 0) stopUpdatePolling()
+      }
+    },
 
     // --- Remote MCP & Browser Diagnostics ---
     getMcpStatus: () => rpc<McpStatus>('mcp_get_status'),

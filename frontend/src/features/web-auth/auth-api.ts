@@ -7,6 +7,22 @@ export interface WebAuthUser {
   totpEnabled: boolean
 }
 
+export interface WebBrandingMetadata {
+  appTitle?: string | null
+  brandName?: string | null
+  iconUrl?: string | null
+  iconDarkUrl?: string | null
+  appleTouchIconUrl?: string | null
+}
+
+export function resolveWebBrandName(branding?: WebBrandingMetadata | null): string {
+  return branding?.brandName?.trim() || 'MailX'
+}
+
+export function resolveWebAppTitle(branding?: WebBrandingMetadata | null): string {
+  return branding?.appTitle?.trim() || branding?.brandName?.trim() || 'MailX'
+}
+
 export interface WebInstanceSecurity {
   remoteMcpEnabled: boolean
   mcpOAuthMode: 'disabled' | 'builtin' | 'external_oidc'
@@ -15,6 +31,7 @@ export interface WebInstanceSecurity {
   allowPrivateOutbound: boolean
   allowedPrivateHosts: string[]
   allowCustomProxies: boolean
+  branding?: WebBrandingMetadata | null
 }
 
 export interface AuthSessionResponse extends WebInstanceSecurity {

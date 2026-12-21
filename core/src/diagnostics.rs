@@ -280,6 +280,15 @@ pub enum DiagnosticEvent {
     VerificationCodeCopyFailure {
         code: crate::ErrorCode,
     },
+    /// A remote image in the reader could not be loaded. Only the fixed reason
+    /// code, presentation role and allowlisted response media type — never a
+    /// URL, raw response header, sender or mail text.
+    RemoteImageFailure {
+        code: crate::net::images::ImageFetchError,
+        role: crate::mail::render::RemoteImageRole,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content_type: Option<crate::net::images::RemoteImageContentType>,
+    },
     /// An optional inbox download failed; records only the fixed reason code.
     InboxPrefetchFailure {
         code: crate::mail::BodyFailureCode,
@@ -346,6 +355,8 @@ pub enum UiArea {
     ProviderHelp,
     Assistant,
     ContactCard,
+    /// The email context & participants side inspector in the reader.
+    ContextInspector,
     E2eeSync,
     /// The OpenPGP decryption panel in the reader.
     OpenPgp,

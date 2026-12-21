@@ -211,11 +211,40 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
       (state === 'missing' || state === 'fetching' || retryableFailure)) download()
   }, [accounts, attempts, detail.data, pending, flightKey, download])
 
+  // Reading a message hints that one next to it comes next. The core opens a
+  // mail connection ahead of time only when a neighbour still needs its body
+  // and no connection is open yet; the hint never downloads anything.
+  const warmable = Boolean(id && identity && detail.data?.summary.id === id &&
+    detail.data.summary.bodyState === 'ready' && !detail.data.summary.localOnly)
+  useEffect(() => {
+    if (warmable) void client.warmBodySession(id).catch(() => undefined)
+  }, [client, id, warmable])
+
   // The message is the single source for what the reader shows, flags included:
   // the core returns the same read, starred and waiting-change values the list
   // gets. A change made elsewhere reaches it through `refreshOpened`.
   const email = detail.data ?? null
   return { detail, email, identity, pending, refetching, reloadVersion, download, refetch }
+}
+
+/**
+ * Reads a message into the same cache entry the reader uses, so opening it right
+ * after shows its header and cached body without waiting for that read. Never
+ * downloads a body; a message already in the cache is left as it is.
+ */
+export function usePrefetchEmail(client: MailxClient, accounts: Account[], states: Record<string, AccountSyncState>) {
+  const queryClient = useQueryClient()
+  const latest = useRef({ accounts, states })
+  useLayoutEffect(() => { latest.current = { accounts, states } })
+  return useCallback((summary: OpenedEmail) => {
+    const account = latest.current.accounts.find((item) => item.id === summary.accountId)
+    if (!account) return
+    const identity = bodyIdentity(account, latest.current.states[account.id])
+    void queryClient.prefetchQuery({
+      queryKey: [...mailKeys.email(summary.id), identity],
+      queryFn: () => client.getEmail(summary.id),
+    })
+  }, [client, queryClient])
 }
 
 /**

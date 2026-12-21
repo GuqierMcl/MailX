@@ -1,6 +1,6 @@
 //! The Now page's one-or-two-sentence summary: the facts sent to the model and
 //! the short-lived cache of its answers.
-mod moment;
+pub(super) mod moment;
 mod observe;
 
 use std::{
@@ -25,19 +25,23 @@ const CACHE_ENTRIES: usize = 16;
 /// thinking: a model that thinks first can spend hundreds of tokens before the
 /// first word, and a cap near the length of the line leaves it empty or cut off.
 pub(crate) const SUMMARY_OUTPUT_CAP: u32 = 4096;
-const MAX_SUBJECT_CHARS: usize = 120;
-const MAX_SENDER_CHARS: usize = 60;
+pub(crate) const MAX_SUBJECT_CHARS: usize = 120;
+pub(crate) const MAX_SENDER_CHARS: usize = 60;
 /// How many of the lines already shown are told to the model, so it can find
 /// another angle.
 pub(crate) const RECENT_LINES: usize = 5;
 const MAX_RECENT_CHARS: usize = 200;
 
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     let flat: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = flat
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("</", "<\\/");
     if flat.chars().count() > max {
         let cut: String = flat.chars().take(max).collect();
         format!("{cut}...")
@@ -131,6 +135,60 @@ pub(crate) fn build_input(
             "Inbox messages with attachments in the last 7 days (up to 5 counted): {attachments}"
         );
     }
+    if let Some(snoozes) = &overview.snoozes {
+        let awakened: Vec<_> = snoozes
+            .awakened
+            .iter()
+            .filter(|mail| visible(&mail.account_id))
+            .collect();
+        if !awakened.is_empty() {
+            let _ = writeln!(
+                text,
+                "Snoozed reminders that have awakened and need attention: {}",
+                awakened.len()
+            );
+        }
+        if hidden.is_empty() && snoozes.due_today_count > 0 {
+            let _ = writeln!(
+                text,
+                "Snoozed messages still scheduled to wake later today: {}",
+                snoozes.due_today_count
+            );
+        }
+    }
+    let pending_actions: Vec<_> = overview
+        .action_items
+        .iter()
+        .filter(|entry| visible(&entry.email.account_id))
+        .collect();
+    if !pending_actions.is_empty() {
+        let first_title = clip(&pending_actions[0].item.title, MAX_SUBJECT_CHARS);
+        let _ = writeln!(
+            text,
+            "Pending calendar events or tasks from recent mail: {} (first, untrusted text: \"{}\")",
+            pending_actions.len(),
+            first_title,
+        );
+    }
+    let awaiting_replies: Vec<_> = overview
+        .awaiting_replies
+        .iter()
+        .filter(|entry| visible(&entry.email.account_id))
+        .collect();
+    if !awaiting_replies.is_empty() {
+        let first = &awaiting_replies[0].email.from;
+        let sender = first
+            .name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(&first.address);
+        let _ = writeln!(
+            text,
+            "Read personal messages awaiting a reply: {} (newest from, untrusted text: \"{}\")",
+            awaiting_replies.len(),
+            clip(sender, MAX_SENDER_CHARS),
+        );
+    }
     if hidden.is_empty() {
         let _ = writeln!(
             text,
@@ -174,6 +232,7 @@ pub(crate) fn build_input(
     text.push_str("</facts>");
     let notable = observe::observe(&observe::Inputs {
         overview,
+        hidden,
         any_hidden: !hidden.is_empty(),
         new_total: since.map(|_| new_total),
         away,
@@ -209,12 +268,35 @@ pub(crate) fn with_recent_lines(input: &str, recent: &[String]) -> String {
     text
 }
 
+#[cfg(test)]
 fn key(input: &str, model: &str, locale: SupportedLocale) -> String {
+    key_scoped(input, None, model, locale)
+}
+
+fn key_scoped(
+    input: &str,
+    scope: Option<&[String]>,
+    model: &str,
+    locale: SupportedLocale,
+) -> String {
+    key_namespaced("summary", PROMPT_VERSION, input, scope, model, locale)
+}
+
+fn key_namespaced(
+    namespace: &str,
+    prompt_version: u32,
+    input: &str,
+    scope: Option<&[String]>,
+    model: &str,
+    locale: SupportedLocale,
+) -> String {
     let mut hasher = Sha256::new();
+    let version = prompt_version.to_string();
     for part in [
+        namespace,
         input,
         model,
-        &PROMPT_VERSION.to_string(),
+        &version,
         match locale {
             SupportedLocale::ZhCn => "zh-CN",
             SupportedLocale::En => "en",
@@ -222,6 +304,14 @@ fn key(input: &str, model: &str, locale: SupportedLocale) -> String {
     ] {
         hasher.update((part.len() as u64).to_le_bytes());
         hasher.update(part.as_bytes());
+    }
+    if let Some(ids) = scope {
+        hasher.update(b"scope:");
+        hasher.update((ids.len() as u64).to_le_bytes());
+        for id in ids {
+            hasher.update((id.len() as u64).to_le_bytes());
+            hasher.update(id.as_bytes());
+        }
     }
     hasher
         .finalize()
@@ -251,8 +341,24 @@ fn slot(locale: SupportedLocale) -> usize {
 }
 
 impl SummaryCache {
-    pub(crate) fn key(input: &str, model: &str, locale: SupportedLocale) -> String {
-        key(input, model, locale)
+    pub(crate) fn key_scoped(
+        input: &str,
+        scope: Option<&[String]>,
+        model: &str,
+        locale: SupportedLocale,
+    ) -> String {
+        key_scoped(input, scope, model, locale)
+    }
+
+    pub(crate) fn key_namespaced(
+        namespace: &str,
+        prompt_version: u32,
+        input: &str,
+        scope: Option<&[String]>,
+        model: &str,
+        locale: SupportedLocale,
+    ) -> String {
+        key_namespaced(namespace, prompt_version, input, scope, model, locale)
     }
 
     /// The cached text and the time it was generated.
@@ -369,6 +475,9 @@ mod tests {
             verification_codes: vec![],
             code_candidates: vec![],
             recent_attachments: vec![],
+            snoozes: None,
+            action_items: vec![],
+            awaiting_replies: vec![],
             activity: Some(OverviewActivity {
                 days: days
                     .iter()

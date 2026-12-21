@@ -83,6 +83,37 @@ describe('inline', () => {
   it('takes a backslash escape literally', () => {
     expect(parseInline('\\*not\\*')).toEqual([{ type: 'text', text: '*not*' }])
   })
+
+  it('parses CJK emphasis and strikethrough adjacent to punctuation, including while streaming', () => {
+    expect(parseInline('**2. 智能体：**知识库，请点击**“确认”**按钮，提升**20%**效率，并删除~~“旧方案”~~内容')).toEqual([
+      { type: 'strong', children: [{ type: 'text', text: '2. 智能体：' }] },
+      { type: 'text', text: '知识库，请点击' },
+      { type: 'strong', children: [{ type: 'text', text: '“确认”' }] },
+      { type: 'text', text: '按钮，提升' },
+      { type: 'strong', children: [{ type: 'text', text: '20%' }] },
+      { type: 'text', text: '效率，并删除' },
+      { type: 'del', children: [{ type: 'text', text: '“旧方案”' }] },
+      { type: 'text', text: '内容' },
+    ])
+
+    // Streaming right past `**2. 智能体：**` into `知` must stay bold with no flicker back to literal `**`.
+    const sample = '**2. 智能体：**知识库稳定性较差。\n\n请点击**“确认”**按钮。'
+    let state: LexState | null = null
+    for (let at = 0; at <= sample.length; at += 1) {
+      const prefix = sample.slice(0, at)
+      state = lexMarkdown(prefix, state)
+      const full = lexMarkdown(prefix)
+      const incremental = markdownPieces(state, true).flatMap((piece) => blocksOf(piece.token))
+      const expected = markdownPieces(full, true).flatMap((piece) => blocksOf(piece.token))
+      expect(incremental, prefix).toEqual(expected)
+      if (at >= '**2. 智能体：**'.length) {
+        expect(JSON.stringify(incremental[0]).includes('**'), prefix).toBe(false)
+      }
+      if (at >= sample.indexOf('按钮')) {
+        expect(JSON.stringify(incremental).includes('**'), prefix).toBe(false)
+      }
+    }
+  })
 })
 
 describe('blocks', () => {

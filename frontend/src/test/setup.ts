@@ -54,6 +54,12 @@ for (const [property, size] of [['offsetHeight', 'height'], ['clientHeight', 'he
 }
 const baseRect = Element.prototype.getBoundingClientRect
 Element.prototype.getBoundingClientRect = function (this: Element) {
+  // Prevent react-resizable-panels' document capture pointerdown from treating
+  // jsdom (0, 0) clicks on panel inputs as hits on an expanded separator rect.
+  if (this.getAttribute('data-slot') === 'resizable-handle') {
+    const { width, height } = testViewport
+    return { x: width, y: 0, top: 0, left: width, right: width, bottom: height, width: 0, height, toJSON: () => ({}) }
+  }
   if (!isViewport(this)) return baseRect.call(this)
   const { width, height } = testViewport
   return { x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height, toJSON: () => ({}) }

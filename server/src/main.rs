@@ -113,7 +113,14 @@ fn run_reset_local_admin(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match AuthStore::reset_local_admin_cli_with_key(&dir, &addr, "MailX", master_key.as_deref()) {
+    let issuer = match ServerConfig::resolve_brand_issuer_for_cli() {
+        Ok(label) => label,
+        Err(err) => {
+            eprintln!("reset-local-admin failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match AuthStore::reset_local_admin_cli_with_key(&dir, &addr, &issuer, master_key.as_deref()) {
         Ok((temp_password, totp_secret, otpauth_uri, recovery_codes)) => {
             println!("Local administrator reset completed for {addr}.");
             println!("All existing web sessions have been revoked.");
@@ -219,6 +226,8 @@ fn run_server() -> ExitCode {
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut main_rx = shutdown_rx.clone();
+        // One check shortly after startup, then hourly; disabled checks do nothing.
+        let updater_task = state.updater.spawn_scheduler(shutdown_rx.clone());
 
         let main_app = mailx_server::api::router(Arc::clone(&state))
             .into_make_service_with_connect_info::<SocketAddr>();
@@ -248,6 +257,9 @@ fn run_server() -> ExitCode {
             "[mailx-server] shutdown signal received; draining HTTP servers and tenant runtimes..."
         );
         let _ = shutdown_tx.send(true);
+        // The updater task only holds the global notice; stop it immediately so
+        // an in-flight check never eats into the tenant shutdown budget.
+        updater_task.abort();
 
         let _ = tokio::time::timeout(Duration::from_secs(10), async {
             let _ = main_task.await;

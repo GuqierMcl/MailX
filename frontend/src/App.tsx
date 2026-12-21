@@ -1,12 +1,9 @@
 import { useEffect, useMemo } from 'react'
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { AppearanceSync } from '@/features/settings/settings-queries'
-import { ThemeToggle } from '@/features/settings/theme-toggle'
 import { InstalledUpdateNotice } from '@/features/updater/installed-update-notice'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
-import { useUpdater } from '@/features/updater/updater-context'
-import { McpTitleIcon } from '@/features/mcp/mcp-title-icon'
-import { UpdateIndicator } from '@/features/updater/update-indicator'
+import { UpdaterTitleBar } from '@/features/updater/updater-title-bar'
 import { Toaster } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { t } from '@/i18n'
@@ -212,18 +209,6 @@ function AuthenticatedWorkbench({
         </TitleBarSlotsProvider>
       </LifecycleProvider>
     </WebUserSessionContext.Provider>
-  )
-}
-
-/** The MCP status icon, the update button and the theme toggle share the trailing slot, in that order. */
-function UpdaterTitleBar({ client }: { client: MailxClient }) {
-  const { snapshot, openDialog } = useUpdater()
-  return (
-    <>
-      <McpTitleIcon client={client} />
-      {transport !== 'http' && <UpdateIndicator snapshot={snapshot} onOpen={openDialog} />}
-      <ThemeToggle client={client} />
-    </>
   )
 }
 

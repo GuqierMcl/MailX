@@ -10,16 +10,26 @@ use std::{
     collections::{BTreeSet, HashSet},
 };
 
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
 use serde::Deserialize;
 
 use super::{
-    LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state,
-    effective_category_sql, in_main_list_sql, priority_sql, snoozed_sql, summary,
+    AWAKENED_MESSAGES_BY_HEADER, AWAKENED_MESSAGES_BY_ID, AWAKENED_SORT_AT, LOCAL_COPIES,
+    NOT_MOVING, SNOOZED_MESSAGES_BY_HEADER, SNOOZED_MESSAGES_BY_ID, SUMMARY_COLUMNS, SUMMARY_LEN,
+    VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state, effective_category_sql,
+    in_main_list_sql, priority_sql, snoozed_sql, summary,
 };
 use crate::{
     AppError,
-    mail::{BodyState, CategoryUnreadCounts, EmailSummary, MailAddress},
+    mail::{
+        AttachmentSummary, BodyState, CategoryUnreadCounts, EmailSummary, EmailUnsubscribe,
+        MailAddress,
+        action_items::{ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem},
+        calendar,
+        filename::repair_folded_extension,
+        unsubscribe::parse_list_unsubscribe,
+    },
     storage::{Storage, outbox::EXPLICIT_RECIPIENT},
 };
 
@@ -51,6 +61,20 @@ pub(crate) type NewMailRows = (Vec<(String, u32)>, Vec<EmailSummary>);
 
 /// Most attachment names returned for one message.
 const MAX_FILE_NAMES: u32 = 20;
+/// Most locally cached `.ics` candidate emails parsed per overview call.
+const MAX_ICS_CANDIDATES: u32 = 10;
+/// Maximum raw `.eml` size eligible for overview L0 `.ics` parsing.
+const MAX_ICS_RAW_BYTES: i64 = 2 * 1024 * 1024;
+/// Most cached L2 action-item extraction rows scanned per overview call.
+const MAX_ACTION_EXTRACTION_ROWS: u32 = 20;
+
+/// Snooze summary behind the Now page's Schedule module.
+pub(crate) struct SnoozeOverviewRows {
+    pub awakened: Vec<EmailSummary>,
+    pub due_today_count: u32,
+    pub active_count: u32,
+    pub next_due_at: Option<String>,
+}
 
 /// One recipient of one message in the unified Sent view. `message` keys
 /// the message (a server row id or a `local-sent:` id) so a recipient listed
@@ -69,11 +93,15 @@ pub(crate) struct SentRecipient {
 pub(crate) type SenderCount = (String, u32, String);
 
 /// One sender of a group of inbox mail: lowercased address, the newest
-/// non-empty display name among the counted messages, and their count.
+/// non-empty display name among the counted messages, their count, plus
+/// optional unsubscribe metadata and a sample account id from the newest
+/// matching message.
 pub(crate) struct TopSender {
     pub address: String,
     pub name: Option<String>,
     pub count: u32,
+    pub unsubscribe: Option<EmailUnsubscribe>,
+    pub sample_account_id: Option<String>,
 }
 
 /// A recent inbox message to run the verification-code detector on. Its
@@ -141,11 +169,14 @@ impl Storage {
             "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND {INBOX} AND m.received_at > ?1 {filter}
              ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
         ))?;
-        let items = statement
+        let mut items = statement
             .query_map(params![since, latest, scope.json], summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
+        drop(statement);
+        self.attach_snoozes(&mut items)?;
+        self.attach_tags(&mut items)?;
         Ok((counts, items))
     }
 
@@ -159,6 +190,7 @@ impl Storage {
         values: Vec<Value>,
         min_count: u32,
         limit: u32,
+        include_unsubscribe: bool,
     ) -> Result<Vec<TopSender>, AppError> {
         let next = values.len() + 1;
         let mut statement = self.db.prepare(&format!(
@@ -183,18 +215,63 @@ impl Storage {
              AND lower(m.from_address) = ?{next} AND COALESCE(TRIM(m.from_name), '') <> ''
              ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
         ))?;
+        let mut latest_account = if include_unsubscribe {
+            Some(self.db.prepare(&format!(
+                "SELECT m.account_id {VISIBLE_MESSAGES} AND {scope}
+                 AND lower(m.from_address) = ?{next}
+                 ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
+            ))?)
+        } else {
+            None
+        };
+        let mut unsubscribes = if include_unsubscribe {
+            Some(self.db.prepare(&format!(
+                "SELECT m.list_unsubscribe, m.account_id {VISIBLE_MESSAGES} AND {scope}
+                 AND lower(m.from_address) = ?{next}
+                 AND m.list_unsubscribe IS NOT NULL AND m.list_unsubscribe <> ''
+                 ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
+            ))?)
+        } else {
+            None
+        };
         groups
             .into_iter()
             .map(|(address, count)| {
                 let mut bound = values.clone();
                 bound.push(Value::from(address.clone()));
                 let name = names
-                    .query_row(params_from_iter(bound), |row| row.get(0))
+                    .query_row(params_from_iter(bound.clone()), |row| row.get(0))
                     .optional()?;
+                let (unsubscribe, sample_account_id) = if include_unsubscribe {
+                    let (unsubscribe, unsub_account_id) = unsubscribes
+                        .as_mut()
+                        .unwrap()
+                        .query_row(params_from_iter(bound.clone()), |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        })
+                        .optional()?
+                        .and_then(|(raw, acc)| {
+                            parse_list_unsubscribe(&raw).map(|u| (Some(u), Some(acc)))
+                        })
+                        .unwrap_or((None, None));
+                    let sample_account_id = match unsub_account_id {
+                        Some(acc) => Some(acc),
+                        None => latest_account
+                            .as_mut()
+                            .unwrap()
+                            .query_row(params_from_iter(bound), |row| row.get(0))
+                            .optional()?,
+                    };
+                    (unsubscribe, sample_account_id)
+                } else {
+                    (None, None)
+                };
                 Ok(TopSender {
                     address,
                     name,
                     count,
+                    unsubscribe,
+                    sample_account_id,
                 })
             })
             .collect()
@@ -219,6 +296,7 @@ impl Storage {
             ],
             1,
             limit,
+            false,
         )
     }
 
@@ -240,6 +318,7 @@ impl Storage {
             vec![scope.json.clone().map_or(Value::Null, Value::Text)],
             min_count,
             limit,
+            true,
         )
     }
 
@@ -295,11 +374,14 @@ impl Storage {
              ORDER BY m.received_at DESC, m.id DESC LIMIT ?2",
             in_main_list_sql!(),
         ))?;
-        let items = statement
+        let mut items = statement
             .query_map(params![code_cutoff, limit, scope.json], summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
+        drop(statement);
+        self.attach_snoozes(&mut items)?;
+        self.attach_tags(&mut items)?;
         Ok(items)
     }
 
@@ -391,37 +473,57 @@ impl Storage {
     }
 
     /// At most `limit` inbox messages with attachments received at or after
-    /// `after`, newest first, each with the names of its non-inline parts
+    /// `after`, newest first, each with metadata of its non-inline parts
     /// when its body has been downloaded (empty otherwise).
     pub(crate) fn overview_attachments(
         &self,
         scope: &OverviewScope<'_>,
         after: &str,
         limit: u32,
-    ) -> Result<Vec<(EmailSummary, Vec<String>)>, AppError> {
+    ) -> Result<Vec<(EmailSummary, Vec<AttachmentSummary>)>, AppError> {
         let filter = OverviewScope::clause("m", 3);
         let mut statement = self.db.prepare(&format!(
             "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.has_attachment = 1
              AND m.received_at >= ?1 ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
         ))?;
-        let items = statement
+        let mut items = statement
             .query_map(params![after, limit, scope.json], summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
         drop(statement);
-        let mut names = self.db.prepare_cached(
-            "SELECT filename FROM message_parts
-             WHERE message_id = ?1 AND is_inline = 0 AND filename IS NOT NULL AND filename <> ''
+        self.attach_snoozes(&mut items)?;
+        self.attach_tags(&mut items)?;
+        let mut parts = self.db.prepare_cached(
+            "SELECT part_index, filename, mime_type, size FROM message_parts
+             WHERE message_id = ?1 AND is_inline = 0
              ORDER BY part_index LIMIT ?2",
         )?;
         items
             .into_iter()
             .map(|item| {
-                let files = names
-                    .query_map(params![item.id, MAX_FILE_NAMES], |row| row.get(0))?
-                    .collect::<Result<Vec<String>, _>>()?;
-                Ok((item, files))
+                let id = item.id.clone();
+                let attachments = parts
+                    .query_map(params![&id, MAX_FILE_NAMES], |row| {
+                        let index: i64 = row.get(0)?;
+                        let mime_type: String = row.get(2)?;
+                        let size: i64 = row.get(3)?;
+                        let size = u64::try_from(size)
+                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, size))?;
+                        let filename = row
+                            .get::<_, Option<String>>(1)?
+                            .map(|name| repair_folded_extension(&name, &mime_type))
+                            .unwrap_or_default();
+                        Ok(AttachmentSummary {
+                            id: format!("{id}:{index}"),
+                            filename,
+                            mime_type,
+                            size,
+                            is_inline: false,
+                        })
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((item, attachments))
             })
             .collect()
     }
@@ -766,6 +868,404 @@ impl Storage {
     /// Every account's own addresses (primary and aliases), lowercased.
     pub(crate) fn overview_own_addresses(&self) -> Result<Vec<String>, AppError> {
         self.own_addresses(None)
+    }
+
+    /// Awakened snoozed messages awaiting acknowledgement plus upcoming snooze
+    /// counts for today and the earliest due instant.
+    pub(crate) fn overview_snoozes(
+        &self,
+        scope: &OverviewScope<'_>,
+        today_end: &str,
+        limit: u32,
+    ) -> Result<SnoozeOverviewRows, AppError> {
+        let filter = OverviewScope::clause("m", 2);
+        let archived = archived_sql!();
+        let blocked = blocked_sql!();
+        let sort_col = SUMMARY_LEN + 1;
+        let mut stmt = self.db.prepare(&format!(
+            "SELECT * FROM (
+                 SELECT {SUMMARY_COLUMNS}, {AWAKENED_SORT_AT} AS awakened_sort
+                 {AWAKENED_MESSAGES_BY_HEADER}
+                 AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {blocked} {filter}
+                 UNION ALL
+                 SELECT {SUMMARY_COLUMNS}, {AWAKENED_SORT_AT} AS awakened_sort
+                 {AWAKENED_MESSAGES_BY_ID}
+                 AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {blocked} {filter}
+             )
+             ORDER BY {sort_col} DESC, 1 DESC
+             LIMIT ?1"
+        ))?;
+        let mut awakened = stmt
+            .query_map(params![limit, scope.json], summary)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .collect::<Result<Vec<_>, AppError>>()?;
+        drop(stmt);
+        self.attach_snoozes(&mut awakened)?;
+        self.attach_tags(&mut awakened)?;
+
+        let filter = OverviewScope::clause("m", 2);
+        let (active_count, due_today_count, next_due_at): (u32, u32, Option<String>) =
+            self.db.query_row(
+                &format!(
+                    "WITH active AS (
+                         SELECT s.snoozed_until
+                         {SNOOZED_MESSAGES_BY_HEADER}
+                         AND {NOT_MOVING} AND NOT {archived} AND NOT {blocked} {filter}
+                         UNION ALL
+                         SELECT s.snoozed_until
+                         {SNOOZED_MESSAGES_BY_ID}
+                         AND {NOT_MOVING} AND NOT {archived} AND NOT {blocked} {filter}
+                     )
+                     SELECT
+                         COUNT(*),
+                         COALESCE(SUM(CASE WHEN snoozed_until < ?1 THEN 1 ELSE 0 END), 0),
+                         MIN(snoozed_until)
+                     FROM active"
+                ),
+                params![today_end, scope.json],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        Ok(SnoozeOverviewRows {
+            awakened,
+            due_today_count,
+            active_count,
+            next_due_at,
+        })
+    }
+
+    /// Pending calendar events (today through +7d) and action items from recent
+    /// visible inbox messages: merges cached L2 extractions with bounded L0 `.ics`
+    /// parsing from locally cached `.eml` blobs (`<= 2 MiB`, max 10 candidates).
+    pub(crate) fn overview_action_items(
+        &self,
+        scope: &OverviewScope<'_>,
+        since_14d: &str,
+        today_start_dt: DateTime<Utc>,
+        today_end_dt: DateTime<Utc>,
+        upcoming_end_dt: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<(EmailSummary, DetectedActionItem)>, AppError> {
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        enum EventStart {
+            AllDay(NaiveDate),
+            Instant(DateTime<Utc>),
+        }
+
+        // Noon of the local day matches the exact local calendar date across
+        // UTC-11 through UTC+12 (including UTC+8 where `today_start_dt` is
+        // 16:00Z of the previous UTC date).
+        let today_local_date = (today_start_dt + Duration::hours(12)).date_naive();
+        let upcoming_local_date = (upcoming_end_dt + Duration::hours(12)).date_naive();
+
+        let parse_start = |item: &DetectedActionItem| -> Option<EventStart> {
+            let start = item.start_at.as_deref()?;
+            if item.all_day || start.len() == 10 {
+                let date = start.get(..10)?;
+                NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                    .ok()
+                    .map(EventStart::AllDay)
+            } else {
+                DateTime::parse_from_rfc3339(start)
+                    .ok()
+                    .map(|dt| EventStart::Instant(dt.with_timezone(&Utc)))
+            }
+        };
+        let event_in_window = |item: &DetectedActionItem| -> bool {
+            if item.kind == ActionItemKind::Task {
+                return true;
+            }
+            match parse_start(item) {
+                Some(EventStart::AllDay(date)) => {
+                    date >= today_local_date && date < upcoming_local_date
+                }
+                Some(EventStart::Instant(dt)) => dt >= today_start_dt && dt < upcoming_end_dt,
+                None => false,
+            }
+        };
+        let is_today_event = |item: &DetectedActionItem| -> bool {
+            if item.kind != ActionItemKind::Event {
+                return false;
+            }
+            match parse_start(item) {
+                Some(EventStart::AllDay(date)) => date == today_local_date,
+                Some(EventStart::Instant(dt)) => dt >= today_start_dt && dt < today_end_dt,
+                None => false,
+            }
+        };
+        let sort_instant = |item: &DetectedActionItem| -> Option<DateTime<Utc>> {
+            match parse_start(item)? {
+                EventStart::AllDay(date) => {
+                    let day_delta = (date - today_local_date).num_days();
+                    Some(today_start_dt + Duration::days(day_delta))
+                }
+                EventStart::Instant(dt) => Some(dt),
+            }
+        };
+
+        let mut collected: Vec<(EmailSummary, DetectedActionItem)> = Vec::new();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        // Track every L0 `.ics` start per email — including cancelled, added, or
+        // dismissed invites — so a cached L2 AI extraction never resurrects them.
+        let mut l0_starts: HashSet<(String, EventStart)> = HashSet::new();
+
+        // 1. L0 `.ics` invites from locally cached inbox messages (bounded).
+        let filter = OverviewScope::clause("m", 3);
+        let mut ics_stmt = self.db.prepare(&format!(
+            "SELECT {SUMMARY_COLUMNS}
+             {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.received_at >= ?1
+             AND EXISTS (
+                 SELECT 1 FROM message_parts p
+                 WHERE p.message_id = m.id
+                   AND (lower(p.mime_type) LIKE 'text/calendar%' OR lower(p.filename) LIKE '%.ics')
+             )
+             AND EXISTS (
+                 SELECT 1 FROM message_bodies b
+                 WHERE b.message_id = m.id AND b.raw_size <= {MAX_ICS_RAW_BYTES}
+             )
+             ORDER BY m.received_at DESC, m.id DESC
+             LIMIT ?2"
+        ))?;
+        let ics_emails = ics_stmt
+            .query_map(params![since_14d, MAX_ICS_CANDIDATES, scope.json], summary)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .collect::<Result<Vec<_>, AppError>>()?;
+        drop(ics_stmt);
+        for email in ics_emails {
+            let Ok(identity) = self.body_identity(&email.id) else {
+                continue;
+            };
+            let Ok(Some(blob)) = self.body_raw(&identity) else {
+                continue;
+            };
+            let Ok(raw) = self.blobs.read(&blob) else {
+                continue;
+            };
+            let mut items = calendar::extract_ics_from_eml(&raw);
+            if items.is_empty() {
+                continue;
+            }
+            let states = self
+                .action_states_for_message(&email.id)
+                .unwrap_or_default();
+            for item in &mut items {
+                if let Some(status) = states.get(&item.id) {
+                    item.status = *status;
+                }
+            }
+            for item in items {
+                if let Some(start) = parse_start(&item) {
+                    l0_starts.insert((email.id.clone(), start));
+                }
+                if item.status != ActionItemStatus::Pending || item.cancelled {
+                    continue;
+                }
+                if !event_in_window(&item) {
+                    continue;
+                }
+                if seen.insert((email.id.clone(), item.id.clone())) {
+                    collected.push((email.clone(), item));
+                }
+            }
+        }
+
+        // 2. Cached L2 AI extractions for recent visible inbox messages.
+        let filter = OverviewScope::clause("m", 3);
+        let mut l2_stmt = self.db.prepare(&format!(
+            "SELECT {SUMMARY_COLUMNS},
+                    (SELECT e.items_json FROM message_action_extractions e WHERE e.message_id = m.id)
+             {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.received_at >= ?1
+             AND m.id IN (SELECT message_id FROM message_action_extractions)
+             ORDER BY m.received_at DESC, m.id DESC
+             LIMIT ?2"
+        ))?;
+        let l2_rows: Vec<(EmailSummary, String)> = l2_stmt
+            .query_map(
+                params![since_14d, MAX_ACTION_EXTRACTION_ROWS, scope.json],
+                |row| {
+                    let email = summary(row)?;
+                    let items_json: String = row.get(SUMMARY_LEN)?;
+                    Ok((email, items_json))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|(email, json)| Ok((email?, json)))
+            .collect::<Result<Vec<_>, AppError>>()?;
+        drop(l2_stmt);
+        for (email, items_json) in l2_rows {
+            let Ok(mut items) = serde_json::from_str::<Vec<DetectedActionItem>>(&items_json) else {
+                continue;
+            };
+            let states = self
+                .action_states_for_message(&email.id)
+                .unwrap_or_default();
+            for item in &mut items {
+                if let Some(status) = states.get(&item.id) {
+                    item.status = *status;
+                }
+            }
+            for item in items {
+                if item.status != ActionItemStatus::Pending || item.cancelled {
+                    continue;
+                }
+                if !event_in_window(&item) {
+                    continue;
+                }
+                // Skip AI duplicate of any L0 `.ics` event (active, added, dismissed, or cancelled) on the same email.
+                let dup_l0 = item.source == ActionItemSource::Ai
+                    && item.kind == ActionItemKind::Event
+                    && parse_start(&item)
+                        .is_some_and(|start| l0_starts.contains(&(email.id.clone(), start)));
+                if dup_l0 {
+                    continue;
+                }
+                if seen.insert((email.id.clone(), item.id.clone())) {
+                    collected.push((email.clone(), item));
+                }
+            }
+        }
+
+        collected.sort_by(|(ea, ia), (eb, ib)| {
+            let rank = |item: &DetectedActionItem| -> u8 {
+                if is_today_event(item) {
+                    0
+                } else if item.kind == ActionItemKind::Event {
+                    1
+                } else {
+                    2
+                }
+            };
+            rank(ia)
+                .cmp(&rank(ib))
+                .then_with(|| match (ia.kind, ib.kind) {
+                    (ActionItemKind::Event, ActionItemKind::Event) => {
+                        sort_instant(ia).cmp(&sort_instant(ib))
+                    }
+                    _ => eb.received_at.cmp(&ea.received_at),
+                })
+                .then_with(|| ea.id.cmp(&eb.id))
+        });
+        collected.truncate(limit);
+        let mut summaries: Vec<EmailSummary> =
+            collected.iter().map(|(email, _)| email.clone()).collect();
+        self.attach_snoozes(&mut summaries)?;
+        self.attach_tags(&mut summaries)?;
+        Ok(summaries
+            .into_iter()
+            .zip(collected.into_iter().map(|(_, item)| item))
+            .collect())
+    }
+
+    /// Read personal inbox messages sent directly to one of the user's own
+    /// addresses in the last 14 days that have no newer thread reply, no local
+    /// outbox reply, and were not dismissed via `message_reply_dismissals`.
+    pub(crate) fn overview_awaiting_replies(
+        &self,
+        scope: &OverviewScope<'_>,
+        since_14d: &str,
+        limit: u32,
+    ) -> Result<Vec<(EmailSummary, Option<String>)>, AppError> {
+        let own = self.own_addresses(scope.ids)?;
+        if own.is_empty() {
+            return Ok(Vec::new());
+        }
+        let own_json =
+            serde_json::to_string(&own).map_err(|_| AppError::new(crate::ErrorCode::Internal))?;
+        let key_expr = "CASE WHEN m.message_id_header IS NOT NULL AND m.message_id_header <> '' \
+                        THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END";
+        let filter = OverviewScope::clause("m", 3);
+        let mut stmt = self.db.prepare(&format!(
+            "SELECT {SUMMARY_COLUMNS}
+             {VISIBLE_MESSAGES} {filter} AND {INBOX}
+             AND m.is_read = 1
+             AND m.is_replied = 0
+             AND m.received_at >= ?1
+             AND {} = 'personal'
+             AND COALESCE(m.list_unsubscribe, '') = ''
+             AND m.is_code_candidate = 0
+             AND m.from_address <> ''
+             AND lower(m.from_address) NOT IN (SELECT value FROM json_each(?4))
+             AND lower(m.from_address) NOT LIKE 'noreply@%'
+             AND lower(m.from_address) NOT LIKE 'no-reply@%'
+             AND lower(m.from_address) NOT LIKE 'donotreply@%'
+             AND lower(m.from_address) NOT LIKE 'do-not-reply@%'
+             AND lower(m.from_address) NOT LIKE 'mailer-daemon@%'
+             AND lower(m.from_address) NOT LIKE 'postmaster@%'
+             AND lower(m.from_address) NOT LIKE 'bounce%@%'
+             AND lower(m.from_address) NOT LIKE 'notifications@%'
+             AND EXISTS (
+                 SELECT 1 FROM json_each(m.to_addresses) j
+                 WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?4))
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM message_reply_dismissals rd
+                 WHERE rd.account_id = m.account_id
+                   AND rd.mailbox_source_id = m.mailbox_source_id
+                   AND rd.archive_key = {key_expr}
+             )
+             AND (
+                 m.conversation_id IS NULL
+                 OR NOT EXISTS (
+                     SELECT 1 FROM messages r
+                     JOIN folders rf
+                       ON rf.id = r.folder_id
+                      AND rf.account_id = r.account_id
+                      AND rf.mailbox_source_id = r.mailbox_source_id
+                     WHERE r.account_id = m.account_id
+                       AND r.mailbox_source_id = m.mailbox_source_id
+                       AND r.conversation_id = m.conversation_id
+                       AND r.remote_state = 'present'
+                       AND rf.selectable = 1
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = r.id)
+                       AND (r.received_at > m.received_at OR (r.received_at = m.received_at AND r.id > m.id))
+                       AND (
+                           rf.role IN ('inbox', 'sent')
+                           OR (
+                               COALESCE(rf.role, '') NOT IN ('drafts', 'junk', 'trash')
+                               AND lower(r.from_address) IN (SELECT value FROM json_each(?4))
+                           )
+                       )
+                 )
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM outbox o
+                 WHERE o.account_id = m.account_id
+                   AND o.state IN ('queued', 'sending', 'accepted')
+                   AND o.deleted_locally_at IS NULL
+                   AND COALESCE(o.accepted_at, o.created_at) >= m.received_at
+                   AND EXISTS (
+                       SELECT 1 FROM json_each(o.envelope, '$.recipients') j
+                       WHERE lower(j.value) = lower(m.from_address)
+                   )
+             )
+             ORDER BY m.received_at DESC, m.id DESC
+             LIMIT ?2",
+            effective_category_sql!()
+        ))?;
+        let mut items = stmt
+            .query_map(params![since_14d, limit, scope.json, own_json], summary)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .collect::<Result<Vec<_>, AppError>>()?;
+        drop(stmt);
+        self.attach_snoozes(&mut items)?;
+        self.attach_tags(&mut items)?;
+        let mut draft_stmt = self.db.prepare_cached(
+            "SELECT id FROM drafts
+             WHERE account_id = ?1 AND source_email_id = ?2 AND kind IN ('reply', 'replyAll')
+             ORDER BY updated_at DESC LIMIT 1",
+        )?;
+        items
+            .into_iter()
+            .map(|item| {
+                let draft_id: Option<String> = draft_stmt
+                    .query_row(params![&item.account_id, &item.id], |row| row.get(0))
+                    .optional()?;
+                Ok((item, draft_id))
+            })
+            .collect()
     }
 }
 

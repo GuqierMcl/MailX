@@ -217,12 +217,35 @@ describe('selecting messages in the list', () => {
     await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['a', 'b', 'c'], true, true))
   })
 
-  it('never sends local copies to delete', async () => {
+  it('never sends local copies to deleteEmails and removes them via removeLocalCopy after confirmation', async () => {
     const { client, user } = await setup([email('a'), email('local', { localOnly: true })])
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    // Ordinary inbox view never renders a permanently disabled "Move to inbox" button.
+    expect(toolbar().queryByRole('button', { name: '移回收件箱' })).not.toBeInTheDocument()
+    for (const row of rows()) await user.click(row)
+    await user.click(toolbar().getByRole('button', { name: '删除' }))
+    const dialog = within(await screen.findByRole('alertdialog'))
+    expect(dialog.getByText('删除 2 封邮件？')).toBeInTheDocument()
+    expect(dialog.getByText(/其中 1 封将被永久删除/)).toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['a'], true, true))
+    await waitFor(() => expect(client.removeLocalCopy).toHaveBeenCalledExactlyOnceWith('local'))
+    expect((await screen.findAllByText('其中 1 封仅在本机的副本已永久移除，撤销仅恢复服务器邮件')).length).toBeGreaterThan(0)
+  })
+
+  it('batch-removes local-only sent copies without calling deleteEmails', async () => {
+    const { client, user } = await setup([
+      email('local-1', { localOnly: true }),
+      email('local-2', { localOnly: true }),
+    ])
     await user.click(screen.getByRole('button', { name: '选择' }))
     for (const row of rows()) await user.click(row)
     await user.click(toolbar().getByRole('button', { name: '删除' }))
-    await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['a'], false, true))
+    const dialog = within(await screen.findByRole('alertdialog'))
+    await user.click(dialog.getByRole('button', { name: '永久删除' }))
+    await waitFor(() => expect(client.removeLocalCopy).toHaveBeenCalledTimes(2))
+    expect(client.deleteEmails).not.toHaveBeenCalled()
+    expect(await screen.findByText('已从本机移除 2 封邮件')).toBeInTheDocument()
   })
 
   it('cannot archive outside the inbox and says why', async () => {
@@ -420,5 +443,106 @@ describe('selecting messages in the list', () => {
     } finally {
       globalThis.ResizeObserver = originalRO
     }
+  })
+
+  it('restores Junk and cross-account Trash messages to their own account inboxes with combined undo', async () => {
+    const acc1 = exampleAccount({ id: 'acc-1', displayName: '工作', emailAddress: 'work@example.com' })
+    const acc2 = exampleAccount({ id: 'acc-2', displayName: '个人', emailAddress: 'me@example.com' })
+    const f1Inbox: Folder = { ...folder('i1', 'inbox'), accountId: acc1.id }
+    const f1Junk: Folder = { ...folder('j1', 'junk'), accountId: acc1.id }
+    const f2Inbox: Folder = { ...folder('i2', 'inbox'), accountId: acc2.id }
+    const f2Trash: Folder = { ...folder('t2', 'trash'), accountId: acc2.id }
+    const client = testClient([acc1, acc2])
+    client.listFolders.mockResolvedValue([f1Inbox, f1Junk, f2Inbox, f2Trash])
+    client.listSyncStates.mockResolvedValue([])
+    const items = [
+      email('m1', { accountId: acc1.id, folderId: f1Junk.id }),
+      email('m2', { accountId: acc2.id, folderId: f2Trash.id }),
+    ]
+    client.listEmails.mockResolvedValue(page(items))
+    client.moveEmails
+      .mockResolvedValueOnce({ batchId: 'b1', undoUntil: '2099-01-01T00:00:00Z', undoable: true, serverCopiesGone: 0, skippedIds: [] })
+      .mockResolvedValueOnce({ batchId: 'b2', undoUntil: '2099-01-01T00:00:00Z', undoable: true, serverCopiesGone: 0, skippedIds: [] })
+    const user = userEvent.setup()
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    await screen.findByRole('list', { name: '邮件列表' })
+
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    for (const row of rows()) await user.click(row)
+    await user.click(toolbar().getByRole('button', { name: '移回收件箱' }))
+
+    await waitFor(() => expect(client.moveEmails).toHaveBeenCalledTimes(2))
+    expect(client.moveEmails).toHaveBeenNthCalledWith(1, ['m1'], f1Inbox.id, true)
+    expect(client.moveEmails).toHaveBeenNthCalledWith(2, ['m2'], f2Inbox.id, true)
+    expect(await screen.findByText('已移回收件箱')).toBeInTheDocument()
+    await act(async () => { await user.click(screen.getByRole('button', { name: '撤销' })) })
+    await waitFor(() => expect(client.undoMove).toHaveBeenCalledTimes(2))
+    expect(client.undoMove).toHaveBeenCalledWith('b1')
+    expect(client.undoMove).toHaveBeenCalledWith('b2')
+  })
+
+  it('hides archive/snooze and batch-unblocks distinct senders in the Blocked view', async () => {
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox, trash])
+    client.listSyncStates.mockResolvedValue([])
+    client.listSenderRules.mockResolvedValue({
+      ownAddresses: [account.emailAddress],
+      rules: [
+        { address: 'spam1@example.com', name: null, messageCount: 2, latestReceivedAt: '2026-10-18T08:00:00Z', isPriority: false, isBlocked: true, showInMainList: false, detectedCategory: 'personal', updatedAt: '2026-10-18T08:00:00Z' },
+        { address: 'spam2@example.com', name: null, messageCount: 1, latestReceivedAt: '2026-10-18T08:00:00Z', isPriority: false, isBlocked: true, showInMainList: false, detectedCategory: 'personal', updatedAt: '2026-10-18T08:00:00Z' },
+      ],
+    })
+    const blockedItems = [
+      email('b1', { from: { name: 'Spam 1', address: 'spam1@example.com' }, isBlocked: true }),
+      email('b2', { from: { name: 'Spam 1', address: 'spam1@example.com' }, isBlocked: true }),
+      email('b3', { from: { name: 'Spam 2', address: 'spam2@example.com' }, isBlocked: true }),
+    ]
+    client.listEmails.mockImplementation(async (q) => page(q.blocked === 'only' ? blockedItems : []))
+    const user = userEvent.setup()
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+
+    // Open "更多" then "已屏蔽" in sidebar.
+    await user.click(await screen.findByRole('button', { name: '更多' }))
+    await user.click(await screen.findByRole('button', { name: /已屏蔽/ }))
+    await screen.findByText('邮件 b1')
+
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    expect(toolbar().queryByRole('button', { name: '归档' })).not.toBeInTheDocument()
+    expect(toolbar().queryByRole('button', { name: '延后' })).not.toBeInTheDocument()
+    for (const row of rows()) await user.click(row)
+    await user.click(toolbar().getByRole('button', { name: '取消屏蔽发件人' }))
+
+    await waitFor(() => expect(client.setSenderRule).toHaveBeenCalledTimes(2))
+    expect(client.setSenderRule).toHaveBeenCalledWith('spam1@example.com', false, false)
+    expect(client.setSenderRule).toHaveBeenCalledWith('spam2@example.com', false, false)
+    expect(await screen.findByText('已取消屏蔽 2 位发件人')).toBeInTheDocument()
+  })
+
+  it('offers one-click removal from the active tag in a Tag view', async () => {
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox, trash])
+    client.listSyncStates.mockResolvedValue([])
+    client.listMailTags.mockResolvedValue([
+      { id: 'tag-1', name: '待处理', color: '#2563eb', sortOrder: 0, totalCount: 2, unreadCount: 0, createdAt: '2026-10-18T08:00:00Z', updatedAt: '2026-10-18T08:00:00Z' },
+    ])
+    const tagged = [
+      email('t1', { tagIds: ['tag-1'] }),
+      email('t2', { tagIds: ['tag-1'] }),
+    ]
+    client.listEmails.mockImplementation(async (q) => page(q.tagId === 'tag-1' ? tagged : []))
+    const user = userEvent.setup()
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+
+    await user.click(await screen.findByRole('button', { name: /待处理/ }))
+    await screen.findByText('邮件 t1')
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    for (const row of rows()) await user.click(row)
+    await user.click(toolbar().getByRole('button', { name: '从标签「待处理」移除' }))
+
+    await waitFor(() => expect(client.setEmailTags).toHaveBeenCalledWith({
+      emailIds: ['t1', 't2'],
+      addTagIds: [],
+      removeTagIds: ['tag-1'],
+    }, true))
   })
 })

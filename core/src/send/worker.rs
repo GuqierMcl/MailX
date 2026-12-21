@@ -108,10 +108,24 @@ impl Shared {
 
     pub(crate) fn announce(&self, changed: Vec<Changed>) {
         for change in changed {
+            let account_id = change.item.account_id.clone();
             self.events
                 .emit(&CoreEvent::Outbox(OutboxChanged::from(&change.item)));
             if let Some(draft) = change.draft {
                 self.events.emit(&CoreEvent::DraftChanged(draft));
+            }
+            if !change.marked_source_emails.is_empty() {
+                self.events.emit(&CoreEvent::MailStateChanged(
+                    crate::events::MailStateChanged {
+                        kind: crate::events::MailStateChangeKind::Flags,
+                        source: crate::events::MailChangeSource::User,
+                        account_ids: vec![account_id],
+                        changed_count: u32::try_from(change.marked_source_emails.len())
+                            .unwrap_or(u32::MAX),
+                        email_ids: change.marked_source_emails,
+                        undo_token: None,
+                    },
+                ));
             }
         }
     }

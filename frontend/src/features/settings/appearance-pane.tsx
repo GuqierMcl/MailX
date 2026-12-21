@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { useEffect, useId, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, Forward01Icon, MailReply01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { cn } from 'cn'
@@ -443,6 +443,8 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
   const rows = [
     {
       unread: true,
+      replied: false,
+      forwarded: false,
       initial: t('settings:previewSample1Sender').slice(0, 1),
       avatarBg: 'hsl(214 55% 46%)',
       mailboxColor: '#2563eb',
@@ -454,6 +456,8 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
     },
     {
       unread: false,
+      replied: true,
+      forwarded: false,
       initial: t('settings:previewSample2Sender').slice(0, 1),
       avatarBg: 'hsl(158 45% 40%)',
       mailboxColor: '#16a34a',
@@ -465,6 +469,8 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
     },
     {
       unread: false,
+      replied: false,
+      forwarded: true,
       initial: t('settings:previewSample3Sender').slice(0, 1),
       avatarBg: 'hsl(262 45% 48%)',
       mailboxColor: '#7c3aed',
@@ -494,8 +500,19 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
               {mailboxLabel === 'bar' && (
                 <AccountBar color={row.mailboxColor} className="pointer-events-none absolute top-1/2 left-0.5 h-[56%] w-[3px] -translate-y-1/2" />
               )}
-              <span className="flex w-2 shrink-0 justify-center">
+              <span className="relative flex h-2 w-3 shrink-0 items-center justify-center">
                 {row.unread && <span className="size-1.5 rounded-full bg-blue-500 dark:bg-blue-400" />}
+                {(row.replied || row.forwarded) && (
+                  <HugeiconsIcon
+                    icon={row.replied ? MailReply01Icon : Forward01Icon}
+                    className={cn(
+                      'absolute top-[calc(100%+3px)] left-1/2 size-2.5 -translate-x-1/2',
+                      row.replied
+                        ? 'text-violet-600/75 dark:text-violet-400/75'
+                        : 'text-orange-600/75 dark:text-orange-400/75',
+                    )}
+                  />
+                )}
               </span>
               <span className={cn('relative flex shrink-0 items-center justify-center rounded-full font-medium text-white', density.avatar)} style={{ backgroundColor: row.avatarBg }}>
                 {row.initial}

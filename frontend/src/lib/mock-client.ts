@@ -3,6 +3,7 @@ import { createMockOpenPgp } from './mock-openpgp'
 import type {
   AiCatalogProvider,
   AiConnectionState,
+  AiContactSignatureResult,
   AiModel,
   AiState,
   EmailListQuery,
@@ -36,8 +37,17 @@ import type {
   Contact,
   ContactAggregation,
   ContactGroup,
+  ContactInteractionStats,
   ContactSenderPreview,
   ContactSuggestion,
+  CorrespondentAttachment,
+  CorrespondentAttachmentsPage,
+  CsvExportResult,
+  CsvImportResult,
+  EmailContextSnapshot,
+  ExtractedContactProfile,
+  MergeContactsInput,
+  OrganizationPeer,
   SavedContactAggregation,
   UpsertContactGroupInput,
   UpsertContactInput,
@@ -860,10 +870,29 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
 
   // A simulated send: never contacts anything. The item moves queued -> sending -> accepted on timers.
   outbox.onAccepted = (item) => {
-    if (item.draftId && drafts.delete(item.draftId)) {
-      outbox.dropDead(item.draftId)
-      lockedDrafts.delete(item.draftId)
-      announceDraft({ draftId: item.draftId, accountId: item.accountId, change: 'deleted' })
+    if (item.draftId) {
+      const draft = drafts.get(item.draftId)
+      if (draft?.sourceEmailId && (draft.kind === 'reply' || draft.kind === 'replyAll' || draft.kind === 'forward')) {
+        const source = emails.find((row) => row.summary.id === draft.sourceEmailId)
+        if (source) {
+          if (draft.kind === 'forward') source.summary.isForwarded = true
+          else source.summary.isReplied = true
+          const event: MailStateChanged = {
+            kind: 'flags',
+            source: 'user',
+            accountIds: [source.summary.accountId],
+            emailIds: [source.summary.id],
+            changedCount: 1,
+            undoToken: null,
+          }
+          for (const listener of mailStateListeners) listener(structuredClone(event))
+        }
+      }
+      if (drafts.delete(item.draftId)) {
+        outbox.dropDead(item.draftId)
+        lockedDrafts.delete(item.draftId)
+        announceDraft({ draftId: item.draftId, accountId: item.accountId, change: 'deleted' })
+      }
     }
   }
   const unlock = (item: OutboxItem) => {
@@ -2149,6 +2178,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       })),
     onSyncState: () => () => undefined,
     onResync: () => () => undefined,
+    // The mock has no mail connections to open ahead of time.
+    async warmBodySession() {},
     async requestPreviews(emailIds) {
       const wanted = emails.filter((email) => emailIds.includes(email.summary.id) && email.summary.previewState === 'missing')
       if (!wanted.length) return
@@ -2187,8 +2218,21 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // Group rows stand for several messages and cannot be selected.
       const { individual: items } = matchingEmails(query)
       return {
-        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil, tagIds }) =>
-          ({ id, accountId, folderId, isRead, isStarred, archived, localOnly, ...(snoozedUntil ? { snoozed: true } : {}), ...(tagIds?.length ? { tagIds } : {}) })),
+        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil, tagIds, from }) => {
+          const senderAddress = !localOnly ? from.address.trim() : ''
+          return {
+            id,
+            accountId,
+            folderId,
+            isRead,
+            isStarred,
+            archived,
+            localOnly,
+            ...(snoozedUntil ? { snoozed: true } : {}),
+            ...(tagIds?.length ? { tagIds } : {}),
+            ...(senderAddress ? { senderAddress } : {}),
+          }
+        }),
         truncated: items.length > 500,
       }
     },
@@ -2605,6 +2649,255 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async saveContactsVcardFile(contactIds?: string[]) {
       const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
       return { status: 'saved' as const, count: list.length }
+    },
+    async mergeContacts(request: MergeContactsInput): Promise<Contact> {
+      const target = savedContacts.get(request.targetId)
+      if (!target) throw new MailxClientError({ code: 'notFound', message: '找不到该联系人。', field: null })
+      const allEmails = [...target.emails]
+      const groupSet = new Set(target.groupIds)
+      for (const sid of request.sourceIds) {
+        const src = savedContacts.get(sid)
+        if (!src) continue
+        for (const e of src.emails) {
+          if (!allEmails.some((x) => x.address === e.address)) allEmails.push({ ...e, isPrimary: false })
+        }
+        for (const gid of src.groupIds) groupSet.add(gid)
+        savedContacts.delete(sid)
+        for (const group of savedContactGroups.values()) {
+          group.memberContactIds = group.memberContactIds.filter((id) => id !== sid)
+        }
+      }
+      const primaryAddr = request.primaryAddress?.trim().toLowerCase()
+      const mergedEmails = allEmails.map((e, i) => ({
+        ...e,
+        isPrimary: primaryAddr ? e.address === primaryAddr : i === 0,
+      }))
+      const updated: Contact = {
+        ...target,
+        displayName: request.displayName.trim() || target.displayName,
+        emails: mergedEmails,
+        company: request.company ?? '',
+        title: request.title ?? '',
+        phone: request.phone ?? '',
+        notes: request.notes ?? '',
+        isStarred: request.isStarred ?? false,
+        groupIds: [...groupSet],
+        updatedAt: new Date().toISOString(),
+      }
+      savedContacts.set(updated.id, updated)
+      for (const gid of updated.groupIds) {
+        const group = savedContactGroups.get(gid)
+        if (group && !group.memberContactIds.includes(updated.id)) {
+          group.memberContactIds = [...group.memberContactIds, updated.id]
+        }
+      }
+      return updated
+    },
+    async importContactsCsv(csvText: string): Promise<CsvImportResult> {
+      const lines = csvText.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim().length > 0)
+      if (lines.length <= 1) return { imported: 0, updated: 0, skipped: 0 }
+      let imported = 0
+      let updated = 0
+      let skipped = 0
+      for (const line of lines.slice(1)) {
+        const cols = line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''))
+        const email = cols.find((c) => c.includes('@'))?.toLowerCase()
+        if (!email) {
+          skipped += 1
+          continue
+        }
+        const existing = [...savedContacts.values()].find((c) => c.emails.some((e) => e.address === email))
+        if (existing) {
+          updated += 1
+        } else {
+          await this.upsertContact({
+            displayName: cols[0] && !cols[0].includes('@') ? cols[0] : email.split('@')[0],
+            emails: [{ address: email, label: '', isPrimary: true }],
+            company: cols[3] ?? '',
+            title: cols[4] ?? '',
+            phone: cols[5] ?? '',
+            notes: '',
+            isStarred: false,
+            groupIds: [],
+          })
+          imported += 1
+        }
+      }
+      return { imported, updated, skipped }
+    },
+    async exportContactsCsv(contactIds?: string[]): Promise<CsvExportResult> {
+      const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
+      const rows = list.map((c) => {
+        const primary = c.emails.find((e) => e.isPrimary) ?? c.emails[0]
+        const extra = c.emails.filter((e) => e.address !== primary?.address).map((e) => e.address).join('; ')
+        return [c.displayName, primary?.address ?? '', extra, c.company, c.title, c.phone, '', c.isStarred ? 'true' : '', c.notes]
+          .map((v) => (/[,"\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v))
+          .join(',')
+      })
+      const csvText = `\uFEFFName,Primary Email,Additional Emails,Company,Title,Phone,Groups,Starred,Notes\r\n${rows.join('\r\n')}${rows.length ? '\r\n' : ''}`
+      return { csvText, count: list.length }
+    },
+    async saveContactsCsvFile(contactIds?: string[]) {
+      const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
+      return { status: 'saved' as const, count: list.length }
+    },
+    async listContactStats(accountIds?: string[] | null): Promise<ContactInteractionStats[]> {
+      const scope = accountIds ? new Set(accountIds) : null
+      const map = new Map<string, ContactInteractionStats>()
+      const own = new Set([...accounts.values()].map((a) => a.emailAddress.toLowerCase()))
+      for (const email of emails) {
+        if (scope && !scope.has(email.summary.accountId)) continue
+        const fromAddr = email.summary.from.address.toLowerCase()
+        const isOut = own.has(fromAddr)
+        const targets = isOut ? [...email.to, ...email.cc].map((a) => a.address.toLowerCase()) : [fromAddr]
+        for (const addr of new Set(targets)) {
+          if (!addr || own.has(addr)) continue
+          const cur = map.get(addr) ?? { address: addr, sentCount: 0, receivedCount: 0, lastInteractionAt: '' }
+          if (isOut) cur.sentCount += 1
+          else cur.receivedCount += 1
+          if (email.summary.receivedAt > cur.lastInteractionAt) cur.lastInteractionAt = email.summary.receivedAt
+          map.set(addr, cur)
+        }
+      }
+      return [...map.values()]
+    },
+    async listCorrespondentAttachments(options): Promise<CorrespondentAttachmentsPage> {
+      const wanted = new Set(options.addresses.map((a) => a.trim().toLowerCase()))
+      const scope = options.accountIds ? new Set(options.accountIds) : null
+      const own = new Set([...accounts.values()].map((a) => a.emailAddress.toLowerCase()))
+      const items: CorrespondentAttachment[] = []
+      const limit = options.limit ?? 40
+      for (const email of emails) {
+        if (scope && !scope.has(email.summary.accountId)) continue
+        const participants = [email.summary.from, ...email.to, ...email.cc].map((a) => a.address.toLowerCase())
+        if (!participants.some((addr) => wanted.has(addr))) continue
+        const isOutbound = own.has(email.summary.from.address.toLowerCase())
+        for (const att of email.attachments) {
+          if (att.isInline) continue
+          items.push({
+            emailId: email.summary.id,
+            accountId: email.summary.accountId,
+            attachment: att,
+            subject: email.summary.subject,
+            from: email.summary.from,
+            receivedAt: email.summary.receivedAt,
+            isOutbound,
+          })
+          if (items.length >= limit) break
+        }
+        if (items.length >= limit) break
+      }
+      return { items, uncachedMessageCount: 0 }
+    },
+    async listOrganizationPeers(options): Promise<OrganizationPeer[]> {
+      const excludeAddrs = new Set(options.addresses.map((a) => a.trim().toLowerCase()))
+      const publicDomains = new Set(['gmail.com', 'outlook.com', 'qq.com', '163.com', '126.com', 'icloud.com', 'yahoo.com', 'example.com'])
+      const domains = new Set(
+        options.addresses
+          .map((a) => a.split('@')[1]?.toLowerCase() ?? '')
+          .filter((d) => d && !publicDomains.has(d)),
+      )
+      const companyKey = options.company?.trim().toLowerCase() || ''
+      const peers: OrganizationPeer[] = []
+      for (const c of savedContacts.values()) {
+        if (options.excludeContactId && c.id === options.excludeContactId) continue
+        if (c.emails.some((e) => excludeAddrs.has(e.address))) continue
+        const sameCompany = Boolean(companyKey && c.company.trim().toLowerCase() === companyKey)
+        const sameDomain = c.emails.some((e) => domains.has(e.address.split('@')[1]?.toLowerCase() ?? ''))
+        if (!sameCompany && !sameDomain) continue
+        const primary = c.emails.find((e) => e.isPrimary) ?? c.emails[0]
+        if (!primary) continue
+        peers.push({
+          contactId: c.id,
+          displayName: c.displayName,
+          address: primary.address,
+          company: c.company,
+          title: c.title,
+          isSaved: true,
+        })
+      }
+      return peers.slice(0, options.limit ?? 8)
+    },
+    async getEmailContext(options): Promise<EmailContextSnapshot> {
+      const anchor = emails.find((e) => e.summary.id === options.emailId)
+      if (!anchor) throw new MailxClientError({ code: 'notFound', message: '找不到该邮件。', field: null })
+      const own = new Set([...accounts.values()].map((a) => a.emailAddress.toLowerCase()))
+      const raw: { addr: MailAddress; role: 'from' | 'to' | 'cc' }[] = [
+        { addr: anchor.summary.from, role: 'from' },
+        ...anchor.to.map((addr) => ({ addr, role: 'to' as const })),
+        ...anchor.cc.map((addr) => ({ addr, role: 'cc' as const })),
+      ]
+      const participants: EmailContextSnapshot['participants'] = []
+      const seenKey = new Set<string>()
+      for (const { addr, role } of raw) {
+        const norm = addr.address.trim().toLowerCase()
+        const saved = [...savedContacts.values()].find((c) => c.emails.some((e) => e.address === norm))
+        const key = saved ? `contact:${saved.id}` : `addr:${norm}`
+        if (seenKey.has(key)) continue
+        seenKey.add(key)
+        participants.push({
+          key,
+          contactId: saved?.id ?? null,
+          displayName: saved?.displayName ?? (addr.name?.trim() || norm),
+          primaryAddress: saved ? (saved.emails.find((e) => e.isPrimary) ?? saved.emails[0])?.address ?? norm : norm,
+          addresses: saved ? saved.emails.map((e) => e.address) : [norm],
+          role,
+          isSelf: own.has(norm),
+          isStarred: saved?.isStarred ?? false,
+          isPriority: senderRules.get(norm)?.isPriority ?? false,
+          company: saved?.company ?? '',
+          title: saved?.title ?? '',
+          notes: saved?.notes ?? '',
+        })
+      }
+      const reqFocus = options.focusAddress?.trim().toLowerCase()
+      const focus = (reqFocus ? participants.find((p) => p.addresses.includes(reqFocus)) : null)
+        ?? participants.find((p) => !p.isSelf)
+        ?? participants[0]
+      const focusSet = new Set(focus?.addresses ?? [])
+      const fromCorrespondent: EmailSummary[] = []
+      const toCorrespondent: EmailSummary[] = []
+      const coRecipientEmails: EmailSummary[] = []
+      const nonSelfGroups = participants.filter((p) => !p.isSelf)
+      for (const email of emails) {
+        if (email.summary.id === anchor.summary.id) continue
+        const fromLower = email.summary.from.address.toLowerCase()
+        const recips = [...email.to, ...email.cc].map((a) => a.address.toLowerCase())
+        if (focusSet.has(fromLower)) {
+          if (fromCorrespondent.length < 10) fromCorrespondent.push(email.summary)
+        } else if (recips.some((a) => focusSet.has(a))) {
+          if (toCorrespondent.length < 10) toCorrespondent.push(email.summary)
+        }
+        const allAddrs = new Set([fromLower, ...recips])
+        const hitCount = nonSelfGroups.filter((g) => g.addresses.some((a) => allAddrs.has(a))).length
+        if (hitCount >= 2 && coRecipientEmails.length < 10) coRecipientEmails.push(email.summary)
+      }
+      const sharedAttachments = focus
+        ? (await this.listCorrespondentAttachments({ addresses: focus.addresses, accountIds: options.accountIds, limit: 8 })).items
+        : []
+      const sameOrgPeers = focus
+        ? await this.listOrganizationPeers({ addresses: focus.addresses, company: focus.company || null, accountIds: options.accountIds, excludeContactId: focus.contactId, limit: 8 })
+        : []
+      return {
+        anchorEmailId: anchor.summary.id,
+        focusAddress: focus?.primaryAddress ?? null,
+        focusName: focus?.displayName ?? null,
+        participants,
+        coRecipientEmails,
+        fromCorrespondent,
+        toCorrespondent,
+        sharedAttachments,
+        sameOrgPeers,
+      }
+    },
+    async extractContactSignature(): Promise<ExtractedContactProfile> {
+      return { displayName: null, company: null, title: null, phone: null, sourceEmailId: null, sourceReceivedAt: null }
+    },
+    async extractContactSignatureAi(): Promise<AiContactSignatureResult> {
+      return {
+        needsConsent: false,
+        profile: { displayName: null, company: null, title: null, phone: null, sourceEmailId: null, sourceReceivedAt: null },
+      }
     },
     async setContactAutoSavePreference(options) {
       return this.updateSettings({
@@ -3232,6 +3525,17 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         }
         for (const listener of mailStateListeners) listener(event)
       }
+    },
+    async setReplyDismissed(emailIds) {
+      const event: MailStateChanged = {
+        accountIds: accounts.map((a) => a.id),
+        emailIds,
+        source: 'user',
+        kind: 'flags',
+        changedCount: emailIds.length,
+        undoToken: null,
+      }
+      for (const listener of mailStateListeners) listener(event)
     },
     onSnoozeDue(listener) {
       snoozeDueListeners.add(listener)

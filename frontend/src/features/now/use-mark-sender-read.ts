@@ -21,6 +21,8 @@ export function useMarkSenderRead(client: MailxClient, accountIds?: string[] | n
 
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
   }, [queryClient])
@@ -64,5 +66,46 @@ export function useMarkSenderRead(client: MailxClient, accountIds?: string[] | n
     }
   }, [client, refresh, accountIds])
 
-  return { markRead, busy }
+  const archiveAll = useCallback(async (sender: OverviewSender) => {
+    if (running.current.has(sender.address)) return
+    running.current.add(sender.address)
+    setBusy(new Set(running.current))
+    try {
+      const selection = await client.selectEmails(emailQuery({ accountIds: accountIds ?? null, folderRole: 'inbox', archive: 'exclude', unread: true, fromAddress: sender.address }))
+      const ids = selection.items.filter((item) => !item.localOnly).map((item) => item.id)
+      if (ids.length === 0) {
+        refresh()
+        return
+      }
+      const receipt = await client.archiveEmails(ids, true)
+      refresh()
+      if (receipt.changedCount === 0) {
+        toast.error(t('mail:archiveFailed'))
+        return
+      }
+      const undoToken = receipt.undoToken
+      const message = receipt.skippedIds.length > 0
+        ? t('mail:batchArchivePartial', { count: receipt.changedCount, skipped: receipt.skippedIds.length })
+        : t('mail:batchArchived', { count: receipt.changedCount })
+      toast.info(message, {
+        action: undoToken ? {
+          label: t('now:undo'),
+          onClick: () => {
+            client.undoArchive(undoToken).then(refresh, (error: unknown) => {
+              refresh()
+              toast.error(t('mail:undoArchiveFailed'), { description: errorText(error) })
+            })
+          },
+        } : undefined,
+      })
+    } catch (error) {
+      refresh()
+      toast.error(t('mail:archiveFailed'), { description: errorText(error) })
+    } finally {
+      running.current.delete(sender.address)
+      setBusy(new Set(running.current))
+    }
+  }, [client, refresh, accountIds])
+
+  return { markRead, archiveAll, busy }
 }

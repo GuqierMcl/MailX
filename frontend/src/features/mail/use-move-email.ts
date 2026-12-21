@@ -102,16 +102,25 @@ export function inboxOf(folders: Folder[], accountId: string): Folder | undefine
 }
 
 /**
- * Whether these messages can go back to their account's inbox: every one is
- * Trash mail of the same account, and that account has an inbox.
+ * Whether one message can go back to its account's inbox: Trash mail (for any
+ * movable account, including POP3 local Trash) or Junk mail (for server-backed
+ * accounts), when that account has a selectable inbox.
+ */
+export function canItemRestoreToInbox(item: MoveItem, folders: Folder[], abilityOf: (accountId: string) => MoveAbility): boolean {
+  if (item.localOnly) return false
+  const ability = abilityOf(item.accountId)
+  if (ability === 'none') return false
+  const role = folders.find((folder) => folder.id === item.folderId)?.role
+  const validRole = role === 'trash' || (role === 'junk' && ability === 'server')
+  return validRole && Boolean(inboxOf(folders, item.accountId))
+}
+
+/**
+ * Whether at least one selected message can go back to its own account's inbox
+ * (supports Junk and cross-account Trash/Junk selections).
  */
 export function canRestoreToInbox(items: MoveItem[], folders: Folder[], abilityOf: (accountId: string) => MoveAbility): boolean {
-  const movable = items.filter((item) => !item.localOnly)
-  const account = movable[0]?.accountId
-  if (!account || movable.length === 0 || movable.length !== items.length) return false
-  if (abilityOf(account) === 'none' || movable.some((item) => item.accountId !== account)) return false
-  if (!movable.every((item) => folders.find((folder) => folder.id === item.folderId)?.role === 'trash')) return false
-  return Boolean(inboxOf(folders, account))
+  return items.some((item) => canItemRestoreToInbox(item, folders, abilityOf))
 }
 
 /**
@@ -167,9 +176,11 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
       for (const id of done) latest.current.onLeft({ id })
       refresh()
       const name = folderLabel(target)
-      // Back from Trash into the inbox reads as a restore, not a filing move.
-      const restoring = target.role === 'inbox' && items.every((item) =>
-        latest.current.folders.find((folder) => folder.id === item.folderId)?.role === 'trash')
+      // Back from Trash or Junk into the inbox reads as a restore, not a filing move.
+      const restoring = target.role === 'inbox' && items.every((item) => {
+        const role = latest.current.folders.find((folder) => folder.id === item.folderId)?.role
+        return role === 'trash' || role === 'junk'
+      })
       const title = failed.length > 0
         ? t('mail:movePartial', { count: done.length, failed: failed.length, folder: name })
         : restoring
@@ -194,6 +205,86 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
     }
   }, [client, refresh, undo])
 
+  /** Restores Trash / Junk messages back to each message's own account inbox (supports cross-account batches). */
+  const restoreToInbox = useCallback(async (
+    items: MoveItem[],
+    abilityOf: (accountId: string) => MoveAbility,
+    settle?: BatchSettle,
+  ) => {
+    const capped = items.slice(0, SELECTION_LIMIT)
+    const overflow = items.slice(SELECTION_LIMIT).map((item) => item.id)
+    const byAccount = new Map<string, MoveItem[]>()
+    const ineligible: string[] = []
+    for (const item of capped) {
+      if (canItemRestoreToInbox(item, latest.current.folders, abilityOf)) {
+        const list = byAccount.get(item.accountId)
+        if (list) list.push(item)
+        else byAccount.set(item.accountId, [item])
+      } else {
+        ineligible.push(item.id)
+      }
+    }
+    if (byAccount.size === 0) {
+      settle?.({ done: [], failed: items.map((item) => item.id) })
+      return
+    }
+    const done: string[] = []
+    const failed: string[] = [...ineligible, ...overflow]
+    const undoableBatches: Array<{ batchId: string; undoUntil: string }> = []
+    let serverCopiesGone = 0
+    let firstError: unknown = null
+    const partial = items.length > 1
+    for (const [accountId, group] of byAccount) {
+      const target = inboxOf(latest.current.folders, accountId)
+      if (!target) {
+        failed.push(...group.map((item) => item.id))
+        continue
+      }
+      const ids = group.map((item) => item.id)
+      try {
+        const moved = await client.moveEmails(ids, target.id, partial)
+        const skipped = new Set(moved.skippedIds)
+        const groupDone = ids.filter((id) => !skipped.has(id))
+        done.push(...groupDone)
+        failed.push(...moved.skippedIds)
+        serverCopiesGone += moved.serverCopiesGone
+        if (moved.undoable && groupDone.length > 0) {
+          undoableBatches.push({ batchId: moved.batchId, undoUntil: moved.undoUntil })
+        }
+        if (groupDone.length > 0) rememberTarget(target.accountId, target.id)
+      } catch (error) {
+        firstError ??= error
+        failed.push(...ids)
+      }
+    }
+    for (const id of done) latest.current.onLeft({ id })
+    if (done.length > 0) refresh()
+    if (done.length === 0) {
+      toast.error(t('mail:moveFailed'), firstError ? { description: errorText(firstError) } : undefined)
+    } else {
+      const title = failed.length > 0
+        ? t('mail:movePartial', { count: done.length, failed: failed.length, folder: t('mail:inbox') })
+        : t('mail:restoredToInbox')
+      const description = serverCopiesGone > 0
+        ? t('mail:restoreServerCopiesGone', { count: serverCopiesGone })
+        : undefined
+      const timeout = undoableBatches.length > 0
+        ? Math.min(...undoableBatches.map((batch) => undoTimeout(batch.undoUntil)))
+        : undefined
+      toast.info(title, undoableBatches.length > 0
+        ? {
+            description,
+            timeout,
+            action: {
+              label: t('mail:undo'),
+              onClick: () => { void Promise.all(undoableBatches.map((batch) => undo(batch.batchId))) },
+            },
+          }
+        : { description })
+    }
+    settle?.({ done, failed })
+  }, [client, refresh, undo])
+
   /** Opens the folder picker for `items`; `settle` hears how it ended (cancel counts as nothing done). */
   const choose = useCallback((items: MoveItem[], settle?: BatchSettle) => {
     setRequest({ items, settle })
@@ -211,5 +302,5 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
       if (pending) void moveTo(pending.items, target, pending.settle)
     },
   }
-  return { choose, moveTo, picker }
+  return { choose, moveTo, restoreToInbox, picker }
 }

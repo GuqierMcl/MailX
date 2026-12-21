@@ -1,36 +1,20 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import {
-  Add01Icon,
-  Attachment01Icon,
-  Cancel01Icon,
-  Copy01Icon,
-  Delete02Icon,
-  Download04Icon,
-  Folder01Icon,
-  Mail01Icon,
-  PencilEdit02Icon,
-  RefreshIcon,
-  Search01Icon,
-  SquareLock02Icon,
-  StarIcon,
-  Tick02Icon,
-  UserIcon,
-  UserMultiple02Icon,
-} from '@hugeicons/core-free-icons'
+import { Mail01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import type {
+  Account,
   CollectedContact,
   Contact,
-  ContactEmailInput,
   ContactGroup,
   EmailSummary,
-  FolderRole,
   MailAddress,
+  MergeContactsInput,
+  OrganizationPeer,
   UpsertContactInput,
+  WeekStartsOn,
 } from '@/generated/accounts'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -42,91 +26,126 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import { ErrorNotice } from '@/components/error-notice'
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
-import { Input } from '@/components/ui/input'
-import { Spinner } from '@/components/ui/spinner'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { toast } from '@/components/ui/toast'
-import { isValidAddress } from '@/features/composer/address-parse'
-import { emailQuery, formatListTime } from '@/features/mail/format'
+import type { DateGroup } from '@/features/mail/date-groups'
+import { SelectionSummary } from '@/features/mail/selection-summary'
+import { escapeBelongsToSomethingElse } from '@/features/mail/use-close-on-escape'
 import { useSenderRules } from '@/features/mail/use-sender-rules'
-import { useOpenPgpState } from '@/features/settings/openpgp-queries'
-import { useSettings } from '@/features/settings/settings-queries'
-import { errorText } from '@/i18n/errors'
+import { CONTACTS_LIST_DEFAULT, CONTACTS_LIST_MAX, CONTACTS_LIST_MIN, clampContactsListWidth } from '@/features/shell/layout-defaults'
 import { t } from '@/i18n'
+import { errorText } from '@/i18n/errors'
 import { supports } from '@/lib/host/capabilities'
 import type { MailxClient } from '@/lib/mailx-client'
-import { contactKeys, mailKeys } from '@/lib/query-client'
-import { cn } from '@/lib/utils'
+import { contactKeys } from '@/lib/query-client'
+import { ContactCardEditor, type ContactEditorInitial } from './contact-card-editor'
+import { CollectedDetailPane, ContactDetailPane } from './contact-detail-pane'
+import { ContactMergeDialog } from './contact-merge-dialog'
+import {
+  buildActivityByContact,
+  buildSavedContactRows,
+  findDuplicateCandidates,
+  primaryAddressOf,
+  type ContactSortMode,
+  type ContactVirtualRow,
+} from './contacts-grouping'
+import { ContactsListPane, type ContactTab } from './contacts-list-pane'
 
-type ListFilter = { kind: 'all' } | { kind: 'starred' } | { kind: 'collected' } | { kind: 'group'; groupId: string }
+const DATE_GROUP_KEYS = {
+  today: 'mail:dateGroupToday',
+  yesterday: 'mail:dateGroupYesterday',
+  thisWeek: 'mail:dateGroupThisWeek',
+  lastWeek: 'mail:dateGroupLastWeek',
+  earlier: 'mail:dateGroupEarlier',
+  future: 'mail:dateGroupFuture',
+} as const satisfies Record<DateGroup, string>
 
-type EditorState =
-  | { mode: 'create'; prefill?: { displayName?: string; address?: string } }
-  | { mode: 'edit'; contact: Contact }
-  | null
-
-type DraftEmail = { address: string; label: string; isPrimary: boolean }
-
-function hueFor(address: string) {
-  let hash = 0x811c9dc5
-  for (const char of address.trim().toLowerCase()) {
-    hash = Math.imul(hash ^ char.codePointAt(0)!, 0x01000193)
-  }
-  return (hash >>> 0) % 360
+export type ContactsSessionState = {
+  tab: ContactTab
+  activeGroupId: string | null
+  sort: ContactSortMode
+  query: string
+  selectedContactId: string | null
+  selectedCollectedAddress: string | null
+  editingContactId: string | null
 }
 
-function nameInitial(name: string, address: string) {
-  const source = name.trim() || address.trim()
-  return Array.from(source)[0]?.toUpperCase() ?? '?'
-}
-
-function ContactAvatar({ name, address }: { name: string; address: string }) {
-  return (
-    <Avatar size="default" className="shrink-0">
-      <AvatarFallback className="text-[11px] text-white" style={{ backgroundColor: `hsl(${hueFor(address)} 45% 42%)` }}>
-        {nameInitial(name, address)}
-      </AvatarFallback>
-    </Avatar>
-  )
-}
-
-function primaryAddress(contact: Contact): string {
-  return (contact.emails.find((email) => email.isPrimary) ?? contact.emails[0])?.address ?? ''
+// eslint-disable-next-line react-refresh/only-export-components
+export const INITIAL_CONTACTS_SESSION: ContactsSessionState = {
+  tab: 'all',
+  activeGroupId: null,
+  sort: 'name',
+  query: '',
+  selectedContactId: null,
+  selectedCollectedAddress: null,
+  editingContactId: null,
 }
 
 export type ContactsWorkspaceProps = {
   client: MailxClient
+  accounts?: readonly Account[]
   accountIds?: string[]
+  weekStartsOn?: WeekStartsOn
+  listWidth?: number
+  onListWidthChange?: (width: number) => void
+  sessionState?: ContactsSessionState
+  onSessionStateChange?: (next: ContactsSessionState) => void
   onComposeTo?: (recipient: MailAddress, accountId?: string) => void
   onComposeToGroup?: (recipients: MailAddress[]) => void
-  onViewContactMail?: (person: { address: string; name: string | null; senderName?: string | null }) => void
-  onOpenEmail?: (email: EmailSummary) => void
+  onViewContactMail?: (person: { address: string; name: string | null; senderName?: string | null; returnLabel?: string }) => void
+  onOpenEmail?: (email: EmailSummary, person?: { address: string; name: string | null; returnLabel?: string }) => void
+  onOpenOpenPgpSettings?: () => void
 }
 
 /**
- * The first-level Contacts workspace (contacts.md phase 1, batch 3): saved
- * contacts, starred, auto-collected correspondents, groups, vCard import/export,
- * and a detail pane with rules, OpenPGP status and bidirectional correspondence.
+ * Redesigned first-level Contacts workspace: resizable two-pane layout with a
+ * compact group-popover list header, virtualized pinyin/date/org grouped list,
+ * multi-select batch actions & duplicate merge, inline profile card editing,
+ * interactive sender rules, organization peers, offline/AI signature extraction,
+ * and real correspondence attachment cards.
  */
-export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeToGroup, onViewContactMail, onOpenEmail }: ContactsWorkspaceProps) {
+export function ContactsWorkspace({
+  client,
+  accounts,
+  accountIds,
+  weekStartsOn = 'monday',
+  listWidth = CONTACTS_LIST_DEFAULT,
+  onListWidthChange,
+  sessionState,
+  onSessionStateChange,
+  onComposeTo,
+  onComposeToGroup,
+  onViewContactMail,
+  onOpenEmail,
+  onOpenOpenPgpSettings,
+}: ContactsWorkspaceProps) {
   useTranslation('contacts')
   const queryClient = useQueryClient()
-  const fileInput = useRef<HTMLInputElement>(null)
-  const [filter, setFilter] = useState<ListFilter>({ kind: 'all' })
-  const [query, setQuery] = useState('')
-  const [selectedContactId, setSelectedContactId] = useState<string | null>(null)
-  const [selectedCollectedAddress, setSelectedCollectedAddress] = useState<string | null>(null)
-  const [editor, setEditor] = useState<EditorState>(null)
-  const [newGroupOpen, setNewGroupOpen] = useState(false)
-  const [newGroupName, setNewGroupName] = useState('')
-  const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null)
-  const [renamingGroupName, setRenamingGroupName] = useState('')
+  const vcardInputRef = useRef<HTMLInputElement>(null)
+  const csvInputRef = useRef<HTMLInputElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  const [localSession, setLocalSession] = useState<ContactsSessionState>(INITIAL_CONTACTS_SESSION)
+  const session = sessionState ?? localSession
+  const updateSession = useCallback(
+    (patch: Partial<ContactsSessionState>) => {
+      const next = { ...session, ...patch }
+      if (onSessionStateChange) onSessionStateChange(next)
+      else setLocalSession(next)
+    },
+    [session, onSessionStateChange],
+  )
+
+  const [createDraft, setCreateDraft] = useState<Extract<ContactEditorInitial, { mode: 'create' }> | null>(null)
+  const [selecting, setSelecting] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [lastClickedId, setLastClickedId] = useState<string | null>(null)
   const [groupPendingDelete, setGroupPendingDelete] = useState<ContactGroup | null>(null)
   const [contactPendingDelete, setContactPendingDelete] = useState<Contact | null>(null)
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  const [mergeTargets, setMergeTargets] = useState<Contact[]>([])
+  const [revealRequest, setRevealRequest] = useState<{ key: string; seq: number } | null>(null)
   const [busy, setBusy] = useState(false)
 
   const contactsQuery = useQuery({
@@ -137,52 +156,65 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
     queryKey: contactKeys.groups(),
     queryFn: () => client.listContactGroups(),
   })
+  const statsQuery = useQuery({
+    queryKey: contactKeys.stats(accountIds),
+    queryFn: () => client.listContactStats(accountIds && accountIds.length > 0 ? accountIds : undefined),
+  })
   const collectedQuery = useQuery({
-    queryKey: contactKeys.collected(filter.kind === 'collected' ? (query.trim() || null) : null),
-    queryFn: () => client.listCollectedContacts({ query: query.trim() || undefined, limit: 200 }),
-    enabled: filter.kind === 'collected',
+    queryKey: contactKeys.collected(session.tab === 'collected' ? (session.query.trim() || null) : null),
+    queryFn: () => client.listCollectedContacts({ query: session.query.trim() || undefined, limit: 200 }),
+    enabled: session.tab === 'collected',
   })
   const suppressionsQuery = useQuery({
     queryKey: contactKeys.suppressions(),
     queryFn: () => client.listSuppressedSuggestions(),
-    enabled: filter.kind === 'collected',
+    enabled: session.tab === 'collected',
   })
+  const senderRules = useSenderRules(client)
 
   const contacts = useMemo(() => contactsQuery.data ?? [], [contactsQuery.data])
   const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data])
-  const groupNameById = useMemo(() => new Map(groups.map((group) => [group.id, group.name])), [groups])
-  const normalizedQuery = query.trim().toLowerCase()
+  const collected = useMemo(() => collectedQuery.data ?? [], [collectedQuery.data])
+  const suppressions = useMemo(() => suppressionsQuery.data ?? [], [suppressionsQuery.data])
+  const groupNameById = useMemo(() => new Map(groups.map((g) => [g.id, g.name])), [groups])
+  const activityById = useMemo(
+    () => buildActivityByContact(contacts, statsQuery.data ?? []),
+    [contacts, statsQuery.data],
+  )
+  const priorityAddresses = useMemo(
+    () => new Set(senderRules.priorityRules.map((r) => r.address.toLowerCase())),
+    [senderRules.priorityRules],
+  )
 
-  const filteredContacts = useMemo(() => {
-    return contacts.filter((contact) => {
-      if (filter.kind === 'starred' && !contact.isStarred) return false
-      if (filter.kind === 'group' && !contact.groupIds.includes(filter.groupId)) return false
-      if (!normalizedQuery) return true
-      return contact.displayName.toLowerCase().includes(normalizedQuery)
-        || contact.company.toLowerCase().includes(normalizedQuery)
-        || contact.title.toLowerCase().includes(normalizedQuery)
-        || contact.notes.toLowerCase().includes(normalizedQuery)
-        || contact.emails.some((email) => email.address.toLowerCase().includes(normalizedQuery))
-        || contact.groupIds.some((gid) => (groupNameById.get(gid) ?? '').toLowerCase().includes(normalizedQuery))
-    })
-  }, [contacts, filter, normalizedQuery, groupNameById])
-
-  const selectedContact = selectedContactId ? contacts.find((contact) => contact.id === selectedContactId) ?? null : null
-  const selectedCollected = filter.kind === 'collected' && selectedCollectedAddress
-    ? (collectedQuery.data ?? []).find((item) => item.address === selectedCollectedAddress) ?? null
+  const selectedContact = session.selectedContactId
+    ? contacts.find((c) => c.id === session.selectedContactId) ?? null
     : null
+  const selectedCollected = session.tab === 'collected' && session.selectedCollectedAddress
+    ? collected.find((c) => c.address === session.selectedCollectedAddress) ?? null
+    : null
+  const isEditingSelected = Boolean(selectedContact && session.editingContactId === selectedContact.id)
 
-  const invalidateContacts = () => {
+  const duplicateCandidates = useMemo(
+    () => (selectedContact ? findDuplicateCandidates(selectedContact, contacts) : []),
+    [selectedContact, contacts],
+  )
+
+  const invalidateContacts = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: contactKeys.all })
-  }
+  }, [queryClient])
 
   const saveContactMutation = useMutation({
-    mutationFn: (request: UpsertContactInput) => client.upsertContact(request),
-    onSuccess: (saved) => {
+    mutationFn: ({ request }: { request: UpsertContactInput; successMessage?: string }) => client.upsertContact(request),
+    onSuccess: (saved, variables) => {
       invalidateContacts()
-      setEditor(null)
-      setSelectedContactId(saved.id)
-      toast.success(t('contacts:contactSaved'))
+      setCreateDraft(null)
+      updateSession({
+        tab: session.tab === 'collected' ? 'all' : session.tab,
+        selectedContactId: saved.id,
+        selectedCollectedAddress: null,
+        editingContactId: null,
+      })
+      toast.success(variables.successMessage ?? t('contacts:contactSaved'))
     },
     onError: (error) => toast.error(t('contacts:saveFailed'), { description: errorText(error) }),
   })
@@ -191,7 +223,9 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
     mutationFn: (id: string) => client.deleteContact(id),
     onSuccess: (_deleted, id) => {
       invalidateContacts()
-      if (selectedContactId === id) setSelectedContactId(null)
+      if (session.selectedContactId === id) {
+        updateSession({ selectedContactId: null, editingContactId: null })
+      }
       setContactPendingDelete(null)
       toast.success(t('contacts:contactDeleted'))
     },
@@ -199,6 +233,19 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
       setContactPendingDelete(null)
       toast.error(t('contacts:deleteFailed'), { description: errorText(error) })
     },
+  })
+
+  const mergeMutation = useMutation({
+    mutationFn: (request: MergeContactsInput) => client.mergeContacts(request),
+    onSuccess: (merged) => {
+      invalidateContacts()
+      setMergeTargets([])
+      setSelecting(false)
+      setSelectedIds(new Set())
+      updateSession({ selectedContactId: merged.id, editingContactId: null })
+      toast.success(t('contacts:mergeDone'))
+    },
+    onError: (error) => toast.error(t('contacts:mergeFailed'), { description: errorText(error) }),
   })
 
   const toggleStarMutation = useMutation({
@@ -217,59 +264,36 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
     onError: (error) => toast.error(t('contacts:saveFailed'), { description: errorText(error) }),
   })
 
-  const createGroup = async (event: FormEvent) => {
-    event.preventDefault()
-    const name = newGroupName.trim()
-    if (!name) return
+  const createGroup = async (name: string): Promise<ContactGroup | null> => {
+    const clean = name.trim()
+    if (!clean) return null
     setBusy(true)
     try {
-      await client.upsertContactGroup({ name })
+      const created = await client.upsertContactGroup({ name: clean })
       invalidateContacts()
       void groupsQuery.refetch()
-      setNewGroupName('')
-      setNewGroupOpen(false)
       toast.success(t('contacts:groupSaved'))
+      return created
     } catch (error) {
       toast.error(t('contacts:saveFailed'), { description: errorText(error) })
+      return null
     } finally {
       setBusy(false)
     }
   }
 
-  const renameGroup = async (event: FormEvent, group: ContactGroup) => {
-    event.preventDefault()
-    const name = renamingGroupName.trim()
-    if (!name || name === group.name) {
-      setRenamingGroupId(null)
-      return
-    }
+  const renameGroup = async (group: ContactGroup, name: string) => {
     setBusy(true)
     try {
       await client.upsertContactGroup({ id: group.id, name })
       invalidateContacts()
       void groupsQuery.refetch()
-      setRenamingGroupId(null)
       toast.success(t('contacts:groupSaved'))
     } catch (error) {
       toast.error(t('contacts:saveFailed'), { description: errorText(error) })
     } finally {
       setBusy(false)
     }
-  }
-
-  const composeToGroup = (group: ContactGroup) => {
-    const recipients: MailAddress[] = []
-    for (const contact of contacts) {
-      if (!contact.groupIds.includes(group.id)) continue
-      const addr = primaryAddress(contact)
-      if (addr) recipients.push({ name: contact.displayName, address: addr })
-    }
-    if (recipients.length === 0) {
-      toast.info(t('contacts:groupEmpty'))
-      return
-    }
-    if (onComposeToGroup) onComposeToGroup(recipients)
-    else if (recipients[0]) onComposeTo?.(recipients[0])
   }
 
   const deleteGroup = async (group: ContactGroup) => {
@@ -277,7 +301,7 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
     try {
       await client.deleteContactGroup(group.id)
       invalidateContacts()
-      if (filter.kind === 'group' && filter.groupId === group.id) setFilter({ kind: 'all' })
+      if (session.activeGroupId === group.id) updateSession({ activeGroupId: null })
       setGroupPendingDelete(null)
       toast.success(t('contacts:groupDeleted'))
     } catch (error) {
@@ -288,13 +312,28 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
     }
   }
 
+  const composeToGroup = (group: ContactGroup) => {
+    const recipients: MailAddress[] = []
+    for (const contact of contacts) {
+      if (!contact.groupIds.includes(group.id)) continue
+      const addr = primaryAddressOf(contact)
+      if (addr) recipients.push({ name: contact.displayName, address: addr })
+    }
+    if (recipients.length === 0) {
+      toast.info(t('contacts:groupEmpty'))
+      return
+    }
+    if (onComposeToGroup) onComposeToGroup(recipients)
+    else if (recipients[0]) onComposeTo?.(recipients[0])
+  }
+
   const suppressCollected = async (item: CollectedContact) => {
     try {
       await client.setSuggestionSuppression(item.address, true)
       invalidateContacts()
       void collectedQuery.refetch()
       void suppressionsQuery.refetch()
-      if (selectedCollectedAddress === item.address) setSelectedCollectedAddress(null)
+      if (session.selectedCollectedAddress === item.address) updateSession({ selectedCollectedAddress: null })
       toast.success(t('contacts:suppressed'))
     } catch (error) {
       toast.error(t('contacts:suppressFailed'), { description: errorText(error) })
@@ -313,13 +352,27 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
   }
 
   const startCreateFromCollected = (item: CollectedContact) => {
-    setEditor({
+    setCreateDraft({
       mode: 'create',
       prefill: {
         displayName: item.name?.trim() || item.address.split('@')[0] || item.address,
         address: item.address,
       },
     })
+    updateSession({ editingContactId: null })
+  }
+
+  const startCreateFromPeer = (peer: OrganizationPeer) => {
+    setCreateDraft({
+      mode: 'create',
+      prefill: {
+        displayName: peer.displayName,
+        address: peer.address,
+        company: peer.company,
+        title: peer.title,
+      },
+    })
+    updateSession({ editingContactId: null })
   }
 
   const importVcardFile = async (file: File) => {
@@ -334,11 +387,39 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
       toast.error(t('contacts:importFailed'), { description: errorText(error) })
     } finally {
       setBusy(false)
-      if (fileInput.current) fileInput.current.value = ''
+      if (vcardInputRef.current) vcardInputRef.current.value = ''
     }
   }
 
-  const exportVcard = async () => {
+  const importCsvFile = async (file: File) => {
+    setBusy(true)
+    try {
+      const text = await file.text()
+      const result = await client.importContactsCsv(text)
+      invalidateContacts()
+      void collectedQuery.refetch()
+      toast.success(t('contacts:importDone', { imported: result.imported, updated: result.updated, skipped: result.skipped }))
+    } catch (error) {
+      toast.error(t('contacts:importCsvFailed'), { description: errorText(error) })
+    } finally {
+      setBusy(false)
+      if (csvInputRef.current) csvInputRef.current.value = ''
+    }
+  }
+
+  const downloadBlob = (content: string, mime: string, fileName: string) => {
+    const blob = new Blob([content], { type: mime })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = fileName
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const exportVcard = async (contactIds?: string[]) => {
     if (contactsQuery.isPending) return
     if (contacts.length === 0) {
       toast.info(t('contacts:exportEmpty'))
@@ -347,27 +428,19 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
     setBusy(true)
     try {
       if (supports('nativeSaveDialog') && client.saveContactsVcardFile) {
-        const outcome = await client.saveContactsVcardFile()
+        const outcome = await client.saveContactsVcardFile(contactIds)
         if (outcome.status === 'saved') {
           if (outcome.count === 0) toast.info(t('contacts:exportEmpty'))
           else toast.success(t('contacts:exportDone', { count: outcome.count }))
         }
         return
       }
-      const result = await client.exportContactsVcard()
+      const result = await client.exportContactsVcard(contactIds)
       if (result.count === 0) {
         toast.info(t('contacts:exportEmpty'))
         return
       }
-      const blob = new Blob([result.vcardText], { type: 'text/vcard;charset=utf-8' })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = 'mailx-contacts.vcf'
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      downloadBlob(result.vcardText, 'text/vcard;charset=utf-8', 'mailx-contacts.vcf')
       toast.success(t('contacts:exportDone', { count: result.count }))
     } catch (error) {
       toast.error(t('contacts:exportFailed'), { description: errorText(error) })
@@ -376,323 +449,615 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
     }
   }
 
-  const navItemClass = (active: boolean) => cn(
-    'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[0.8125rem] outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring',
-    active && 'mail-selected font-medium text-foreground',
-  )
+  const exportCsv = async (contactIds?: string[]) => {
+    if (contactsQuery.isPending) return
+    if (contacts.length === 0) {
+      toast.info(t('contacts:exportEmpty'))
+      return
+    }
+    setBusy(true)
+    try {
+      if (supports('nativeSaveDialog') && client.saveContactsCsvFile) {
+        const outcome = await client.saveContactsCsvFile(contactIds)
+        if (outcome.status === 'saved') {
+          if (outcome.count === 0) toast.info(t('contacts:exportEmpty'))
+          else toast.success(t('contacts:exportDone', { count: outcome.count }))
+        }
+        return
+      }
+      const result = await client.exportContactsCsv(contactIds)
+      if (result.count === 0) {
+        toast.info(t('contacts:exportEmpty'))
+        return
+      }
+      downloadBlob(result.csvText, 'text/csv;charset=utf-8', 'mailx-contacts.csv')
+      toast.success(t('contacts:exportDone', { count: result.count }))
+    } catch (error) {
+      toast.error(t('contacts:exportCsvFailed'), { description: errorText(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Multi-select helpers
+  const exitSelection = () => {
+    setSelecting(false)
+    setSelectedIds(new Set())
+    setLastClickedId(null)
+  }
+
+  const enterSelection = (initialId?: string) => {
+    setSelecting(true)
+    setCreateDraft(null)
+    updateSession({ editingContactId: null })
+    if (initialId) {
+      setSelectedIds(new Set([initialId]))
+      setLastClickedId(initialId)
+    } else {
+      setSelectedIds(new Set())
+      setLastClickedId(null)
+    }
+  }
+
+  const normalizedQuery = session.query.trim().toLowerCase()
+  const filteredSaved = useMemo(() => {
+    return contacts.filter((contact) => {
+      if (session.tab === 'starred' && !contact.isStarred) return false
+      if (session.activeGroupId && !contact.groupIds.includes(session.activeGroupId)) return false
+      if (!normalizedQuery) return true
+      return contact.displayName.toLowerCase().includes(normalizedQuery)
+        || contact.company.toLowerCase().includes(normalizedQuery)
+        || contact.title.toLowerCase().includes(normalizedQuery)
+        || contact.phone.toLowerCase().includes(normalizedQuery)
+        || contact.notes.toLowerCase().includes(normalizedQuery)
+        || contact.emails.some((email) => email.address.toLowerCase().includes(normalizedQuery))
+        || contact.groupIds.some((gid) => (groupNameById.get(gid) ?? '').toLowerCase().includes(normalizedQuery))
+    })
+  }, [contacts, session.tab, session.activeGroupId, normalizedQuery, groupNameById])
+
+  const dayBucket = new Date().toDateString()
+  const virtualRows = useMemo<ContactVirtualRow[]>(() => {
+    if (session.tab === 'collected') {
+      return collected.map((item) => ({ kind: 'collected', key: `col:${item.address}`, item }))
+    }
+    return buildSavedContactRows({
+      contacts: filteredSaved,
+      sort: session.sort,
+      activityById,
+      now: new Date(dayBucket),
+      weekStartsOn,
+      labels: {
+        starred: t('contacts:groupStarred'),
+        noOrganization: t('contacts:groupNoOrganization'),
+        other: t('contacts:groupOther'),
+        dateGroup: (group) => t(DATE_GROUP_KEYS[group]),
+      },
+    })
+  }, [session.tab, collected, filteredSaved, session.sort, activityById, dayBucket, weekStartsOn])
+
+  const currentVisibleOrder = useMemo(() => {
+    const ids: string[] = []
+    for (const row of virtualRows) {
+      if (row.kind === 'contact') ids.push(row.contact.id)
+      else if (row.kind === 'collected') ids.push(row.item.address)
+    }
+    return ids
+  }, [virtualRows])
+
+  const toggleSelect = (id: string, range?: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (range && lastClickedId && currentVisibleOrder.includes(lastClickedId) && currentVisibleOrder.includes(id)) {
+        const a = currentVisibleOrder.indexOf(lastClickedId)
+        const b = currentVisibleOrder.indexOf(id)
+        const [start, end] = a <= b ? [a, b] : [b, a]
+        for (let i = start; i <= end; i += 1) next.add(currentVisibleOrder[i])
+      } else if (next.has(id)) {
+        next.delete(id)
+      } else {
+        next.add(id)
+      }
+      return next
+    })
+    setLastClickedId(id)
+  }
+
+  const batchAddToGroup = async (groupId: string) => {
+    const group = groups.find((g) => g.id === groupId)
+    if (!group || selectedIds.size === 0) return
+    setBusy(true)
+    try {
+      const mergedMembers = [...new Set([...group.memberContactIds, ...selectedIds])]
+      await client.upsertContactGroup({ id: group.id, name: group.name, memberContactIds: mergedMembers })
+      invalidateContacts()
+      toast.success(t('contacts:batchGroupedDone', { name: group.name }))
+      exitSelection()
+    } catch (error) {
+      toast.error(t('contacts:saveFailed'), { description: errorText(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const batchRemoveFromGroup = async () => {
+    if (!session.activeGroupId || selectedIds.size === 0) return
+    const group = groups.find((g) => g.id === session.activeGroupId)
+    if (!group) return
+    setBusy(true)
+    try {
+      const remaining = group.memberContactIds.filter((id) => !selectedIds.has(id))
+      await client.upsertContactGroup({ id: group.id, name: group.name, memberContactIds: remaining })
+      invalidateContacts()
+      toast.success(t('contacts:batchUngroupedDone', { name: group.name }))
+      exitSelection()
+    } catch (error) {
+      toast.error(t('contacts:saveFailed'), { description: errorText(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const selectedRecipients = useMemo<MailAddress[]>(() => {
+    const seen = new Set<string>()
+    const result: MailAddress[] = []
+    if (session.tab === 'collected') {
+      for (const item of collected) {
+        if (!selectedIds.has(item.address)) continue
+        const key = item.address.trim().toLowerCase()
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        result.push({ name: item.name, address: item.address })
+      }
+    } else {
+      for (const contact of contacts) {
+        if (!selectedIds.has(contact.id)) continue
+        const addr = primaryAddressOf(contact).trim()
+        const key = addr.toLowerCase()
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        result.push({ name: contact.displayName, address: addr })
+      }
+    }
+    return result
+  }, [collected, contacts, selectedIds, session.tab])
+
+  const canBatchCompose = Boolean(onComposeToGroup || onComposeTo)
+  const batchCompose = () => {
+    if (selectedRecipients.length === 0) return
+    if (selectedRecipients.length === 1 && onComposeTo) {
+      onComposeTo(selectedRecipients[0])
+    } else if (onComposeToGroup) {
+      onComposeToGroup(selectedRecipients)
+    } else if (selectedRecipients[0]) {
+      onComposeTo?.(selectedRecipients[0])
+    }
+  }
+
+  const batchDeleteContacts = async () => {
+    const ids = [...selectedIds]
+    if (ids.length === 0) return
+    setBusy(true)
+    const succeeded: string[] = []
+    try {
+      for (const id of ids) {
+        await client.deleteContact(id)
+        succeeded.push(id)
+      }
+      if (session.selectedContactId && succeeded.includes(session.selectedContactId)) {
+        updateSession({ selectedContactId: null, editingContactId: null })
+      }
+      setBatchDeleteOpen(false)
+      exitSelection()
+      toast.success(t('contacts:batchDeletedDone', { count: succeeded.length }))
+    } catch (error) {
+      if (succeeded.length > 0) {
+        const doneSet = new Set(succeeded)
+        setSelectedIds((prev) => new Set([...prev].filter((id) => !doneSet.has(id))))
+        if (session.selectedContactId && doneSet.has(session.selectedContactId)) {
+          updateSession({ selectedContactId: null, editingContactId: null })
+        }
+      }
+      setBatchDeleteOpen(false)
+      toast.error(t('contacts:deleteFailed'), { description: errorText(error) })
+    } finally {
+      if (succeeded.length > 0) invalidateContacts()
+      setBusy(false)
+    }
+  }
+
+  const batchSaveCollected = async () => {
+    const targets = collected.filter((c) => selectedIds.has(c.address))
+    if (targets.length === 0) return
+    setBusy(true)
+    const succeeded: string[] = []
+    try {
+      for (const item of targets) {
+        await client.upsertContact({
+          displayName: item.name?.trim() || item.address.split('@')[0] || item.address,
+          emails: [{ address: item.address, label: '', isPrimary: true }],
+          company: '',
+          title: '',
+          phone: '',
+          notes: '',
+          isStarred: false,
+          groupIds: [],
+        })
+        succeeded.push(item.address)
+      }
+      exitSelection()
+      toast.success(t('contacts:batchSavedDone', { count: succeeded.length }))
+    } catch (error) {
+      if (succeeded.length > 0) {
+        const doneSet = new Set(succeeded)
+        setSelectedIds((prev) => new Set([...prev].filter((id) => !doneSet.has(id))))
+      }
+      toast.error(t('contacts:saveFailed'), { description: errorText(error) })
+    } finally {
+      if (succeeded.length > 0) {
+        invalidateContacts()
+        void collectedQuery.refetch()
+      }
+      setBusy(false)
+    }
+  }
+
+  const batchSuppressCollected = async () => {
+    const addresses = [...selectedIds]
+    if (addresses.length === 0) return
+    setBusy(true)
+    const succeeded: string[] = []
+    try {
+      for (const addr of addresses) {
+        await client.setSuggestionSuppression(addr, true)
+        succeeded.push(addr)
+      }
+      exitSelection()
+      toast.success(t('contacts:suppressed'))
+    } catch (error) {
+      if (succeeded.length > 0) {
+        const doneSet = new Set(succeeded)
+        setSelectedIds((prev) => new Set([...prev].filter((id) => !doneSet.has(id))))
+      }
+      toast.error(t('contacts:suppressFailed'), { description: errorText(error) })
+    } finally {
+      if (succeeded.length > 0) {
+        invalidateContacts()
+        void collectedQuery.refetch()
+        void suppressionsQuery.refetch()
+      }
+      setBusy(false)
+    }
+  }
+
+  // Contacts-scoped keyboard shortcuts (j/k/Arrow, /, e, s, Escape, Cmd/Ctrl+A while selecting)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey) return
+      const target = event.target instanceof Element ? event.target : null
+      const focused = document.activeElement instanceof Element ? document.activeElement : null
+      const blockedZone = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [data-slot="floating-composer"], [data-slot="inline-composer"], [data-slot="assistant-island"]'
+      if (
+        target?.closest(blockedZone)
+        || focused?.closest(blockedZone)
+        || document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open], [data-slot="popover-content"][data-open], [role="menu"], [role="listbox"]')
+      ) {
+        return
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'a') {
+        if (!selecting || busy || currentVisibleOrder.length === 0) return
+        event.preventDefault()
+        setSelectedIds((prev) => {
+          const allPicked = currentVisibleOrder.every((id) => prev.has(id))
+          return allPicked ? new Set() : new Set(currentVisibleOrder)
+        })
+        return
+      }
+      if (event.metaKey || event.ctrlKey) return
+      const key = event.key
+      if (key === 'Escape') {
+        if (escapeBelongsToSomethingElse(event)) return
+        if (selecting) {
+          if (busy) return
+          event.preventDefault()
+          exitSelection()
+        } else if (createDraft) {
+          event.preventDefault()
+          setCreateDraft(null)
+        } else if (isEditingSelected) {
+          event.preventDefault()
+          updateSession({ editingContactId: null })
+        }
+        return
+      }
+      if (key === '/') {
+        event.preventDefault()
+        searchInputRef.current?.focus()
+        return
+      }
+      if (isEditingSelected || createDraft) return
+      if (key === 'e' && selectedContact) {
+        event.preventDefault()
+        updateSession({ editingContactId: selectedContact.id })
+        return
+      }
+      if (key === 's' && selectedContact) {
+        event.preventDefault()
+        toggleStarMutation.mutate(selectedContact)
+        return
+      }
+      if (key === 'j' || key === 'ArrowDown' || key === 'k' || key === 'ArrowUp') {
+        if (currentVisibleOrder.length === 0) return
+        event.preventDefault()
+        const delta = key === 'j' || key === 'ArrowDown' ? 1 : -1
+        const currentId = session.tab === 'collected' ? session.selectedCollectedAddress : session.selectedContactId
+        const idx = currentId ? currentVisibleOrder.indexOf(currentId) : -1
+        const nextIdx = idx < 0
+          ? (delta > 0 ? 0 : currentVisibleOrder.length - 1)
+          : Math.min(currentVisibleOrder.length - 1, Math.max(0, idx + delta))
+        const nextId = currentVisibleOrder[nextIdx]
+        if (!nextId) return
+        if (session.tab === 'collected') {
+          updateSession({ selectedCollectedAddress: nextId, editingContactId: null })
+          setRevealRequest((prev) => ({ key: `col:${nextId}`, seq: (prev?.seq ?? 0) + 1 }))
+        } else {
+          updateSession({ selectedContactId: nextId, editingContactId: null })
+          setRevealRequest((prev) => ({ key: `c:${nextId}`, seq: (prev?.seq ?? 0) + 1 }))
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    selecting, busy, createDraft, isEditingSelected, selectedContact, currentVisibleOrder,
+    session.tab, session.selectedCollectedAddress, session.selectedContactId,
+    updateSession, toggleStarMutation,
+  ])
+
+  const initialWidthPx = clampContactsListWidth(listWidth)
+  const draggingRef = useRef(false)
 
   return (
     <div data-slot="contacts-workspace" className="flex min-h-0 flex-1 overflow-hidden">
-      <section
-        className="flex w-72 shrink-0 flex-col overflow-hidden bg-mail-list md:w-80"
+      <input
+        ref={vcardInputRef}
+        type="file"
+        accept=".vcf,text/vcard,text/x-vcard"
+        className="hidden"
+        aria-label={t('contacts:importVcard')}
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          if (file) void importVcardFile(file)
+        }}
+      />
+      <input
+        ref={csvInputRef}
+        type="file"
+        accept=".csv,text/csv"
+        className="hidden"
+        aria-label={t('contacts:importCsv')}
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          if (file) void importCsvFile(file)
+        }}
+      />
+
+      <ResizablePanelGroup
+        orientation="horizontal"
+        onLayoutChanged={() => {
+          draggingRef.current = false
+        }}
       >
-        <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-4 pb-2">
-          <h1 className="text-lg font-semibold tracking-tight">{t('contacts:title')}</h1>
-          <div className="flex items-center gap-1">
-            <Button type="button" size="sm" variant="ghost" className="h-8 px-2" disabled={busy}
-              aria-label={t('contacts:importVcard')} title={t('contacts:importVcard')}
-              onClick={() => fileInput.current?.click()}>
-              <HugeiconsIcon icon={Folder01Icon} className="size-4" />
-            </Button>
-            <Button type="button" size="sm" variant="ghost" className="h-8 px-2" disabled={busy}
-              aria-label={t('contacts:exportVcard')} title={t('contacts:exportVcard')} onClick={() => void exportVcard()}>
-              <HugeiconsIcon icon={Download04Icon} className="size-4" />
-            </Button>
-            <Button type="button" size="sm" className="h-8 gap-1 px-2.5"
-              onClick={() => { setSelectedCollectedAddress(null); setEditor({ mode: 'create' }) }}>
-              <HugeiconsIcon icon={Add01Icon} className="size-4" />
-              <span>{t('contacts:newContact')}</span>
-            </Button>
-          </div>
-          <input
-            ref={fileInput}
-            type="file"
-            accept=".vcf,text/vcard,text/x-vcard"
-            className="hidden"
-            aria-label={t('contacts:importVcard')}
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              if (file) void importVcardFile(file)
+        <ResizablePanel
+          defaultSize={`${initialWidthPx}px`}
+          minSize={`${CONTACTS_LIST_MIN}px`}
+          maxSize={`${CONTACTS_LIST_MAX}px`}
+          onResize={(size) => {
+            if (draggingRef.current && onListWidthChange && size.inPixels > 0) {
+              onListWidthChange(clampContactsListWidth(size.inPixels))
+            }
+          }}
+        >
+          <ContactsListPane
+            contacts={contacts}
+            contactsPending={contactsQuery.isPending}
+            contactsError={contactsQuery.isError ? contactsQuery.error : null}
+            onRetryContacts={() => void contactsQuery.refetch()}
+            groups={groups}
+            groupsError={groupsQuery.isError ? groupsQuery.error : null}
+            onRetryGroups={() => void groupsQuery.refetch()}
+            collected={collected}
+            collectedPending={collectedQuery.isPending}
+            collectedError={collectedQuery.isError ? collectedQuery.error : null}
+            onRetryCollected={() => void collectedQuery.refetch()}
+            suppressions={suppressions}
+            suppressionsError={suppressionsQuery.isError ? suppressionsQuery.error : null}
+            onRetrySuppressions={() => void suppressionsQuery.refetch()}
+            virtualRows={virtualRows}
+            selectableIds={currentVisibleOrder}
+            revealRequest={revealRequest}
+            priorityAddresses={priorityAddresses}
+            tab={session.tab}
+            onTabChange={(tab) => {
+              exitSelection()
+              setCreateDraft(null)
+              updateSession({
+                tab,
+                ...(tab === 'collected'
+                  ? { activeGroupId: null, selectedContactId: null, editingContactId: null }
+                  : { selectedCollectedAddress: null }),
+              })
             }}
+            activeGroupId={session.activeGroupId}
+            onGroupFilterChange={(activeGroupId) => {
+              exitSelection()
+              updateSession({ activeGroupId })
+            }}
+            sort={session.sort}
+            onSortChange={(sort) => updateSession({ sort })}
+            query={session.query}
+            onQueryChange={(query) => updateSession({ query })}
+            searchInputRef={searchInputRef}
+            selectedContactId={session.selectedContactId}
+            selectedCollectedAddress={session.selectedCollectedAddress}
+            onSelectContact={(contact) => {
+              setCreateDraft(null)
+              updateSession({ selectedContactId: contact.id, selectedCollectedAddress: null, editingContactId: null })
+            }}
+            onSelectCollected={(item) => {
+              setCreateDraft(null)
+              updateSession({ selectedCollectedAddress: item.address, selectedContactId: null, editingContactId: null })
+            }}
+            selecting={selecting}
+            selectedIds={selectedIds}
+            onEnterSelection={enterSelection}
+            onExitSelection={exitSelection}
+            onToggleSelect={toggleSelect}
+            onSelectAll={(ids) => setSelectedIds(new Set(ids))}
+            onDeselectAll={() => setSelectedIds(new Set())}
+            busy={busy || saveContactMutation.isPending || deleteContactMutation.isPending || mergeMutation.isPending}
+            onNewContact={() => {
+              exitSelection()
+              setCreateDraft({ mode: 'create' })
+              updateSession({ selectedCollectedAddress: null, editingContactId: null })
+            }}
+            onImportVcard={() => vcardInputRef.current?.click()}
+            onExportVcard={(ids) => void exportVcard(ids)}
+            onImportCsv={() => csvInputRef.current?.click()}
+            onExportCsv={(ids) => void exportCsv(ids)}
+            onCreateGroup={createGroup}
+            onRenameGroup={renameGroup}
+            onDeleteGroupRequest={setGroupPendingDelete}
+            onComposeToGroup={composeToGroup}
+            onComposeTo={(contact) => {
+              const addr = primaryAddressOf(contact)
+              if (addr) onComposeTo?.({ name: contact.displayName, address: addr })
+            }}
+            onToggleStar={(contact) => toggleStarMutation.mutate(contact)}
+            onSaveCollected={startCreateFromCollected}
+            onSuppressCollected={(item) => void suppressCollected(item)}
+            onRestoreSuppression={(addr) => void restoreSuppression(addr)}
+            onBatchAddToGroup={(gid) => void batchAddToGroup(gid)}
+            onBatchRemoveFromGroup={session.activeGroupId ? () => void batchRemoveFromGroup() : undefined}
+            onBatchCompose={canBatchCompose ? batchCompose : undefined}
+            batchComposeDisabled={selectedRecipients.length === 0}
+            onBatchMerge={() => {
+              const picked = contacts.filter((c) => selectedIds.has(c.id))
+              if (picked.length >= 2) setMergeTargets(picked)
+            }}
+            onBatchDelete={() => setBatchDeleteOpen(true)}
+            onBatchSaveCollected={() => void batchSaveCollected()}
+            onBatchSuppressCollected={() => void batchSuppressCollected()}
           />
-        </div>
-        <div className="shrink-0 px-3 pb-2">
-          <div className="relative">
-            <HugeiconsIcon icon={Search01Icon} className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t('contacts:searchPlaceholder')}
-              aria-label={t('contacts:searchPlaceholder')}
-              className="h-8 pl-8 text-sm"
-            />
-          </div>
-        </div>
-        <nav aria-label={t('contacts:groupsManageLabel')} className="shrink-0 overflow-y-auto px-2 pb-2">
-          <button type="button" className={navItemClass(filter.kind === 'all')} aria-pressed={filter.kind === 'all'}
-            onClick={() => { setFilter({ kind: 'all' }); setSelectedCollectedAddress(null) }}>
-            <HugeiconsIcon icon={UserMultiple02Icon} className="size-4 shrink-0 text-muted-foreground" />
-            <span className="flex-1 truncate">{t('contacts:allContacts')}</span>
-            <span className="text-xs text-muted-foreground tabular-nums">{contacts.length}</span>
-          </button>
-          <button type="button" className={navItemClass(filter.kind === 'starred')} aria-pressed={filter.kind === 'starred'}
-            onClick={() => { setFilter({ kind: 'starred' }); setSelectedCollectedAddress(null) }}>
-            <HugeiconsIcon icon={StarIcon} className="size-4 shrink-0 text-amber-500" />
-            <span className="flex-1 truncate">{t('contacts:starred')}</span>
-            <span className="text-xs text-muted-foreground tabular-nums">{contacts.filter((c) => c.isStarred).length}</span>
-          </button>
-          <button type="button" className={navItemClass(filter.kind === 'collected')} aria-pressed={filter.kind === 'collected'}
-            onClick={() => { setFilter({ kind: 'collected' }); setEditor(null); setSelectedContactId(null) }}>
-            <HugeiconsIcon icon={Mail01Icon} className="size-4 shrink-0 text-muted-foreground" />
-            <span className="flex-1 truncate">{t('contacts:collected')}</span>
-          </button>
-          <div className="mt-2 flex items-center justify-between px-2.5 pt-1 pb-0.5">
-            <span className="text-[11px] font-medium text-muted-foreground">{t('contacts:groups')}</span>
-            <button type="button" className="rounded p-0.5 text-muted-foreground hover:text-foreground" aria-label={t('contacts:newGroup')}
-              title={t('contacts:newGroup')} onClick={() => setNewGroupOpen((open) => !open)}>
-              <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
-            </button>
-          </div>
-          {newGroupOpen && (
-            <form className="flex items-center gap-1 px-1.5 pb-1" onSubmit={(event) => void createGroup(event)}>
-              <Input autoFocus value={newGroupName} onChange={(event) => setNewGroupName(event.target.value)}
-                placeholder={t('contacts:groupNamePlaceholder')} aria-label={t('contacts:groupNamePlaceholder')} maxLength={80}
-                className="h-7 text-xs" />
-              <Button type="submit" size="sm" className="h-7 px-2 text-xs" disabled={busy || !newGroupName.trim()}>
-                {t('contacts:create')}
-              </Button>
-            </form>
-          )}
-          {groupsQuery.isError ? (
-            <div className="px-2 pb-1">
-              <ErrorNotice
-                message={t('contacts:loadFailed')}
-                detail={errorText(groupsQuery.error)}
-                actionLabel={t('contacts:retry')}
-                onAction={() => void groupsQuery.refetch()}
-              />
-            </div>
-          ) : groups.length === 0 ? (
-            <div className="px-2.5 pb-1 text-xs text-muted-foreground">{t('contacts:noGroups')}</div>
-          ) : groups.map((group) => (
-            renamingGroupId === group.id ? (
-              <form key={group.id} className="flex items-center gap-1 px-1.5 pb-1" onSubmit={(event) => void renameGroup(event, group)}>
-                <Input
-                  autoFocus
-                  value={renamingGroupName}
-                  onChange={(event) => setRenamingGroupName(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Escape') {
-                      event.preventDefault()
-                      setRenamingGroupId(null)
-                    }
-                  }}
-                  aria-label={`${t('contacts:renameGroup')} ${group.name}`}
-                  maxLength={80}
-                  className="h-7 text-xs"
-                />
-                <Button type="submit" size="sm" className="h-7 px-2 text-xs" disabled={busy || !renamingGroupName.trim()}>
-                  {t('contacts:save')}
-                </Button>
-              </form>
-            ) : (
-              <div key={group.id} className="group/group-row flex items-center">
-                <button type="button" className={cn(navItemClass(filter.kind === 'group' && filter.groupId === group.id), 'min-w-0 flex-1')}
-                  aria-pressed={filter.kind === 'group' && filter.groupId === group.id}
-                  onClick={() => { setFilter({ kind: 'group', groupId: group.id }); setSelectedCollectedAddress(null) }}>
-                  <HugeiconsIcon icon={UserIcon} className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="flex-1 truncate">{group.name}</span>
-                  <span className="text-xs text-muted-foreground tabular-nums">{group.memberCount}</span>
-                </button>
-                <div className="flex shrink-0 items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover/group-row:opacity-100">
-                  <button type="button" aria-label={`${t('contacts:composeGroup')} ${group.name}`} title={t('contacts:composeGroup')}
-                    className="rounded p-1 text-muted-foreground hover:text-foreground"
-                    onClick={() => composeToGroup(group)}>
-                    <HugeiconsIcon icon={Mail01Icon} className="size-3.5" />
-                  </button>
-                  <button type="button" aria-label={`${t('contacts:renameGroup')} ${group.name}`} title={t('contacts:renameGroup')}
-                    className="rounded p-1 text-muted-foreground hover:text-foreground"
-                    onClick={() => { setRenamingGroupId(group.id); setRenamingGroupName(group.name) }}>
-                    <HugeiconsIcon icon={PencilEdit02Icon} className="size-3.5" />
-                  </button>
-                  <button type="button" aria-label={`${t('contacts:deleteGroup')} ${group.name}`} title={t('contacts:deleteGroup')}
-                    className="rounded p-1 text-muted-foreground hover:text-destructive"
-                    onClick={() => setGroupPendingDelete(group)}>
-                    <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-                  </button>
-                </div>
-              </div>
-            )
-          ))}
-        </nav>
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4" role="list" aria-label={t('contacts:listLabel')}>
-          {filter.kind === 'collected' ? (
-            collectedQuery.isPending ? (
-              <div className="flex justify-center p-6"><Spinner className="size-5" /></div>
-            ) : collectedQuery.isError ? (
-              <div className="flex min-h-full flex-col p-3">
-                <ErrorNotice
-                  layout="centered"
-                  message={t('contacts:loadFailed')}
-                  detail={errorText(collectedQuery.error)}
-                  actionLabel={t('contacts:retry')}
-                  onAction={() => void collectedQuery.refetch()}
+        </ResizablePanel>
+
+        <ResizableHandle
+          onPointerDown={() => {
+            draggingRef.current = true
+          }}
+        />
+
+        <ResizablePanel minSize="340px" className="bg-background">
+          <section
+            aria-label={t('contacts:detailLabel')}
+            className="flex h-full min-h-0 flex-col overflow-y-auto px-6 py-5"
+          >
+            {createDraft ? (
+              <div className="mx-auto w-full max-w-2xl">
+                <ContactCardEditor
+                  key={`create:${createDraft.prefill?.address ?? ''}`}
+                  client={client}
+                  initial={createDraft}
+                  groups={groups}
+                  busy={saveContactMutation.isPending}
+                  onCancel={() => setCreateDraft(null)}
+                  onSubmit={(request) => saveContactMutation.mutate({ request })}
+                  onCreateGroup={createGroup}
                 />
               </div>
-            ) : (collectedQuery.data ?? []).length === 0 ? (
-              <Empty className="p-4">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon"><HugeiconsIcon icon={Mail01Icon} /></EmptyMedia>
-                  <EmptyTitle>{t('contacts:emptyCollected')}</EmptyTitle>
-                  <EmptyDescription>{t('contacts:emptyCollectedHint')}</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (collectedQuery.data ?? []).map((item) => (
-              <div key={item.address} role="listitem">
-                <button
-                  type="button"
-                  onClick={() => { setSelectedCollectedAddress(item.address); setEditor(null) }}
-                  className={cn(
-                    'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring',
-                    selectedCollectedAddress === item.address && 'mail-selected',
-                  )}
-                >
-                  <ContactAvatar name={item.name ?? ''} address={item.address} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">{item.name?.trim() || item.address}</span>
-                    <span className="block truncate text-xs text-muted-foreground">{item.address}</span>
-                  </span>
-                </button>
-              </div>
-            ))
-          ) : contactsQuery.isPending ? (
-            <div className="flex justify-center p-6"><Spinner className="size-5" /></div>
-          ) : contactsQuery.isError ? (
-            <div className="flex min-h-full flex-col p-3">
-              <ErrorNotice
-                layout="centered"
-                message={t('contacts:loadFailed')}
-                detail={errorText(contactsQuery.error)}
-                actionLabel={t('contacts:retry')}
-                onAction={() => void contactsQuery.refetch()}
-              />
-            </div>
-          ) : filteredContacts.length === 0 ? (
-            <Empty className="p-4">
-              <EmptyHeader>
-                <EmptyMedia variant="icon"><HugeiconsIcon icon={UserMultiple02Icon} /></EmptyMedia>
-                <EmptyTitle>{contacts.length === 0 ? t('contacts:emptyContacts') : t('contacts:emptyList')}</EmptyTitle>
-                <EmptyDescription>{t('contacts:emptyContactsHint')}</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : filteredContacts.map((contact) => (
-            <div key={contact.id} role="listitem">
-              <button
-                type="button"
-                onClick={() => { setEditor(null); setSelectedContactId(contact.id) }}
-                className={cn(
-                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring',
-                  selectedContactId === contact.id && 'mail-selected',
-                )}
-              >
-                <ContactAvatar name={contact.displayName} address={primaryAddress(contact)} />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1">
-                    <span className="truncate text-sm font-medium">{contact.displayName}</span>
-                    {contact.isStarred && <HugeiconsIcon icon={StarIcon} className="size-3 shrink-0 text-amber-500" aria-label={t('contacts:starredLabel')} />}
-                  </span>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {contact.company.trim() || primaryAddress(contact)}
-                  </span>
-                </span>
-              </button>
-            </div>
-          ))}
-        </div>
-      </section>
-      <section
-        aria-label={t('contacts:detailLabel')}
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-5 py-5"
-      >
-        {editor ? (
-          <ContactEditor
-            key={editor.mode === 'edit' ? editor.contact.id : `create:${editor.prefill?.address ?? ''}`}
-            initial={editor}
-            groups={groups}
-            busy={saveContactMutation.isPending}
-            onCancel={() => setEditor(null)}
-            onSubmit={(request) => saveContactMutation.mutate(request)}
-          />
-        ) : selectedContact ? (
-          <ContactDetail
-            client={client}
-            accountIds={accountIds}
-            contact={selectedContact}
-            groups={groups}
-            groupNameById={groupNameById}
-            onEdit={() => setEditor({ mode: 'edit', contact: selectedContact })}
-            onDelete={() => setContactPendingDelete(selectedContact)}
-            onToggleStar={() => toggleStarMutation.mutate(selectedContact)}
-            onCompose={(address) => onComposeTo?.({ name: selectedContact.displayName, address })}
-            onOpenEmail={onOpenEmail}
-            onViewMail={() => onViewContactMail?.({
-              address: primaryAddress(selectedContact),
-              name: selectedContact.displayName,
-              senderName: null,
-            })}
-          />
-        ) : selectedCollected ? (
-          <CollectedDetail
-            client={client}
-            accountIds={accountIds}
-            item={selectedCollected}
-            onSave={() => startCreateFromCollected(selectedCollected)}
-            onSuppress={() => void suppressCollected(selectedCollected)}
-            onOpenEmail={onOpenEmail}
-            onCompose={(address) => onComposeTo?.({ name: selectedCollected.name, address })}
-            onViewMail={() => onViewContactMail?.({
-              address: selectedCollected.address,
-              name: selectedCollected.name,
-              senderName: null,
-            })}
-          />
-        ) : (
-          <div className="flex flex-1 items-center justify-center">
-            <Empty>
-              <EmptyHeader>
-                <EmptyMedia variant="icon"><HugeiconsIcon icon={UserMultiple02Icon} /></EmptyMedia>
-                <EmptyTitle>{t('contacts:selectHint')}</EmptyTitle>
-              </EmptyHeader>
-            </Empty>
-          </div>
-        )}
-        {filter.kind === 'collected' && suppressionsQuery.isError && (
-          <div className="mt-6 shrink-0">
-            <ErrorNotice
-              message={t('contacts:loadFailed')}
-              detail={errorText(suppressionsQuery.error)}
-              actionLabel={t('contacts:retry')}
-              onAction={() => void suppressionsQuery.refetch()}
-            />
-          </div>
-        )}
-        {filter.kind === 'collected' && (suppressionsQuery.data ?? []).length > 0 && (
-          <div className="mt-6 shrink-0">
-            <h2 className="mb-1 text-xs font-medium text-muted-foreground">{t('contacts:suppressedAddresses')}</h2>
-            <ul className="flex flex-col gap-0.5">
-              {(suppressionsQuery.data ?? []).map((address) => (
-                <li key={address} className="flex items-center gap-2 rounded-md px-2 py-1 text-xs">
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground select-text">{address}</span>
-                  <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => void restoreSuppression(address)}>
-                    <HugeiconsIcon icon={RefreshIcon} className="size-3" />
-                    {t('contacts:restoreSuggestion')}
+            ) : selecting ? (
+              <SelectionSummary
+                icon={UserMultiple02Icon}
+                label={selectedIds.size > 0 ? t('contacts:selectedCount', { count: selectedIds.size }) : t('contacts:selectHintBatch')}
+                items={[]}
+                actions={canBatchCompose && selectedRecipients.length > 0 ? (
+                  <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={batchCompose}>
+                    <HugeiconsIcon icon={Mail01Icon} className="size-3.5" aria-hidden />
+                    <span>{t('contacts:batchCompose')}</span>
                   </Button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </section>
+                ) : undefined}
+              />
+            ) : selectedContact ? (
+              <ContactDetailPane
+                client={client}
+                accounts={accounts}
+                accountIds={accountIds}
+                contact={selectedContact}
+                allContacts={contacts}
+                groups={groups}
+                groupNameById={groupNameById}
+                activity={activityById.get(selectedContact.id) ?? null}
+                duplicateCandidates={duplicateCandidates}
+                editing={isEditingSelected}
+                editorBusy={saveContactMutation.isPending}
+                onStartEdit={() => updateSession({ editingContactId: selectedContact.id })}
+                onCancelEdit={() => updateSession({ editingContactId: null })}
+                onSaveEdit={(request, options) => saveContactMutation.mutate({ request, successMessage: options?.successMessage })}
+                onCreateGroup={createGroup}
+                onDelete={() => setContactPendingDelete(selectedContact)}
+                onToggleStar={() => toggleStarMutation.mutate(selectedContact)}
+                onOpenMerge={(targets) => setMergeTargets(targets)}
+                onSelectContactById={(id) => updateSession({ selectedContactId: id, editingContactId: null })}
+                onSavePeerAsContact={startCreateFromPeer}
+                onCompose={(address) => onComposeTo?.({ name: selectedContact.displayName, address })}
+                onComposeToGroup={onComposeToGroup}
+                onOpenEmail={(email, person) => onOpenEmail?.(email, { ...person, returnLabel: selectedContact.displayName })}
+                onViewMail={() => onViewContactMail?.({
+                  address: primaryAddressOf(selectedContact),
+                  name: selectedContact.displayName,
+                  senderName: null,
+                  returnLabel: selectedContact.displayName,
+                })}
+                onOpenOpenPgpSettings={onOpenOpenPgpSettings}
+              />
+            ) : selectedCollected ? (
+              <CollectedDetailPane
+                client={client}
+                accounts={accounts}
+                accountIds={accountIds}
+                item={selectedCollected}
+                onSave={() => startCreateFromCollected(selectedCollected)}
+                onSuppress={() => void suppressCollected(selectedCollected)}
+                onOpenEmail={(email, person) => onOpenEmail?.(email, { ...person, returnLabel: selectedCollected.name?.trim() || selectedCollected.address })}
+                onCompose={(address) => onComposeTo?.({ name: selectedCollected.name, address })}
+                onViewMail={() => onViewContactMail?.({
+                  address: selectedCollected.address,
+                  name: selectedCollected.name,
+                  senderName: null,
+                  returnLabel: selectedCollected.name?.trim() || selectedCollected.address,
+                })}
+              />
+            ) : (
+              <div className="flex flex-1 items-center justify-center">
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon"><HugeiconsIcon icon={UserMultiple02Icon} /></EmptyMedia>
+                    <EmptyTitle>{t('contacts:selectHint')}</EmptyTitle>
+                  </EmptyHeader>
+                </Empty>
+              </div>
+            )}
+          </section>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+
+      <ContactMergeDialog
+        contacts={mergeTargets}
+        groups={groups}
+        busy={mergeMutation.isPending}
+        onOpenChange={(open) => { if (!open) setMergeTargets([]) }}
+        onConfirm={(request) => mergeMutation.mutate(request)}
+      />
+
       <AlertDialog open={groupPendingDelete !== null} onOpenChange={(open) => { if (!open) setGroupPendingDelete(null) }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -707,6 +1072,7 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
       <AlertDialog open={contactPendingDelete !== null} onOpenChange={(open) => { if (!open) setContactPendingDelete(null) }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -715,546 +1081,31 @@ export function ContactsWorkspace({ client, accountIds, onComposeTo, onComposeTo
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('contacts:cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={deleteContactMutation.isPending}
-              onClick={() => { if (contactPendingDelete) deleteContactMutation.mutate(contactPendingDelete.id) }}>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleteContactMutation.isPending}
+              onClick={() => { if (contactPendingDelete) deleteContactMutation.mutate(contactPendingDelete.id) }}
+            >
               {t('contacts:delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
-  )
-}
 
-function ContactEditor({
-  initial,
-  groups,
-  busy,
-  onCancel,
-  onSubmit,
-}: {
-  initial: Exclude<EditorState, null>
-  groups: ContactGroup[]
-  busy: boolean
-  onCancel: () => void
-  onSubmit: (request: UpsertContactInput) => void
-}) {
-  useTranslation('contacts')
-  const existing = initial.mode === 'edit' ? initial.contact : null
-  const prefill = initial.mode === 'create' ? initial.prefill : undefined
-  const [displayName, setDisplayName] = useState(existing?.displayName ?? prefill?.displayName ?? '')
-  const [emails, setEmails] = useState<DraftEmail[]>(() => {
-    if (existing && existing.emails.length > 0) {
-      return existing.emails.map((email) => ({ address: email.address, label: email.label, isPrimary: email.isPrimary }))
-    }
-    return [{ address: prefill?.address ?? '', label: '', isPrimary: true }]
-  })
-  const [company, setCompany] = useState(existing?.company ?? '')
-  const [title, setTitle] = useState(existing?.title ?? '')
-  const [phone, setPhone] = useState(existing?.phone ?? '')
-  const [notes, setNotes] = useState(existing?.notes ?? '')
-  const [isStarred, setIsStarred] = useState(existing?.isStarred ?? false)
-  const [groupIds, setGroupIds] = useState<string[]>(existing?.groupIds ?? [])
-  const [problem, setProblem] = useState<string | null>(null)
-
-  const updateEmail = (index: number, change: Partial<DraftEmail>) => {
-    setEmails((rows) => rows.map((row, i) => (i === index ? { ...row, ...change } : row)))
-  }
-  const removeEmail = (index: number) => {
-    setEmails((rows) => {
-      const next = rows.filter((_, i) => i !== index)
-      if (next.length > 0 && !next.some((row) => row.isPrimary)) next[0] = { ...next[0], isPrimary: true }
-      return next
-    })
-  }
-  const setPrimary = (index: number) => {
-    setEmails((rows) => rows.map((row, i) => ({ ...row, isPrimary: i === index })))
-  }
-  const toggleGroup = (groupId: string, checked: boolean) => {
-    setGroupIds((current) => checked ? [...new Set([...current, groupId])] : current.filter((id) => id !== groupId))
-  }
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    const name = displayName.trim()
-    if (!name) {
-      setProblem(t('contacts:validationName'))
-      return
-    }
-    const cleaned: ContactEmailInput[] = emails
-      .map((row) => ({ address: row.address.trim().toLowerCase(), label: row.label.trim(), isPrimary: row.isPrimary }))
-      .filter((row) => row.address !== '')
-    if (cleaned.length === 0 || cleaned.some((row) => !isValidAddress(row.address))) {
-      setProblem(t('contacts:validationEmail'))
-      return
-    }
-    const seen = new Set<string>()
-    const unique = cleaned.filter((row) => {
-      if (seen.has(row.address)) return false
-      seen.add(row.address)
-      return true
-    })
-    const primaryIdx = unique.findIndex((row) => row.isPrimary)
-    const normalizedEmails = unique.map((row, i) => ({ ...row, isPrimary: primaryIdx >= 0 ? i === primaryIdx : i === 0 }))
-    setProblem(null)
-    onSubmit({
-      ...(existing ? { id: existing.id } : {}),
-      displayName: name,
-      emails: normalizedEmails,
-      company: company.trim(),
-      title: title.trim(),
-      phone: phone.trim(),
-      notes: notes.trim(),
-      isStarred,
-      groupIds,
-    })
-  }
-
-  return (
-    <form className="mx-auto flex w-full max-w-xl flex-col gap-3" onSubmit={submit} aria-label={existing ? t('contacts:edit') : t('contacts:newContact')}>
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-semibold">{existing ? t('contacts:edit') : t('contacts:newContact')}</h2>
-        <div className="flex items-center gap-1.5">
-          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>{t('contacts:cancel')}</Button>
-          <Button type="submit" size="sm" disabled={busy}>{t('contacts:save')}</Button>
-        </div>
-      </div>
-      {problem && <p role="alert" className="text-xs text-destructive">{problem}</p>}
-      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        {t('contacts:displayName')}
-        <Input value={displayName} onChange={(event) => setDisplayName(event.target.value)} maxLength={120}
-          placeholder={t('contacts:displayNamePlaceholder')} autoFocus />
-      </label>
-      <div className="flex flex-col gap-1.5">
-        <span className="text-xs text-muted-foreground">{t('contacts:emails')}</span>
-        {emails.map((row, index) => (
-          <div key={index} className="flex items-center gap-1.5">
-            <Input value={row.address} onChange={(event) => updateEmail(index, { address: event.target.value })}
-              placeholder={t('contacts:emailPlaceholder')} aria-label={`${t('contacts:emails')} ${index + 1}`} className="min-w-0 flex-1" />
-            <Input value={row.label} onChange={(event) => updateEmail(index, { label: event.target.value })}
-              placeholder={t('contacts:emailLabelPlaceholder')} aria-label={`${t('contacts:emailLabelPlaceholder')} ${index + 1}`} maxLength={40} className="w-28 shrink-0" />
-            <Button type="button" size="sm" variant={row.isPrimary ? 'secondary' : 'ghost'} className="h-8 shrink-0 px-2 text-xs"
-              aria-pressed={row.isPrimary} title={t('contacts:setPrimary')}
-              onClick={() => setPrimary(index)}>
-              {t('contacts:primary')}
-            </Button>
-            <Button type="button" size="icon-sm" variant="ghost" aria-label={`${t('contacts:removeEmail')} ${index + 1}`}
-              disabled={emails.length <= 1} onClick={() => removeEmail(index)}>
-              <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-            </Button>
-          </div>
-        ))}
-        <div>
-          <Button type="button" size="sm" variant="outline" onClick={() => setEmails((rows) => [...rows, { address: '', label: '', isPrimary: rows.length === 0 }])}>
-            <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
-            {t('contacts:addEmail')}
-          </Button>
-        </div>
-      </div>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {t('contacts:company')}
-          <Input value={company} onChange={(event) => setCompany(event.target.value)} maxLength={160} />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {t('contacts:titleLabel')}
-          <Input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {t('contacts:phone')}
-          <Input value={phone} onChange={(event) => setPhone(event.target.value)} maxLength={160} />
-        </label>
-        <div className="flex items-end pb-1.5">
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Switch checked={isStarred} onCheckedChange={setIsStarred} aria-label={t('contacts:starredLabel')} />
-            {t('contacts:starredLabel')}
-          </label>
-        </div>
-      </div>
-      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        {t('contacts:notes')}
-        <Textarea value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={4000} rows={3} />
-      </label>
-      <div className="flex flex-col gap-1.5">
-        <span className="text-xs text-muted-foreground">{t('contacts:groupsLabel')}</span>
-        {groups.length === 0 ? (
-          <span className="text-xs text-muted-foreground">{t('contacts:noGroups')}</span>
-        ) : (
-          <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-            {groups.map((group) => (
-              <label key={group.id} className="flex items-center gap-2 text-sm">
-                <Checkbox checked={groupIds.includes(group.id)} onCheckedChange={(value) => toggleGroup(group.id, value === true)} />
-                {group.name}
-              </label>
-            ))}
-          </div>
-        )}
-      </div>
-    </form>
-  )
-}
-
-function ContactDetail({
-  client,
-  accountIds,
-  contact,
-  groupNameById,
-  onEdit,
-  onDelete,
-  onToggleStar,
-  onCompose,
-  onViewMail,
-  onOpenEmail,
-}: {
-  client: MailxClient
-  accountIds?: string[]
-  contact: Contact
-  groups: ContactGroup[]
-  groupNameById: Map<string, string>
-  onEdit: () => void
-  onDelete: () => void
-  onToggleStar: () => void
-  onCompose: (address: string) => void
-  onViewMail: () => void
-  onOpenEmail?: (email: EmailSummary) => void
-}) {
-  useTranslation('contacts')
-  const [copiedAddress, setCopiedAddress] = useState<string | null>(null)
-  const copyTimerRef = useRef<number | null>(null)
-  useEffect(() => () => {
-    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
-  }, [])
-  const senderRules = useSenderRules(client)
-  const settings = useSettings(client)
-  const aggregations = useQuery({
-    queryKey: contactKeys.aggregations(),
-    queryFn: () => client.listContactAggregations(),
-  })
-  const openPgp = useOpenPgpState(client)
-  const addresses = useMemo(() => contact.emails.map((email) => email.address.toLowerCase()), [contact.emails])
-  const addressSet = useMemo(() => new Set(addresses), [addresses])
-  const matchedRules = useMemo(
-    () => senderRules.rules.filter((rule) => addressSet.has(rule.address.toLowerCase())),
-    [senderRules.rules, addressSet],
-  )
-  const isGrouped = useMemo(
-    () => (aggregations.data ?? []).some((rule) => addressSet.has(rule.address.toLowerCase())),
-    [aggregations.data, addressSet],
-  )
-  const isMuted = useMemo(
-    () => (settings.data?.settings.notifications.mutedSenders ?? []).some((addr) => addressSet.has(addr.trim().toLowerCase())),
-    [settings.data, addressSet],
-  )
-  const hasRuleBadge = matchedRules.some((rule) => rule.isPriority || rule.isBlocked || Boolean(rule.categoryOverride) || rule.showInMainList)
-    || isGrouped
-    || isMuted
-  const hasOpenPgpKey = useMemo(() => {
-    const keys = openPgp.data?.keys ?? []
-    return keys.some((key) => key.status === 'valid' && key.canEncrypt
-      && key.userIds.some((uid) => !uid.revoked && uid.email && addressSet.has(uid.email.toLowerCase())))
-  }, [openPgp.data, addressSet])
-  const primary = contact.emails.find((email) => email.isPrimary) ?? contact.emails[0]
-
-  const copyAddress = async (address: string) => {
-    try {
-      if (client.copyText) await client.copyText(address)
-      else await navigator.clipboard?.writeText(address)
-      setCopiedAddress(address)
-      toast.success(t('contacts:emailCopied'))
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null
-        setCopiedAddress((current) => (current === address ? null : current))
-      }, 1500)
-    } catch {
-      // Clipboard may be unavailable outside interactive focus.
-    }
-  }
-
-  return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
-      <header className="flex items-start gap-3">
-        <ContactAvatar name={contact.displayName} address={primary?.address ?? contact.id} />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <h2 className="truncate text-lg font-semibold tracking-tight select-text">{contact.displayName}</h2>
-            {contact.isStarred && <HugeiconsIcon icon={StarIcon} className="size-4 shrink-0 text-amber-500" aria-label={t('contacts:starredLabel')} />}
-          </div>
-          {(contact.company.trim() || contact.title.trim()) && (
-            <div className="truncate text-xs text-muted-foreground select-text">
-              {[contact.company.trim(), contact.title.trim()].filter(Boolean).join(' · ')}
-            </div>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button type="button" size="sm" variant="ghost" aria-label={t('contacts:starredLabel')} aria-pressed={contact.isStarred} onClick={onToggleStar}>
-            <HugeiconsIcon icon={StarIcon} className={cn('size-4', contact.isStarred && 'text-amber-500')} fill={contact.isStarred ? 'currentColor' : 'none'} />
-          </Button>
-          <Button type="button" size="sm" variant="ghost" aria-label={t('contacts:edit')} onClick={onEdit}>
-            <HugeiconsIcon icon={PencilEdit02Icon} className="size-4" />
-          </Button>
-          <Button type="button" size="sm" variant="ghost" aria-label={t('contacts:delete')} onClick={onDelete}>
-            <HugeiconsIcon icon={Delete02Icon} className="size-4 text-destructive" />
-          </Button>
-        </div>
-      </header>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Button type="button" size="sm" onClick={() => primary && onCompose(primary.address)} disabled={!primary}>
-          <HugeiconsIcon icon={PencilEdit02Icon} className="size-3.5" />
-          {t('contacts:compose')}
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={onViewMail}>
-          <HugeiconsIcon icon={Mail01Icon} className="size-3.5" />
-          {t('contacts:viewMail')}
-        </Button>
-      </div>
-
-      <section className="flex flex-col gap-1.5" aria-label={t('contacts:emails')}>
-        <h3 className="text-xs font-medium text-muted-foreground">{t('contacts:emails')}</h3>
-        {contact.emails.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{t('contacts:noEmails')}</p>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {contact.emails.map((email) => (
-              <li key={email.address} className="flex flex-wrap items-center gap-1.5 text-sm">
-                <button type="button" onClick={() => onCompose(email.address)}
-                  className="cursor-pointer rounded px-1 py-0.5 text-left text-blue-600 select-text hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:text-blue-400">
-                  {email.address}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`${t('contacts:copyEmail')} ${email.address}`}
-                  title={t('contacts:copyEmail')}
-                  onClick={() => void copyAddress(email.address)}
-                  className="rounded p-1 text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  <HugeiconsIcon icon={copiedAddress === email.address ? Tick02Icon : Copy01Icon} className="size-3.5" />
-                </button>
-                {email.label.trim() && <span className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{email.label.trim()}</span>}
-                {email.isPrimary && <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary">{t('contacts:primary')}</span>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {(contact.phone.trim() || contact.notes.trim() || contact.groupIds.length > 0) && (
-        <section className="flex flex-col gap-2 text-sm">
-          {contact.phone.trim() && (
-            <div className="flex gap-2">
-              <span className="w-16 shrink-0 text-xs text-muted-foreground">{t('contacts:phone')}</span>
-              <span className="min-w-0 flex-1 select-text">{contact.phone.trim()}</span>
-            </div>
-          )}
-          {contact.groupIds.length > 0 && (
-            <div className="flex gap-2">
-              <span className="w-16 shrink-0 text-xs leading-6 text-muted-foreground">{t('contacts:groupsLabel')}</span>
-              <span className="flex min-w-0 flex-1 flex-wrap gap-1">
-                {contact.groupIds.map((gid) => {
-                  const name = groupNameById.get(gid)
-                  return name ? <span key={gid} className="rounded-full bg-muted px-2 py-0.5 text-xs">{name}</span> : null
-                })}
-              </span>
-            </div>
-          )}
-          {contact.notes.trim() && (
-            <div className="flex gap-2">
-              <span className="w-16 shrink-0 text-xs text-muted-foreground">{t('contacts:notes')}</span>
-              <p className="min-w-0 flex-1 whitespace-pre-wrap text-sm text-foreground select-text">{contact.notes.trim()}</p>
-            </div>
-          )}
-        </section>
-      )}
-
-      <section className="flex flex-col gap-1.5 rounded-lg bg-muted/40 p-3" aria-label={t('contacts:rulesSection')}>
-        <h3 className="text-xs font-medium text-muted-foreground">{t('contacts:rulesSection')}</h3>
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {!hasRuleBadge ? (
-            <span className="text-muted-foreground">{t('contacts:rulesNone')}</span>
-          ) : (
-            <>
-              {matchedRules.map((rule) => (
-                <span key={rule.address} className="flex flex-wrap items-center gap-1">
-                  {rule.isPriority && <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-amber-700 dark:text-amber-400">{t('contacts:rulesPriority')}</span>}
-                  {rule.isBlocked && <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-destructive">{t('contacts:rulesBlocked')}</span>}
-                  {!rule.isBlocked && rule.categoryOverride && (
-                    <span className="rounded-full bg-muted px-2 py-0.5">{t('contacts:rulesCategory')} · {t(rule.categoryOverride === 'personal' ? 'mail:categoryPersonal' : rule.categoryOverride === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters')}</span>
-                  )}
-                  {!rule.isBlocked && rule.showInMainList && (
-                    <span className="rounded-full bg-muted px-2 py-0.5">{t('contacts:rulesMainList')}</span>
-                  )}
-                </span>
-              ))}
-              {isGrouped && <span className="rounded-full bg-muted px-2 py-0.5">{t('contacts:rulesGrouped')}</span>}
-              {isMuted && <span className="rounded-full bg-muted px-2 py-0.5">{t('contacts:rulesMuted')}</span>}
-            </>
-          )}
-        </div>
-        <div className="flex items-center gap-1.5 text-xs">
-          <HugeiconsIcon icon={SquareLock02Icon} className="size-3.5 text-muted-foreground" aria-hidden />
-          {openPgp.isPending
-            ? <span className="text-muted-foreground">{t('contacts:openpgpLoading')}</span>
-            : hasOpenPgpKey
-              ? <span>{t('contacts:openpgpKey')}</span>
-              : <span className="text-muted-foreground">{t('contacts:openpgpNone')}</span>}
-        </div>
-      </section>
-
-      <CorrespondencePanel client={client} accountIds={accountIds} addresses={addresses} contactKey={contact.id} onViewAll={onViewMail} onOpenEmail={onOpenEmail} />
-    </div>
-  )
-}
-
-function CorrespondencePanel({
-  client,
-  accountIds,
-  addresses,
-  contactKey,
-  onViewAll,
-  onOpenEmail,
-}: {
-  client: MailxClient
-  accountIds?: string[]
-  addresses: string[]
-  contactKey: string
-  onViewAll: () => void
-  onOpenEmail?: (email: EmailSummary) => void
-}) {
-  useTranslation('contacts')
-  const [mode, setMode] = useState<'mail' | 'attachments'>('mail')
-  const query = useMemo(() => emailQuery({
-    accountIds: accountIds && accountIds.length > 0 ? accountIds : undefined,
-    correspondentAddresses: addresses,
-    excludeFolderRoles: ['junk', 'trash'] as FolderRole[],
-    archive: 'include',
-    snooze: 'include',
-    blocked: 'include',
-    hasAttachment: mode === 'attachments' ? true : null,
-    limit: 20,
-  }), [accountIds, addresses, mode])
-  const correspondence = useQuery({
-    queryKey: [...mailKeys.all, 'contacts-correspondence', accountIds ?? 'all', contactKey, addresses, mode],
-    queryFn: () => client.listEmails(query),
-    enabled: addresses.length > 0 && (accountIds === undefined || accountIds.length > 0),
-  })
-  const items = correspondence.data?.items ?? []
-
-  return (
-    <section className="flex flex-col gap-2" aria-label={t('contacts:correspondence')}>
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1" role="tablist" aria-label={t('contacts:correspondence')}>
-          <button type="button" role="tab" id="contacts-correspondence-tab-mail" aria-controls="contacts-correspondence-panel" aria-selected={mode === 'mail'}
-            className={cn('rounded-md px-2 py-1 text-xs transition-colors', mode === 'mail' ? 'mail-selected font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
-            onClick={() => setMode('mail')}>
-            {t('contacts:correspondence')}
-          </button>
-          <button type="button" role="tab" id="contacts-correspondence-tab-attachments" aria-controls="contacts-correspondence-panel" aria-selected={mode === 'attachments'}
-            className={cn('flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors', mode === 'attachments' ? 'mail-selected font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}
-            onClick={() => setMode('attachments')}>
-            <HugeiconsIcon icon={Attachment01Icon} className="size-3" />
-            {t('contacts:correspondenceAttachments')}
-          </button>
-        </div>
-        <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={onViewAll}>
-          {t('contacts:openAllMail')}
-        </Button>
-      </div>
-      <div id="contacts-correspondence-panel" role="tabpanel" aria-labelledby={mode === 'mail' ? 'contacts-correspondence-tab-mail' : 'contacts-correspondence-tab-attachments'}>
-      {correspondence.isPending ? (
-        <div className="flex justify-center p-4"><Spinner className="size-4" /></div>
-      ) : correspondence.isError ? (
-        <ErrorNotice
-          message={t('contacts:loadFailed')}
-          detail={errorText(correspondence.error)}
-          actionLabel={t('contacts:retry')}
-          onAction={() => void correspondence.refetch()}
-        />
-      ) : items.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          {mode === 'attachments' ? t('contacts:correspondenceAttachmentsEmpty') : t('contacts:correspondenceEmpty')}
-        </p>
-      ) : (
-        <ul className="flex flex-col gap-0.5">
-          {items.map((email) => (
-            <li key={email.id}>
-              <button
-                type="button"
-                onClick={() => onOpenEmail?.(email)}
-                className="flex w-full items-baseline gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <span className="min-w-0 flex-1 truncate">
-                  <span className="font-medium">{email.from.name?.trim() || email.from.address}</span>
-                  <span className="text-muted-foreground"> · {email.subject.trim() || t('mail:noSubject')}</span>
-                </span>
-                {email.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} className="size-3 shrink-0 text-muted-foreground" aria-hidden />}
-                <time dateTime={email.receivedAt} className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatListTime(email.receivedAt)}</time>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      </div>
-    </section>
-  )
-}
-
-function CollectedDetail({
-  client,
-  accountIds,
-  item,
-  onSave,
-  onSuppress,
-  onViewMail,
-  onCompose,
-  onOpenEmail,
-}: {
-  client: MailxClient
-  accountIds?: string[]
-  item: CollectedContact
-  onSave: () => void
-  onSuppress: () => void
-  onViewMail: () => void
-  onCompose: (address: string) => void
-  onOpenEmail?: (email: EmailSummary) => void
-}) {
-  useTranslation('contacts')
-  const addresses = useMemo(() => [item.address], [item.address])
-  return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
-      <header className="flex items-start gap-3">
-        <ContactAvatar name={item.name ?? ''} address={item.address} />
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-lg font-semibold tracking-tight select-text">{item.name?.trim() || item.address}</h2>
-          <div className="truncate text-xs text-muted-foreground select-text">{item.address}</div>
-        </div>
-      </header>
-      <div className="flex flex-wrap gap-1.5">
-        <Button type="button" size="sm" onClick={onSave}>
-          <HugeiconsIcon icon={UserIcon} className="size-3.5" />
-          {t('contacts:saveContact')}
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={() => onCompose(item.address)}>
-          <HugeiconsIcon icon={PencilEdit02Icon} className="size-3.5" />
-          {t('contacts:compose')}
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={onViewMail}>
-          <HugeiconsIcon icon={Mail01Icon} className="size-3.5" />
-          {t('contacts:viewMail')}
-        </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onSuppress}>
-          <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
-          {t('contacts:suppressSuggestion')}
-        </Button>
-      </div>
-      <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-        <span>{t('contacts:sentCount', { count: item.sentCount })}</span>
-        <span>{t('contacts:receivedCount', { count: item.receivedCount })}</span>
-        {item.lastInteractionAt && (
-          <span>{t('contacts:lastInteraction', { time: formatListTime(item.lastInteractionAt) })}</span>
-        )}
-      </div>
-      <CorrespondencePanel client={client} accountIds={accountIds} addresses={addresses} contactKey={`collected:${item.address}`} onViewAll={onViewMail} onOpenEmail={onOpenEmail} />
+      <AlertDialog open={batchDeleteOpen} onOpenChange={setBatchDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('contacts:batchDelete')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('contacts:batchDeleteConfirm', { count: selectedIds.size })}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('contacts:cancel')}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void batchDeleteContacts()}>
+              {t('contacts:delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

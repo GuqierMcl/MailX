@@ -366,6 +366,48 @@ describe('isolated body, inline links and image policy', () => {
     expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-5')
   })
 
+  it('reuses the document shown last when coming back soon, so it is not prepared again', async () => {
+    const { client } = setup()
+    const { rerender } = render(<BodyDocument client={client} emailId="one" />)
+    await frame()
+    await waitFor(() => expect(client.bodyDelivered).toHaveBeenCalledWith('one', 'token-1'))
+    rerender(<BodyDocument client={client} emailId="two" />)
+    await frame()
+    rerender(<BodyDocument client={client} emailId="one" />)
+    expect(await screen.findByTitle('邮件 HTML 正文')).toHaveAttribute('src', expect.stringContaining('token=token-1'))
+    expect(client.prepareBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(1)
+    expect(client.releaseBody).not.toHaveBeenCalledWith('one', 'token-1')
+  })
+
+  it('prepares afresh when a reused document fails to load, and never reuses an unconfirmed one', async () => {
+    const { client } = setup()
+    const { rerender } = render(<BodyDocument client={client} emailId="one" />)
+    await frame()
+    await waitFor(() => expect(client.bodyDelivered).toHaveBeenCalledWith('one', 'token-1'))
+    rerender(<BodyDocument client={client} emailId="two" />)
+    await frame()
+    // The reused document is no longer served (for example, its body changed).
+    client.bodyDelivered.mockResolvedValue(false)
+    rerender(<BodyDocument client={client} emailId="one" />)
+    await frame()
+    await waitFor(() => expect(client.prepareBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(2))
+    await waitFor(() => expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1'))
+    // A document never confirmed as shown is released when its reader closes.
+    await frame()
+    rerender(<BodyDocument client={client} emailId="two" />)
+    await waitFor(() => expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-3'))
+  })
+
+  it('never reuses a document across an explicit reload of the body', async () => {
+    const { client } = setup()
+    const { rerender } = render(<BodyDocument client={client} emailId="one" />)
+    await frame()
+    await waitFor(() => expect(client.bodyDelivered).toHaveBeenCalledWith('one', 'token-1'))
+    rerender(<BodyDocument client={client} emailId="one" reloadVersion={1} />)
+    await waitFor(() => expect(client.prepareBody).toHaveBeenCalledTimes(2))
+    expect(await screen.findByTitle('邮件 HTML 正文')).toHaveAttribute('src', expect.stringContaining('token=token-2'))
+  })
+
   it('releases a preparation that finishes after its reader has closed', async () => {
     const { client } = setup()
     let finish!: (value: { documentToken: string }) => void
@@ -394,7 +436,10 @@ describe('isolated body, inline links and image policy', () => {
     expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
     rerender(<BodyDocument client={client} emailId="one" hasRemoteImages />)
     await frame()
-    expect(client.prepareBody).toHaveBeenLastCalledWith('one', false)
+    // Coming back soon reuses the document prepared without images: the
+    // one-time grant belongs to the earlier opening and is not reused.
+    expect(client.prepareBody.mock.calls.filter(([id, images]) => id === 'one' && !images)).toHaveLength(1)
+    expect(screen.getByTitle('邮件 HTML 正文')).toHaveAttribute('src', expect.stringContaining('token=token-1'))
     expect(screen.getByLabelText('远程图片提示')).toBeInTheDocument()
   })
 
@@ -427,7 +472,8 @@ describe('isolated body, inline links and image policy', () => {
     await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任 @news.example.com' }))
     await waitFor(() => expect(client.prepareBody).toHaveBeenLastCalledWith('one', true))
-    expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
+    // The document shown without images stays reusable for a short while.
+    expect(client.releaseBody).not.toHaveBeenCalledWith('one', 'token-1')
     expect(client.updateSettings).toHaveBeenLastCalledWith({
       security: {
         remoteImages: 'ask',
@@ -528,7 +574,8 @@ describe('isolated body, inline links and image policy', () => {
     await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任所有来源' }))
     await waitFor(() => expect(client.prepareBody).toHaveBeenLastCalledWith('one', true))
-    expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
+    // The document shown without images stays reusable for a short while.
+    expect(client.releaseBody).not.toHaveBeenCalledWith('one', 'token-1')
     expect(client.updateSettings).toHaveBeenLastCalledWith({
       security: {
         remoteImages: 'automatic',
@@ -571,6 +618,30 @@ describe('isolated body, inline links and image policy', () => {
     await frame()
     expect(client.prepareBody).toHaveBeenCalledWith('one', policy === 'automatic')
     expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+  })
+
+  it('keeps the skeleton that showed while the message was read when its body starts preparing', async () => {
+    const { client } = setup()
+    client.prepareBody.mockImplementation(() => new Promise(() => undefined))
+    const email: EmailDetail = {
+      summary: { id: 'one', accountId: 'a', folderId: 'f', subject: 'Synthetic', from: { name: null, address: 'a@example.com' },
+        receivedAt: '2026-10-20T00:00:00Z', preview: '', bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', isRead: false, isStarred: false, hasAttachment: false, pendingChanges: false, matchSnippet: null, senderGroup: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false },
+      to: [], cc: [], replyTo: [], receivedAs: null, bodyFailure: null, attachments: [],
+      body: { text: 'Synthetic', hasHtml: true, truncated: false, remoteImagesBlocked: 0 },
+    }
+    const props = { client, error: null, downloading: false, onDownload: () => undefined, onFlag: () => undefined, onClose: () => undefined, onRespond: () => undefined }
+    vi.useFakeTimers()
+    try {
+      const { rerender } = render(<EmailView {...props} email={null} fallbackSummary={email.summary} loading />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+      expect(screen.getByRole('status', { name: '正在加载正文' })).toBeInTheDocument()
+      rerender(<EmailView {...props} email={email} fallbackSummary={email.summary} loading={false} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      // The body shows its own skeleton at once rather than a blank gap of another 150 ms.
+      expect(screen.getByRole('status', { name: '正在加载正文' })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('automatically selects HTML or plain text, preserves notices and releases the previous document', async () => {
@@ -724,6 +795,15 @@ describe('auto-height body document and feedback guard', () => {
     expect(iframe.style.height).toBe(`${MAX_AUTO_HEIGHT}px`)
     expect(iframe).not.toHaveAttribute('scrolling', 'no')
     expect(postSpy).toHaveBeenCalledWith({ type: 'mailx:body-height-ack', overflow: 'auto' }, '*')
+  })
+
+  it('shows a reopened message at its remembered height without a mask', async () => {
+    const { client } = setup()
+    localStorage.setItem('mailx.bodyHeights.v1', JSON.stringify([['one:orig', 333]]))
+    render(<BodyDocument client={client} emailId="one" autoHeight />)
+    const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    expect(screen.queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
+    expect(iframe.style.height).toBe('333px')
   })
 
   it('falls back to a visible scrollable height after timeout and still upgrades when a late height arrives', async () => {

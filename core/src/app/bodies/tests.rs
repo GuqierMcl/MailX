@@ -276,6 +276,48 @@ async fn concurrent_unbound_body_links_join_in_flight_sanitizer_rebuild_without_
     assert!(core.sync_states().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opening_a_cached_body_never_waits_for_the_writer() {
+    let (raw, _) = synthetic_mail([4, 5, 6], "writer-busy", "busy@example.test");
+    let (_directory, core, ids, _db) = fixture(&[&raw]);
+    let id = ids[0].clone();
+    // Synchronization holds this lock for whole write transactions; hold it on
+    // another thread until the reads below finish.
+    let (locked, wait_locked) = std::sync::mpsc::channel();
+    let (release, wait_release) = std::sync::mpsc::channel::<()>();
+    let writer = {
+        let core = core.clone();
+        std::thread::spawn(move || {
+            let _writer = core.accounts().unwrap();
+            locked.send(()).unwrap();
+            let _ = wait_release.recv();
+        })
+    };
+    wait_locked.recv().unwrap();
+    let served = tokio::time::timeout(Duration::from_secs(5), async {
+        let blocked = {
+            let core = core.clone();
+            let id = id.clone();
+            tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id))
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let links = core.body_links(id.clone(), None).await.unwrap();
+        let document = core.body_document_bound(links.binding).await.unwrap();
+        let context = core.email_l1_context(id.clone()).await.unwrap();
+        (blocked, document, context)
+    })
+    .await
+    .expect("reading a cached body must not wait for the writer lock");
+    release.send(()).unwrap();
+    writer.join().unwrap();
+    let (blocked, document, (_, received_at)) = served;
+    assert!(!blocked);
+    assert!(document.html.contains("writer-busy"));
+    assert!(received_at.is_some());
+}
+
 #[tokio::test]
 async fn non_ready_document_reads_cannot_start_a_network_fetch() {
     let (raw, _image) = synthetic_mail([1, 1, 1], "cache", "logo");
@@ -642,6 +684,85 @@ async fn image_diagnostics_are_bound_and_never_include_remote_details() {
 }
 
 #[tokio::test]
+async fn a_failed_remote_image_records_one_sanitized_diagnostic_event() {
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+    use crate::events::EventSink;
+
+    struct RecordingEvents(std::sync::Arc<std::sync::Mutex<Vec<DiagnosticEvent>>>);
+    impl EventSink for RecordingEvents {
+        fn emit(&self, _: &crate::events::CoreEvent) {}
+        fn diagnostics(&self) -> Option<DiagnosticSink> {
+            let recorded = std::sync::Arc::clone(&self.0);
+            Some(std::sync::Arc::new(move |event| {
+                recorded.lock().unwrap().push(event);
+            }))
+        }
+    }
+
+    let directory = TempDir::new().unwrap();
+    let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = "https://images.example.invalid/private?secret=private-marker";
+    let raw =
+        format!("Content-Type: text/html\r\n\r\n<img width=\"610\" height=\"348\" src=\"{url}\">");
+    let (core, ids) = MailxCore::body_test_fixture_with_events(
+        directory.path(),
+        tokio::runtime::Handle::current(),
+        &[raw.as_bytes()],
+        std::sync::Arc::new(RecordingEvents(std::sync::Arc::clone(&recorded))),
+    )
+    .unwrap();
+    let binding = core.body_document(ids[0].clone()).await.unwrap().binding;
+    binding.remote_images.lock().unwrap().failures.insert(
+        url.to_owned(),
+        ImageFetchFailure {
+            code: ImageFetchError::UnsupportedType,
+            content_type: Some(crate::net::images::RemoteImageContentType::Heic),
+        },
+    );
+    assert!(matches!(
+        core.body_remote_image_detailed(binding.clone(), 0).await,
+        Err(ImageFetchError::UnsupportedType)
+    ));
+    let events = recorded.lock().unwrap();
+    let failures: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(event, DiagnosticEvent::RemoteImageFailure { .. }))
+        .collect();
+    assert_eq!(failures.len(), 1);
+    assert!(matches!(
+        failures[0],
+        DiagnosticEvent::RemoteImageFailure {
+            code: ImageFetchError::UnsupportedType,
+            role: RemoteImageRole::Important,
+            content_type: Some(crate::net::images::RemoteImageContentType::Heic),
+        }
+    ));
+    // Fixed fields only: no URL, no message content or raw response headers.
+    let line = serde_json::to_string(failures[0]).unwrap();
+    assert!(line.contains("\"event\":\"remote_image_failure\""));
+    assert!(line.contains("\"code\":\"unsupportedType\""));
+    assert!(line.contains("\"content_type\":\"image/heic\""));
+    assert!(!line.contains("private-marker"));
+    assert!(!line.contains("images.example.invalid"));
+}
+
+#[tokio::test]
+async fn hidden_remote_images_do_not_fetch_or_report_failures() {
+    let raw = br#"Content-Type: text/html
+
+<img width="1" height="1" style="display:none" src="https://127.0.0.1/private-pixel">"#;
+    let (_directory, core, ids, _db) = fixture(&[raw]);
+    let binding = core.body_document(ids[0].clone()).await.unwrap().binding;
+    let image = core
+        .body_remote_image_detailed(binding.clone(), 0)
+        .await
+        .unwrap();
+    assert_eq!(image.mime_type, "image/png");
+    assert_eq!(image.bytes, HIDDEN_REMOTE_PIXEL_PNG);
+    assert!(core.body_image_status(binding).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn remote_cache_does_not_cross_account_source_or_route_revisions() {
     let raw = b"Content-Type: text/html\r\n\r\n<img src=\"https://127.0.0.1/pixel\">";
     let (_directory, core, ids, db) = fixture(&[raw]);
@@ -758,7 +879,7 @@ async fn retry_keeps_successes_without_disk_and_reopens_only_failed_resources() 
         .lock()
         .unwrap()
         .failures
-        .insert(failed_url.into(), ImageFetchError::Connect);
+        .insert(failed_url.into(), ImageFetchError::Connect.into());
     assert!(matches!(
         core.body_remote_image_detailed(binding.clone(), 1).await,
         Err(ImageFetchError::Connect)
@@ -836,8 +957,8 @@ async fn document_image_budget_rejects_successes_it_cannot_retain_for_retry() {
     let cache = binding.remote_images.lock().unwrap();
     assert_eq!(cache.images.len(), 1);
     assert_eq!(
-        cache.failures.get("overflow"),
-        Some(&ImageFetchError::TooLarge)
+        cache.failures.get("overflow").map(|failure| failure.code),
+        Some(ImageFetchError::TooLarge)
     );
 }
 

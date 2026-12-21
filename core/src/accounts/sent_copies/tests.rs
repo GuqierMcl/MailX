@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     DraftOrigin, OutboxState, QueueSendRequest, ServerReplyInfo,
     accounts::sync_plan::tests::config,
+    net::test_support::loopback_listener,
     secrets::test_support::MemorySecrets,
     send::{Clock, OutboxManager, SendConfig},
 };
@@ -124,7 +125,7 @@ async fn lost_append_response_restarts_with_search_after_alias_deletion() {
     let secrets = Arc::new(MemorySecrets::default());
     let clock = Clock::manual(Utc::now());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let direct = loopback_listener().await;
     let imap_port = direct.local_addr().unwrap().port();
     let (proxy, destinations) =
         crate::net::test_support::fake_socks5(listener.local_addr().unwrap().port()).await;
@@ -246,7 +247,7 @@ async fn lost_append_response_restarts_with_search_after_alias_deletion() {
 async fn inbox_delivery_cannot_skip_append_and_same_named_replacement_cannot_receive_it() {
     for live_validity in [7, 8] {
         let dir = tempfile::TempDir::new().unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = loopback_listener().await;
         let clock = Clock::manual(Utc::now());
         let mut service =
             AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
@@ -346,7 +347,7 @@ async fn inbox_delivery_cannot_skip_append_and_same_named_replacement_cannot_rec
 #[tokio::test(flavor = "multi_thread")]
 async fn removed_frozen_folder_fails_without_connecting_and_manual_retry_preserves_target() {
     let dir = tempfile::tempdir().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = loopback_listener().await;
     let mut service = AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
     let clock = Clock::manual(Utc::now());
     let (id, account, folder) = accepted(

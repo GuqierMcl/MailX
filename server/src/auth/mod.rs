@@ -116,6 +116,8 @@ pub struct AuthSessionResponse {
     pub body_origin: String,
     pub csrf_token: Option<String>,
     pub user: Option<AuthUser>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branding: Option<crate::web_branding::WebBrandingDto>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1812,9 +1814,26 @@ fn validate_password(password: &str) -> Result<(), AuthError> {
     Ok(())
 }
 
+#[cfg(not(test))]
+fn password_hasher() -> Argon2<'static> {
+    Argon2::default()
+}
+
+/// Fast Argon2id parameters for unit tests only; production builds always use
+/// `Argon2::default()`, and `production_argon2id_default_params_roundtrip`
+/// verifies the production default directly.
+#[cfg(test)]
+fn password_hasher() -> Argon2<'static> {
+    Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        argon2::Params::new(1024, 1, 1, None).expect("valid test argon2 params"),
+    )
+}
+
 fn hash_password_argon2id(password: &str) -> Result<String, AuthError> {
     let salt = SaltString::generate(&mut OsRng);
-    Argon2::default()
+    password_hasher()
         .hash_password(password.as_bytes(), &salt)
         .map(|h| h.to_string())
         .map_err(|e| AuthError::Internal(format!("argon2 hash failed: {e}")))
@@ -2821,5 +2840,17 @@ mod tests {
             &https_origin,
             "example.com:443"
         ));
+    }
+
+    #[test]
+    fn production_argon2id_default_params_roundtrip() {
+        let salt = SaltString::generate(&mut OsRng);
+        let encoded = Argon2::default()
+            .hash_password(b"prod-baseline-secret", &salt)
+            .expect("production argon2 hash")
+            .to_string();
+        assert!(encoded.starts_with("$argon2id$"));
+        assert!(verify_password_argon2id("prod-baseline-secret", &encoded));
+        assert!(!verify_password_argon2id("wrong-secret", &encoded));
     }
 }

@@ -40,6 +40,7 @@ mod storage;
 mod sync;
 pub mod tools;
 pub mod translate;
+pub mod updater;
 
 pub use accounts::AccountService;
 pub use accounts::backend::{BackendCapabilities, MailBackend, OwnershipMode};
@@ -52,16 +53,17 @@ pub use ai::{
 pub use app::{
     AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiHeaderInput,
     AiService, AiState, ArchiveOutcome, AttachmentCopyKey, AttachmentFile, AttachmentInfo,
-    AvatarImage, AvatarKind, BeginOAuthAccount, BeginOAuthReauthorization, BodyBinding,
-    BodyDocument, BodyLinks, CancelConnectionVerification, CancelDraftVerification, CleanupReport,
-    CodeCandidate, ConfirmOAuthMailbox, ConnectionVerificationCode, ConnectionVerificationStage,
-    ConnectionVerificationStatus, CreateOAuthAccount, DECRYPTED_RETENTION_DAYS, DayActivity,
-    DraftBodyBinding, DraftConnectionVerification, EmailFlagResult, FlagBatchItem,
-    FlagBatchItemOutcome, FlagBatchOutcome, FlagChange, LocalFolderExportPlan, MAX_IMPORT_FILES,
-    MailOverview, MailOverviewQuery, MailxCore, MessageFlag, NetworkProxyPasswordState,
-    NewMailOverview, OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle,
-    OAuthSessionRequest, OAuthSignInResult, OPENED_ATTACHMENTS_DIR, OpenPgpBodyBinding,
-    OpenedAttachmentStore, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
+    AvatarImage, AvatarKind, AwaitingReplyItem, BeginOAuthAccount, BeginOAuthReauthorization,
+    BodyBinding, BodyDocument, BodyLinks, CancelConnectionVerification, CancelDraftVerification,
+    CleanupReport, CodeCandidate, ConfirmOAuthMailbox, ConnectionVerificationCode,
+    ConnectionVerificationStage, ConnectionVerificationStatus, CreateOAuthAccount,
+    DECRYPTED_RETENTION_DAYS, DayActivity, DraftBodyBinding, DraftConnectionVerification,
+    EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome, FlagChange,
+    LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview, MailOverviewQuery, MailxCore,
+    MessageFlag, NetworkProxyPasswordState, NewMailOverview, OAuthBrowserAuthorization,
+    OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
+    OPENED_ATTACHMENTS_DIR, OpenPgpBodyBinding, OpenedAttachmentStore, OverviewActionItem,
+    OverviewActivity, OverviewCode, OverviewContact, OverviewSender, OverviewSnoozes,
     ProtocolVerification, REGULAR_RETENTION_DAYS, RecentAttachment, RemoteImageStatus,
     RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection, SnoozeOutcome, StageRequest,
     StagedCopy, TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
@@ -85,12 +87,15 @@ pub use assistant::{
     ConversationsChanged, TurnState,
 };
 pub use contacts::{
-    CollectedContact, Contact, ContactEmail, ContactEmailInput, ContactGroup, ContactSource,
-    LOCAL_DEFAULT_BOOK_ID, MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS,
-    MAX_CONTACT_EMAILS, MAX_CONTACT_FIELD_CHARS, MAX_CONTACT_GROUP_NAME_CHARS,
-    MAX_CONTACT_NOTES_CHARS, MAX_CORRESPONDENT_ADDRESSES, MAX_VCARD_EXTRA_BYTES,
-    MAX_VCARD_IMPORT_BYTES, MAX_VCARD_IMPORT_CARDS, UpsertContactGroupInput, UpsertContactInput,
-    VcardExportResult, VcardImportResult,
+    AiContactSignatureResult, CollectedContact, Contact, ContactEmail, ContactEmailInput,
+    ContactGroup, ContactInteractionStats, ContactSource, ContextParticipant,
+    ContextParticipantRole, CorrespondentAttachment, CorrespondentAttachmentsPage, CsvExportResult,
+    CsvImportResult, EmailContextSnapshot, ExtractedContactProfile, LOCAL_DEFAULT_BOOK_ID,
+    MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS, MAX_CONTACT_EMAILS,
+    MAX_CONTACT_FIELD_CHARS, MAX_CONTACT_GROUP_NAME_CHARS, MAX_CONTACT_NOTES_CHARS,
+    MAX_CORRESPONDENT_ADDRESSES, MAX_VCARD_EXTRA_BYTES, MAX_VCARD_IMPORT_BYTES,
+    MAX_VCARD_IMPORT_CARDS, MergeContactsInput, OrganizationPeer, UpsertContactGroupInput,
+    UpsertContactInput, VcardExportResult, VcardImportResult,
 };
 pub use drafts::attachments::{
     AddAttachmentRequest, AttachmentOrigin, AttachmentPolicy, DraftAttachmentSummary, InlineImage,
