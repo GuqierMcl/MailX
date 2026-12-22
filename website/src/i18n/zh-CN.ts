@@ -15,7 +15,7 @@ const strings = {
     platforms: '适用于 macOS、Windows 和 Linux · 免费开源',
     screenshotAlt: 'MailX 主窗口：左侧是邮箱，中间是收件箱，右侧是 AI 助手',
     providersTitle: '你的邮箱，多半已经支持',
-    providers: ['Gmail', 'iCloud 邮箱', 'Outlook', 'Microsoft 365', 'Exchange', 'QQ 邮箱', '163 邮箱', '126 邮箱', 'Yeah 邮箱', '139 邮箱', '新浪邮箱', '飞书邮箱', 'Lark 邮箱', '阿里云邮箱', '阿里企业邮箱', 'Yahoo 邮箱', 'Yandex 邮箱'],
+    providers: ['Gmail', 'iCloud 邮箱', 'Outlook', 'Microsoft 365', 'Exchange', 'QQ 邮箱', '163 邮箱', '126 邮箱', 'Yeah 邮箱', '139 邮箱', '189 邮箱', '新浪邮箱', '飞书邮箱', 'Lark 邮箱', '阿里云邮箱', '阿里企业邮箱', 'Yahoo 邮箱', 'Yandex 邮箱'],
     providersNote: '不在上面？大多数其他邮箱手动填写服务器信息也能添加。',
     featuresTitle: '把邮件这件事，做得简单一点',
     features: [

@@ -365,6 +365,7 @@ function DefaultRouteGroup({
               ? 'system'
               : `custom:${proxyKind}:${host.trim()}:${portNumber}:${username.trim()}:${pwVersion}`
           }
+          note={t('settings:networkTestMailNote')}
           onTest={() => {
             if (mode === 'system') {
               return client.testNetworkRoute({ kind: 'system' })

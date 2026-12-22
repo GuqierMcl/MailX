@@ -478,6 +478,85 @@ async fn a_refused_or_missing_hint_leaves_the_mailbox_open_and_a_typed_address_i
     }
 }
 
+#[tokio::test]
+async fn post_auth_mailbox_proof_transport_errors_are_separated_from_oauth_sign_in_errors() {
+    struct FailingProof(OAuthError);
+    impl IdentityVerifier for FailingProof {
+        fn check<'a>(
+            &'a self,
+            _: &'a IdentityEvidence<'a>,
+            _: &'a NetRoute,
+        ) -> BoxFuture<'a, Result<CheckedIdentity, OAuthError>> {
+            Box::pin(async {
+                Ok(CheckedIdentity {
+                    issuer: "https://issuer.fixture.invalid".into(),
+                    subject: "subject".into(),
+                    mailbox_hint: Some("lin@example.com".into()),
+                })
+            })
+        }
+        fn prove_mailbox<'a>(
+            &'a self,
+            _: &'a NetRoute,
+            _: &'a SecretValue,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<(), OAuthError>> {
+            let err = self.0;
+            Box::pin(async move { Err(err) })
+        }
+    }
+
+    for (raw, expected) in [
+        (OAuthError::Network, OAuthError::MailboxNetwork),
+        (OAuthError::Proxy, OAuthError::MailboxProxy),
+        (OAuthError::Tls, OAuthError::MailboxTls),
+        (OAuthError::Timeout, OAuthError::MailboxTimeout),
+    ] {
+        let (port, server) = server(EXCHANGE).await;
+        let (session, callback) = callback_for(port).await;
+        let verifier = FailingProof(raw);
+        let result = session
+            .complete(&callback, &NetRoute::default(), &verifier, None)
+            .await;
+        server.await.unwrap();
+        assert_eq!(result.err(), Some(expected), "{raw:?}");
+    }
+
+    // Graph (HTTPS 443) registrations share the HTTPS transport channel, so
+    // proof transport errors must stay OAuthError::{Network,Proxy,Tls,Timeout}
+    // instead of claiming mail ports (993/465) are blocked.
+    for raw in [
+        OAuthError::Network,
+        OAuthError::Proxy,
+        OAuthError::Tls,
+        OAuthError::Timeout,
+    ] {
+        let (port, server) = server(EXCHANGE).await;
+        let mut graph_reg = registration(port);
+        graph_reg.mail_policy = MailEndpointPolicy::Graph {
+            graph_base_url: Url::parse("https://graph.microsoft.com/v1.0").unwrap(),
+        };
+        let redirect = Url::parse("http://127.0.0.1:41234/callback").unwrap();
+        let (session, url) = OAuthSession::begin(graph_reg, redirect.as_str(), None).unwrap();
+        let state = url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        let mut callback = redirect;
+        callback
+            .query_pairs_mut()
+            .extend_pairs([("state", state.as_str()), ("code", "code")]);
+        let verifier = FailingProof(raw);
+        let result = session
+            .complete(&callback, &NetRoute::default(), &verifier, None)
+            .await;
+        server.await.unwrap();
+        assert_eq!(result.err(), Some(raw), "graph {raw:?}");
+    }
+}
+
 #[test]
 fn only_address_shaped_text_is_a_mailbox_hint() {
     for good in ["lin@example.com", " lin@contoso.onmicrosoft.com ", "a@b"] {

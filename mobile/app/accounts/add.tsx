@@ -546,9 +546,13 @@ export default function AddEditAccountScreen() {
                   ? isZh
                     ? "应用专用密码"
                     : "App password"
-                  : isZh
-                    ? "密码"
-                    : "Password"}
+                  : selectedProvider.credentialKind === "clientPassword"
+                    ? isZh
+                      ? "客户端专用密码"
+                      : "Client-specific password"
+                    : isZh
+                      ? "密码"
+                      : "Password"}
             </Text>
             <View
               style={[

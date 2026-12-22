@@ -2043,7 +2043,7 @@ pub(crate) fn failure(
         SyncFailureCode::CredentialMissing => "找不到已保存的密码，请在账号设置中重新输入。",
         SyncFailureCode::Network => "无法连接到邮件服务器。",
         SyncFailureCode::Proxy => "无法通过代理连接到邮件服务器。",
-        SyncFailureCode::Tls => "无法与邮件服务器建立安全连接。",
+        SyncFailureCode::Tls => "无法建立安全连接，请检查网络、代理或服务器加密配置。",
         SyncFailureCode::Certificate => "邮件服务器的证书无法验证，请在账号设置中检查连接。",
         SyncFailureCode::Timeout => "邮件服务器响应超时。",
         SyncFailureCode::Unsupported => "邮件服务器不支持所需的功能。",

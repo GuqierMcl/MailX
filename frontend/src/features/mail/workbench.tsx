@@ -2702,6 +2702,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     accounts: navAccounts,
     folders: navFolders,
     syncStates: currentSyncStates,
+    defaultNetworkRoute: settingsQuery.data?.settings.network.route,
     mailbox: activeMailbox,
     onSelect: selectMailbox,
     onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),

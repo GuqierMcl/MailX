@@ -70,6 +70,15 @@ MailX 不需要你注册新账号，直接把已有的邮箱加进来就能用�
 </details>
 
 <details>
+<summary><strong>189 邮箱</strong></summary>
+
+1. 登录 189 邮箱网页端，确认已开启 IMAP/SMTP 服务。
+2. 进入 **设置 → 安全 → 生成客户端专用密码**，按页面提示用邮箱绑定的手机号扫码验证（关闭 Wi-Fi，改用移动数据），填写用途后复制专用密码。它只显示一次，之后可在同一页面停用。
+3. 在 MailX 中选择 **189 邮箱**，填入完整 `@189.cn` 地址和客户端专用密码。如需使用其他登录名，可在**高级设置**分别修改 IMAP 和 SMTP 登录用户名。中国电信企业邮箱请使用**手动设置**。
+
+</details>
+
+<details>
 <summary><strong>新浪邮箱</strong></summary>
 
 免费 `@sina.com` 或 `@sina.cn` 邮箱选 **新浪免费邮箱**。先在网页版[开启客户端收发并生成授权码](https://help.sina.com.cn/comquestiondetail/view/1566/)（两步都需要完成），再在 MailX 中填入邮箱地址和授权码。新浪 VIP 邮箱请使用**手动设置**。

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { changeDraft, changeDraftServer, draftServer, draftToConnection, draftToRoute, initialDraft } from './account-draft'
 import { exampleAccount } from './test-fixtures'
-import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, YAHOO_PROVIDER, YANDEX_PROVIDER, type MailProvider } from './providers'
+import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, YAHOO_PROVIDER, YANDEX_PROVIDER, type MailProvider } from './providers'
 import { MailxClientError } from '@/lib/mailx-client'
 
 describe('login username defaults', () => {
@@ -60,6 +60,7 @@ describe('new provider address and server boundaries', () => {
   it.each([
     { provider: SINA_PROVIDER, address: 'Mailbox@SINA.COM', imap: 'imap.sina.com', smtp: 'smtp.sina.com' },
     { provider: SINA_PROVIDER, address: 'Mailbox@SINA.CN', imap: 'imap.sina.cn', smtp: 'smtp.sina.cn' },
+    { provider: MAIL_189_PROVIDER, address: 'Mailbox@189.CN', imap: 'imap.189.cn', smtp: 'smtp.189.cn' },
     { provider: FEISHU_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.feishu.cn', smtp: 'smtp.feishu.cn' },
     { provider: LARK_PROVIDER, address: 'Team.Member+Ops@Mail.Example.COM', imap: 'imap.larksuite.com', smtp: 'smtp.larksuite.com' },
     { provider: ALIYUN_PROVIDER, address: 'Mailbox@ALIYUN.COM', imap: 'imap.aliyun.com', smtp: 'smtp.aliyun.com' },
@@ -258,6 +259,31 @@ describe('139 provider identity and domain boundary', () => {
     draft.smtp.username = 'different-synthetic-login'
     expect(draftToConnection(draft, null, MAIL_139_PROVIDER)).toMatchObject({
       emailAddress: 'Synthetic@139.COM', imap: { username: 'synthetic-phone-login' }, smtp: { username: 'different-synthetic-login' },
+    })
+  })
+})
+
+describe('189 provider identity and domain boundary', () => {
+  it.each(['sub.189.cn', '189.cn.evil', 'evil189.cn', 'exmail.189.cn', '189.com', 'example.com'])('rejects %s before submitting a credential', (domain) => {
+    const draft = initialDraft(null, MAIL_189_PROVIDER)
+    draft.emailAddress = `synthetic@${domain}`
+    draft.sharedPassword.value = 'synthetic-client-password'
+    expect(() => draftToConnection(draft, null, MAIL_189_PROVIDER)).toThrow(MailxClientError)
+  })
+
+  it('defaults to the complete address and preserves an overridden client-specific login name', () => {
+    const draft = initialDraft(null, MAIL_189_PROVIDER)
+    draft.emailAddress = 'Synthetic@189.CN'
+    draft.sharedPassword.value = 'synthetic-client-password'
+    expect(draftToConnection(draft, null, MAIL_189_PROVIDER)).toMatchObject({
+      providerId: '189', emailAddress: 'Synthetic@189.CN',
+      imap: { host: 'imap.189.cn', username: 'Synthetic@189.CN' }, smtp: { host: 'smtp.189.cn', username: 'Synthetic@189.CN' },
+      authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'synthetic-client-password' } },
+    })
+    draft.imap.username = 'synthetic-phone-login'
+    draft.smtp.username = 'different-synthetic-login'
+    expect(draftToConnection(draft, null, MAIL_189_PROVIDER)).toMatchObject({
+      emailAddress: 'Synthetic@189.CN', imap: { username: 'synthetic-phone-login' }, smtp: { username: 'different-synthetic-login' },
     })
   })
 })
