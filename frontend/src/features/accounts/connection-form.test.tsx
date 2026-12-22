@@ -6,7 +6,7 @@ import { MailxClientError } from '@/lib/mailx-client'
 import type { AccountDraft } from './account-draft'
 import { ConnectionForm } from './connection-form'
 import { exampleAccount } from './test-fixtures'
-import { ICLOUD_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, type MailProvider } from './providers'
+import { ICLOUD_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, type MailProvider } from './providers'
 
 type Submit = (connection: ConnectionInput, draft: AccountDraft) => Promise<void> | void
 
@@ -72,7 +72,7 @@ describe('connection form', () => {
     })
   })
 
-  it.each([QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER, ICLOUD_PROVIDER])('keeps saved $id endpoints, login identities, credentials and proxy instead of reapplying its preset', async (provider) => {
+  it.each([QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, ICLOUD_PROVIDER])('keeps saved $id endpoints, login identities, credentials and proxy instead of reapplying its preset', async (provider) => {
     const account = exampleAccount({
       providerId: provider.id, emailAddress: `synthetic@${provider.preset!.domains[0]}`,
       imap: { host: 'imap.custom.example', port: 1993, tls: 'implicit', username: 'receive-identity@qq.com' },
@@ -123,6 +123,17 @@ describe('connection form', () => {
     await userEvent.click(screen.getByRole('radio', { name: '收发分别设置密码' }))
     expect(screen.getByLabelText('收信应用专用密码')).toHaveAttribute('placeholder', '输入应用专用密码')
     expect(screen.getByLabelText('发信应用专用密码')).toHaveAttribute('placeholder', '输入应用专用密码')
+    expect(screen.queryByLabelText('收信授权码')).not.toBeInTheDocument()
+  })
+
+  it('uses client-specific password labels and placeholders for separate 189 credentials', async () => {
+    renderForm(null, vi.fn(), MAIL_189_PROVIDER)
+    expect(screen.getByLabelText('客户端专用密码')).toHaveAttribute('placeholder', '输入客户端专用密码')
+    expect(screen.queryByLabelText('授权码')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByText('高级设置'))
+    await userEvent.click(screen.getByRole('radio', { name: '收发分别设置密码' }))
+    expect(screen.getByLabelText('收信客户端专用密码')).toHaveAttribute('placeholder', '输入客户端专用密码')
+    expect(screen.getByLabelText('发信客户端专用密码')).toHaveAttribute('placeholder', '输入客户端专用密码')
     expect(screen.queryByLabelText('收信授权码')).not.toBeInTheDocument()
   })
 

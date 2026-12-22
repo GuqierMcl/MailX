@@ -2438,6 +2438,7 @@ mod tests {
                 "aliyun-qiye",
                 "https://help.aliyun.com/zh/document_detail/36576.html",
             ),
+            ("189", "https://help.189.cn/client/client.html"),
             (
                 "yahoo",
                 "https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html",
@@ -2466,6 +2467,9 @@ mod tests {
             "yeah",
             "139.com",
             "139/../",
+            "189.cn",
+            "189/../",
+            "189.com",
             "icloud.com",
             "icloud/../",
             "ICLOUD",
@@ -2512,6 +2516,7 @@ mod tests {
             "lark",
             "aliyun",
             "aliyun-qiye",
+            "189",
             "yahoo",
             "yandex",
         ] {

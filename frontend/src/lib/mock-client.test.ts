@@ -67,10 +67,12 @@ describe('mock account preferences, removal and verification', () => {
       expect(open).toHaveBeenLastCalledWith('https://support.google.com/accounts/answer/185833', '_blank', 'noopener,noreferrer')
       await client.openProviderHelp('qq')
       expect(open).toHaveBeenLastCalledWith('https://help.mail.qq.com/detail/0/1087', '_blank', 'noopener,noreferrer')
-      for (const bad of ['https://example.com', 'constructor', 'gmail.com', '']) {
+      await client.openProviderHelp('189')
+      expect(open).toHaveBeenLastCalledWith('https://help.189.cn/client/client.html', '_blank', 'noopener,noreferrer')
+      for (const bad of ['https://example.com', 'constructor', 'gmail.com', '189.cn', '189/../', '']) {
         await expect(client.openProviderHelp(bad)).rejects.toMatchObject({ failure: { code: 'validation', field: 'providerId' } })
       }
-      expect(open).toHaveBeenCalledTimes(2)
+      expect(open).toHaveBeenCalledTimes(3)
     } finally {
       open.mockRestore()
     }
