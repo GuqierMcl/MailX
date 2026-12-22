@@ -959,6 +959,19 @@ pub(crate) async fn emails_body_delivered(
 }
 
 #[tauri::command]
+pub(crate) async fn emails_body_subresource_status(
+    window: WebviewWindow,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<crate::body_protocol::BodySubresourceStatus>, ()> {
+    Ok(respond(
+        authorize(&window, "emails_body_subresource_status")
+            .and_then(|_| parse::<BodyLinksArgs>(request.body()))
+            .and_then(|args| protocol.subresource_status(&args.email_id, &args.document_token)),
+    ))
+}
+
+#[tauri::command]
 pub(crate) async fn emails_image_status(
     window: WebviewWindow,
     state: State<'_, DesktopState>,
@@ -1865,6 +1878,40 @@ pub(crate) async fn emails_preview_body_image(
         )
         .await?;
     Ok(tauri::ipc::Response::new(image.bytes))
+}
+
+/// Returns a validated passive `data:image/...` payload for hydrating an image
+/// inside an isolated body frame when legacy WebView2 drops cross-origin
+/// iframe subresource requests to `mailx-body`.
+#[tauri::command]
+pub(crate) async fn emails_hydrate_body_image(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<crate::body_protocol::HydratedBodyImage>, ()> {
+    let args = authorize(&window, "emails_hydrate_body_image")
+        .and_then(|_| parse::<BodyImagePreviewArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let policy = state
+            .settings(|store| store.get())
+            .await
+            .map(|snapshot| snapshot.settings.security.remote_images)
+            .unwrap_or(mailx_core::RemoteImagePolicy::Never);
+        protocol
+            .hydrate_image(
+                &core,
+                &args.email_id,
+                &args.document_token,
+                args.source,
+                policy,
+            )
+            .await
+    }
+    .await;
+    Ok(respond(result))
 }
 
 #[derive(Deserialize)]

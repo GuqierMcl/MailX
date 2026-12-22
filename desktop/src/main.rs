@@ -45,6 +45,7 @@ mod tray_support;
 mod unread_icons;
 mod updater;
 mod verification_codes;
+mod webview_runtime;
 mod window_access;
 mod window_chrome;
 
@@ -480,6 +481,7 @@ fn main() {
             commands::emails_retry_images,
             commands::emails_release_body,
             commands::emails_body_delivered,
+            commands::emails_body_subresource_status,
             commands::emails_body_links,
             commands::links_request,
             commands::links_open,
@@ -550,6 +552,7 @@ fn main() {
             commands::attachments_open,
             commands::attachments_preview_image,
             commands::emails_preview_body_image,
+            commands::emails_hydrate_body_image,
             commands::emails_copy_body_image,
             commands::emails_save_body_image,
             commands::emails_copy_body_image_url,

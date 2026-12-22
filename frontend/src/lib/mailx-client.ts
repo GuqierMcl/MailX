@@ -291,6 +291,25 @@ export type BodyImageSource =
   | { kind: 'remote'; index: number }
   | { kind: 'data'; index: number }
 
+export interface PreparedBodyResult {
+  documentToken: string
+  hydrateImages?: boolean
+  legacyWebviewVersion?: string
+}
+
+export interface BodySubresourceStatus {
+  boundImageSlots: number
+  subresourceHits: number
+  hydrateImages: boolean
+  reactiveFallbackAllowed: boolean
+  legacyWebviewVersion?: string
+}
+
+export interface HydratedBodyImage {
+  mimeType: string
+  dataUrl: string
+}
+
 export type AttachmentOpenOutcome =
   | { status: 'opened'; fileName: string }
   | {
@@ -643,6 +662,8 @@ export interface MailxClient {
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
   bodyImagePreview?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<ArrayBuffer>
+  /** Desktop only. Hydrates a bound body image as a passive `data:image/...` URL for legacy WebView2 runtimes. */
+  hydrateBodyImage?(request: { emailId: string; documentToken: string; source: Exclude<BodyImageSource, { kind: 'data' }> }): Promise<HydratedBodyImage>
   /** Main window. Copies a validated body image (decoded RGBA bitmap) to the OS clipboard. */
   copyBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<void>
   /** Main window. Always prompts with the native Save As dialog to save a validated body image. */
@@ -734,12 +755,14 @@ export interface MailxClient {
    * `translation` is the target language of the translated variant of the body;
    * the host serves it only while a current cached translation exists.
    */
-  prepareBody(emailId: string, loadRemoteImages?: boolean, translation?: string): Promise<{ documentToken: string }>
+  prepareBody(emailId: string, loadRemoteImages?: boolean, translation?: string): Promise<PreparedBodyResult>
   releaseBody(emailId: string, documentToken: string): Promise<void>
   /** Whether the body frame was actually served its document; a WebView error page also fires `load`. */
   bodyDelivered(emailId: string, documentToken: string): Promise<boolean>
+  /** Desktop only. Reports bound image slot count vs protocol subresource hits for legacy WebView2 detection. */
+  bodySubresourceStatus?(emailId: string, documentToken: string): Promise<BodySubresourceStatus>
   imageStatus(emailId: string, documentToken: string): Promise<RemoteImageStatus[]>
-  retryImages(emailId: string, documentToken: string): Promise<{ documentToken: string }>
+  retryImages(emailId: string, documentToken: string): Promise<PreparedBodyResult>
   bodyLinks(emailId: string, documentToken: string): Promise<BodyLinks>
   requestLink(request: BodyLinkIdentity): Promise<void>
   openLink(request: BodyLinkIdentity & { requestId: string }): Promise<BodyLinkOpenOutcome>
@@ -808,7 +831,7 @@ export interface MailxClient {
   listDrafts(accountId?: string | null): Promise<DraftSummary[]>
   getDraft(id: string): Promise<Draft>
   /** Main window. Isolated, read-only preview of this saved revision; no remote images. */
-  prepareDraftBody(draftId: string, expectedRevision: number): Promise<{ documentToken: string }>
+  prepareDraftBody(draftId: string, expectedRevision: number): Promise<PreparedBodyResult>
   /** Fails with `conflict` unless `expectedRevision` is current; `draftLocked` while a queue item holds the draft. */
   updateDraft(request: UpdateDraftRequest): Promise<Draft>
   deleteDraft(id: string): Promise<void>
@@ -866,7 +889,7 @@ export interface MailxClient {
   /** Main window. Saves an attachment of a decrypted message, by its `OpenPgpDecryptedAttachment.index`. */
   saveOpenPgpAttachment(emailId: string, index: number, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Main window. Prepares the decrypted HTML of a PGP/MIME message for the isolated body view. */
-  prepareOpenPgpBody(emailId: string): Promise<{ documentToken: string }>
+  prepareOpenPgpBody(emailId: string): Promise<PreparedBodyResult>
   /** Main window. Generates a key for one of the user's addresses; it becomes the personal key when the address has none. */
   generateOpenPgpKey(request: GenerateOpenPgpKeyRequest): Promise<OpenPgpGenerateResult>
   /** Main window. Moves the expiry of a key whose secret key is stored. */
@@ -1220,6 +1243,8 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
+    hydrateBodyImage: ({ emailId, documentToken, source }) =>
+      call<HydratedBodyImage>('emails_hydrate_body_image', { emailId, documentToken, source }),
     copyBodyImage: ({ emailId, documentToken, source }) => call<void>('emails_copy_body_image', { emailId, documentToken, source }),
     saveBodyImage: ({ emailId, documentToken, source }) => call<AttachmentSaveOutcome>('emails_save_body_image', { emailId, documentToken, source }),
     copyBodyImageUrl: ({ emailId, documentToken, index }) => call<void>('emails_copy_body_image_url', { emailId, documentToken, index }),
@@ -1232,6 +1257,7 @@ export function createDesktopClient(): MailxClient {
     prepareBody: (emailId, loadRemoteImages = false, translation) => call('emails_prepare_body', { emailId, loadRemoteImages, translation }),
     releaseBody: (emailId, documentToken) => call('emails_release_body', { emailId, documentToken }),
     bodyDelivered: (emailId, documentToken) => call<boolean>('emails_body_delivered', { emailId, documentToken }),
+    bodySubresourceStatus: (emailId, documentToken) => call<BodySubresourceStatus>('emails_body_subresource_status', { emailId, documentToken }),
     imageStatus: (emailId, documentToken) => call('emails_image_status', { emailId, documentToken }),
     retryImages: (emailId, documentToken) => call('emails_retry_images', { emailId, documentToken }),
     bodyLinks: (emailId, documentToken) => call('emails_body_links', { emailId, documentToken }),

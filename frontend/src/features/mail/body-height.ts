@@ -17,7 +17,9 @@ export const DRIFT_WINDOW_MS = 2000
 const MAX_MENU_SELECTION_CHARS = 1_000_000
 const MAX_IMAGE_ALT_CHARS = 200
 const MAX_GALLERY_IMAGES = 50
+const MAX_HYDRATE_SLOTS = 200
 const MAX_HEIGHT_CACHE_ENTRIES = 240
+const ALLOWED_HYDRATED_DATA_URL_RE = /^data:image\/(png|jpeg|gif|webp|avif|bmp|x-icon);base64,/i
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -170,6 +172,13 @@ export type BodyInputHandler = {
   onKey?: (payload: BodyForwardedKeyPayload) => void
 }
 
+export type HydratableBodyImageSource = Exclude<BodyImageSource, { kind: 'data' }>
+
+export type BodyHydrateSlot = {
+  slotId: number
+  source: HydratableBodyImageSource
+}
+
 export type BodyFrameHandlers = {
   onHeight?: (payload: BodyHeightPayload) => void
   onFocus?: () => void
@@ -177,6 +186,8 @@ export type BodyFrameHandlers = {
   onContextMenu?: (payload: BodyContextMenuPayload) => void
   onDismissMenu?: () => void
   onImageOpen?: (payload: BodyImageOpenPayload) => void
+  onHydrateSlots?: (slots: BodyHydrateSlot[]) => void
+  onSubresourceError?: (slot: BodyHydrateSlot) => void
 }
 
 export function postBodyHeightAck(target: Window | null | undefined, overflow: 'hidden' | 'auto') {
@@ -203,10 +214,57 @@ export function postBodySelectAll(target: Window | null | undefined) {
   }
 }
 
+export function postBodyCollectImages(target: Window | null | undefined) {
+  try {
+    target?.postMessage({ type: 'mailx:body-collect-images' }, '*')
+  } catch {
+    // Frame may already be detached.
+  }
+}
+
+export function postBodyHydrateImage(
+  target: Window | null | undefined,
+  slotId: number,
+  dataUrl: string,
+) {
+  if (!Number.isSafeInteger(slotId) || slotId < 0 || slotId >= MAX_HYDRATE_SLOTS || !ALLOWED_HYDRATED_DATA_URL_RE.test(dataUrl)) {
+    return
+  }
+  try {
+    target?.postMessage({ type: 'mailx:body-hydrate-image', slotId, dataUrl }, '*')
+  } catch {
+    // Frame may already be detached.
+  }
+}
+
 const handlers = new WeakMap<MessageEventSource, BodyFrameHandlers>()
 const registeredEntries = new Set<BodyFrameHandlers>()
 const extraMenuDismissers = new Set<() => void>()
 const bodyInputHandlers = new Set<BodyInputHandler>()
+let legacyWebviewNoticeDismissed = false
+const legacyWebviewNoticeListeners = new Set<() => void>()
+
+export function isLegacyWebviewNoticeDismissed(): boolean {
+  return legacyWebviewNoticeDismissed
+}
+
+export function dismissLegacyWebviewNotice(): void {
+  if (legacyWebviewNoticeDismissed) return
+  legacyWebviewNoticeDismissed = true
+  for (const listener of legacyWebviewNoticeListeners) listener()
+}
+
+export function subscribeLegacyWebviewNotice(listener: () => void): () => void {
+  legacyWebviewNoticeListeners.add(listener)
+  return () => {
+    legacyWebviewNoticeListeners.delete(listener)
+  }
+}
+
+export function resetLegacyWebviewNoticeForTests(): void {
+  legacyWebviewNoticeDismissed = false
+  for (const listener of legacyWebviewNoticeListeners) listener()
+}
 
 const ALLOWED_UNMODIFIED_FORWARDED_KEYS = new Set([
   'Escape', 'Delete', 'Backspace',
@@ -292,6 +350,35 @@ function parseContextMenuLink(raw: unknown): BodyContextMenuLink | null {
     return { kind: record.kind, index: record.index }
   }
   return null
+}
+
+function parseHydratableSource(raw: unknown): HydratableBodyImageSource | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  if (record.kind === 'part' && typeof record.cid === 'string' && record.cid.length > 0 && !hasControlChar(record.cid)) {
+    return { kind: 'part', cid: record.cid }
+  }
+  if (
+    (record.kind === 'partIndex' || record.kind === 'remote')
+    && typeof record.index === 'number'
+    && Number.isSafeInteger(record.index)
+    && record.index >= 0
+  ) {
+    return { kind: record.kind, index: record.index }
+  }
+  return null
+}
+
+function parseHydrateSlot(raw: unknown): BodyHydrateSlot | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  const slotId = record.slotId
+  if (typeof slotId !== 'number' || !Number.isSafeInteger(slotId) || slotId < 0 || slotId >= MAX_HYDRATE_SLOTS) {
+    return null
+  }
+  const source = parseHydratableSource(record.source)
+  if (!source) return null
+  return { slotId, source }
 }
 
 function parseContextMenuImage(raw: unknown): BodyContextMenuImage | null {
@@ -385,6 +472,21 @@ function onWindowMessage(event: MessageEvent) {
     const rawIndex = typeof data.activeIndex === 'number' && Number.isSafeInteger(data.activeIndex) ? data.activeIndex : 0
     const activeIndex = Math.min(Math.max(rawIndex, 0), items.length - 1)
     entry.onImageOpen?.({ activeIndex, items })
+    return
+  }
+  if (data.type === 'mailx:body-hydrate-slots') {
+    if (!Array.isArray(data.slots)) return
+    const slots: BodyHydrateSlot[] = []
+    for (const candidate of data.slots.slice(0, MAX_HYDRATE_SLOTS)) {
+      const parsed = parseHydrateSlot(candidate)
+      if (parsed) slots.push(parsed)
+    }
+    entry.onHydrateSlots?.(slots)
+    return
+  }
+  if (data.type === 'mailx:body-subresource-error') {
+    const slot = parseHydrateSlot(data)
+    if (slot) entry.onSubresourceError?.(slot)
     return
   }
   if (data.type !== 'mailx:body-height') return

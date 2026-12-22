@@ -1109,5 +1109,9 @@
   "addressCardEditContact": "Edit full details",
   "paletteContactsGroup": "Contacts",
   "paletteContactCompose": "Compose to {{name}}",
-  "paletteGroupCompose": "Compose to group “{{name}}” ({{count}})"
+  "paletteGroupCompose": "Compose to group “{{name}}” ({{count}})",
+  "legacyWebviewNotice": "Your system WebView2 runtime ({{version}}) is outdated. Compatibility image loading is active; updating WebView2 is recommended.",
+  "legacyWebviewNoticeGeneric": "Your system WebView2 runtime is outdated. Compatibility image loading is active; updating WebView2 is recommended.",
+  "legacyWebviewUpdate": "Update WebView2",
+  "closeLegacyWebviewNotice": "Dismiss WebView2 update notice"
 }

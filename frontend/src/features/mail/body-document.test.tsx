@@ -9,7 +9,7 @@ import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { setActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
 import { isTauri } from '@tauri-apps/api/core'
 import { BodyDocument } from './body-document'
-import { AUTOSIZE_TIMEOUT_MS, FALLBACK_AUTO_HEIGHT, MAX_AUTO_HEIGHT, createHeightGuard } from './body-height'
+import { AUTOSIZE_TIMEOUT_MS, FALLBACK_AUTO_HEIGHT, MAX_AUTO_HEIGHT, createHeightGuard, resetLegacyWebviewNoticeForTests } from './body-height'
 import { ImageDetailsSlot, summarizeImageFailures } from './image-status'
 import { EmailView } from './email-view'
 import type { EmailDetail, RemoteImageStatus } from '@/generated/accounts'
@@ -35,7 +35,10 @@ async function frame() {
   fireEvent.load(frame)
   return frame
 }
-afterEach(() => { vi.restoreAllMocks() })
+afterEach(() => {
+  resetLegacyWebviewNoticeForTests()
+  vi.restoreAllMocks()
+})
 
 describe('reader image failure severity', () => {
   const group = (index: number, failed = true): RemoteImageStatus => ({
@@ -1421,5 +1424,201 @@ describe('auto-height body document and feedback guard', () => {
     })
     expect(iframe.style.height).toBe('520px')
     expect(screen.queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
+  })
+
+  it('proactively hydrates images and shows a session-dismissible WebView2 update notice on legacy runtimes', async () => {
+    const { client } = setup()
+    client.prepareBody.mockResolvedValue({
+      documentToken: 'legacy-token',
+      hydrateImages: true,
+      legacyWebviewVersion: '120.0.2210.144',
+    })
+    client.hydrateBodyImage.mockResolvedValue({
+      mimeType: 'image/png',
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    })
+
+    render(<BodyDocument client={client} emailId="one" />)
+    const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    const postSpy = vi.spyOn(iframe.contentWindow!, 'postMessage')
+
+    fireEvent.load(iframe)
+
+    expect(postSpy).toHaveBeenCalledWith({ type: 'mailx:body-collect-images' }, '*')
+    expect(screen.getByRole('status')).toHaveTextContent('120.0.2210.144')
+
+    await userEvent.click(screen.getByRole('button', { name: '更新 WebView2' }))
+    expect(client.openExternalLink).toHaveBeenCalledWith('https://developer.microsoft.com/microsoft-edge/webview2/')
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: {
+          type: 'mailx:body-hydrate-slots',
+          slots: [{ slotId: 0, source: { kind: 'part', cid: 'hero' } }],
+        },
+      }))
+    })
+
+    await waitFor(() => expect(client.hydrateBodyImage).toHaveBeenCalledWith({
+      emailId: 'one',
+      documentToken: 'legacy-token',
+      source: { kind: 'part', cid: 'hero' },
+    }))
+    await waitFor(() => expect(postSpy).toHaveBeenCalledWith({
+      type: 'mailx:body-hydrate-image',
+      slotId: 0,
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    }, '*'))
+
+    await userEvent.click(screen.getByRole('button', { name: '关闭 WebView2 更新提示' }))
+    expect(screen.queryByText(/120\.0\.2210\.144/)).not.toBeInTheDocument()
+  })
+
+  it('activates reactive hydration only when allowed with zero subresourceHits, and never on non-Windows/modern runtimes', async () => {
+    const { client: legacyClient } = setup()
+    legacyClient.bodySubresourceStatus.mockResolvedValue({
+      boundImageSlots: 2,
+      subresourceHits: 0,
+      hydrateImages: false,
+      reactiveFallbackAllowed: true,
+    })
+    legacyClient.hydrateBodyImage.mockResolvedValue({
+      mimeType: 'image/png',
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    })
+
+    const first = render(<BodyDocument client={legacyClient} emailId="one" />)
+    const legacyFrame = await frame() as HTMLIFrameElement
+    const legacyPost = vi.spyOn(legacyFrame.contentWindow!, 'postMessage')
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: legacyFrame.contentWindow,
+        data: { type: 'mailx:body-subresource-error', slotId: 0, source: { kind: 'part', cid: 'p1' } },
+      }))
+    })
+
+    await waitFor(() => expect(legacyClient.bodySubresourceStatus).toHaveBeenCalledWith('one', 'token-1'))
+    await waitFor(() => expect(legacyClient.hydrateBodyImage).toHaveBeenCalledWith({
+      emailId: 'one',
+      documentToken: 'token-1',
+      source: { kind: 'part', cid: 'p1' },
+    }))
+    await waitFor(() => expect(legacyPost).toHaveBeenCalledWith({ type: 'mailx:body-collect-images' }, '*'))
+    first.unmount()
+
+    // Non-Windows or confirmed modern WebView2 (reactiveFallbackAllowed: false) must never hydrate or show WebView2 notice even if subresourceHits === 0.
+    const { client: modernClient } = setup()
+    modernClient.bodySubresourceStatus.mockResolvedValue({
+      boundImageSlots: 2,
+      subresourceHits: 0,
+      hydrateImages: false,
+      reactiveFallbackAllowed: false,
+    })
+
+    render(<BodyDocument client={modernClient} emailId="two" />)
+    const modernFrame = await frame() as HTMLIFrameElement
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: modernFrame.contentWindow,
+        data: { type: 'mailx:body-subresource-error', slotId: 0, source: { kind: 'remote', index: 0 } },
+      }))
+    })
+
+    await waitFor(() => expect(modernClient.bodySubresourceStatus).toHaveBeenCalledWith('two', 'token-1'))
+    expect(modernClient.hydrateBodyImage).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '更新 WebView2' })).not.toBeInTheDocument()
+  })
+
+  it('drains queued hydrations after a scheme reload even when all concurrency slots were busy', async () => {
+    document.documentElement.classList.add('dark')
+    try {
+      const { client } = setup()
+      client.prepareBody.mockResolvedValue({
+        documentToken: 'legacy-reload-token',
+        hydrateImages: true,
+        legacyWebviewVersion: '120.0.2210.144',
+      })
+      const pendingResolvers: Array<(value: { mimeType: string; dataUrl: string }) => void> = []
+      client.hydrateBodyImage.mockImplementation(
+        () => new Promise((resolve) => { pendingResolvers.push(resolve) }),
+      )
+
+      const { rerender } = render(<BodyDocument client={client} emailId="one" forceLight={false} />)
+      const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+      fireEvent.load(iframe)
+
+      // Saturate all 4 concurrency slots in generation 1.
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'null',
+          source: iframe.contentWindow,
+          data: {
+            type: 'mailx:body-hydrate-slots',
+            slots: [
+              { slotId: 0, source: { kind: 'part', cid: 'a' } },
+              { slotId: 1, source: { kind: 'part', cid: 'b' } },
+              { slotId: 2, source: { kind: 'part', cid: 'c' } },
+              { slotId: 3, source: { kind: 'part', cid: 'd' } },
+            ],
+          },
+        }))
+      })
+      await waitFor(() => expect(client.hydrateBodyImage).toHaveBeenCalledTimes(4))
+
+      // Reload the same document token with forceLight=true while all 4 gen-1 requests are in flight.
+      rerender(<BodyDocument client={client} emailId="one" forceLight />)
+      const reloadedPostSpy = vi.spyOn(iframe.contentWindow!, 'postMessage')
+      fireEvent.load(iframe)
+      reloadedPostSpy.mockClear()
+
+      // Generation 2 queues a fresh slot while gen-1 requests are still busy.
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'null',
+          source: iframe.contentWindow,
+          data: {
+            type: 'mailx:body-hydrate-slots',
+            slots: [{ slotId: 0, source: { kind: 'part', cid: 'fresh' } }],
+          },
+        }))
+      })
+      expect(client.hydrateBodyImage).toHaveBeenCalledTimes(4)
+
+      // Settle the 4 stale generation-1 requests: they must not post to gen-2, AND must drain gen-2's queue.
+      await act(async () => {
+        for (const resolve of pendingResolvers.splice(0, 4)) {
+          resolve({ mimeType: 'image/png', dataUrl: 'data:image/png;base64,STALE=' })
+        }
+      })
+
+      await waitFor(() => expect(client.hydrateBodyImage).toHaveBeenCalledTimes(5))
+      expect(client.hydrateBodyImage).toHaveBeenLastCalledWith({
+        emailId: 'one',
+        documentToken: 'legacy-reload-token',
+        source: { kind: 'part', cid: 'fresh' },
+      })
+      expect(reloadedPostSpy).not.toHaveBeenCalledWith({
+        type: 'mailx:body-hydrate-image',
+        slotId: 0,
+        dataUrl: 'data:image/png;base64,STALE=',
+      }, '*')
+
+      // Settle generation 2's request and verify it hydrates cleanly.
+      await act(async () => {
+        pendingResolvers.shift()?.({ mimeType: 'image/png', dataUrl: 'data:image/png;base64,FRESH=' })
+      })
+      await waitFor(() => expect(reloadedPostSpy).toHaveBeenCalledWith({
+        type: 'mailx:body-hydrate-image',
+        slotId: 0,
+        dataUrl: 'data:image/png;base64,FRESH=',
+      }, '*'))
+    } finally {
+      document.documentElement.classList.remove('dark')
+    }
   })
 })

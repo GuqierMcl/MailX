@@ -352,6 +352,7 @@ fn create_main_window_attempt(
     );
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     crate::trackpad::attach(&window);
+    crate::webview_runtime::inspect(&window);
     watch_state(&window);
     crate::compose::watch_close(&window);
     crate::lifecycle::mark_main_created(app);

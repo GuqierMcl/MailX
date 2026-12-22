@@ -10,7 +10,14 @@ export const BODY_TOKEN_MAX_AGE_MS = 10 * 60_000
 /** Parked documents kept per client; the oldest is released first. */
 const MAX_PARKED = 8
 
-type Parked = { emailId: string; token: string; issuedAt: number; timer: ReturnType<typeof setTimeout> }
+type Parked = {
+  emailId: string
+  token: string
+  issuedAt: number
+  hydrateImages?: boolean
+  legacyWebviewVersion?: string
+  timer: ReturnType<typeof setTimeout>
+}
 
 const parkedByClient = new WeakMap<MailxClient, Map<string, Parked>>()
 
@@ -41,7 +48,12 @@ export function bodyTokenKey(emailId: string, allowImages: boolean, translation:
  * Takes the parked document for exactly this variant, if one is still fresh.
  * It belongs to the caller from then on; nobody else can claim it.
  */
-export function claimBodyToken(client: MailxClient, key: string): { token: string; issuedAt: number } | null {
+export function claimBodyToken(client: MailxClient, key: string): {
+  token: string
+  issuedAt: number
+  hydrateImages?: boolean
+  legacyWebviewVersion?: string
+} | null {
   const parked = parkedByClient.get(client)
   const entry = parked?.get(key)
   if (!parked || !entry) return null
@@ -51,7 +63,12 @@ export function claimBodyToken(client: MailxClient, key: string): { token: strin
     return null
   }
   clearTimeout(entry.timer)
-  return { token: entry.token, issuedAt: entry.issuedAt }
+  return {
+    token: entry.token,
+    issuedAt: entry.issuedAt,
+    ...(entry.hydrateImages ? { hydrateImages: entry.hydrateImages } : {}),
+    ...(entry.legacyWebviewVersion ? { legacyWebviewVersion: entry.legacyWebviewVersion } : {}),
+  }
 }
 
 /**
@@ -59,7 +76,14 @@ export function claimBodyToken(client: MailxClient, key: string): { token: strin
  * releasing it at once. It is released when the grace period ends, when a
  * newer document of the same variant is parked, or when too many are parked.
  */
-export function parkBodyToken(client: MailxClient, key: string, emailId: string, token: string, issuedAt: number) {
+export function parkBodyToken(
+  client: MailxClient,
+  key: string,
+  emailId: string,
+  token: string,
+  issuedAt: number,
+  meta?: { hydrateImages?: boolean; legacyWebviewVersion?: string },
+) {
   const parked = parkedFor(client)
   const previous = parked.get(key)
   if (previous) {
@@ -77,7 +101,14 @@ export function parkBodyToken(client: MailxClient, key: string, emailId: string,
     parked.delete(key)
     release(client, current)
   }, BODY_TOKEN_GRACE_MS)
-  parked.set(key, { emailId, token, issuedAt, timer })
+  parked.set(key, {
+    emailId,
+    token,
+    issuedAt,
+    ...(meta?.hydrateImages ? { hydrateImages: meta.hydrateImages } : {}),
+    ...(meta?.legacyWebviewVersion ? { legacyWebviewVersion: meta.legacyWebviewVersion } : {}),
+    timer,
+  })
   while (parked.size > MAX_PARKED) {
     const oldestKey = parked.keys().next().value
     if (oldestKey === undefined) break

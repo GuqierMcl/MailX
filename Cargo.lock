@@ -4191,8 +4191,10 @@ dependencies = [
  "tokio",
  "toml_edit 0.25.17+spec-1.1.0",
  "uuid",
+ "webview2-com",
  "winapi-util",
  "windows",
+ "windows-core",
  "winreg",
  "zbus 5.19.0",
 ]

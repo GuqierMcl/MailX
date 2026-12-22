@@ -374,6 +374,12 @@ pub enum DiagnosticEvent {
         stage: OAuthDiagnosticStage,
         code: crate::ErrorCode,
     },
+    /// Windows WebView2 runtime lacks `ICoreWebView2_22` (subframe custom
+    /// protocol subresource filtering); only the numeric major version is logged.
+    LegacyWebViewRuntime {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        major_version: Option<u32>,
+    },
 }
 
 /// Interface areas that report their own render failures. Names only, so a
@@ -610,6 +616,16 @@ mod tests {
                 "event": "oauth_sign_in_failure",
                 "stage": "initial_mailbox_proof",
                 "code": "oauthMailboxRefused",
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::LegacyWebViewRuntime {
+                major_version: Some(120),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "legacy_web_view_runtime",
+                "major_version": 120,
             })
         );
     }
