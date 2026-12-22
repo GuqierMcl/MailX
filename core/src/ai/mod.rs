@@ -16,5 +16,7 @@ pub(crate) mod validation;
 pub use catalog::{AiCatalog, AiCatalogProvider};
 pub use icons::AiProviderIcon;
 pub use models::{AiModel, AiModelSource, AiTestResult};
-pub use settings::{AiConnection, AiModelConfig, AiModelRef, AiProtocol, AiSettings};
+pub use settings::{
+    AiConnection, AiModelConfig, AiModelRef, AiProtocol, AiSettings, SamplingFloat,
+};
 pub use target::AiModelTarget;

@@ -16,7 +16,7 @@ mod sse;
 use hyper::Method;
 use serde_json::Value;
 
-use super::{Endpoint, auth_headers, bare_origin_v1_url, http_error, status_error, url};
+use super::{Endpoint, auth_headers, bare_origin_v1_url, http_error, response_error, url};
 use crate::{
     ErrorCode,
     ai::{
@@ -164,6 +164,29 @@ async fn send_stream_request(
     .map_err(http_error)
 }
 
+/// Longest non-2xx error payload inspected for structured classification.
+const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+/// Bound on reading a non-2xx error body so broken servers never stall failure.
+const ERROR_BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+async fn read_error_body(reply: &mut http::StreamingReply) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let read = async {
+        while bytes.len() < MAX_ERROR_BODY_BYTES {
+            match reply.next_chunk().await {
+                Ok(Some(chunk)) => {
+                    let remaining = MAX_ERROR_BODY_BYTES - bytes.len();
+                    let take = chunk.len().min(remaining);
+                    bytes.extend_from_slice(&chunk[..take]);
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(ERROR_BODY_TIMEOUT, read).await;
+    bytes
+}
+
 /// One streaming request. `on_event` gets the events in order: text pieces as
 /// they arrive, each tool call once complete, then `Finished`. Errors after
 /// some events were delivered are returned as usual; the caller keeps what it
@@ -176,7 +199,7 @@ pub(crate) async fn stream_chat(
     limits: StreamLimits,
     mut on_event: impl FnMut(StreamEvent),
 ) -> Result<(), ErrorCode> {
-    let (suffix, body, mut decoder): (_, _, Box<dyn Decoder + Send>) = match endpoint.protocol {
+    let (suffix, mut body, mut decoder): (_, _, Box<dyn Decoder + Send>) = match endpoint.protocol {
         AiProtocol::OpenaiCompatible => (
             "/chat/completions",
             openai::body(request),
@@ -188,6 +211,12 @@ pub(crate) async fn stream_chat(
             Box::<anthropic::AnthropicDecoder>::default(),
         ),
     };
+    super::apply_sampling(
+        endpoint.protocol,
+        &mut body,
+        endpoint.temperature,
+        endpoint.top_p,
+    );
     let mut target_url = url(endpoint, suffix)?;
     let proposed = endpoint
         .thinking
@@ -201,8 +230,14 @@ pub(crate) async fn stream_chat(
         target_url = fallback;
         reply = send_stream_request(endpoint, &target_url, first_body, limits).await?;
     }
-    let retry_plain = proposed.is_some() && matches!(reply.status, 400 | 422);
-    if retry_plain {
+    let mut retry_plain = false;
+    if proposed.is_some() && matches!(reply.status, 400 | 422) {
+        let error_body = read_error_body(&mut reply).await;
+        let first_code = response_error(reply.status, &error_body, true, !request.tools.is_empty());
+        if first_code != ErrorCode::AiRequestRejected {
+            return Err(first_code);
+        }
+        retry_plain = true;
         drop(reply);
         reply = send_stream_request(
             endpoint,
@@ -213,7 +248,13 @@ pub(crate) async fn stream_chat(
         .await?;
     }
     if !(200..300).contains(&reply.status) {
-        return Err(status_error(reply.status, true));
+        let error_body = read_error_body(&mut reply).await;
+        return Err(response_error(
+            reply.status,
+            &error_body,
+            true,
+            !request.tools.is_empty(),
+        ));
     }
 
     let mut parser = sse::SseParser::default();

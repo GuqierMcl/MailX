@@ -106,6 +106,10 @@ pub enum ErrorCode {
     AiQuotaExceeded,
     /// 404 on a test call: no such model.
     AiModelNotFound,
+    /// Input exceeded the model's context window.
+    AiContextTooLong,
+    /// The selected model rejected tool/function definitions.
+    AiToolsUnsupported,
     AiRateLimited,
     /// Any other 3xx / 4xx.
     AiRequestRejected,
@@ -281,6 +285,8 @@ impl AppError {
             ErrorCode::AiKeyRejected => "服务商没有接受这个密钥，请检查后重新填写。",
             ErrorCode::AiQuotaExceeded => "服务商的余额或额度不足。",
             ErrorCode::AiModelNotFound => "服务商找不到这个模型，请换一个。",
+            ErrorCode::AiContextTooLong => "内容超出当前模型的上下文上限。",
+            ErrorCode::AiToolsUnsupported => "当前模型不支持工具调用，请在设置中更换模型。",
             ErrorCode::AiRateLimited => "请求太频繁，请稍等一会儿再试。",
             ErrorCode::AiRequestRejected => "服务商拒绝了这个请求，请检查接口地址和模型。",
             ErrorCode::AiUnavailable => "服务商暂时不可用，请稍后重试。",
@@ -290,7 +296,7 @@ impl AppError {
             ErrorCode::AiInvalidResponse => "服务商返回的内容无法使用，请检查接口地址和协议。",
             ErrorCode::AssistantDisabled => "助手已关闭，可以在设置里重新打开。",
             ErrorCode::AssistantBusy => "助手正忙，请等当前任务结束后再试。",
-            ErrorCode::AssistantContextFull => "这段对话太长了，请新开一个对话。",
+            ErrorCode::AssistantContextFull => "这段对话已超出模型上下文上限，请新开一个对话。",
             ErrorCode::SyncNotConfigured => "还没有配置同步后端，请先在同步与备份设置中填写。",
             ErrorCode::SyncLocked => "同步保险库尚未解锁，请输入同步口令。",
             ErrorCode::SyncPassphraseInvalid => "同步口令不正确，无法解密远端或备份数据。",

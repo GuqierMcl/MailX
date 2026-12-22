@@ -12,12 +12,59 @@ use super::{
     thinking::AiThinkingOverride,
     validation::{
         CUSTOM_PROVIDER_ID, MAX_CONFIGURED_MODELS, MAX_CONNECTIONS, MAX_CONTEXT_LENGTH,
-        MAX_CUSTOM_HEADERS, MAX_OUTPUT_LENGTH, MIN_CONTEXT_LENGTH, MIN_OUTPUT_LENGTH,
-        clean_model_name, normalize_base_url, normalize_header_name, normalize_name,
-        valid_model_id, valid_provider_id,
+        MAX_CUSTOM_HEADERS, MAX_OUTPUT_LENGTH, MAX_TEMPERATURE, MAX_TOP_P, MIN_CONTEXT_LENGTH,
+        MIN_OUTPUT_LENGTH, MIN_TEMPERATURE, MIN_TOP_P, clean_model_name, normalize_base_url,
+        normalize_header_name, normalize_name, valid_model_id, valid_provider_id,
     },
 };
 use crate::{AppError, settings::ServiceRoute};
+
+/// A finite floating-point sampling parameter (`temperature` or `top_p`),
+/// rounded to four decimal places with `-0.0` canonicalized to `0.0` so
+/// settings equality (`Eq`) and serialization remain deterministic.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(transparent)]
+pub struct SamplingFloat(f64);
+
+impl SamplingFloat {
+    pub fn new(value: f64) -> Option<Self> {
+        if !value.is_finite() {
+            return None;
+        }
+        let rounded = (value * 10_000.0).round() / 10_000.0;
+        if !rounded.is_finite() {
+            return None;
+        }
+        let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+        Some(Self(normalized))
+    }
+
+    pub fn get(self) -> f64 {
+        self.0
+    }
+
+    pub(crate) fn in_range(self, min: f64, max: f64) -> Option<Self> {
+        (self.0 >= min && self.0 <= max).then_some(self)
+    }
+}
+
+impl PartialEq for SamplingFloat {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for SamplingFloat {}
+
+impl<'de> Deserialize<'de> for SamplingFloat {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = f64::deserialize(deserializer)?;
+        Self::new(raw).ok_or_else(|| serde::de::Error::custom("sampling parameter must be finite"))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +100,14 @@ pub struct AiModelConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub thinking: Option<AiThinkingOverride>,
+    /// Custom sampling temperature override (`0.0..=2.0`; `None` omits the field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub temperature: Option<SamplingFloat>,
+    /// Custom nucleus sampling (`top_p`) override (`0.0..=1.0`; `None` omits the field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub top_p: Option<SamplingFloat>,
 }
 
 impl AiModelConfig {
@@ -80,6 +135,14 @@ impl AiModelConfig {
             Some(override_) => Some(override_.normalized()?),
             None => None,
         };
+        let temperature = match self.temperature {
+            Some(value) => Some(value.in_range(MIN_TEMPERATURE, MAX_TEMPERATURE)?),
+            None => None,
+        };
+        let top_p = match self.top_p {
+            Some(value) => Some(value.in_range(MIN_TOP_P, MAX_TOP_P)?),
+            None => None,
+        };
         Some(Self {
             id,
             name,
@@ -87,6 +150,8 @@ impl AiModelConfig {
             output_length: self.output_length,
             tool_call: self.tool_call,
             thinking,
+            temperature,
+            top_p,
         })
     }
 }
@@ -131,6 +196,14 @@ pub struct AiModelRef {
     #[serde(default)]
     #[ts(optional)]
     pub tool_call: Option<bool>,
+    /// Custom sampling temperature override (`None` lets the server decide).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub temperature: Option<SamplingFloat>,
+    /// Custom `top_p` override (`None` lets the server decide).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub top_p: Option<SamplingFloat>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -183,7 +256,18 @@ impl AiConnection {
 impl AiModelRef {
     pub(crate) fn normalized(self) -> Option<Self> {
         let name = clean_model_name(&self.name).unwrap_or_else(|| self.model_id.clone());
-        valid_model_id(&self.model_id).then_some(Self { name, ..self })
+        let temperature = self
+            .temperature
+            .and_then(|value| value.in_range(MIN_TEMPERATURE, MAX_TEMPERATURE));
+        let top_p = self
+            .top_p
+            .and_then(|value| value.in_range(MIN_TOP_P, MAX_TOP_P));
+        valid_model_id(&self.model_id).then_some(Self {
+            name,
+            temperature,
+            top_p,
+            ..self
+        })
     }
 }
 
@@ -340,6 +424,8 @@ mod tests {
                 output_length: None,
                 reasoning: Default::default(),
                 tool_call: None,
+                temperature: None,
+                top_p: None,
             }),
             translation_model: None,
             route: ServiceRoute::Proxy {
@@ -407,6 +493,8 @@ mod tests {
                 output_length: None,
                 reasoning: Default::default(),
                 tool_call: None,
+                temperature: None,
+                top_p: None,
             }),
             ..AiSettings::default()
         };
@@ -439,5 +527,38 @@ mod tests {
                 .connections
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn sampling_float_rounds_normalizes_and_validates_bounds() {
+        assert_eq!(SamplingFloat::new(f64::NAN), None);
+        assert_eq!(SamplingFloat::new(f64::INFINITY), None);
+        assert_eq!(SamplingFloat::new(1e305), None);
+        assert_eq!(SamplingFloat::new(f64::MAX), None);
+        assert_eq!(SamplingFloat::new(-0.0), SamplingFloat::new(0.0));
+        assert_eq!(
+            SamplingFloat::new(0.123456).map(SamplingFloat::get),
+            Some(0.1235)
+        );
+
+        let cfg = |temperature: Option<f64>, top_p: Option<f64>| AiModelConfig {
+            id: "m".into(),
+            name: None,
+            context_length: None,
+            output_length: None,
+            tool_call: None,
+            thinking: None,
+            temperature: temperature.and_then(SamplingFloat::new),
+            top_p: top_p.and_then(SamplingFloat::new),
+        };
+        let ok = cfg(Some(0.7), Some(0.9)).normalized().unwrap();
+        assert_eq!(ok.temperature.map(SamplingFloat::get), Some(0.7));
+        assert_eq!(ok.top_p.map(SamplingFloat::get), Some(0.9));
+        assert!(cfg(Some(2.0), Some(1.0)).normalized().is_some());
+        assert!(cfg(Some(0.0), Some(0.0)).normalized().is_some());
+        assert!(cfg(Some(-0.1), None).normalized().is_none());
+        assert!(cfg(Some(2.1), None).normalized().is_none());
+        assert!(cfg(None, Some(-0.01)).normalized().is_none());
+        assert!(cfg(None, Some(1.01)).normalized().is_none());
     }
 }

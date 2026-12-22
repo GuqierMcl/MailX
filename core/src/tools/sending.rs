@@ -225,7 +225,7 @@ pub(super) fn register(tools: &mut Tools) {
         },
     )
     .requires(&[Action::MailSend])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(send, outbox_send);
 
@@ -238,7 +238,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::OutboxRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(read, outbox_read);
 
@@ -248,7 +248,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::WRITES_LOCAL,
     )
     .requires(&[Action::OutboxWrite])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(
         cancel,

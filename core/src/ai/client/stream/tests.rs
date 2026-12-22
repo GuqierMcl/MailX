@@ -90,6 +90,8 @@ async fn run_with(
         base_url: &base,
         key: Some("sk-test"),
         extra_headers: &[],
+        temperature: None,
+        top_p: None,
         route,
     };
     let mut events = Vec::new();
@@ -477,6 +479,7 @@ async fn non_success_statuses_map_to_the_usual_codes() {
         (401, ErrorCode::AiKeyRejected),
         (402, ErrorCode::AiQuotaExceeded),
         (404, ErrorCode::AiModelNotFound),
+        (413, ErrorCode::AiContextTooLong),
         (429, ErrorCode::AiRateLimited),
         (400, ErrorCode::AiRequestRejected),
         (503, ErrorCode::AiUnavailable),
@@ -491,6 +494,61 @@ async fn non_success_statuses_map_to_the_usual_codes() {
             assert!(run.events.is_empty());
         }
     }
+}
+
+#[tokio::test]
+async fn stream_non_2xx_json_body_is_classified_for_context_and_tools() {
+    let server = mock_stream(|_| {
+        StreamReply::sse_chunks([
+            br#"{"error":{"code":"context_length_exceeded","message":"prompt is too long"}}"#
+                .to_vec(),
+        ])
+        .status(400)
+    })
+    .await;
+    let run = go(OPENAI, &server).await;
+    assert_eq!(run.result, Err(ErrorCode::AiContextTooLong));
+
+    let server = mock_stream(|_| {
+        StreamReply::sse_chunks([
+            br#"{"error":{"type":"invalid_request_error","message":"This model does not support tools"}}"#
+                .to_vec(),
+        ])
+        .status(400)
+    })
+    .await;
+    let endpoint = Endpoint {
+        thinking: None,
+        protocol: OPENAI,
+        base_url: &format!("{}/v1", server.http.url()),
+        key: Some("k"),
+        extra_headers: &[],
+        temperature: None,
+        top_p: None,
+        route: &NetRoute::default(),
+    };
+    let tools = [ToolDefinition {
+        name: "mail_search".into(),
+        description: "search".into(),
+        input_schema: json!({"type":"object","properties":{}}),
+    }];
+    let origin = ReasoningOrigin {
+        protocol: OPENAI,
+        connection_id: "c".into(),
+        base_url: endpoint.base_url.to_owned(),
+        model: "m".into(),
+    };
+    let messages = [ChatMessage::User("hi".into())];
+    let request = ChatRequest {
+        model: "m",
+        system: None,
+        messages: &messages,
+        tools: &tools,
+        max_output: None,
+        origin: &origin,
+    };
+    let result = stream_chat(&endpoint, &request, CHAT_STREAM_LIMITS, |_| {}).await;
+    assert_eq!(result, Err(ErrorCode::AiToolsUnsupported));
 }
 
 #[tokio::test]
@@ -949,6 +1007,8 @@ async fn a_server_that_never_answers_times_out_at_first_byte() {
         base_url: &base,
         key: None,
         extra_headers: &[],
+        temperature: None,
+        top_p: None,
         route: &route,
     };
     let messages = user("hi");
@@ -1001,6 +1061,8 @@ async fn dropping_the_stream_mid_way_closes_the_connection() {
         base_url: &base,
         key: None,
         extra_headers: &[],
+        temperature: None,
+        top_p: None,
         route: &route,
     };
     let messages = user("hi");
@@ -1056,9 +1118,80 @@ fn the_endpoint_debug_output_hides_the_key() {
         base_url: "http://x",
         key: Some("sk-secret"),
         extra_headers: &[],
+        temperature: None,
+        top_p: None,
         route: &route,
     };
     assert!(!format!("{endpoint:?}").contains("sk-secret"));
+}
+
+#[tokio::test]
+async fn sampling_parameters_serialize_and_clamp_for_anthropic() {
+    let openai_server = serve(vec![oa_text("ok"), done()]).await;
+    let openai_base = format!("{}/v1", openai_server.http.url());
+    let route = NetRoute::default();
+    let messages = user("hi");
+    let request = ChatRequest {
+        model: "m",
+        system: None,
+        messages: &messages,
+        tools: &[],
+        max_output: None,
+        origin: &origin(),
+    };
+    let openai_ep = Endpoint {
+        thinking: None,
+        protocol: OPENAI,
+        base_url: &openai_base,
+        key: Some("sk-test"),
+        extra_headers: &[],
+        temperature: Some(1.4),
+        top_p: Some(0.85),
+        route: &route,
+    };
+    stream_chat(&openai_ep, &request, LIMITS, |_| {})
+        .await
+        .unwrap();
+    let sent_openai = openai_server.http.last().json();
+    assert_eq!(sent_openai["temperature"], json!(1.4));
+    assert_eq!(sent_openai["top_p"], json!(0.85));
+
+    let an_server = serve(vec![
+        named("content_block_start", json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})),
+        named("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}})),
+        named("message_stop", json!({"type":"message_stop"})),
+    ])
+    .await;
+    let an_base = format!("{}/v1", an_server.http.url());
+    let an_ep = Endpoint {
+        thinking: None,
+        protocol: ANTHROPIC,
+        base_url: &an_base,
+        key: Some("sk-ant"),
+        extra_headers: &[],
+        temperature: Some(1.6),
+        top_p: Some(0.9),
+        route: &route,
+    };
+    stream_chat(&an_ep, &request, LIMITS, |_| {}).await.unwrap();
+    let sent_an = an_server.http.last().json();
+    assert_eq!(sent_an["temperature"], json!(1.0));
+    assert!(
+        sent_an.get("top_p").is_none(),
+        "Anthropic rejects specifying both temperature and top_p"
+    );
+
+    let an_top_p_only = Endpoint {
+        temperature: None,
+        top_p: Some(0.9),
+        ..an_ep
+    };
+    stream_chat(&an_top_p_only, &request, LIMITS, |_| {})
+        .await
+        .unwrap();
+    let sent_an_top_p = an_server.http.last().json();
+    assert!(sent_an_top_p.get("temperature").is_none());
+    assert_eq!(sent_an_top_p["top_p"], json!(0.9));
 }
 
 // ---- Reasoning ----

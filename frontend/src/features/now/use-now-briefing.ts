@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Account } from '@/generated/accounts'
+import type { Account, ErrorCode } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { assistantTarget, summaryTarget } from '@/features/ai/assistant-target'
 import { useAssistantRun } from '@/features/ai/use-assistant-run'
@@ -28,6 +28,8 @@ export type NowBriefingRun = {
   completedAt: Date | null
   /** True when the run failed with no kept briefing to display. */
   failed: boolean
+  /** Error code of the failed briefing run, when `failed` is true. */
+  error: ErrorCode | null
   /** True when the user stopped the initial run before any completed briefing was kept. */
   canceled: boolean
   /** The summary connection requires user consent before sending overview facts. */
@@ -150,7 +152,7 @@ export function useNowBriefingRun({
   const activeKept = kept?.scopeKey === scopeKey ? kept : null
   const holding = activeKept !== null
   const busy = forCurrentScope && (scopedState === 'starting' || running)
-  const failed = forCurrentScope && !holding && scopedState === 'failed' && error !== 'assistantDisabled' && error !== 'aiNotConfigured'
+  const failed = forCurrentScope && !holding && scopedState === 'failed' && error !== 'assistantDisabled'
   const canceled = forCurrentScope && !holding && scopedState === 'canceled'
 
   const refresh = useCallback(() => begin(true), [begin])
@@ -164,6 +166,7 @@ export function useNowBriefingRun({
     refreshing: holding && busy,
     completedAt: finished ? finishedAt : holding ? activeKept.at : null,
     failed,
+    error: failed ? error : null,
     canceled,
     needsConsent: forCurrentScope && scopedState === 'awaitingConsent',
     refresh,

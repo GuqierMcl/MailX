@@ -20,6 +20,7 @@
 mod action_items;
 mod agent;
 mod briefing;
+mod compact;
 mod compose;
 mod confirm;
 mod contact_signature;
@@ -220,6 +221,7 @@ impl Assistant {
                 continuation,
                 edit,
                 conversation_id,
+                ..
             } => {
                 let message = message.trim();
                 let redoing = [
@@ -366,6 +368,7 @@ impl Assistant {
                 regenerate,
                 continuation,
                 edit,
+                time_zone,
                 ..
             } => {
                 let message = message.unwrap_or_default();
@@ -411,6 +414,7 @@ impl Assistant {
                     history,
                     context,
                     continuing,
+                    time_zone,
                 ));
                 inner.runs.set_abort(&run_id, task.abort_handle());
                 inner.runs.snapshot(&run_id)

@@ -10,5 +10,15 @@ export function formatTokens(count: number) {
 export function modelRef(connectionId: string, model: AiModel | string): AiModelRef {
   return typeof model === 'string'
     ? { connectionId, modelId: model, name: model, contextLength: null, outputLength: null }
-    : { connectionId, modelId: model.id, name: model.name, contextLength: model.contextLength, outputLength: model.outputLength, toolCall: model.toolCall ?? undefined, ...(model.reasoning && { reasoning: model.reasoning }) }
+    : {
+        connectionId,
+        modelId: model.id,
+        name: model.name,
+        contextLength: model.contextLength,
+        outputLength: model.outputLength,
+        toolCall: model.toolCall ?? undefined,
+        ...(model.temperature !== undefined && { temperature: model.temperature }),
+        ...(model.topP !== undefined && { topP: model.topP }),
+        ...(model.reasoning && { reasoning: model.reasoning }),
+      }
 }

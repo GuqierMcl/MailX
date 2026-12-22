@@ -8,6 +8,7 @@ import { IconButton } from '@/components/icon-button'
 import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { useMailTags } from '@/features/mail/use-mail-tags'
 import { useSettings } from '@/features/settings/settings-queries'
+import { requestSettings } from '@/features/settings/settings-requests'
 import { Island } from '@/features/shell/island'
 import { ASSISTANT_DEFAULT, ASSISTANT_MAX, ASSISTANT_MIN, clampAssistantWidth } from '@/features/shell/layout-defaults'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
@@ -71,6 +72,7 @@ const WAITING_CARD = '[data-slot="confirm-card"][data-status="waiting"]'
 /** What was asked when consent was missing: repeated once the user agrees. */
 type Waiting =
   | { kind: 'send'; message: string; context: ChatContext | null }
+  | { kind: 'retry' }
   | { kind: 'regenerate' }
   | { kind: 'continue' }
   | { kind: 'edit'; messageId: string; message: string; context: ChatContext | null }
@@ -421,6 +423,13 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
     })
   }, [chat])
 
+  const retry = useCallback(() => {
+    void chat.retry().then((result) => {
+      if (result === 'consent') setWaiting({ kind: 'retry' })
+      else if (result === 'failed') toast.error(t('ai:chat.redoFailed'))
+    })
+  }, [chat])
+
   const continueReply = useCallback(() => {
     void chat.continueReply().then((result) => {
       if (result === 'consent') setWaiting({ kind: 'continue' })
@@ -481,12 +490,15 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
     return () => { observer.disconnect(); setCardShown(false) }
   }, [pendingId, scroller])
 
+  const openSettings = useCallback(() => requestSettings({ section: 'ai' }), [])
+
   const env = useMemo<ChatEnv>(() => ({
     client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }),
-    respond: (approved) => { void chat.respond(approved) }, retry: () => { void chat.retry() },
+    respond: (approved) => { void chat.respond(approved) }, retry,
+    newChat, openSettings,
     regenerate, continueReply, onEdit: editMessage,
     focusInput, undone: chat.undone, markUndone: chat.markUndone,
-  }), [accounts, chat, client, continueReply, editMessage, focusInput, folders, onOpenDraft, onOpenEmail, onSelectMailbox, regenerate])
+  }), [accounts, chat, client, continueReply, editMessage, focusInput, folders, newChat, onOpenDraft, onOpenEmail, onSelectMailbox, openSettings, regenerate, retry])
 
   // Esc anywhere in the island stops a reply; the mail behind it stays as it is (the workbench leaves Esc from here alone).
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -599,6 +611,7 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
           granted.current = true
           const asked = waiting
           if (asked?.kind === 'send') send(asked.message, asked.context)
+          else if (asked?.kind === 'retry') retry()
           else if (asked?.kind === 'regenerate') regenerate()
           else if (asked?.kind === 'continue') continueReply()
           else if (asked?.kind === 'edit') editMessage(asked.messageId, asked.message, asked.context)

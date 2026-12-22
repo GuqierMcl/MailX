@@ -204,7 +204,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::ORGANIZES_MAIL,
     )
     .requires(&[Action::MailOrganize])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(flags, mail_flags);
 
@@ -218,7 +218,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::LOCAL_ARCHIVE,
     )
     .requires(&[Action::MailArchive])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(archive, change_archive);
     let move_mail = ToolSpec::new::<MoveEmailsInput, MoveEmailsOutput>(
@@ -280,7 +280,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(list_tags, tags_list);
 
@@ -293,7 +293,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::LOCAL_ARCHIVE,
     )
     .requires(&[Action::MailOrganize])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(mail_tags_spec, mail_tags);
 

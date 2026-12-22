@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChatContext, PendingConfirmation } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
-import { joinTurns, savedMessages, type ChatMessage, type ChatTurn } from './chat-model'
+import { joinTurns, savedMessages, turnChangedMail, type ChatMessage, type ChatTurn } from './chat-model'
 import { useAssistantRun, type AssistantRun } from './use-assistant-run'
 
 /** How a `send` ended: `consent` means nothing was sent and the user must agree first. */
@@ -55,7 +55,16 @@ export type AssistantChat = {
 const turnOf = (run: AssistantRun, answers: Record<string, boolean>): ChatTurn => ({
   state: run.state, text: run.text, tools: run.tools, reasoning: run.reasoning, confirms: run.confirms, answers,
   pendingId: run.pending?.requestId ?? null, error: run.error, finishedReason: run.finishedReason, finishedAt: run.finishedAt,
+  compacted: run.compacted,
 })
+
+function localTimeZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * One conversation with the assistant, kept in memory for this app session (ai-chat-ui.md 3, data
@@ -94,7 +103,7 @@ export function useAssistantChat(client: MailxClient): AssistantChat {
     },
     // The run object is new every render; its parts are what changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [open, carried, run.state, run.text, run.tools, run.reasoning, run.confirms, run.pending, run.error, run.finishedReason, run.finishedAt, answers],
+    [open, carried, run.state, run.text, run.tools, run.reasoning, run.confirms, run.pending, run.error, run.finishedReason, run.finishedAt, run.compacted, answers],
   )
   const latest = useRef({ run, live, open })
   useEffect(() => { latest.current = { run, live, open } })
@@ -111,11 +120,13 @@ export function useAssistantChat(client: MailxClient): AssistantChat {
   }), [client])
 
   const begin = useCallback(async (message: string, context: ChatContext | null): Promise<SendResult> => {
+    const timeZone = localTimeZone()
     const snapshot = await latest.current.run.start({
       type: 'chat',
       ...(conversation.current ? { conversationId: conversation.current } : {}),
       message,
       ...(context ? { context } : {}),
+      ...(timeZone ? { timeZone } : {}),
     })
     if (snapshot?.state === 'awaitingConsent') return 'consent'
     if (!snapshot) return 'failed'
@@ -174,7 +185,14 @@ export function useAssistantChat(client: MailxClient): AssistantChat {
     setCarried(next.carried)
     setOpen(true)
     try {
-      const snapshot = await latest.current.run.start({ type: 'chat', conversationId: id, message: '', ...kind })
+      const timeZone = localTimeZone()
+      const snapshot = await latest.current.run.start({
+        type: 'chat',
+        conversationId: id,
+        message: '',
+        ...(timeZone ? { timeZone } : {}),
+        ...kind,
+      })
       const result: SendResult = !snapshot || snapshot.state === 'failed' ? 'failed' : snapshot.state === 'awaitingConsent' ? 'consent' : 'sent'
       if (result === 'sent') started.current = true
       else {
@@ -221,10 +239,11 @@ export function useAssistantChat(client: MailxClient): AssistantChat {
   }, [redo])
 
   const retry = useCallback(async (): Promise<SendResult> => {
-    // The failed message is in the host's history already: answer it again rather than say it twice.
-    if (started.current && conversation.current) {
-      const result = await regenerate()
-      return result === 'consent' ? 'failed' : result
+    // The failed message is in the host's history already (live or reopened from history): answer it again rather than say it twice.
+    const last = shown.current.at(-1)
+    const canRegenerateSaved = last?.role === 'assistant' && !turnChangedMail(last.turn)
+    if ((started.current || canRegenerateSaved) && conversation.current) {
+      return regenerate()
     }
     const message = lastMessage.current
     if (!message || (latest.current.run.active && latest.current.open) || sending.current) return 'busy'
@@ -232,7 +251,7 @@ export function useAssistantChat(client: MailxClient): AssistantChat {
     // Asked again about what it was asked about then, even if the screen moved on.
     const result = await begin(message, lastContext.current).finally(() => { sending.current = false })
     started.current = result === 'sent'
-    return result === 'consent' ? 'failed' : result
+    return result
   }, [begin, regenerate])
 
   const stop = useCallback(() => latest.current.run.cancel(), [])

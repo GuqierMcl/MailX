@@ -4235,7 +4235,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // produce for that editor mode.
       const editorMode = request.editorMode ?? existing?.editorMode ?? 'visual'
       // A source signature is saved as a fragment; its tables and inline styles are its own profile.
-      const body = mockDraftBody(request.bodyHtml, { sourceSignature: editorMode === 'source' })
+      const body = mockDraftBody(request.bodyHtml, { sourceSignature: editorMode === 'source', allowTables: editorMode === 'source' })
       const images = [
         ...(existing?.images ?? []),
         ...(request.stagedImages ?? []).map((img) => ({

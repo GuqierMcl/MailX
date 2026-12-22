@@ -271,7 +271,7 @@ export function createMockAssistant(deps: MockAssistantDeps) {
   function create(kind: RunSnapshot['kind'], state: RunSnapshot['state'], conversationId: string | null): Run {
     const run: Run = {
       waiting: null,
-      snap: { runId: crypto.randomUUID(), kind, state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: kind === 'chat', error: null, finishedReason: null, completedAt: null, seq: 0, conversationId, pending: null },
+      snap: { runId: crypto.randomUUID(), kind, state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: kind === 'chat', compacted: false, error: null, finishedReason: null, completedAt: null, seq: 0, conversationId, pending: null },
     }
     runs.set(run.snap.runId, run)
     emit(run, { type: 'state', state })

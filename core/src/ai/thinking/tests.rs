@@ -28,6 +28,8 @@ fn model(c: &AiConnection, caps: ThinkingCapabilities) -> AiModelRef {
         context_length: None,
         output_length: Some(8192),
         tool_call: None,
+        temperature: None,
+        top_p: None,
         reasoning: ModelThinking::new(c, "group/model", Some("owner".into()), caps),
     }
 }
@@ -103,6 +105,17 @@ fn toggles_and_anthropic_budgets_follow_declared_bounds() {
                 .unwrap();
             assert_eq!(b["thinking"]["budget_tokens"], 4096);
             assert_eq!(b["max_tokens"], 6144);
+            let with_sampling = json!({
+                "model": m.model_id,
+                "max_tokens": 2048,
+                "temperature": 0.4,
+                "top_p": 0.9,
+            });
+            let stripped = make(ThinkingLevel::Budget(4096))
+                .body(protocol, &with_sampling)
+                .unwrap();
+            assert!(stripped.get("temperature").is_none());
+            assert!(stripped.get("top_p").is_none());
             assert!(
                 make(ThinkingLevel::Budget(9000))
                     .body(protocol, &plain)
@@ -156,6 +169,8 @@ async fn a_successful_plain_retry_is_remembered_for_the_next_batch() {
         base_url: &base,
         key: None,
         extra_headers: &[],
+        temperature: None,
+        top_p: None,
         route: &route,
         thinking: Some(&requested),
     };
@@ -227,6 +242,8 @@ async fn streaming_plain_retry_emits_the_answer_once_and_remembers_the_rejection
         base_url: &base,
         key: None,
         extra_headers: &[],
+        temperature: None,
+        top_p: None,
         route: &route,
         thinking: Some(&wanted),
     };
