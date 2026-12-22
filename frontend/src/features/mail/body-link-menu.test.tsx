@@ -454,4 +454,167 @@ describe('body link menu resilience and host script behavior', () => {
       iframe.remove()
     }
   })
+
+  it('hydrates unloaded mailx-body images via closure-private WeakMap while preserving lightbox and context menu descriptors', () => {
+    const script = loadLinkMenuScript()
+    const posted: { msg: Record<string, unknown>; target: string }[] = []
+    const iframe = document.createElement('iframe')
+    document.body.appendChild(iframe)
+    try {
+      const win = iframe.contentWindow as (Window & typeof globalThis) | null
+      const doc = iframe.contentDocument
+      if (!win || !doc) throw new Error('iframe window/document unavailable')
+
+      Object.defineProperty(win, 'parent', {
+        configurable: true,
+        value: {
+          postMessage(msg: Record<string, unknown>, target: string) {
+            posted.push({ msg, target })
+          },
+        },
+      })
+      win.Element.prototype.getBoundingClientRect = function (this: Element) {
+        return { left: 0, top: 0, right: 200, bottom: 140, width: 200, height: 140, x: 0, y: 0, toJSON: () => ({}) }
+      }
+      Object.defineProperty(win.HTMLImageElement.prototype, 'complete', {
+        configurable: true,
+        get(this: HTMLImageElement) {
+          return (this.getAttribute('src') ?? '').startsWith('data:image/') || this.hasAttribute('data-loaded')
+        },
+      })
+      Object.defineProperty(win.HTMLImageElement.prototype, 'naturalWidth', {
+        configurable: true,
+        get(this: HTMLImageElement) {
+          return this.complete ? 240 : 0
+        },
+      })
+      Object.defineProperty(win.HTMLImageElement.prototype, 'naturalHeight', {
+        configurable: true,
+        get(this: HTMLImageElement) {
+          return this.complete ? 160 : 0
+        },
+      })
+
+      win.eval(script)
+
+      doc.body.innerHTML = `
+        <img id="cid-img" src="http://mailx-body.localhost/part/secret-mail/logo%40cid?token=secret-tok" alt="Logo">
+        <img id="partidx-img" src="http://mailx-body.localhost/partindex/secret-mail/4?token=secret-tok" alt="Diagram">
+        <img id="remote-img" src="http://mailx-body.localhost/remote/secret-mail/2?token=secret-tok" alt="Banner">
+        <img id="loaded-img" data-loaded="1" src="http://mailx-body.localhost/remote/secret-mail/9?token=secret-tok" alt="AlreadyLoaded">
+        <img id="data-img" data-inline-image="0" src="data:image/png;base64,AAAA" alt="InlineData">
+      `
+
+      // 1. mailx:body-collect-images collects only unloaded part/partIndex/remote slots without writing data-* attributes.
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent as unknown as Window,
+        data: { type: 'mailx:body-collect-images' },
+      }))
+      expect(posted).toEqual([{
+        msg: {
+          type: 'mailx:body-hydrate-slots',
+          slots: [
+            { slotId: 0, source: { kind: 'part', cid: 'logo@cid' } },
+            { slotId: 1, source: { kind: 'partIndex', index: 4 } },
+            { slotId: 2, source: { kind: 'remote', index: 2 } },
+          ],
+        },
+        target: '*',
+      }])
+      const cidImg = doc.getElementById('cid-img') as HTMLImageElement
+      const remoteImg = doc.getElementById('remote-img') as HTMLImageElement
+      expect([...cidImg.attributes].map((a) => a.name).filter((n) => n.startsWith('data-'))).toEqual([])
+
+      // 2. Non-passive-raster URLs (including SVG) and invalid slotIds are ignored; valid raster data URLs update src.
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent as unknown as Window,
+        data: { type: 'mailx:body-hydrate-image', slotId: 0, dataUrl: 'javascript:alert(1)' },
+      }))
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent as unknown as Window,
+        data: { type: 'mailx:body-hydrate-image', slotId: 0, dataUrl: 'data:image/svg+xml;base64,PHN2Zy8+' },
+      }))
+      expect(cidImg.getAttribute('src')).toContain('http://mailx-body.localhost/part/')
+
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent as unknown as Window,
+        data: { type: 'mailx:body-hydrate-image', slotId: 0, dataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
+      }))
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent as unknown as Window,
+        data: { type: 'mailx:body-hydrate-image', slotId: 2, dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+      }))
+      expect(cidImg.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+      expect(remoteImg.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/4AAQ')
+
+      // 3. After src becomes data:image/..., context menu and lightbox click still report the original part/remote descriptors via WeakMap.
+      posted.length = 0
+      const ctxEv = new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 })
+      remoteImg.dispatchEvent(ctxEv)
+      expect(posted[0]).toEqual({
+        msg: {
+          type: 'mailx:body-context-menu',
+          x: 30,
+          y: 40,
+          selection: '',
+          link: null,
+          image: {
+            kind: 'remote',
+            index: 2,
+            alt: 'Banner',
+            loaded: true,
+            gallery: [
+              { kind: 'part', cid: 'logo@cid', alt: 'Logo' },
+              { kind: 'remote', index: 2, alt: 'Banner' },
+              { kind: 'remote', index: 9, alt: 'AlreadyLoaded' },
+              { kind: 'data', index: 0, alt: 'InlineData' },
+            ],
+            activeIndex: 1,
+          },
+          blockedRemoteIndex: null,
+        },
+        target: '*',
+      })
+
+      posted.length = 0
+      const clickEv = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      cidImg.dispatchEvent(clickEv)
+      expect(clickEv.defaultPrevented).toBe(true)
+      expect(posted).toEqual([{
+        msg: {
+          type: 'mailx:body-image-open',
+          activeIndex: 0,
+          items: [
+            { kind: 'part', cid: 'logo@cid', alt: 'Logo' },
+            { kind: 'remote', index: 2, alt: 'Banner' },
+            { kind: 'remote', index: 9, alt: 'AlreadyLoaded' },
+            { kind: 'data', index: 0, alt: 'InlineData' },
+          ],
+        },
+        target: '*',
+      }])
+
+      // 4. Error on an unregistered bound <img> posts mailx:body-subresource-error once without leaking tokens.
+      posted.length = 0
+      const lateImg = doc.createElement('img')
+      lateImg.setAttribute('src', 'http://mailx-body.localhost/part/secret-mail/late?token=secret-tok')
+      doc.body.appendChild(lateImg)
+      lateImg.dispatchEvent(new win.Event('error'))
+      lateImg.dispatchEvent(new win.Event('error'))
+      expect(posted).toEqual([{
+        msg: {
+          type: 'mailx:body-subresource-error',
+          slotId: 3,
+          source: { kind: 'part', cid: 'late' },
+        },
+        target: '*',
+      }])
+
+      const serialized = JSON.stringify(posted)
+      expect(serialized).not.toContain('secret-tok')
+      expect(serialized).not.toContain('secret-mail')
+    } finally {
+      iframe.remove()
+    }
+  })
 })

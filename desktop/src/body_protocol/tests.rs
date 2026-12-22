@@ -1773,3 +1773,178 @@ async fn resolve_remote_image_url_and_data_image_preview_respect_document_tokens
         ErrorCode::NotFound
     );
 }
+
+#[tokio::test]
+async fn legacy_webview_runtime_flags_prepared_body_and_tracks_subresource_hits() {
+    let (_directory, core, ids, _db) = fixture();
+    let protocol = BodyProtocol::default();
+    let normal = protocol.prepare(&core, ids[0].clone()).await.unwrap();
+    assert!(!normal.hydrate_images);
+    assert_eq!(normal.legacy_webview_version, None);
+
+    // Before serving the document HTML, bound_image_slots and subresource_hits are 0.
+    let before_serve = protocol
+        .subresource_status(&ids[0], &normal.document_token)
+        .unwrap();
+    assert_eq!(before_serve.bound_image_slots, 0);
+    assert_eq!(before_serve.subresource_hits, 0);
+    assert!(!before_serve.hydrate_images);
+
+    // Serving the document binds the inline CID slot; no subresource has hit yet.
+    let doc_url = format!(
+        "{BODY_ORIGIN}/document/{}?token={}",
+        ids[0], normal.document_token
+    );
+    let (doc_reply, _) = protocol
+        .serve(&core, request(Method::GET, &doc_url), APP_ORIGIN)
+        .await;
+    assert_eq!(doc_reply.status(), StatusCode::OK);
+    let after_doc = protocol
+        .subresource_status(&ids[0], &normal.document_token)
+        .unwrap();
+    assert_eq!(after_doc.bound_image_slots, 1);
+    assert_eq!(after_doc.subresource_hits, 0);
+
+    // Fetching the CID subresource records a subresource hit.
+    let part_url = format!(
+        "{BODY_ORIGIN}/part/{}/pixel?token={}",
+        ids[0], normal.document_token
+    );
+    let (part_reply, _) = protocol
+        .serve(&core, request(Method::GET, &part_url), APP_ORIGIN)
+        .await;
+    assert_eq!(part_reply.status(), StatusCode::OK);
+    let after_part = protocol
+        .subresource_status(&ids[0], &normal.document_token)
+        .unwrap();
+    assert_eq!(after_part.bound_image_slots, 1);
+    assert_eq!(after_part.subresource_hits, 1);
+
+    // Marking the runtime as modern WebView2 disables reactive fallback.
+    protocol.set_webview_runtime(crate::webview_runtime::WebViewRuntimeStatus {
+        subframe_protocol_supported: Some(true),
+        version: Some("124.0.2478.80".into()),
+    });
+    let modern = protocol.prepare(&core, ids[0].clone()).await.unwrap();
+    assert!(!modern.hydrate_images);
+    assert_eq!(modern.legacy_webview_version, None);
+    let modern_status = protocol
+        .subresource_status(&ids[0], &modern.document_token)
+        .unwrap();
+    assert!(!modern_status.hydrate_images);
+    assert!(!modern_status.reactive_fallback_allowed);
+
+    // Recording a rejected remote subresource hit increments subresource_hits
+    // so a policy-blocked request is never mistaken for a dropped legacy request.
+    protocol.record_subresource_hit(&ids[0], &modern.document_token);
+    assert_eq!(
+        protocol
+            .subresource_status(&ids[0], &modern.document_token)
+            .unwrap()
+            .subresource_hits,
+        1
+    );
+
+    // Marking the runtime as legacy WebView2 surfaces hydrate_images + version.
+    protocol.set_webview_runtime(crate::webview_runtime::WebViewRuntimeStatus {
+        subframe_protocol_supported: Some(false),
+        version: Some("120.0.2210.144".into()),
+    });
+    let legacy = protocol.prepare(&core, ids[0].clone()).await.unwrap();
+    assert!(legacy.hydrate_images);
+    assert_eq!(
+        legacy.legacy_webview_version.as_deref(),
+        Some("120.0.2210.144")
+    );
+    let legacy_status = protocol
+        .subresource_status(&ids[0], &legacy.document_token)
+        .unwrap();
+    assert!(legacy_status.hydrate_images);
+    assert!(legacy_status.reactive_fallback_allowed);
+
+    // Passive raster MIME allowlist strictly excludes SVG.
+    assert!(is_allowed_hydrated_raster_mime("image/png"));
+    assert!(is_allowed_hydrated_raster_mime("image/webp"));
+    assert!(!is_allowed_hydrated_raster_mime("image/svg+xml"));
+
+    // Cross-email / invalid token subresource status fails closed.
+    assert_eq!(
+        protocol
+            .subresource_status(&ids[1], &legacy.document_token)
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+}
+
+#[tokio::test]
+async fn hydrate_image_returns_data_uri_and_enforces_source_token_and_remote_policy() {
+    let (_directory, core, ids, _db) = fixture();
+    let protocol = BodyProtocol::default();
+    let prepared = protocol.prepare(&core, ids[0].clone()).await.unwrap();
+    let token = &prepared.document_token;
+
+    let hydrated = protocol
+        .hydrate_image(
+            &core,
+            &ids[0],
+            token,
+            BodyImageSource::Part {
+                cid: "pixel".into(),
+            },
+            mailx_core::RemoteImagePolicy::Never,
+        )
+        .await
+        .expect("inline CID image hydrates to data URI");
+    assert_eq!(hydrated.mime_type, "image/png");
+    assert!(hydrated.data_url.starts_with("data:image/png;base64,"));
+
+    // Data sources are already inline and must be rejected by hydrate_image;
+    // ungranted remote images, Never policy, and wrong email IDs must fail closed.
+    for (email_id, source, policy) in [
+        (
+            ids[0].as_str(),
+            BodyImageSource::Data { index: 0 },
+            mailx_core::RemoteImagePolicy::Automatic,
+        ),
+        (
+            ids[0].as_str(),
+            BodyImageSource::Remote { index: 0 },
+            mailx_core::RemoteImagePolicy::Ask,
+        ),
+        (
+            ids[0].as_str(),
+            BodyImageSource::Remote { index: 0 },
+            mailx_core::RemoteImagePolicy::Never,
+        ),
+        (
+            ids[1].as_str(),
+            BodyImageSource::Part {
+                cid: "pixel".into(),
+            },
+            mailx_core::RemoteImagePolicy::Automatic,
+        ),
+    ] {
+        let err = protocol
+            .hydrate_image(&core, email_id, token, source, policy)
+            .await
+            .expect_err("disallowed hydration source rejected");
+        assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    // Releasing the token immediately revokes hydration.
+    protocol.release(&ids[0], token).unwrap();
+    let err = protocol
+        .hydrate_image(
+            &core,
+            &ids[0],
+            token,
+            BodyImageSource::Part {
+                cid: "pixel".into(),
+            },
+            mailx_core::RemoteImagePolicy::Automatic,
+        )
+        .await
+        .expect_err("released token rejected");
+    assert_eq!(err.code, ErrorCode::NotFound);
+}

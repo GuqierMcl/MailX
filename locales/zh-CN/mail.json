@@ -1051,5 +1051,9 @@
   "addressCardEditContact": "编辑完整资料",
   "paletteContactsGroup": "联系人",
   "paletteContactCompose": "给 {{name}} 写邮件",
-  "paletteGroupCompose": "给分组「{{name}}」写邮件（{{count}} 人）"
+  "paletteGroupCompose": "给分组「{{name}}」写邮件（{{count}} 人）",
+  "legacyWebviewNotice": "当前系统 WebView2 组件版本较旧（{{version}}），已自动启用邮件图片兼容显示；建议更新 WebView2 以获得完整体验。",
+  "legacyWebviewNoticeGeneric": "当前系统 WebView2 组件版本较旧，已自动启用邮件图片兼容显示；建议更新 WebView2 以获得完整体验。",
+  "legacyWebviewUpdate": "更新 WebView2",
+  "closeLegacyWebviewNotice": "关闭 WebView2 更新提示"
 }

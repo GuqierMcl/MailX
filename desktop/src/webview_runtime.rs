@@ -1,0 +1,124 @@
+//! Inspects the live Windows WebView2 runtime to detect legacy versions
+//! lacking `ICoreWebView2_22` (`AddWebResourceRequestedFilterWithRequestSourceKinds`),
+//! where cross-origin body iframe subresources bypass Wry's custom protocol.
+#![cfg_attr(windows, allow(unsafe_code))]
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WebViewRuntimeStatus {
+    /// Whether the active WebView runtime supports cross-origin iframe
+    /// subresource filtering for `mailx-body`:
+    /// - `Some(true)`: non-Windows (WKWebView/WebKitGTK) or Windows WebView2 >= 122 (`ICoreWebView2_22`).
+    /// - `Some(false)`: legacy Windows WebView2 lacking `ICoreWebView2_22`.
+    /// - `None`: Windows runtime before inspection completes (or if `CoreWebView2()` was unavailable).
+    pub subframe_protocol_supported: Option<bool>,
+    /// Sanitized dotted numeric version string (e.g. `120.0.2210.144`).
+    pub version: Option<String>,
+}
+
+impl Default for WebViewRuntimeStatus {
+    fn default() -> Self {
+        Self {
+            subframe_protocol_supported: if cfg!(windows) { None } else { Some(true) },
+            version: None,
+        }
+    }
+}
+
+impl WebViewRuntimeStatus {
+    pub(crate) fn is_legacy(&self) -> bool {
+        self.subframe_protocol_supported == Some(false)
+    }
+
+    pub(crate) fn can_reactively_fallback(&self) -> bool {
+        self.subframe_protocol_supported != Some(true)
+    }
+}
+
+/// Extracts a clean dotted numeric runtime version (e.g. `"120.0.2210.144"`),
+/// discarding channel suffixes or unexpected path text.
+pub(crate) fn sanitize_version(raw: &str) -> Option<String> {
+    let token = raw.split_whitespace().next()?;
+    if token.is_empty()
+        || token.len() > 32
+        || !token.contains('.')
+        || !token.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || token.starts_with('.')
+        || token.ends_with('.')
+        || token.contains("..")
+    {
+        return None;
+    }
+    Some(token.to_owned())
+}
+
+pub(crate) fn major_version(version: &str) -> Option<u32> {
+    version.split('.').next()?.parse::<u32>().ok()
+}
+
+#[cfg(windows)]
+pub(crate) fn inspect(window: &tauri::WebviewWindow) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tauri::Manager;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_22;
+    use windows_core::{Interface, PWSTR};
+
+    static RECORDED: AtomicBool = AtomicBool::new(false);
+    let app = window.app_handle().clone();
+    let _ = window.with_webview(move |platform| {
+        let Ok(webview) = (unsafe { platform.controller().CoreWebView2() }) else {
+            return;
+        };
+        let supports_subframe_filter = webview.cast::<ICoreWebView2_22>().is_ok();
+        let version = {
+            let mut raw = PWSTR::null();
+            unsafe { platform.environment().BrowserVersionString(&mut raw) }
+                .ok()
+                .map(|()| webview2_com::take_pwstr(raw))
+                .as_deref()
+                .and_then(sanitize_version)
+        };
+        let status = WebViewRuntimeStatus {
+            subframe_protocol_supported: Some(supports_subframe_filter),
+            version: version.clone(),
+        };
+        if let Some(protocol) = app.try_state::<Arc<crate::body_protocol::BodyProtocol>>() {
+            protocol.set_webview_runtime(status);
+        }
+        if !supports_subframe_filter && !RECORDED.swap(true, Ordering::Relaxed) {
+            crate::diagnostics::record(
+                &app,
+                mailx_core::diagnostics::DiagnosticEvent::LegacyWebViewRuntime {
+                    major_version: version.as_deref().and_then(major_version),
+                },
+            );
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub(crate) fn inspect(_window: &tauri::WebviewWindow) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_version_keeps_only_clean_numeric_runtime_versions() {
+        assert_eq!(
+            sanitize_version("120.0.2210.144"),
+            Some("120.0.2210.144".into())
+        );
+        assert_eq!(
+            sanitize_version("120.0.2210.144 beta"),
+            Some("120.0.2210.144".into())
+        );
+        assert_eq!(major_version("120.0.2210.144"), Some(120));
+        assert_eq!(sanitize_version("C:\\Program Files\\Edge"), None);
+        assert_eq!(sanitize_version("120"), None);
+        assert_eq!(sanitize_version("120..1"), None);
+        assert_eq!(sanitize_version(""), None);
+    }
+}

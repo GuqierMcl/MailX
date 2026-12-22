@@ -424,6 +424,10 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     bodyImagePreview: vi.fn<NonNullable<MailxClient['bodyImagePreview']>>().mockResolvedValue(
       new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer,
     ),
+    hydrateBodyImage: vi.fn<NonNullable<MailxClient['hydrateBodyImage']>>().mockResolvedValue({
+      mimeType: 'image/png',
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    }),
     copyBodyImage: vi.fn<NonNullable<MailxClient['copyBodyImage']>>().mockResolvedValue(undefined),
     saveBodyImage: vi.fn<NonNullable<MailxClient['saveBodyImage']>>().mockResolvedValue({
       status: 'saved',
@@ -502,6 +506,12 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     prepareBody: vi.fn<MailxClient['prepareBody']>().mockResolvedValue({ documentToken: 'test-document' }),
     releaseBody: vi.fn<MailxClient['releaseBody']>().mockResolvedValue(undefined),
     bodyDelivered: vi.fn<MailxClient['bodyDelivered']>().mockResolvedValue(true),
+    bodySubresourceStatus: vi.fn<NonNullable<MailxClient['bodySubresourceStatus']>>().mockResolvedValue({
+      boundImageSlots: 0,
+      subresourceHits: 0,
+      hydrateImages: false,
+      reactiveFallbackAllowed: false,
+    }),
     imageStatus: vi.fn<MailxClient['imageStatus']>().mockResolvedValue([]),
     retryImages: vi.fn<MailxClient['retryImages']>().mockResolvedValue({ documentToken: 'retry-document' }),
     bodyLinks: vi.fn<MailxClient['bodyLinks']>().mockImplementation(async (_id, documentToken) => ({ documentToken, links: [] })),
