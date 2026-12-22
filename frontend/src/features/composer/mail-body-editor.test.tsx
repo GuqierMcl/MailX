@@ -516,9 +516,11 @@ describe('MailBodyEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: '代码块' }))
     expect(onChange).toHaveBeenLastCalledWith('<p>run test</p>')
 
-    // Horizontal rule insertion.
+    // Divider menu: the default choice inserts a plain full-width rule.
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: '整行分隔线' }))
     expect(body.querySelector('hr')).not.toBeNull()
+    expect(body.querySelector('hr')?.getAttribute('data-rule-width')).toBeNull()
 
     // Tab outside a list never traps keyboard navigation; inside a list it nests and Shift+Tab lifts.
     // On an unindented plain paragraph, Increase indent is enabled (for block indent) while Decrease indent stays disabled.
@@ -653,6 +655,31 @@ describe('MailBodyEditor', () => {
     })
     await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
     expect(editor.getHTML()).toBe('<p>Styled</p>')
+  })
+
+  it('inserts a short light-blue divider and switches an existing rule between styles', async () => {
+    renderEditor('<p>Hello</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    act(() => editor.commands.setTextSelection(3))
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: '短分隔线（浅蓝）' }))
+    const rule = body.querySelector('hr')!
+    // The line's own length and colour are applied through the CSSOM, not a style attribute.
+    expect(rule.style.width).toBe('210px')
+    expect(rule.style.borderTopColor).toBe('rgb(181, 196, 223)')
+    expect(rule.style.borderTopWidth).toBe('1px')
+    expect(editor.getHTML()).toContain('<hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px">')
+
+    let rulePos = -1
+    editor.state.doc.descendants((node, pos) => { if (node.type.name === 'horizontalRule') rulePos = pos })
+    act(() => { editor.commands.setNodeSelection(rulePos) })
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    expect(await screen.findByRole('menuitemradio', { name: '短分隔线（浅蓝）' })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '整行分隔线' }))
+    expect(editor.getHTML()).not.toContain('data-rule-color')
+    expect(body.querySelector('hr')?.style.width).toBe('')
   })
 
 })

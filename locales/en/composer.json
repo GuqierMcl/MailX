@@ -165,6 +165,8 @@
     "inlineCode": "Inline code",
     "codeBlock": "Code block",
     "horizontalRule": "Divider",
+    "dividerFull": "Full-width divider",
+    "dividerShortBlue": "Short divider (light blue)",
     "indent": "Increase indent",
     "outdent": "Decrease indent",
     "firstIndent": "First-line indent",

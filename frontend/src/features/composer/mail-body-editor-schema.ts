@@ -1,5 +1,5 @@
 import { t } from '@/i18n'
-import { canInsertNode, generateHTML, isNodeSelection, mergeAttributes, Node, type EditorOptions } from '@tiptap/core'
+import { canInsertNode, generateHTML, isNodeSelection, mergeAttributes, Node, type CommandProps, type EditorOptions } from '@tiptap/core'
 import HardBreak from '@tiptap/extension-hard-break'
 import Link from '@tiptap/extension-link'
 import { Markdown } from '@tiptap/markdown'
@@ -27,6 +27,23 @@ export function allowedMailLink(value: string): boolean {
     return url.protocol === 'mailto:' ? url.pathname.length > 0 : url.hostname.length > 0
   } catch {
     return false
+  }
+}
+
+/** Controlled styling of a horizontal rule: a short signature line, a coloured rule and so on. */
+export type MailDividerAttrs = {
+  color?: string | null
+  width?: string | null
+  height?: string | null
+  align?: 'center' | 'right' | null
+}
+
+declare module '@tiptap/core' {
+  interface Commands<ReturnType> {
+    mailDivider: {
+      /** Inserts a horizontal rule with the given controlled length, colour, thickness and alignment. */
+      insertMailDivider: (attrs?: MailDividerAttrs) => ReturnType
+    }
   }
 }
 
@@ -110,37 +127,40 @@ const MailHorizontalRule = Node.create({
     }
   },
   addCommands() {
-    return {
-      setHorizontalRule: () => ({ chain, state }) => {
-        if (!canInsertNode(state, state.schema.nodes[this.name])) return false
-        const { selection } = state
-        const { $to: $originTo } = selection
-        const currentChain = chain()
-        if (isNodeSelection(selection)) currentChain.insertContentAt($originTo.pos, { type: this.name })
-        else currentChain.insertContent({ type: this.name })
-        return currentChain
-          .command(({ state: chainState, tr, dispatch }) => {
-            if (dispatch) {
-              const { $to } = tr.selection
-              const posAfter = $to.end()
-              if ($to.nodeAfter) {
-                if ($to.nodeAfter.isTextblock) tr.setSelection(TextSelection.create(tr.doc, $to.pos + 1))
-                else if ($to.nodeAfter.isBlock) tr.setSelection(NodeSelection.create(tr.doc, $to.pos))
-                else tr.setSelection(TextSelection.create(tr.doc, $to.pos))
-              } else {
-                const nodeType = chainState.schema.nodes.paragraph ?? $to.parent.type.contentMatch.defaultType
-                const appended = nodeType?.create()
-                if (appended) {
-                  tr.insert(posAfter, appended)
-                  tr.setSelection(TextSelection.create(tr.doc, posAfter + 1))
-                }
+    const insertRule = (attrs?: MailDividerAttrs) => ({ chain, state }: CommandProps) => {
+      if (!canInsertNode(state, state.schema.nodes[this.name])) return false
+      const { selection } = state
+      const { $to: $originTo } = selection
+      const rule = { type: this.name, attrs: attrs ?? {} }
+      const currentChain = chain()
+      if (isNodeSelection(selection)) currentChain.insertContentAt($originTo.pos, rule)
+      else currentChain.insertContent(rule)
+      return currentChain
+        .command(({ state: chainState, tr, dispatch }) => {
+          if (dispatch) {
+            const { $to } = tr.selection
+            const posAfter = $to.end()
+            if ($to.nodeAfter) {
+              if ($to.nodeAfter.isTextblock) tr.setSelection(TextSelection.create(tr.doc, $to.pos + 1))
+              else if ($to.nodeAfter.isBlock) tr.setSelection(NodeSelection.create(tr.doc, $to.pos))
+              else tr.setSelection(TextSelection.create(tr.doc, $to.pos))
+            } else {
+              const nodeType = chainState.schema.nodes.paragraph ?? $to.parent.type.contentMatch.defaultType
+              const appended = nodeType?.create()
+              if (appended) {
+                tr.insert(posAfter, appended)
+                tr.setSelection(TextSelection.create(tr.doc, posAfter + 1))
               }
-              tr.scrollIntoView()
             }
-            return true
-          })
-          .run()
-      },
+            tr.scrollIntoView()
+          }
+          return true
+        })
+        .run()
+    }
+    return {
+      setHorizontalRule: () => insertRule(),
+      insertMailDivider: insertRule,
     }
   },
 })

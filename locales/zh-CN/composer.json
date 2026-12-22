@@ -161,6 +161,8 @@
     "inlineCode": "行内代码",
     "codeBlock": "代码块",
     "horizontalRule": "分隔线",
+    "dividerFull": "整行分隔线",
+    "dividerShortBlue": "短分隔线（浅蓝）",
     "indent": "增加缩进",
     "outdent": "减少缩进",
     "firstIndent": "首行缩进",
