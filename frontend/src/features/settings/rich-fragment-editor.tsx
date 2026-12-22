@@ -8,8 +8,9 @@ import { errorText } from '@/i18n/errors'
 import { IconButton } from '@/components/icon-button'
 import type { DraftAttachmentSummary, StagedSignatureImage } from '@/generated/accounts'
 import { InlineImageController } from '@/features/composer/inline-image'
-import { mailEditorOptions } from '@/features/composer/mail-body-editor-schema'
+import { mailEditorOptions, shouldPreferHtmlPaste } from '@/features/composer/mail-body-editor-schema'
 import { MailFormatToolbar, type MailFormatToolbarHandle } from '@/features/composer/mail-format-toolbar'
+import { TableControlsBoundary, TableInteractiveLayer } from '@/features/composer/mail-table-controls'
 import '@/features/composer/mail-body-editor.css'
 import type { ActiveVariable, VariableHost } from '@/features/composer/template-variable-node'
 import { VariableMenu, VariablePopover } from '@/features/composer/variable-ui'
@@ -58,6 +59,7 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
   const [images] = useState(() => new InlineImageController())
   const [activeVariable, setActiveVariable] = useState<ActiveVariable | null>(null)
   const [variableMenu, setVariableMenu] = useState<{ anchor: Element | { getBoundingClientRect: () => DOMRect } } | null>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
   const toolbarRef = useRef<MailFormatToolbarHandle>(null)
   // Handed to the editor once; its handlers read the latest state setters.
   const [variableHost] = useState<VariableHost | null>(() => (variables ? {
@@ -82,7 +84,7 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
   // transformPastedHTML: filterClipboardHtml — must come from the composer's options. A plain
   // override here would let pasted or dragged markup (including a source signature block) reach
   // the schema unfiltered and be rebuilt from its own HTML.
-  const baseOptions = mailEditorOptions(images, variableHost)
+  const baseOptions = mailEditorOptions(images, variableHost, { tables: variables })
   const editor = useEditor({
     ...baseOptions,
     content: initialHtml || '<p></p>',
@@ -97,6 +99,7 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
       handlePaste(_view, event) {
         const files = Array.from(event.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
         if (files.length === 0) return false
+        if (shouldPreferHtmlPaste(event.clipboardData)) return false
         event.preventDefault()
         pasteRef.current(files)
         return true
@@ -181,7 +184,7 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
   }
 
   return (
-    <div className="mail-fragment-editor rounded-lg border border-input bg-background focus-within:ring-2 focus-within:ring-ring/30">
+    <div ref={rootRef} className="mail-fragment-editor rounded-lg border border-input bg-background focus-within:ring-2 focus-within:ring-ring/30">
       <MailFormatToolbar
         editor={editor}
         preset={variables ? 'template' : 'signature'}
@@ -207,6 +210,15 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
         )}
       />
       <EditorContent editor={editor} />
+      {variables && (
+        <TableControlsBoundary>
+          <TableInteractiveLayer
+            editor={editor}
+            containerRef={rootRef}
+            onOpenLink={() => toolbarRef.current?.openLink()}
+          />
+        </TableControlsBoundary>
+      )}
       {variables && (
         <>
           <VariableMenu

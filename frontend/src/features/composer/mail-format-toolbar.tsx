@@ -7,7 +7,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowDown01Icon, CodeIcon, Image01Icon, LeftToRightListBulletIcon, LeftToRightListNumberIcon,
   Link01Icon, ListIndentDecreaseIcon, ListIndentIncreaseIcon, MinusSignIcon, MoreHorizontalIcon,
-  PaintBoardIcon, QuoteDownIcon, RedoIcon, SourceCodeIcon, TextAlignCenterIcon, TextAlignLeftIcon,
+  PaintBoardIcon, QuoteDownIcon, RedoIcon, SourceCodeIcon, Table01Icon, TextAlignCenterIcon, TextAlignLeftIcon,
   TextAlignRightIcon, TextBoldIcon, TextClearIcon, TextColorIcon, TextIndentIcon, TextItalicIcon,
   TextStrikethroughIcon, TextUnderlineIcon, Tick02Icon, UndoIcon,
 } from '@hugeicons/core-free-icons'
@@ -21,6 +21,7 @@ import {
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
 import { selectionMarkState } from './mail-body-format-extensions'
+import { TableGridPicker, TableToolbarMenu } from './mail-table-controls'
 
 export type ToolbarPreset = 'full' | 'template' | 'signature'
 
@@ -46,6 +47,7 @@ type MailFormatToolbarProps = {
 type SelectionRange = { from: number; to: number }
 type LinkPopup = SelectionRange & { href: string }
 type FormatPopup = SelectionRange & { kind: 'paragraph' | 'font' | 'size' | 'color' | 'highlight' }
+type TablePopup = SelectionRange & { mode: 'insert' | 'edit' }
 
 const alignActions = [
   { value: 'left', get label() { return t('composer:toolbar.alignLeft') }, icon: TextAlignLeftIcon },
@@ -90,11 +92,15 @@ const codeActions: FormatAction[] = [
 const clearAction: FormatAction = {
   get label() { return t('composer:toolbar.clearFormatting') },
   icon: TextClearIcon,
-  execute: (editor) => editor.chain().unsetAllMarks().command(({ tr }) => {
-    // unsetAllMarks only affects a range; an empty caret needs explicit clearing.
-    if (tr.selection.empty) tr.setStoredMarks([])
-    return true
-  }).unsetMailTextAlign().unsetMailIndent().unsetMailFirstIndent().run(),
+  execute: (editor) => {
+    const chain = editor.chain().unsetAllMarks().command(({ tr }) => {
+      // unsetAllMarks only affects a range; an empty caret needs explicit clearing.
+      if (tr.selection.empty) tr.setStoredMarks([])
+      return true
+    }).unsetMailTextAlign().unsetMailIndent().unsetMailFirstIndent()
+    if (editor.isActive('table')) chain.setMailCellBackground(null)
+    chain.run()
+  },
 }
 
 function popupButtons(container: HTMLElement) {
@@ -123,11 +129,13 @@ export function MailFormatToolbar({
   const showBlocks = preset !== 'signature'
   const showParagraph = preset !== 'signature'
   const showHighlight = preset !== 'signature'
+  const showTable = preset !== 'signature'
 
   const [linkPopup, setLinkPopup] = useState<LinkPopup | null>(null)
   const [linkError, setLinkError] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [formatPopup, setFormatPopup] = useState<FormatPopup | null>(null)
+  const [tablePopup, setTablePopup] = useState<TablePopup | null>(null)
   const toolbarEl = useRef<HTMLDivElement>(null)
   const leadingSlotEl = useRef<HTMLDivElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
@@ -141,6 +149,7 @@ export function MailFormatToolbar({
     setLinkPopup(null)
     setMoreOpen(false)
     setFormatPopup(null)
+    setTablePopup(null)
   }
 
   const state = useEditorState({
@@ -153,6 +162,8 @@ export function MailFormatToolbar({
           .filter((action) => action.mark && current.isActive(action.mark))
           .map((action) => action.mark),
         link: current.isActive('link'),
+        inTable: showTable && current.isActive('table'),
+        canInsertTable: showTable && typeof current.can().insertMailTable === 'function' ? current.can().insertMailTable() : false,
         heading: ([1, 2, 3] as const).find((level) => current.isActive('heading', { level })) ?? 0,
         align: current.isActive({ textAlign: 'center' }) ? 'center' : current.isActive({ textAlign: 'right' }) ? 'right' : 'left',
         color: selectionMarkState(current, 'mailColor', 'color'),
@@ -187,6 +198,7 @@ export function MailFormatToolbar({
       setLinkPopup(null)
       setMoreOpen(false)
       setFormatPopup(null)
+      setTablePopup(null)
     }
   }
 
@@ -198,7 +210,18 @@ export function MailFormatToolbar({
     setLinkError(false)
     setMoreOpen(false)
     setFormatPopup(null)
+    setTablePopup(null)
     setLinkPopup({ from, to, href: String(editor.getAttributes('link').href ?? '') })
+  }
+
+  function openTable() {
+    if (!editor || !editor.isEditable) return
+    const { from, to } = editor.state.selection
+    const mode: TablePopup['mode'] = editor.isActive('table') ? 'edit' : 'insert'
+    setLinkPopup(null)
+    setMoreOpen(false)
+    setFormatPopup(null)
+    setTablePopup(tablePopup !== null ? null : { from, to, mode })
   }
 
   useImperativeHandle(toolbarRef, () => ({
@@ -206,7 +229,7 @@ export function MailFormatToolbar({
     hasPopup: () => Boolean(popup.current),
   }))
 
-  const hasPopup = !readOnly && (linkPopup !== null || formatPopup !== null || moreOpen)
+  const hasPopup = !readOnly && (linkPopup !== null || formatPopup !== null || tablePopup !== null || moreOpen)
   useLayoutEffect(() => {
     if (!hasPopup) return
     const outside = (event: PointerEvent) => {
@@ -218,6 +241,7 @@ export function MailFormatToolbar({
         setLinkPopup(null)
         setMoreOpen(false)
         setFormatPopup(null)
+        setTablePopup(null)
       }
     }
     document.addEventListener('pointerdown', outside)
@@ -226,11 +250,13 @@ export function MailFormatToolbar({
 
   useEffect(() => {
     if (linkPopup && !readOnly) linkInput.current?.focus()
-    else if (!readOnly && popup.current && (moreOpen || formatPopup)) {
+    else if (!readOnly && popup.current && (moreOpen || formatPopup || tablePopup)) {
       const buttons = popupButtons(popup.current)
-      ;(buttons.find((button) => button.getAttribute('aria-checked') === 'true') ?? buttons[0])?.focus()
+      ;(buttons.find((button) => button.getAttribute('aria-checked') === 'true')
+        ?? buttons.find((button) => button.getAttribute('role') === 'gridcell' && button.getAttribute('tabindex') === '0')
+        ?? buttons[0])?.focus()
     }
-  }, [linkPopup, moreOpen, formatPopup, readOnly])
+  }, [linkPopup, moreOpen, formatPopup, tablePopup, readOnly])
 
   function closePopup() {
     dismissPopups()
@@ -242,6 +268,7 @@ export function MailFormatToolbar({
     const { from, to } = editor.state.selection
     setLinkPopup(null)
     setMoreOpen(false)
+    setTablePopup(null)
     setFormatPopup(formatPopup?.kind === kind ? null : { kind, from, to })
   }
 
@@ -553,6 +580,21 @@ export function MailFormatToolbar({
               <HugeiconsIcon icon={Image01Icon} strokeWidth={1.8} aria-hidden="true" />
             </IconButton>
           )}
+          {showTable && (
+            <IconButton
+              label={state?.inTable ? t('composer:table.menu') : t('composer:table.insert')}
+              size="icon-sm"
+              disabled={readOnly || !editor || (!state?.inTable && !state?.canInsertTable)}
+              aria-pressed={state?.inTable ?? false}
+              aria-haspopup="menu"
+              aria-expanded={tablePopup !== null}
+              className="mail-format-button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={openTable}
+            >
+              <HugeiconsIcon icon={Table01Icon} strokeWidth={1.8} aria-hidden="true" />
+            </IconButton>
+          )}
           {extraInsertTools && (
             <div className="mail-format-group" onPointerDownCapture={dismissPopups}>
               {extraInsertTools}
@@ -571,7 +613,7 @@ export function MailFormatToolbar({
         <div className="mail-format-group mail-format-secondary">{historyButtons()}</div>
         <div className="mail-format-more">
           <IconButton label={t('composer:toolbar.more')} size="icon-sm" disabled={readOnly || !editor} aria-haspopup="menu" aria-expanded={moreOpen}
-            onMouseDown={(event) => event.preventDefault()} onClick={() => { setLinkPopup(null); setFormatPopup(null); setMoreOpen(!moreOpen) }}>
+            onMouseDown={(event) => event.preventDefault()} onClick={() => { setLinkPopup(null); setFormatPopup(null); setTablePopup(null); setMoreOpen(!moreOpen) }}>
             <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.8} aria-hidden="true" />
           </IconButton>
         </div>
@@ -611,6 +653,29 @@ export function MailFormatToolbar({
             {showBlocks && indentButtons(true)}
             {actionButton(clearAction, true)}
           </div>
+        </div>
+      )}
+      {!readOnly && tablePopup && editor && (
+        <div
+          ref={popup}
+          role={tablePopup.mode === 'insert' ? 'dialog' : 'menu'}
+          aria-label={tablePopup.mode === 'insert' ? t('composer:table.insert') : t('composer:table.menu')}
+          className="mail-editor-popup mail-table-popup"
+          onKeyDownCapture={tablePopup.mode === 'edit' ? (event) => menuKeyDown(event) : undefined}
+        >
+          {tablePopup.mode === 'insert' ? (
+            <TableGridPicker
+              onClose={closePopup}
+              onPick={(rows, cols) => {
+                if (editor.isEditable) {
+                  editor.chain().focus().insertMailTable({ rows, cols, withHeaderRow: true }).run()
+                }
+                dismissPopups()
+              }}
+            />
+          ) : (
+            <TableToolbarMenu editor={editor} onClose={closePopup} />
+          )}
         </div>
       )}
       {!readOnly && formatPopup && (

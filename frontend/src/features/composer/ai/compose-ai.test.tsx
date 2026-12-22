@@ -370,6 +370,29 @@ describe('writing help', () => {
     }
   })
 
+  it('keeps GFM Markdown tables intact through normalizeParagraphs, answerHtml, and rangeMarkdown', async () => {
+    const { Editor } = await import('@tiptap/core')
+    const { mailEditorOptions } = await import('../mail-body-editor-schema')
+    const { answerHtml, answerText, normalizeParagraphs, rangeMarkdown } = await import('./compose-ai')
+    const md = '本周进度如下：\n| 模块 | 进度 |\n| :--- | ---: |\n| 编辑器 | 完成 |\n| 测试 | 进行中 |\n以上。'
+    expect(normalizeParagraphs(md)).toContain('| 模块 | 进度 |\n| :--- | ---: |\n| 编辑器 | 完成 |\n| 测试 | 进行中 |')
+    const editor = new Editor({ ...mailEditorOptions(), content: '<p></p>' })
+    try {
+      const html = answerHtml(editor, md)
+      expect(html).toContain('<table><tbody><tr><th><p>模块</p></th><th><p data-align="right">进度</p></th></tr>')
+      expect(html).toContain('<td><p>编辑器</p></td><td><p data-align="right">完成</p></td>')
+      expect(answerText(editor, md)).toContain('模块 进度\n编辑器 完成\n测试 进行中')
+
+      editor.commands.setContent(html)
+      const serialized = rangeMarkdown(editor, { from: 0, to: editor.state.doc.content.size })
+      expect(serialized).toContain('| 模块 | 进度 |')
+      expect(serialized).toContain('| --- | ---: |')
+      expect(serialized).toContain('| 编辑器 | 完成 |')
+    } finally {
+      editor.destroy()
+    }
+  })
+
   it('offers opening AI settings quietly when writing help fails with a key or context error', async () => {
     const onOpenSettings = vi.fn()
     const { emit } = await setup({ bodyHtml: '<p>正文草稿</p>', onOpenSettings })

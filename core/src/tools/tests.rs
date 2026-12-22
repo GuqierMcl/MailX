@@ -977,6 +977,55 @@ async fn create_draft_records_the_origin_of_each_principal_and_never_sends() {
     assert_eq!(out["subject"], "Hello");
     assert!(!draft.body_html.contains("script"));
 
+    // Issue #611: MCP draft_create / draft_read / draft_update preserve HTML tables.
+    let table_out = f
+        .call(
+            &mcp(),
+            "draft_create",
+            draft_input(json!({
+                "subject": "周报",
+                "bodyHtml": "<table><thead><tr><th>姓名</th><th>工作内容</th></tr></thead><tbody><tr><td>张三</td><td>完成巡检</td></tr></tbody></table>",
+            })),
+        )
+        .unwrap();
+    let table_id = table_out["draftId"].as_str().unwrap();
+    let read = f
+        .call(&mcp(), "draft_read", json!({ "draftId": table_id }))
+        .unwrap();
+    assert_eq!(
+        read["bodyHtml"].as_str().unwrap(),
+        "<table><tbody><tr><th><p>姓名</p></th><th><p>工作内容</p></th></tr><tr><td><p>张三</p></td><td><p>完成巡检</p></td></tr></tbody></table>"
+    );
+    assert_eq!(
+        read["bodyText"].as_str().unwrap(),
+        "姓名 工作内容\n张三 完成巡检"
+    );
+    let updated = f
+        .call(
+            &mcp(),
+            "draft_update",
+            json!({
+                "draftId": table_id,
+                "expectedRevision": read["revision"],
+                "bodyHtml": "<table><tr><th>姓名</th><th colspan=\"2\">进度</th></tr><tr><td>李四</td><td>已上线</td><td>正常</td></tr></table>",
+            }),
+        )
+        .unwrap();
+    assert!(updated["revision"].as_u64().unwrap() > read["revision"].as_u64().unwrap());
+    let read_after = f
+        .call(&mcp(), "draft_read", json!({ "draftId": table_id }))
+        .unwrap();
+    assert!(
+        read_after["bodyHtml"]
+            .as_str()
+            .unwrap()
+            .contains("colspan=\"2\"")
+    );
+    assert_eq!(
+        read_after["bodyText"].as_str().unwrap(),
+        "姓名 进度\n李四 已上线 正常"
+    );
+
     let out = f
         .call(&agent(), "draft_create", draft_input(json!({})))
         .unwrap();

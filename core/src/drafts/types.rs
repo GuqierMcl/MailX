@@ -1,6 +1,8 @@
 //! Draft wire contract. Drafts are local only; nothing here reaches a server.
 use super::attachments::DraftAttachmentSummary;
-use super::body::{body_text_without_signature, referenced_cids_outside_signature};
+use super::body::{
+    body_text_without_signature, referenced_cids_outside_signature, table_cells_outside_signature,
+};
 use super::signatures::DraftSignatureSelection;
 use super::templates::DraftTemplateSelection;
 use crate::mail::MailAddress;
@@ -239,6 +241,7 @@ impl Draft {
             return false;
         }
         referenced_cids_outside_signature(&self.body_html).is_empty()
+            && table_cells_outside_signature(&self.body_html) == 0
     }
 }
 
