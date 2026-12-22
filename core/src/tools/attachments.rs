@@ -177,7 +177,7 @@ pub(super) fn register(tools: &mut Tools) {
     // `Action::FilesRead` so hosted `mailx-server` callers can still add via `contentBase64`
     // or remove attachments without local filesystem access.
     .requires(&[Action::DraftWrite])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(edit, edit_attachments);
 
@@ -193,7 +193,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(read_attachment, mail_read_attachment);
 }

@@ -17,6 +17,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { AiConsentDialog } from '@/features/ai/ai-consent-dialog'
+import { cardErrorNeedsSettings } from '@/features/ai/ai-error-action'
 import { AiMark } from '@/features/ai/ai-mark'
 import { useAssistantRun, type RunApi } from '@/features/ai/use-assistant-run'
 import { useDocumentVisible } from '@/features/ai/use-document-visible'
@@ -60,6 +61,8 @@ export type ComposeAiProps = {
   toolbarSlot: HTMLElement | null
   /** Opens the assistant's island about this draft; the main window's inline composer only. */
   onAskAi?: () => void
+  /** Opens the AI settings pane when an error requires changing model, key, or provider settings. */
+  onOpenSettings?: () => void
 }
 
 /**
@@ -69,7 +72,7 @@ export type ComposeAiProps = {
  * after. Editing the source meanwhile drops the card. A reply's quote, a forward's original and
  * inline images are never sent or changed.
  */
-export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot, onAskAi }: ComposeAiProps) {
+export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot, onAskAi, onOpenSettings }: ComposeAiProps) {
   useTranslation('composer')
   const revision = useSettings(client).data?.revision ?? 0
   const availability = useQuery({
@@ -424,6 +427,7 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
         onClose={() => close()}
         onConsent={() => setConsenting(true)}
         onAskAi={onAskAi}
+        onOpenSettings={onOpenSettings}
         onOpenLink={(url) => { void client.openExternalLink(url).catch(() => undefined) }}
         service={availability.data?.service ?? ''}
       />,
@@ -451,13 +455,14 @@ type CardProps = {
   onClose: () => void
   onConsent: () => void
   onAskAi?: () => void
+  onOpenSettings?: () => void
   /** Opens a link the answer carries, as the editor does. */
   onOpenLink: (url: string) => void
   /** The AI connection's name, for the consent line. */
   service: string
 }
 
-function ComposeAiCard({ cardRef, job, blocked, run, answer, versions, shown, editor, onShow, onSubmit, onRetry, onTake, onClose, onConsent, onAskAi, onOpenLink, service }: CardProps) {
+function ComposeAiCard({ cardRef, job, blocked, run, answer, versions, shown, editor, onShow, onSubmit, onRetry, onTake, onClose, onConsent, onAskAi, onOpenSettings, onOpenLink, service }: CardProps) {
   useTranslation('composer')
   const reduced = usePrefersReducedMotion()
   const visible = useDocumentVisible()
@@ -536,7 +541,7 @@ function ComposeAiCard({ cardRef, job, blocked, run, answer, versions, shown, ed
       </form>
     )
   } else if (consent) body = <p>{t('composer:ai.consent', { service })}</p>
-  else if (failed) body = <p>{t('composer:ai.failed')} · {errorText({ code: failed })}</p>
+  else if (failed) body = <p role="alert" className="text-muted-foreground">{t('composer:ai.failed')} · {errorText({ code: failed })}</p>
   else if (stopped) body = <p className="text-muted-foreground">{t('composer:ai.stopped')}</p>
   else if (working && !run.text.trim()) body = <p className="text-muted-foreground">{t('composer:ai.working')}</p>
   else if (working) body = <AnswerPreview editor={editor} text={run.text} onOpenLink={onOpenLink} />
@@ -575,7 +580,12 @@ function ComposeAiCard({ cardRef, job, blocked, run, answer, versions, shown, ed
             {done && (changes > 0 || !proofread) && <Button size="sm" className="h-7" onClick={() => onTake('replace')}>{job?.replace ? t('composer:ai.accept') : t('composer:ai.insert')} <kbd className="ml-1 text-[10px] opacity-70">↵</kbd></Button>}
             {done && !proofread && job?.replace && <Button size="sm" variant="outline" className="h-7" onClick={() => onTake('below')}>{t('composer:ai.insertBelow')}</Button>}
             {consent && <Button size="sm" className="h-7" onClick={onConsent}>{t('composer:ai.allow')}</Button>}
-            {(done || failed || stopped) && <Button size="sm" variant="outline" className="h-7" onClick={onRetry}>{done ? t('composer:ai.again') : t('composer:ai.retry')}</Button>}
+            {failed && cardErrorNeedsSettings(failed) && onOpenSettings && (
+              <Button size="sm" variant="outline" className="h-7" onClick={onOpenSettings}>{t('ai:chat.openSettings')}</Button>
+            )}
+            {(done || stopped || (failed && (!cardErrorNeedsSettings(failed) || !onOpenSettings))) && (
+              <Button size="sm" variant="outline" className="h-7" onClick={onRetry}>{done ? t('composer:ai.again') : t('composer:ai.retry')}</Button>
+            )}
             {working && <Button size="sm" variant="outline" className="h-7" onClick={run.cancel}>{t('composer:ai.stop')} <kbd className="ml-1 text-[10px] opacity-70">Esc</kbd></Button>}
             {!working && <Button size="sm" variant="ghost" className="h-7" onClick={onClose}>{blocked ? t('composer:ai.dismiss') : t('composer:ai.discard')} <kbd className="ml-1 text-[10px] opacity-70">Esc</kbd></Button>}
             {done && onAskAi && <Button size="sm" variant="ghost" className="h-7 text-muted-foreground" onClick={onAskAi}>{t('composer:ai.ask')}</Button>}

@@ -3,15 +3,18 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowDown01Icon, RefreshIcon, StopIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
+import { errorText } from '@/i18n/errors'
 import type { Account, Folder } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { AiConsentDialog } from '@/features/ai/ai-consent-dialog'
+import { cardErrorNeedsSettings } from '@/features/ai/ai-error-action'
 import { AiGeneratedMark, AiMark } from '@/features/ai/ai-mark'
 import { AiWorkingLine } from '@/features/ai/ai-working'
 import { ChatEnvContext, type ChatEnv } from '@/features/ai/chat-env'
 import { Markdown } from '@/features/ai/markdown-view'
+import { requestSettings } from '@/features/settings/settings-requests'
 import type { Mailbox } from '@/features/mail/mailbox'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -124,10 +127,18 @@ function NowBriefingPanel({
           </div>
         ) : run.failed ? (
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span className="min-w-0 flex-1">{t('now:briefingFailed')}</span>
-            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs text-foreground" onClick={run.refresh}>
-              {t('now:retry')}
-            </Button>
+            <span role="alert" className="min-w-0 flex-1 select-text">
+              {t('now:briefingFailed')}{run.error ? ` · ${errorText({ code: run.error })}` : ''}
+            </span>
+            {cardErrorNeedsSettings(run.error) ? (
+              <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs text-foreground" onClick={() => requestSettings({ section: 'ai' })}>
+                {t('ai:chat.openSettings')}
+              </Button>
+            ) : (
+              <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs text-foreground" onClick={run.refresh}>
+                {t('now:retry')}
+              </Button>
+            )}
           </div>
         ) : run.canceled && !run.text ? (
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

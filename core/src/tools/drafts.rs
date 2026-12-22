@@ -232,7 +232,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::WRITES_LOCAL,
     )
     .requires(&[Action::DraftCreate])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(spec, draft_create);
 
@@ -249,7 +249,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::WRITES_LOCAL,
     )
     .requires(&[Action::DraftCreate, Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(reply, draft_reply);
 
@@ -263,7 +263,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(list, draft_list);
 
@@ -277,7 +277,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(read, draft_read);
 
@@ -293,7 +293,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::WRITES_LOCAL,
     )
     .requires(&[Action::DraftWrite])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(update, draft_update);
 
@@ -307,7 +307,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::DESTROYS_LOCAL,
     )
     .requires(&[Action::DraftWrite])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(delete, draft_delete);
 
@@ -319,7 +319,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(list_sigs, signatures_list);
 
@@ -333,7 +333,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(list_templates, templates_list);
 }

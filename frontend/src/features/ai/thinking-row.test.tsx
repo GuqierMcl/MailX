@@ -134,7 +134,7 @@ describe('thinking in a reply', () => {
       turns: [
         { role: 'user', text: '查一下', at: '2030-01-01T00:00:00Z' },
         {
-          role: 'assistant', text: '先看看。结果如下。', state: 'completed', finishedReason: 'stop', error: null, at: '2030-01-01T00:00:00Z', confirmations: [],
+          role: 'assistant', text: '先看看。结果如下。', state: 'completed', finishedReason: 'stop', error: null, compacted: false, at: '2030-01-01T00:00:00Z', confirmations: [],
           tools: [{ callId: 'a', name: 'mail_search', status: 'done', summary: { type: 'found', count: 7 }, textOffset: 4 }],
           reasoning: [
             { text: '要先搜索。', durationMs: 4200, textOffset: 0, toolsBefore: 0 },

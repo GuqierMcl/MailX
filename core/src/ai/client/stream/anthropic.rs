@@ -391,14 +391,10 @@ impl Decoder for AnthropicDecoder {
                 return Ok(true);
             }
             "error" => {
-                let kind = value
-                    .get("error")
-                    .and_then(|e| e.get("type"))
-                    .and_then(Value::as_str);
-                return Err(match kind {
-                    Some("rate_limit_error") => ErrorCode::AiRateLimited,
-                    _ => ErrorCode::AiUnavailable,
-                });
+                return Err(
+                    crate::ai::client::classify_error_payload(None, &value, true, false)
+                        .unwrap_or(ErrorCode::AiUnavailable),
+                );
             }
             // `ping` and event types added later.
             _ => {}

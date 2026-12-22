@@ -836,14 +836,28 @@ async fn read_email_pages_by_unicode_chars_across_multibyte_boundaries() {
 async fn read_email_default_and_max_chars_follow_the_policy() {
     let f = fx();
     for ctx in both() {
+        let default_chars = match ctx.principal.audience() {
+            Audience::Mcp => AudiencePolicy::DEFAULT.default_text_chars,
+            Audience::BuiltinAgent => AudiencePolicy::BUILTIN_AGENT.default_text_chars,
+        };
         let first = f.read(&ctx, 2, json!({})).unwrap();
-        assert_eq!(first["text"].as_str().unwrap().chars().count(), 8_000);
-        assert_eq!(first["nextOffset"], 8_000);
+        assert_eq!(
+            first["text"].as_str().unwrap().chars().count(),
+            default_chars
+        );
+        assert_eq!(first["nextOffset"], default_chars);
         assert_eq!(first["totalChars"], 12_000);
         let rest = f
-            .read(&ctx, 2, json!({ "offset": 8_000, "maxChars": 32_000 }))
+            .read(
+                &ctx,
+                2,
+                json!({ "offset": default_chars, "maxChars": 32_000 }),
+            )
             .unwrap();
-        assert_eq!(rest["text"].as_str().unwrap().chars().count(), 4_000);
+        assert_eq!(
+            rest["text"].as_str().unwrap().chars().count(),
+            12_000 - default_chars
+        );
         assert!(rest.get("nextOffset").is_none());
         assert_eq!(
             code(f.read(&ctx, 2, json!({ "maxChars": 32_001 }))),
