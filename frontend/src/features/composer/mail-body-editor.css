@@ -213,6 +213,7 @@
 .mail-rule-swatch { gap: 4px; }
 .mail-rule-custom { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 6px; font-size: 12px; color: var(--popover-foreground); }
 .mail-rule-custom input[type="color"] { width: 32px; height: 22px; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: transparent; cursor: pointer; }
+.mail-rule-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
 .mail-menu-typography { display: none; }
 .mail-menu-colors { display: none; }
 .mail-menu-tertiary { display: none; }

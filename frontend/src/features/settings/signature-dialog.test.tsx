@@ -147,7 +147,8 @@ describe('signature dialog dividers', () => {
 
     await userEvent.click(body)
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
-    await userEvent.click(await screen.findByRole('menuitemradio', { name: '短分隔线' }))
+    await userEvent.click(await screen.findByRole('radio', { name: '短分隔线' }))
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
     expect(body.querySelector('hr')?.style.width).toBe('210px')
 
     await userEvent.click(screen.getByRole('button', { name: '保存' }))

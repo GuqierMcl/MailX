@@ -598,9 +598,11 @@ describe('MailBodyEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: '代码块' }))
     expect(onChange).toHaveBeenLastCalledWith('<p>run test</p>')
 
-    // Divider menu: the default choice inserts a plain full-width rule.
+    // Divider dialog: pick the full-width style, then apply it.
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
-    await userEvent.click(await screen.findByRole('menuitemradio', { name: '整行分隔线' }))
+    await userEvent.click(await screen.findByRole('radio', { name: '整行分隔线' }))
+    expect(body.querySelector('hr')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
     expect(body.querySelector('hr')).not.toBeNull()
     expect(body.querySelector('hr')?.getAttribute('data-rule-width')).toBeNull()
 
@@ -744,9 +746,13 @@ describe('MailBodyEditor', () => {
     const body = await screen.findByRole('textbox', { name: '正文' })
     const editor = (body as HTMLElement & { editor: Editor }).editor
 
+    // Picking a style or colour only changes the draft; nothing is inserted until 应用.
     act(() => editor.commands.setTextSelection(3))
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
-    await userEvent.click(await screen.findByRole('menuitemradio', { name: '短分隔线' }))
+    await userEvent.click(await screen.findByRole('radio', { name: '短分隔线' }))
+    await userEvent.click(screen.getByRole('radio', { name: '浅蓝' }))
+    expect(body.querySelector('hr')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
     const rule = body.querySelector('hr')!
     // The line's own length and colour are applied through the CSSOM, not a style attribute.
     expect(rule.style.width).toBe('210px')
@@ -758,18 +764,21 @@ describe('MailBodyEditor', () => {
     editor.state.doc.descendants((node, pos) => { if (node.type.name === 'horizontalRule') rulePos = pos })
     act(() => { editor.commands.setNodeSelection(rulePos) })
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
-    expect(await screen.findByRole('menuitemradio', { name: '短分隔线' })).toHaveAttribute('aria-checked', 'true')
-    await userEvent.click(screen.getByRole('menuitemradio', { name: '整行分隔线' }))
+    expect(await screen.findByRole('radio', { name: '短分隔线' })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(screen.getByRole('radio', { name: '整行分隔线' }))
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
     expect(editor.getHTML()).toContain('data-rule-color="#b5c4df"')
     expect(editor.getHTML()).not.toContain('data-rule-width')
     expect(body.querySelector('hr')?.style.width).toBe('')
 
     // Switching to a preset colour or a custom colour updates the selected rule.
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
-    await userEvent.click(await screen.findByRole('menuitemradio', { name: '红色' }))
+    await userEvent.click(await screen.findByRole('radio', { name: '红色' }))
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
     expect(editor.getHTML()).toContain('data-rule-color="#dc2626"')
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
     fireEvent.change(await screen.findByLabelText('自定义颜色'), { target: { value: '#123456' } })
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
     expect(editor.getHTML()).toContain('data-rule-color="#123456"')
     expect(body.querySelector('hr')?.style.borderTopColor).toBe('rgb(18, 52, 86)')
   })
