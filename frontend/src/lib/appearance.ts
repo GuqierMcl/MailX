@@ -281,3 +281,13 @@ export function legacyTheme(): ThemeMode | null {
 export function clearLegacyTheme() {
   localStorage.removeItem(LEGACY_THEME_KEY)
 }
+
+export function installCrossTabAppearanceSync(): () => void {
+  if (typeof window === 'undefined') return () => undefined
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== CACHE_KEY || (event.storageArea && event.storageArea !== localStorage)) return
+    applyAppearance(cachedAppearance())
+  }
+  window.addEventListener('storage', onStorage)
+  return () => window.removeEventListener('storage', onStorage)
+}

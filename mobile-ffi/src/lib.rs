@@ -5,6 +5,8 @@
 //! handles before executing blocking or async work, and serve untrusted email
 //! HTML strictly through the isolated binary body protocol.
 
+#[cfg(target_os = "android")]
+mod android;
 mod body_protocol;
 mod commands;
 mod secrets;
@@ -173,7 +175,7 @@ fn host_slot() -> &'static Mutex<Option<MobileHost>> {
     HOST.get_or_init(|| Mutex::new(None))
 }
 
-fn clone_handles() -> Result<HostHandles, AppError> {
+pub(crate) fn clone_handles() -> Result<HostHandles, AppError> {
     let guard = host_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -212,12 +214,15 @@ fn into_raw_c_string(text: String) -> *mut c_char {
     }
 }
 
-fn api_result_json<T: Serialize>(result: Result<T, AppError>) -> *mut c_char {
+pub(crate) fn api_result_string<T: Serialize>(result: Result<T, AppError>) -> String {
     let envelope = ApiResult::from_result(result, Uuid::new_v4().to_string());
-    let json = serde_json::to_string(&envelope).unwrap_or_else(|_| {
+    serde_json::to_string(&envelope).unwrap_or_else(|_| {
         r#"{"ok":false,"error":{"code":"internal","message":"Serialization failed","field":null},"requestId":"ffi-serialize"}"#.to_owned()
-    });
-    into_raw_c_string(json)
+    })
+}
+
+fn api_result_json<T: Serialize>(result: Result<T, AppError>) -> *mut c_char {
+    into_raw_c_string(api_result_string(result))
 }
 
 unsafe fn read_c_str(ptr: *const c_char, field: &str) -> Result<String, AppError> {
@@ -265,7 +270,7 @@ pub(crate) fn build_host_status(
     })
 }
 
-fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
+pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
     if !secrets::has_callbacks() {
         return Err(AppError::new(ErrorCode::SecretStoreUnavailable));
     }
@@ -306,7 +311,7 @@ fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
         core.set_mark_read_on_archive_or_delete(snap.settings.mail.mark_read_on_archive_or_delete);
         core.set_unread_counts_main_list_only(snap.settings.mail.unread_counts_main_list_only);
         let _ = core.set_sync_window(snap.settings.mail.sync_window);
-        let _ = core.set_inbox_prefetch(snap.settings.mail.prefetch_inbox_bodies, snap.revision);
+        let _ = core.set_offline_window(snap.settings.mail.offline_window, snap.revision);
     }
 
     let status = build_host_status(&canonical_dir, &settings, &core)?;
@@ -324,14 +329,17 @@ fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
     Ok(status)
 }
 
-fn shutdown_inner() -> bool {
+pub(crate) fn shutdown_inner() -> bool {
     let mut guard = host_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.take().is_some()
 }
 
-fn invoke_inner(command: &str, payload_json: Option<&str>) -> Result<serde_json::Value, AppError> {
+pub(crate) fn invoke_inner(
+    command: &str,
+    payload_json: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
     let payload_str = payload_json
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1131,6 +1139,196 @@ mod tests {
         );
         let content = fs::read(&exported_path).unwrap();
         assert_eq!(content, b"Hello mobile attachment!");
+
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
+    fn android_secret_get_decoder_handles_absent_values_and_status_codes() {
+        use secrets::{
+            SECRET_STATUS_FAILED, SECRET_STATUS_LOCKED, SECRET_STATUS_OK,
+            SECRET_STATUS_UNAVAILABLE, decode_encoded_secret_get,
+        };
+
+        assert_eq!(decode_encoded_secret_get(None), (SECRET_STATUS_OK, None));
+        assert_eq!(
+            decode_encoded_secret_get(Some("0:")),
+            (SECRET_STATUS_OK, Some(""))
+        );
+        assert_eq!(
+            decode_encoded_secret_get(Some("0:p@ss:word:测试\nline2")),
+            (SECRET_STATUS_OK, Some("p@ss:word:测试\nline2"))
+        );
+        assert_eq!(
+            decode_encoded_secret_get(Some("1:")),
+            (SECRET_STATUS_LOCKED, None)
+        );
+        assert_eq!(
+            decode_encoded_secret_get(Some("2:")),
+            (SECRET_STATUS_UNAVAILABLE, None)
+        );
+        assert_eq!(
+            decode_encoded_secret_get(Some("3:")),
+            (SECRET_STATUS_FAILED, None)
+        );
+        assert_eq!(
+            decode_encoded_secret_get(Some("unexpected")),
+            (SECRET_STATUS_FAILED, None)
+        );
+    }
+
+    #[test]
+    fn attachments_add_files_attaches_sandboxed_file_and_blocks_internal_data_dir() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("mailx-data");
+        let picked_dir = root.path().join("picked");
+        fs::create_dir_all(&picked_dir).unwrap();
+        assert_eq!(call_init(&data_dir)["ok"], true);
+
+        let created_account = call_invoke(
+            "accounts_create",
+            Some(sample_imap_account_payload(closed_port())),
+        );
+        assert_eq!(
+            created_account["ok"], true,
+            "accounts_create failed: {created_account}"
+        );
+        let account_id = created_account["data"]["id"].as_str().unwrap().to_owned();
+
+        let created_draft = call_invoke(
+            "drafts_create",
+            Some(json!({
+                "request": {
+                    "accountId": account_id,
+                    "to": [],
+                    "cc": [],
+                    "bcc": [],
+                    "subject": "Mobile attachment test",
+                    "bodyHtml": "<p>Hello</p>",
+                    "clientMutationId": Uuid::new_v4().to_string(),
+                }
+            })),
+        );
+        assert_eq!(
+            created_draft["ok"], true,
+            "drafts_create failed: {created_draft}"
+        );
+        let draft_id = created_draft["data"]["id"].as_str().unwrap().to_owned();
+        let revision = created_draft["data"]["revision"].as_u64().unwrap();
+
+        // 1) Valid file passed as percent-encoded file:// URI with explicit display filename override.
+        let sample_file = picked_dir.join("cached uuid 01.bin");
+        fs::write(&sample_file, b"hello mobile compose attachment").unwrap();
+        let sample_slash = sample_file.to_string_lossy().replace('\\', "/");
+        let encoded_uri = format!(
+            "file://{}{}",
+            if sample_slash.starts_with('/') {
+                ""
+            } else {
+                "/"
+            },
+            sample_slash.replace(' ', "%20")
+        );
+
+        let attached = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": revision,
+                "files": [
+                    {
+                        "path": encoded_uri,
+                        "fileName": "季度 报告.txt"
+                    }
+                ]
+            })),
+        );
+        assert_eq!(
+            attached["ok"], true,
+            "attachments_add_files failed: {attached}"
+        );
+        let rev_after_add = attached["data"]["revision"].as_u64().unwrap();
+        assert!(rev_after_add > revision);
+        let attachments = attached["data"]["attachments"].as_array().unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0]["fileName"], "季度 报告.txt");
+        let attachment_id = attachments[0]["id"].as_str().unwrap().to_owned();
+
+        // 2) Reject internal data_dir files such as mailx.sqlite3.
+        let db_path = data_dir.join("mailx.sqlite3");
+        let blocked_db = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": db_path.to_string_lossy() }]
+            })),
+        );
+        assert_eq!(blocked_db["ok"], false);
+        assert_eq!(blocked_db["error"]["code"], "validation");
+
+        // 3) Reject directories, content:// URIs, and missing files.
+        let blocked_dir = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": picked_dir.to_string_lossy() }]
+            })),
+        );
+        assert_eq!(blocked_dir["ok"], false);
+        assert_eq!(blocked_dir["error"]["code"], "validation");
+
+        let blocked_scheme = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": "content://com.android.providers/document/1" }]
+            })),
+        );
+        assert_eq!(blocked_scheme["ok"], false);
+        assert_eq!(blocked_scheme["error"]["code"], "validation");
+
+        let blocked_encoded_authority = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": "file://%2Ftmp%2Fescape.txt" }]
+            })),
+        );
+        assert_eq!(blocked_encoded_authority["ok"], false);
+        assert_eq!(blocked_encoded_authority["error"]["code"], "validation");
+
+        let missing_file = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": picked_dir.join("missing.pdf").to_string_lossy() }]
+            })),
+        );
+        assert_eq!(missing_file["ok"], false);
+        assert_eq!(missing_file["error"]["code"], "storageUnavailable");
+
+        // 4) Remove attachment cleanly via shared host-rpc command.
+        let removed = call_invoke(
+            "attachments_remove",
+            Some(json!({
+                "request": {
+                    "draftId": draft_id,
+                    "attachmentId": attachment_id,
+                    "expectedRevision": rev_after_add
+                }
+            })),
+        );
+        assert_eq!(removed["ok"], true, "attachments_remove failed: {removed}");
+        assert_eq!(removed["data"]["attachments"].as_array().unwrap().len(), 0);
 
         let _ = take_json(mailx_shutdown());
     }

@@ -6,6 +6,7 @@ use ts_rs::TS;
 
 pub mod action_detect;
 pub mod action_items;
+pub mod attachment_risk;
 pub mod body_source;
 pub mod calendar;
 pub mod category;
@@ -53,6 +54,19 @@ impl FolderRole {
             Self::Junk => "junk",
             Self::Trash => "trash",
             Self::Other => "other",
+        }
+    }
+
+    pub const fn from_db_str(value: &str) -> Option<Self> {
+        match value.as_bytes() {
+            b"inbox" => Some(Self::Inbox),
+            b"sent" => Some(Self::Sent),
+            b"drafts" => Some(Self::Drafts),
+            b"archive" => Some(Self::Archive),
+            b"junk" => Some(Self::Junk),
+            b"trash" => Some(Self::Trash),
+            b"other" => Some(Self::Other),
+            _ => None,
         }
     }
 }
@@ -247,6 +261,12 @@ pub struct FolderOfflineStatus {
     pub folder_id: String,
     pub account_id: String,
     pub keep_offline: bool,
+    /// True when this folder is only participating because of the global
+    /// `offlineWindow` setting (not an explicit per-folder `keep_offline` or
+    /// one-shot download). Hidden from the sidebar folder tree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub window_only: bool,
     pub phase: FolderOfflinePhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -277,6 +297,10 @@ pub struct FolderOfflineStatus {
 pub struct OfflineDownload {
     pub account_id: String,
     pub folders: Vec<FolderOfflineStatus>,
+    /// Message IDs newly cached/pinned since the previous event for this account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub cached_email_ids: Vec<String>,
 }
 
 /// Offline storage used by one folder, listed in settings.
@@ -331,6 +355,102 @@ pub struct FolderOfflineEstimate {
     pub disk_free_bytes: Option<u64>,
     /// `false` when the folder still has unsynced remote history to backfill.
     pub history_complete: bool,
+}
+
+/// Kind of long-running folder transfer operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderTransferKind {
+    Export,
+    Backup,
+}
+
+/// Lifecycle phase of a folder `.mbox` export or backup-to-local job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderTransferPhase {
+    Preparing,
+    Downloading,
+    Writing,
+    Complete,
+    Cancelled,
+    Failed,
+}
+
+/// Progress snapshot emitted for an active folder export or local backup job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderTransferProgress {
+    pub job_id: String,
+    pub folder_id: String,
+    pub kind: FolderTransferKind,
+    pub phase: FolderTransferPhase,
+    #[ts(type = "number")]
+    pub done: u32,
+    #[ts(type = "number")]
+    pub total: u32,
+    #[ts(type = "number")]
+    pub skipped: u32,
+    #[ts(type = "number")]
+    pub bytes: u64,
+}
+
+/// Terminal state of `folders_export_mbox`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderExportStatus {
+    /// Desktop host wrote the `.mbox` file to the user-selected destination.
+    Saved,
+    /// Shared/web host ensured fetchable bodies are ready locally so the host
+    /// can stream the `.mbox` archive from its download endpoint.
+    Ready,
+    /// The user cancelled the save dialog or the running export.
+    Cancelled,
+}
+
+/// Result of exporting a local or remote folder as mboxrd.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderExportOutcome {
+    pub status: FolderExportStatus,
+    pub filename: String,
+    #[ts(type = "number")]
+    pub total_count: u32,
+    #[ts(type = "number")]
+    pub exported_count: u32,
+    #[ts(type = "number")]
+    pub skipped_count: u32,
+    #[ts(type = "number")]
+    pub bytes_written: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<OfflineFailureCount>>", optional)]
+    pub failure_reasons: Vec<OfflineFailureCount>,
+}
+
+/// Terminal state of `folders_backup_to_local`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderBackupStatus {
+    Complete,
+    Cancelled,
+}
+
+/// Result of backing up a remote folder into a newly created local folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderBackupOutcome {
+    pub status: FolderBackupStatus,
+    /// Target local folder created for this backup (`None` if cancelled before any batch committed).
+    pub target_folder: Option<Folder>,
+    #[ts(type = "number")]
+    pub total_count: u32,
+    #[ts(type = "number")]
+    pub backed_up_count: u32,
+    #[ts(type = "number")]
+    pub skipped_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<OfflineFailureCount>>", optional)]
+    pub failure_reasons: Vec<OfflineFailureCount>,
 }
 
 /// One overridable special folder role (`archive`, `sent`, `drafts`, `junk`,
@@ -490,11 +610,12 @@ pub enum PreviewState {
 }
 
 /// Controlled reasons only; server text and local paths are never persisted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum BodyFailureCode {
     TooLarge,
     Corrupt,
+    Parse,
     Stale,
     Network,
     Authentication,
@@ -519,6 +640,7 @@ impl BodyFailureCode {
         match value {
             "tooLarge" => Some(Self::TooLarge),
             "corrupt" => Some(Self::Corrupt),
+            "parse" => Some(Self::Parse),
             "stale" => Some(Self::Stale),
             "network" => Some(Self::Network),
             "authentication" => Some(Self::Authentication),
@@ -533,6 +655,7 @@ impl BodyFailureCode {
         match self {
             Self::TooLarge => "tooLarge",
             Self::Corrupt => "corrupt",
+            Self::Parse => "parse",
             Self::Stale => "stale",
             Self::Network => "network",
             Self::Authentication => "authentication",
@@ -544,7 +667,7 @@ impl BodyFailureCode {
 
     pub const fn kind(self) -> BodyFailureKind {
         match self {
-            Self::TooLarge | Self::Corrupt => BodyFailureKind::Permanent,
+            Self::TooLarge | Self::Corrupt | Self::Parse => BodyFailureKind::Permanent,
             Self::Stale => BodyFailureKind::Stale,
             Self::Network
             | Self::Authentication
@@ -661,6 +784,7 @@ impl OfflineState {
         }
         if let Some(failure) = body_failure
             && !failure.is_retryable()
+            && !matches!(failure, BodyFailureCode::Parse)
         {
             return (Self::BodyUnavailable, false);
         }
@@ -725,6 +849,12 @@ pub struct EmailSummary {
     pub received_at: String,
     pub is_read: bool,
     pub is_starred: bool,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_replied: bool,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_forwarded: bool,
     pub has_attachment: bool,
     pub body_state: BodyState,
     pub preview_state: PreviewState,
@@ -933,6 +1063,10 @@ pub struct SenderRulesSnapshot {
 pub struct ContactSuggestion {
     /// Display name: saved contact display name, group name, or newest mail display name.
     pub name: Option<String>,
+    /// UTF-16 `[start, end)` code-unit span in `name` matched by the query, when `name` matched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name_match: Option<[u32; 2]>,
     /// ASCII-lowercased address (empty for contact-group suggestions).
     pub address: String,
     /// Saved contact ID when backed by a formal contact.
@@ -1136,6 +1270,9 @@ pub struct SelectedEmail {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub tag_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_address: Option<String>,
 }
 
 /// The first messages of a list query, in list order; `truncated` says more
@@ -1207,6 +1344,31 @@ mod tests {
         assert!(!BodyFailureCode::TooLarge.is_retryable());
         assert_eq!(BodyFailureCode::Corrupt.kind(), BodyFailureKind::Permanent);
         assert!(!BodyFailureCode::Corrupt.is_retryable());
+        assert_eq!(BodyFailureCode::Parse.kind(), BodyFailureKind::Permanent);
+        assert!(!BodyFailureCode::Parse.is_retryable());
+        assert_eq!(
+            BodyFailureCode::from_db_str("parse"),
+            Some(BodyFailureCode::Parse)
+        );
+        assert_eq!(BodyFailureCode::Parse.as_db_str(), "parse");
+        assert_eq!(
+            OfflineState::derive(
+                BodyState::Failed,
+                false,
+                Some(BodyFailureCode::Parse),
+                SyncLinkState::Linked,
+            ),
+            (OfflineState::HeadersOnly, false)
+        );
+        assert_eq!(
+            OfflineState::derive(
+                BodyState::Failed,
+                false,
+                Some(BodyFailureCode::Parse),
+                SyncLinkState::Detached,
+            ),
+            (OfflineState::BodyUnavailable, false)
+        );
 
         assert_eq!(BodyFailureCode::Stale.kind(), BodyFailureKind::Stale);
         assert!(!BodyFailureCode::Stale.is_retryable());

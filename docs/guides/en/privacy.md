@@ -10,6 +10,7 @@ MailX has no mail server of its own. The desktop app stores mail and passwords o
 ## Kept on your computer
 
 - **Mail**: message lists, downloaded messages, drafts and attachments are stored locally. MailX does not encrypt these files itself, so protect your computer with a password. A POP3 mailbox downloads every message whole; whether the server keeps its copy is up to the setting you choose, and deleting the server copy leaves this device's copy in place.
+- **Attachments you open directly**: when you open a non-image attachment with the system default app on desktop, MailX writes a temporary copy inside `opened-attachments` in its own data folder (leaving your download folder untouched). Regular copies are automatically removed 30 days after the last open. Attachments from encrypted messages require confirmation first, are saved as **decrypted plaintext**, and are automatically removed after 24 hours. MailX does not encrypt these temporary files itself, so protect your computer with a password and enable disk encryption where available.
 - **Passwords and keys**: kept in the system's own password store (macOS Keychain, Windows Credential Manager or the Secret Service on Linux) and never shown again.
 - **AI chats, email summaries and translations**: stored locally.
 
@@ -19,9 +20,9 @@ Verification codes are recognized locally. Automatically copying incoming codes 
 
 | Connection | When | What is sent |
 | --- | --- | --- |
-| Your mail provider | Signing in, receiving and sending mail, and downloading recent inbox messages if enabled | Your sign-in details and your mail |
+| Your mail provider | Signing in, receiving and sending mail, downloading recent inbox messages if enabled, and connecting ahead of time when you point at a message that is not downloaded yet or read a message (sign-in only, no mail is downloaded) | Your sign-in details and your mail |
 | Microsoft sign-in and mail service | Adding an Outlook or Microsoft 365 account, staying signed in, and syncing or sending mail | Sign-in details and your mail (directly over encrypted HTTPS to Microsoft's sign-in and mail service; your password is typed only in the browser) |
-| GitHub or CNB | Checking for and downloading updates at launch and while running (GitHub by default, or CNB if selected under Settings → About; falls back to the other source if unreachable; automatic download can be turned off); and running a connectivity check to GitHub only when you click the test button in Settings → Network or Settings → Sync & Backup | No mail content or account data |
+| GitHub or CNB | On desktop, checking for and downloading updates at launch and while running (GitHub by default, or CNB if selected under Settings → About; falls back to the other source if unreachable; automatic download can be turned off). On a self-hosted MailX Server, the server checks for a new version at startup and while running (on by default; it only reads the release manifest and never downloads or installs; the administrator can turn it off with `MAILX_UPDATE_CHECK=off`). Also running a connectivity check to GitHub only when you click the test button in Settings → Network or Settings → Sync & Backup | No mail content or account data |
 | A translation service | After you agree to and use translation | The subject and text of the message |
 | The AI provider you add | After you agree to and use AI | See below |
 | models.dev | Opening AI settings | Downloads the public list of AI providers and models and their icons; no mail content or keys |
@@ -50,4 +51,4 @@ MailX can let other AI tools on this computer read and handle your mail. This is
 
 The instance stores each user's mail, drafts, attachments and settings on its own disk. It encrypts mailbox credentials in the user's vault. The administrator controls the host, backups and master key. Browser sign-in can use a local password and TOTP or an identity provider configured by the administrator. Mailbox device authorization connects to the mailbox provider.
 
-The server makes mailbox, image, translation and AI connections for the browser workspace. Optional remote MCP clients can access the user's mail capabilities after the administrator and user enable access. The instance's private-network exceptions and proxy settings govern outgoing connections. See [Self-hosting](/en/docs/self-hosting/) for setup and backup details.
+The server makes mailbox, image, translation and AI connections for the browser workspace. It also checks MailX release addresses (GitHub first, falling back to CNB) to announce new versions; it only reads the release manifest, never uses mailbox credentials or account proxies, and the administrator can turn it off with `MAILX_UPDATE_CHECK=off`. Optional remote MCP clients can access the user's mail capabilities after the administrator and user enable access. The instance's private-network exceptions and proxy settings govern outgoing connections. See [Self-hosting](/en/docs/self-hosting/) for setup and backup details.

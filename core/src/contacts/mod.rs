@@ -1,10 +1,16 @@
 //! Local-first contacts, address books, contact groups, and vCard 3.0/4.0 codecs
 //! (see `docs/architecture/contacts.md`).
 
+pub mod csv;
+pub mod org;
+pub mod pinyin_match;
+pub mod signature_extract;
 pub mod vcard;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+
+use crate::mail::{AttachmentSummary, EmailSummary, MailAddress};
 
 /// Built-in default local address book seeded by migration 0073.
 pub const LOCAL_DEFAULT_BOOK_ID: &str = "local-default";
@@ -184,4 +190,155 @@ pub struct VcardExportResult {
     pub vcard_text: String,
     #[ts(type = "number")]
     pub count: u32,
+}
+
+/// Request payload to merge one or more source contacts into a target contact.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeContactsInput {
+    pub target_id: String,
+    pub source_ids: Vec<String>,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub primary_address: Option<String>,
+    #[serde(default)]
+    pub company: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub is_starred: bool,
+}
+
+/// Summary returned by `contacts_import_csv`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvImportResult {
+    #[ts(type = "number")]
+    pub imported: u32,
+    #[ts(type = "number")]
+    pub updated: u32,
+    #[ts(type = "number")]
+    pub skipped: u32,
+}
+
+/// Output returned by `contacts_export_csv`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvExportResult {
+    pub csv_text: String,
+    #[ts(type = "number")]
+    pub count: u32,
+}
+
+/// Aggregated interaction metrics for one email address across visible local mail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactInteractionStats {
+    pub address: String,
+    #[ts(type = "number")]
+    pub sent_count: u32,
+    #[ts(type = "number")]
+    pub received_count: u32,
+    pub last_interaction_at: String,
+}
+
+/// One cached non-inline attachment exchanged with a correspondent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrespondentAttachment {
+    pub email_id: String,
+    pub account_id: String,
+    pub attachment: AttachmentSummary,
+    pub subject: String,
+    pub from: MailAddress,
+    pub received_at: String,
+    pub is_outbound: bool,
+}
+
+/// Cached non-inline attachments plus count of uncached attachment-bearing emails.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrespondentAttachmentsPage {
+    pub items: Vec<CorrespondentAttachment>,
+    #[ts(type = "number")]
+    pub uncached_message_count: u32,
+}
+
+/// Another saved or frequently contacted person in the same company or corporate domain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizationPeer {
+    pub contact_id: Option<String>,
+    pub display_name: String,
+    pub address: String,
+    pub company: String,
+    pub title: String,
+    pub is_saved: bool,
+}
+
+/// Role of a participant on the anchor email.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ContextParticipantRole {
+    From,
+    To,
+    Cc,
+}
+
+/// One deduplicated participant on an email, enriched with saved contact metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextParticipant {
+    pub key: String,
+    pub contact_id: Option<String>,
+    pub display_name: String,
+    pub primary_address: String,
+    pub addresses: Vec<String>,
+    pub role: ContextParticipantRole,
+    pub is_self: bool,
+    pub is_starred: bool,
+    pub is_priority: bool,
+    pub company: String,
+    pub title: String,
+    pub notes: String,
+}
+
+/// Anchor-email context snapshot for the reader's Context Inspector (#379).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailContextSnapshot {
+    pub anchor_email_id: String,
+    pub focus_address: Option<String>,
+    pub focus_name: Option<String>,
+    pub participants: Vec<ContextParticipant>,
+    pub co_recipient_emails: Vec<EmailSummary>,
+    pub from_correspondent: Vec<EmailSummary>,
+    pub to_correspondent: Vec<EmailSummary>,
+    pub shared_attachments: Vec<CorrespondentAttachment>,
+    pub same_org_peers: Vec<OrganizationPeer>,
+}
+
+/// Structured profile fields extracted from a correspondent's recent email signature.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedContactProfile {
+    pub display_name: Option<String>,
+    pub company: Option<String>,
+    pub title: Option<String>,
+    pub phone: Option<String>,
+    pub source_email_id: Option<String>,
+    pub source_received_at: Option<String>,
+}
+
+/// Outcome of a manual AI contact signature extraction request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiContactSignatureResult {
+    pub needs_consent: bool,
+    pub profile: Option<ExtractedContactProfile>,
 }

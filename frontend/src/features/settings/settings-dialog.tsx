@@ -1,8 +1,8 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, FilterHorizontalIcon, GlobalIcon, HardDriveDownloadIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowLeft01Icon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, FilterHorizontalIcon, GlobalIcon, HardDriveDownloadIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -15,7 +15,9 @@ import {
   SidebarMenuItem,
   SidebarProvider,
 } from '@/components/ui/sidebar'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
+import { DiagnosticsPane } from './diagnostics-pane'
 import { SecurityPane } from './security-pane'
 import { EncryptionPane } from './encryption-pane'
 import { AiPane } from './ai-pane'
@@ -36,10 +38,12 @@ import { McpPane } from './mcp-pane'
 import { SyncBackupPane } from './sync-backup-pane'
 import { AboutPane } from './about-pane'
 import { ShortcutsPane } from './shortcuts-pane'
+import { WebAccountPane } from '@/features/web-auth/web-account-security'
+import { WebUserSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { cn } from '@/lib/utils'
 
 /** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
-export type SettingsSection = 'general' | 'network' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'offlineStorage' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
+export type SettingsSection = 'webAccount' | 'general' | 'network' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'diagnostics' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'offlineStorage' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
 /** Where the dialog opens. */
 export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab }
 
@@ -57,12 +61,14 @@ type SettingsDialogProps = {
 /** Application preferences. Email accounts have their own dialog. */
 export function SettingsDialog({ client, target, onClose, onOpenAccounts, onReplayOnboarding, onViewContact }: SettingsDialogProps) {
   useTranslation()
+  const webSession = useContext(WebUserSessionContext)
   type NavItem = { id: SettingsSection; name: string; icon: IconSvgElement }
   const GROUPS: { id: string; heading: string; items: NavItem[] }[] = [
     {
       id: 'app',
       heading: t('settings:groupApp'),
       items: [
+        ...(webSession ? [{ id: 'webAccount' as const, name: t('settings:webAccountNav'), icon: UserIcon }] : []),
         { id: 'general', name: t('settings:general'), icon: ComputerIcon },
         { id: 'network', name: t('settings:networkNav'), icon: GlobalIcon },
         { id: 'appearance', name: t('settings:appearance'), icon: PaintBoardIcon },
@@ -112,7 +118,11 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
     setContactsTabRequest(undefined)
   }
 
-  const sectionName = section === 'about' ? t('settings:about') : GROUPS.flatMap((group) => group.items).find((item) => item.id === section)?.name
+  const sectionName = section === 'about'
+    ? t('settings:about')
+    : section === 'diagnostics'
+      ? t('settings:diagnosticLogs')
+      : GROUPS.flatMap((group) => group.items).find((item) => item.id === section)?.name
   const navRef = useRef<HTMLElement>(null)
   const [fade, setFade] = useState({ top: false, bottom: false })
   const updateFade = () => {
@@ -168,9 +178,20 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
           </Sidebar>
           <main className="flex min-h-0 min-w-0 transform-gpu flex-col overflow-hidden bg-(--settings-canvas) md:col-start-2 md:row-span-2 md:row-start-1">
             <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pr-12 md:pb-4">
+              {section === 'diagnostics' && (
+                <button
+                  type="button"
+                  aria-label={t('settings:about')}
+                  onClick={() => selectSection('about')}
+                  className="-ml-1.5 inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <HugeiconsIcon icon={ArrowLeft01Icon} size={18} strokeWidth={2} aria-hidden />
+                </button>
+              )}
               <h2 className="text-lg font-semibold tracking-tight">{sectionName}</h2>
             </header>
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              {section === 'webAccount' && webSession && <WebAccountPane onNavigate={selectSection} />}
               {section === 'general' && <GeneralPane client={client} />}
               {section === 'network' && <NetworkPane client={client} onNavigate={selectSection} onOpenAccounts={onOpenAccounts} />}
               {section === 'appearance' && <AppearancePane client={client} />}
@@ -185,7 +206,8 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                   }}
                 />
               )}
-              {section === 'receiving' && <ReceivingPane client={client} />}
+              {section === 'diagnostics' && supports('diagnosticLogs') && <DiagnosticsPane client={client} />}
+              {section === 'receiving' && <ReceivingPane client={client} onNavigate={selectSection} />}
               {section === 'compose' && <ComposePane client={client} />}
               {section === 'contacts' && <ContactsPane client={client} initialTabRequest={contactsTabRequest} onViewContact={onViewContact} />}
               {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}
@@ -198,7 +220,13 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               {section === 'ai' && <AiPane client={client} assistantChat onNavigate={selectSection} />}
               {section === 'mcp' && <McpPane client={client} />}
               {section === 'syncBackup' && <SyncBackupPane client={client} />}
-              {section === 'about' && <AboutPane client={client} onReplayOnboarding={onReplayOnboarding} />}
+              {section === 'about' && (
+                <AboutPane
+                  client={client}
+                  onReplayOnboarding={onReplayOnboarding}
+                  onOpenDiagnostics={supports('diagnosticLogs') ? () => selectSection('diagnostics') : undefined}
+                />
+              )}
             </div>
           </main>
           <footer className="min-w-0 bg-sidebar px-2.5 pt-2 pb-3 md:col-start-1 md:row-start-2">
@@ -209,14 +237,14 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               onClick={() => selectSection('about')}
               className={cn(
                 'group/about flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring',
-                section === 'about' && 'bg-primary text-primary-foreground hover:bg-primary/90',
+                (section === 'about' || section === 'diagnostics') && 'bg-primary text-primary-foreground hover:bg-primary/90',
               )}
             >
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className={cn('text-sm font-medium', section === 'about' ? 'text-primary-foreground' : 'text-sidebar-foreground/80')}>MailX</span>
-                <span className={cn('text-xs break-all tabular-nums', section === 'about' ? 'text-primary-foreground/80' : 'text-muted-foreground')}>{__APP_VERSION__}</span>
+                <span className={cn('text-sm font-medium', (section === 'about' || section === 'diagnostics') ? 'text-primary-foreground' : 'text-sidebar-foreground/80')}>MailX</span>
+                <span className={cn('text-xs break-all tabular-nums', (section === 'about' || section === 'diagnostics') ? 'text-primary-foreground/80' : 'text-muted-foreground')}>{__APP_VERSION__}</span>
               </span>
-              <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden className={cn('size-4 shrink-0', section === 'about' ? 'text-primary-foreground/80' : 'text-muted-foreground')} />
+              <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden className={cn('size-4 shrink-0', (section === 'about' || section === 'diagnostics') ? 'text-primary-foreground/80' : 'text-muted-foreground')} />
             </button>
           </footer>
         </SidebarProvider>

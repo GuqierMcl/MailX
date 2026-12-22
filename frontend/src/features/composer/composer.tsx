@@ -80,6 +80,8 @@ export type ComposerController = {
   isLoaded: () => boolean
   /** Whether the content differs from what the window opened with. */
   hasChanges: () => boolean
+  /** Whether edits are still waiting to be written, currently saving, or failed to save. */
+  hasUnsavedChanges?: () => boolean
   /** Writes the content the window opened with back to the draft. */
   restoreBaseline: () => Promise<void>
   /** Deletes the draft (not while the send queue holds it). */
@@ -162,6 +164,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     isEmpty: () => editor.isEmpty(),
     isLoaded: () => editor.latest() !== null,
     hasChanges: () => editor.changed(),
+    hasUnsavedChanges: () => editor.hasUnsavedChanges(),
     restoreBaseline: () => editor.restoreBaseline(),
     discard: () => editor.remove(),
     isReadOnly: () => editor.readOnly,
@@ -357,6 +360,13 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       requestSettings({ section: 'compose' })
     } else {
       void forwardMenuCommand('signatures')
+    }
+  }, [])
+  const openAiSettings = useCallback(() => {
+    if (currentMenuWindow() === 'main') {
+      requestSettings({ section: 'ai' })
+    } else {
+      void forwardMenuCommand('aiSettings')
     }
   }, [])
   const bodyRef = useRef<MailBodyEditorHandle | null>(null)
@@ -621,7 +631,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       onError: (cause) => toast.error(t('composer:notice.autoSaveContactsFailed'), { description: errorText(cause) }),
     })
   }
-  const collapsed = body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
+  // Settings -> Sending -> Writing; on unless the user turned the fold off.
+  const collapseHeader = composePrefs?.collapseHeader ?? true
+  const collapsed = collapseHeader && body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
   const senderIdentity = resolveSenderIdentity(identities ?? [], fields.accountId, fields.senderAddress)
   const autoBcc = senderIdentity?.bcc ?? []
   const reminder = reminderAt === reminderKey && !error && !hasInvalid
@@ -784,7 +796,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           onInsertImage={insertPicked}
           onPasteImages={pasteImages}
           foldReplyQuote={foldsReplyQuote(editor.kind)}
-          ai={{ client, draftId, kind: editor.kind, onAskAi }}
+          ai={{ client, draftId, kind: editor.kind, onAskAi, onOpenSettings: openAiSettings }}
         />
       ) : editorLoadFailed ? (
         <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2">

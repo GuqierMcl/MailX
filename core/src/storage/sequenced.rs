@@ -226,13 +226,13 @@ impl Storage {
                         id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
                         message_id_header, subject, from_name, from_address, to_addresses,
                         cc_addresses, reply_to_addresses, received_at, sent_at, size, is_read,
-                        is_flagged, flags, has_attachment, remote_state, updated_at,
+                        is_flagged, is_replied, is_forwarded, flags, has_attachment, remote_state, updated_at,
                         original_message_id, sent_identity_policy, in_reply_to,
                         references_header, body_state, body_failure, preview_state, preview,
                         sync_link_state, body_retention, detected_category, is_code_candidate,
                         list_unsubscribe)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                        ?16, ?17, ?18, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25,
+                        ?16, ?17, ?18, ?35, ?36, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25,
                         ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)",
                     params![
                         message.message_id,
@@ -269,6 +269,8 @@ impl Storage {
                         message.header.detected_category.as_db_str(),
                         message.header.is_code_candidate,
                         list_unsubscribe,
+                        super::messages::flags_have_answered(&message.header.flags),
+                        super::messages::flags_have_forwarded(&message.header.flags),
                     ],
                 )?;
                 uid
@@ -300,6 +302,8 @@ impl Storage {
                 message_id_header = ?2, subject = ?3, from_name = ?4, from_address = ?5,
                 to_addresses = ?6, cc_addresses = ?7, reply_to_addresses = ?8,
                 received_at = ?9, sent_at = ?10, size = ?11, is_read = ?12, is_flagged = ?13,
+                is_replied = CASE WHEN is_replied = 1 THEN 1 ELSE ?28 END,
+                is_forwarded = CASE WHEN is_forwarded = 1 THEN 1 ELSE ?29 END,
                 flags = ?14,
                 -- Once the body is stored, has_attachment comes from its parts.
                 has_attachment = CASE WHEN body_state = 'ready' THEN ?15 ELSE has_attachment END,
@@ -350,6 +354,8 @@ impl Storage {
                 message.header.detected_category.as_db_str(),
                 message.header.is_code_candidate,
                 message.header.list_unsubscribe,
+                super::messages::flags_have_answered(&message.header.flags),
+                super::messages::flags_have_forwarded(&message.header.flags),
             ],
         )?;
         Ok(())

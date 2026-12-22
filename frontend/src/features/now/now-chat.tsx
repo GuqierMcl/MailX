@@ -9,6 +9,7 @@ import { AiConsentDialog } from '@/features/ai/ai-consent-dialog'
 import { ChatEnvContext, type ChatEnv } from '@/features/ai/chat-env'
 import { ChatHistory } from '@/features/ai/chat-history'
 import { ChatInput } from '@/features/ai/chat-input'
+import type { ChatMentionSources } from '@/features/ai/chat-mention-utils'
 import { ChatMessages } from '@/features/ai/chat-messages'
 import type { AssistantChat } from '@/features/ai/use-assistant-chat'
 import { toast } from '@/components/ui/toast'
@@ -18,6 +19,8 @@ import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { Account, Folder } from '@/generated/accounts'
 import type { Mailbox } from '@/features/mail/mailbox'
 import type { MailxClient } from '@/lib/mailx-client'
+import { reportFailureTo } from '@/lib/report-failure'
+import { requestSettings } from '@/features/settings/settings-requests'
 import { cn } from '@/lib/utils'
 import type { NowSuggestion } from './now-suggestions'
 import { useViewSwap } from './use-view-swap'
@@ -31,6 +34,7 @@ const SUGGESTION_STAGGER_MS = 35
 /** What was asked when consent was missing: repeated once the user agrees. */
 type Waiting =
   | { kind: 'send'; message: string }
+  | { kind: 'retry' }
   | { kind: 'regenerate' }
   | { kind: 'continue' }
   | { kind: 'edit'; messageId: string; message: string }
@@ -58,7 +62,7 @@ function Pill({ onClick, children, className }: { onClick: () => void; children:
  * views (`useViewSwap`); reduced motion swaps at once. The input is mounted once outside both, so its
  * text and focus ride through the change.
  */
-export function NowChatShell({ client, chat, usable, globalMailScope, service, summary, suggestions = [], onConversationChange, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, focusToken = 0, openConversation = false, children }: {
+export function NowChatShell({ client, chat, usable, globalMailScope, service, summary, suggestions = [], mentionSources, onConversationChange, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, focusToken = 0, openConversation = false, queuedPrompt, onQueuedPromptHandled, children }: {
   client: MailxClient
   /** Null where no conversation is kept (no provider): the page is then just the overview. */
   chat: AssistantChat | null
@@ -70,6 +74,8 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   summary: string
   /** Local prompt suggestions offered on hover/focus of the input while on the overview. */
   suggestions?: NowSuggestion[]
+  /** Local mention candidates for `@` lookup in the chat input. */
+  mentionSources?: ChatMentionSources
   /** Notifies the host page when the conversation view opens or closes, so the backdrop can recede. */
   onConversationChange?: (active: boolean) => void
   onOpenEmail: (email: { id: string; accountId: string }) => void
@@ -82,6 +88,9 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   focusToken?: number
   /** Opens on the conversation (when there is one) instead of the overview. Read when the page mounts. */
   openConversation?: boolean
+  /** One-shot prompt requested from an overview module (e.g. summarize an attachment or week). */
+  queuedPrompt?: { text: string; id: number } | null
+  onQueuedPromptHandled?: () => void
   children: ReactNode
 }) {
   useTranslation()
@@ -96,6 +105,7 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   const [restore, setRestore] = useState<{ text: string; key: number } | null>(null)
   const [cardShown, setCardShown] = useState(false)
   const [typing, setTyping] = useState(false)
+  const [mentionOpen, setMentionOpen] = useState(false)
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const inputArea = useRef<HTMLDivElement | null>(null)
@@ -141,10 +151,25 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
     })
   }, [chat, go])
 
+  const handledPromptId = useRef(0)
+  useEffect(() => {
+    if (!queuedPrompt || queuedPrompt.id === handledPromptId.current) return
+    handledPromptId.current = queuedPrompt.id
+    send(queuedPrompt.text)
+    onQueuedPromptHandled?.()
+  }, [queuedPrompt, send, onQueuedPromptHandled])
+
   const regenerate = useCallback(() => {
     if (!chat) return
     void chat.regenerate().then((result) => {
       if (result === 'consent') setWaiting({ kind: 'regenerate' })
+      else if (result === 'failed') toast.error(t('ai:chat.redoFailed'))
+    })
+  }, [chat])
+  const retry = useCallback(() => {
+    if (!chat) return
+    void chat.retry().then((result) => {
+      if (result === 'consent') setWaiting({ kind: 'retry' })
       else if (result === 'failed') toast.error(t('ai:chat.redoFailed'))
     })
   }, [chat])
@@ -156,7 +181,8 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
     })
   }, [chat])
   const leave = useCallback(() => go('overview'), [go])
-  const newChat = () => { chat?.reset(); go('overview') }
+  const newChat = useCallback(() => { chat?.reset(); go('overview') }, [chat, go])
+  const openSettings = useCallback(() => requestSettings({ section: 'ai' }), [])
   const focusInput = useCallback(() => { input?.focus({ preventScroll: true }) }, [input])
   const editMessage = useCallback((messageId: string, message: string) => {
     if (!chat) return
@@ -218,13 +244,14 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   }, [conversation, pendingId, scroller])
 
   const env = useMemo<ChatEnv | null>(() => chat && {
-    client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }), respond: (approved) => { void chat.respond(approved) }, retry: () => { void chat.retry() },
+    client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }), respond: (approved) => { void chat.respond(approved) }, retry,
+    newChat, openSettings,
     regenerate, continueReply, onEdit: editMessage,
     focusInput, undone: chat.undone, markUndone: chat.markUndone,
-  }, [accounts, chat, client, continueReply, editMessage, focusInput, folders, onOpenDraft, onOpenEmail, onSelectMailbox, regenerate])
+  }, [accounts, chat, client, continueReply, editMessage, focusInput, folders, newChat, onOpenDraft, onOpenEmail, onSelectMailbox, openSettings, regenerate, retry])
 
   const showConfirmPill = chat?.pending && (!conversation || !cardShown)
-  const canSuggest = !conversation && !hasMessages && !showConfirmPill && !typing && suggestions.length > 0
+  const canSuggest = !conversation && !hasMessages && !showConfirmPill && !typing && !mentionOpen && suggestions.length > 0
   const showSuggestions = canSuggest && suggestionsOpen
 
   const openSuggestions = () => {
@@ -384,7 +411,17 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
                   }
                 }}
               >
-                <ChatInput working={busy} onSend={(message) => { setTyping(false); setSuggestionsOpen(false); send(message) }} onStop={chat.stop} onEscape={leave} inputRef={setInput} restore={restore} />
+                <ChatInput
+                  working={busy}
+                  onSend={(message) => { setTyping(false); setSuggestionsOpen(false); send(message) }}
+                  onStop={chat.stop}
+                  onEscape={leave}
+                  inputRef={setInput}
+                  restore={restore}
+                  mentionSources={mentionSources}
+                  onReportFailure={reportFailureTo(client)}
+                  onMentionOpenChange={setMentionOpen}
+                />
               </div>
             </div>
             {globalMailScope && chat.toolsAvailable && <p className="px-4 pt-2 text-xs text-muted-foreground">{t('now:assistantAllAccounts')}</p>}
@@ -412,6 +449,7 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
           const asked = waiting
           if (!asked || !chat) return
           if (asked.kind === 'send') send(asked.message)
+          else if (asked.kind === 'retry') retry()
           else if (asked.kind === 'regenerate') regenerate()
           else if (asked.kind === 'continue') continueReply()
           else editMessage(asked.messageId, asked.message)

@@ -76,7 +76,7 @@ English | [简体中文](README.zh-CN.md)
 MailX includes dedicated setup entries for these services, with server settings filled in automatically:
 
 - **Browser sign-in (OAuth):** Outlook, Microsoft 365
-- **Password / app-specific password / authorization code:** Gmail, iCloud Mail, Exchange (self-hosted), QQ Mail, 163 Mail, 126 Mail, Yeah Mail, 139 Mail, Sina Free Mail, Feishu Mail, Lark Mail, Alibaba Cloud Mail, Alibaba Mail (Enterprise), Yahoo Mail, Yandex Mail
+- **Password / app-specific password / authorization code:** Gmail, iCloud Mail, Exchange (self-hosted), QQ Mail, 163 Mail, 126 Mail, Yeah Mail, 139 Mail, 189 Mail, Sina Free Mail, Feishu Mail, Lark Mail, Alibaba Cloud Mail, Alibaba Mail (Enterprise), Yahoo Mail, Yandex Mail
 
 <p align="center">
   <img src="frontend/src/assets/providers/gmail.svg" alt="Gmail" height="28">
@@ -89,6 +89,7 @@ MailX includes dedicated setup entries for these services, with server settings 
   <img src="frontend/src/assets/providers/netease-126.png" alt="NetEase 126 Mail" height="28">
   <img src="frontend/src/assets/providers/netease-yeah.png" alt="NetEase Yeah Mail" height="28">
   <img src="frontend/src/assets/providers/mail-139.png" alt="139 Mail" height="28">
+  <img src="frontend/src/assets/providers/mail-189.png" alt="189 Mail" height="28">
   <img src="frontend/src/assets/providers/sina-mail.png" alt="Sina Free Mail" height="28">
   <img src="frontend/src/assets/providers/feishu.png" alt="Feishu Mail" height="28">
   <img src="frontend/src/assets/providers/lark.png" alt="Lark Mail" height="28">
@@ -97,7 +98,7 @@ MailX includes dedicated setup entries for these services, with server settings 
   <img src="frontend/src/assets/providers/yandex-mail.png" alt="Yandex Mail" height="28">
 </p>
 
-Gmail · iCloud Mail · Outlook · Microsoft 365 · Exchange (self-hosted) · QQ Mail · 163 Mail · 126 Mail · Yeah Mail · 139 Mail · Sina Free Mail · Feishu Mail · Lark Mail · Alibaba Cloud Mail · Alibaba Mail (Enterprise) · Yahoo Mail · Yandex Mail
+Gmail · iCloud Mail · Outlook · Microsoft 365 · Exchange (self-hosted) · QQ Mail · 163 Mail · 126 Mail · Yeah Mail · 139 Mail · 189 Mail · Sina Free Mail · Feishu Mail · Lark Mail · Alibaba Cloud Mail · Alibaba Mail (Enterprise) · Yahoo Mail · Yandex Mail
 
 Mailboxes that are not on this list but support IMAP and SMTP can still be added by entering their server settings by hand. Setup details and requirements for each service are in the [account setup guide](docs/guides/README.md).
 
@@ -159,7 +160,7 @@ Build the server from this repository to use MailX in a browser. MailX Server su
 | --- | --- | --- |
 | Mail, drafts & attachments | Local database & files (unencrypted cache) | No MailX account, cloud relay, or telemetry |
 | Passwords & API keys | System keychain (Keychain / Credential Manager / Secret Service) | Never displayed back in the app |
-| Mail connections & updates | Your mail servers (including Microsoft identity `login.microsoftonline.com` and Microsoft Graph `graph.microsoft.com` over HTTPS for Outlook / Microsoft 365 browser sign-in, plus sync, send, on-demand reading, and optional recent inbox prefetch on desktop and self-hosted web); GitHub (default) or CNB mirror (launch & hourly update checks, with automatic fallback when unreachable; plus a handshake-only check to GitHub when you run the manual connectivity test in Network or Sync & Backup settings) | Application default and per-account / per-feature SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled, and the update source can be switched in About |
+| Mail connections & updates | Your mail servers (including Microsoft identity `login.microsoftonline.com` and Microsoft Graph `graph.microsoft.com` over HTTPS for Outlook / Microsoft 365 browser sign-in, plus sync, send, on-demand reading including connecting ahead of time when you point at or read a message, and optional recent inbox prefetch on desktop and self-hosted web); GitHub (default) or CNB mirror (launch & hourly update checks, with automatic fallback when unreachable; plus a handshake-only check to GitHub when you run the manual connectivity test in Network or Sync & Backup settings); on a self-hosted server, the server process checks GitHub (default) or CNB for a newer version and only announces it (on by default; the administrator can disable it with `MAILX_UPDATE_CHECK=off`) | Application default and per-account / per-feature SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled, the update source can be switched in About, and self-hosted update checks can be turned off by the administrator |
 | Remote images & avatars | External image hosts | Remote images ask first; avatar lookups are off by default |
 | OpenPGP key lookup | The address's own mail domain and keys.openpgp.org (the address looked up) | Only when you search; uses the chosen account's proxy |
 | Translation | Your chosen translation service (subject & body text only) | Sent only after you agree; saved translations stay local |
@@ -171,7 +172,7 @@ Build the server from this repository to use MailX in a browser. MailX Server su
 - **AI details:** After consent, your prompt along with the text, subject, sender, recipients, date, and attachment names of involved mail or drafts are sent to the provider you configured (scoped to the mailboxes you allow). Opening AI settings also fetches a public model catalog from [models.dev](https://models.dev). Chats and summaries stay on this computer, and consent can be withdrawn in Settings.
 - **MCP details:** Enabling MCP grants connected local clients access to all accounts, draft management, local file attachments, attachment export, and direct sending without per-message confirmation (a client may forward mail content to its AI provider). Moving mail to Trash stays off by default, requires a separate confirmation dialog, never allows emptying Trash or permanent deletion, and clears automatically when the MCP server is turned off.
 
-In a self-hosted instance, mail and settings live on the instance disk. Mailbox credentials are encrypted per user. The instance administrator controls its authentication provider, outgoing connections and backups. See the [privacy guide](docs/guides/en/privacy.md) for the full breakdown.
+In a self-hosted instance, mail and settings live on the instance disk. Mailbox credentials are encrypted per user. The instance administrator controls its authentication provider, outgoing connections and backups. By default the server also checks MailX release addresses to announce new versions without downloading or installing; it never uses mailbox credentials or account proxies, and the administrator can disable it with `MAILX_UPDATE_CHECK=off`. See the [privacy guide](docs/guides/en/privacy.md) for the full breakdown.
 
 ## Known Limitations
 

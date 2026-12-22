@@ -1,7 +1,9 @@
 import { createContext, useContext } from 'react'
-import { PointerActivationConstraints } from '@dnd-kit/dom'
+import { PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import type { Account, EmailSummary, Folder } from '@/generated/accounts'
-import { accountMoveAbility, moveTargets, type MoveItem } from './use-move-email'
+import { canArchive } from './use-archive-email'
+import { deletesForGood } from './use-delete-email'
+import { accountMoveAbility, canRestoreToInbox, moveTargets, type MoveItem } from './use-move-email'
 
 export const MAIL_DRAG_TYPE = 'mail-item'
 export const PINNED_DRAG_TYPE = 'pinned-folder'
@@ -17,10 +19,48 @@ export const MAIL_DND_ACTIVATION = (event: PointerEvent) => (
     : [new PointerActivationConstraints.Distance({ value: 6 })]
 )
 
+/**
+ * Shared pointer sensor for the mail workbench and sidebar:
+ * - Email cards can be dragged from anywhere on the card (including their main
+ *   row `<button>` and avatar `<button>`), excluding quick-action/swipe buttons
+ *   and text inputs/links.
+ * - Sortables with an explicit `handle` (pinned and sibling folder buttons)
+ *   activate from anywhere inside that handle while ignoring sibling action buttons.
+ */
+export const MAIL_POINTER_SENSOR = PointerSensor.configure({
+  activationConstraints: MAIL_DND_ACTIVATION,
+  preventActivation(event, source) {
+    const { target } = event
+    if (!(target instanceof Element)) return false
+    if (source.type === MAIL_DRAG_TYPE) {
+      return Boolean(
+        target.closest(
+          '[data-slot="email-quick-actions"], [data-swipe-hint], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [contenteditable]:not([contenteditable="false"])',
+        ),
+      )
+    }
+    if (source.handle) {
+      return !source.handle.contains(target)
+    }
+    if (target === source.element) return false
+    const interactive = target.closest(
+      'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), a[href], [contenteditable]:not([contenteditable="false"])',
+    )
+    return Boolean(interactive && interactive !== source.element)
+  },
+})
+
+export type MailDragItem = MoveItem & {
+  isRead?: boolean
+  isStarred?: boolean
+  archived?: boolean
+  tagIds?: readonly string[]
+}
+
 export type MailDragData = {
   kind: 'mail-item'
   email: EmailSummary
-  items: MoveItem[]
+  items: MailDragItem[]
   label: string
   fromSelection: boolean
 }
@@ -38,31 +78,45 @@ export type SiblingDragData = {
   groupKey: string
 }
 
-export type FolderDropData = {
-  kind: 'folder-drop'
-  folder: Folder
-  fromPinned?: boolean
+export type SidebarDropTarget =
+  | { kind: 'folder'; folder: Folder; fromPinned?: boolean }
+  | { kind: 'unifiedRole'; role: 'inbox' | 'trash' | 'junk' }
+  | { kind: 'archive'; accountId: string | null }
+  | { kind: 'star'; accountId: string | null }
+  | { kind: 'tag'; tagId: string }
+
+export type SidebarDropData = {
+  kind: 'sidebar-drop'
+  target: SidebarDropTarget
 }
 
 export type AutoExpandDropData = {
   kind: 'auto-expand'
-  targetType: 'account' | 'folder'
+  targetType: 'account' | 'folder' | 'more'
   id: string
 }
 
 export type MailDropOutcome =
-  | { kind: 'move'; items: MoveItem[]; target: Folder }
+  | { kind: 'move'; items: MailDragItem[]; target: Folder }
+  | { kind: 'moveByAccount'; moves: Array<{ items: MailDragItem[]; target: Folder }>; unarchiveItems?: MailDragItem[] }
   | { kind: 'copyToLocal'; emailIds: string[]; target: Folder }
+  | { kind: 'trashBatch'; items: MailDragItem[] }
+  | { kind: 'archive'; items: MailDragItem[] }
+  | { kind: 'unarchive'; items: MailDragItem[] }
+  | { kind: 'star'; items: MailDragItem[] }
+  | { kind: 'tag'; emailIds: string[]; tagId: string }
   | null
 
 /**
  * Resolves what dropping `items` onto `targetFolder` should do:
- * - Same-account move (remote server move for IMAP/EWS/Graph, local move for POP3/local container).
+ * - Same-account move (remote server move for IMAP/EWS/Graph, local move for POP3/local container,
+ *   plus POP3 Trash -> Inbox restore).
+ * - Locally-archived Inbox mail dropped onto its account's Inbox -> unarchive back to Inbox.
  * - Remote/POP3 -> Local Container user folder: safe copy archive (`deleteOriginal: false`).
  * - Cross-remote-account, non-selectable, Drafts, or same-folder drops are rejected (`null`).
  */
 export function resolveMailDrop(
-  rawItems: MoveItem[],
+  rawItems: MailDragItem[],
   targetFolder: Folder,
   accountsById: ReadonlyMap<string, Account>,
   folders: Folder[],
@@ -70,7 +124,6 @@ export function resolveMailDrop(
   const items = rawItems.filter((item) => !item.localOnly)
   if (items.length === 0) return null
   if (!targetFolder.selectable || targetFolder.role === 'drafts') return null
-  if (items.every((item) => item.folderId === targetFolder.id)) return null
 
   const targetAccount = accountsById.get(targetFolder.accountId)
   if (!targetAccount) return null
@@ -80,6 +133,7 @@ export function resolveMailDrop(
   if (targetAccount.authentication.kind === 'local' && targetFolder.origin === 'local' && targetFolder.role === 'other') {
     const allLocalContainer = items.every((item) => item.accountId === targetFolder.accountId)
     if (allLocalContainer) {
+      if (items.every((item) => item.folderId === targetFolder.id)) return null
       return { kind: 'move', items, target: targetFolder }
     }
     const allNonLocalContainer = items.every((item) => {
@@ -92,20 +146,180 @@ export function resolveMailDrop(
     return null
   }
 
-  // Same-account move (server folder for IMAP/EWS/Graph; own local folders for POP3/local).
+  // Same-account move (server folder for IMAP/EWS/Graph; own local folders + Trash->Inbox for POP3).
   const sourceAccountId = items[0].accountId
   if (sourceAccountId !== targetFolder.accountId) return null
   if (items.some((item) => item.accountId !== sourceAccountId)) return null
   if (items.some((item) => folders.find((folder) => folder.id === item.folderId)?.role === 'drafts')) return null
 
+  const inTarget = items.filter((item) => item.folderId === targetFolder.id)
+  const outsideTarget = items.filter((item) => item.folderId !== targetFolder.id)
+  const archivedInTarget = targetFolder.role === 'inbox'
+    ? inTarget.filter((item) => item.archived === true)
+    : []
+
+  if (outsideTarget.length === 0) {
+    return archivedInTarget.length > 0 ? { kind: 'unarchive', items: archivedInTarget } : null
+  }
+
   const ability = accountMoveAbility(targetAccount)
-  const allowed = moveTargets(folders, sourceAccountId, items, ability)
-  if (!allowed.some((folder) => folder.id === targetFolder.id)) return null
-  return { kind: 'move', items, target: targetFolder }
+  const allowed = moveTargets(folders, sourceAccountId, outsideTarget, ability)
+  const canMoveOutside = allowed.some((folder) => folder.id === targetFolder.id)
+    || (targetFolder.role === 'inbox' && canRestoreToInbox(outsideTarget, folders, (id) => accountMoveAbility(accountsById.get(id))))
+  if (!canMoveOutside) return null
+
+  if (archivedInTarget.length > 0) {
+    return {
+      kind: 'moveByAccount',
+      moves: [{ items: outsideTarget, target: targetFolder }],
+      unarchiveItems: archivedInTarget,
+    }
+  }
+  return { kind: 'move', items: outsideTarget, target: targetFolder }
+}
+
+function groupByAccount(items: MailDragItem[]): Map<string, MailDragItem[]> {
+  const groups = new Map<string, MailDragItem[]>()
+  for (const item of items) {
+    const list = groups.get(item.accountId)
+    if (list) list.push(item)
+    else groups.set(item.accountId, [item])
+  }
+  return groups
+}
+
+/** Resolves dropping dragged messages onto any sidebar target (folder, unified role, archive, star, or tag). */
+export function resolveSidebarDrop(
+  rawItems: MailDragItem[],
+  dropTarget: SidebarDropTarget,
+  accountsById: ReadonlyMap<string, Account>,
+  folders: Folder[],
+): MailDropOutcome {
+  if (dropTarget.kind === 'folder') {
+    return resolveMailDrop(rawItems, dropTarget.folder, accountsById, folders)
+  }
+
+  const items = rawItems.filter((item) => !item.localOnly)
+  if (items.length === 0) return null
+
+  if (dropTarget.kind === 'archive') {
+    const eligible = items.filter(
+      (item) => !item.archived
+        && canArchive({ folderId: item.folderId, localOnly: Boolean(item.localOnly) }, folders)
+        && (dropTarget.accountId === null || item.accountId === dropTarget.accountId),
+    )
+    return eligible.length > 0 ? { kind: 'archive', items: eligible } : null
+  }
+
+  if (dropTarget.kind === 'star') {
+    const eligible = items.filter(
+      (item) => !item.isStarred
+        && (dropTarget.accountId === null || item.accountId === dropTarget.accountId),
+    )
+    return eligible.length > 0 ? { kind: 'star', items: eligible } : null
+  }
+
+  if (dropTarget.kind === 'tag') {
+    const eligible = items.filter((item) => !(item.tagIds ?? []).includes(dropTarget.tagId))
+    return eligible.length > 0
+      ? { kind: 'tag', emailIds: eligible.map((item) => item.id), tagId: dropTarget.tagId }
+      : null
+  }
+
+  // Unified role rows: Inbox, Trash, Junk.
+  if (dropTarget.role === 'trash') {
+    // Dropping onto Trash must never trigger permanent deletion for mail already in Trash
+    // or accounts without a selectable Trash folder.
+    const eligible = items.filter(
+      (item) => !deletesForGood(item, folders)
+        && folders.find((folder) => folder.id === item.folderId)?.role !== 'drafts',
+    )
+    if (eligible.length === 0) return null
+    const groups = groupByAccount(eligible)
+    if (groups.size === 1) {
+      const [accountId, accountItems] = [...groups.entries()][0]
+      const trashFolder = folders.find((folder) => folder.accountId === accountId && folder.role === 'trash' && folder.selectable)
+      return trashFolder ? resolveMailDrop(accountItems, trashFolder, accountsById, folders) : null
+    }
+    return { kind: 'trashBatch', items: eligible }
+  }
+
+  if (dropTarget.role === 'junk') {
+    const moves: Array<{ items: MailDragItem[]; target: Folder }> = []
+    for (const [accountId, groupItems] of groupByAccount(items)) {
+      const junkFolder = folders.find((folder) => folder.accountId === accountId && folder.role === 'junk' && folder.selectable)
+      if (!junkFolder) continue
+      const resolved = resolveMailDrop(groupItems, junkFolder, accountsById, folders)
+      if (resolved?.kind === 'move') moves.push({ items: resolved.items, target: resolved.target })
+    }
+    if (moves.length === 0) return null
+    if (moves.length === 1) return { kind: 'move', items: moves[0].items, target: moves[0].target }
+    return { kind: 'moveByAccount', moves }
+  }
+
+  // Unified Inbox: move mail from other folders back to each account's Inbox and/or unarchive locally archived mail.
+  const moves: Array<{ items: MailDragItem[]; target: Folder }> = []
+  const unarchiveItems: MailDragItem[] = []
+  for (const [accountId, groupItems] of groupByAccount(items)) {
+    const inboxFolder = folders.find((folder) => folder.accountId === accountId && folder.role === 'inbox' && folder.selectable)
+    if (!inboxFolder) continue
+    const resolved = resolveMailDrop(groupItems, inboxFolder, accountsById, folders)
+    if (resolved?.kind === 'move') moves.push({ items: resolved.items, target: resolved.target })
+    else if (resolved?.kind === 'unarchive') unarchiveItems.push(...resolved.items)
+    else if (resolved?.kind === 'moveByAccount') {
+      moves.push(...resolved.moves)
+      if (resolved.unarchiveItems) unarchiveItems.push(...resolved.unarchiveItems)
+    }
+  }
+  if (moves.length === 0 && unarchiveItems.length === 0) return null
+  if (moves.length === 0) return { kind: 'unarchive', items: unarchiveItems }
+  if (moves.length === 1 && unarchiveItems.length === 0) {
+    return { kind: 'move', items: moves[0].items, target: moves[0].target }
+  }
+  return {
+    kind: 'moveByAccount',
+    moves,
+    ...(unarchiveItems.length > 0 ? { unarchiveItems } : {}),
+  }
+}
+
+/**
+ * Accounts whose folder trees should ephemerally auto-expand while dragging `rawItems`:
+ * - The source account itself when all movable items belong to a single account;
+ * - Any Local Container account with user folders whenever `rawItems` can drop there
+ *   (same-container move or remote/POP3 copy-archive).
+ */
+export function dragExpandableAccountIds(
+  rawItems: MailDragItem[],
+  accountsById: ReadonlyMap<string, Account>,
+  folders: Folder[],
+): Set<string> {
+  const result = new Set<string>()
+  const items = rawItems.filter((item) => !item.localOnly)
+  if (items.length === 0) return result
+
+  const firstAccountId = items[0].accountId
+  const singleAccount = items.every((item) => item.accountId === firstAccountId)
+  if (singleAccount && folders.some((folder) => folder.accountId === firstAccountId)) {
+    result.add(firstAccountId)
+  }
+
+  const allNonLocal = items.every((item) => {
+    const sourceAccount = accountsById.get(item.accountId)
+    return Boolean(sourceAccount && sourceAccount.authentication.kind !== 'local')
+  })
+  for (const account of accountsById.values()) {
+    if (account.authentication.kind !== 'local') continue
+    if (!folders.some((folder) => folder.accountId === account.id && folder.role !== 'trash')) continue
+    if (allNonLocal || (singleAccount && firstAccountId === account.id)) {
+      result.add(account.id)
+    }
+  }
+  return result
 }
 
 export type ActiveMailDrag = {
-  items: MoveItem[]
+  items: MailDragItem[]
   label: string
   fromSelection: boolean
 }
@@ -114,12 +328,14 @@ export type MailDndContextValue = {
   hasProvider: boolean
   activeMailDrag: ActiveMailDrag | null
   canDropOnFolder: (targetFolder: Folder) => MailDropOutcome
+  canDropOnTarget: (target: SidebarDropTarget) => MailDropOutcome
 }
 
 const DEFAULT_CONTEXT: MailDndContextValue = {
   hasProvider: false,
   activeMailDrag: null,
   canDropOnFolder: () => null,
+  canDropOnTarget: () => null,
 }
 
 export const MailDndContext = createContext<MailDndContextValue>(DEFAULT_CONTEXT)

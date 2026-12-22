@@ -13,7 +13,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatSize } from '@/features/mail/format'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys } from '@/lib/query-client'
+import { mailKeys, settingsKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from './settings-layout'
 
 const offlineStorageKey = ['settings', 'offline-storage'] as const
@@ -71,7 +71,10 @@ export function OfflineStoragePane({ client }: { client: MailxClient }) {
     try {
       const summary = await client.clearAllOfflineCache()
       queryClient.setQueryData(offlineStorageKey, summary)
-      await queryClient.invalidateQueries({ queryKey: mailKeys.all })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: mailKeys.all }),
+        queryClient.invalidateQueries({ queryKey: settingsKeys.all, exact: true }),
+      ])
       toast.success(t('settings:offlineStorageClearedToast'))
       return true
     } catch (cause) {

@@ -15,7 +15,7 @@ beforeAll(() => {
 })
 
 const snapshot = (over: Partial<RunSnapshot> = {}): RunSnapshot => ({
-  runId: 'r1', kind: 'composeAssist', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: false,
+  runId: 'r1', kind: 'composeAssist', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: false, compacted: false,
   error: null, finishedReason: null, completedAt: null, seq: 1, conversationId: null, pending: null, ...over,
 })
 
@@ -27,7 +27,7 @@ function draft(bodyHtml: string, kind: DraftKind = 'new'): Draft {
   }
 }
 
-async function setup({ bodyHtml = '<p></p>', kind = 'new' as DraftKind, usable = true } = {}) {
+async function setup({ bodyHtml = '<p></p>', kind = 'new' as DraftKind, usable = true, onOpenSettings }: { bodyHtml?: string; kind?: DraftKind; usable?: boolean; onOpenSettings?: () => void } = {}) {
   const client = testClient([exampleAccount()])
   client.composeAssistState.mockResolvedValue({ usable, consented: true, service: 'OpenAI' })
   let send: (event: unknown) => void = () => undefined
@@ -40,7 +40,7 @@ async function setup({ bodyHtml = '<p></p>', kind = 'new' as DraftKind, usable =
     return pendingStart
   })
   const handle: { current: MailBodyEditorHandle | null } = { current: null }
-  const view = render(<MailBodyEditor client={client} draft={draft(bodyHtml, kind)} handleRef={handle} />)
+  const view = render(<MailBodyEditor client={client} draft={draft(bodyHtml, kind)} handleRef={handle} onOpenSettings={onOpenSettings} />)
   /** Like the host: the run is under way before its events arrive. */
   const emit = async (...kinds: { runId: string; seq: number; kind: unknown }[]) => {
     await waitFor(() => expect(client.composeAssistStart).toHaveBeenCalled())
@@ -321,6 +321,92 @@ describe('writing help', () => {
     } finally {
       rafSpy.mockRestore()
     }
+  })
+
+  it('renders CJK bold labels ending with punctuation in preview and accepted body without literal stars', async () => {
+    const { started, emit, body } = await setup({ bodyHtml: '<p>原文内容</p>' })
+    fireEvent.click(screen.getByRole('button', { name: 'AI 写作' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '自定义要求…' }))
+    const prompt = await screen.findByRole('textbox', { name: '改写要求' })
+    fireEvent.change(prompt, { target: { value: '分点优化' } })
+    fireEvent.submit(prompt.closest('form')!)
+    await waitFor(() => expect(started).toHaveLength(1))
+    await emit(
+      text('**1.** 整体 UI 较为混乱，需要优化。\n\n**2. 智能体：**知识库稳定性较差。\n\n请确认**[时间]**并点击**“提测”**按钮。'),
+      { ...done(), seq: 3 },
+      { ...completed, seq: 4 },
+    )
+    await waitFor(() => expect(cardRegion().querySelector('.mail-ai-preview')).not.toBeNull())
+    const preview = cardRegion().querySelector('.mail-ai-preview')!
+    expect(preview.textContent).not.toContain('**')
+    expect([...preview.querySelectorAll('strong')].map((node) => node.textContent)).toEqual([
+      '1.',
+      '2. 智能体：',
+      '[时间]',
+      '“提测”',
+    ])
+    fireEvent.click(within(cardRegion()).getByRole('button', { name: /采用/ }))
+    await waitFor(() => expect(body.textContent).toContain('知识库稳定性较差。'))
+    expect(body.textContent).not.toContain('**')
+    expect([...body.querySelectorAll('strong')].map((node) => node.textContent)).toEqual([
+      '1.',
+      '2. 智能体：',
+      '[时间]',
+      '“提测”',
+    ])
+  })
+
+  it('round-trips existing CJK bold text through rangeMarkdown and answerHtml', async () => {
+    const { Editor } = await import('@tiptap/core')
+    const { mailEditorOptions } = await import('../mail-body-editor-schema')
+    const { answerHtml, rangeMarkdown } = await import('./compose-ai')
+    const editor = new Editor({ ...mailEditorOptions(), content: '<p><strong>2. 智能体：</strong>原内容</p>' })
+    try {
+      const markdown = rangeMarkdown(editor, { from: 0, to: editor.state.doc.content.size })
+      expect(markdown).toBe('**2. 智能体：**原内容')
+      expect(answerHtml(editor, '**2. 智能体：**新内容')).toBe('<p><strong>2. 智能体：</strong>新内容</p>')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('keeps GFM Markdown tables intact through normalizeParagraphs, answerHtml, and rangeMarkdown', async () => {
+    const { Editor } = await import('@tiptap/core')
+    const { mailEditorOptions } = await import('../mail-body-editor-schema')
+    const { answerHtml, answerText, normalizeParagraphs, rangeMarkdown } = await import('./compose-ai')
+    const md = '本周进度如下：\n| 模块 | 进度 |\n| :--- | ---: |\n| 编辑器 | 完成 |\n| 测试 | 进行中 |\n以上。'
+    expect(normalizeParagraphs(md)).toContain('| 模块 | 进度 |\n| :--- | ---: |\n| 编辑器 | 完成 |\n| 测试 | 进行中 |')
+    const editor = new Editor({ ...mailEditorOptions(), content: '<p></p>' })
+    try {
+      const html = answerHtml(editor, md)
+      expect(html).toContain('<table><tbody><tr><th><p>模块</p></th><th><p data-align="right">进度</p></th></tr>')
+      expect(html).toContain('<td><p>编辑器</p></td><td><p data-align="right">完成</p></td>')
+      expect(answerText(editor, md)).toContain('模块 进度\n编辑器 完成\n测试 进行中')
+
+      editor.commands.setContent(html)
+      const serialized = rangeMarkdown(editor, { from: 0, to: editor.state.doc.content.size })
+      expect(serialized).toContain('| 模块 | 进度 |')
+      expect(serialized).toContain('| --- | ---: |')
+      expect(serialized).toContain('| 编辑器 | 完成 |')
+    } finally {
+      editor.destroy()
+    }
+  })
+
+  it('offers opening AI settings quietly when writing help fails with a key or context error', async () => {
+    const onOpenSettings = vi.fn()
+    const { emit } = await setup({ bodyHtml: '<p>正文草稿</p>', onOpenSettings })
+    fireEvent.click(screen.getByRole('button', { name: 'AI 写作' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '校对' }))
+    await waitFor(() => expect(cardRegion()).toBeInTheDocument())
+    await emit(
+      { runId: 'r1', seq: 2, kind: { type: 'failed', code: 'aiKeyRejected' } },
+      { runId: 'r1', seq: 3, kind: { type: 'state', state: 'failed' } },
+    )
+    await waitFor(() => expect(within(cardRegion()).getByRole('alert')).toHaveTextContent('没能完成 · 密钥无效或没有权限'))
+    fireEvent.click(within(cardRegion()).getByRole('button', { name: '打开 AI 设置' }))
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+    expect(within(cardRegion()).queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
   })
 
   it('isolates an unexpected ComposeAi failure under FailureBoundary so composing keeps working', async () => {

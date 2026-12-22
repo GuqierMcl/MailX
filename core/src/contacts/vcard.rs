@@ -24,6 +24,7 @@ pub struct ParsedVcard {
     pub title: String,
     pub phone: String,
     pub notes: String,
+    pub is_starred: bool,
     pub categories: Vec<String>,
     pub extra_lines: Vec<String>,
 }
@@ -375,6 +376,7 @@ fn parse_single_card(lines: &[String]) -> Option<ParsedVcard> {
         title,
         phone,
         notes,
+        is_starred: false,
         categories,
         extra_lines,
     })

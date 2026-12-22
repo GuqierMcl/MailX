@@ -17,6 +17,8 @@ import {
   StarIcon,
   StarOffIcon,
   Tag01Icon,
+  Tag02Icon,
+  UnavailableIcon,
 } from '@hugeicons/core-free-icons'
 import type { MailTag, SelectedEmail, WeekStartsOn } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
@@ -34,6 +36,7 @@ import {
 import { IconButton } from '@/components/icon-button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { t } from '@/i18n'
+import { cn } from '@/lib/utils'
 import { formatScheduledTime } from './format'
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
 import { buildSnoozePresets, snoozePresetLabelKey } from './snooze-presets'
@@ -44,6 +47,7 @@ import { selectionAvailability } from './use-selection-actions'
 /** What the selection header can do with the picked messages; see `useSelectionActions`. */
 export type SelectionActions = {
   onSelectAll: () => void
+  onSelectUnread?: () => void
   onFlag: (flag: 'read' | 'starred', wanted: boolean) => void
   /** Archive in inbox scopes, "move back to inbox" in the archived view. */
   archiveMode: 'archive' | 'unarchive'
@@ -61,10 +65,22 @@ export type SelectionActions = {
   onMove?: () => void
   /** Whether the picked messages can move together (one account, server mail); see `canMove`. */
   canMovePicked: boolean
-  /** Moves the picked Trash messages back to their account's inbox; `undefined` where not offered. */
+  /** Whether the selection bar is in the Trash / Junk view (shows Restore to Inbox inline). */
+  showRestoreToInbox?: boolean
+  /** Moves the picked Trash/Junk messages back to their account's inbox; `undefined` where not offered. */
   onRestoreToInbox?: () => void
-  /** Whether every picked message can go back to its account's inbox; see `canRestoreToInbox`. */
+  /** Whether at least one picked message can go back to its account's inbox; see `canRestoreToInbox`. */
   canRestorePicked: boolean
+  /** True in the Blocked Senders view: hides inapplicable Archive/Snooze and shows Unblock Senders. */
+  blockedView?: boolean
+  /** Unblocks the distinct senders of the picked messages in the Blocked Senders view. */
+  onUnblockSenders?: () => void
+  /** Whether at least one picked message has a sender address that can be unblocked. */
+  canUnblockPicked?: boolean
+  /** Current tag when inside a specific tag view, enabling one-click batch removal. */
+  activeTag?: Pick<MailTag, 'id' | 'name'> | null
+  /** Removes the active tag from every picked message. */
+  onRemoveActiveTag?: () => void
   /** Opens the local folder picker for the picked messages; `undefined` where saving is not offered. */
   onSaveToLocal?: () => void
   /** Whether at least one picked message can be copied to a local folder. */
@@ -114,50 +130,67 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
   const archiving = actions.archiveMode === 'archive'
   const archiveLabel = archiving ? t('mail:archive') : t('mail:unarchive')
   const unsnoozing = actions.snoozeMode === 'unsnooze'
-  const hasSnooze = Boolean(unsnoozing ? actions.onUnsnooze : actions.onSnooze)
+  const showArchive = !actions.blockedView
+  const hasSnooze = !actions.blockedView && Boolean(unsnoozing ? actions.onUnsnooze : actions.onSnooze)
+  const showRestore = Boolean(actions.onRestoreToInbox && (actions.showRestoreToInbox || actions.canRestorePicked))
+  const showUnblock = Boolean(actions.blockedView && actions.onUnblockSenders)
+  const showRemoveActiveTag = Boolean(actions.activeTag && actions.onRemoveActiveTag)
   const hasTags = Boolean(actions.tags && actions.onBatchToggleTag && actions.onBatchCreateAndApplyTag)
   const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
 
   // `barWidth === 0` (jsdom / before layout): keep all buttons inline.
   const foldSecondary = barWidth > 0 && barWidth < SELECTION_COMPACT_WIDTH
-  const foldFlags = barWidth > 0 && barWidth < SELECTION_TIGHT_WIDTH
-  const hasOverflow = (foldSecondary && (Boolean(actions.onMove) || Boolean(actions.onSaveToLocal) || hasSnooze || hasTags)) || foldFlags
+  const foldTight = barWidth > 0 && barWidth < SELECTION_TIGHT_WIDTH
+  const hasOverflow = foldSecondary
 
   return (
     <div ref={barRef} role="toolbar" aria-label={t('mail:selectionActions')} className="flex min-w-0 flex-1 items-center gap-1">
       <Button variant="ghost" size="sm" className="-ml-2 shrink-0" disabled={actions.busy} onClick={selection.allSelected ? selection.deselectAll : actions.onSelectAll}>
         {selection.allSelected ? t('mail:deselectAll') : t('mail:selectAll')}
       </Button>
+      {actions.onSelectUnread && !foldSecondary && (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-pressed={selection.unreadSelected}
+          className={cn('shrink-0 px-2', selection.unreadSelected && 'bg-accent text-accent-foreground')}
+          disabled={actions.busy}
+          onClick={selection.unreadSelected ? selection.deselectAll : actions.onSelectUnread}
+        >
+          {t('mail:selectUnread')}
+        </Button>
+      )}
       <span aria-live="polite" className="min-w-0 truncate text-sm text-muted-foreground">
         {count === 0 ? t('mail:selectMessages') : t('mail:selectedCount', { count })}
       </span>
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
-        {!foldFlags && (
-          <>
-            <IconButton
-              label={anyUnread ? t('mail:markRead') : t('mail:markUnread')}
-              disabled={none || changeable === 0}
-              onClick={() => actions.onFlag('read', anyUnread)}
-            >
-              <HugeiconsIcon icon={anyUnread ? MailOpen01Icon : Mail01Icon} />
-            </IconButton>
-            <IconButton
-              label={anyUnstarred ? t('mail:star') : t('mail:unstar')}
-              disabled={none || changeable === 0}
-              onClick={() => actions.onFlag('starred', anyUnstarred)}
-            >
-              <HugeiconsIcon icon={anyUnstarred ? StarIcon : StarOffIcon} />
-            </IconButton>
-          </>
-        )}
         <IconButton
-          label={archiveLabel}
-          tip={archiveBlocked ? (archiving ? t('mail:archiveInboxOnly') : t('mail:unarchiveArchivedOnly')) : undefined}
-          disabled={none || archiveBlocked}
-          onClick={actions.onArchive}
+          label={anyUnread ? t('mail:markRead') : t('mail:markUnread')}
+          disabled={none || changeable === 0}
+          className={!none && changeable > 0 && anyUnread ? 'text-[var(--mail-selection-accent)] hover:text-[var(--mail-selection-accent)]' : undefined}
+          onClick={() => actions.onFlag('read', anyUnread)}
         >
-          <HugeiconsIcon icon={archiving ? Archive02Icon : ArchiveRestoreIcon} />
+          <HugeiconsIcon icon={anyUnread ? MailOpen01Icon : Mail01Icon} />
         </IconButton>
+        {!foldSecondary && (
+          <IconButton
+            label={anyUnstarred ? t('mail:star') : t('mail:unstar')}
+            disabled={none || changeable === 0}
+            onClick={() => actions.onFlag('starred', anyUnstarred)}
+          >
+            <HugeiconsIcon icon={anyUnstarred ? StarIcon : StarOffIcon} />
+          </IconButton>
+        )}
+        {showArchive && !foldTight && (
+          <IconButton
+            label={archiveLabel}
+            tip={archiveBlocked ? (archiving ? t('mail:archiveInboxOnly') : t('mail:unarchiveArchivedOnly')) : undefined}
+            disabled={none || archiveBlocked}
+            onClick={actions.onArchive}
+          >
+            <HugeiconsIcon icon={archiving ? Archive02Icon : ArchiveRestoreIcon} />
+          </IconButton>
+        )}
         {!foldSecondary && hasSnooze && (unsnoozing ? (
           <IconButton
             label={t('mail:unsnooze')}
@@ -174,13 +207,22 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             onPick={(date) => actions.onSnooze?.(date)}
           />
         ))}
-        {actions.onRestoreToInbox && (
+        {showRestore && actions.onRestoreToInbox && (
           <IconButton
             label={t('mail:moveToInbox')}
             disabled={none || !actions.canRestorePicked}
             onClick={actions.onRestoreToInbox}
           >
             <HugeiconsIcon icon={InboxIcon} />
+          </IconButton>
+        )}
+        {showUnblock && actions.onUnblockSenders && (
+          <IconButton
+            label={t('mail:unblockSelectedSenders')}
+            disabled={none || !actions.canUnblockPicked}
+            onClick={actions.onUnblockSenders}
+          >
+            <HugeiconsIcon icon={UnavailableIcon} />
           </IconButton>
         )}
         {!foldSecondary && actions.onMove && (
@@ -191,6 +233,15 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             onClick={actions.onMove}
           >
             <HugeiconsIcon icon={FolderExportIcon} />
+          </IconButton>
+        )}
+        {!foldSecondary && showRemoveActiveTag && actions.activeTag && actions.onRemoveActiveTag && (
+          <IconButton
+            label={t('mail:removeFromCurrentTag', { name: actions.activeTag.name })}
+            disabled={none || actions.tagBusy}
+            onClick={actions.onRemoveActiveTag}
+          >
+            <HugeiconsIcon icon={Tag02Icon} />
           </IconButton>
         )}
         {!foldSecondary && hasTags && actions.tags && actions.onBatchToggleTag && actions.onBatchCreateAndApplyTag && (
@@ -214,7 +265,6 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
         )}
         <IconButton
           label={t('mail:delete')}
-          tip={count > 0 && deletable === 0 ? t('mail:deleteLocalOnlyBatch') : undefined}
           disabled={none || deletable === 0}
           className="text-destructive hover:text-destructive"
           onClick={actions.onDelete}
@@ -236,16 +286,23 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
               <TooltipContent>{t('mail:moreActions')}</TooltipContent>
             </Tooltip>
             <DropdownMenuContent align="end" className="w-52">
-              {foldFlags && (
+              {foldSecondary && actions.onSelectUnread && (
                 <>
                   <DropdownMenuGroup>
                     <DropdownMenuItem
-                      disabled={none || changeable === 0}
-                      onClick={() => actions.onFlag('read', anyUnread)}
+                      disabled={actions.busy}
+                      onClick={selection.unreadSelected ? selection.deselectAll : actions.onSelectUnread}
                     >
-                      <HugeiconsIcon icon={anyUnread ? MailOpen01Icon : Mail01Icon} />
-                      <span>{anyUnread ? t('mail:markRead') : t('mail:markUnread')}</span>
+                      <HugeiconsIcon icon={Mail01Icon} />
+                      <span>{t('mail:selectUnread')}</span>
                     </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              {(foldSecondary || foldTight) && (
+                <DropdownMenuGroup>
+                  {foldSecondary && (
                     <DropdownMenuItem
                       disabled={none || changeable === 0}
                       onClick={() => actions.onFlag('starred', anyUnstarred)}
@@ -253,31 +310,38 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                       <HugeiconsIcon icon={anyUnstarred ? StarIcon : StarOffIcon} />
                       <span>{anyUnstarred ? t('mail:star') : t('mail:unstar')}</span>
                     </DropdownMenuItem>
-                  </DropdownMenuGroup>
-                  {(actions.onMove || actions.onSaveToLocal || hasSnooze || hasTags) && <DropdownMenuSeparator />}
-                </>
-              )}
-              {foldSecondary && (
-                <DropdownMenuGroup>
-                  {hasTags && (
+                  )}
+                  {showArchive && foldTight && (
+                    <DropdownMenuItem disabled={none || archiveBlocked} onClick={actions.onArchive}>
+                      <HugeiconsIcon icon={archiving ? Archive02Icon : ArchiveRestoreIcon} />
+                      <span>{archiveLabel}</span>
+                    </DropdownMenuItem>
+                  )}
+                  {foldSecondary && showRemoveActiveTag && actions.activeTag && actions.onRemoveActiveTag && (
+                    <DropdownMenuItem disabled={none || actions.tagBusy} onClick={actions.onRemoveActiveTag}>
+                      <HugeiconsIcon icon={Tag02Icon} />
+                      <span>{t('mail:removeFromCurrentTag', { name: actions.activeTag.name })}</span>
+                    </DropdownMenuItem>
+                  )}
+                  {foldSecondary && hasTags && (
                     <DropdownMenuItem disabled={none} onClick={() => setTagDialogOpen(true)}>
                       <HugeiconsIcon icon={Tag01Icon} />
                       <span>{t('mail:tagsAction')}</span>
                     </DropdownMenuItem>
                   )}
-                  {actions.onMove && (
+                  {foldSecondary && actions.onMove && (
                     <DropdownMenuItem disabled={none || !actions.canMovePicked} onClick={actions.onMove}>
                       <HugeiconsIcon icon={FolderExportIcon} />
                       <span>{t('mail:moveTo')}</span>
                     </DropdownMenuItem>
                   )}
-                  {actions.onSaveToLocal && (
+                  {foldSecondary && actions.onSaveToLocal && (
                     <DropdownMenuItem disabled={none || !actions.canSavePicked} onClick={actions.onSaveToLocal}>
                       <HugeiconsIcon icon={Folder01Icon} />
                       <span>{t('mail:saveToLocal')}</span>
                     </DropdownMenuItem>
                   )}
-                  {hasSnooze && !unsnoozing && (none || snoozeBlocked ? (
+                  {foldSecondary && hasSnooze && !unsnoozing && (none || snoozeBlocked ? (
                     <DropdownMenuItem disabled>
                       <HugeiconsIcon icon={Clock01Icon} />
                       <span>{t('mail:snooze')}</span>
@@ -308,7 +372,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                       </DropdownMenuSubContent>
                     </DropdownMenuSub>
                   ))}
-                  {hasSnooze && unsnoozing && (
+                  {foldSecondary && hasSnooze && unsnoozing && (
                     <DropdownMenuItem disabled={none || snoozeBlocked} onClick={() => actions.onUnsnooze?.()}>
                       <HugeiconsIcon icon={Cancel01Icon} />
                       <span>{t('mail:unsnooze')}</span>

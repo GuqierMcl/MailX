@@ -153,4 +153,89 @@ describe('list selection', () => {
     act(() => result.current.drop(list.map((row) => row.id)))
     expect(result.current.active).toBe(false)
   })
+
+  it('selects unread subset explicitly, clears unreadSelected on single toggle, and respects empty/stale responses', async () => {
+    const mixed = [
+      email('a', { isRead: false }),
+      email('b', { isRead: true }),
+      email('c', { isRead: false }),
+    ]
+    const { result, rerender } = renderHook(
+      ({ emails, scope }) => useListSelection(emails, scope),
+      { initialProps: { emails: mixed, scope: 'inbox' } },
+    )
+
+    // Inactive empty response stays inactive and returns null.
+    let outcome: number | null = -1
+    await act(async () => {
+      outcome = await result.current.selectUnread(async () => ({ items: [], truncated: false }))
+    })
+    expect(outcome).toBeNull()
+    expect(result.current.active).toBe(false)
+
+    // Implicitly started session upgrades to explicit once selectUnread succeeds.
+    act(() => result.current.start(mixed[1]))
+    await act(async () => {
+      outcome = await result.current.selectUnread(async () => ({
+        items: [mixed[0], mixed[2]].map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly }) => ({ id, accountId, folderId, isRead, isStarred, archived, localOnly })),
+        truncated: false,
+      }))
+    })
+    expect(outcome).toBe(2)
+    expect(result.current.active).toBe(true)
+    expect(result.current.allSelected).toBe(false)
+    expect(result.current.unreadSelected).toBe(true)
+    expect(ids(result)).toEqual(['a', 'c'])
+
+    // Empty unread response while active returns 0 and leaves the existing selection intact.
+    await act(async () => {
+      outcome = await result.current.selectUnread(async () => ({ items: [], truncated: false }))
+    })
+    expect(outcome).toBe(0)
+    expect(ids(result)).toEqual(['a', 'c'])
+    expect(result.current.unreadSelected).toBe(true)
+
+    // Toggling off one message clears unreadSelected; emptying stays in selection mode (explicit).
+    act(() => result.current.toggle(mixed[0]))
+    expect(result.current.unreadSelected).toBe(false)
+    expect(ids(result)).toEqual(['c'])
+    act(() => result.current.toggle(mixed[2]))
+    expect(result.current.active).toBe(true)
+    expect(result.current.count).toBe(0)
+
+    // Stale async response after scope change is ignored and returns null.
+    let answer!: (value: { items: Array<{ id: string; accountId: string; folderId: string; isRead: boolean; isStarred: boolean; archived: boolean; localOnly: boolean }>; truncated: boolean }) => void
+    let pending!: Promise<number | null>
+    act(() => {
+      pending = result.current.selectUnread(() => new Promise((resolve) => { answer = resolve }))
+    })
+    rerender({ emails: mixed, scope: 'sent' })
+    await act(async () => {
+      answer({
+        items: [{ id: 'a', accountId: 'work', folderId: 'inbox', isRead: false, isStarred: false, archived: false, localOnly: false }],
+        truncated: true,
+      })
+      outcome = await pending
+    })
+    expect(outcome).toBeNull()
+    expect(result.current.active).toBe(false)
+    expect(result.current.truncated).toBe(false)
+  })
+
+  it('caps selectUnread at SELECTION_LIMIT and marks truncated', async () => {
+    const many = Array.from({ length: SELECTION_LIMIT + 2 }, (_, index) => email(`u${index}`, { isRead: false }))
+    const { result } = setup(many)
+    act(() => result.current.enter())
+    let count: number | null = null
+    await act(async () => {
+      count = await result.current.selectUnread(async () => ({
+        items: many.map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly }) => ({ id, accountId, folderId, isRead, isStarred, archived, localOnly })),
+        truncated: false,
+      }))
+    })
+    expect(count).toBe(SELECTION_LIMIT)
+    expect(result.current.count).toBe(SELECTION_LIMIT)
+    expect(result.current.unreadSelected).toBe(true)
+    expect(result.current.truncated).toBe(true)
+  })
 })

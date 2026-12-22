@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 /** Loads the host body module against one shell and transport. */
-async function loadBody(env: { host: 'desktop' | 'browser'; webTransport: boolean }) {
+async function loadBody(env: {
+  host: 'desktop' | 'browser'
+  webTransport: boolean
+  bodyOrigin?: string | null
+}) {
   vi.resetModules()
   vi.doMock('@/lib/host/env', () => ({
     currentHost: () => env.host,
@@ -11,7 +15,9 @@ async function loadBody(env: { host: 'desktop' | 'browser'; webTransport: boolea
     },
   }))
   vi.doMock('@tauri-apps/api/core', () => ({ convertFileSrc: () => 'mailx-body://localhost/' }))
-  vi.doMock('@/features/web-auth/auth-api', () => ({ getActiveWebBodyOrigin: () => null }))
+  vi.doMock('@/features/web-auth/auth-api', () => ({
+    getActiveWebBodyOrigin: () => env.bodyOrigin ?? null,
+  }))
   return import('./body')
 }
 
@@ -23,13 +29,22 @@ afterEach(() => {
 })
 
 describe('host body decisions', () => {
-  it('lets desktop frames run scripts and keeps browser frames same-origin only', async () => {
+  it('lets desktop frames run scripts, uses opaque sandbox on single-port Web, and allow-same-origin on dual-origin Web', async () => {
     const desktop = await loadBody({ host: 'desktop', webTransport: false })
     expect(desktop.bodySandbox()).toBe('allow-scripts')
     expect(desktop.bodyScriptsEnabled()).toBe(true)
-    const browser = await loadBody({ host: 'browser', webTransport: true })
-    expect(browser.bodySandbox()).toBe('allow-same-origin')
-    expect(browser.bodyScriptsEnabled()).toBe(false)
+
+    const singlePortBrowser = await loadBody({ host: 'browser', webTransport: true, bodyOrigin: null })
+    expect(singlePortBrowser.bodySandbox()).toBe('')
+    expect(singlePortBrowser.bodyScriptsEnabled()).toBe(false)
+
+    const dualOriginBrowser = await loadBody({
+      host: 'browser',
+      webTransport: true,
+      bodyOrigin: 'https://mail-body.example.com',
+    })
+    expect(dualOriginBrowser.bodySandbox()).toBe('allow-same-origin')
+    expect(dualOriginBrowser.bodyScriptsEnabled()).toBe(false)
   })
 
   it('disables auto-size while the web transport serves the body', async () => {

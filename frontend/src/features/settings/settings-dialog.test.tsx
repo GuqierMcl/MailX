@@ -149,8 +149,8 @@ describe('settings dialog', () => {
     const { client } = renderDialog(testClient(), { section: 'compose' })
     const group = await screen.findByRole('radiogroup', { name: '写信打开方式' })
     expect(within(group).getByRole('radio', { name: '新窗口' })).toBeChecked()
-    await userEvent.click(within(group).getByRole('radio', { name: '主窗口内' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'inline', autoSaveContacts: false, autoSaveContactsPromptDismissed: false } }))
+    await userEvent.click(within(group).getByRole('radio', { name: '阅读区内' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'inline', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true } }))
   })
 
   it('places verification-code cleanup on the mail enhancements page in the mail group', async () => {
@@ -173,18 +173,18 @@ describe('settings dialog', () => {
     expect(sender).toHaveTextContent('自动')
     await userEvent.click(sender)
     await userEvent.click(await screen.findByRole('option', { name: /个人邮箱/ }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', undoSendSeconds: 0, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', undoSendSeconds: 0, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true } }))
 
     await userEvent.click(sender)
     await userEvent.click(await screen.findByRole('option', { name: '自动' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true } }))
 
     const undo = within(dialog).getByRole('combobox', { name: '撤销发送' })
     expect(undo).toHaveTextContent('关闭（立即发送）')
     await userEvent.click(undo)
     for (const name of ['5 秒', '10 秒', '20 秒', '30 秒']) expect(await screen.findByRole('option', { name })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('option', { name: '20 秒' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 20, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 20, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true } }))
     await waitFor(() => expect(undo).toHaveTextContent('20 秒'))
   })
 
@@ -435,7 +435,7 @@ describe('settings dialog', () => {
   it('lets the user configure the global default history sync window', async () => {
     const client = testClient()
     renderDialog(client, { section: 'receiving' })
-    const select = await screen.findByRole('combobox', { name: '默认同步范围' })
+    const select = await screen.findByRole('combobox', { name: '邮件列表同步范围' })
     expect(select).toHaveTextContent('最近 30 天')
     await userEvent.click(select)
     await userEvent.click(await screen.findByRole('option', { name: '最近 90 天' }))

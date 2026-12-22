@@ -1,10 +1,11 @@
 import { t } from '@/i18n'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Alert02Icon, Cancel01Icon, CheckmarkCircle02Icon, MailUpload01Icon, SparklesIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cancel01Icon, CheckmarkCircle02Icon, CloudIcon, LockPasswordIcon, MailUpload01Icon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, CodeCandidate, Folder, OutboxItem, OverviewCode } from '@/generated/accounts'
+import type { Account, AccountSyncState, CodeCandidate, DraftSummary, Folder, OutboxItem, OverviewCode } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { AiMark } from '@/features/ai/ai-mark'
@@ -13,14 +14,24 @@ import { cn } from '@/lib/utils'
 import { errorDetail } from '@/i18n/errors'
 import { latestSettingsSnapshot } from '@/lib/settings-cache'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys } from '@/lib/query-client'
+import { e2eeSyncKeys, mailKeys } from '@/lib/query-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { useSettings, useUpdateNow } from '@/features/settings/settings-queries'
+import type { SettingsTarget } from '@/features/settings/settings-dialog'
+import { requestSettings } from '@/features/settings/settings-requests'
 import { accountIssues, accountProblem } from '@/features/accounts/account-status'
 import { signInNeeded } from '@/features/accounts/sign-in-state'
-import { emailQuery } from '@/features/mail/format'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
+import { displayName, emailQuery } from '@/features/mail/format'
 import type { Mailbox } from '@/features/mail/mailbox'
+import { MarkScopeReadDialog } from '@/features/mail/mark-scope-read-dialog'
+import { useArchiveInboxCategory } from '@/features/mail/use-archive-email'
+import { useMailTags } from '@/features/mail/use-mail-tags'
+import { useMarkScopeRead } from '@/features/mail/use-mark-scope-read'
+import { useSnoozeEmail } from '@/features/mail/use-snooze-email'
 import { readyVerificationCode, type VerificationCodes, type VerificationTarget } from '@/features/mail/use-verification-codes'
+import type { OpenIntent } from '@/features/outbox/use-compose'
 import { lineContext, lineKey, localDay, type LineContext, type NowKey } from './greeting'
 import { useAmbientContext } from './ambient/context'
 import { NowAmbient } from './ambient/now-ambient'
@@ -37,6 +48,7 @@ import { SummaryLine } from './summary-line'
 import { useSharedAssistantChat } from '@/features/ai/assistant-chat-context'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
 import { NowChatShell } from './now-chat'
+import { NowBriefing } from './now-briefing'
 import { useNowSummary } from './use-now-summary'
 import { suppressed } from './modules/arrange'
 import { OVERVIEW_CODES } from './modules/codes'
@@ -53,16 +65,20 @@ const UNREAD_QUERY = emailQuery({ folderRole: 'inbox', archive: 'exclude', unrea
 /** Unread priority mail in the unified inbox, surfaced ahead of general unread mail. */
 const PRIORITY_UNREAD_QUERY = emailQuery({ folderRole: 'inbox', archive: 'exclude', unread: true, priority: true, limit: UNREAD_ROWS })
 /** Compact secondary modules that can pair side-by-side on wide screens when adjacent. */
-const PAIRABLE_MODULES = new Set<NowModuleId>(['drafts', 'attachments'])
+const PAIRABLE_MODULES = new Set<NowModuleId>(['drafts', 'schedule', 'attachments'])
 
 export type NowPageProps = {
   client: MailxClient
   /** In the user's display order. */
   accounts: Account[]
   accountIds?: string[] | null
+  /** Active profile's preferred default sender account id, when a profile is active. */
+  profileDefaultSenderId?: string | null
   folders: Folder[]
   syncStates: Record<string, AccountSyncState>
   draftCount: number
+  /** Recent unfinished drafts in the current scope. */
+  drafts?: DraftSummary[]
   /** Unfinished sends, as the outbox view lists them. */
   outbox: OutboxItem[]
   onSelectMailbox: (mailbox: Mailbox) => void
@@ -77,8 +93,14 @@ export type NowPageProps = {
   onOpenAccount: (accountId: string) => void
   /** Shows the message in the reader, in the view it belongs to. */
   onOpenEmail: (email: { id: string; accountId: string }) => void
-  /** Opens a draft the assistant wrote, in the compose window. */
-  onOpenDraft?: (draftId: string) => void
+  /** Starts a reply composer for the given message. */
+  onReplyEmail?: (emailId: string, intent?: OpenIntent) => void
+  /** Opens a draft (from drafts list or assistant) in the compose window or inline composer. */
+  onOpenDraft?: (draftId: string, intent?: OpenIntent) => void
+  /** Opens a settings pane (e.g. Sync & Backup from attention alerts). */
+  onOpenSettings?: (target: SettingsTarget) => void
+  /** Opens a prefilled composer draft for a `mailto:` link (e.g. unsubscribe). */
+  onMailto?: (mailtoUrl: string, accountId?: string | null) => void
   /** Opens the quick AI connection dialog when the user clicks the gentle setup strip. */
   onConnectAi?: () => void
   /** Changes when something outside (the command palette) asks to start typing to the assistant. */
@@ -101,7 +123,7 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(NOW_AI_PROMPT_DISMISSED_KEY) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, accountIds, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
   const ambientContext = useAmbientContext()
   const { now, language, segment } = ambientContext
   const minute = useMinuteClock()
@@ -157,8 +179,21 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
   if (!shown && !overview.isPending && !unreadList.isPending) setShown(true)
 
   const data = overview.data
-  // The AI sentence starts once the overview is in, for the same period the page shows.
-  const summary = useNowSummary({ client, enabled: !profileScoped, ready: data !== undefined, since, dayStarts: starts })
+  // The AI sentence starts once the overview is in, for the same period and profile scope the page shows.
+  const summary = useNowSummary({ client, enabled: true, ready: data !== undefined, since, dayStarts: starts, accountIds })
+  const e2eeSync = useQuery({
+    queryKey: e2eeSyncKeys.status(),
+    queryFn: () => client.e2eeSyncStatus(),
+    enabled: typeof client.e2eeSyncStatus === 'function',
+    retry: false,
+  })
+  const contactDirectory = useContactDirectory()
+  const { tags, tagsById } = useMailTags(client)
+  const snoozeAction = useSnoozeEmail(client)
+  const markScopeRead = useMarkScopeRead(client)
+  const archiveInboxCategory = useArchiveInboxCategory(client)
+  const [queuedPrompt, setQueuedPrompt] = useState<{ text: string | null; id: number }>({ text: null, id: 0 })
+  const queueAiPrompt = (text: string) => setQueuedPrompt((prev) => ({ text, id: prev.id + 1 }))
   const freshCodes = useFreshCodes(data?.verificationCodes ?? [])
   const freshCandidates = useFreshCodes(data?.codeCandidates ?? [])
   useCodeTargets(verification, [...freshCodes, ...freshCandidates])
@@ -182,6 +217,13 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
   const unknown = outbox.filter((item) => item.state === 'unknown').length
   if (failed > 0) attention.push({ id: 'failed', icon: MailUpload01Icon, tone: 'alert', label: t('now:outboxFailed', { count: failed }), onClick: () => onSelectMailbox({ kind: 'outbox' }) })
   if (unknown > 0) attention.push({ id: 'unknown', icon: MailUpload01Icon, tone: 'alert', label: t('now:outboxUnknown', { count: unknown }), onClick: () => onSelectMailbox({ kind: 'outbox' }) })
+  const openSyncBackup = () => (onOpenSettings ? onOpenSettings({ section: 'syncBackup' }) : requestSettings({ section: 'syncBackup' }))
+  const syncStatus = e2eeSync.data
+  if (syncStatus?.phase === 'error') {
+    attention.push({ id: 'e2ee-sync:error', icon: CloudIcon, tone: 'alert', label: t('now:syncError'), onClick: openSyncBackup })
+  } else if (syncStatus?.autoSync && syncStatus?.backend && syncStatus?.phase === 'locked') {
+    attention.push({ id: 'e2ee-sync:locked', icon: LockPasswordIcon, label: t('now:syncLocked'), onClick: openSyncBackup })
+  }
   // Drafts never set the "attention" line: they pile up and never clear themselves.
   const urgent = attention.length > 0
 
@@ -194,43 +236,78 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
       return folder && folder.countsKnown ? [{ account, folder, unread: folder.unreadCount }] : []
     })
     : []
-  const priorityItems = priorityUnreadList.data?.pages[0]?.items ?? []
-  const priorityIds = new Set(priorityItems.map((email) => email.id))
-  const unreadRows = [
-    ...priorityItems,
-    ...(unreadList.data?.pages[0]?.items ?? []).filter((email) => !priorityIds.has(email.id)),
-  ].slice(0, UNREAD_ROWS)
+  const priorityItems = useMemo(() => priorityUnreadList.data?.pages[0]?.items ?? [], [priorityUnreadList.data])
+  const unreadPageItems = useMemo(() => unreadList.data?.pages[0]?.items ?? [], [unreadList.data])
   const inboxView = settings.data?.settings.mail.inboxView ?? 'focused'
   const focusedInboxOn = inboxView === 'focused'
-  const inboxRows = focusedInboxOn && data?.focusedUnread !== undefined ? data.focusedUnread : unreadRows
+  const inboxRows = useMemo(() => {
+    if (focusedInboxOn && data?.focusedUnread !== undefined) return data.focusedUnread
+    const priorityIds = new Set(priorityItems.map((email) => email.id))
+    return [
+      ...priorityItems,
+      ...unreadPageItems.filter((email) => !priorityIds.has(email.id)),
+    ].slice(0, UNREAD_ROWS)
+  }, [focusedInboxOn, data?.focusedUnread, priorityItems, unreadPageItems])
   const categoryUnread = focusedInboxOn ? data?.categoryUnread : undefined
   const starredUnread = data?.starredUnread ?? 0
   const priorityUnread = data?.priorityUnread ?? 0
   const newMail = data?.newMail.total ?? 0
-  const attachments = data?.recentAttachments ?? []
+  const attachments = useMemo(() => data?.recentAttachments ?? [], [data?.recentAttachments])
+  const scheduledOutbox = useMemo(
+    () => outbox
+      .filter((item) => item.state === 'queued' && item.scheduledAt !== null)
+      .sort((a, b) => Date.parse(a.scheduledAt ?? a.notBefore) - Date.parse(b.scheduledAt ?? b.notBefore)),
+    [outbox],
+  )
+  const snoozes = data?.snoozes
+  const actionItems = useMemo(() => data?.actionItems ?? [], [data?.actionItems])
+  const awaitingReplies = useMemo(() => data?.awaitingReplies ?? [], [data?.awaitingReplies])
   const moduleData: NowData = {
     attention,
     draftCount,
+    drafts,
     codes,
     inbox: { newMail, unread, starredUnread, priorityUnread, categoryUnread, rows: inboxRows, accountUnread },
     attachments,
     activity: data?.activity,
     away: { sinceTime: Date.parse(since), ms: now.getTime() - Date.parse(since), total: newMail, senders: data?.newMail.senders ?? [] },
     unreadSenders: data?.unreadSenders ?? [],
+    snoozes,
+    scheduledOutbox,
+    actionItems,
+    awaitingReplies,
+    now,
   }
   const sync = syncSummary(accounts, syncStates)
 
   const [ambientMode] = useNowAmbientMode()
   const [ambientScene] = useNowAmbientScene()
   const [inConversation, setInConversation] = useState(openConversation)
-  const mailActions = useNowMailActions(client)
+  const baseMailActions = useNowMailActions(client)
+  const [workflowBusyIds, setWorkflowBusyIds] = useState<ReadonlySet<string>>(() => new Set())
+  const mailActions = useMemo(() => {
+    const busy = workflowBusyIds.size === 0
+      ? baseMailActions.busy
+      : new Set([...baseMailActions.busy, ...workflowBusyIds])
+    return {
+      ...baseMailActions,
+      busy,
+      snooze: (email: { id: string }, until: Date) => void snoozeAction.snooze([email.id], until),
+      snoozeBusy: snoozeAction.busy,
+    }
+  }, [baseMailActions, snoozeAction, workflowBusyIds])
   const context = lineContext(now, language, { attention: urgent, newMail, unread })
   const nothingPending = data !== undefined && attention.length === 0 && draftCount === 0 && newMail === 0 && unread === 0
     && starredUnread === 0 && priorityUnread === 0 && (categoryUnread?.notifications ?? 0) === 0 && (categoryUnread?.newsletters ?? 0) === 0
     && codes.length === 0 && attachments.length === 0
+    && (snoozes?.awakened.length ?? 0) === 0 && (snoozes?.activeCount ?? 0) === 0 && scheduledOutbox.length === 0
+    && actionItems.length === 0 && awaitingReplies.length === 0
 
   const defaultId = settings.data?.settings.compose.defaultAccountId
-  const name = (accounts.find((account) => account.id === defaultId) ?? accounts[0])?.senderName?.trim() || null
+  const greetingAccount = (profileDefaultSenderId ? accounts.find((account) => account.id === profileDefaultSenderId) : undefined)
+    ?? (defaultId ? accounts.find((account) => account.id === defaultId) : undefined)
+    ?? accounts[0]
+  const name = greetingAccount?.senderName?.trim() || null
   const greeting = name ? t(`now:greetingNamed.${segment}`, { name }) : t(`now:greeting.${segment}`)
   const date = new Intl.DateTimeFormat(language, { month: 'long', day: 'numeric', weekday: 'long' }).format(now)
 
@@ -266,6 +343,57 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
       action: { label: t('now:undo'), onClick: () => restore(module.id) },
     })
   }
+  const setWorkflowBusy = (emailId: string, active: boolean) => {
+    setWorkflowBusyIds((current) => {
+      if (active) {
+        if (current.has(emailId)) return current
+        return new Set(current).add(emailId)
+      }
+      if (!current.has(emailId)) return current
+      const next = new Set(current)
+      next.delete(emailId)
+      return next
+    })
+  }
+  const acknowledgeSnooze = (emailId: string) => {
+    if (workflowBusyIds.has(emailId)) return
+    setWorkflowBusy(emailId, true)
+    void client.acknowledgeSnooze([emailId])
+      .then(() => {
+        void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+      })
+      .catch((error) => toast.error(t('now:snoozeAcknowledgeFailed'), { description: errorDetail(error) }))
+      .finally(() => setWorkflowBusy(emailId, false))
+  }
+  const dismissReply = (emailId: string) => {
+    if (workflowBusyIds.has(emailId)) return
+    setWorkflowBusy(emailId, true)
+    void client.setReplyDismissed([emailId], true)
+      .then(() => {
+        void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+        toast.info(t('now:replyDismissed'), {
+          action: {
+            label: t('now:undo'),
+            onClick: () => {
+              void client.setReplyDismissed([emailId], false)
+                .then(() => { void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() }) })
+                .catch((error) => toast.error(t('now:replyUndoFailed'), { description: errorDetail(error) }))
+            },
+          },
+        })
+      })
+      .catch((error) => toast.error(t('now:replyDismissFailed'), { description: errorDetail(error) }))
+      .finally(() => setWorkflowBusy(emailId, false))
+  }
+  const accountsById = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts])
+  const excludedAiAccounts = useMemo(
+    () => new Set(settings.data?.settings.assistant.excludedAccounts ?? []),
+    [settings.data?.settings.assistant.excludedAccounts],
+  )
   const env: NowRenderEnv = {
     data: moduleData,
     language,
@@ -274,11 +402,42 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
     sinceTime,
     verification,
     contactAccountId: accounts[0]?.id ?? '',
+    accountsById,
+    excludedAiAccounts,
+    tagsById,
+    mailboxLabel: settings.data?.settings.appearance.mailboxLabel ?? 'name',
+    weekStartsOn: settings.data?.settings.appearance.weekStartsOn,
     accountIds,
     client,
     folders,
     mailActions,
-    actions: { onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail },
+    actions: {
+      onSelectMailbox,
+      onOpenUnread,
+      onOpenPriority,
+      onOpenCategory,
+      onMarkCategoryRead: (category, unreadCount) => markScopeRead.requestMarkScopeRead({
+        scope: { kind: 'inboxCategory', category, accountId: null, focusedOnly: true },
+        accountIds: accountIds ?? undefined,
+        label: t(category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters'),
+        unreadCount,
+        countsKnown: true,
+      }),
+      onArchiveCategory: (category) => void archiveInboxCategory({
+        category,
+        ...(accountIds != null ? { accountIds } : {}),
+        focusedOnly: true,
+      }),
+      onOpenContact,
+      onOpenAccount,
+      onOpenEmail,
+      onReplyEmail,
+      onAcknowledgeSnooze: acknowledgeSnooze,
+      onDismissReply: dismissReply,
+      onOpenDraft,
+      onMailto,
+      onAskAi: chatOn ? queueAiPrompt : undefined,
+    },
   }
   // A failed overview is reported once, where its first module would be.
   const overviewFailed = overview.isError && data === undefined
@@ -297,11 +456,14 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
     if (module.hasContent(moduleData)) visibleModules.push(module)
   }
   // Adjacent compact modules pair into two columns on wide screens without changing order.
+  const isPairable = (id: NowModuleId) => PAIRABLE_MODULES.has(id)
+    && (id !== 'drafts' || (drafts?.length ?? 0) <= 1)
+    && (id !== 'schedule' || (snoozes?.awakened.length ?? 0) === 0)
   const paired = new Set<NowModuleId>()
   for (let i = 0; i < visibleModules.length - 1; i += 1) {
     const current = visibleModules[i]
     const following = visibleModules[i + 1]
-    if (PAIRABLE_MODULES.has(current.id) && PAIRABLE_MODULES.has(following.id)) {
+    if (isPairable(current.id) && isPairable(following.id)) {
       paired.add(current.id)
       paired.add(following.id)
       i += 1
@@ -318,7 +480,7 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
         </div>,
       )
     }
-    blocks.push(
+    const section = (
       <ModuleSection
         key={module.id}
         title={module.title()}
@@ -329,7 +491,16 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
         menu={module.hideable ? { onHideToday: () => hideToday(module), onHideForever: () => hideForever(module) } : undefined}
       >
         {module.render(env)}
-      </ModuleSection>,
+      </ModuleSection>
+    )
+    blocks.push(
+      module.id === 'actions'
+        ? (
+          <FailureBoundary key={module.id} area="actionItems" onFailure={reportFailureTo(client)} resetKey={module.signature(moduleData)}>
+            {section}
+          </FailureBoundary>
+        )
+        : section,
     )
   }
   if (overviewReported && !errorRendered) {
@@ -342,7 +513,24 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
 
   // The conversation view keeps this much of the overview: the greeting and, when known, the unread count.
   const chatSummary = unread > 0 ? `${greeting} · ${t('ai:chat.summaryUnread', { count: unread })}` : greeting
-  const suggestions = nowSuggestions(moduleData)
+  const suggestions = nowSuggestions(moduleData, {
+    excludedAiAccounts,
+    resolveSenderName: (from) => displayName(withContactName(contactDirectory, from)),
+  })
+  const mentionSources = useMemo(() => ({
+    contacts: contactDirectory.contacts,
+    emails: [
+      ...(snoozes?.awakened ?? []),
+      ...awaitingReplies.map((item) => item.email),
+      ...actionItems.map((item) => item.email),
+      ...inboxRows,
+      ...attachments.map((item) => item.email),
+    ],
+    folders,
+    tags,
+    accountsById,
+    excludedAccountIds: excludedAiAccounts,
+  }), [contactDirectory.contacts, snoozes, awaitingReplies, actionItems, inboxRows, attachments, folders, tags, accountsById, excludedAiAccounts])
 
   return (
     <div data-slot="now-page" className="relative min-h-0 flex-1 overflow-hidden bg-background">
@@ -355,6 +543,7 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
         service={assistant.service}
         summary={chatSummary}
         suggestions={suggestions}
+        mentionSources={mentionSources}
         onConversationChange={setInConversation}
         onOpenEmail={onOpenEmail}
         onOpenDraft={onOpenDraft ?? noop}
@@ -363,6 +552,8 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
         onSelectMailbox={onSelectMailbox}
         focusToken={focusInputToken}
         openConversation={openConversation}
+        queuedPrompt={queuedPrompt.text !== null ? { text: queuedPrompt.text, id: queuedPrompt.id } : null}
+        onQueuedPromptHandled={() => setQueuedPrompt((prev) => ({ ...prev, text: null }))}
       >
       <div className="relative h-full overflow-y-auto">
         {/* The column sits between two spacers that share the free height 2:3, so a
@@ -375,6 +566,19 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
                 <p className="text-sm text-muted-foreground">{date}</p>
                 <h1 className="mt-1 text-3xl font-semibold tracking-tight text-balance"><GreetingIcon segment={segment} mode={mode} />{greeting}</h1>
                 <SummaryLine client={client} preset={data ? summaryLine(now, context) : null} summary={summary} mode={mode} />
+                <NowBriefing
+                  client={client}
+                  ready={data !== undefined}
+                  since={since}
+                  dayStarts={starts}
+                  accountIds={accountIds}
+                  scopeKey={scopeKey}
+                  accounts={accounts}
+                  folders={folders}
+                  onOpenEmail={onOpenEmail}
+                  onOpenDraft={onOpenDraft ?? noop}
+                  onSelectMailbox={onSelectMailbox}
+                />
                 {nothingPending && (
                   <div data-slot="now-quiet-badge" className="mt-4 inline-flex items-center gap-2 rounded-full bg-muted/55 px-3.5 py-1.5 text-sm text-muted-foreground">
                     <HugeiconsIcon aria-hidden icon={SparklesIcon} className="size-3.5 shrink-0 text-primary/70" />
@@ -425,6 +629,12 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
         </div>
       </div>
       </NowChatShell>
+      <MarkScopeReadDialog
+        pending={markScopeRead.pending}
+        busy={markScopeRead.busy}
+        onCancel={markScopeRead.cancel}
+        onConfirm={markScopeRead.confirm}
+      />
     </div>
   )
 }

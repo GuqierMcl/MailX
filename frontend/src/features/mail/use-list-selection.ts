@@ -1,12 +1,27 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EmailSelection, EmailSummary, SelectedEmail } from '@/generated/accounts'
 
 /** The most messages one batch action may name, as the host enforces. */
 export const SELECTION_LIMIT = 500
 
 /** The fields a batch action needs, from a listed row or from "select all". */
-export function toSelected({ id, accountId, folderId, isRead, isStarred, archived, localOnly, tagIds }: SelectedEmail | EmailSummary): SelectedEmail {
-  return { id, accountId, folderId, isRead, isStarred, archived, localOnly, ...(tagIds ? { tagIds } : {}) }
+export function toSelected(row: SelectedEmail | EmailSummary): SelectedEmail {
+  const { id, accountId, folderId, isRead, isStarred, archived, localOnly, tagIds } = row
+  const rawSender = 'from' in row ? (localOnly ? '' : row.from.address) : (row.senderAddress ?? '')
+  const senderAddress = rawSender.trim()
+  const snoozed = 'snoozedUntil' in row ? Boolean(row.snoozedUntil) : ('snoozed' in row && Boolean(row.snoozed))
+  return {
+    id,
+    accountId,
+    folderId,
+    isRead,
+    isStarred,
+    archived,
+    localOnly,
+    ...(snoozed ? { snoozed: true } : {}),
+    ...(tagIds ? { tagIds } : {}),
+    ...(senderAddress ? { senderAddress } : {}),
+  }
 }
 
 type State = {
@@ -22,6 +37,8 @@ type State = {
   anchor: string | null
   /** "Select all" picked everything in scope (until something is deselected). */
   all: boolean
+  /** Tracks whether the current selection was populated by a preset filter like "Select unread". */
+  subset: 'none' | 'unread'
   /** The 500 cap left messages out. */
   truncated: boolean
   /** The rows the previous render listed, to notice the ones that disappear. */
@@ -31,7 +48,7 @@ type State = {
 const EMPTY = new Map<string, SelectedEmail>()
 
 function initial(scope: string, listed: EmailSummary[], session = 0): State {
-  return { scope, active: false, enteredExplicitly: false, session, picked: EMPTY, anchor: null, all: false, truncated: false, listed }
+  return { scope, active: false, enteredExplicitly: false, session, picked: EMPTY, anchor: null, all: false, subset: 'none', truncated: false, listed }
 }
 
 /** Leaves an implicit (avatar / modifier-click) selection session once empty. */
@@ -46,6 +63,7 @@ function leaveIfImplicitEmpty(s: State, picked: Map<string, SelectedEmail>, patc
       picked: EMPTY,
       anchor: null,
       all: false,
+      subset: 'none',
       truncated: false,
     }
   }
@@ -96,6 +114,11 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     setState(current)
   }
 
+  const latestSessionRef = useRef({ scope: current.scope, session: current.session, active: current.active })
+  useEffect(() => {
+    latestSessionRef.current = { scope: current.scope, session: current.session, active: current.active }
+  }, [current.scope, current.session, current.active])
+
   const items = useMemo(() => {
     const live = new Map(emails.map((email) => [email.id, email]))
     return [...current.picked.values()].map((item) => {
@@ -106,23 +129,23 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
 
   /** Avatar click or Cmd/Ctrl/Shift+click outside the mode: only that row, never the opened message. */
   const start = useCallback((email: EmailSummary) => setState((s) => email.senderGroup ? s : ({
-    ...s, active: true, enteredExplicitly: false, session: s.session + 1, picked: new Map([[email.id, toSelected(email)]]), anchor: email.id, all: false, truncated: false,
+    ...s, active: true, enteredExplicitly: false, session: s.session + 1, picked: new Map([[email.id, toSelected(email)]]), anchor: email.id, all: false, subset: 'none', truncated: false,
   })), [])
   const enter = useCallback(() => setState((s) => s.active ? s : ({
-    ...s, active: true, enteredExplicitly: true, session: s.session + 1, picked: EMPTY, anchor: null, all: false, truncated: false,
+    ...s, active: true, enteredExplicitly: true, session: s.session + 1, picked: EMPTY, anchor: null, all: false, subset: 'none', truncated: false,
   })), [])
   const exit = useCallback(() => setState((s) => s.active ? ({
-    ...s, active: false, enteredExplicitly: false, session: s.session + 1, picked: EMPTY, anchor: null, all: false, truncated: false,
+    ...s, active: false, enteredExplicitly: false, session: s.session + 1, picked: EMPTY, anchor: null, all: false, subset: 'none', truncated: false,
   }) : s), [])
   const toggle = useCallback((email: EmailSummary) => setState((s) => {
     if (email.senderGroup) return s
     if (s.picked.has(email.id)) {
       const picked = new Map(s.picked)
       picked.delete(email.id)
-      return leaveIfImplicitEmpty(s, picked, { anchor: email.id, all: false })
+      return leaveIfImplicitEmpty(s, picked, { anchor: email.id, all: false, subset: 'none' })
     }
     const { next, truncated } = add(s.picked, [email])
-    return { ...s, picked: next, anchor: email.id, truncated: s.truncated || truncated }
+    return { ...s, picked: next, anchor: email.id, subset: 'none', truncated: s.truncated || truncated }
   }), [])
   /** Shift+click: every row from the anchor to this one, in list order. */
   const extend = useCallback((email: EmailSummary, rows: EmailSummary[]) => setState((s) => {
@@ -132,9 +155,9 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     if (to < 0) return s
     const range = from < 0 ? [email] : rows.slice(Math.min(from, to), Math.max(from, to) + 1)
     const { next, truncated } = add(s.picked, range)
-    return { ...s, picked: next, anchor: from < 0 ? email.id : s.anchor, truncated: s.truncated || truncated }
+    return { ...s, picked: next, anchor: from < 0 ? email.id : s.anchor, subset: 'none', truncated: s.truncated || truncated }
   }), [])
-  const deselectAll = useCallback(() => setState((s) => ({ ...s, enteredExplicitly: true, picked: EMPTY, all: false, truncated: false })), [])
+  const deselectAll = useCallback(() => setState((s) => ({ ...s, enteredExplicitly: true, picked: EMPTY, all: false, subset: 'none', truncated: false })), [])
   /** Loads every message in scope (up to the cap) from the host; ignored if the scope or session changed meanwhile. */
   const { scope: currentScope, session } = current
   const selectAll = useCallback(async (load: () => Promise<EmailSelection>) => {
@@ -152,24 +175,59 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
           anchor: null,
           picked: next,
           all: true,
+          subset: 'none',
           truncated: selection.truncated || truncated,
         }
       }
-      return { ...s, picked: next, all: true, truncated: selection.truncated || truncated }
+      return { ...s, picked: next, all: true, subset: 'none', truncated: selection.truncated || truncated }
     })
+  }, [currentScope, session])
+  /** Loads unread messages in scope (up to the cap); empty results keep the current selection intact. */
+  const selectUnread = useCallback(async (load: () => Promise<EmailSelection>): Promise<number | null> => {
+    const selection = await load()
+    const { next, truncated } = add(EMPTY, selection.items)
+    const latest = latestSessionRef.current
+    if (latest.scope !== currentScope || latest.session !== session) return null
+    if (next.size === 0) return latest.active ? 0 : null
+    setState((s) => {
+      if (s.scope !== currentScope || s.session !== session) return s
+      if (!s.active) {
+        return {
+          ...s,
+          active: true,
+          enteredExplicitly: true,
+          session: s.session + 1,
+          anchor: null,
+          picked: next,
+          all: false,
+          subset: 'unread',
+          truncated: selection.truncated || truncated,
+        }
+      }
+      return {
+        ...s,
+        enteredExplicitly: true,
+        anchor: null,
+        picked: next,
+        all: false,
+        subset: 'unread',
+        truncated: selection.truncated || truncated,
+      }
+    })
+    return next.size
   }, [currentScope, session])
   /** Takes messages out, e.g. the ones a batch action finished. */
   const drop = useCallback((ids: string[]) => setState((s) => {
     if (!ids.some((id) => s.picked.has(id))) return s
     const picked = new Map(s.picked)
     for (const id of ids) picked.delete(id)
-    return leaveIfImplicitEmpty(s, picked)
+    return leaveIfImplicitEmpty(s, picked, { subset: 'none' })
   }), [])
   /** Keeps only these messages selected (the ones an action could not finish). */
   const keep = useCallback((ids: string[]) => setState((s) => {
     const wanted = new Set(ids)
     const picked = new Map([...s.picked].filter(([id]) => wanted.has(id)))
-    return leaveIfImplicitEmpty(s, picked, { all: false })
+    return leaveIfImplicitEmpty(s, picked, { all: false, subset: 'none' })
   }), [])
   /** Keeps unloaded picked items' `tagIds` in sync after batch tagging. */
   const updateTags = useCallback((ids: string[], tagId: string, attach: boolean) => setState((s) => {
@@ -192,6 +250,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
   // "Everything" stops being true once a listed row is outside the selection,
   // e.g. new mail that arrived after selecting all.
   const allSelected = current.active && current.all && picked.size > 0 && emails.every((email) => email.senderGroup || picked.has(email.id))
+  const unreadSelected = current.active && current.subset === 'unread' && picked.size > 0
 
   return {
     active: current.active,
@@ -199,8 +258,9 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     items,
     isSelected,
     allSelected,
+    unreadSelected,
     truncated: current.active && current.truncated,
-    start, enter, exit, toggle, extend, deselectAll, selectAll, drop, keep, updateTags,
+    start, enter, exit, toggle, extend, deselectAll, selectAll, selectUnread, drop, keep, updateTags,
   }
 }
 

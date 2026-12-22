@@ -96,54 +96,93 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
     else void run(email, false)
   }, [run])
 
-  // Several messages at once. Ids the host skips (already gone, already being
-  // deleted) and local sent copies, which are never sent here, are reported back
-  // as not done; one toast covers the whole batch and undoes all of it.
+  // Several messages at once. Server messages go through `deleteEmails` (with
+  // undo), while local-only sent copies are never sent to `deleteEmails` and
+  // are removed via `removeLocalCopy` after the user confirms.
   const runBatch = useCallback(async (items: SelectedEmail[], confirmed: boolean, settle: BatchSettle) => {
-    const local = items.filter((item) => item.localOnly).map((item) => item.id)
-    const ids = items.filter((item) => !item.localOnly).map((item) => item.id).slice(0, SELECTION_LIMIT)
-    const idSet = new Set(ids)
-    const localSet = new Set(local)
-    const left = items.map((item) => item.id).filter((id) => !idSet.has(id) && !localSet.has(id))
-    if (ids.length === 0) {
-      toast.error(t('mail:deleteLocalOnlyBatch'))
-      settle({ done: [], failed: [...local, ...left] })
+    const capped = items.slice(0, SELECTION_LIMIT)
+    const left = items.slice(SELECTION_LIMIT).map((item) => item.id)
+    const serverIds = capped.filter((item) => !item.localOnly).map((item) => item.id)
+    const localIds = capped.filter((item) => item.localOnly).map((item) => item.id)
+    if (serverIds.length === 0 && localIds.length === 0) {
+      settle({ done: [], failed: left })
       return
     }
-    try {
-      const deletion = await client.deleteEmails(ids, confirmed, true)
-      const skipped = new Set(deletion.skippedIds)
-      const done = ids.filter((id) => !skipped.has(id))
-      const doneSet = new Set(done)
-      const failed = [...deletion.skippedIds, ...local, ...left]
-      for (const id of done) latest.current.onHidden({ id })
-      refresh()
-      const isPermanent = permanentDeleteChecker(latest.current.folders)
-      const permanentCount = items.filter((item) => doneSet.has(item.id) && isPermanent(item)).length
-      const title = failed.length > 0
-        ? t('mail:batchDeletePartial', { count: done.length, failed: failed.length })
-        : !deletion.permanent ? t('mail:batchMovedToTrash', { count: done.length })
-          : permanentCount >= done.length ? t('mail:batchDeletedForGood', { count: done.length })
-            : t('mail:batchDeleted', { count: done.length })
-      toast.info(title, {
-        timeout: undoTimeout(deletion.undoUntil),
-        action: { label: t('mail:undo'), onClick: () => void undo(deletion.batchId) },
-      })
-      settle({ done, failed })
-    } catch (error) {
-      if (error instanceof MailxClientError && error.failure.code === 'confirmationRequired' && !confirmed) {
-        setConfirming({ kind: 'batch', items, permanent: 0, settle })
+
+    let serverDeletion: Awaited<ReturnType<MailxClient['deleteEmails']>> | null = null
+    let serverDone: string[] = []
+    let serverSkipped: string[] = []
+    if (serverIds.length > 0) {
+      try {
+        serverDeletion = await client.deleteEmails(serverIds, confirmed, true)
+        const skipped = new Set(serverDeletion.skippedIds)
+        serverDone = serverIds.filter((id) => !skipped.has(id))
+        serverSkipped = serverDeletion.skippedIds
+      } catch (error) {
+        if (error instanceof MailxClientError && error.failure.code === 'confirmationRequired' && !confirmed) {
+          setConfirming({ kind: 'batch', items, permanent: localIds.length, settle })
+          return
+        }
+        toast.error(t('mail:batchDeleteFailed', { count: items.length }), { description: errorText(error) })
+        settle({ done: [], failed: items.map((item) => item.id) })
         return
       }
-      toast.error(t('mail:batchDeleteFailed', { count: items.length }), { description: errorText(error) })
-      settle({ done: [], failed: items.map((item) => item.id) })
     }
+
+    const localDone: string[] = []
+    const localFailed: string[] = []
+    let localError: unknown = null
+    for (const id of localIds) {
+      try {
+        await client.removeLocalCopy(id)
+        localDone.push(id)
+      } catch (error) {
+        localFailed.push(id)
+        localError ??= error
+      }
+    }
+
+    const done = [...serverDone, ...localDone]
+    const failed = [...serverSkipped, ...localFailed, ...left]
+    for (const id of done) latest.current.onHidden({ id })
+    if (done.length > 0) refresh()
+
+    if (done.length === 0) {
+      toast.error(
+        serverIds.length === 0 ? t('mail:removeLocalCopyFailed') : t('mail:batchDeleteFailed', { count: items.length }),
+        localError ? { description: errorText(localError) } : undefined,
+      )
+    } else if (serverDeletion) {
+      const doneSet = new Set(done)
+      const isPermanent = permanentDeleteChecker(latest.current.folders)
+      const permanentCount = items.filter((item) => doneSet.has(item.id) && (item.localOnly || isPermanent(item))).length
+      const title = failed.length > 0
+        ? t('mail:batchDeletePartial', { count: done.length, failed: failed.length })
+        : !serverDeletion.permanent && localDone.length === 0 ? t('mail:batchMovedToTrash', { count: done.length })
+          : permanentCount >= done.length ? t('mail:batchDeletedForGood', { count: done.length })
+            : t('mail:batchDeleted', { count: done.length })
+      const description = serverDone.length > 0 && localDone.length > 0
+        ? t('mail:batchDeleteMixedLocalNote', { count: localDone.length })
+        : undefined
+      toast.info(title, serverDone.length > 0
+        ? {
+            description,
+            timeout: undoTimeout(serverDeletion.undoUntil),
+            action: { label: t('mail:undo'), onClick: () => void undo(serverDeletion.batchId) },
+          }
+        : undefined)
+    } else if (failed.length > 0) {
+      toast.info(t('mail:batchDeletePartial', { count: localDone.length, failed: failed.length }))
+    } else {
+      toast.info(t('mail:batchRemovedLocalCopies', { count: localDone.length }))
+    }
+    settle({ done, failed })
   }, [client, refresh, undo])
 
   /** Deletes the selected messages, asking once first if any of them would be deleted for good. */
   const requestBatch = useCallback((items: SelectedEmail[], settle: BatchSettle) => {
     const isPermanent = permanentDeleteChecker(latest.current.folders)
-    const permanent = items.filter((item) => !item.localOnly && isPermanent(item)).length
+    const permanent = items.slice(0, SELECTION_LIMIT).filter((item) => item.localOnly || isPermanent(item)).length
     if (permanent > 0) setConfirming({ kind: 'batch', items, permanent, settle })
     else void runBatch(items, false, settle)
   }, [runBatch])
@@ -151,7 +190,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
   /** Props for {@link DeleteForGoodDialog}, which asks before deleting for good. */
   const confirmation = {
     open: confirming !== null,
-    count: confirming?.kind === 'batch' ? confirming.items.filter((item) => !item.localOnly).length : 1,
+    count: confirming?.kind === 'batch' ? confirming.items.length : 1,
     permanentCount: confirming?.kind === 'batch' ? confirming.permanent : 1,
     onCancel: () => {
       if (confirming?.kind === 'batch') confirming.settle({ done: [], failed: confirming.items.map((item) => item.id) })

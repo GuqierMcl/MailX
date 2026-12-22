@@ -514,12 +514,23 @@ impl Storage {
         account_id: &str,
         main_list_only: bool,
     ) -> Result<Vec<Folder>, AppError> {
-        let backend = self.account_backend(account_id).ok().map(|row| row.backend);
-        let imap_host = if backend == Some(MailBackend::ImapSmtp) {
-            imap_host_for_account(&self.db, account_id)?
-        } else {
-            None
-        };
+        self.folder_counts(account_id, main_list_only, false)
+    }
+
+    pub(crate) fn badge_inboxes(
+        &self,
+        account_id: &str,
+        main_list_only: bool,
+    ) -> Result<Vec<Folder>, AppError> {
+        self.folder_counts(account_id, main_list_only, true)
+    }
+
+    fn folder_counts(
+        &self,
+        account_id: &str,
+        main_list_only: bool,
+        badge_only: bool,
+    ) -> Result<Vec<Folder>, AppError> {
         let mut query = self.db.prepare_cached(
             "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
              (f.selectable = 1 AND (f.origin = 'local' OR f.synced_at <> '')),
@@ -544,88 +555,108 @@ impl Storage {
              FROM folders f
              JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              LEFT JOIN folder_preferences fp ON fp.folder_id = f.id
-             WHERE f.account_id = ?1",
+             WHERE f.account_id = ?1
+               AND (NOT ?2 OR (f.role = 'inbox' AND f.selectable = 1 AND f.unread_count > 0
+                    AND (f.origin = 'local' OR f.synced_at <> '')))",
         )?;
-        let rows: Vec<(Folder, String)> = query
-            .query_map([account_id], |row| {
-                let role = role_from_text(&row.get::<_, String>(3)?);
-                let selectable: bool = row.get(4)?;
-                let origin = FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
-                    .unwrap_or(FolderOrigin::Remote);
-                let remote_name: String = row.get(10)?;
-                let delimiter: Option<String> = row.get(11)?;
-                let attributes_json: String = row.get(12)?;
-                let role_overridden: bool = row.get(13)?;
-                let detected_role = role_from_text(&row.get::<_, String>(14)?);
-                let raw_pinned_position: Option<u32> = row.get(15)?;
-                let raw_pinned_alias: Option<String> = row.get(16)?;
-                let raw_hidden: bool = row.get(17)?;
-                let raw_sync_paused: bool = row.get(18)?;
-                let sort_order: Option<u32> = row.get(19)?;
-                let raw_keep_offline: bool = row.get(20)?;
-                let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
-                    compute_folder_flags(
-                        backend,
-                        origin,
-                        role,
-                        detected_role,
-                        &remote_name,
-                        delimiter.as_deref(),
-                        &attributes_json,
-                        imap_host.as_deref(),
-                    );
-                let pinned_position = if selectable {
-                    raw_pinned_position
-                } else {
-                    None
-                };
-                let pinned_alias = if pinned_position.is_some() {
-                    raw_pinned_alias
-                } else {
-                    None
-                };
-                let hidden = role != FolderRole::Inbox && raw_hidden;
-                let sync_paused = origin == FolderOrigin::Remote
-                    && selectable
-                    && role != FolderRole::Inbox
-                    && !on_demand_sync
-                    && raw_sync_paused;
-                let keep_offline = origin == FolderOrigin::Remote
-                    && selectable
-                    && !on_demand_sync
-                    && raw_keep_offline;
-                Ok((
-                    Folder {
-                        id: row.get(0)?,
-                        account_id: account_id.to_owned(),
-                        parent_id: row.get(1)?,
-                        name: row.get(2)?,
-                        role,
-                        selectable,
-                        unread_count: row.get(5)?,
-                        total_count: row.get(6)?,
-                        counts_known: row.get(7)?,
-                        archived_count: 0,
-                        archived_unread_count: 0,
-                        snoozed_count: None,
-                        snoozed_unread_count: None,
-                        origin,
-                        no_inferiors,
-                        system_protected,
-                        virtual_summary,
-                        on_demand_sync,
-                        role_overridden,
-                        pinned_position,
-                        pinned_alias,
-                        hidden,
-                        sync_paused,
-                        keep_offline,
-                        sort_order,
-                    },
-                    row.get(8)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
+        let mut backend_host: Option<(Option<MailBackend>, Option<String>)> = None;
+        let mut raw_rows = query.query(params![account_id, badge_only])?;
+        let mut rows: Vec<(Folder, String)> = Vec::new();
+        while let Some(row) = raw_rows.next()? {
+            let (backend, imap_host) = match &backend_host {
+                Some((backend, host)) => (*backend, host.as_deref()),
+                None => {
+                    let backend = self.account_backend(account_id).ok().map(|row| row.backend);
+                    let host = if backend == Some(MailBackend::ImapSmtp) {
+                        imap_host_for_account(&self.db, account_id)?
+                    } else {
+                        None
+                    };
+                    let (_, host_ref) = backend_host.insert((backend, host));
+                    (backend, host_ref.as_deref())
+                }
+            };
+            let role = role_from_text(&row.get::<_, String>(3)?);
+            let selectable: bool = row.get(4)?;
+            let origin = FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
+                .unwrap_or(FolderOrigin::Remote);
+            let remote_name: String = row.get(10)?;
+            let delimiter: Option<String> = row.get(11)?;
+            let attributes_json: String = row.get(12)?;
+            let role_overridden: bool = row.get(13)?;
+            let detected_role = role_from_text(&row.get::<_, String>(14)?);
+            let raw_pinned_position: Option<u32> = row.get(15)?;
+            let raw_pinned_alias: Option<String> = row.get(16)?;
+            let raw_hidden: bool = row.get(17)?;
+            let raw_sync_paused: bool = row.get(18)?;
+            let sort_order: Option<u32> = row.get(19)?;
+            let raw_keep_offline: bool = row.get(20)?;
+            let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
+                compute_folder_flags(
+                    backend,
+                    origin,
+                    role,
+                    detected_role,
+                    &remote_name,
+                    delimiter.as_deref(),
+                    &attributes_json,
+                    imap_host,
+                );
+            let pinned_position = if selectable {
+                raw_pinned_position
+            } else {
+                None
+            };
+            let pinned_alias = if pinned_position.is_some() {
+                raw_pinned_alias
+            } else {
+                None
+            };
+            let hidden = role != FolderRole::Inbox && raw_hidden;
+            let sync_paused = origin == FolderOrigin::Remote
+                && selectable
+                && role != FolderRole::Inbox
+                && !on_demand_sync
+                && raw_sync_paused;
+            let keep_offline =
+                origin == FolderOrigin::Remote && selectable && !on_demand_sync && raw_keep_offline;
+            rows.push((
+                Folder {
+                    id: row.get(0)?,
+                    account_id: account_id.to_owned(),
+                    parent_id: row.get(1)?,
+                    name: row.get(2)?,
+                    role,
+                    selectable,
+                    unread_count: row.get(5)?,
+                    total_count: row.get(6)?,
+                    counts_known: row.get(7)?,
+                    archived_count: 0,
+                    archived_unread_count: 0,
+                    snoozed_count: None,
+                    snoozed_unread_count: None,
+                    origin,
+                    no_inferiors,
+                    system_protected,
+                    virtual_summary,
+                    on_demand_sync,
+                    role_overridden,
+                    pinned_position,
+                    pinned_alias,
+                    hidden,
+                    sync_paused,
+                    keep_offline,
+                    sort_order,
+                },
+                row.get(8)?,
+            ));
+        }
+        drop(raw_rows);
+        drop(query);
+        // All subsequent adjustments only subtract from the stored unread count.
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
         let has_archives = match rows.first() {
             Some((_, source_id)) => self
                 .db
@@ -727,7 +758,7 @@ impl Storage {
         };
         let code_cutoff = main_list_only.then(verification_code_cutoff);
         let mut folded_unread_stmt = if main_list_only {
-            Some(self.db.prepare(&format!(
+            Some(self.db.prepare_cached(&format!(
                 "SELECT COUNT(*)
                  FROM messages m
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
@@ -4038,7 +4069,7 @@ mod tests {
     }
 
     #[test]
-    fn offline_storage_accounting_pin_and_clear_free_pinned_bodies_only() {
+    fn offline_storage_accounting_and_clear_cover_pinned_and_cached_remote_bodies() {
         let dir = TempDir::new().unwrap();
         let mut service =
             AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
@@ -4086,7 +4117,10 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+        let local_folder = service.create_local_folder("Saved", None).unwrap();
         let hash = "a".repeat(64);
+        let cache_hash = "b".repeat(64);
+        let local_hash = "c".repeat(64);
         {
             let db = &mut service.storage_mut().db;
             db.execute(
@@ -4106,7 +4140,18 @@ mod tests {
                 [&hash],
             )
             .unwrap();
-            // A cache-retained body in another folder is not part of the offline cache.
+            // A header-only missing row must never be counted or cleared.
+            db.execute(
+                "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 body_state, body_retention, sync_link_state)
+                 VALUES ('m-missing', ?1, ?2, ?3, 7, 2, 's', 'x@example.test', '[]', '[]', '[]',
+                 '2026-10-19T00:00:00.000Z', 777, 0, 0, '[]', 0, 'present', 't', 'missing', 'cache', 'linked')",
+                rusqlite::params![account.id, account.mailbox_source_id, inbox.id],
+            )
+            .unwrap();
+            // A cache-retained remote body in another folder IS included in offline storage.
             db.execute(
                 "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
                  subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
@@ -4117,7 +4162,6 @@ mod tests {
                 rusqlite::params![account.id, account.mailbox_source_id, archive.id],
             )
             .unwrap();
-            let cache_hash = "b".repeat(64);
             db.execute(
                 "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text,
                  sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
@@ -4125,13 +4169,50 @@ mod tests {
                 [&cache_hash],
             )
             .unwrap();
+            // An authoritative local-folder body must never be counted or cleared.
+            let (local_account_id, local_source_id): (String, String) = db
+                .query_row(
+                    "SELECT account_id, mailbox_source_id FROM folders WHERE id = ?1",
+                    [&local_folder.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            db.execute(
+                "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 body_state, body_retention, sync_link_state)
+                 VALUES ('m-local', ?1, ?2, ?3, 1, 1, 's', 'x@example.test', '[]', '[]', '[]',
+                 '2026-10-19T00:00:00.000Z', 500, 0, 0, '[]', 0, 'present', 't', 'ready', 'authoritative', 'local_only')",
+                rusqlite::params![local_account_id, local_source_id, local_folder.id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text,
+                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
+                 VALUES ('m-local', ?1, 500, 'body', 1, '[]', 0, 0, 't', 0)",
+                [&local_hash],
+            )
+            .unwrap();
         }
         let summary = service.offline_storage_summary().unwrap();
-        assert_eq!(summary.total_bytes, 1234);
-        assert_eq!(summary.total_messages, 1);
-        assert_eq!(summary.folders.len(), 1);
-        assert_eq!(summary.folders[0].folder_id, inbox.id);
-        assert!(summary.folders[0].keep_offline);
+        assert_eq!(summary.total_bytes, 2134);
+        assert_eq!(summary.total_messages, 2);
+        assert_eq!(summary.folders.len(), 2);
+        let inbox_summary = summary
+            .folders
+            .iter()
+            .find(|f| f.folder_id == inbox.id)
+            .unwrap();
+        assert!(inbox_summary.keep_offline);
+        assert_eq!(inbox_summary.bytes, 1234);
+        let archive_summary = summary
+            .folders
+            .iter()
+            .find(|f| f.folder_id == archive.id)
+            .unwrap();
+        assert!(!archive_summary.keep_offline);
+        assert_eq!(archive_summary.bytes, 900);
 
         let cleared = service.offline_clear_folder(&inbox.id).unwrap();
         assert!(!cleared.keep_offline);
@@ -4161,7 +4242,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(retired, 1);
-        // The non-pinned cache body is untouched by clearing offline cache.
+        let missing_state: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-missing'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(missing_state, ("missing".to_string(), "cache".to_string()));
+        // Other folders and authoritative local content stay untouched.
         let cache_state: (String, String) = db
             .query_row(
                 "SELECT body_state, body_retention FROM messages WHERE id = 'm-cache'",
@@ -4170,6 +4259,69 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cache_state, ("ready".to_string(), "cache".to_string()));
-        assert_eq!(service.offline_storage_summary().unwrap().total_bytes, 0);
+        let local_state: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-local'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            local_state,
+            ("ready".to_string(), "authoritative".to_string())
+        );
+        assert_eq!(service.offline_storage_summary().unwrap().total_bytes, 900);
+
+        let (freed_bytes, freed_messages) = service.offline_clear_all().unwrap();
+        assert_eq!(freed_bytes, 900);
+        assert_eq!(freed_messages, 1);
+        let after_all = service.offline_storage_summary().unwrap();
+        assert_eq!(after_all.total_bytes, 0);
+        assert_eq!(after_all.total_messages, 0);
+        assert!(after_all.folders.is_empty());
+        let db = &service.storage().db;
+        let cache_after: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-cache'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cache_after, ("missing".to_string(), "cache".to_string()));
+        let cache_retired: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM blob_retirements WHERE raw_sha256 = ?1 AND reason = 'offline_cache_cleared_all'",
+                [&cache_hash],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cache_retired, 1);
+        let missing_after: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-missing'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(missing_after, ("missing".to_string(), "cache".to_string()));
+        let local_after: (String, String) = db
+            .query_row(
+                "SELECT body_state, body_retention FROM messages WHERE id = 'm-local'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            local_after,
+            ("ready".to_string(), "authoritative".to_string())
+        );
+        let local_body_rows: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM message_bodies WHERE message_id = 'm-local'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(local_body_rows, 1);
     }
 }

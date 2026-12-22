@@ -45,6 +45,9 @@ pub(crate) struct Timeouts {
     pub quit: Duration,
 }
 
+/// Upper bound for one message transfer, mirroring the IMAP body budget.
+const MAX_TRANSFER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
 impl Default for Timeouts {
     fn default() -> Self {
         Self {
@@ -53,6 +56,19 @@ impl Default for Timeouts {
             transfer: Duration::from_secs(120),
             quit: Duration::from_secs(5),
         }
+    }
+}
+
+impl Timeouts {
+    /// How long one `RETR` may take. A known message size extends the
+    /// configured transfer timeout at 64 KiB/s, capped at the same ten minute
+    /// window the IMAP body fetch uses, so a large message over a slow link
+    /// is not cut off by a fixed two minute limit.
+    pub(crate) fn transfer_for(&self, size: Option<u64>) -> Duration {
+        let scaled = size
+            .map(|size| Duration::from_secs(size.div_ceil(64 * 1024)))
+            .unwrap_or(MAX_TRANSFER_TIMEOUT);
+        scaled.min(MAX_TRANSFER_TIMEOUT).max(self.transfer)
     }
 }
 
@@ -428,12 +444,16 @@ impl Session {
     }
 
     /// `RETR`: the whole message, bounded by [`MAX_MESSAGE_BYTES`].
-    pub(crate) async fn retr(&mut self, number: u32) -> Result<Vec<u8>, Pop3Error> {
+    pub(crate) async fn retr(
+        &mut self,
+        number: u32,
+        size: Option<u64>,
+    ) -> Result<Vec<u8>, Pop3Error> {
         let reply = self.command(&format!("RETR {number}")).await?;
         if !reply.ok {
             return Err(Pop3Error::Refused);
         }
-        self.read_multiline(self.timeouts.transfer, MAX_MESSAGE_BYTES)
+        self.read_multiline(self.timeouts.transfer_for(size), MAX_MESSAGE_BYTES)
             .await
     }
 
@@ -512,6 +532,24 @@ mod tests {
         assert!(timeouts.command <= Duration::from_secs(30));
         assert!(timeouts.transfer <= Duration::from_secs(120));
         assert!(timeouts.quit <= Duration::from_secs(5));
+    }
+
+    #[test]
+    fn transfer_budget_scales_with_the_message_size_up_to_ten_minutes() {
+        let timeouts = Timeouts::default();
+        // Never below the configured base, even for a tiny or unknown size.
+        assert_eq!(timeouts.transfer_for(None), Duration::from_secs(600));
+        assert_eq!(timeouts.transfer_for(Some(0)), Duration::from_secs(120));
+        // 10 MiB at 64 KiB/s is 160 seconds.
+        assert_eq!(
+            timeouts.transfer_for(Some(10 * 1024 * 1024)),
+            Duration::from_secs(160)
+        );
+        // A message at the whole-message bound is capped at ten minutes.
+        assert_eq!(
+            timeouts.transfer_for(Some(MAX_MESSAGE_BYTES as u64)),
+            Duration::from_secs(600)
+        );
     }
 
     #[test]

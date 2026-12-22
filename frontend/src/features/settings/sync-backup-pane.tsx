@@ -1072,39 +1072,37 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         </div>
       )}
 
-      {/* Card 1: Local Encrypted `.mailxbak` Backup File (Desktop Native Dialogs) */}
-      {supports('nativeSaveDialog') && (
-        <SettingsGroup title={t('syncBackup.backupFileSection')}>
-          <SettingsRow
-            label={t('syncBackup.backupAllLabel')}
-            description={t('syncBackup.backupAllDesc')}
-          >
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={exportBackupMutation.isPending}
-                onClick={() => {
-                  setExportError(null)
-                  setExportDialogOpen(true)
-                }}
-              >
-                {t('syncBackup.exportShortButton')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={pickBackupMutation.isPending}
-                onClick={() => pickBackupMutation.mutate()}
-              >
-                {t('syncBackup.restoreShortButton')}
-              </Button>
-            </div>
-          </SettingsRow>
-        </SettingsGroup>
-      )}
+      {/* Card 1: Encrypted `.mailxbak` Backup File (Desktop native dialogs / Web browser download & upload) */}
+      <SettingsGroup title={t('syncBackup.backupFileSection')}>
+        <SettingsRow
+          label={t('syncBackup.backupAllLabel')}
+          description={t('syncBackup.backupAllDesc')}
+        >
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={exportBackupMutation.isPending}
+              onClick={() => {
+                setExportError(null)
+                setExportDialogOpen(true)
+              }}
+            >
+              {t('syncBackup.exportShortButton')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={pickBackupMutation.isPending}
+              onClick={() => pickBackupMutation.mutate()}
+            >
+              {t('syncBackup.restoreShortButton')}
+            </Button>
+          </div>
+        </SettingsRow>
+      </SettingsGroup>
 
       {/* Card 2: Cloud Sync (Server + Auto Sync + Sync / Restore from Remote) */}
       <SettingsGroup

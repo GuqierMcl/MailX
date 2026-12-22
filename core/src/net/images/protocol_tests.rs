@@ -8,7 +8,7 @@ use tokio_rustls::TlsAcceptor;
 
 const HOST: &str = "images.example.invalid";
 
-async fn h2_exchange(response: Response<Full<Bytes>>) -> Result<ImageReply, ImageFetchError> {
+async fn h2_exchange(response: Response<Full<Bytes>>) -> Result<ImageReply, ImageFetchFailure> {
     let mut tls = TestTls::for_names(&[HOST]);
     Arc::make_mut(&mut tls.server).alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let (client, server) = duplex(65536);
@@ -66,18 +66,18 @@ async fn negotiated_h2_decodes_image_and_enforces_response_policy() {
         .header(header::LOCATION, "http://images.example.invalid/b")
         .body(Full::default())
         .unwrap();
-    assert!(matches!(
-        h2_exchange(downgrade).await,
-        Err(ImageFetchError::TargetBlocked)
-    ));
+    assert_eq!(
+        h2_exchange(downgrade).await.err().unwrap().code,
+        ImageFetchError::TargetBlocked
+    );
     let forbidden = Response::builder()
         .status(403)
         .body(Full::default())
         .unwrap();
-    assert!(matches!(
-        h2_exchange(forbidden).await,
-        Err(ImageFetchError::HttpStatus)
-    ));
+    assert_eq!(
+        h2_exchange(forbidden).await.err().unwrap().code,
+        ImageFetchError::HttpStatus
+    );
 }
 
 #[tokio::test]
@@ -101,10 +101,10 @@ async fn http11_with_or_without_alpn_keeps_origin_form() {
         let url = checked_url("https://images.example.invalid/a?b=1").unwrap();
         let (stream, version) = image_tls(Box::new(client), &url, tls.client).await.unwrap();
         assert_eq!(version, Version::HTTP_11);
-        assert!(matches!(
-            exchange(stream, &url, version).await,
-            Err(ImageFetchError::NotFound)
-        ));
+        assert_eq!(
+            exchange(stream, &url, version).await.err().unwrap().code,
+            ImageFetchError::NotFound
+        );
         task.await.unwrap();
     }
 }

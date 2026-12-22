@@ -13,8 +13,9 @@ import type { DraftAttachmentSummary, InlineImage } from '@/generated/accounts'
 import { reportFailureTo } from '@/lib/report-failure'
 import { ComposeAi, type ComposeAiProps } from './ai/compose-ai-layer'
 import { InlineImageController } from './inline-image'
-import { mailEditorOptions } from './mail-body-editor-schema'
+import { mailEditorOptions, shouldPreferHtmlPaste } from './mail-body-editor-schema'
 import { MailFormatToolbar, type MailFormatToolbarHandle } from './mail-format-toolbar'
+import { TableControlsBoundary, TableInteractiveLayer } from './mail-table-controls'
 import { expandReplyQuote, ReplyQuoteFold, replyQuoteFoldKey } from './reply-quote-fold'
 import { hasFilledMarks, type ActiveVariable, type VariableHost } from './template-variable-node'
 import { VariablePopover } from './variable-ui'
@@ -90,6 +91,7 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
       handlePaste(view, event) {
         const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'))
         if (!view.editable || files.length === 0 || !pasteImages.current) return false
+        if (shouldPreferHtmlPaste(event.clipboardData)) return false
         event.preventDefault()
         pasteImages.current(files)
         return true
@@ -234,6 +236,14 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
         toolbarRef={toolbarRef}
       />
       <EditorContent editor={editor} className="mail-body-surface" />
+      <TableControlsBoundary>
+        <TableInteractiveLayer
+          editor={editor}
+          containerRef={root}
+          readOnly={readOnly}
+          onOpenLink={() => toolbarRef.current?.openLink()}
+        />
+      </TableControlsBoundary>
       <VariablePopover
         active={readOnly ? null : activeVariable}
         mode="draft"

@@ -1,11 +1,14 @@
 import { HugeiconsIcon } from '@hugeicons/react'
-import { News01Icon, Notification03Icon } from '@hugeicons/core-free-icons'
+import { Archive02Icon, MailOpen01Icon, News01Icon, Notification03Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { accountColorStyle } from '@/features/accounts/account-color'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { canArchive } from '@/features/mail/use-archive-email'
+import { canSnoozeEmail } from '@/features/mail/use-snooze-email'
 import { MailRowCard } from '../mail-row-card'
 import { StatButton, ViewAllUnread } from './inbox-view'
 import type { NowModule } from './types'
@@ -25,11 +28,12 @@ export const inboxModule: NowModule = {
   score: ({ data }) => (data.inbox.newMail >= BUSY_NEW_MAIL ? 295 : 260),
   signature: ({ inbox }) => `${inbox.newMail}|${inbox.unread}|${inbox.starredUnread}|${inbox.priorityUnread ?? 0}|${inbox.categoryUnread?.notifications ?? 0}|${inbox.categoryUnread?.newsletters ?? 0}`,
   hasContent: ({ inbox }) => inbox.newMail > 0 || inbox.unread > 0 || inbox.starredUnread > 0 || (inbox.priorityUnread ?? 0) > 0 || (inbox.categoryUnread?.notifications ?? 0) > 0 || (inbox.categoryUnread?.newsletters ?? 0) > 0 || inbox.rows.length > 0,
-  render: ({ data, language, minute, mode, sinceTime, folders, mailActions, actions }) => {
+  render: ({ data, language, minute, mode, sinceTime, folders, accountsById, tagsById, mailboxLabel, weekStartsOn, client, mailActions, actions }) => {
     const { newMail, unread, starredUnread, priorityUnread = 0, categoryUnread, rows, accountUnread = [] } = data.inbox
     const activeAccounts = accountUnread.filter((item) => item.unread > 0)
     const notifUnread = categoryUnread?.notifications ?? 0
     const newsUnread = categoryUnread?.newsletters ?? 0
+    const multiAccount = (accountsById?.size ?? 0) > 1 || accountUnread.length > 1
     return (
       <>
         <div className="flex flex-wrap items-center gap-2">
@@ -47,28 +51,72 @@ export const inboxModule: NowModule = {
           {(notifUnread > 0 || newsUnread > 0) && (
             <div data-slot="now-category-pills" className="flex flex-wrap items-center gap-1.5">
               {notifUnread > 0 && (
-                <button
-                  type="button"
-                  onClick={() => actions.onOpenCategory ? actions.onOpenCategory('notifications') : actions.onSelectMailbox({ kind: 'unified', role: 'inbox' })}
-                  aria-label={t('now:categoryUnreadLabel', { category: t('mail:categoryNotifications'), count: notifUnread })}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 py-1 text-xs text-blue-700 transition-colors hover:bg-blue-500/18 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:bg-blue-400/12 dark:text-blue-300 dark:hover:bg-blue-400/20"
-                >
-                  <HugeiconsIcon icon={Notification03Icon} className="size-3.5 shrink-0" aria-hidden />
-                  <span>{t('mail:categoryNotifications')}</span>
-                  <span className="font-semibold tabular-nums">{notifUnread}</span>
-                </button>
+                <ContextMenu>
+                  <ContextMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        onClick={() => actions.onOpenCategory ? actions.onOpenCategory('notifications') : actions.onSelectMailbox({ kind: 'unified', role: 'inbox' })}
+                        aria-label={t('now:categoryUnreadLabel', { category: t('mail:categoryNotifications'), count: notifUnread })}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 py-1 text-xs text-blue-700 transition-colors hover:bg-blue-500/18 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:bg-blue-400/12 dark:text-blue-300 dark:hover:bg-blue-400/20"
+                      >
+                        <HugeiconsIcon icon={Notification03Icon} className="size-3.5 shrink-0" aria-hidden />
+                        <span>{t('mail:categoryNotifications')}</span>
+                        <span className="font-semibold tabular-nums">{notifUnread}</span>
+                      </button>
+                    }
+                  />
+                  {(actions.onMarkCategoryRead || actions.onArchiveCategory) && (
+                    <ContextMenuContent>
+                      {actions.onMarkCategoryRead && (
+                        <ContextMenuItem onClick={() => actions.onMarkCategoryRead?.('notifications', notifUnread)}>
+                          <HugeiconsIcon icon={MailOpen01Icon} className="size-4" aria-hidden />
+                          {t('now:categoryMarkRead')}
+                        </ContextMenuItem>
+                      )}
+                      {actions.onArchiveCategory && (
+                        <ContextMenuItem onClick={() => actions.onArchiveCategory?.('notifications')}>
+                          <HugeiconsIcon icon={Archive02Icon} className="size-4" aria-hidden />
+                          {t('now:categoryArchiveAll')}
+                        </ContextMenuItem>
+                      )}
+                    </ContextMenuContent>
+                  )}
+                </ContextMenu>
               )}
               {newsUnread > 0 && (
-                <button
-                  type="button"
-                  onClick={() => actions.onOpenCategory ? actions.onOpenCategory('newsletters') : actions.onSelectMailbox({ kind: 'unified', role: 'inbox' })}
-                  aria-label={t('now:categoryUnreadLabel', { category: t('mail:categoryNewsletters'), count: newsUnread })}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-700 transition-colors hover:bg-emerald-500/18 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:bg-emerald-400/12 dark:text-emerald-300 dark:hover:bg-emerald-400/20"
-                >
-                  <HugeiconsIcon icon={News01Icon} className="size-3.5 shrink-0" aria-hidden />
-                  <span>{t('mail:categoryNewsletters')}</span>
-                  <span className="font-semibold tabular-nums">{newsUnread}</span>
-                </button>
+                <ContextMenu>
+                  <ContextMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        onClick={() => actions.onOpenCategory ? actions.onOpenCategory('newsletters') : actions.onSelectMailbox({ kind: 'unified', role: 'inbox' })}
+                        aria-label={t('now:categoryUnreadLabel', { category: t('mail:categoryNewsletters'), count: newsUnread })}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-700 transition-colors hover:bg-emerald-500/18 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:bg-emerald-400/12 dark:text-emerald-300 dark:hover:bg-emerald-400/20"
+                      >
+                        <HugeiconsIcon icon={News01Icon} className="size-3.5 shrink-0" aria-hidden />
+                        <span>{t('mail:categoryNewsletters')}</span>
+                        <span className="font-semibold tabular-nums">{newsUnread}</span>
+                      </button>
+                    }
+                  />
+                  {(actions.onMarkCategoryRead || actions.onArchiveCategory) && (
+                    <ContextMenuContent>
+                      {actions.onMarkCategoryRead && (
+                        <ContextMenuItem onClick={() => actions.onMarkCategoryRead?.('newsletters', newsUnread)}>
+                          <HugeiconsIcon icon={MailOpen01Icon} className="size-4" aria-hidden />
+                          {t('now:categoryMarkRead')}
+                        </ContextMenuItem>
+                      )}
+                      {actions.onArchiveCategory && (
+                        <ContextMenuItem onClick={() => actions.onArchiveCategory?.('newsletters')}>
+                          <HugeiconsIcon icon={Archive02Icon} className="size-4" aria-hidden />
+                          {t('now:categoryArchiveAll')}
+                        </ContextMenuItem>
+                      )}
+                    </ContextMenuContent>
+                  )}
+                </ContextMenu>
               )}
             </div>
           )}
@@ -107,8 +155,8 @@ export const inboxModule: NowModule = {
         {rows.length > 0 && (
           <ul className="flex flex-col">
             {rows.map((email) => {
-              const owner = accountUnread.length > 1
-                ? accountUnread.find((item) => item.account.id === email.accountId)?.account
+              const owner = multiAccount
+                ? (accountsById?.get(email.accountId) ?? accountUnread.find((item) => item.account.id === email.accountId)?.account)
                 : undefined
               return (
                 <li key={email.id}>
@@ -116,14 +164,20 @@ export const inboxModule: NowModule = {
                     email={email}
                     language={language}
                     now={minute}
+                    account={owner}
                     accountColor={owner?.color}
                     accountName={owner?.displayName}
+                    mailboxLabel={mailboxLabel}
+                    tagsById={tagsById}
+                    weekStartsOn={weekStartsOn}
+                    onReportFailure={reportFailureTo(client)}
                     isNew={Date.parse(email.receivedAt) > sinceTime}
                     onOpen={actions.onOpenEmail}
                     quickActions={mailActions && !email.localOnly ? {
-                      busy: mailActions.busy.has(email.id),
+                      busy: mailActions.busy.has(email.id) || Boolean(mailActions.snoozeBusy),
                       onMarkRead: () => void mailActions.markRead(email),
                       onToggleStar: () => void mailActions.toggleStar(email),
+                      onSnooze: mailActions.snooze && canSnoozeEmail(email, folders) ? (until) => void mailActions.snooze?.(email, until) : undefined,
                       onArchive: canArchive(email, folders) ? () => void mailActions.archive(email) : undefined,
                     } : undefined}
                   />

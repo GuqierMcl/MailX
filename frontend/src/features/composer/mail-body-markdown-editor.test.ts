@@ -132,8 +132,8 @@ describe('official Tiptap Markdown integration', () => {
   it('falls back to text when pasted Markdown only produces unsupported nodes', () => {
     const editor = engine('<p>选中内容</p>')
     editor.commands.selectAll()
-    paste(editor, '| A | B |\n| - | - |\n| 1 | 2 |')
-    expect(editor.getText()).toBe('| A | B |\n\n| - | - |\n\n| 1 | 2 |')
+    paste(editor, '![](https://example.com/a.png)')
+    expect(editor.getText()).toBe('![](https://example.com/a.png)')
   })
 
   it('keeps 4-space and tab-indented plain text as paragraphs instead of code blocks on paste', () => {
@@ -160,10 +160,25 @@ describe('official Tiptap Markdown integration', () => {
     expect(editor.getHTML()).toBe('<p># 标题</p><p>**原文**</p><p>https://example.com</p>')
   })
 
+  it('pastes CJK Markdown bold with fullwidth punctuation, quotes and percentages without literal stars', () => {
+    const editor = engine()
+    paste(editor, '**2. 智能体：**知识库\n\n请点击**“确认”**按钮，提升**20%**效率')
+    expect(editor.getHTML()).toBe('<p><strong>2. 智能体：</strong>知识库</p><p>请点击<strong>“确认”</strong>按钮，提升<strong>20%</strong>效率</p>')
+  })
+
   it('retains Tiptap URL-on-selection behavior', () => {
     const editor = engine('<p>文档</p>')
     editor.commands.selectAll()
     paste(editor, 'https://example.com')
     expect(editor.getHTML()).toBe('<p><a href="https://example.com">文档</a></p>')
+  })
+
+  it('pastes GFM Markdown tables with alignment and inline emphasis into native table nodes', () => {
+    const editor = engine()
+    paste(editor, '| 姓名 | 金额 |\n| :--- | ---: |\n| **张三** | 120 |')
+    expect(editor.getHTML()).toBe(
+      '<table><tbody><tr><th><p>姓名</p></th><th><p data-align="right">金额</p></th></tr><tr><td><p><strong>张三</strong></p></td><td><p data-align="right">120</p></td></tr></tbody></table>',
+    )
+    expect(editor.getHTML()).not.toContain('style=')
   })
 })

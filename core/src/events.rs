@@ -65,6 +65,8 @@ pub enum CoreEvent {
     E2eeSync(Box<crate::e2ee_sync::model::E2eeSyncChanged>),
     /// Throttled progress of per-folder offline body downloads.
     OfflineDownload(crate::mail::OfflineDownload),
+    /// Progress of a folder `.mbox` export or backup-to-local transfer.
+    FolderTransfer(crate::mail::FolderTransferProgress),
 }
 
 impl CoreEvent {
@@ -95,6 +97,7 @@ impl CoreEvent {
             Self::AssistantConversationsChanged(_) => "mailx://assistant-conversations",
             Self::E2eeSync(_) => "mailx://e2ee-sync",
             Self::OfflineDownload(_) => "mailx://offline-download",
+            Self::FolderTransfer(_) => "mailx://folder-transfer",
         }
     }
 }

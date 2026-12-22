@@ -59,6 +59,13 @@ describe('mock draft rich formatting', () => {
     expect(body.bodyHtml).toBe('<p data-indent="1">One</p><h2 data-align="center" data-indent="6">Head</h2><p>Zero</p><p>Seven</p><p>Unit</p><ul><li><p>List</p></li></ul>')
     expect(body.bodyText).toBe('One\nHead\nZero\nSeven\nUnit\n- List')
   })
+
+  it('retains composer data tables with controlled attributes and derives row-wise plain text', () => {
+    const html = '<table><tbody><tr><th data-colwidth="120" data-bg="blue"><p>列一</p></th><th colspan="2" data-colwidth="100,150"><p>列二</p></th></tr><tr><td><p>甲</p></td><td><p>乙</p></td><td><p>丙</p></td></tr></tbody></table>'
+    const body = mockDraftBody(html)
+    expect(body.bodyHtml).toBe(html)
+    expect(body.bodyText).toBe('列一 列二\n甲 乙 丙')
+  })
 })
 
 describe('mock signature blocks', () => {

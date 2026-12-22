@@ -69,10 +69,7 @@ impl HostRpcContext for ServerRpcContext<'_> {
         self.runtime.body_store.revoke_remote_images();
     }
 
-    fn on_settings_updated(&self, snapshot: &SettingsSnapshot, prefetch_started: bool) {
-        if prefetch_started {
-            self.runtime.start_synced_inbox_prefetch();
-        }
+    fn on_settings_updated(&self, snapshot: &SettingsSnapshot) {
         if let Ok(val) = serde_json::to_value(SettingsChanged {
             revision: snapshot.revision,
         }) {
@@ -558,6 +555,18 @@ pub async fn dispatch(
                 }
             }))
         }
+        // --- Self-hosted update notice (notify only; never downloads or installs) ---
+        // Download, cancel, restart and acknowledge fall through to `unsupported`:
+        // the Web edition has `canInstall: false` and never offers those actions.
+        "updater_get_state" => {
+            let _: EmptyArgs = parse_args(payload)?;
+            to_json(state.updater.snapshot())
+        }
+        "updater_check" => {
+            let _: EmptyArgs = parse_args(payload)?;
+            to_json(state.updater.check(true).await)
+        }
+
         _ => Err(AppError::new(ErrorCode::Unsupported)),
     }
 }

@@ -6,7 +6,7 @@ import { MailxClientError } from '@/lib/mailx-client'
 import { i18n } from '@/i18n'
 import { exampleAccount, testClient } from './test-fixtures'
 import { AddAccountDialog } from './add-account-dialog'
-import { GMAIL_PROVIDER, ICLOUD_PROVIDER, MAIL_139_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, type MailProvider } from './providers'
+import { GMAIL_PROVIDER, ICLOUD_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, type MailProvider } from './providers'
 
 vi.mock('@/components/ui/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), close: vi.fn() } }))
 
@@ -351,6 +351,32 @@ describe('add account wizard', () => {
       smtp: { host: `smtp.${domain}`, port: 465, tls: 'implicit', username: emailAddress },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'syntheticcodeabc' } },
       route: { kind: 'inherit' },
+    })
+  })
+
+  it('adds an @189.cn mailbox with the client-specific password flow and reviewed endpoints', async () => {
+    const { client, dialog, onCreated } = renderDialog()
+    await chooseProvider(dialog, MAIL_189_PROVIDER)
+    expect(within(dialog).getByLabelText('邮箱地址')).toHaveAttribute('placeholder', 'you@189.cn')
+    expect(within(dialog).getByLabelText('客户端专用密码')).toBeInTheDocument()
+    expect(within(dialog).queryByLabelText('授权码')).not.toBeInTheDocument()
+    expect(within(dialog).getByText(MAIL_189_PROVIDER.setup!.description)).toHaveTextContent('设置 → 安全')
+    expect(within(dialog).getByText(MAIL_189_PROVIDER.setup!.emailHint)).toHaveTextContent('企业邮箱请使用手动配置')
+    await userEvent.click(within(dialog).getByRole('button', { name: '如何获取客户端专用密码' }))
+    expect(client.openProviderHelp).toHaveBeenCalledWith('189')
+    fireEvent.change(within(dialog).getByLabelText('邮箱地址'), { target: { value: 'Synthetic@189.CN' } })
+    fireEvent.change(within(dialog).getByLabelText('客户端专用密码'), { target: { value: 'synthetic-client-password' } })
+    await userEvent.click(within(dialog).getByText('高级设置'))
+    fireEvent.change(within(dialog).getByLabelText('IMAP 登录用户名'), { target: { value: 'synthetic-phone-login' } })
+    await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+    await within(dialog).findByLabelText('账号名称')
+    await userEvent.click(within(dialog).getByRole('button', { name: '完成' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
+    expect(client.createAccount.mock.calls[0][0].config).toMatchObject({
+      emailAddress: 'Synthetic@189.CN', providerId: '189',
+      imap: { host: 'imap.189.cn', port: 993, tls: 'implicit', username: 'synthetic-phone-login' },
+      smtp: { host: 'smtp.189.cn', port: 465, tls: 'implicit', username: 'Synthetic@189.CN' },
+      authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'synthetic-client-password' } },
     })
   })
 
@@ -881,6 +907,31 @@ describe('add account wizard', () => {
       expect(within(dialog).getByText('第 2 步，共 3 步')).toBeInTheDocument()
       expect(within(dialog).getByRole('button', { name: '在浏览器中登录' })).toBeEnabled()
       expect(onCreated).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['oauthMailboxTls', /浏览器授权已完成，但与邮件服务器建立安全连接失败/],
+      ['oauthMailboxProxy', /浏览器授权已完成，但无法通过所设代理连接邮件服务器/],
+    ] as const)('separates post-auth mail server failure %s and opens advanced route settings', async (code, text) => {
+      const client = testClient()
+      client.finishOAuthAccount.mockRejectedValue(new MailxClientError({ code, message: '', field: null }))
+      const { dialog, onCreated } = renderDialog(client)
+      await userEvent.click(await toSignInStep(dialog, MICROSOFT_PERSONAL_PROVIDER))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(text)
+      expect(dialog.querySelector('details')?.open).toBe(true)
+      expect(onCreated).not.toHaveBeenCalled()
+    })
+
+    it('cancels the live OAuth session when confirmOAuthMailbox fails with a mailbox connection error', async () => {
+      const client = testClient()
+      client.finishOAuthAccount.mockResolvedValue({ kind: 'needsMailbox', suggestion: 'alias@outlook.com' })
+      client.confirmOAuthMailbox.mockRejectedValueOnce(new MailxClientError({ code: 'oauthMailboxTls', message: '', field: null }))
+      const { dialog } = renderDialog(client)
+      await userEvent.click(await toSignInStep(dialog, MICROSOFT_PERSONAL_PROVIDER))
+      await userEvent.click(await within(dialog).findByRole('button', { name: '下一步' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(/浏览器授权已完成，但与邮件服务器建立安全连接失败/)
+      expect(client.cancelOAuthAccount).toHaveBeenCalledWith(SESSION)
+      expect(dialog.querySelector('details')?.open).toBe(true)
     })
 
     it('ends the signed-in session when going back from the naming step, and signing in again starts a new one', async () => {

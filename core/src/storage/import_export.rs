@@ -8,10 +8,11 @@ use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use super::bodies::{StoredBlob, retire_blob_hashes};
+use super::folders::has_virtual_mirror_attr;
 use super::{Storage, encode, folder_seq, search_index};
 use crate::error::{AppError, ErrorCode};
-use crate::mail::PROXY_GENERATION;
 use crate::mail::render::{Rendered, SANITIZER_VERSION, preview};
+use crate::mail::{FolderOrigin, PROXY_GENERATION};
 use crate::sync::headers::MessageRecord;
 
 /// What one imported message turned into.
@@ -25,9 +26,33 @@ pub(crate) enum LocalImportOutcome {
 /// One message of a folder export, in list order.
 #[derive(Clone, Debug)]
 pub(crate) struct LocalExportRow {
+    pub(crate) message_id: String,
     pub(crate) blob: StoredBlob,
     pub(crate) from_address: String,
     pub(crate) received_at: String,
+}
+
+/// Lightweight metadata for one message considered by folder export or backup.
+/// Raw MIME bodies are never loaded into this struct.
+#[derive(Clone, Debug)]
+pub(crate) struct FolderExportCandidate {
+    pub(crate) message_id: String,
+    pub(crate) from_address: String,
+    pub(crate) received_at: String,
+    pub(crate) body_state: String,
+    pub(crate) body_failure: Option<String>,
+    pub(crate) sync_link_state: String,
+    pub(crate) blob: Option<StoredBlob>,
+    pub(crate) is_partial: bool,
+}
+
+/// Validated folder metadata and ordered message candidates for export/backup.
+#[derive(Clone, Debug)]
+pub(crate) struct FolderExportData {
+    pub(crate) folder_id: String,
+    pub(crate) name: String,
+    pub(crate) can_fetch_remote: bool,
+    pub(crate) rows: Vec<FolderExportCandidate>,
 }
 
 impl Storage {
@@ -329,26 +354,213 @@ impl Storage {
             return Err(AppError::new(ErrorCode::NotFound));
         }
         let mut statement = self.db.prepare(
-            "SELECT b.raw_sha256, b.raw_size, m.from_address, m.received_at
+            "SELECT m.id, b.raw_sha256, b.raw_size, m.from_address, m.received_at
              FROM messages m JOIN message_bodies b ON b.message_id = m.id
              WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.body_state = 'ready' AND b.is_partial = 0
              ORDER BY m.received_at, m.uid",
         )?;
         let rows = statement
             .query_map([folder_id], |row| {
-                let size: i64 = row.get(1)?;
+                let size: i64 = row.get(2)?;
                 Ok(LocalExportRow {
+                    message_id: row.get(0)?,
                     blob: StoredBlob {
-                        sha256: row.get(0)?,
+                        sha256: row.get(1)?,
                         size: u64::try_from(size)
-                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, size))?,
+                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(2, size))?,
                     },
-                    from_address: row.get(2)?,
-                    received_at: row.get(3)?,
+                    from_address: row.get(3)?,
+                    received_at: row.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// Validates any selectable non-virtual folder (local or remote) and
+    /// returns only its display name for suggesting a save-dialog filename.
+    pub(crate) fn export_any_folder_name(&self, folder_id: &str) -> Result<String, AppError> {
+        let row: Option<(String, bool, String)> = self
+            .db
+            .query_row(
+                "SELECT f.name, f.selectable, f.attributes
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1",
+                [folder_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((name, selectable, attributes)) = row else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        if !selectable || has_virtual_mirror_attr(&attributes) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        Ok(name)
+    }
+
+    /// All complete messages of a selectable non-virtual folder (local or remote)
+    /// in list order, ready to stream as mboxrd without fetching from the network.
+    pub(crate) fn export_folder_ready_rows(
+        &self,
+        folder_id: &str,
+    ) -> Result<(String, Vec<LocalExportRow>), AppError> {
+        let row: Option<(String, bool, String)> = self
+            .db
+            .query_row(
+                "SELECT f.name, f.selectable, f.attributes
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1",
+                [folder_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((name, selectable, attributes)) = row else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        if !selectable || has_virtual_mirror_attr(&attributes) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let mut statement = self.db.prepare(
+            "SELECT m.id, b.raw_sha256, b.raw_size, m.from_address, m.received_at
+             FROM messages m JOIN message_bodies b ON b.message_id = m.id
+             WHERE m.folder_id = ?1
+               AND m.remote_state = 'present'
+               AND m.body_state = 'ready'
+               AND b.is_partial = 0
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+             ORDER BY m.received_at, m.uid",
+        )?;
+        let rows = statement
+            .query_map([folder_id], |row| {
+                let size: i64 = row.get(2)?;
+                Ok(LocalExportRow {
+                    message_id: row.get(0)?,
+                    blob: StoredBlob {
+                        sha256: row.get(1)?,
+                        size: u64::try_from(size)
+                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(2, size))?,
+                    },
+                    from_address: row.get(3)?,
+                    received_at: row.get(4)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok((name, rows))
+    }
+
+    /// Validates a folder (local or remote) for `.mbox` export and collects
+    /// lightweight per-message metadata in list order.
+    pub(crate) fn prepare_folder_export_data(
+        &self,
+        folder_id: &str,
+    ) -> Result<FolderExportData, AppError> {
+        self.load_folder_transfer_data(folder_id, false)
+    }
+
+    /// Validates a remote (non-local-container) folder for backup into a new
+    /// local folder and collects lightweight per-message metadata in list order.
+    pub(crate) fn prepare_folder_backup_data(
+        &self,
+        folder_id: &str,
+    ) -> Result<FolderExportData, AppError> {
+        self.load_folder_transfer_data(folder_id, true)
+    }
+
+    fn load_folder_transfer_data(
+        &self,
+        folder_id: &str,
+        for_backup: bool,
+    ) -> Result<FolderExportData, AppError> {
+        let row: Option<(String, String, String, bool, String)> = self
+            .db
+            .query_row(
+                "SELECT f.account_id, f.name, f.origin, f.selectable, f.attributes
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1",
+                [folder_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((account_id, name, origin_raw, selectable, attributes)) = row else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        if !selectable || has_virtual_mirror_attr(&attributes) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let origin = FolderOrigin::from_db_str(&origin_raw)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        let backend = self.account_backend(&account_id)?;
+        if for_backup
+            && (origin == FolderOrigin::Local
+                || backend.backend == crate::accounts::backend::MailBackend::Local)
+        {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let can_fetch_remote =
+            origin == FolderOrigin::Remote && backend.capabilities.supports_on_demand_body;
+        let sql = if for_backup {
+            "SELECT m.id, m.from_address, m.received_at, m.body_state, m.body_failure,
+                    m.sync_link_state, b.raw_sha256, b.raw_size, COALESCE(b.is_partial, 1)
+             FROM messages m
+             LEFT JOIN message_bodies b ON b.message_id = m.id
+             WHERE m.folder_id = ?1
+               AND m.remote_state = 'present'
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+             ORDER BY m.received_at, m.uid"
+        } else {
+            "SELECT m.id, m.from_address, m.received_at, m.body_state, m.body_failure,
+                    m.sync_link_state, b.raw_sha256, b.raw_size, COALESCE(b.is_partial, 1)
+             FROM messages m
+             LEFT JOIN message_bodies b ON b.message_id = m.id
+             WHERE m.folder_id = ?1
+               AND m.remote_state = 'present'
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+             ORDER BY m.received_at, m.uid"
+        };
+        let mut statement = self.db.prepare(sql)?;
+        let rows = statement
+            .query_map([folder_id], |row| {
+                let raw_sha256: Option<String> = row.get(6)?;
+                let raw_size: Option<i64> = row.get(7)?;
+                let blob = match (raw_sha256, raw_size) {
+                    (Some(sha256), Some(size)) => Some(StoredBlob {
+                        sha256,
+                        size: u64::try_from(size)
+                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(7, size))?,
+                    }),
+                    _ => None,
+                };
+                Ok(FolderExportCandidate {
+                    message_id: row.get(0)?,
+                    from_address: row.get(1)?,
+                    received_at: row.get(2)?,
+                    body_state: row.get(3)?,
+                    body_failure: row.get(4)?,
+                    sync_link_state: row.get(5)?,
+                    blob,
+                    is_partial: row.get(8)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(FolderExportData {
+            folder_id: folder_id.to_owned(),
+            name,
+            can_fetch_remote,
+            rows,
+        })
     }
 
     pub(crate) fn put_blob(&self, raw: &[u8]) -> Result<StoredBlob, AppError> {

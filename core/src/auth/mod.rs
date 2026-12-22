@@ -36,12 +36,39 @@ pub enum OAuthError {
     /// The mail server refused to open the mailbox with the bearer that was
     /// just issued, so the address or the mailbox's protocol settings are wrong.
     MailboxRefused,
+    /// Browser authorization succeeded, but MailX could not reach the mail
+    /// server when verifying mailbox access.
+    MailboxNetwork,
+    /// Browser authorization succeeded, but the configured proxy failed when
+    /// connecting to the mail server during mailbox verification.
+    MailboxProxy,
+    /// Browser authorization succeeded, but the TLS handshake to the mail
+    /// server failed during mailbox verification.
+    MailboxTls,
+    /// Browser authorization succeeded, but verifying mailbox access against
+    /// the mail server timed out.
+    MailboxTimeout,
     /// The account signed in is a personal one, but the entry is for
     /// organization accounts.
     UsePersonalEntry,
     /// The account signed in belongs to an organization, but the entry is for
     /// personal accounts.
     UseOrganizationEntry,
+}
+
+impl OAuthError {
+    /// Separates post-authorization mail server connection failures from
+    /// HTTPS sign-in / token-exchange failures so the UI can explain which
+    /// channel failed without blaming the browser sign-in step.
+    pub(crate) const fn into_mailbox_proof_error(self) -> Self {
+        match self {
+            Self::Network => Self::MailboxNetwork,
+            Self::Proxy => Self::MailboxProxy,
+            Self::Tls => Self::MailboxTls,
+            Self::Timeout => Self::MailboxTimeout,
+            other => other,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -585,12 +612,24 @@ impl SignedIn {
         mailbox: &str,
     ) -> Result<(), OAuthError> {
         let mailbox = address_shaped(mailbox).ok_or(OAuthError::MailboxRefused)?;
-        tokio::time::timeout(
+        let is_mail_port = self.provider.mail_policy.imap().is_some();
+        let result = tokio::time::timeout(
             Duration::from_secs(30),
             verifier.prove_mailbox(route, &self.tokens.access_token, &mailbox),
         )
         .await
-        .map_err(|_| OAuthError::Timeout)??;
+        .map_err(|_| {
+            if is_mail_port {
+                OAuthError::MailboxTimeout
+            } else {
+                OAuthError::Timeout
+            }
+        })?;
+        if is_mail_port {
+            result.map_err(OAuthError::into_mailbox_proof_error)?;
+        } else {
+            result?;
+        }
         self.mailbox = Some(mailbox);
         Ok(())
     }

@@ -22,3 +22,5 @@ pub(crate) mod mcp_oauth_http;
 pub(crate) mod secret_store;
 pub mod state;
 pub mod tenant_manager;
+pub mod updater;
+pub mod web_branding;

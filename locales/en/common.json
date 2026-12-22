@@ -3,6 +3,8 @@
   "initializingDescription": "Initializing local data. Your mailbox will open when this finishes.",
   "initializingData": "Initializing local data",
   "initializingHint": "Please wait. This does not connect to your mailbox.",
+  "upgradingLocalData": "Upgrading local data ({{current}}/{{total}})",
+  "upgradingLocalDataHint": "This may take a moment for large mailboxes. Please keep the window open.",
   "desktopUnavailable": "Desktop features unavailable",
   "desktopOnlyHint": "Accounts and local data are available only in the MailX desktop app.",
   "openDesktopApp": "Open the desktop app",

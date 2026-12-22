@@ -19,10 +19,10 @@ use crate::{
             MAX_TEMPLATE_ATTACHMENT_BYTES, MAX_TEMPLATE_ATTACHMENTS, MAX_TEMPLATE_IMAGE_BYTES,
             MAX_TEMPLATE_IMAGES, MAX_TEMPLATE_NAME_BYTES, SaveTemplateFromDraftRequest,
             SaveTemplateRequest, SetAccountTemplateRequest, SetDefaultTemplateRequest,
-            StagedTemplateAttachment, TemplatesState,
+            StagedTemplateAttachment, Template, TemplatesState,
         },
-        types::DraftKind,
-        validate::{self, DraftContent, MAX_SUBJECT_BYTES},
+        types::{DraftKind, DraftTemplateRecipients},
+        validate::{self, DraftContent, MAX_RECIPIENTS, MAX_SUBJECT_BYTES},
         variables::{OriginalValues, VariableValues, fill, fill_subject},
     },
     identities::sender_identity,
@@ -31,9 +31,19 @@ use crate::{
     storage::{
         attachments::NewAttachment,
         bodies::StoredBlob,
-        templates::{NewTemplateAttachment, NewTemplateImage, SaveTemplateRow},
+        templates::{
+            NewTemplateAttachment, NewTemplateImage, SaveTemplateRow, TemplateAttachmentRow,
+            TemplateImageRow,
+        },
     },
 };
+
+/// A loaded template row and its files, before variables are filled in.
+pub(crate) struct LoadedTemplate {
+    pub template: Template,
+    pub images: Vec<TemplateImageRow>,
+    pub files: Vec<TemplateAttachmentRow>,
+}
 
 /// A template ready to go into a draft: its subject and HTML with every known
 /// variable filled in, the draft's own Content-IDs, and copies of its files.
@@ -93,6 +103,113 @@ fn clean_template_subject(raw: &str) -> Result<String, AppError> {
         return Err(AppError::validation("template.subject"));
     }
     Ok(trimmed.to_owned())
+}
+
+#[derive(Default)]
+struct TemplateRecipients {
+    to: Vec<MailAddress>,
+    cc: Vec<MailAddress>,
+    bcc: Vec<MailAddress>,
+}
+
+/// Validates and case-insensitively deduplicates preset recipients across
+/// To → Cc → Bcc while enforcing `MAX_RECIPIENTS`.
+fn clean_template_recipients(
+    to: &[MailAddress],
+    cc: &[MailAddress],
+    bcc: &[MailAddress],
+) -> Result<TemplateRecipients, AppError> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut clean_row =
+        |entries: &[MailAddress], field: &str| -> Result<Vec<MailAddress>, AppError> {
+            let mut out = Vec::new();
+            for entry in entries {
+                let cleaned =
+                    validate::clean_address(entry).ok_or_else(|| AppError::validation(field))?;
+                if seen.insert(cleaned.address.to_ascii_lowercase()) {
+                    out.push(cleaned);
+                }
+            }
+            Ok(out)
+        };
+    let to = clean_row(to, "template.to")?;
+    let cc = clean_row(cc, "template.cc")?;
+    let bcc = clean_row(bcc, "template.bcc")?;
+    if to.len() + cc.len() + bcc.len() > MAX_RECIPIENTS {
+        return Err(AppError::validation("template.recipients"));
+    }
+    Ok(TemplateRecipients { to, cc, bcc })
+}
+
+/// Replaces addresses brought in by the previous template (`prev`) with those
+/// from `template` (when `Some`), keeping user-added and reply-header
+/// addresses intact. Replies and forwards skip `own` addresses so team-CC
+/// templates do not add the sender themselves.
+pub(crate) fn merge_template_recipients(
+    kind: DraftKind,
+    to: Vec<MailAddress>,
+    cc: Vec<MailAddress>,
+    bcc: Vec<MailAddress>,
+    prev: &DraftTemplateRecipients,
+    template: Option<&Template>,
+    own: &[String],
+) -> (
+    Vec<MailAddress>,
+    Vec<MailAddress>,
+    Vec<MailAddress>,
+    DraftTemplateRecipients,
+) {
+    let strip = |list: Vec<MailAddress>, owned: &[String]| -> Vec<MailAddress> {
+        if owned.is_empty() {
+            return list;
+        }
+        list.into_iter()
+            .filter(|entry| {
+                let lower = entry.address.trim().to_ascii_lowercase();
+                !owned.iter().any(|addr| addr == &lower)
+            })
+            .collect()
+    };
+    let mut to = strip(to, &prev.to);
+    let mut cc = strip(cc, &prev.cc);
+    let mut bcc = strip(bcc, &prev.bcc);
+
+    let mut seen: HashSet<String> = to
+        .iter()
+        .chain(&cc)
+        .chain(&bcc)
+        .map(|entry| entry.address.trim().to_ascii_lowercase())
+        .collect();
+    let mut added = DraftTemplateRecipients::default();
+    let Some(template) = template else {
+        return (to, cc, bcc, added);
+    };
+    let skip_own = kind != DraftKind::New;
+    let mut total = to.len() + cc.len() + bcc.len();
+    let mut append =
+        |into: &mut Vec<MailAddress>, recorded: &mut Vec<String>, source: &[MailAddress]| {
+            for entry in source {
+                if total >= MAX_RECIPIENTS {
+                    break;
+                }
+                let Some(cleaned) = validate::clean_address(entry) else {
+                    continue;
+                };
+                if skip_own && crate::identities::is_own(own, &cleaned.address) {
+                    continue;
+                }
+                let lower = cleaned.address.to_ascii_lowercase();
+                if seen.insert(lower.clone()) {
+                    into.push(cleaned);
+                    recorded.push(lower);
+                    total += 1;
+                }
+            }
+        };
+    append(&mut to, &mut added.to, &template.to);
+    append(&mut cc, &mut added.cc, &template.cc);
+    append(&mut bcc, &mut added.bcc, &template.bcc);
+    (to, cc, bcc, added)
 }
 
 /// Reply-all has no global default of its own: it follows reply.
@@ -174,6 +291,8 @@ impl AccountService {
         };
         let name = clean_template_name(&request.name)?;
         let subject = clean_template_subject(&request.subject)?;
+        let TemplateRecipients { to, cc, bcc } =
+            clean_template_recipients(&request.to, &request.cc, &request.bcc)?;
         let body = normalize_template(&request.body_html)?;
         let referenced: HashSet<String> = referenced_cids(&body.html).into_iter().collect();
 
@@ -234,7 +353,7 @@ impl AccountService {
         check_attachment_limits(files.iter().map(|(_, _, _, blob)| &blob.size))?;
         let kept = keep_referenced(&body.html, by_cid)?;
         self.store_template(
-            &id, is_new, &name, &subject, &body.html, &body.text, &kept, &files,
+            &id, is_new, &name, &subject, &to, &cc, &bcc, &body.html, &body.text, &kept, &files,
         )?;
         self.storage.templates_state()
     }
@@ -286,6 +405,9 @@ impl AccountService {
         is_new: bool,
         name: &str,
         subject: &str,
+        to: &[MailAddress],
+        cc: &[MailAddress],
+        bcc: &[MailAddress],
         body_html: &str,
         body_text: &str,
         kept: &[KeptImage],
@@ -317,6 +439,9 @@ impl AccountService {
             is_new,
             name,
             subject,
+            to,
+            cc,
+            bcc,
             body_html,
             body_text,
             images: &rows,
@@ -326,7 +451,8 @@ impl AccountService {
     }
 
     /// Saves what the user wrote above the signature and quote as a new
-    /// template, with the images it shows. New mail keeps its subject.
+    /// template, with the images it shows. New mail keeps its subject;
+    /// recipients are included only when `include_recipients` is set.
     pub fn save_template_from_draft(
         &mut self,
         request: SaveTemplateFromDraftRequest,
@@ -338,6 +464,11 @@ impl AccountService {
             clean_template_subject(&draft.subject)?
         } else {
             String::new()
+        };
+        let TemplateRecipients { to, cc, bcc } = if request.include_recipients {
+            clean_template_recipients(&draft.to, &draft.cc, &draft.bcc)?
+        } else {
+            TemplateRecipients::default()
         };
         // Values the draft filled from a template become variables again, so
         // the new template asks for them when it is applied.
@@ -373,6 +504,9 @@ impl AccountService {
             true,
             &name,
             &subject,
+            &to,
+            &cc,
+            &bcc,
             &body.html,
             &body.text,
             &kept,
@@ -453,17 +587,16 @@ impl AccountService {
         self.storage.account_template_id(account_id, kind)
     }
 
-    /// The template a new draft starts with. `Default` gives way to text the
-    /// caller already supplied (an MCP or AI draft); `Specific` goes above it.
-    pub(crate) fn prepare_template_for_draft(
+    /// Resolves and loads the template a new draft starts with before variable
+    /// filling so preset recipients can be merged into `to` first.
+    pub(crate) fn load_template_for_draft(
         &self,
         account_id: &str,
         sender: Option<&str>,
         kind: DraftKind,
         selection: Option<&DraftTemplateSelection>,
         has_body: bool,
-        values: &VariableValues,
-    ) -> Result<Option<PreparedTemplate>, AppError> {
+    ) -> Result<Option<LoadedTemplate>, AppError> {
         let id = match selection.unwrap_or(&DraftTemplateSelection::Default) {
             DraftTemplateSelection::None => return Ok(None),
             DraftTemplateSelection::Default if has_body => return Ok(None),
@@ -478,7 +611,28 @@ impl AccountService {
                 template_id.clone()
             }
         };
-        self.materialize_template(account_id, &id, values).map(Some)
+        let (template, images, files) = self.storage.get_template(&id)?;
+        Ok(Some(LoadedTemplate {
+            template,
+            images,
+            files,
+        }))
+    }
+
+    /// Own non-wildcard addresses of `account_id` plus the active draft sender,
+    /// matching the self-exclusion list used by `compose::compose`.
+    pub(crate) fn draft_own_addresses(
+        &self,
+        account_id: &str,
+        sender: Option<&str>,
+    ) -> Result<Vec<String>, AppError> {
+        let identities = self.storage.identities_of_account(account_id)?;
+        Ok(identities
+            .into_iter()
+            .filter(|identity| !identity.is_wildcard)
+            .map(|identity| identity.address)
+            .chain(sender.map(str::to_owned))
+            .collect())
     }
 
     /// What the variables of a draft from `account_id`, sending from `sender`
@@ -528,28 +682,17 @@ impl AccountService {
         })
     }
 
-    /// The values for an existing draft: its recipients, sender and source.
-    pub(crate) fn draft_variable_values(&self, draft: &Draft) -> Result<VariableValues, AppError> {
-        let original = draft
-            .source_email_id
-            .as_deref()
-            .and_then(|id| self.storage.get_email(id).ok())
-            .map(|detail| detail.summary);
-        self.variable_values(
-            &draft.account_id,
-            draft.sender_address.as_deref(),
-            &draft.to,
-            original.as_ref(),
-        )
-    }
-
-    fn materialize_template(
+    pub(crate) fn materialize_loaded_template(
         &self,
         account_id: &str,
-        template_id: &str,
+        loaded: LoadedTemplate,
         values: &VariableValues,
     ) -> Result<PreparedTemplate, AppError> {
-        let (template, images, files) = self.storage.get_template(template_id)?;
+        let LoadedTemplate {
+            template,
+            images,
+            files,
+        } = loaded;
         let (sender, _) = self.storage.account_sender(account_id)?;
         let referenced: HashSet<String> =
             referenced_cids(&template.body_html).into_iter().collect();
@@ -589,8 +732,9 @@ impl AccountService {
     }
 
     /// Replaces what the user wrote with a template (or an empty line) in one
-    /// revision step. New mail also takes the template's subject when its
-    /// subject is empty or still the one the app put there.
+    /// revision step. Replaces only template-brought recipients, keeps user
+    /// and reply-header recipients intact, and updates new mail's subject when
+    /// it is empty or still the one the previous template set.
     pub fn draft_apply_template(
         &mut self,
         request: ApplyDraftTemplateRequest,
@@ -607,11 +751,45 @@ impl AccountService {
             return Err(AppError::new(ErrorCode::Conflict));
         }
         let untouched = draft.is_untouched();
-        let values = self.draft_variable_values(&draft)?;
-        let prepared = request
+        let loaded = request
             .template_id
             .as_deref()
-            .map(|id| self.materialize_template(&draft.account_id, id, &values))
+            .map(|id| {
+                let (template, images, files) = self.storage.get_template(id)?;
+                Ok::<_, AppError>(LoadedTemplate {
+                    template,
+                    images,
+                    files,
+                })
+            })
+            .transpose()?;
+        let own = if draft.kind == DraftKind::New {
+            Vec::new()
+        } else {
+            self.draft_own_addresses(&draft.account_id, draft.sender_address.as_deref())?
+        };
+        let (to, cc, bcc, template_recipients) = merge_template_recipients(
+            draft.kind,
+            draft.to,
+            draft.cc,
+            draft.bcc,
+            &draft.template_recipients,
+            loaded.as_ref().map(|item| &item.template),
+            &own,
+        );
+        let original = draft
+            .source_email_id
+            .as_deref()
+            .and_then(|id| self.storage.get_email(id).ok())
+            .map(|detail| detail.summary);
+        let values = self.variable_values(
+            &draft.account_id,
+            draft.sender_address.as_deref(),
+            &to,
+            original.as_ref(),
+        )?;
+        let prepared = loaded
+            .map(|item| self.materialize_loaded_template(&draft.account_id, item, &values))
             .transpose()?;
         let body_html = replace_user_region(
             &draft.body_html,
@@ -633,9 +811,9 @@ impl AccountService {
         };
         let content = validate::normalize(
             DraftContent {
-                to: draft.to,
-                cc: draft.cc,
-                bcc: draft.bcc,
+                to,
+                cc,
+                bcc,
                 subject,
                 body_html,
                 body_text: String::new(),
@@ -643,8 +821,12 @@ impl AccountService {
             &self.storage.source_signature_ids()?,
         )?;
         let template_files = prepared.as_ref().map_or(0, |t| t.files.len());
-        let fingerprint =
-            untouched_fingerprint(&content.subject, &content.body_html, template_files);
+        let fingerprint = untouched_fingerprint(
+            &content.subject,
+            &content.body_html,
+            template_files,
+            template_recipients.len(),
+        );
         let policy = self.attachment_policy(&draft.account_id)?;
         let rows = prepared
             .as_ref()
@@ -659,6 +841,7 @@ impl AccountService {
             &now(),
             prepared.as_ref().map(|t| t.id.as_str()),
             &fingerprint,
+            &template_recipients,
         )
     }
 }

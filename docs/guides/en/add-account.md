@@ -70,6 +70,15 @@ Changing or resetting your Apple Account password revokes app-specific passwords
 </details>
 
 <details>
+<summary><strong>189 Mail</strong></summary>
+
+1. Sign in to 189 Mail webmail and confirm IMAP/SMTP is enabled.
+2. Open **Settings → Security → Generate client-specific password**. Scan the QR code with the phone bound to the mailbox (turn off Wi-Fi and use mobile data), enter a purpose, then copy the password. It is shown only once; you can disable it later in the same place.
+3. Choose **189 Mail** in MailX and enter your full `@189.cn` address and that client-specific password. To use another login name, edit the IMAP and SMTP usernames separately in **Advanced settings**. China Telecom enterprise mailboxes need **Manual setup**.
+
+</details>
+
+<details>
 <summary><strong>Sina Mail</strong></summary>
 
 Choose **Sina Free Mail** for a free `@sina.com` or `@sina.cn` address. In Sina webmail, [turn on client access and generate an authorization code](https://help.sina.com.cn/comquestiondetail/view/1566/) (both steps are needed), then enter your address and code in MailX. For Sina VIP mailboxes, use **Manual setup**.

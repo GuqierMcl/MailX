@@ -18,7 +18,8 @@ pub const BODY_TOKEN_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
 /// Inverts the whole page, then inverts images back so photos keep their colors.
 /// The canvas color is the inverse of the app's near-black background.
-pub const DARK_BODY_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}img{filter:invert(1) hue-rotate(180deg)}";
+/// The desktop reader can keep the sender's palette by marking the document root.
+pub const DARK_BODY_CSS: &str = "html:where(:not(.mailx-original-dark)){background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}:where(html:not(.mailx-original-dark)) img{filter:invert(1) hue-rotate(180deg)}html:where(.mailx-original-dark){background:#171717}";
 
 /// Returns [`DARK_BODY_CSS`] when `dark_mode` is enabled, or an empty string in light mode.
 pub const fn body_dark_css(dark_mode: bool) -> &'static str {

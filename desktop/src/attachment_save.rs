@@ -219,20 +219,29 @@ fn write_create_new(destination: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// overwrite. A symbolic link at the destination is refused rather than
 /// followed: the dialog shows the link's name, not where it leads.
 pub(crate) fn write_atomically(destination: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    write_atomically_with_mode(destination, bytes, false)
+    write_atomically_with_mode(destination, false, |file| file.write_all(bytes))
+}
+
+/// Like [`write_atomically`], for streaming writes that avoid buffering the
+/// full payload in memory before saving.
+pub(crate) fn write_atomically_with(
+    destination: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<(), AppError> {
+    write_atomically_with_mode(destination, false, write)
 }
 
 /// Like [`write_atomically`], for files that hold a secret in readable form
 /// (a recovery phrase): on Unix the file is created owner-only, since the
 /// default umask would otherwise leave it group- and world-readable.
 pub(crate) fn write_atomically_private(destination: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    write_atomically_with_mode(destination, bytes, true)
+    write_atomically_with_mode(destination, true, |file| file.write_all(bytes))
 }
 
 fn write_atomically_with_mode(
     destination: &Path,
-    bytes: &[u8],
     owner_only: bool,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
 ) -> Result<(), AppError> {
     let directory = destination.parent().ok_or_else(storage_error)?;
     let name = destination.file_name().ok_or_else(storage_error)?;
@@ -263,7 +272,7 @@ fn write_atomically_with_mode(
         #[cfg(not(unix))]
         let _ = owner_only;
         let mut file = options.open(&temporary)?;
-        file.write_all(bytes)?;
+        write(&mut file)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, destination)
@@ -272,6 +281,185 @@ fn write_atomically_with_mode(
         let _ = fs::remove_file(&temporary);
     }
     result.map_err(|_| storage_error())
+}
+
+/// Streams chunks into a temporary `.part` file next to `destination`, refusing
+/// symlinks and directories. Dropping without calling [`Self::commit`] removes
+/// the temporary file so cancelled or failed exports leave no partial output.
+pub(crate) struct StreamTempFile {
+    destination: PathBuf,
+    temporary: PathBuf,
+    writer: Option<std::io::BufWriter<fs::File>>,
+    committed: bool,
+}
+
+impl StreamTempFile {
+    pub(crate) fn create(destination: PathBuf) -> Result<Self, AppError> {
+        let directory = destination.parent().ok_or_else(storage_error)?;
+        let name = destination.file_name().ok_or_else(storage_error)?;
+        match fs::symlink_metadata(&destination) {
+            Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_dir() => {
+                return Err(storage_error());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(storage_error()),
+        }
+        let temporary = directory.join(format!(
+            ".{}.{}.part",
+            name.to_string_lossy(),
+            Uuid::new_v4()
+        ));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|_| storage_error())?;
+        Ok(Self {
+            destination,
+            temporary,
+            writer: Some(std::io::BufWriter::new(file)),
+            committed: false,
+        })
+    }
+
+    pub(crate) fn write_chunk(&mut self, bytes: &[u8]) -> Result<(), AppError> {
+        let writer = self.writer.as_mut().ok_or_else(storage_error)?;
+        writer.write_all(bytes).map_err(|_| storage_error())
+    }
+
+    pub(crate) fn commit(mut self) -> Result<(), AppError> {
+        let mut writer = self.writer.take().ok_or_else(storage_error)?;
+        let result = (|| -> std::io::Result<()> {
+            writer.flush()?;
+            let file = writer.into_inner().map_err(|err| err.into_error())?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&self.temporary, &self.destination)
+        })();
+        if result.is_ok() {
+            self.committed = true;
+            Ok(())
+        } else {
+            let _ = fs::remove_file(&self.temporary);
+            Err(storage_error())
+        }
+    }
+}
+
+impl StreamTempFile {
+    /// Creates a temporary file in `directory` for a save whose final name is
+    /// chosen when it commits (collision numbering avoids overwriting).
+    pub(crate) fn create_in(directory: &Path) -> Result<Self, AppError> {
+        if !fs::metadata(directory).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(storage_error());
+        }
+        let temporary = directory.join(format!(".mailx-{}.part", Uuid::new_v4().simple()));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|_| storage_error())?;
+        Ok(Self {
+            destination: PathBuf::new(),
+            temporary,
+            writer: Some(std::io::BufWriter::new(file)),
+            committed: false,
+        })
+    }
+
+    /// Writes the temporary file into `directory` under `file_name`, numbering
+    /// collisions like [`write_unique_in_dir`] and never overwriting an
+    /// existing file.
+    pub(crate) fn commit_unique(
+        mut self,
+        directory: &Path,
+        file_name: &str,
+    ) -> Result<PathBuf, AppError> {
+        if !valid_single_file_name(file_name) {
+            return Err(storage_error());
+        }
+        let mut writer = self.writer.take().ok_or_else(storage_error)?;
+        let flushed = (|| -> std::io::Result<()> {
+            writer.flush()?;
+            let file = writer.into_inner().map_err(|error| error.into_error())?;
+            file.sync_all()
+        })();
+        if flushed.is_err() {
+            let _ = fs::remove_file(&self.temporary);
+            return Err(storage_error());
+        }
+        let outcome = link_or_create_unique_streaming(directory, file_name, &self.temporary);
+        let _ = fs::remove_file(&self.temporary);
+        self.committed = true;
+        outcome.map_err(|_| storage_error())
+    }
+}
+
+/// Like [`link_or_create_unique`], for content that already sits in
+/// `temporary` and must not be copied into memory first.
+fn link_or_create_unique_streaming(
+    directory: &Path,
+    file_name: &str,
+    temporary: &Path,
+) -> std::io::Result<PathBuf> {
+    let mut hard_link_supported = true;
+    for attempt in 0..=MAX_COLLISION_ATTEMPTS {
+        let candidate = directory.join(candidate_name(file_name, attempt));
+        if hard_link_supported {
+            match fs::hard_link(temporary, &candidate) {
+                Ok(()) => return Ok(candidate),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::Unsupported | ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    hard_link_supported = false;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        match copy_create_new(temporary, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let (stem, ext) = split_stem_ext(file_name);
+    let suffix = &Uuid::new_v4().simple().to_string()[..8];
+    let fallback = directory.join(format!("{stem} ({suffix}){ext}"));
+    if hard_link_supported && fs::hard_link(temporary, &fallback).is_ok() {
+        return Ok(fallback);
+    }
+    copy_create_new(temporary, &fallback)?;
+    Ok(fallback)
+}
+
+fn copy_create_new(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+    let mut source = fs::File::open(temporary)?;
+    let mut target = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    let copied = std::io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
+    drop(target);
+    drop(source);
+    if let Err(error) = copied {
+        let _ = fs::remove_file(destination);
+        return Err(error);
+    }
+    Ok(())
+}
+
+impl Drop for StreamTempFile {
+    fn drop(&mut self) {
+        self.writer.take();
+        if !self.committed {
+            let _ = fs::remove_file(&self.temporary);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -413,5 +601,43 @@ mod tests {
             store.register(PathBuf::from(format!("/tmp/{index}")));
         }
         assert_eq!(store.resolve(&first), None);
+    }
+
+    #[test]
+    fn stream_temp_file_commits_atomically_and_cleans_up_on_drop() {
+        let directory = TempDir::new().unwrap();
+        let committed = directory.path().join("archive.mbox");
+        let mut writer = StreamTempFile::create(committed.clone()).unwrap();
+        writer.write_chunk(b"From a@example.test\n").unwrap();
+        writer.write_chunk(b"Subject: One\n\nBody\n").unwrap();
+        writer.commit().unwrap();
+        assert_eq!(
+            fs::read(&committed).unwrap(),
+            b"From a@example.test\nSubject: One\n\nBody\n"
+        );
+        assert_eq!(names(directory.path()), ["archive.mbox"]);
+
+        let cancelled = directory.path().join("cancelled.mbox");
+        let mut aborted = StreamTempFile::create(cancelled.clone()).unwrap();
+        aborted.write_chunk(b"partial data").unwrap();
+        drop(aborted);
+        assert!(!cancelled.exists());
+        assert_eq!(names(directory.path()), ["archive.mbox"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stream_temp_file_refuses_symlinks_and_directories() {
+        let directory = TempDir::new().unwrap();
+        let target = directory.path().join("keep.mbox");
+        fs::write(&target, b"keep").unwrap();
+        let link = directory.path().join("link.mbox");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(StreamTempFile::create(link).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+
+        let sub = directory.path().join("subdir");
+        fs::create_dir(&sub).unwrap();
+        assert!(StreamTempFile::create(sub).is_err());
     }
 }

@@ -13,6 +13,7 @@ beforeAll(() => {
 
 const existing: Template = {
   id: '11111111-1111-4111-8111-111111111111', name: '周报', subject: '{{today}} 周报',
+  to: [], cc: [], bcc: [],
   bodyHtml: '<p><span data-mailx-var="recipientName" data-fallback="各位">收件人姓名</span>您好</p>', bodyText: '各位您好',
   images: [], attachments: [{ id: 'a1', fileName: '旧附件.pdf', mediaType: 'application/pdf', size: 1024 }],
   variables: ['today', 'recipientName'], createdAt: 't', updatedAt: 't',

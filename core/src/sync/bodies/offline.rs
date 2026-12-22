@@ -33,6 +33,7 @@ const OFFLINE_TEST_MAX_BACKOFF_MS: u64 = 20;
 enum OfflineDownloadOutcome {
     Ready,
     Permanent,
+    Quarantined(BodyFailureCode),
     Transient(BodyFailureCode),
     Preempted,
     Skipped,
@@ -64,9 +65,10 @@ fn pause_reason_for(code: BodyFailureCode) -> OfflinePauseReason {
         BodyFailureCode::ProviderPolicy => OfflinePauseReason::ProviderPolicy,
         BodyFailureCode::Protocol => OfflinePauseReason::Protocol,
         BodyFailureCode::Storage => OfflinePauseReason::Storage,
-        BodyFailureCode::TooLarge | BodyFailureCode::Corrupt | BodyFailureCode::Stale => {
-            OfflinePauseReason::Protocol
-        }
+        BodyFailureCode::TooLarge
+        | BodyFailureCode::Corrupt
+        | BodyFailureCode::Parse
+        | BodyFailureCode::Stale => OfflinePauseReason::Protocol,
     }
 }
 
@@ -118,9 +120,10 @@ fn build_folder_status(
         .total
         .saturating_sub(metrics.done)
         .saturating_sub(metrics.failed);
-    let queued = spec.keep_offline || one_shot;
+    let window_only = spec.is_window_only() && !spec.keep_offline && !one_shot;
+    let queued = spec.keep_offline || one_shot || (window_only && pending > 0 && !spec.sync_paused);
     let (phase, pause_reason) = if pending == 0 {
-        let phase = if queued || metrics.done > 0 || metrics.failed > 0 {
+        let phase = if !window_only && (queued || metrics.done > 0 || metrics.failed > 0) {
             FolderOfflinePhase::Complete
         } else {
             FolderOfflinePhase::Idle
@@ -142,6 +145,7 @@ fn build_folder_status(
         folder_id: spec.folder_id.clone(),
         account_id: spec.account_id.clone(),
         keep_offline: spec.keep_offline,
+        window_only,
         phase,
         pause_reason,
         done: metrics.done,
@@ -151,6 +155,14 @@ fn build_folder_status(
         estimated_bytes: metrics.estimated_bytes,
         failure_reasons: metrics.failure_reasons,
     }
+}
+
+#[derive(Default)]
+struct OfflineRuntimeSnapshot {
+    pauses: HashMap<String, Option<OfflinePauseReason>>,
+    one_shot: HashMap<String, HashSet<String>>,
+    window: OfflineWindow,
+    quarantined: HashMap<String, HashMap<String, (String, BodyFailureCode)>>,
 }
 
 impl BodyManager {
@@ -196,10 +208,11 @@ impl BodyManager {
                     worker.wake.notify_one();
                     return;
                 }
-                flights
-                    .offline_one_shot
-                    .get(account_id)
-                    .is_some_and(|ids| !ids.is_empty())
+                flights.offline_window.is_enabled()
+                    || flights
+                        .offline_one_shot
+                        .get(account_id)
+                        .is_some_and(|ids| !ids.is_empty())
             }
             Err(_) => return,
         };
@@ -249,6 +262,12 @@ impl BodyManager {
                 });
             if cleared {
                 flights.offline_one_shot_failures.remove(account_id);
+            }
+            if let Some(quarantined) = flights.offline_quarantined.get_mut(account_id) {
+                quarantined.retain(|_, (folder, _)| folder != folder_id);
+                if quarantined.is_empty() {
+                    flights.offline_quarantined.remove(account_id);
+                }
             }
         }
         self.notify_offline(account_id);
@@ -365,24 +384,9 @@ impl BodyManager {
         }
     }
 
-    fn has_offline_one_shot(&self, account_id: &str, folder_id: &str) -> bool {
-        self.shared.flights.lock().ok().is_some_and(|flights| {
-            flights
-                .offline_one_shot
-                .get(account_id)
-                .is_some_and(|set| set.contains(folder_id))
-        })
-    }
-
-    fn offline_runtime_snapshot(
-        &self,
-        account_filter: Option<&str>,
-    ) -> (
-        HashMap<String, Option<OfflinePauseReason>>,
-        HashMap<String, HashSet<String>>,
-    ) {
+    fn offline_runtime_snapshot(&self, account_filter: Option<&str>) -> OfflineRuntimeSnapshot {
         let Ok(flights) = self.shared.flights.lock() else {
-            return (HashMap::new(), HashMap::new());
+            return OfflineRuntimeSnapshot::default();
         };
         let pauses = flights
             .offline_workers
@@ -405,14 +409,103 @@ impl BodyManager {
                 .or_default()
                 .extend(set.iter().cloned());
         }
-        (pauses, one_shot)
+        let quarantined = flights
+            .offline_quarantined
+            .iter()
+            .filter(|(account, _)| account_filter.is_none_or(|wanted| wanted == account.as_str()))
+            .map(|(account, entries)| (account.clone(), entries.clone()))
+            .collect();
+        OfflineRuntimeSnapshot {
+            pauses,
+            one_shot,
+            window: flights.offline_window,
+            quarantined,
+        }
+    }
+
+    /// Records a single-message offline quarantine entry. Returns `false` if
+    /// the per-account quarantine cap is already full (signaling a likely
+    /// account-wide outage that should pause rather than loop).
+    fn record_offline_quarantined(
+        &self,
+        account_id: &str,
+        folder_id: &str,
+        message_id: &str,
+        code: BodyFailureCode,
+    ) -> bool {
+        let Ok(mut flights) = self.shared.flights.lock() else {
+            return false;
+        };
+        let entries = flights
+            .offline_quarantined
+            .entry(account_id.to_owned())
+            .or_default();
+        if entries.len() >= OFFLINE_QUARANTINE_CAP && !entries.contains_key(message_id) {
+            return false;
+        }
+        entries.insert(message_id.to_owned(), (folder_id.to_owned(), code));
+        true
+    }
+
+    fn is_offline_quarantined(&self, account_id: &str, message_id: &str) -> bool {
+        self.shared.flights.lock().ok().is_some_and(|flights| {
+            flights
+                .offline_quarantined
+                .get(account_id)
+                .is_some_and(|entries| entries.contains_key(message_id))
+        })
+    }
+
+    fn offline_quarantined_count_in_folder(&self, account_id: &str, folder_id: &str) -> u32 {
+        self.shared
+            .flights
+            .lock()
+            .ok()
+            .and_then(|flights| {
+                flights.offline_quarantined.get(account_id).map(|entries| {
+                    let count = entries
+                        .values()
+                        .filter(|(folder, _)| folder == folder_id)
+                        .count();
+                    u32::try_from(count).unwrap_or(u32::MAX)
+                })
+            })
+            .unwrap_or(0)
+    }
+
+    fn has_offline_quarantined_in_folder(&self, account_id: &str, folder_id: &str) -> bool {
+        self.offline_quarantined_count_in_folder(account_id, folder_id) > 0
+    }
+
+    fn record_offline_cached_id(&self, account_id: &str, message_id: &str) {
+        if let Ok(mut map) = self.shared.offline_cached_ids.lock() {
+            let list = map.entry(account_id.to_owned()).or_default();
+            if !list.iter().any(|existing| existing == message_id) {
+                list.push(message_id.to_owned());
+            }
+        }
+    }
+
+    fn take_offline_cached_ids(&self, account_id: &str) -> Vec<String> {
+        self.shared
+            .offline_cached_ids
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(account_id))
+            .unwrap_or_default()
     }
 
     async fn snapshot_offline_statuses(
         &self,
         account_filter: Option<&str>,
     ) -> Result<Vec<FolderOfflineStatus>, AppError> {
-        let (pauses, one_shot) = self.offline_runtime_snapshot(account_filter);
+        let OfflineRuntimeSnapshot {
+            pauses,
+            one_shot,
+            window,
+            quarantined,
+        } = self.offline_runtime_snapshot(account_filter);
+        let cutoff = window.cutoff_rfc3339(chrono::Utc::now());
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let filter = account_filter.map(str::to_owned);
         self.runtime
@@ -437,14 +530,72 @@ impl BodyManager {
                         }
                     }
                 }
+                let fold_quarantined = |spec: &OfflineFolderSpec,
+                                        metrics: &mut OfflineFolderMetrics|
+                 -> Result<(), AppError> {
+                    let Some(entries) = quarantined.get(&spec.account_id) else {
+                        return Ok(());
+                    };
+                    let mut extra: HashMap<BodyFailureCode, u32> = HashMap::new();
+                    let mut extra_bytes = 0u64;
+                    for (message_id, (folder_id, code)) in entries {
+                        if folder_id != &spec.folder_id {
+                            continue;
+                        }
+                        if let Some(size) =
+                            service.offline_pending_message_size_in(spec, message_id)?
+                        {
+                            *extra.entry(*code).or_insert(0) += 1;
+                            extra_bytes = extra_bytes.saturating_add(size);
+                        }
+                    }
+                    if extra.is_empty() {
+                        return Ok(());
+                    }
+                    let mut extra_total = 0u32;
+                    for (code, count) in extra {
+                        extra_total = extra_total.saturating_add(count);
+                        if let Some(existing) =
+                            metrics.failure_reasons.iter_mut().find(|r| r.code == code)
+                        {
+                            existing.count = existing.count.saturating_add(count);
+                        } else {
+                            metrics
+                                .failure_reasons
+                                .push(crate::mail::OfflineFailureCount { code, count });
+                        }
+                    }
+                    metrics.failure_reasons.sort_by_key(|r| r.code.as_db_str());
+                    metrics.failed = metrics.failed.saturating_add(extra_total);
+                    metrics.estimated_bytes = metrics.estimated_bytes.saturating_sub(extra_bytes);
+                    Ok(())
+                };
                 let mut statuses = Vec::with_capacity(folders.len());
                 for spec in folders {
-                    let metrics = service.offline_folder_metrics(&spec.folder_id)?;
+                    let mut metrics = service.offline_folder_metrics_scoped(&spec)?;
+                    fold_quarantined(&spec, &mut metrics)?;
                     let one = one_shot
                         .get(&spec.account_id)
                         .is_some_and(|ids| ids.contains(&spec.folder_id));
                     let pause = pauses.get(&spec.account_id).copied().flatten();
                     statuses.push(build_folder_status(&spec, metrics, one, pause));
+                }
+                if let Some(cutoff_after) = cutoff {
+                    let active_window = service.offline_window_active_metrics(
+                        filter.as_deref(),
+                        cutoff_after.as_deref(),
+                    )?;
+                    for (spec, mut metrics) in active_window {
+                        if seen.contains(&spec.folder_id) {
+                            continue;
+                        }
+                        fold_quarantined(&spec, &mut metrics)?;
+                        let pause = pauses.get(&spec.account_id).copied().flatten();
+                        let status = build_folder_status(&spec, metrics, false, pause);
+                        if status.phase != FolderOfflinePhase::Idle {
+                            statuses.push(status);
+                        }
+                    }
                 }
                 Ok::<_, AppError>(statuses)
             })
@@ -461,14 +612,16 @@ impl BodyManager {
             return;
         };
         if let Some(events) = &self.shared.events {
+            let cached_email_ids = self.take_offline_cached_ids(account_id);
             events.emit(&CoreEvent::OfflineDownload(OfflineDownload {
                 account_id: account_id.to_owned(),
                 folders: statuses,
+                cached_email_ids,
             }));
         }
     }
 
-    fn emit_offline_status_async(self: &Arc<Self>, account_id: String) {
+    pub(super) fn emit_offline_status_async(self: &Arc<Self>, account_id: String) {
         let manager = self.clone();
         self.runtime.spawn(async move {
             manager.emit_offline_status_now(&account_id).await;
@@ -491,17 +644,27 @@ impl BodyManager {
         self: &Arc<Self>,
         account_id: &str,
     ) -> Result<Vec<OfflineFolderSpec>, AppError> {
-        let one_shot = self
+        let (one_shot, window) = self
             .shared
             .flights
             .lock()
             .ok()
-            .and_then(|flights| flights.offline_one_shot.get(account_id).cloned())
+            .map(|flights| {
+                (
+                    flights
+                        .offline_one_shot
+                        .get(account_id)
+                        .cloned()
+                        .unwrap_or_default(),
+                    flights.offline_window,
+                )
+            })
             .unwrap_or_default();
+        let cutoff = window.cutoff_rfc3339(chrono::Utc::now());
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let account = account_id.to_owned();
         let snapshot = one_shot.clone();
-        let (folders, valid) = self
+        let (mut folders, valid) = self
             .runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
@@ -522,10 +685,26 @@ impl BodyManager {
                         folders.push(spec);
                     }
                 }
+                if let Some(cutoff_after) = cutoff {
+                    for spec in
+                        service.offline_window_folders(Some(&account), cutoff_after.as_deref())?
+                    {
+                        if seen.insert(spec.folder_id.clone()) {
+                            folders.push(spec);
+                        }
+                    }
+                }
                 Ok::<_, AppError>((folders, valid))
             })
             .await
             .map_err(|_| internal())??;
+        folders.sort_by_key(|spec| {
+            (
+                spec.role != FolderRole::Inbox,
+                spec.is_window_only(),
+                spec.role != FolderRole::Sent,
+            )
+        });
         if let Ok(mut flights) = self.shared.flights.lock()
             && let Some(set) = flights.offline_one_shot.get_mut(account_id)
         {
@@ -546,21 +725,40 @@ impl BodyManager {
     async fn offline_folder_queued(
         &self,
         account_id: &str,
-        folder_id: &str,
+        spec: &OfflineFolderSpec,
     ) -> Result<bool, AppError> {
-        let one_shot = self.has_offline_one_shot(account_id, folder_id);
+        let (one_shot, window_on) = self
+            .shared
+            .flights
+            .lock()
+            .ok()
+            .map(|flights| {
+                (
+                    flights
+                        .offline_one_shot
+                        .get(account_id)
+                        .is_some_and(|ids| ids.contains(&spec.folder_id)),
+                    flights.offline_window.is_enabled(),
+                )
+            })
+            .unwrap_or((false, false));
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
-        let folder = folder_id.to_owned();
+        let folder = spec.folder_id.clone();
         let account = account_id.to_owned();
+        let pin = spec.pin();
         self.runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
-                let Some(spec) = service.offline_folder_spec(&folder)? else {
+                let Some(db_spec) = service.offline_folder_spec(&folder)? else {
                     return Ok(false);
                 };
-                Ok(spec.account_id == account
-                    && !spec.sync_paused
-                    && (spec.keep_offline || one_shot))
+                Ok(db_spec.account_id == account
+                    && !db_spec.sync_paused
+                    && if pin {
+                        db_spec.keep_offline || one_shot
+                    } else {
+                        window_on && db_spec.eligible_for_window
+                    })
             })
             .await
             .map_err(|_| internal())?
@@ -568,26 +766,44 @@ impl BodyManager {
 
     async fn offline_folder_metrics(
         &self,
-        folder_id: &str,
+        spec: &OfflineFolderSpec,
     ) -> Result<OfflineFolderMetrics, AppError> {
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
-        let folder = folder_id.to_owned();
+        let spec = spec.clone();
         self.runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
-                service.offline_folder_metrics(&folder)
+                service.offline_folder_metrics_scoped(&spec)
             })
             .await
             .map_err(|_| internal())?
     }
 
-    async fn offline_candidates(&self, folder_id: &str) -> Result<Vec<String>, AppError> {
+    async fn offline_candidates(
+        &self,
+        spec: &OfflineFolderSpec,
+        extra_limit: u32,
+    ) -> Result<Vec<String>, AppError> {
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
-        let folder = folder_id.to_owned();
+        let spec = spec.clone();
+        let limit =
+            OFFLINE_CANDIDATE_BATCH.saturating_add(extra_limit.min(OFFLINE_QUARANTINE_CAP as u32));
         self.runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
-                service.offline_pending_candidates(&folder, OFFLINE_CANDIDATE_BATCH)
+                service.offline_pending_candidates_scoped(&spec, limit)
+            })
+            .await
+            .map_err(|_| internal())?
+    }
+
+    async fn offline_verify_window_complete(&self, message_id: &str) -> Result<bool, AppError> {
+        let service = self.shared.service.upgrade().ok_or_else(internal)?;
+        let id = message_id.to_owned();
+        self.runtime
+            .spawn_blocking(move || {
+                let service = crate::accounts::lock_service(&service);
+                service.offline_verify_window_complete(&id)
             })
             .await
             .map_err(|_| internal())?
@@ -640,11 +856,16 @@ impl BodyManager {
     async fn offline_download_one(
         &self,
         account_id: &str,
-        folder_id: &str,
+        spec: &OfflineFolderSpec,
         message_id: &str,
     ) -> OfflineDownloadOutcome {
+        let pin = spec.pin();
         let result = self
-            .register(message_id.to_owned(), ReadMode::Offline, Instant::now())
+            .register(
+                message_id.to_owned(),
+                ReadMode::Offline { pin },
+                Instant::now(),
+            )
             .await;
         let outcome = match result {
             Ok(Some((waiter, _))) => wait_for_body(waiter).await,
@@ -652,22 +873,52 @@ impl BodyManager {
             Err(error) => return Self::offline_error_outcome(error),
         };
         match outcome {
-            FlightOutcome::Ready => match self
-                .offline_pin_full(account_id, folder_id, message_id)
-                .await
-            {
-                Ok(true) => OfflineDownloadOutcome::Ready,
-                // Joined a flight that only stored a partial body (for
-                // example a concurrent foreground read): rescan so a full
-                // upgrade is requested instead of counting it as done.
-                Ok(false) => OfflineDownloadOutcome::Preempted,
-                Err(error) => Self::offline_error_outcome(error),
-            },
-            FlightOutcome::RecordedFailure(code) | FlightOutcome::PreservedFailure(code) => {
+            FlightOutcome::Ready => {
+                if pin {
+                    match self
+                        .offline_pin_full(account_id, &spec.folder_id, message_id)
+                        .await
+                    {
+                        Ok(true) => {
+                            self.record_offline_cached_id(account_id, message_id);
+                            OfflineDownloadOutcome::Ready
+                        }
+                        // Joined a flight that only stored a partial body (for
+                        // example a concurrent foreground read): rescan so a full
+                        // upgrade is requested instead of counting it as done.
+                        Ok(false) => OfflineDownloadOutcome::Preempted,
+                        Err(error) => Self::offline_error_outcome(error),
+                    }
+                } else {
+                    match self.offline_verify_window_complete(message_id).await {
+                        Ok(true) => {
+                            self.record_offline_cached_id(account_id, message_id);
+                            OfflineDownloadOutcome::Ready
+                        }
+                        Ok(false) => OfflineDownloadOutcome::Preempted,
+                        Err(error) => Self::offline_error_outcome(error),
+                    }
+                }
+            }
+            FlightOutcome::RecordedFailure(code) => {
                 if code.is_retryable() {
                     OfflineDownloadOutcome::Transient(code)
                 } else {
                     OfflineDownloadOutcome::Permanent
+                }
+            }
+            FlightOutcome::PreservedFailure(code) => {
+                if code.is_retryable() {
+                    OfflineDownloadOutcome::Transient(code)
+                } else if matches!(
+                    code,
+                    BodyFailureCode::TooLarge | BodyFailureCode::Corrupt | BodyFailureCode::Stale
+                ) {
+                    OfflineDownloadOutcome::Permanent
+                } else {
+                    // Partial-upgrade parse failure cannot be written to `messages.offline_failure`
+                    // (CHECK-constrained to tooLarge/corrupt/stale), so quarantine per message.
+                    OfflineDownloadOutcome::Quarantined(code)
                 }
             }
             FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => {
@@ -690,8 +941,20 @@ impl BodyManager {
             run_id,
         };
         let mut failures = 0u32;
+        let mut consecutive_protocol_failures = 0u32;
         let mut last_emit: Option<Instant> = None;
+        let mut skipped_in_pass: HashSet<String> = HashSet::new();
+        let mut protocol_attempts: HashMap<String, (String, u8)> = HashMap::new();
         'outer: loop {
+            if dirty.swap(false, Ordering::SeqCst) {
+                skipped_in_pass.clear();
+                // Keep in-progress first-pass counts so background wakes (e.g.
+                // foreground reads or new headers) cannot reset a failing
+                // message's retry budget back to 0.
+                protocol_attempts.retain(|id, (_, count)| {
+                    *count < 2 || self.is_offline_quarantined(&account_id, id)
+                });
+            }
             let folders = match self.offline_work_folders(&account_id).await {
                 Ok(folders) => folders,
                 Err(_) => {
@@ -715,32 +978,46 @@ impl BodyManager {
                 }
                 let mut attempts_in_folder = 0u32;
                 'folder: loop {
-                    match self
-                        .offline_folder_queued(&account_id, &folder.folder_id)
-                        .await
-                    {
+                    match self.offline_folder_queued(&account_id, &folder).await {
                         Ok(true) => {}
                         _ => break 'folder,
                     }
-                    let candidates = match self.offline_candidates(&folder.folder_id).await {
-                        Ok(ids) => ids,
-                        Err(_) => break 'folder,
-                    };
+                    let extra_limit = self
+                        .offline_quarantined_count_in_folder(&account_id, &folder.folder_id)
+                        .saturating_add(u32::try_from(skipped_in_pass.len()).unwrap_or(u32::MAX));
+                    let candidates: Vec<String> =
+                        match self.offline_candidates(&folder, extra_limit).await {
+                            Ok(ids) => ids
+                                .into_iter()
+                                .filter(|id| {
+                                    !skipped_in_pass.contains(id)
+                                        && !self.is_offline_quarantined(&account_id, id)
+                                })
+                                .collect(),
+                            Err(_) => break 'folder,
+                        };
                     if candidates.is_empty() {
-                        if let Ok(metrics) = self.offline_folder_metrics(&folder.folder_id).await {
-                            self.finish_offline_one_shot(
-                                &account_id,
-                                &folder.folder_id,
-                                metrics.failed > 0,
-                            );
+                        let pending_retry_in_folder =
+                            protocol_attempts.iter().any(|(id, (entry_folder, count))| {
+                                entry_folder == &folder.folder_id
+                                    && *count < 2
+                                    && !self.is_offline_quarantined(&account_id, id)
+                            });
+                        if folder.pin()
+                            && !pending_retry_in_folder
+                            && let Ok(metrics) = self.offline_folder_metrics(&folder).await
+                        {
+                            let failed = metrics.failed > 0
+                                || self.has_offline_quarantined_in_folder(
+                                    &account_id,
+                                    &folder.folder_id,
+                                );
+                            self.finish_offline_one_shot(&account_id, &folder.folder_id, failed);
                         }
                         break 'folder;
                     }
                     for message_id in candidates {
-                        match self
-                            .offline_folder_queued(&account_id, &folder.folder_id)
-                            .await
-                        {
+                        match self.offline_folder_queued(&account_id, &folder).await {
                             Ok(true) => {}
                             _ => break 'folder,
                         }
@@ -749,15 +1026,83 @@ impl BodyManager {
                         }
                         attempts_in_folder = attempts_in_folder.saturating_add(1);
                         let outcome = self
-                            .offline_download_one(&account_id, &folder.folder_id, &message_id)
+                            .offline_download_one(&account_id, &folder, &message_id)
                             .await;
                         match outcome {
                             OfflineDownloadOutcome::Ready | OfflineDownloadOutcome::Permanent => {
+                                protocol_attempts.remove(&message_id);
+                                if matches!(outcome, OfflineDownloadOutcome::Ready) {
+                                    consecutive_protocol_failures = 0;
+                                }
                                 made_progress = true;
                                 failures = 0;
                                 self.set_offline_pause_state(&account_id, run_id, None);
                                 self.maybe_emit_offline_status(&account_id, &mut last_emit)
                                     .await;
+                            }
+                            OfflineDownloadOutcome::Quarantined(code) => {
+                                protocol_attempts.remove(&message_id);
+                                if !self.record_offline_quarantined(
+                                    &account_id,
+                                    &folder.folder_id,
+                                    &message_id,
+                                    code,
+                                ) {
+                                    let reason = OfflinePauseReason::Protocol;
+                                    let delay = offline_backoff(failures, reason);
+                                    failures = failures.saturating_add(1);
+                                    self.set_offline_pause_state(&account_id, run_id, Some(reason));
+                                    self.emit_offline_status_now(&account_id).await;
+                                    wait_offline_wake(&wake, delay).await;
+                                    self.set_offline_pause_state(&account_id, run_id, None);
+                                    last_emit = None;
+                                    continue 'outer;
+                                }
+                                skipped_in_pass.insert(message_id);
+                                made_progress = true;
+                                self.maybe_emit_offline_status(&account_id, &mut last_emit)
+                                    .await;
+                                continue;
+                            }
+                            OfflineDownloadOutcome::Transient(BodyFailureCode::Protocol) => {
+                                // Isolate single-message protocol failures so one bad UID never
+                                // starves healthy messages/folders, while tripping an account-wide
+                                // pause when >= 3 distinct messages fail consecutively (outage).
+                                let (_, count) = protocol_attempts
+                                    .entry(message_id.clone())
+                                    .or_insert_with(|| (folder.folder_id.clone(), 0));
+                                let first_hit = *count == 0;
+                                *count = count.saturating_add(1);
+                                if first_hit {
+                                    consecutive_protocol_failures =
+                                        consecutive_protocol_failures.saturating_add(1);
+                                }
+                                let cap_exceeded = *count >= 2
+                                    && !self.record_offline_quarantined(
+                                        &account_id,
+                                        &folder.folder_id,
+                                        &message_id,
+                                        BodyFailureCode::Protocol,
+                                    );
+                                if consecutive_protocol_failures >= 3 || cap_exceeded {
+                                    consecutive_protocol_failures = 0;
+                                    let reason = OfflinePauseReason::Protocol;
+                                    let delay = offline_backoff(failures, reason);
+                                    failures = failures.saturating_add(1);
+                                    self.set_offline_pause_state(&account_id, run_id, Some(reason));
+                                    self.emit_offline_status_now(&account_id).await;
+                                    wait_offline_wake(&wake, delay).await;
+                                    self.set_offline_pause_state(&account_id, run_id, None);
+                                    last_emit = None;
+                                    continue 'outer;
+                                }
+                                if *count >= 2 {
+                                    made_progress = true;
+                                }
+                                skipped_in_pass.insert(message_id);
+                                self.maybe_emit_offline_status(&account_id, &mut last_emit)
+                                    .await;
+                                continue;
                             }
                             OfflineDownloadOutcome::Transient(code) => {
                                 let reason = pause_reason_for(code);
@@ -770,13 +1115,17 @@ impl BodyManager {
                                 last_emit = None;
                                 continue 'outer;
                             }
-                            OfflineDownloadOutcome::Preempted | OfflineDownloadOutcome::Skipped => {
+                            OfflineDownloadOutcome::Preempted => {
                                 #[cfg(test)]
                                 let delay = Duration::from_millis(2);
                                 #[cfg(not(test))]
                                 let delay = Duration::from_millis(150);
                                 wait_offline_wake(&wake, delay).await;
                                 continue 'outer;
+                            }
+                            OfflineDownloadOutcome::Skipped => {
+                                skipped_in_pass.insert(message_id);
+                                continue;
                             }
                         }
                     }
@@ -785,6 +1134,25 @@ impl BodyManager {
                         break 'folder;
                     }
                 }
+            }
+            // Give any message that hit a first per-message protocol failure one
+            // bounded second pass after all healthy folders have been drained.
+            let retry_protocol: Vec<String> = protocol_attempts
+                .iter()
+                .filter(|(id, (_, count))| {
+                    *count < 2 && !self.is_offline_quarantined(&account_id, id)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            if !retry_protocol.is_empty() {
+                for id in &retry_protocol {
+                    skipped_in_pass.remove(id);
+                }
+                self.emit_offline_status_now(&account_id).await;
+                last_emit = None;
+                let delay = offline_backoff(0, OfflinePauseReason::Protocol);
+                wait_offline_wake(&wake, delay).await;
+                continue 'outer;
             }
             self.emit_offline_status_now(&account_id).await;
             last_emit = Some(Instant::now());
@@ -800,13 +1168,15 @@ impl BodyManager {
                 if folder.sync_paused {
                     continue;
                 }
-                match self.offline_folder_metrics(&folder.folder_id).await {
-                    Ok(metrics) => {
-                        let pending = metrics
-                            .total
-                            .saturating_sub(metrics.done)
-                            .saturating_sub(metrics.failed);
-                        if pending > 0 {
+                let extra_limit = self
+                    .offline_quarantined_count_in_folder(&account_id, &folder.folder_id)
+                    .saturating_add(u32::try_from(skipped_in_pass.len()).unwrap_or(u32::MAX));
+                match self.offline_candidates(folder, extra_limit).await {
+                    Ok(ids) => {
+                        if ids.iter().any(|id| {
+                            !skipped_in_pass.contains(id)
+                                && !self.is_offline_quarantined(&account_id, id)
+                        }) {
                             idle = false;
                             break;
                         }
@@ -881,6 +1251,10 @@ impl BodyManager {
                 flights
                     .offline_one_shot_failures
                     .retain(|_, set| !set.is_empty());
+                for quarantined in flights.offline_quarantined.values_mut() {
+                    quarantined.retain(|_, (f, _)| f != &folder);
+                }
+                flights.offline_quarantined.retain(|_, map| !map.is_empty());
                 service.offline_clear_folder(&folder)
             })
             .await
@@ -903,9 +1277,11 @@ impl BodyManager {
                 let mut service = crate::accounts::lock_service(&service);
                 let mut flights = shared.flights.lock().map_err(|_| internal())?;
                 let mut accounts: HashSet<String> = service
-                    .offline_accounts_with_pinned()?
+                    .list()?
                     .into_iter()
+                    .map(|account| account.id)
                     .collect();
+                accounts.extend(service.offline_accounts_with_pinned()?);
                 accounts.extend(service.offline_accounts_with_keep_folders()?);
                 accounts.extend(flights.offline_workers.keys().cloned());
                 accounts.extend(flights.offline_one_shot.keys().cloned());
@@ -940,6 +1316,7 @@ impl BodyManager {
                 }
                 flights.offline_one_shot.clear();
                 flights.offline_one_shot_failures.clear();
+                flights.offline_quarantined.clear();
                 service.offline_clear_all()?;
                 let summary = service.offline_storage_summary()?;
                 Ok::<_, AppError>((summary, accounts))
@@ -959,7 +1336,7 @@ mod tests {
 
     use super::*;
     use crate::mail::{FolderOfflinePhase, FolderPreferencePatch, OfflineFailureCount};
-    use crate::sync::bodies::tests::{Fixture, RAW, connection, fixture, session};
+    use crate::sync::bodies::tests::{Fixture, RAW, connection, fixture, session, wait_until};
     use tokio::time::timeout;
 
     fn enable_keep_offline(fixture: &Fixture) {
@@ -1106,7 +1483,10 @@ mod tests {
             }]
         );
         let (body_state, retention, is_read, _) = message_flags(&fixture, 0);
-        assert_eq!(body_state, "failed");
+        // Skipping an unopened oversize IMAP message in background offline sync
+        // records `offline_failure = 'tooLarge'` while keeping `body_state = 'missing'`
+        // so foreground BODYSTRUCTURE partial reading remains available.
+        assert_eq!(body_state, "missing");
         assert_eq!(retention, "cache");
         assert!(!is_read);
         // A known oversize message never opens a connection, and the queue
@@ -1433,7 +1813,7 @@ mod tests {
 
         fixture
             .manager
-            .set_prefetch_enabled(false, u64::MAX)
+            .set_offline_window(OfflineWindow::Off, u64::MAX)
             .unwrap();
         release.send(()).unwrap();
         server.await.unwrap();
@@ -1528,22 +1908,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offline_download_does_not_abort_a_prefetch_joined_by_a_foreground_reader() {
+    async fn offline_download_does_not_abort_a_window_flight_joined_by_a_foreground_reader() {
         let mut fixture = fixture(&[Some(RAW.len() as u32)]);
-        {
-            let mut flights = fixture.manager.shared.flights.lock().unwrap();
-            flights.prefetch_enabled = true;
-        }
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Days30, 1)
+            .unwrap();
         let started = Instant::now();
-        let prefetch = super::super::register(
+        let window_flight = super::super::register(
             fixture.manager.shared.clone(),
             fixture.manager.runtime.clone(),
             &fixture.messages[0],
-            ReadMode::Prefetch,
+            ReadMode::Offline { pin: false },
             started,
         )
         .unwrap();
-        assert!(prefetch.is_some());
+        assert!(window_flight.is_some());
         let request = connection(&mut fixture).await;
         let (body_session, release, server) = session(1, 7, RAW).await;
         assert!(request.send(Ok(body_session)).is_ok());
@@ -1683,5 +2063,665 @@ mod tests {
         let (state_one, _, _, is_partial_one) = message_flags(&fixture, 1);
         assert_eq!(state_one, "ready");
         assert!(!is_partial_one);
+    }
+
+    #[tokio::test]
+    async fn offline_window_downloads_full_cache_skips_old_and_hides_window_only_when_complete() {
+        let mut fixture = fixture(&[Some(RAW.len() as u32), Some(RAW.len() as u32)]);
+        // Message 0 is recent; message 1 is older than 30 days.
+        let recent = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let old = (chrono::Utc::now() - chrono::Duration::days(60))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        {
+            let service = fixture.service.lock().unwrap();
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+                    rusqlite::params![recent, fixture.messages[0]],
+                )
+                .unwrap();
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+                    rusqlite::params![old, fixture.messages[1]],
+                )
+                .unwrap();
+        }
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Days30, 1)
+            .unwrap();
+        let request = connection(&mut fixture).await;
+        let (body_session, release, server) = session(1, 7, RAW).await;
+        assert!(request.send(Ok(body_session)).is_ok());
+        release.send(()).unwrap();
+        server.await.unwrap();
+
+        wait_until(|| {
+            let (state, _, _, _) = message_flags(&fixture, 0);
+            state == "ready"
+        })
+        .await;
+        let (state_zero, retention_zero, _, is_partial_zero) = message_flags(&fixture, 0);
+        assert_eq!(state_zero, "ready");
+        assert_eq!(retention_zero, "cache");
+        assert!(!is_partial_zero);
+        let (state_one, _, _, _) = message_flags(&fixture, 1);
+        assert_eq!(state_one, "missing");
+
+        // Completed window-only folder is omitted from offline_statuses.
+        let statuses = fixture.manager.offline_statuses().await.unwrap();
+        assert!(
+            statuses
+                .iter()
+                .all(|s| s.folder_id != fixture.target.folder_id),
+            "completed window-only folder must be omitted: {statuses:?}"
+        );
+
+        // Storage summary counts remote 'cache' bodies and clear_all clears them
+        // without sweeping header-only missing rows.
+        let summary = fixture
+            .service
+            .lock()
+            .unwrap()
+            .offline_storage_summary()
+            .unwrap();
+        assert_eq!(summary.total_messages, 1);
+        assert!(summary.total_bytes > 0);
+        let cleared = fixture.manager.clear_all_offline_cache().await.unwrap();
+        assert_eq!(cleared.total_messages, 0);
+        assert_eq!(cleared.total_bytes, 0);
+        let (after_zero, _, _, _) = message_flags(&fixture, 0);
+        let (after_one, _, _, _) = message_flags(&fixture, 1);
+        assert_eq!(after_zero, "missing");
+        assert_eq!(after_one, "missing");
+    }
+
+    #[tokio::test]
+    async fn turning_offline_window_off_preserves_foreground_joined_flight() {
+        let mut fixture = fixture(&[Some(RAW.len() as u32)]);
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Days30, 1)
+            .unwrap();
+        let started = Instant::now();
+        let window_flight = super::super::register(
+            fixture.manager.shared.clone(),
+            fixture.manager.runtime.clone(),
+            &fixture.messages[0],
+            ReadMode::Offline { pin: false },
+            started,
+        )
+        .unwrap();
+        assert!(window_flight.is_some());
+        let request = connection(&mut fixture).await;
+        let (body_session, release, server) = session(1, 7, RAW).await;
+        assert!(request.send(Ok(body_session)).is_ok());
+
+        let id = fixture.messages[0].clone();
+        let manager = fixture.manager.clone();
+        let foreground = tokio::spawn(async move { manager.fetch(id).await });
+        timeout(Duration::from_secs(2), async {
+            loop {
+                let joined = fixture
+                    .manager
+                    .shared
+                    .flights
+                    .lock()
+                    .unwrap()
+                    .messages
+                    .values()
+                    .any(|flight| !flight.interruptible);
+                if joined {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Turning the window off must NOT abort the joined foreground read.
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Off, 2)
+            .unwrap();
+        release.send(()).unwrap();
+        server.await.unwrap();
+        let detail = timeout(Duration::from_secs(3), foreground)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.summary.body_state, BodyState::Ready);
+    }
+
+    #[tokio::test]
+    async fn window_only_partial_upgrade_failure_does_not_leak_into_visible_offline_statuses() {
+        let mut fixture = fixture(&[Some(RAW.len() as u32)]);
+        let recent = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        {
+            let mut service = fixture.service.lock().unwrap();
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+                    rusqlite::params![recent, fixture.messages[0]],
+                )
+                .unwrap();
+            let identity = service.body_identity(&fixture.messages[0]).unwrap();
+            let blob = service.body_blobs().put(RAW).unwrap();
+            let rendered = crate::mail::render::render(RAW, &identity.message_id).unwrap();
+            assert!(service.body_begin(&identity).unwrap());
+            assert!(
+                service
+                    .body_commit_download(&identity, &blob, &rendered, true, false)
+                    .unwrap()
+            );
+        }
+
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Days30, 1)
+            .unwrap();
+        let request = connection(&mut fixture).await;
+        assert!(request.send(Err(ImapError::TooLarge)).is_ok());
+
+        wait_until(|| {
+            let service = fixture.service.lock().unwrap();
+            let failure: Option<String> = service
+                .storage()
+                .db
+                .query_row(
+                    "SELECT offline_failure FROM messages WHERE id = ?1",
+                    [&fixture.messages[0]],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            failure.is_some()
+        })
+        .await;
+
+        let statuses = fixture.manager.offline_statuses().await.unwrap();
+        assert!(
+            statuses
+                .iter()
+                .all(|status| status.folder_id != fixture.target.folder_id),
+            "window-only partial upgrade failure must not leak into sidebar statuses: {statuses:?}"
+        );
+    }
+
+    type FolderReplies = Arc<Mutex<HashMap<(String, u32), Result<Vec<u8>, String>>>>;
+
+    async fn multi_folder_session(
+        replies: FolderReplies,
+    ) -> (imap::Session, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (client, server) = tokio::io::duplex(32 * 1024);
+        let server_task = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            server
+                .get_mut()
+                .write_all(b"* OK synthetic\r\n")
+                .await
+                .unwrap();
+            let mut selected = String::new();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let n = server.read_line(&mut line).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                let Some((tag, rest)) = trimmed.split_once(' ') else {
+                    break;
+                };
+                if rest.starts_with("LOGIN ") {
+                    let _ = server
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                } else if rest == "CAPABILITY" {
+                    let _ = server
+                        .get_mut()
+                        .write_all(format!("* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n").as_bytes())
+                        .await;
+                } else if rest == "NOOP" {
+                    let _ = server
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                } else if let Some(mailbox) = rest.strip_prefix("EXAMINE ") {
+                    selected = mailbox.trim_matches('"').to_owned();
+                    let _ = server
+                        .get_mut()
+                        .write_all(
+                            format!("* 2 EXISTS\r\n* OK [UIDVALIDITY 7]\r\n{tag} OK\r\n")
+                                .as_bytes(),
+                        )
+                        .await;
+                } else if let Some(after_uid) = rest.strip_prefix("UID FETCH ") {
+                    let uid = after_uid
+                        .split_whitespace()
+                        .next()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(0);
+                    let reply = replies
+                        .lock()
+                        .unwrap()
+                        .get(&(selected.clone(), uid))
+                        .cloned();
+                    match reply {
+                        Some(Ok(bytes)) => {
+                            let header =
+                                format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", bytes.len());
+                            let _ = server.get_mut().write_all(header.as_bytes()).await;
+                            let _ = server.get_mut().write_all(&bytes).await;
+                            let _ = server
+                                .get_mut()
+                                .write_all(format!(")\r\n{tag} OK\r\n").as_bytes())
+                                .await;
+                        }
+                        Some(Err(err_line)) => {
+                            let _ = server
+                                .get_mut()
+                                .write_all(format!("{tag} {err_line}\r\n").as_bytes())
+                                .await;
+                        }
+                        None => {
+                            let _ = server
+                                .get_mut()
+                                .write_all(format!("{tag} NO missing\r\n").as_bytes())
+                                .await;
+                        }
+                    }
+                } else if rest == "LOGOUT" {
+                    let _ = server
+                        .get_mut()
+                        .write_all(format!("* BYE\r\n{tag} OK\r\n").as_bytes())
+                        .await;
+                    break;
+                } else {
+                    let _ = server
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await;
+                }
+            }
+        });
+        let login = crate::imap::ImapLogin {
+            host: "imap.example.test".into(),
+            port: 993,
+            tls: crate::accounts::types::TlsMode::Implicit,
+            username: "fixture".into(),
+            credential: crate::imap::ProtocolCredential::Password(
+                crate::secrets::SecretValue::new("synthetic-password".into()),
+            ),
+            trusted_certificate: None,
+        };
+        let session = crate::imap::test_body_session(Box::new(client), &login)
+            .await
+            .unwrap();
+        (session, server_task)
+    }
+
+    async fn wait_status_on(
+        manager: &BodyManager,
+        folder_id: &str,
+        condition: impl Fn(&FolderOfflineStatus) -> bool,
+    ) -> FolderOfflineStatus {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let statuses = manager.offline_statuses().await.unwrap();
+                if let Some(status) = statuses.iter().find(|s| s.folder_id == folder_id)
+                    && condition(status)
+                {
+                    return status.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("offline status did not reach the expected state")
+    }
+
+    fn seed_inbox_sent_archive(
+        fixture: &Fixture,
+    ) -> (String, String, String, String, String, String) {
+        use crate::accounts::messages::SyncTarget;
+        use crate::imap::FolderStatus;
+        use crate::mail::EmailListQuery;
+        use crate::sync::{folders::FolderRecord, headers::MessageRecord};
+
+        let mut service = fixture.service.lock().unwrap();
+        service
+            .store_folders(
+                &fixture.account.id,
+                &fixture.account.mailbox_source_id,
+                &[
+                    FolderRecord {
+                        remote_name: "INBOX".into(),
+                        parent_remote_name: None,
+                        name: "INBOX".into(),
+                        delimiter: Some("/".into()),
+                        role: FolderRole::Inbox,
+                        selectable: true,
+                        attributes: Vec::new(),
+                        status: Some(FolderStatus {
+                            messages: 2,
+                            unseen: 2,
+                            uid_next: Some(3),
+                            uid_validity: Some(7),
+                        }),
+                    },
+                    FolderRecord {
+                        remote_name: "Sent".into(),
+                        parent_remote_name: None,
+                        name: "Sent".into(),
+                        delimiter: Some("/".into()),
+                        role: FolderRole::Sent,
+                        selectable: true,
+                        attributes: Vec::new(),
+                        status: Some(FolderStatus {
+                            messages: 1,
+                            unseen: 0,
+                            uid_next: Some(2),
+                            uid_validity: Some(7),
+                        }),
+                    },
+                    FolderRecord {
+                        remote_name: "Archive".into(),
+                        parent_remote_name: None,
+                        name: "Archive".into(),
+                        delimiter: Some("/".into()),
+                        role: FolderRole::Archive,
+                        selectable: true,
+                        attributes: Vec::new(),
+                        status: Some(FolderStatus {
+                            messages: 1,
+                            unseen: 0,
+                            uid_next: Some(2),
+                            uid_validity: Some(7),
+                        }),
+                    },
+                ],
+            )
+            .unwrap();
+        let folders = service
+            .sync_folders(&fixture.account.id, &fixture.account.mailbox_source_id)
+            .unwrap();
+        let folder_id_of = |name: &str| {
+            folders
+                .iter()
+                .find(|(_, remote)| remote == name)
+                .unwrap()
+                .0
+                .clone()
+        };
+        let inbox_id = folder_id_of("INBOX");
+        let sent_id = folder_id_of("Sent");
+        let archive_id = folder_id_of("Archive");
+
+        // Make INBOX message 0 (UID 1) newest so it is candidate #0.
+        service
+            .storage()
+            .db
+            .execute(
+                "UPDATE messages SET received_at = CASE WHEN id = ?1 THEN '2026-10-20T00:00:00.000Z' ELSE '2026-10-19T00:00:00.000Z' END WHERE id IN (?1, ?2)",
+                [&fixture.messages[0], &fixture.messages[1]],
+            )
+            .unwrap();
+
+        let seed_one = |service: &mut AccountService, folder_id: &str, tag: &str| {
+            let target = SyncTarget {
+                account_id: fixture.account.id.clone(),
+                mailbox_source_id: fixture.account.mailbox_source_id.clone(),
+                folder_id: folder_id.to_owned(),
+                uid_validity: 7,
+            };
+            service.ensure_generation(&target, "2026-09-19").unwrap();
+            service
+                .store_message_batch(
+                    &target,
+                    &[MessageRecord {
+                        uid: 1,
+                        message_id_header: Some(format!("{tag}@example.test")),
+                        original_message_id: None,
+                        sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
+                        in_reply_to: None,
+                        references_header: None,
+                        subject: format!("{tag} msg"),
+                        from_name: None,
+                        from_address: "fixture@example.test".into(),
+                        to_addresses: Vec::new(),
+                        cc_addresses: Vec::new(),
+                        reply_to_addresses: Vec::new(),
+                        received_at: "2026-10-18T00:00:00.000Z".into(),
+                        sent_at: None,
+                        size: Some(RAW.len() as u32),
+                        is_read: false,
+                        is_flagged: false,
+                        flags: Vec::new(),
+                        has_attachment: false,
+                        detected_category: crate::mail::MailCategory::Personal,
+                        is_code_candidate: false,
+                        list_unsubscribe: None,
+                    }],
+                    1,
+                )
+                .unwrap();
+            service
+                .list_emails(&EmailListQuery {
+                    folder_id: Some(folder_id.to_owned()),
+                    ..EmailListQuery::default()
+                })
+                .unwrap()
+                .items[0]
+                .id
+                .clone()
+        };
+        let sent_msg = seed_one(&mut service, &sent_id, "sent");
+        let archive_msg = seed_one(&mut service, &archive_id, "archive");
+        for fid in [&inbox_id, &sent_id, &archive_id] {
+            service
+                .set_folder_preferences(&FolderPreferencePatch {
+                    folder_id: fid.clone(),
+                    keep_offline: Some(true),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        (
+            inbox_id,
+            sent_id,
+            archive_id,
+            fixture.messages[0].clone(),
+            sent_msg,
+            archive_msg,
+        )
+    }
+
+    #[tokio::test]
+    async fn single_message_parse_failure_does_not_block_other_folders_and_allows_manual_retry() {
+        const BAD_MIME: &[u8] =
+            b"From: bad@example.test\r\nSubject: Bad\r\nContent-Type: multipart/mixed; boundary=absent\r\n\r\nnot a boundary";
+        let fixture = fixture(&[Some(BAD_MIME.len() as u32), Some(RAW.len() as u32)]);
+        let (inbox_id, sent_id, archive_id, bad_inbox_msg, sent_msg, archive_msg) =
+            seed_inbox_sent_archive(&fixture);
+        let good_inbox_msg = fixture.messages[1].clone();
+
+        let replies: FolderReplies = Arc::new(Mutex::new(HashMap::from([
+            (("INBOX".into(), 1), Ok(BAD_MIME.to_vec())),
+            (("INBOX".into(), 2), Ok(RAW.to_vec())),
+            (("Sent".into(), 1), Ok(RAW.to_vec())),
+            (("Archive".into(), 1), Ok(RAW.to_vec())),
+        ])));
+
+        fixture.manager.notify_offline(&fixture.account.id);
+        let mut connections = fixture.connections;
+        let replies_for_conn = replies.clone();
+        let conn_task = tokio::spawn(async move {
+            while let Some(request) = connections.recv().await {
+                let (sess, _server) = multi_folder_session(replies_for_conn.clone()).await;
+                let _ = request.send(Ok(sess));
+            }
+        });
+
+        let inbox_status = wait_status_on(&fixture.manager, &inbox_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 1 && s.failed == 1
+        })
+        .await;
+        assert_eq!(
+            inbox_status.failure_reasons,
+            vec![OfflineFailureCount {
+                code: BodyFailureCode::Parse,
+                count: 1,
+            }]
+        );
+        let sent_status = wait_status_on(&fixture.manager, &sent_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 1
+        })
+        .await;
+        assert_eq!(sent_status.failed, 0);
+        let archive_status = wait_status_on(&fixture.manager, &archive_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 1
+        })
+        .await;
+        assert_eq!(archive_status.failed, 0);
+
+        // Verify bad message recorded `parse` (distinct from `protocol`) with `HeadersOnly` so UI shows Retry.
+        let bad_detail = fixture
+            .service
+            .lock()
+            .unwrap()
+            .get_email(&bad_inbox_msg)
+            .unwrap();
+        assert_eq!(bad_detail.summary.body_state, BodyState::Failed);
+        assert_eq!(bad_detail.body_failure, Some(BodyFailureCode::Parse));
+        assert_eq!(
+            bad_detail.summary.offline_state,
+            crate::mail::OfflineState::HeadersOnly
+        );
+        // Diagnostics captured render stage, non-zero bytes_received, and non-zero anonymized message alias.
+        {
+            let events = fixture.diagnostics.lock().unwrap();
+            assert!(events.iter().any(|event| matches!(
+                event,
+                DiagnosticEvent::BodyFetch {
+                    mode: BodyFetchMode::Offline,
+                    outcome: BodyFetchOutcome::Failed,
+                    stage: Some(BodyFetchStage::Render),
+                    failure: Some(BodyFailureCode::Parse),
+                    bytes_received,
+                    message,
+                    ..
+                } if *bytes_received == BAD_MIME.len() as u64 && *message != 0
+            )));
+        }
+        for ok_id in [&good_inbox_msg, &sent_msg, &archive_msg] {
+            let detail = fixture.service.lock().unwrap().get_email(ok_id).unwrap();
+            assert_eq!(detail.summary.body_state, BodyState::Ready);
+        }
+
+        // Manual retry (`refetch`) still works when the message becomes readable.
+        replies
+            .lock()
+            .unwrap()
+            .insert(("INBOX".into(), 1), Ok(RAW.to_vec()));
+        let retried = fixture.manager.refetch(bad_inbox_msg).await.unwrap();
+        assert_eq!(retried.summary.body_state, BodyState::Ready);
+        assert_eq!(retried.body_failure, None);
+
+        conn_task.abort();
+    }
+
+    #[tokio::test]
+    async fn single_uid_imap_protocol_failure_is_quarantined_without_blocking_account_queue() {
+        let fixture = fixture(&[Some(RAW.len() as u32), Some(RAW.len() as u32)]);
+        let (inbox_id, sent_id, archive_id, bad_inbox_msg, sent_msg, archive_msg) =
+            seed_inbox_sent_archive(&fixture);
+        let good_inbox_msg = fixture.messages[1].clone();
+
+        // INBOX UID 1 persistently fails with IMAP protocol rejection while every other UID succeeds.
+        let replies: FolderReplies = Arc::new(Mutex::new(HashMap::from([
+            (("INBOX".into(), 1), Err("NO broken message".into())),
+            (("INBOX".into(), 2), Ok(RAW.to_vec())),
+            (("Sent".into(), 1), Ok(RAW.to_vec())),
+            (("Archive".into(), 1), Ok(RAW.to_vec())),
+        ])));
+
+        fixture.manager.notify_offline(&fixture.account.id);
+        let mut connections = fixture.connections;
+        let replies_for_conn = replies.clone();
+        let conn_task = tokio::spawn(async move {
+            while let Some(request) = connections.recv().await {
+                let (sess, _server) = multi_folder_session(replies_for_conn.clone()).await;
+                let _ = request.send(Ok(sess));
+            }
+        });
+
+        let inbox_status = wait_status_on(&fixture.manager, &inbox_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 1 && s.failed == 1
+        })
+        .await;
+        assert_eq!(inbox_status.pause_reason, None);
+        assert_eq!(inbox_status.estimated_bytes, 0);
+        assert_eq!(
+            inbox_status.failure_reasons,
+            vec![OfflineFailureCount {
+                code: BodyFailureCode::Protocol,
+                count: 1,
+            }]
+        );
+        wait_status_on(&fixture.manager, &sent_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 1
+        })
+        .await;
+        wait_status_on(&fixture.manager, &archive_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 1
+        })
+        .await;
+        for ok_id in [&good_inbox_msg, &sent_msg, &archive_msg] {
+            let detail = fixture.service.lock().unwrap().get_email(ok_id).unwrap();
+            assert_eq!(detail.summary.body_state, BodyState::Ready);
+        }
+
+        // Across a simulated restart, untried `missing` rows sort ahead of previously failed `protocol` rows.
+        {
+            let service = fixture.service.lock().unwrap();
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET body_state = 'missing', body_failure = NULL WHERE id = ?1",
+                    [&good_inbox_msg],
+                )
+                .unwrap();
+            let candidates = service
+                .storage()
+                .offline_pending_candidates(&inbox_id, 10)
+                .unwrap();
+            assert_eq!(
+                candidates.first().map(String::as_str),
+                Some(good_inbox_msg.as_str()),
+                "missing messages must be prioritized ahead of previously failed protocol rows"
+            );
+        }
+
+        // Manual retry clears quarantine and downloads once the server recovers.
+        replies
+            .lock()
+            .unwrap()
+            .insert(("INBOX".into(), 1), Ok(RAW.to_vec()));
+        let retried = fixture.manager.refetch(bad_inbox_msg).await.unwrap();
+        assert_eq!(retried.summary.body_state, BodyState::Ready);
+
+        conn_task.abort();
     }
 }

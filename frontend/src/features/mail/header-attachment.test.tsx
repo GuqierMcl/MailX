@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@/test/render'
+import { fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -133,6 +133,53 @@ describe('HeaderAttachmentButton', () => {
     await waitFor(() => {
       expect(client.attachmentImagePreview).toHaveBeenCalledWith('mail-1', PHOTO.id)
     })
+  })
+
+  it('supports right-click context menu actions inside the header attachment popover including risky open confirmation', async () => {
+    const openAttachment = vi.fn()
+      .mockResolvedValueOnce({
+        status: 'confirmationRequired',
+        fileName: 'setup.exe',
+        mimeType: 'application/x-msdownload',
+        risk: 'binary',
+        decrypted: false,
+      })
+      .mockResolvedValueOnce({ status: 'opened', fileName: 'setup.exe' })
+    const setup: AttachmentSummary = {
+      id: 'mail-1:exe',
+      filename: 'setup.exe',
+      mimeType: 'application/x-msdownload',
+      size: 2048,
+      isInline: false,
+    }
+    const client = { ...testClient(), openAttachment }
+    render(<HeaderAttachmentButton client={client} emailId="mail-1" attachments={[setup, PHOTO]} />)
+
+    await userEvent.click(screen.getByRole('button', { name: /2 个附件/ }))
+    const popover = await screen.findByRole('dialog', { name: '附件' })
+
+    // Pressing Escape with the context menu open closes only the menu, keeping the popover open.
+    fireEvent.contextMenu(within(popover).getByText('setup.exe'))
+    await screen.findByRole('menu', { name: '附件' })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '附件' })).not.toBeInTheDocument())
+    expect(screen.getByRole('dialog', { name: '附件' })).toBeInTheDocument()
+
+    // Right-click risky file inside popover -> Open -> confirmation dialog stays mounted and works.
+    fireEvent.contextMenu(within(popover).getByText('setup.exe'))
+    const menu = await screen.findByRole('menu', { name: '附件' })
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '打开' }))
+    const alertDialog = await screen.findByRole('alertdialog')
+    expect(within(alertDialog).getByText('确认打开此附件？')).toBeInTheDocument()
+    await userEvent.click(within(alertDialog).getByRole('button', { name: '仍然打开' }))
+    await waitFor(() => expect(openAttachment).toHaveBeenCalledWith('mail-1', setup.id, { confirm: true }))
+
+    // Right-click image inside popover -> Preview image closes popover and opens lightbox.
+    fireEvent.contextMenu(within(popover).getByText('photo.png'))
+    const imgMenu = await screen.findByRole('menu', { name: '附件' })
+    await userEvent.click(within(imgMenu).getByRole('menuitem', { name: '预览图片' }))
+    expect(await screen.findByRole('dialog', { name: 'photo.png' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: '附件' })).not.toBeInTheDocument()
   })
 })
 

@@ -36,6 +36,8 @@ bun run tauri dev
 
 更新主 Logo 后，在仓库根目录运行 `bun run icons:generate`，再用 `bun run icons:check` 验证生成文件。不要手工修改 `icons/` 下的派生资源。完整目录与使用方式见[品牌资源说明](../branding/README.md)。
 
+macOS 上由系统和 WebKit 提供的文字（输入框右键菜单、文件对话框、权限提示等）跟随**操作系统**语言，不随应用内的界面语言设置变化：`desktop/Info.plist` 的 `CFBundleLocalizations` 声明 `en`、`zh-Hans`、`zh-Hant`，未列出的系统语言回落到英文（与界面回落一致）；缺少这项声明时整包会被 macOS 当成纯英文应用，中文系统上的原生菜单仍是英文。日历和提醒事项的权限说明由 `desktop/InfoPlist/<语言>.lproj/InfoPlist.strings` 本地化，经 `bundle.macOS.files` 复制到 `Contents/Resources`。
+
 账号模型、凭证更新恢复及未实现功能边界见[账号配置](../docs/architecture/account-configuration.md)。实际系统凭据库、平台构建与 IPC 验证分别记录，不能把替身测试当作跨平台支持证据。
 
 真实系统凭据库的合成条目测试默认忽略，需要在已解锁的桌面环境显式运行：

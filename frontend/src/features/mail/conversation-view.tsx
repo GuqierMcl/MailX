@@ -78,7 +78,7 @@ import { RemoveLocalCopyDialog } from './email-view'
 import type { AddressActions } from './address-popover'
 import { BlockedBannerSlot } from './blocked-sender-banner'
 import { isSenderBlockedSafe } from './use-sender-rules'
-import { displayName, formatListTime, formatScheduledTime, threadSubject } from './format'
+import { displayName, formatFullTime, formatListTime, formatScheduledTime, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
@@ -97,6 +97,8 @@ import { readyVerificationCode, type VerificationCodes } from './use-verificatio
 import { VerificationCodeBar } from './verification-code-bar'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, ReaderStatusBand } from './reader-card-parts'
+import { useSettings } from '@/features/settings/settings-queries'
+import { ResponseMarker } from './response-marker'
 
 /** Reading this close to the top with newest-on-top means new mail may move the view. */
 const NEW_MAIL_TOP_OFFSET = 120
@@ -116,6 +118,8 @@ export type ActiveCardBody = {
 export type ConversationViewProps = {
   page: ConversationPage
   entryId: string
+  /** Whether to anchor on `entryId` (e.g. search hit / notification) instead of the newest message when all messages are read. */
+  preferEntry?: boolean
   activeMessageId: string
   activeBody: ActiveCardBody
   identity: string
@@ -183,6 +187,7 @@ export type ConversationViewProps = {
 export function ConversationView({
   page,
   entryId,
+  preferEntry = true,
   activeMessageId,
   activeBody,
   identity,
@@ -241,6 +246,10 @@ export function ConversationView({
   useTranslation()
   useCloseOnEscape(!hidden && !hideToolbar, onClose)
   const report = reportFailureTo(client)
+  // Read the quick-reply preference once per conversation: every expanded card
+  // needs it, and each card subscribing on its own would duplicate the query.
+  const settings = useSettings(client)
+  const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? true
   const { dark: bodyDark } = useBodyEnvironment(client)
   const { messages } = page
   const displayed = useMemo(() => displayOrder(messages, threadOrder), [messages, threadOrder])
@@ -257,7 +266,7 @@ export function ConversationView({
       const valid = savedState.expandedIds.filter((id) => messages.some((m) => m.id === id))
       if (valid.length > 0) return valid
     }
-    return initialExpandedIds(messages, entryId, threadExpand)
+    return initialExpandedIds(messages, entryId, threadExpand, preferEntry)
   })
   const [showAllMiddle, setShowAllMiddle] = useState<boolean>(() => savedState?.showAllMiddle ?? false)
   const messageIdKey = messages.map((m) => m.id).join('|')
@@ -373,11 +382,11 @@ export function ConversationView({
     }
     // Newest-on-top already starts with the newest message in view.
     if (threadOrder === 'newestFirst') return
-    const target = initialScrollTarget(messages, expandedIds, entryId)
+    const target = initialScrollTarget(messages, expandedIds, entryId, preferEntry)
     if (!target) return
     pinnedTargetRef.current = target
     scrollCardToTop(target)
-  }, [entryId, expandedIds, messages, savedState, scrollCardToTop, threadOrder])
+  }, [entryId, expandedIds, messages, preferEntry, savedState, scrollCardToTop, threadOrder])
 
   // Keep the opening target in view while card bodies finish loading, giving way as
   // soon as the user takes over scrolling or clicking.
@@ -762,6 +771,7 @@ export function ConversationView({
                     mine={mine}
                     isActive={isActive}
                     isLastExpanded={isLastExpanded}
+                    showQuickReplyBar={showQuickReplyBar}
                     activeBody={isActive ? activeBody : null}
                     identity={identity}
                     providerId={providerId}
@@ -918,8 +928,17 @@ function CollapsedRow({
       <SenderAvatar sender={resolvedSender} accountId={message.accountId} size="default" />
       <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
+      {!mine && !message.localOnly && (message.isReplied || message.isForwarded) && (
+        <ResponseMarker isReplied={message.isReplied} isForwarded={message.isForwarded} size="list" />
+      )}
       {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
-      <time dateTime={message.receivedAt} className="shrink-0 text-xs text-muted-foreground">{time}</time>
+      <time
+        dateTime={message.receivedAt}
+        title={formatFullTime(message.receivedAt)}
+        className="shrink-0 text-xs text-muted-foreground"
+      >
+        {time}
+      </time>
       <span aria-hidden className={cn('size-2 shrink-0 rounded-full', !message.isRead && 'bg-blue-500 dark:bg-blue-400')} />
     </button>
   )
@@ -932,6 +951,7 @@ function ExpandedCard({
   mine,
   isActive,
   isLastExpanded,
+  showQuickReplyBar,
   activeBody,
   identity,
   providerId,
@@ -982,6 +1002,7 @@ function ExpandedCard({
   mine: boolean
   isActive: boolean
   isLastExpanded: boolean
+  showQuickReplyBar: boolean
   activeBody: ActiveCardBody | null
   attachmentDisplay?: AttachmentDisplay
   attachmentPosition?: AttachmentPosition
@@ -1235,7 +1256,7 @@ function ExpandedCard({
         client={client}
         report={report}
         mine={mine}
-        timeFormat="list"
+        timeFormat="full"
         showInlineStar
         showCardTags
         accounts={accounts}
@@ -1256,6 +1277,7 @@ function ExpandedCard({
         }}
         setImageDetailsSlot={setImageDetailsSlot}
         hideAttachmentButton={attachmentPosition === 'top'}
+        compactResponse
         trailingActions={(
           <>
             <IconButton
@@ -1420,12 +1442,14 @@ function ExpandedCard({
         <AttachmentList mode={attachmentDisplay} position="bottom" client={client} emailId={summary.id} attachments={email.attachments} />
       )}
 
-      <CardQuickReplyBar
-        variant={isLastExpanded ? 'pills' : 'icons'}
-        recipientCount={recipientCount}
-        onRespond={onRespond}
-        editAsNew={isSentLikeEmail(summary, folders, isOwnSender)}
-      />
+      {showQuickReplyBar && (
+        <CardQuickReplyBar
+          variant={isLastExpanded ? 'pills' : 'icons'}
+          recipientCount={recipientCount}
+          onRespond={onRespond}
+          editAsNew={isSentLikeEmail(summary, folders, isOwnSender)}
+        />
+      )}
     </article>
   )
 }

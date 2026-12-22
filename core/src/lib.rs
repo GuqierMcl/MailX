@@ -40,6 +40,7 @@ mod storage;
 mod sync;
 pub mod tools;
 pub mod translate;
+pub mod updater;
 
 pub use accounts::AccountService;
 pub use accounts::backend::{BackendCapabilities, MailBackend, OwnershipMode};
@@ -51,21 +52,25 @@ pub use ai::{
 };
 pub use app::{
     AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiHeaderInput,
-    AiService, AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,
-    BeginOAuthAccount, BeginOAuthReauthorization, BodyBinding, BodyDocument, BodyLinks,
-    CancelConnectionVerification, CancelDraftVerification, CodeCandidate, ConfirmOAuthMailbox,
+    AiService, AiState, ArchiveOutcome, AttachmentCopyKey, AttachmentFile, AttachmentInfo,
+    AttachmentSink, AvatarImage, AvatarKind, AwaitingReplyItem, BeginOAuthAccount,
+    BeginOAuthReauthorization, BodyBinding, BodyDocument, BodyLinks, CancelConnectionVerification,
+    CancelDraftVerification, CleanupReport, CodeCandidate, ConfirmOAuthMailbox,
     ConnectionVerificationCode, ConnectionVerificationStage, ConnectionVerificationStatus,
-    CreateOAuthAccount, DayActivity, DraftBodyBinding, DraftConnectionVerification,
-    EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome, FlagChange,
-    LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview, MailOverviewQuery, MailxCore,
-    MessageFlag, NetworkProxyPasswordState, NewMailOverview, OAuthBrowserAuthorization,
-    OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
-    OpenPgpBodyBinding, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
-    ProtocolVerification, RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection,
-    SaveAiModel, SavedAiConnection, SnoozeOutcome, TodayActivity, TranslationCacheStats,
-    TranslationInfo, TranslationKeyState, TranslationProxyPasswordState, TranslationStatus,
-    TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
+    CreateOAuthAccount, DECRYPTED_RETENTION_DAYS, DayActivity, DraftBodyBinding,
+    DraftConnectionVerification, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome,
+    FlagBatchOutcome, FlagChange, LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview,
+    MailOverviewQuery, MailxCore, MessageFlag, NetworkProxyPasswordState, NewMailOverview,
+    OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
+    OAuthSignInResult, OPENED_ATTACHMENTS_DIR, OpenPgpBodyBinding, OpenedAttachmentStore,
+    OverviewActionItem, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
+    OverviewSnoozes, ProtocolVerification, REGULAR_RETENTION_DAYS, RecentAttachment,
+    RemoteImageStatus, RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection,
+    SnoozeOutcome, StageRequest, StagedCopy, TodayActivity, TranslationCacheStats, TranslationInfo,
+    TranslationKeyState, TranslationProxyPasswordState, TranslationStatus, TranslationTest,
+    VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
     VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
+    attachment_part_index, unix_now,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
@@ -82,12 +87,15 @@ pub use assistant::{
     ConversationsChanged, TurnState,
 };
 pub use contacts::{
-    CollectedContact, Contact, ContactEmail, ContactEmailInput, ContactGroup, ContactSource,
-    LOCAL_DEFAULT_BOOK_ID, MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS,
-    MAX_CONTACT_EMAILS, MAX_CONTACT_FIELD_CHARS, MAX_CONTACT_GROUP_NAME_CHARS,
-    MAX_CONTACT_NOTES_CHARS, MAX_CORRESPONDENT_ADDRESSES, MAX_VCARD_EXTRA_BYTES,
-    MAX_VCARD_IMPORT_BYTES, MAX_VCARD_IMPORT_CARDS, UpsertContactGroupInput, UpsertContactInput,
-    VcardExportResult, VcardImportResult,
+    AiContactSignatureResult, CollectedContact, Contact, ContactEmail, ContactEmailInput,
+    ContactGroup, ContactInteractionStats, ContactSource, ContextParticipant,
+    ContextParticipantRole, CorrespondentAttachment, CorrespondentAttachmentsPage, CsvExportResult,
+    CsvImportResult, EmailContextSnapshot, ExtractedContactProfile, LOCAL_DEFAULT_BOOK_ID,
+    MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS, MAX_CONTACT_EMAILS,
+    MAX_CONTACT_FIELD_CHARS, MAX_CONTACT_GROUP_NAME_CHARS, MAX_CONTACT_NOTES_CHARS,
+    MAX_CORRESPONDENT_ADDRESSES, MAX_VCARD_EXTRA_BYTES, MAX_VCARD_IMPORT_BYTES,
+    MAX_VCARD_IMPORT_CARDS, MergeContactsInput, OrganizationPeer, UpsertContactGroupInput,
+    UpsertContactInput, VcardExportResult, VcardImportResult,
 };
 pub use drafts::attachments::{
     AddAttachmentRequest, AttachmentOrigin, AttachmentPolicy, DraftAttachmentSummary, InlineImage,
@@ -141,6 +149,7 @@ pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{
     ActionItemExportInput, ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem,
 };
+pub use mail::attachment_risk::{AttachmentRisk, attachment_risk};
 pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
@@ -177,13 +186,14 @@ pub use settings::{
     MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS, MailProfile, MailSettings, MailTheme, MailboxLabel,
     McpSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationAction,
     NotificationScope, NotificationSettings, NotificationSound, NowArrangement, NowSettings,
-    PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode, RemoteImagePolicy,
-    SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot,
-    SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadExpand, ThreadOrder,
-    TranslationComparisonLayout, TranslationComparisonStyle, TranslationProviderId,
+    OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
+    RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
+    SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadExpand,
+    ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle, TranslationProviderId,
     TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
-pub use startup::StartupStatus;
+pub use startup::{StartupMigrationStatus, StartupStatus};
+pub use storage::MigrationProgress;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{
     AccountSyncState, FlagWriteBack, FolderSyncPhase, FolderSyncState, MessagesDeleted,

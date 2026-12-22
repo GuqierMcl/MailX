@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { draftIsUntouched, untouchedFingerprint } from './draft-html'
+import { draftHtmlIsEmpty, draftIsUntouched, untouchedFingerprint } from './draft-html'
 
 describe('untouchedFingerprint', () => {
   it('matches the core for the shared vector', () => {
@@ -7,6 +7,8 @@ describe('untouchedFingerprint', () => {
     expect(untouchedFingerprint('周报 Weekly', '<p>Hello <strong>世界</strong></p><p><img src="cid:a@b"></p><div data-mailx-signature=""><p>Sig</p></div>'))
       .toBe('5952ed82c2d206d6')
     expect(untouchedFingerprint('周报', '<p>Hi</p>', 2)).toBe('1e2ab31f944a99bc')
+    expect(untouchedFingerprint('周报', '<p>Hi</p>', 0, 2)).toBe('8c4e6ca8fa0a220a')
+    expect(untouchedFingerprint('周报', '<p>Hi</p>', 1, 2)).toBe('59df8a0a87d2d162')
   })
 
   it('ignores whitespace and the signature but not text or images', () => {
@@ -31,5 +33,14 @@ describe('untouchedFingerprint', () => {
   it('treats a missing fingerprint as touched', () => {
     expect(draftIsUntouched('', '<p></p>', null)).toBe(false)
     expect(draftIsUntouched('', '<p>Hi</p>', untouchedFingerprint('', '<p>Hi</p>'))).toBe(true)
+  })
+
+  it('tracks table cells in draftHtmlIsEmpty and untouchedFingerprint outside signature blocks', () => {
+    const emptyTable = '<table><tbody><tr><td><p></p></td><td><p></p></td></tr></tbody></table>'
+    expect(draftHtmlIsEmpty('<p></p>')).toBe(true)
+    expect(draftHtmlIsEmpty(emptyTable)).toBe(false)
+    expect(untouchedFingerprint('', emptyTable)).not.toBe(untouchedFingerprint('', '<p></p>'))
+    const twoRows = '<table><tbody><tr><td><p></p></td><td><p></p></td></tr><tr><td><p></p></td><td><p></p></td></tr></tbody></table>'
+    expect(untouchedFingerprint('', emptyTable)).not.toBe(untouchedFingerprint('', twoRows))
   })
 })

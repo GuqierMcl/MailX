@@ -149,6 +149,12 @@ pub(crate) struct SyncedTemplatePayload {
     pub id: String,
     pub name: String,
     pub subject: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<crate::mail::MailAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<crate::mail::MailAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bcc: Vec<crate::mail::MailAddress>,
     pub body_html: String,
     pub body_text: String,
     pub sort_order: i64,
@@ -941,7 +947,7 @@ impl Storage {
 
     pub(crate) fn export_synced_templates(&self) -> Result<Vec<SyncedTemplatePayload>, AppError> {
         let mut stmt = self.db.prepare(
-            "SELECT id, name, subject, body_html, body_text, sort_order
+            "SELECT id, name, subject, to_addresses, cc_addresses, bcc_addresses, body_html, body_text, sort_order
              FROM templates ORDER BY sort_order, created_at, id",
         )?;
         let rows = stmt
@@ -952,13 +958,16 @@ impl Storage {
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         let mut out = Vec::new();
-        for (id, name, subject, body_html, body_text, sort_order) in rows {
+        for (id, name, subject, to_raw, cc_raw, bcc_raw, body_html, body_text, sort_order) in rows {
             let mut f_stmt = self.db.prepare(
                 "SELECT id, file_name, media_type, size, blob_hash, inline, content_id
                  FROM template_files WHERE template_id = ?1 ORDER BY rowid",
@@ -980,6 +989,9 @@ impl Storage {
                 id,
                 name,
                 subject,
+                to: super::decode(&to_raw)?,
+                cc: super::decode(&cc_raw)?,
+                bcc: super::decode(&bcc_raw)?,
                 body_html,
                 body_text,
                 sort_order,
@@ -2077,13 +2089,41 @@ impl Storage {
         payload: &SyncedTemplatePayload,
         now: &str,
     ) -> Result<(), AppError> {
+        let mut remaining = crate::drafts::validate::MAX_RECIPIENTS;
+        let mut seen = std::collections::HashSet::new();
+        let mut clean_bucket =
+            |list: &[crate::mail::MailAddress]| -> Vec<crate::mail::MailAddress> {
+                let mut out = Vec::new();
+                for entry in list {
+                    if remaining == 0 {
+                        break;
+                    }
+                    let Some(cleaned) = crate::drafts::validate::clean_address(entry) else {
+                        continue;
+                    };
+                    if seen.insert(cleaned.address.to_ascii_lowercase()) {
+                        out.push(cleaned);
+                        remaining -= 1;
+                    }
+                }
+                out
+            };
+        let to = clean_bucket(&payload.to);
+        let cc = clean_bucket(&payload.cc);
+        let bcc = clean_bucket(&payload.bcc);
+        let to_json = super::encode(&to)?;
+        let cc_json = super::encode(&cc)?;
+        let bcc_json = super::encode(&bcc)?;
         let tx = self.db.transaction()?;
         tx.execute(
-            "INSERT INTO templates(id, name, subject, body_html, body_text, sort_order, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+            "INSERT INTO templates(id, name, subject, to_addresses, cc_addresses, bcc_addresses, body_html, body_text, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
              ON CONFLICT(id) DO UPDATE SET
                  name = excluded.name,
                  subject = excluded.subject,
+                 to_addresses = excluded.to_addresses,
+                 cc_addresses = excluded.cc_addresses,
+                 bcc_addresses = excluded.bcc_addresses,
                  body_html = excluded.body_html,
                  body_text = excluded.body_text,
                  sort_order = excluded.sort_order,
@@ -2092,6 +2132,9 @@ impl Storage {
                 payload.id,
                 payload.name,
                 payload.subject,
+                to_json,
+                cc_json,
+                bcc_json,
                 payload.body_html,
                 payload.body_text,
                 payload.sort_order,
@@ -3238,5 +3281,81 @@ mod contact_sync_tests {
                 .code,
             ErrorCode::SyncCorruptData
         );
+    }
+
+    #[test]
+    fn synced_template_round_trips_recipients_and_defaults_legacy_payloads() {
+        let (_directory, mut storage) = open();
+        let legacy: SyncedTemplatePayload = serde_json::from_value(serde_json::json!({
+            "id": "11111111-1111-4111-8111-111111111111",
+            "name": "Legacy",
+            "subject": "Hi",
+            "bodyHtml": "<p>Hello</p>",
+            "bodyText": "Hello",
+            "sortOrder": 0,
+            "files": []
+        }))
+        .unwrap();
+        assert!(legacy.to.is_empty());
+        assert!(legacy.cc.is_empty());
+        assert!(legacy.bcc.is_empty());
+        storage
+            .apply_synced_template(&legacy, "2026-12-21T00:00:00.000Z")
+            .unwrap();
+
+        let with_recips = SyncedTemplatePayload {
+            id: "22222222-2222-4222-8222-222222222222".into(),
+            name: "AutoCC".into(),
+            subject: "Report".into(),
+            to: vec![
+                crate::mail::MailAddress {
+                    name: Some("Alice".into()),
+                    address: "alice@example.test".into(),
+                },
+                crate::mail::MailAddress {
+                    name: None,
+                    address: "not-an-email".into(),
+                },
+            ],
+            cc: vec![
+                crate::mail::MailAddress {
+                    name: None,
+                    address: "ALICE@example.test".into(),
+                },
+                crate::mail::MailAddress {
+                    name: Some("Boss".into()),
+                    address: "boss@example.test".into(),
+                },
+            ],
+            bcc: vec![
+                crate::mail::MailAddress {
+                    name: None,
+                    address: "audit@example.test".into(),
+                },
+                crate::mail::MailAddress {
+                    name: None,
+                    address: "AUDIT@example.test".into(),
+                },
+            ],
+            body_html: "<p>Weekly</p>".into(),
+            body_text: "Weekly".into(),
+            sort_order: 1,
+            files: vec![],
+        };
+        storage
+            .apply_synced_template(&with_recips, "2026-12-21T00:00:00.000Z")
+            .unwrap();
+
+        let exported = storage.export_synced_templates().unwrap();
+        let synced = exported
+            .iter()
+            .find(|item| item.id == "22222222-2222-4222-8222-222222222222")
+            .unwrap();
+        assert_eq!(synced.to.len(), 1);
+        assert_eq!(synced.to[0].address, "alice@example.test");
+        assert_eq!(synced.cc.len(), 1);
+        assert_eq!(synced.cc[0].address, "boss@example.test");
+        assert_eq!(synced.bcc.len(), 1);
+        assert_eq!(synced.bcc[0].address, "audit@example.test");
     }
 }

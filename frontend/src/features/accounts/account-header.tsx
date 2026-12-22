@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Account, AccountSyncState } from '@/generated/accounts'
+import type { Account, AccountSyncState, DefaultNetworkRoute } from '@/generated/accounts'
+import { Button } from '@/components/ui/button'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { formatFullTime } from '@/features/mail/format'
@@ -12,22 +13,49 @@ import { AccountBar } from './account-mark'
 import type { accountIssues } from './account-status'
 import { ProviderAuthHelp } from './provider-auth-help'
 import { ProviderBadge } from './provider-badge'
+import { isRouteFailure, isVerifiableFailure, syncFailureHint, syncFailureHintText } from './sync-guidance'
 
 /** The profile as it is being edited, so the header follows it before it is saved. */
 export type ProfilePreview = { displayName: string; color: string | null; useProviderIcon: boolean }
 
 /** Who the account is and whether it is syncing. The repair actions live in the page's footer. */
-export function AccountHeader({ client, account, profile, sync, issues }: {
+export function AccountHeader({ client, account, profile, sync, issues, defaultNetworkRoute, disabled = false, checking, onCheckConnection, onOpenRouteSettings }: {
   client: MailxClient
   account: Account
   profile: ProfilePreview
   sync: AccountSyncState | undefined
   issues: ReturnType<typeof accountIssues>
+  defaultNetworkRoute?: DefaultNetworkRoute
+  disabled?: boolean
+  checking?: boolean
+  onCheckConnection?: () => void
+  onOpenRouteSettings?: () => void
 }) {
   useTranslation()
   const { needsTrust, stopped, oauth, stoppedForSignIn, signInFirst, retrying } = issues
   const stoppedHere = stopped && !stoppedForSignIn ? stopped : null
   const trouble = signInFirst || needsTrust || stoppedHere
+  const stoppedHint = stoppedHere ? syncFailureHint(stoppedHere, account, defaultNetworkRoute) : null
+  const retryingHint = retrying ? syncFailureHint(retrying, account, defaultNetworkRoute) : null
+  const renderDiagnosticActions = (code: NonNullable<AccountSyncState['failure']>['code']) => {
+    const canCheck = isVerifiableFailure(code) && Boolean(onCheckConnection)
+    const canRoute = isRouteFailure(code) && Boolean(onOpenRouteSettings)
+    if (!canCheck && !canRoute) return null
+    return (
+      <div className="mt-1 flex flex-wrap gap-2">
+        {canCheck && onCheckConnection && (
+          <Button variant="outline" size="sm" className="h-7" disabled={disabled || !client.available || checking} onClick={onCheckConnection}>
+            {t(checking ? 'accounts:verifyingConnection' : 'accounts:checkConnection')}
+          </Button>
+        )}
+        {canRoute && onOpenRouteSettings && (
+          <Button variant="ghost" size="sm" className="h-7" disabled={disabled} onClick={onOpenRouteSettings}>
+            {t('accounts:changeNetworkRoute')}
+          </Button>
+        )}
+      </div>
+    )
+  }
   return (
     <header className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3 p-4')}>
       <div className="flex items-center gap-3.5">
@@ -54,12 +82,16 @@ export function AccountHeader({ client, account, profile, sync, issues }: {
       {!needsTrust && stoppedHere && (
         <StatusLine tone="bad">
           <p className="font-medium text-destructive">{t('accounts:syncStopped')}</p>
-          <p className="text-muted-foreground">{errorText(stoppedHere)}  {!oauth && stoppedHere.code !== 'providerPolicy' && t('accounts:retryAfterConnectionChange')}</p>
+          <p className="text-muted-foreground">{errorText(stoppedHere)}  {!oauth && stoppedHere.code !== 'providerPolicy' && stoppedHere.code !== 'certificate' && t('accounts:retryAfterConnectionChange')}</p>
+          {stoppedHint && <p className="mt-0.5 text-muted-foreground">{syncFailureHintText(stoppedHint)}</p>}
+          {renderDiagnosticActions(stoppedHere.code)}
         </StatusLine>
       )}
       {!trouble && retrying && (
         <StatusLine tone="warn">
           <p className="text-amber-700 dark:text-amber-400">{t('accounts:syncRetrying', { reason: errorText(retrying) })}</p>
+          {retryingHint && <p className="mt-0.5 text-muted-foreground">{syncFailureHintText(retryingHint)}</p>}
+          {renderDiagnosticActions(retrying.code)}
         </StatusLine>
       )}
       {!trouble && !retrying && sync?.lastSyncedAt && (

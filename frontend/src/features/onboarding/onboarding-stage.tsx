@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useContext, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -6,6 +6,7 @@ import {
   Add01Icon,
   ArrowRight01Icon,
   CheckmarkCircle02Icon,
+  FileImportIcon,
   LanguagesIcon,
   Loading03Icon,
   McpServerIcon,
@@ -30,14 +31,18 @@ import { useAiState } from '@/features/settings/ai-queries'
 import type { SettingsTarget } from '@/features/settings/settings-dialog'
 import { useSettings, useUpdateGeneral } from '@/features/settings/settings-queries'
 import { Island } from '@/features/shell/island'
+import { resolveWebBrandName } from '@/features/web-auth/auth-api'
+import { WebBrandMark } from '@/features/web-auth/web-branding-chrome'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { MailxClient } from '@/lib/mailx-client'
-import { aiKeys } from '@/lib/query-client'
+import { aiKeys, mailKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { AccountStagePreview } from './account-stage-preview'
 import { AiShowcaseStage } from './ai-showcase-stage'
+import { OnboardingBackupImportDialog } from './onboarding-backup-import-dialog'
 import { OnboardingFinale } from './onboarding-finale'
-import { markOnboardingCompleted } from './onboarding-storage'
+import { clearPendingWebPostSetupOnboarding, markOnboardingCompleted } from './onboarding-storage'
 import { WelcomeStep } from './welcome-step'
 
 export type OnboardingAct = 'welcome' | 'account' | 'ai'
@@ -62,6 +67,7 @@ export type OnboardingStageProps = {
   accounts: Account[]
   syncStates: Record<string, AccountSyncState>
   leaving?: boolean
+  webUserId?: string | null
   onAccountCreated: (account: Account) => void
   onOpenSettings: (target: SettingsTarget) => void
   onComplete: () => void
@@ -78,11 +84,14 @@ export function OnboardingStage({
   accounts,
   syncStates,
   leaving = false,
+  webUserId = null,
   onAccountCreated,
   onOpenSettings,
   onComplete,
 }: OnboardingStageProps) {
   const { i18n } = useTranslation()
+  const webBranding = useContext(WebInstanceSecurityContext)?.branding
+  const brandName = resolveWebBrandName(webBranding)
   const queryClient = useQueryClient()
   const ambientContext = useAmbientContext()
   const { segment } = ambientContext
@@ -100,6 +109,7 @@ export function OnboardingStage({
   const [accountResetKey, setAccountResetKey] = useState(0)
   const [addingAnotherAccount, setAddingAnotherAccount] = useState(false)
   const [addingAnotherAi, setAddingAnotherAi] = useState(false)
+  const [backupImportOpen, setBackupImportOpen] = useState(false)
   const [preview, setPreview] = useState<AddAccountPreviewState>(INITIAL_PREVIEW)
   const [langOpen, setLangOpen] = useState(false)
 
@@ -148,7 +158,8 @@ export function OnboardingStage({
   }
 
   const startFinale = useCallback((override?: { aiReady: boolean; aiLabel: string | null }) => {
-    markOnboardingCompleted()
+    clearPendingWebPostSetupOnboarding()
+    markOnboardingCompleted(webUserId)
     if (reducedMotion) {
       onComplete()
       return
@@ -158,7 +169,7 @@ export function OnboardingStage({
       aiReady: assistant.usable,
       aiLabel: assistant.usable ? fallbackLabel : null,
     })
-  }, [aiState.data?.defaultModel?.name, assistant.service, assistant.usable, onComplete, reducedMotion])
+  }, [aiState.data?.defaultModel?.name, assistant.service, assistant.usable, onComplete, reducedMotion, webUserId])
 
   return (
     <div
@@ -188,8 +199,8 @@ export function OnboardingStage({
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {act !== 'welcome' && (
               <div className="flex items-center gap-2 animate-in fade-in-0 duration-200 motion-reduce:animate-none">
-                <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" width={22} height={22} draggable={false} className="size-[22px]" />
-                <span className="text-sm font-semibold tracking-tight">MailX</span>
+                <WebBrandMark branding={webBranding} width={22} height={22} className="size-[22px] rounded-[5px]" />
+                <span className="text-sm font-semibold tracking-tight">{brandName}</span>
               </div>
             )}
           </div>
@@ -324,7 +335,8 @@ export function OnboardingStage({
                 <AccountStagePreview preview={preview} />
               </div>
 
-              <div className="flex h-[min(600px,calc(100dvh-9.5rem))] min-h-[420px] flex-col overflow-hidden rounded-2xl bg-background/88 shadow-xs ring-1 ring-foreground/8">
+              <div className="flex flex-col gap-2.5">
+              <div className="flex h-[min(600px,calc(100dvh-11.5rem))] min-h-[420px] flex-col overflow-hidden rounded-2xl bg-background/88 shadow-xs ring-1 ring-foreground/8">
                 {showAccountSummary ? (
                   <div className="flex flex-1 flex-col justify-between p-6">
                     <div className="flex flex-col gap-4">
@@ -402,6 +414,24 @@ export function OnboardingStage({
                     }
                   />
                 )}
+              </div>
+
+              {!showAccountSummary && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <button
+                    type="button"
+                    data-testid="onboarding-import-backup-trigger"
+                    onClick={() => setBackupImportOpen(true)}
+                    className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    <HugeiconsIcon icon={FileImportIcon} className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t('onboarding:account.importBackupHint')}</span>
+                    <span className="font-medium text-foreground underline-offset-4 hover:underline">
+                      {t('onboarding:account.importBackupAction')}
+                    </span>
+                  </button>
+                </div>
+              )}
               </div>
               </div>
             </div>
@@ -539,6 +569,15 @@ export function OnboardingStage({
           )}
         </div>
       </Island>
+      <OnboardingBackupImportDialog
+        client={client}
+        open={backupImportOpen}
+        onOpenChange={setBackupImportOpen}
+        onImported={() => {
+          setAddingAnotherAccount(false)
+          void queryClient.invalidateQueries({ queryKey: mailKeys.all })
+        }}
+      />
     </div>
   )
 }

@@ -73,6 +73,8 @@
     "showReasoning": "Show thinking",
     "hideReasoning": "Hide thinking",
     "stopped": "Stopped",
+    "compacted": "Summarized earlier messages to keep going",
+    "openSettings": "Open AI settings",
     "retry": "Try again",
     "actions": "Message actions",
     "copy": "Copy",
@@ -269,5 +271,12 @@
       "subject": "Suggest a subject",
       "typos": "Any typos or grammar slips?"
     }
+  },
+  "mentions": {
+    "label": "Reference a contact, email, folder, or tag",
+    "contact": "Contact",
+    "email": "Email",
+    "folder": "Folder",
+    "tag": "Tag"
   }
 }

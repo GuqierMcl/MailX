@@ -2,7 +2,12 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use chrono::{DateTime, Duration, Utc};
+use serde::Deserialize;
+
 const FILE_LIMIT: u64 = 1024 * 1024;
+const RETENTION_DAYS: i64 = 30;
+const PRUNE_INTERVAL: Duration = Duration::days(1);
 const FILES: [&str; 5] = [
     "diagnostics.jsonl",
     "diagnostics.1.jsonl",
@@ -16,21 +21,33 @@ pub(super) struct LogFiles {
     length: u64,
     directory: Directory,
     _lock: File,
+    next_prune_at: DateTime<Utc>,
 }
 
 impl LogFiles {
     pub(super) fn open(data_dir: &Path) -> io::Result<Self> {
+        Self::open_at(data_dir, Utc::now())
+    }
+
+    pub(super) fn open_at(data_dir: &Path, now: DateTime<Utc>) -> io::Result<Self> {
         let directory = Directory::open(data_dir)?;
         let lock = directory.file(".diagnostics.lock", true)?;
         lock.try_lock()?;
-        let current = directory.file(FILES[0], true)?;
-        let length = repair(&current)?;
+        let mut current = directory.file(FILES[0], true)?;
+        repair(&current)?;
+        let cutoff = retention_cutoff(now);
+        let length = prune_open_file(&mut current, cutoff)?;
         let mut next_archive = 1;
         for (age, name) in FILES.iter().enumerate().skip(1) {
             match directory.file(name, false) {
-                Ok(archive) => {
+                Ok(mut archive) => {
                     repair(&archive)?;
+                    let length = prune_open_file(&mut archive, cutoff)?;
                     drop(archive);
+                    if length == 0 {
+                        directory.remove(name)?;
+                        continue;
+                    }
                     // Fill gaps left by a crash before the next rotation drops
                     // the oldest archive.
                     if age != next_archive {
@@ -47,10 +64,16 @@ impl LogFiles {
             length,
             directory,
             _lock: lock,
+            next_prune_at: now + PRUNE_INTERVAL,
         })
     }
 
     pub(super) fn append(&mut self, line: &[u8]) -> io::Result<()> {
+        self.append_at(line, Utc::now())
+    }
+
+    pub(super) fn append_at(&mut self, line: &[u8], now: DateTime<Utc>) -> io::Result<()> {
+        self.prune_if_due(now)?;
         if self.length + line.len() as u64 > FILE_LIMIT {
             self.rotate()?;
         }
@@ -58,6 +81,42 @@ impl LogFiles {
         file.seek(SeekFrom::Start(self.length))?;
         file.write_all(line)?;
         self.length += line.len() as u64;
+        Ok(())
+    }
+
+    fn prune_if_due(&mut self, now: DateTime<Utc>) -> io::Result<()> {
+        if now < self.next_prune_at {
+            return Ok(());
+        }
+        self.prune_expired(retention_cutoff(now))?;
+        self.next_prune_at = now + PRUNE_INTERVAL;
+        Ok(())
+    }
+
+    fn prune_expired(&mut self, cutoff: DateTime<Utc>) -> io::Result<()> {
+        if let Some(current) = self.current.as_mut() {
+            self.length = prune_open_file(current, cutoff)?;
+        }
+        let mut next_archive = 1;
+        for (age, name) in FILES.iter().enumerate().skip(1) {
+            let name = *name;
+            match self.directory.file(name, false) {
+                Ok(mut archive) => {
+                    let length = prune_open_file(&mut archive, cutoff)?;
+                    drop(archive);
+                    if length == 0 {
+                        self.directory.remove(name)?;
+                        continue;
+                    }
+                    if age != next_archive {
+                        self.directory.rename(name, FILES[next_archive])?;
+                    }
+                    next_archive += 1;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(())
     }
 
@@ -73,6 +132,74 @@ impl LogFiles {
         self.length = 0;
         Ok(())
     }
+}
+
+/// Visits each existing diagnostic log file, oldest archive first and complete
+/// lines only. A writer may be appending to the active file, so an unfinished
+/// trailing line is left out instead of being read or exported part-way.
+pub(super) fn for_each_archive(
+    data_dir: &Path,
+    mut visit: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let logs = data_dir.join("logs");
+    match fs::symlink_metadata(&logs) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let directory = Directory::open(data_dir)?;
+    for name in FILES.iter().rev() {
+        let Some(bytes) = directory.read(name)? else {
+            continue;
+        };
+        let Some(last_newline) = bytes.iter().rposition(|&byte| byte == b'\n') else {
+            continue;
+        };
+        visit(&bytes[..=last_newline])?;
+    }
+    Ok(())
+}
+
+fn retention_cutoff(now: DateTime<Utc>) -> DateTime<Utc> {
+    now - Duration::days(RETENTION_DAYS)
+}
+
+#[derive(Deserialize)]
+struct TimestampOnly<'a> {
+    #[serde(borrow)]
+    timestamp: Option<&'a str>,
+}
+
+fn is_expired(line: &[u8], cutoff: DateTime<Utc>) -> bool {
+    let Ok(record) = serde_json::from_slice::<TimestampOnly<'_>>(line) else {
+        return false;
+    };
+    let Some(timestamp) = record.timestamp else {
+        return false;
+    };
+    DateTime::parse_from_rfc3339(timestamp).is_ok_and(|value| value.with_timezone(&Utc) < cutoff)
+}
+
+/// Rewrites one bounded log file without complete records older than the
+/// retention cutoff. Lines without a valid timestamp are preserved so a
+/// partial or externally written record is not silently discarded.
+fn prune_open_file(file: &mut File, cutoff: DateTime<Utc>) -> io::Result<u64> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let mut kept = Vec::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        if line.last() == Some(&b'\n') && is_expired(line, cutoff) {
+            continue;
+        }
+        kept.extend_from_slice(line);
+    }
+    if kept.len() != bytes.len() {
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&kept)?;
+        file.set_len(kept.len() as u64)?;
+    }
+    Ok(kept.len() as u64)
 }
 
 fn optional(result: io::Result<()>) -> io::Result<()> {
@@ -237,4 +364,17 @@ fn is_reparse(file: &File) -> io::Result<bool> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     Ok(file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+impl Directory {
+    fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let mut file = match self.file(name, false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
 }

@@ -96,34 +96,71 @@ async fn push(
                 continue;
             }
         };
-        let read = changes
-            .iter()
-            .find(|change| change.flag == Flag::Seen)
-            .map(|change| change.wanted);
-        let starred = changes
-            .iter()
-            .find(|change| change.flag == Flag::Flagged)
-            .map(|change| change.wanted);
-        match client
-            .set_flags(&item.item_id, item.change_key.as_deref(), read, starred)
-            .await
-        {
-            Ok(()) => {
-                // Queue::finish_many confirms the exact value sent; a newer
-                // toggle made during this request stays queued.
-                finished_changes.extend(changes);
+        let (basic_changes, response_changes): (Vec<_>, Vec<_>) = changes
+            .into_iter()
+            .partition(|change| matches!(change.flag, Flag::Seen | Flag::Flagged));
+        if !basic_changes.is_empty() {
+            let read = basic_changes
+                .iter()
+                .find(|change| change.flag == Flag::Seen)
+                .map(|change| change.wanted);
+            let starred = basic_changes
+                .iter()
+                .find(|change| change.flag == Flag::Flagged)
+                .map(|change| change.wanted);
+            match client
+                .set_flags(&item.item_id, item.change_key.as_deref(), read, starred)
+                .await
+            {
+                Ok(()) => {
+                    // Queue::finish_many confirms the exact value sent; a newer
+                    // toggle made during this request stays queued.
+                    finished_changes.extend(basic_changes);
+                }
+                Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
+                    flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                    return RoundEnd::Blocked;
+                }
+                Err(error) if unavailable(&error) => {
+                    flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                    report.waiting += basic_changes.len() + response_changes.len() + unsettled;
+                    return stopped(service, account, report).await;
+                }
+                Err(_) => {
+                    retried_changes.extend(basic_changes);
+                }
             }
-            Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
-                flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                return RoundEnd::Blocked;
-            }
-            Err(error) if unavailable(&error) => {
-                flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
-                report.waiting += changes.len() + unsettled;
-                return stopped(service, account, report).await;
-            }
-            Err(_) => {
-                retried_changes.extend(changes);
+        }
+        if !response_changes.is_empty() {
+            let want_answered = response_changes
+                .iter()
+                .any(|change| change.flag == Flag::Answered && change.wanted);
+            let want_forwarded = response_changes
+                .iter()
+                .any(|change| change.flag == Flag::Forwarded && change.wanted);
+            if !want_answered && !want_forwarded {
+                finished_changes.extend(response_changes);
+            } else {
+                match client
+                    .set_response_flags(&item.item_id, want_answered, want_forwarded)
+                    .await
+                {
+                    Ok(()) => finished_changes.extend(response_changes),
+                    Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
+                        flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                        return RoundEnd::Blocked;
+                    }
+                    Err(error) if unavailable(&error) => {
+                        flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                        report.waiting += response_changes.len() + unsettled;
+                        return stopped(service, account, report).await;
+                    }
+                    Err(_) => {
+                        // Extended MAPI property writes can be refused by strict Exchange servers;
+                        // keep the response flag locally rather than retrying forever.
+                        let _ = service.local_many(&response_changes);
+                    }
+                }
             }
         }
     }

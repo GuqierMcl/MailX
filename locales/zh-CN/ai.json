@@ -70,6 +70,8 @@
     "showReasoning": "显示思考过程",
     "hideReasoning": "收起思考过程",
     "stopped": "已停止",
+    "compacted": "已自动整理早期对话以继续",
+    "openSettings": "打开 AI 设置",
     "retry": "重试",
     "actions": "消息操作",
     "copy": "复制",
@@ -264,5 +266,12 @@
       "subject": "给它起一个合适的主题",
       "typos": "有没有错别字或语病？"
     }
+  },
+  "mentions": {
+    "label": "引用联系人、邮件、文件夹或标签",
+    "contact": "联系人",
+    "email": "邮件",
+    "folder": "文件夹",
+    "tag": "标签"
   }
 }

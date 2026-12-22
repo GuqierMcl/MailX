@@ -17,6 +17,20 @@ fn sender(address: &str, name: Option<&str>, count: u32) -> OverviewSender {
         address: address.into(),
         name: name.map(Into::into),
         count,
+        unsubscribe: None,
+        sample_account_id: None,
+    }
+}
+
+fn unread_sender(
+    address: &str,
+    name: Option<&str>,
+    count: u32,
+    sample_account_id: &str,
+) -> OverviewSender {
+    OverviewSender {
+        sample_account_id: Some(sample_account_id.into()),
+        ..sender(address, name, count)
     }
 }
 
@@ -145,10 +159,10 @@ fn unread_senders_need_three_unread_and_leave_out_archived_mail() {
     let senders = f.overview(None).unread_senders;
     assert_eq!(
         senders,
-        // shop: 4 + 1 across accounts, the name of the newest named mail.
+        // shop: 4 + 1 across accounts, the name of the newest named mail (in account 1).
         vec![
-            sender("shop@example.test", Some("Shop"), 5),
-            sender("tie@example.test", Some("Tie"), 4),
+            unread_sender("shop@example.test", Some("Shop"), 5, &f.accounts[1].id),
+            unread_sender("tie@example.test", Some("Tie"), 4, &f.accounts[1].id),
         ]
     );
 }

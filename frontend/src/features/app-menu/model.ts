@@ -14,7 +14,7 @@ export const definitions = {
 export const themes = ['themeSystem', 'themeLight', 'themeDark'] as const
 export type GroupId = keyof typeof definitions
 export type ProfileCommandId = `switchProfile:${string}`
-export type BuiltInCommandId = Exclude<typeof definitions[GroupId][number], 'appearance' | 'openWindows'> | typeof themes[number] | 'signatures'
+export type BuiltInCommandId = Exclude<typeof definitions[GroupId][number], 'appearance' | 'openWindows'> | typeof themes[number] | 'signatures' | 'aiSettings'
 export type CommandId = BuiltInCommandId | ProfileCommandId
 
 export function isProfileCommand(id: string): id is ProfileCommandId {

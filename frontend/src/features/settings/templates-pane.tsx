@@ -20,7 +20,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { loadMailTree } from '@/features/mail/mail-tree'
-import type { Account, AccountTemplateMode, DraftKind, SetAccountTemplateRequest, SetDefaultTemplateRequest, Template, TemplatesState } from '@/generated/accounts'
+import type { Account, AccountTemplateMode, DraftKind, MailAddress, SetAccountTemplateRequest, SetDefaultTemplateRequest, Template, TemplatesState } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsRow } from './settings-layout'
@@ -42,10 +42,24 @@ function kindLabel(kind: DraftKind): string {
   }
 }
 
+function formatRecipientListPreview(entries: readonly MailAddress[]): string {
+  if (entries.length === 0) return ''
+  const labels = entries.slice(0, 2).map((entry) => entry.name?.trim() || entry.address)
+  const joined = labels.join(t('settings:templatesKindSeparator'))
+  if (entries.length <= 2) return joined
+  return t('settings:templatesRecipientsMore', { names: joined, count: entries.length })
+}
+
 function templatePreview(template: Template): string {
   const text = templatePreviewText(template.bodyHtml)
   const subject = subjectForDisplay(template.subject).replace(/\{([^{}]+)\}/g, '[$1]')
+  const toSummary = formatRecipientListPreview(template.to)
+  const ccSummary = formatRecipientListPreview(template.cc)
+  const bccSummary = formatRecipientListPreview(template.bcc)
   const parts = [
+    toSummary && t('settings:templatesToPreview', { names: toSummary }),
+    ccSummary && t('settings:templatesCcPreview', { names: ccSummary }),
+    bccSummary && t('settings:templatesBccPreview', { names: bccSummary }),
     subject && t('settings:templatesSubjectPreview', { subject }),
     text,
     template.attachments.length > 0 && t('settings:templatesAttachmentCount', { count: template.attachments.length }),
@@ -97,6 +111,23 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
       .catch((error: unknown) => setListError(errorText(error)))
   }
 
+  const changeGlobalDefault = (kind: DraftKind, next: string) => {
+    setListError(null)
+    void setDefault
+      .mutateAsync({ kind, templateId: next === NONE ? null : next })
+      .catch((error: unknown) => setListError(errorText(error)))
+  }
+
+  const globalDefaultValue = (kind: DraftKind): string => {
+    const id = state.defaults.find((item) => item.kind === kind)?.templateId
+    return id && state.templates.some((item) => item.id === id) ? id : NONE
+  }
+
+  const globalDefaultItems: Record<string, string> = {
+    [NONE]: t('settings:templatesNone'),
+    ...Object.fromEntries(state.templates.map((item) => [item.id, item.name])),
+  }
+
   const addButton = (
     <Button variant="outline" size="sm" onClick={() => setDialog({ kind: 'new' })}>
       {t('settings:templatesAdd')}
@@ -113,7 +144,7 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
           </div>
         ) : (
           <>
-            <ul className="flex flex-col gap-1">
+            <ul aria-label={t('settings:templates')} className="flex flex-col gap-1">
               {state.templates.map((template) => {
                 const preview = templatePreview(template)
                 const kinds = defaultKinds(template.id)
@@ -176,6 +207,31 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
               })}
             </ul>
             <div>{addButton}</div>
+            <div className="mt-2 flex flex-col gap-2.5 pt-2">
+              <div className="text-xs font-medium text-muted-foreground">{t('settings:templatesDefaultsHeading')}</div>
+              {GLOBAL_TEMPLATE_KINDS.map((kind) => {
+                const controlId = `template.default.${kind}`
+                const label = kind === 'reply' ? t('settings:templatesKindReplyAndAll') : kindLabel(kind)
+                return (
+                  <div key={kind} className="flex items-center justify-between gap-4">
+                    <label htmlFor={controlId} className="text-sm">{label}</label>
+                    <Select
+                      value={globalDefaultValue(kind)}
+                      items={globalDefaultItems}
+                      disabled={setDefault.isPending}
+                      onValueChange={(next: string | null) => next && changeGlobalDefault(kind, next)}
+                    >
+                      <SelectTrigger id={controlId} className="w-56"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {Object.entries(globalDefaultItems).map(([value, name]) => (
+                          <SelectItem key={value} value={value}>{name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )
+              })}
+            </div>
           </>
         )}
         {listError && <ErrorNotice message={t('settings:saveFailedTitle')} detail={listError} />}

@@ -1,15 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowDown01Icon, Cancel01Icon, ChatAdd01Icon, CheckListIcon, Mail01Icon, MailEdit01Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { IconButton } from '@/components/icon-button'
+import { useContactDirectory } from '@/features/contacts/contact-directory'
+import { useMailTags } from '@/features/mail/use-mail-tags'
+import { useSettings } from '@/features/settings/settings-queries'
+import { requestSettings } from '@/features/settings/settings-requests'
 import { Island } from '@/features/shell/island'
 import { ASSISTANT_DEFAULT, ASSISTANT_MAX, ASSISTANT_MIN, clampAssistantWidth } from '@/features/shell/layout-defaults'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
-import type { Account, ChatContext, Folder } from '@/generated/accounts'
+import type { Account, ChatContext, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
 import type { Mailbox } from '@/features/mail/mailbox'
 import type { MailxClient } from '@/lib/mailx-client'
+import { mailKeys } from '@/lib/query-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { AiConsentDialog } from './ai-consent-dialog'
 import { AiMark } from './ai-mark'
@@ -17,6 +24,7 @@ import { capsuleSuggestions, type SuggestionFacts } from './capsule-suggestions'
 import { ChatEnvContext, type ChatEnv } from './chat-env'
 import { ChatHistory } from './chat-history'
 import { ChatInput } from './chat-input'
+import type { ChatMentionSources } from './chat-mention-utils'
 import { ChatMessages } from './chat-messages'
 import { useSharedAssistantChat } from './assistant-chat-context'
 import { toast } from '@/components/ui/toast'
@@ -64,6 +72,7 @@ const WAITING_CARD = '[data-slot="confirm-card"][data-status="waiting"]'
 /** What was asked when consent was missing: repeated once the user agrees. */
 type Waiting =
   | { kind: 'send'; message: string; context: ChatContext | null }
+  | { kind: 'retry' }
   | { kind: 'regenerate' }
   | { kind: 'continue' }
   | { kind: 'edit'; messageId: string; message: string; context: ChatContext | null }
@@ -322,6 +331,52 @@ type IslandProps = {
 function AssistantIslandView({ client, chat, service, view, width, overlay, onWidthCommit, onClose, onOpenEmail, onOpenDraft, allAccountScope, accounts, folders, onSelectMailbox, focusToken, ask, prefill, onPrefillConsumed }: IslandProps) {
   useTranslation()
   const reduced = usePrefersReducedMotion()
+  const queryClient = useQueryClient()
+  const contactDirectory = useContactDirectory()
+  const { tags } = useMailTags(client)
+  const settings = useSettings(client)
+  const excludedAiAccounts = useMemo(
+    () => new Set(settings.data?.settings.assistant.excludedAccounts ?? []),
+    [settings.data?.settings.assistant.excludedAccounts],
+  )
+  const accountsById = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts])
+  const [emailCacheRev, setEmailCacheRev] = useState(0)
+  useEffect(() => {
+    const emailListsPrefix = mailKeys.emailLists()
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== 'updated' && event.type !== 'added' && event.type !== 'removed') return
+      const key = event.query.queryKey
+      if (key.length >= emailListsPrefix.length && emailListsPrefix.every((part, i) => key[i] === part)) {
+        setEmailCacheRev((rev) => rev + 1)
+      }
+    })
+  }, [queryClient])
+  const cachedEmails = useMemo<EmailSummary[]>(() => {
+    void emailCacheRev
+    const queries = queryClient.getQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() })
+    const items: EmailSummary[] = []
+    const seen = new Set<string>()
+    for (const [, data] of queries) {
+      if (!data?.pages) continue
+      for (const page of data.pages) {
+        for (const item of page.items) {
+          if (excludedAiAccounts.has(item.accountId) || seen.has(item.id)) continue
+          seen.add(item.id)
+          items.push(item)
+          if (items.length >= 60) return items
+        }
+      }
+    }
+    return items
+  }, [queryClient, emailCacheRev, excludedAiAccounts])
+  const mentionSources = useMemo<ChatMentionSources>(() => ({
+    contacts: contactDirectory.contacts,
+    emails: cachedEmails,
+    folders,
+    tags,
+    accountsById,
+    excludedAccountIds: excludedAiAccounts,
+  }), [contactDirectory.contacts, cachedEmails, folders, tags, accountsById, excludedAiAccounts])
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
   /** The run that stopped for consent; `restore` puts a typed message back if the user declines. */
   const [waiting, setWaiting] = useState<Waiting | null>(null)
@@ -364,6 +419,13 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
   const regenerate = useCallback(() => {
     void chat.regenerate().then((result) => {
       if (result === 'consent') setWaiting({ kind: 'regenerate' })
+      else if (result === 'failed') toast.error(t('ai:chat.redoFailed'))
+    })
+  }, [chat])
+
+  const retry = useCallback(() => {
+    void chat.retry().then((result) => {
+      if (result === 'consent') setWaiting({ kind: 'retry' })
       else if (result === 'failed') toast.error(t('ai:chat.redoFailed'))
     })
   }, [chat])
@@ -428,12 +490,15 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
     return () => { observer.disconnect(); setCardShown(false) }
   }, [pendingId, scroller])
 
+  const openSettings = useCallback(() => requestSettings({ section: 'ai' }), [])
+
   const env = useMemo<ChatEnv>(() => ({
     client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }),
-    respond: (approved) => { void chat.respond(approved) }, retry: () => { void chat.retry() },
+    respond: (approved) => { void chat.respond(approved) }, retry,
+    newChat, openSettings,
     regenerate, continueReply, onEdit: editMessage,
     focusInput, undone: chat.undone, markUndone: chat.markUndone,
-  }), [accounts, chat, client, continueReply, editMessage, focusInput, folders, onOpenDraft, onOpenEmail, onSelectMailbox, regenerate])
+  }), [accounts, chat, client, continueReply, editMessage, focusInput, folders, newChat, onOpenDraft, onOpenEmail, onSelectMailbox, openSettings, regenerate, retry])
 
   // Esc anywhere in the island stops a reply; the mail behind it stays as it is (the workbench leaves Esc from here alone).
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -522,6 +587,8 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
             inputRef={setInput}
             placeholder={placeholder(activeView)}
             restore={restore}
+            mentionSources={mentionSources}
+            onReportFailure={reportFailureTo(client)}
           />
           {!chat.toolsAvailable && <p className="px-3 pt-2 text-xs text-muted-foreground">{t('ai:chat.noTools')}</p>}
         </div>
@@ -544,6 +611,7 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
           granted.current = true
           const asked = waiting
           if (asked?.kind === 'send') send(asked.message, asked.context)
+          else if (asked?.kind === 'retry') retry()
           else if (asked?.kind === 'regenerate') regenerate()
           else if (asked?.kind === 'continue') continueReply()
           else if (asked?.kind === 'edit') editMessage(asked.messageId, asked.message, asked.context)

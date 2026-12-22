@@ -5,6 +5,7 @@ import feishuLogo from "@mailx/provider-assets/feishu.png";
 import icloudMailLogo from "@mailx/provider-assets/icloud-mail.png";
 import larkLogo from "@mailx/provider-assets/lark.png";
 import mail139Logo from "@mailx/provider-assets/mail-139.png";
+import mail189Logo from "@mailx/provider-assets/mail-189.png";
 import netease126Logo from "@mailx/provider-assets/netease-126.png";
 import netease163Logo from "@mailx/provider-assets/netease-163.png";
 import neteaseYeahLogo from "@mailx/provider-assets/netease-yeah.png";
@@ -23,7 +24,7 @@ export interface MobileMailProvider {
   nameZh: string;
   nameEn: string;
   domainHint: string;
-  credentialKind: "authorizationCode" | "appPassword" | "password";
+  credentialKind: "authorizationCode" | "appPassword" | "clientPassword" | "password";
   logo?: number;
   logoShape?: "launcher";
   servers?: MobileProviderServers;
@@ -115,6 +116,20 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
     },
     helpZh: "请在 139 邮箱安全设置中开启客户端收发并使用授权码登录。",
     helpEn: "Enable IMAP/SMTP in 139 Mail security settings and use your authorization code.",
+  },
+  {
+    id: "189",
+    nameZh: "中国电信 189 邮箱",
+    nameEn: "China Telecom 189 Mail",
+    domainHint: "189.cn",
+    credentialKind: "clientPassword",
+    logo: mail189Logo,
+    servers: {
+      imap: { host: "imap.189.cn", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.189.cn", port: 465, tls: "implicit" },
+    },
+    helpZh: "请在 189 邮箱网页端开启 IMAP/SMTP，并在“设置 → 安全”生成客户端专用密码。",
+    helpEn: "Enable IMAP/SMTP on the 189 Mail website, then generate a client-specific password under Settings → Security.",
   },
   {
     id: "icloud",

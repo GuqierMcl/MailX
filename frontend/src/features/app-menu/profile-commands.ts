@@ -6,7 +6,7 @@ import type { MailProfile } from '@/generated/accounts'
 import { menuModalSelector, useAppMenuCommands, type AppMenuCommand } from './commands'
 import type { ProfileCommandId } from './model'
 
-const editor = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [data-slot="inline-composer"], [data-slot="composer"]'
+const editor = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [data-slot="inline-composer"], [data-slot="floating-composer"], [data-slot="composer"]'
 const openLayer = `${menuModalSelector}, [data-profile-picker][aria-expanded="true"], [role="menu"][data-open], [data-slot="popover-content"][data-open]`
 
 export function profileMenuBlocked(target?: EventTarget | null) {

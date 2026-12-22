@@ -121,7 +121,10 @@ pub(super) fn items_range(
     envelope(format!(
         concat!(
             "<m:FindItem Traversal=\"Shallow\"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape>",
-            "<t:AdditionalProperties>{properties}</t:AdditionalProperties></m:ItemShape>",
+            "<t:AdditionalProperties>{properties}",
+            "<t:ExtendedFieldURI PropertyTag=\"0x1080\" PropertyType=\"Integer\"/>",
+            "<t:ExtendedFieldURI PropertyTag=\"0x1081\" PropertyType=\"Integer\"/>",
+            "</t:AdditionalProperties></m:ItemShape>",
             "<m:IndexedPageItemView MaxEntriesReturned=\"{limit}\" Offset=\"{offset}\" BasePoint=\"Beginning\"/>",
             "{restriction}",
             "<m:SortOrder><t:FieldOrder Order=\"Descending\"><t:FieldURI FieldURI=\"item:DateTimeReceived\"/></t:FieldOrder></m:SortOrder>",
@@ -192,6 +195,32 @@ pub(super) fn flags(id: &str, read: Option<bool>, flagged: Option<bool>) -> Stri
     if let Some(flagged) = flagged {
         updates.push_str(&format!("<t:SetItemField><t:FieldURI FieldURI=\"item:Flag\"/><t:Message><t:Flag><t:FlagStatus>{}</t:FlagStatus></t:Flag></t:Message></t:SetItemField>", if flagged { "Flagged" } else { "NotFlagged" }));
     }
+    envelope(format!(
+        "<m:UpdateItem MessageDisposition=\"SaveOnly\" ConflictResolution=\"AlwaysOverwrite\"><m:ItemChanges><t:ItemChange>{}<t:Updates>{updates}</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>",
+        item_id(id, None)
+    ))
+}
+
+/// Sets MAPI `PidTagIconIndex` (`0x1080`) and `PidTagLastVerbExecuted` (`0x1081`)
+/// to reflect replied (261 / 102) or forwarded (262 / 104) status in Exchange.
+pub(super) fn response_flags(id: &str, answered: bool, forwarded: bool) -> String {
+    let (icon_index, last_verb) = if answered {
+        (261_i32, 102_i32)
+    } else if forwarded {
+        (262_i32, 104_i32)
+    } else {
+        return String::new();
+    };
+    let updates = format!(
+        concat!(
+            "<t:SetItemField><t:ExtendedFieldURI PropertyTag=\"0x1080\" PropertyType=\"Integer\"/>",
+            "<t:Message><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=\"0x1080\" PropertyType=\"Integer\"/><t:Value>{icon_index}</t:Value></t:ExtendedProperty></t:Message></t:SetItemField>",
+            "<t:SetItemField><t:ExtendedFieldURI PropertyTag=\"0x1081\" PropertyType=\"Integer\"/>",
+            "<t:Message><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag=\"0x1081\" PropertyType=\"Integer\"/><t:Value>{last_verb}</t:Value></t:ExtendedProperty></t:Message></t:SetItemField>"
+        ),
+        icon_index = icon_index,
+        last_verb = last_verb,
+    );
     envelope(format!(
         "<m:UpdateItem MessageDisposition=\"SaveOnly\" ConflictResolution=\"AlwaysOverwrite\"><m:ItemChanges><t:ItemChange>{}<t:Updates>{updates}</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>",
         item_id(id, None)
@@ -658,6 +687,43 @@ fn binary_property(folder: Node<'_, '_>, tag: u16) -> Option<Vec<u8>> {
     value
 }
 
+fn integer_property(item: Node<'_, '_>, tag: u16) -> Option<i32> {
+    let mut value = None;
+    for property in item
+        .children()
+        .filter(|n| n.has_tag_name((TYPES, "ExtendedProperty")))
+    {
+        let mut fields = property.children().filter(Node::is_element);
+        let field = fields.next()?;
+        if !field.has_tag_name((TYPES, "ExtendedFieldURI")) {
+            continue;
+        }
+        let Some(raw) = field.attribute("PropertyTag") else {
+            continue;
+        };
+        let number = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+            Some(hex) if hex.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+                u16::from_str_radix(hex, 16).ok()
+            }
+            None if raw.bytes().all(|byte| byte.is_ascii_digit()) => raw.parse::<u16>().ok(),
+            _ => None,
+        };
+        if number != Some(tag) || field.attribute("PropertyType") != Some("Integer") {
+            continue;
+        }
+        let Some(data) = fields.next() else {
+            continue;
+        };
+        if !data.has_tag_name((TYPES, "Value")) {
+            continue;
+        }
+        if let Some(parsed) = data.text().and_then(|raw| raw.trim().parse::<i32>().ok()) {
+            value = Some(parsed);
+        }
+    }
+    value
+}
+
 /// Return no evidence for an unsupported shape or incomplete identities. Transport,
 /// authentication and broken envelopes still invalidate the entire directory round.
 pub(super) fn archive_entries(
@@ -770,6 +836,10 @@ pub(super) fn parse_items(bytes: &[u8], offset: usize) -> Result<EwsPage, EwsErr
                 .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
                 .map(|value| value.with_timezone(&Utc))
         };
+        let icon_index = integer_property(node, 0x1080);
+        let last_verb = integer_property(node, 0x1081);
+        let is_replied = icon_index == Some(261) || matches!(last_verb, Some(102 | 103));
+        let is_forwarded = icon_index == Some(262) || last_verb == Some(104);
         items.push(EwsItem {
             id,
             change_key,
@@ -785,6 +855,8 @@ pub(super) fn parse_items(bytes: &[u8], offset: usize) -> Result<EwsPage, EwsErr
             is_flagged: child(node, TYPES, "Flag")
                 .and_then(|flag| text(flag, "FlagStatus"))
                 .is_some_and(|flag| flag == "Flagged" || flag == "Complete"),
+            is_replied,
+            is_forwarded,
             size: text(node, "Size")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0),
@@ -819,7 +891,6 @@ pub(super) fn parse_mime(bytes: &[u8], limit: usize) -> Result<Vec<u8>, EwsError
     let encoded = child(item, TYPES, "MimeContent")
         .and_then(|node| node.text())
         .ok_or(EwsError::Protocol)?;
-    let limit = limit.min(32 * 1024 * 1024);
     let mut compact = Vec::new();
     for byte in encoded.bytes().filter(|byte| !byte.is_ascii_whitespace()) {
         if compact.len() > limit.saturating_add(2) / 3 * 4 + 4 {

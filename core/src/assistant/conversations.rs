@@ -17,7 +17,7 @@ use std::{
 use uuid::Uuid;
 
 use super::{
-    history::{self, End, Loaded},
+    history::{self, End, Loaded, StoredCheckpoint},
     runs::now_rfc3339,
     types::{ConfirmAction, ConfirmOutcome, ToolActivity},
 };
@@ -27,7 +27,7 @@ pub(crate) const MAX_CONVERSATIONS: usize = 20;
 /// A saved conversation holds at most this many messages (model history
 /// entries) when a new user message is added; a run in progress may go past
 /// it by what one message needs. Past it the conversation is full.
-pub(crate) const MAX_MESSAGES: usize = 400;
+pub(crate) const MAX_MESSAGES: usize = 2_000;
 
 /// Said by the assistant in history when its reply was cut short.
 pub(crate) const STOPPED_MARKER: &str = "[The reply was stopped before it finished.]";
@@ -66,6 +66,14 @@ struct Conversation {
     /// index in `messages`: a regenerated reply or an edited message is
     /// written over the old rows from there.
     user_rows: BTreeMap<usize, u32>,
+    /// Latest compaction checkpoint covering `messages[..at]`.
+    checkpoint: Option<(usize, String)>,
+    /// Storage row of the `End` row that persisted `checkpoint`, or `None` when
+    /// it has not been persisted (or was rewound by a redo).
+    checkpoint_row: Option<u32>,
+    /// Whether the active run triggered automatic compaction, so its closing
+    /// `End` row carries `compacted: true` even on failure or cancellation.
+    compacted_in_run: bool,
 }
 
 impl Conversation {
@@ -82,6 +90,9 @@ impl Conversation {
             records: BTreeMap::new(),
             accounts: BTreeSet::new(),
             user_rows: BTreeMap::from([(0, 0)]),
+            checkpoint: None,
+            checkpoint_row: None,
+            compacted_in_run: false,
         }
     }
 
@@ -134,6 +145,8 @@ pub(crate) struct Batch {
     pub accounts: Vec<String>,
     messages_after: usize,
     rows_after: u32,
+    persisted_checkpoint_row: Option<u32>,
+    ended: bool,
 }
 
 /// Held by a run for its conversation; dropping it (finish, failure or
@@ -159,6 +172,8 @@ struct Restore {
     saved_messages: usize,
     saved_rows: u32,
     no_save: bool,
+    checkpoint: Option<(usize, String)>,
+    checkpoint_row: Option<u32>,
 }
 
 /// What a run in place of earlier history answers.
@@ -189,6 +204,8 @@ impl ActiveConversation {
                     conversation.saved_messages = restore.saved_messages;
                     conversation.saved_rows = restore.saved_rows;
                     conversation.no_save = restore.no_save;
+                    conversation.checkpoint = restore.checkpoint;
+                    conversation.checkpoint_row = restore.checkpoint_row;
                 }
                 None if continued => {}
                 None => {
@@ -196,6 +213,7 @@ impl ActiveConversation {
                     conversation.stamps.pop();
                 }
             }
+            conversation.compacted_in_run = false;
             conversation.active = false;
             conversation.seal();
             if conversation.messages.is_empty() {
@@ -220,6 +238,7 @@ impl Drop for ActiveConversation {
         }
         let mut table = self.store.lock();
         if let Some(conversation) = table.map.get_mut(&self.id) {
+            conversation.compacted_in_run = false;
             conversation.active = false;
             conversation.seal();
         }
@@ -277,6 +296,7 @@ impl Conversations {
                     return Err(AppError::new(ErrorCode::AssistantContextFull));
                 }
                 conversation.active = true;
+                conversation.compacted_in_run = false;
                 conversation.used = clock;
                 let index = conversation.messages.len();
                 conversation.note_user_row(index);
@@ -332,6 +352,7 @@ impl Conversations {
             return Err(AppError::validation("conversationId"));
         }
         conversation.active = true;
+        conversation.compacted_in_run = false;
         conversation.used = clock;
         let history = conversation.messages.clone();
         drop(table);
@@ -429,10 +450,20 @@ impl Conversations {
             saved_messages: conversation.saved_messages,
             saved_rows: conversation.saved_rows,
             no_save: conversation.no_save,
+            checkpoint: conversation.checkpoint.clone(),
+            checkpoint_row: conversation.checkpoint_row,
         };
         conversation.messages.truncate(keep);
         conversation.stamps.truncate(keep);
         conversation.records.retain(|index, _| *index < keep);
+        if conversation
+            .checkpoint
+            .as_ref()
+            .is_some_and(|(at, _)| *at > keep)
+        {
+            conversation.checkpoint = None;
+            conversation.checkpoint_row = None;
+        }
         if conversation.saved_messages > keep {
             // What goes is in storage: the next save writes over it, from
             // the row the first message to go was saved at. Without that row
@@ -449,7 +480,15 @@ impl Conversations {
                 restore.user_rows.get(&user).copied()
             };
             match row {
-                Some(row) => conversation.saved_rows = row,
+                Some(row) => {
+                    conversation.saved_rows = row;
+                    if conversation
+                        .checkpoint_row
+                        .is_some_and(|saved_at| saved_at >= row)
+                    {
+                        conversation.checkpoint_row = None;
+                    }
+                }
                 None => conversation.no_save = true,
             }
         }
@@ -459,6 +498,7 @@ impl Conversations {
             conversation.stamps.push(now_rfc3339());
         }
         conversation.active = true;
+        conversation.compacted_in_run = false;
         conversation.used = clock;
         let history = conversation.messages.clone();
         drop(table);
@@ -489,6 +529,23 @@ impl Conversations {
         }
     }
 
+    /// Notes that the active run compacted history, keeping the checkpoint
+    /// dirty until its closing `End` row is persisted.
+    pub(crate) fn record_compaction(&self, id: &str, checkpoint: Option<(usize, String)>) {
+        if let Some(conversation) = self.lock().map.get_mut(id) {
+            conversation.compacted_in_run = true;
+            if checkpoint.is_some() {
+                conversation.checkpoint = checkpoint;
+                conversation.checkpoint_row = None;
+            }
+        }
+    }
+
+    /// Returns the conversation's current compaction checkpoint, if any.
+    pub(crate) fn checkpoint(&self, id: &str) -> Option<(usize, String)> {
+        self.lock().map.get(id).and_then(|c| c.checkpoint.clone())
+    }
+
     /// `Some(true)` when the conversation is in memory and has been saved.
     pub(crate) fn saved_state(&self, id: &str) -> Option<bool> {
         self.lock().map.get(id).map(|c| c.in_store)
@@ -515,6 +572,9 @@ impl Conversations {
             records: BTreeMap::new(),
             accounts: BTreeSet::new(),
             user_rows: loaded.user_rows,
+            checkpoint: loaded.checkpoint,
+            checkpoint_row: loaded.checkpoint_row,
+            compacted_in_run: false,
         };
         // A reply the app was closed in the middle of.
         conversation.seal();
@@ -569,8 +629,27 @@ impl Conversations {
                 conversation.stamps.get(index).map_or("", String::as_str),
             ));
         }
+        let mut persisted_checkpoint_row = None;
         if let Some(end) = end {
-            rows.push(history::end_row(end, &now_rfc3339()));
+            let mut end = end.clone();
+            if conversation.compacted_in_run {
+                end.compacted = true;
+            }
+            if end.checkpoint.is_none()
+                && conversation.checkpoint_row.is_none()
+                && let Some((at, summary)) = conversation.checkpoint.as_ref()
+                && *at <= conversation.messages.len()
+                && let Ok(at) = u32::try_from(*at)
+            {
+                end.checkpoint = Some(StoredCheckpoint {
+                    at,
+                    summary: summary.clone(),
+                });
+                persisted_checkpoint_row = u32::try_from(rows.len())
+                    .ok()
+                    .and_then(|offset| conversation.saved_rows.checked_add(offset));
+            }
+            rows.push(history::end_row(&end, &now_rfc3339()));
         }
         if rows.is_empty() && conversation.in_store {
             return None;
@@ -594,6 +673,8 @@ impl Conversations {
             accounts: conversation.accounts.iter().cloned().collect(),
             messages_after: conversation.messages.len(),
             rows_after,
+            persisted_checkpoint_row,
+            ended: end.is_some(),
         })
     }
 
@@ -603,6 +684,12 @@ impl Conversations {
             conversation.saved_messages = batch.messages_after;
             conversation.saved_rows = batch.rows_after;
             conversation.in_store = true;
+            if let Some(row) = batch.persisted_checkpoint_row {
+                conversation.checkpoint_row = Some(row);
+            }
+            if batch.ended {
+                conversation.compacted_in_run = false;
+            }
             let kept = batch.messages_after;
             conversation.records.retain(|index, _| *index >= kept);
         }

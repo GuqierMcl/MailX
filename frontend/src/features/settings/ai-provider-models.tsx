@@ -1,16 +1,17 @@
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, ArrowLeft01Icon, Edit02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import type { AiConnectionState, AiModel, AiModelConfig, AiState, AiThinkingOverride } from '@/generated/accounts'
+import type { AiConnectionState, AiModel, AiModelConfig, AiModelRef, AiState, AiThinkingOverride } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { aiKeys, settingsKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
@@ -43,6 +44,12 @@ const MIN_CONTEXT = 1_024
 const MAX_CONTEXT = 10_000_000
 const MIN_OUTPUT = 256
 const MAX_OUTPUT = 1_000_000
+const DEFAULT_UNKNOWN_CONTEXT_LABEL = '64K'
+
+function roundSampling(value: number): number {
+  const rounded = Math.round(value * 10_000) / 10_000
+  return Object.is(rounded, -0) ? 0 : rounded
+}
 
 type ToolCallMode = 'auto' | 'yes' | 'no'
 type ThinkingMode = 'auto' | 'unsupported' | 'toggle' | 'effort' | 'budget'
@@ -220,6 +227,12 @@ export function ProviderModelsManager({ client, connection, onState }: {
                       {model.outputLength !== null && (
                         <span>{t('settings:aiOutputHint', { size: formatTokens(model.outputLength) })}</span>
                       )}
+                      {model.temperature !== undefined && (
+                        <span>{t('settings:aiTemperatureHint', { value: model.temperature })}</span>
+                      )}
+                      {model.topP !== undefined && (
+                        <span>{t('settings:aiTopPHint', { value: model.topP })}</span>
+                      )}
                     </div>
                   </div>
                   <Button
@@ -241,10 +254,12 @@ export function ProviderModelsManager({ client, connection, onState }: {
   )
 }
 
-function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
+function ModelConfigEditor({ client, connection, target, standalone = false, loadingBase = false, onBack, onSaved }: {
   client: MailxClient
   connection: AiConnectionState
   target: EditorTarget
+  standalone?: boolean
+  loadingBase?: boolean
   onBack: () => void
   onSaved: (state: AiState) => void
 }) {
@@ -252,6 +267,9 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
   const isAdd = target.kind === 'add'
   const existingConfig = target.kind === 'edit' ? target.config : undefined
   const baseModel = target.kind === 'edit' ? target.model : null
+  const maxTemperature = connection.protocol === 'anthropic' ? 1 : 2
+  const hasContextOverride = existingConfig?.contextLength !== undefined
+  const hasOutputOverride = existingConfig?.outputLength !== undefined
 
   const [modelId, setModelId] = useState(baseModel?.id ?? '')
   const [displayName, setDisplayName] = useState(existingConfig?.name ?? '')
@@ -263,6 +281,13 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
   const initOutput = initialTokenChoice(existingConfig?.outputLength, OUTPUT_PRESETS)
   const [outputSelect, setOutputSelect] = useState(initOutput.select)
   const [outputCustom, setOutputCustom] = useState(initOutput.custom)
+
+  const [temperatureInput, setTemperatureInput] = useState(
+    existingConfig?.temperature !== undefined ? String(existingConfig.temperature) : '',
+  )
+  const [topPInput, setTopPInput] = useState(
+    existingConfig?.topP !== undefined ? String(existingConfig.topP) : '',
+  )
 
   const [toolCall, setToolCall] = useState<ToolCallMode>(
     existingConfig?.toolCall === true ? 'yes' : existingConfig?.toolCall === false ? 'no' : 'auto',
@@ -299,8 +324,22 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
     return { ok: true, value: parsed }
   }
 
+  const resolveSampling = (
+    raw: string,
+    min: number,
+    max: number,
+  ): { ok: true; value: number | undefined } | { ok: false } => {
+    const trimmed = raw.trim()
+    if (trimmed === '') return { ok: true, value: undefined }
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed) || parsed < min || parsed > max) return { ok: false }
+    return { ok: true, value: roundSampling(parsed) }
+  }
+
   const contextResult = resolveTokens(contextSelect, contextCustom, CONTEXT_PRESETS, MIN_CONTEXT, MAX_CONTEXT)
   const outputResult = resolveTokens(outputSelect, outputCustom, OUTPUT_PRESETS, MIN_OUTPUT, MAX_OUTPUT)
+  const temperatureResult = resolveSampling(temperatureInput, 0, maxTemperature)
+  const topPResult = resolveSampling(topPInput, 0, 1)
 
   const resolveThinking = (): { ok: true; value: AiThinkingOverride | undefined } | { ok: false } => {
     if (thinkingMode === 'auto') return { ok: true, value: undefined }
@@ -320,13 +359,17 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
 
   const thinkingResult = resolveThinking()
   const trimmedId = modelId.trim()
-  const valid = trimmedId !== '' && contextResult.ok && outputResult.ok && thinkingResult.ok
+  const valid =
+    trimmedId !== '' &&
+    contextResult.ok &&
+    outputResult.ok &&
+    temperatureResult.ok &&
+    topPResult.ok &&
+    thinkingResult.ok
 
   const handleSave = (event: FormEvent) => {
     event.preventDefault()
-    if (!valid || saving || removing) return
-    setSaving(true)
-    setFailure(null)
+    if (!valid || saving || removing || loadingBase) return
     const config: AiModelConfig = {
       id: trimmedId,
       ...(displayName.trim() !== '' ? { name: displayName.trim() } : {}),
@@ -334,7 +377,35 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
       ...(outputResult.value !== undefined ? { outputLength: outputResult.value } : {}),
       ...(toolCall === 'yes' ? { toolCall: true } : toolCall === 'no' ? { toolCall: false } : {}),
       ...(thinkingResult.value !== undefined ? { thinking: thinkingResult.value } : {}),
+      ...(temperatureResult.value !== undefined ? { temperature: temperatureResult.value } : {}),
+      ...(topPResult.value !== undefined ? { topP: topPResult.value } : {}),
     }
+    const hasOverrides =
+      config.name !== undefined ||
+      config.contextLength !== undefined ||
+      config.outputLength !== undefined ||
+      config.toolCall !== undefined ||
+      config.thinking !== undefined ||
+      config.temperature !== undefined ||
+      config.topP !== undefined
+    if (!isAdd && (standalone || (baseModel && baseModel.source !== 'custom')) && !hasOverrides) {
+      if (!existingConfig) {
+        onBack()
+        return
+      }
+      setSaving(true)
+      setFailure(null)
+      client.aiRemoveModel(connection.id, trimmedId).then(
+        onSaved,
+        (error: unknown) => {
+          setFailure(errorText(error))
+          setSaving(false)
+        },
+      )
+      return
+    }
+    setSaving(true)
+    setFailure(null)
     client.aiSaveModel({ connectionId: connection.id, model: config }).then(
       onSaved,
       (error: unknown) => {
@@ -367,9 +438,11 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
   }
 
   const contextItems: Record<string, string> = {
-    auto: baseModel?.contextLength
+    auto: !hasContextOverride && baseModel?.contextLength
       ? t('settings:aiOptionAutoWithValue', { value: formatTokens(baseModel.contextLength) })
-      : t('settings:aiOptionAuto'),
+      : !hasContextOverride
+        ? t('settings:aiOptionAutoDefaultContext', { value: DEFAULT_UNKNOWN_CONTEXT_LABEL })
+        : t('settings:aiOptionAuto'),
     '8192': '8K (8,192)',
     '16384': '16K (16,384)',
     '32768': '32K (32,768)',
@@ -382,7 +455,7 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
   }
 
   const outputItems: Record<string, string> = {
-    auto: baseModel?.outputLength
+    auto: !hasOutputOverride && baseModel?.outputLength
       ? t('settings:aiOptionAutoWithValue', { value: formatTokens(baseModel.outputLength) })
       : t('settings:aiOptionAuto'),
     '4096': '4K (4,096)',
@@ -410,15 +483,17 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
 
   return (
     <form className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-0.5 py-0.5" onSubmit={handleSave}>
-      <div className="flex items-center gap-2">
-        <Button type="button" variant="ghost" size="xs" onClick={onBack} className="-ml-1.5 gap-1 text-muted-foreground">
-          <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} className="size-3.5" aria-hidden="true" />
-          <span>{t('settings:aiBackToModels')}</span>
-        </Button>
-        <span className="text-sm font-medium">
-          {isAdd ? t('settings:aiAddModelTitle') : t('settings:aiEditModelTitle')}
-        </span>
-      </div>
+      {!standalone && (
+        <div className="flex items-center gap-2">
+          <Button type="button" variant="ghost" size="xs" onClick={onBack} className="-ml-1.5 gap-1 text-muted-foreground">
+            <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} className="size-3.5" aria-hidden="true" />
+            <span>{t('settings:aiBackToModels')}</span>
+          </Button>
+          <span className="text-sm font-medium">
+            {isAdd ? t('settings:aiAddModelTitle') : t('settings:aiEditModelTitle')}
+          </span>
+        </div>
+      )}
 
       <Field>
         <FieldLabel htmlFor="ai.model.id">{t('settings:aiModelFieldId')}</FieldLabel>
@@ -459,7 +534,7 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
               type="number"
               min={MIN_CONTEXT}
               max={MAX_CONTEXT}
-              step={1024}
+              step={1}
               aria-label={t('settings:aiModelFieldContextCustom')}
               aria-invalid={!contextResult.ok || undefined}
               placeholder="131072"
@@ -481,7 +556,7 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
               type="number"
               min={MIN_OUTPUT}
               max={MAX_OUTPUT}
-              step={256}
+              step={1}
               aria-label={t('settings:aiModelFieldOutputCustom')}
               aria-invalid={!outputResult.ok || undefined}
               placeholder="8192"
@@ -492,6 +567,45 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
           )}
         </Field>
       </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <Field>
+          <FieldLabel htmlFor="ai.model.temperature">{t('settings:aiModelFieldTemperature')}</FieldLabel>
+          <Input
+            id="ai.model.temperature"
+            type="number"
+            min={0}
+            max={maxTemperature}
+            step="any"
+            inputMode="decimal"
+            aria-invalid={!temperatureResult.ok || undefined}
+            placeholder={t('settings:aiSamplingDefaultPlaceholder', { range: `0–${maxTemperature}` })}
+            value={temperatureInput}
+            disabled={saving}
+            onChange={(event) => setTemperatureInput(event.target.value)}
+          />
+        </Field>
+
+        <Field>
+          <FieldLabel htmlFor="ai.model.topP">{t('settings:aiModelFieldTopP')}</FieldLabel>
+          <Input
+            id="ai.model.topP"
+            type="number"
+            min={0}
+            max={1}
+            step="any"
+            inputMode="decimal"
+            aria-invalid={!topPResult.ok || undefined}
+            placeholder={t('settings:aiSamplingDefaultPlaceholder', { range: '0–1' })}
+            value={topPInput}
+            disabled={saving}
+            onChange={(event) => setTopPInput(event.target.value)}
+          />
+        </Field>
+      </div>
+      {connection.protocol === 'anthropic' && temperatureInput.trim() !== '' && topPInput.trim() !== '' && (
+        <p className="text-xs text-muted-foreground">{t('settings:aiAnthropicSamplingHint')}</p>
+      )}
 
       <div className="grid grid-cols-2 gap-3">
         <Field>
@@ -515,11 +629,11 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
         <div className="grid grid-cols-2 gap-3 rounded-xl bg-muted/30 p-3">
           <Field>
             <FieldLabel htmlFor="ai.model.minBudget">{t('settings:aiModelFieldMinBudget')}</FieldLabel>
-            <Input id="ai.model.minBudget" type="number" min={1024} step={256} value={minBudget} disabled={saving} onChange={(e) => setMinBudget(e.target.value)} />
+            <Input id="ai.model.minBudget" type="number" min={1024} step={1} value={minBudget} disabled={saving} onChange={(e) => setMinBudget(e.target.value)} />
           </Field>
           <Field>
             <FieldLabel htmlFor="ai.model.maxBudget">{t('settings:aiModelFieldMaxBudget')}</FieldLabel>
-            <Input id="ai.model.maxBudget" type="number" min={1024} step={256} placeholder={t('settings:aiOptionAuto')} value={maxBudget} disabled={saving} onChange={(e) => setMaxBudget(e.target.value)} />
+            <Input id="ai.model.maxBudget" type="number" min={1024} step={1} placeholder={t('settings:aiOptionAuto')} value={maxBudget} disabled={saving} onChange={(e) => setMaxBudget(e.target.value)} />
           </Field>
         </div>
       )}
@@ -537,18 +651,88 @@ function ModelConfigEditor({ client, connection, target, onBack, onSaved }: {
           {test.kind === 'running' ? t('settings:aiTestRunning') : t('settings:aiTest')}
         </Button>
         {existingConfig && (
-          <Button type="button" variant="ghost" size="sm" className="text-destructive hover:text-destructive" disabled={saving || removing} onClick={handleRemove}>
-            {baseModel?.source === 'custom' ? t('settings:aiDeleteModel') : t('settings:aiResetModelOverrides')}
+          <Button type="button" variant="ghost" size="sm" className="text-destructive hover:text-destructive" disabled={saving || removing || loadingBase} onClick={handleRemove}>
+            {!standalone && baseModel?.source === 'custom' ? t('settings:aiDeleteModel') : t('settings:aiResetModelOverrides')}
           </Button>
         )}
         <Button type="button" variant="ghost" size="sm" disabled={saving || removing} onClick={onBack}>
           {t('settings:aiCancel')}
         </Button>
-        <Button type="submit" size="sm" disabled={!valid || saving || removing}>
+        <Button type="submit" size="sm" disabled={!valid || saving || removing || loadingBase}>
           {saving && <Spinner />}
           {t('settings:aiSaveModel')}
         </Button>
       </div>
     </form>
+  )
+}
+
+/**
+ * Focused modal editor for tuning a currently selected model's parameters
+ * (context window, max output, temperature, top_p, tool calling, reasoning)
+ * directly from Settings → AI → Models & Thinking, including manually typed IDs.
+ */
+export function AiModelParamsDialog({
+  client,
+  connection,
+  modelRef,
+  onState,
+  onClose,
+}: {
+  client: MailxClient
+  connection: AiConnectionState
+  modelRef: AiModelRef
+  onState: (state: AiState) => void
+  onClose: () => void
+}) {
+  useTranslation()
+  const queryClient = useQueryClient()
+  const catalog = useAiCatalog(client, true)
+  const catalogVersion = catalog.data?.updatedAt ?? null
+  const localModels = useQuery({
+    queryKey: aiKeys.models(connection.id, 'local', catalogVersion),
+    queryFn: () => client.aiListModels(connection.id, 'local'),
+    placeholderData: keepPreviousData,
+    staleTime: 0,
+    gcTime: 0,
+  })
+  const existingConfig = (connection.models ?? []).find((entry) => entry.id === modelRef.modelId)
+  const listedModel = (localModels.data ?? []).find((entry) => entry.id === modelRef.modelId)
+  const baseModel: AiModel = listedModel ?? {
+    id: modelRef.modelId,
+    name: modelRef.name,
+    contextLength: modelRef.contextLength,
+    outputLength: modelRef.outputLength,
+    toolCall: modelRef.toolCall ?? null,
+    temperature: modelRef.temperature,
+    topP: modelRef.topP,
+    reasoning: modelRef.reasoning,
+    source: 'custom',
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="flex max-h-[min(660px,calc(100dvh-4rem))] flex-col gap-4 overflow-hidden sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{t('settings:aiEditModelTitle')}</DialogTitle>
+          <DialogDescription className="truncate font-mono text-xs">{connection.name} · {modelRef.modelId}</DialogDescription>
+        </DialogHeader>
+        <ModelConfigEditor
+          key={`${connection.id}:${modelRef.modelId}`}
+          client={client}
+          connection={connection}
+          target={{ kind: 'edit', model: baseModel, config: existingConfig }}
+          standalone
+          loadingBase={localModels.isPending}
+          onBack={onClose}
+          onSaved={(nextState) => {
+            onState(nextState)
+            void queryClient.invalidateQueries({ queryKey: aiKeys.all })
+            void queryClient.invalidateQueries({ queryKey: settingsKeys.all })
+            onClose()
+          }}
+        />
+      </DialogContent>
+    </Dialog>
   )
 }

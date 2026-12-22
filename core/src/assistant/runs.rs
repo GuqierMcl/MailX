@@ -169,6 +169,7 @@ impl Runs {
                     request: (**request).clone(),
                 });
             }
+            AssistantEventKind::Compacted => snapshot.compacted = true,
             AssistantEventKind::Finished { reason } => snapshot.finished_reason = Some(*reason),
             AssistantEventKind::Failed { code } => snapshot.error = Some(*code),
         }
@@ -225,6 +226,7 @@ impl Runs {
                 tools: Vec::new(),
                 reasoning: Vec::new(),
                 tools_available: kind == RunKindTag::Chat,
+                compacted: false,
                 error: None,
                 finished_reason: None,
                 completed_at: None,
@@ -268,6 +270,7 @@ impl Runs {
             tools: Vec::new(),
             reasoning: Vec::new(),
             tools_available: false,
+            compacted: false,
             error: None,
             finished_reason: Some(FinishedReason::Stop),
             completed_at: Some(completed_at),
@@ -393,6 +396,20 @@ impl Runs {
     pub(crate) fn state(&self, run_id: &str, state: RunState) -> bool {
         let mut table = self.lock();
         self.apply(&mut table, run_id, AssistantEventKind::State { state })
+    }
+
+    /// Marks that earlier conversation context was automatically condensed in
+    /// this run. Emitted at most once per run.
+    pub(crate) fn compacted(&self, run_id: &str) -> bool {
+        let mut table = self.lock();
+        if table
+            .runs
+            .get(run_id)
+            .is_some_and(|entry| entry.snapshot.compacted)
+        {
+            return false;
+        }
+        self.apply(&mut table, run_id, AssistantEventKind::Compacted)
     }
 
     pub(crate) fn complete(&self, run_id: &str, reason: FinishedReason) {

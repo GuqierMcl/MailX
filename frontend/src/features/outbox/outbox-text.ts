@@ -53,6 +53,15 @@ export function errorSummary(error: OutboxError | null): string {
   return reasonText(error?.reason)
 }
 
+/**
+ * Why a queued message is held back with no retry time, such as a mailbox
+ * sign-in that needs attention (sending.md section 5); null when it is simply
+ * waiting for its send time or a scheduled retry.
+ */
+export function heldReason(item: OutboxItem): string | null {
+  return item.state === 'queued' && item.nextAttemptAt === null && item.error ? errorSummary(item.error) : null
+}
+
 export function copyStatusText(item: OutboxItem): string {
   const status = item.serverCopyMessageId ? 'written' : item.copyStatus
   return t(`composer:sentCopy.${status}`)

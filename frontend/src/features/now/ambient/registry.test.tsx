@@ -13,6 +13,7 @@ import {
   scenesInGroup,
 } from './registry'
 import { resolveClassicScene } from './themes/classic'
+import { resolveGlowScene } from './themes/glow'
 import type { AmbientSceneDefinition } from './types'
 
 afterEach(() => {
@@ -56,8 +57,24 @@ describe('ambient registry & preferences', () => {
     expect(getAmbientScene('seasonal').resolveSceneId).toBeUndefined()
   })
 
+  it('resolves glow auto scene across all six day segments', () => {
+    expect(resolveGlowScene('earlyMorning')).toBe('glowDawn')
+    expect(resolveGlowScene('morning')).toBe('glowMorning')
+    expect(resolveGlowScene('noon')).toBe('glowNoon')
+    expect(resolveGlowScene('afternoon')).toBe('glowAfternoon')
+    expect(resolveGlowScene('evening')).toBe('glowDusk')
+    expect(resolveGlowScene('night')).toBe('glowNight')
+
+    const nightCtx = buildAmbientContext(new Date('2026-01-20T14:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+    expect(getAmbientScene('glow').resolveSceneId?.(nightCtx)).toBe('glowNight')
+    expect(getAmbientScene('glowDusk').resolveSceneId).toBeUndefined()
+  })
+
   it('uses scene capabilities to decide onboarding eligibility instead of hardcoded lists', () => {
     for (const scene of scenesInGroup('classic')) {
+      expect(resolveOnboardingScene(scene.id).id).toBe(scene.id)
+    }
+    for (const scene of scenesInGroup('glow')) {
       expect(resolveOnboardingScene(scene.id).id).toBe(scene.id)
     }
     for (const scene of scenesInGroup('seasonal')) {
@@ -116,6 +133,22 @@ describe('NowAmbient lifecycle', () => {
 
     rerender(<NowAmbient context={nightCtx} scene="orbit" mode="full" />)
     expect(container.querySelector('[data-slot="now-ambient-outgoing"]')).toBeNull()
+  })
+
+  it('avoids a redundant cross-fade between dynamic glow and its active fixed glow scene, and toggles animated vs static layers', () => {
+    const nightCtx = buildAmbientContext(new Date('2026-01-20T14:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+    const { container, rerender } = render(<NowAmbient context={nightCtx} scene="glow" mode="full" />)
+    expect(container.querySelector('[data-slot="now-ambient"]')).toHaveAttribute('data-scene', 'glowNight')
+    expect(container.querySelector('[data-slot="now-ambient-outgoing"]')).toBeNull()
+    expect(container.querySelectorAll('[data-slot="now-ambient-glow-layer"]').length).toBe(3)
+    expect(container.querySelector('[data-slot="now-ambient-glow-static"]')).toBeNull()
+
+    rerender(<NowAmbient context={nightCtx} scene="glowNight" mode="full" />)
+    expect(container.querySelector('[data-slot="now-ambient-outgoing"]')).toBeNull()
+
+    rerender(<NowAmbient context={nightCtx} scene="glowNight" mode="static" />)
+    expect(container.querySelectorAll('[data-slot="now-ambient-glow-layer"]').length).toBe(0)
+    expect(container.querySelector('[data-slot="now-ambient-glow-static"]')).not.toBeNull()
   })
 
   it('cross-fades on scene change, cleans up after 1200ms, and suppresses cross-fades while off', () => {

@@ -20,7 +20,9 @@ use crate::{
         validate_uuid,
     },
     mail::{
-        BodyState, CategoryUnreadCounts, EmailSummary, MailAddress,
+        AttachmentSummary, BodyState, CategoryUnreadCounts, EmailSummary, EmailUnsubscribe,
+        MailAddress,
+        action_items::DetectedActionItem,
         verification_code::{self, Detection},
     },
 };
@@ -45,6 +47,16 @@ pub const OVERVIEW_SENDERS: u32 = 5;
 pub const OVERVIEW_UNREAD_SENDER_MIN: u32 = 3;
 /// Most unread main-list messages returned in `focusedUnread`.
 pub const OVERVIEW_FOCUSED_UNREAD: u32 = 6;
+/// Most awakened snoozed messages returned in `snoozes.awakened`.
+pub const OVERVIEW_AWAKENED_SNOOZES: u32 = 5;
+/// Most pending calendar events and tasks returned in `actionItems`.
+pub const OVERVIEW_ACTION_ITEMS: usize = 6;
+/// Most awaiting-reply inbox messages returned in `awaitingReplies`.
+pub const OVERVIEW_AWAITING_REPLIES: u32 = 5;
+/// Lookback window in days for action items and awaiting-reply candidates.
+pub const OVERVIEW_WORKFLOW_DAYS: i64 = 14;
+/// Forward window in days for upcoming calendar events in `actionItems`.
+pub const OVERVIEW_UPCOMING_EVENT_DAYS: i64 = 7;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -98,6 +110,18 @@ pub struct MailOverview {
     pub code_candidates: Vec<CodeCandidate>,
     /// Newest first, at most five inbox messages from the last seven days.
     pub recent_attachments: Vec<RecentAttachment>,
+    /// Awakened snoozed messages awaiting acknowledgement and today's upcoming snooze summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snoozes: Option<OverviewSnoozes>,
+    /// Up to six pending calendar invitations (`.ics`) and extracted action items from recent inbox mail.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<OverviewActionItem>>", optional)]
+    pub action_items: Vec<OverviewActionItem>,
+    /// Up to five recent read personal messages addressed directly to the user with no reply yet.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<AwaitingReplyItem>>", optional)]
+    pub awaiting_replies: Vec<AwaitingReplyItem>,
     /// Received, sent and contact statistics of the last two weeks; present
     /// only when the query sent `dayStarts`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -132,6 +156,16 @@ pub struct OverviewSender {
     /// Untrusted text.
     pub name: Option<String>,
     pub count: u32,
+    /// Validated `List-Unsubscribe` targets from the newest matching message
+    /// that carries them, when available in SQLite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unsubscribe: Option<EmailUnsubscribe>,
+    /// Owning account id of a recent matching message (preferring the one that
+    /// carries `unsubscribe`), used when opening a `mailto:` unsubscribe draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sample_account_id: Option<String>,
 }
 
 impl From<TopSender> for OverviewSender {
@@ -140,6 +174,8 @@ impl From<TopSender> for OverviewSender {
             address: group.address,
             name: group.name,
             count: group.count,
+            unsubscribe: group.unsubscribe,
+            sample_account_id: group.sample_account_id,
         }
     }
 }
@@ -202,6 +238,39 @@ pub struct RecentAttachment {
     /// Names of the non-inline attachments, known once the body has been
     /// downloaded; empty before that. Untrusted text from the sender.
     pub file_names: Vec<String>,
+    /// Metadata of the non-inline attachments (`id`, `filename`, `mimeType`,
+    /// `size`), known once the body has been downloaded; empty before that.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<AttachmentSummary>>", optional)]
+    pub attachments: Vec<AttachmentSummary>,
+}
+
+/// Awakened snoozed messages and today's upcoming snooze counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewSnoozes {
+    pub awakened: Vec<EmailSummary>,
+    pub due_today_count: u32,
+    pub active_count: u32,
+    pub next_due_at: Option<String>,
+}
+
+/// One pending calendar event or extracted task linked to its source inbox message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewActionItem {
+    pub email: EmailSummary,
+    pub item: DetectedActionItem,
+}
+
+/// A read personal inbox message waiting for the user's reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AwaitingReplyItem {
+    pub email: EmailSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub draft_id: Option<String>,
 }
 
 impl MailxCore {
@@ -339,8 +408,58 @@ pub(crate) fn overview_at(
     let recent_attachments = service
         .overview_attachments(scope, &attachment_since, OVERVIEW_ATTACHMENTS)?
         .into_iter()
-        .map(|(email, file_names)| RecentAttachment { email, file_names })
+        .map(|(email, attachments)| {
+            let file_names = attachments
+                .iter()
+                .filter(|att| !att.filename.is_empty())
+                .map(|att| att.filename.clone())
+                .collect();
+            RecentAttachment {
+                email,
+                file_names,
+                attachments,
+            }
+        })
         .collect();
+    let today_start_dt = day_starts
+        .and_then(|starts| starts.last())
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|| now - Duration::hours(12));
+    let today_end_dt = today_start_dt + Duration::days(1);
+    let today_end = timestamp(today_end_dt);
+    let upcoming_end_dt = today_start_dt + Duration::days(OVERVIEW_UPCOMING_EVENT_DAYS);
+    let workflow_since = timestamp(now - Duration::days(OVERVIEW_WORKFLOW_DAYS));
+
+    let snooze_rows = service.overview_snoozes(scope, &today_end, OVERVIEW_AWAKENED_SNOOZES)?;
+    let snoozes = if snooze_rows.awakened.is_empty() && snooze_rows.active_count == 0 {
+        None
+    } else {
+        Some(OverviewSnoozes {
+            awakened: snooze_rows.awakened,
+            due_today_count: snooze_rows.due_today_count,
+            active_count: snooze_rows.active_count,
+            next_due_at: snooze_rows.next_due_at,
+        })
+    };
+    let action_items = service
+        .overview_action_items(
+            scope,
+            &workflow_since,
+            today_start_dt,
+            today_end_dt,
+            upcoming_end_dt,
+            OVERVIEW_ACTION_ITEMS,
+        )?
+        .into_iter()
+        .map(|(email, item)| OverviewActionItem { email, item })
+        .collect();
+    let awaiting_replies = service
+        .overview_awaiting_replies(scope, &workflow_since, OVERVIEW_AWAITING_REPLIES)?
+        .into_iter()
+        .map(|(email, draft_id)| AwaitingReplyItem { email, draft_id })
+        .collect();
+
     Ok(MailOverview {
         new_mail,
         starred_unread: service.overview_starred_unread(scope)?,
@@ -359,6 +478,9 @@ pub(crate) fn overview_at(
         verification_codes,
         code_candidates,
         recent_attachments,
+        snoozes,
+        action_items,
+        awaiting_replies,
         activity: day_starts
             .map(|starts| activity::activity_at(service, starts, now, scope))
             .transpose()?,

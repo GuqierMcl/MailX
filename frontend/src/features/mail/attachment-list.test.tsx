@@ -368,4 +368,275 @@ describe('attachment list', () => {
       revokeUrl.mockRestore()
     }
   })
+
+  it('opens non-image attachments directly and confirms risky or decrypted files before opening', async () => {
+    const openAttachment = vi.fn()
+      .mockResolvedValueOnce({ status: 'opened', fileName: '季度报告.pdf' })
+      .mockResolvedValueOnce({
+        status: 'confirmationRequired',
+        fileName: 'setup.exe',
+        mimeType: 'application/x-msdownload',
+        risk: 'binary',
+        decrypted: false,
+      })
+      .mockResolvedValueOnce({ status: 'opened', fileName: 'setup.exe' })
+    const setup: AttachmentSummary = {
+      id: 'mail-1:exe',
+      filename: 'setup.exe',
+      mimeType: 'application/x-msdownload',
+      size: 2048,
+      isInline: false,
+    }
+    const client = { ...testClient(), openAttachment }
+    render(<AttachmentList client={client} emailId="mail-1" attachments={[report, setup]} />)
+
+    await userEvent.click(screen.getByRole('button', { name: '打开附件 季度报告.pdf' }))
+    await waitFor(() => expect(openAttachment).toHaveBeenCalledWith('mail-1', report.id, undefined))
+
+    // Executable triggers risk confirmation dialog; cancelling does not call confirm.
+    await userEvent.click(screen.getByRole('button', { name: '打开附件 setup.exe' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('确认打开此附件？')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '仍然打开' }))
+    await waitFor(() => expect(openAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:exe', { confirm: true }))
+  })
+
+  it('shows temporary plaintext warning before opening a decrypted OpenPGP attachment', async () => {
+    const openOne = vi.fn()
+      .mockResolvedValueOnce({
+        status: 'confirmationRequired',
+        fileName: 'secret.pdf',
+        mimeType: 'application/pdf',
+        risk: 'none',
+        decrypted: true,
+      })
+      .mockResolvedValueOnce({ status: 'opened', fileName: 'secret.pdf' })
+    const secret: AttachmentSummary = {
+      id: '0',
+      filename: 'secret.pdf',
+      mimeType: 'application/pdf',
+      size: 512,
+      isInline: false,
+    }
+    const client = testClient()
+    render(
+      <AttachmentList
+        client={client}
+        emailId="mail-pgp"
+        attachments={[secret]}
+        saveOne={vi.fn()}
+        openOne={openOne}
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: '打开附件 secret.pdf' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('确认打开解密附件？')).toBeInTheDocument()
+    expect(within(dialog).getByText(/24 小时后自动清理/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '生成副本并打开' }))
+    await waitFor(() => expect(openOne).toHaveBeenCalledWith(secret, { confirm: true }))
+  })
+
+  it('offers right-click actions for opening, saving, packing all, copying full filename, and hides copy when unnamed', async () => {
+    const openAttachment = vi.fn()
+      .mockResolvedValueOnce({ status: 'opened', fileName: report.filename })
+      .mockResolvedValueOnce({
+        status: 'confirmationRequired',
+        fileName: 'setup.exe',
+        mimeType: 'application/x-msdownload',
+        risk: 'binary',
+        decrypted: false,
+      })
+      .mockResolvedValueOnce({ status: 'opened', fileName: 'setup.exe' })
+    const copyText = vi.fn().mockResolvedValue(undefined)
+    const executable: AttachmentSummary = {
+      id: 'mail-1:exe',
+      filename: 'setup.exe',
+      mimeType: 'application/x-msdownload',
+      size: 2048,
+      isInline: false,
+    }
+    const unnamed: AttachmentSummary = {
+      id: 'mail-1:unnamed',
+      filename: '',
+      mimeType: 'application/octet-stream',
+      size: 16,
+      isInline: false,
+    }
+    const client = { ...testClient(), openAttachment, copyText }
+    render(<AttachmentList client={client} emailId="mail-1" attachments={[report, executable, unnamed]} />)
+
+    // Right-click a regular attachment -> Open, Save as..., Save all as ZIP, Copy file name.
+    fireEvent.contextMenu(screen.getByText('季度报告.pdf'))
+    const menu = await screen.findByRole('menu', { name: '附件' })
+    expect(within(menu).getByRole('menuitem', { name: '打开' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '保存到…' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '打包下载全部附件' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '复制文件名' })).toBeInTheDocument()
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '打开' }))
+    await waitFor(() => expect(openAttachment).toHaveBeenCalledWith('mail-1', report.id, undefined))
+
+    // Copy file name uses host copyText.
+    fireEvent.contextMenu(screen.getByText('季度报告.pdf'))
+    await userEvent.click(within(await screen.findByRole('menu', { name: '附件' })).getByRole('menuitem', { name: '复制文件名' }))
+    expect(copyText).toHaveBeenCalledWith('季度报告.pdf')
+
+    // Save all as ZIP from the context menu packs all listed attachments.
+    fireEvent.contextMenu(screen.getByText('季度报告.pdf'))
+    await userEvent.click(within(await screen.findByRole('menu', { name: '附件' })).getByRole('menuitem', { name: '打包下载全部附件' }))
+    expect(client.saveAttachmentArchive).toHaveBeenCalledWith('mail-1', [report.id, executable.id, unnamed.id])
+
+    // Risky executable opened via context menu still triggers AttachmentOpenDialog.
+    fireEvent.contextMenu(screen.getByText('setup.exe'))
+    await userEvent.click(within(await screen.findByRole('menu', { name: '附件' })).getByRole('menuitem', { name: '打开' }))
+    const confirmDialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '仍然打开' }))
+    await waitFor(() => expect(openAttachment).toHaveBeenCalledWith('mail-1', executable.id, { confirm: true }))
+
+    // Unnamed attachment omits "Copy file name".
+    fireEvent.contextMenu(screen.getByText('未命名附件'))
+    const unnamedMenu = await screen.findByRole('menu', { name: '附件' })
+    expect(within(unnamedMenu).queryByRole('menuitem', { name: '复制文件名' })).not.toBeInTheDocument()
+  })
+
+  it('offers both Preview image and Open with default app when right-clicking a previewable image attachment', async () => {
+    const openAttachment = vi.fn().mockResolvedValue({ status: 'opened', fileName: 'photo.png' })
+    const photo: AttachmentSummary = {
+      id: 'mail-1:img',
+      filename: 'photo.png',
+      mimeType: 'image/png',
+      size: 4096,
+      isInline: false,
+    }
+    const client = { ...testClient(), openAttachment }
+    render(<AttachmentList client={client} emailId="mail-1" attachments={[photo]} />)
+
+    // Inline chip buttons stay clean (no duplicate OS open button next to the eye icon).
+    expect(screen.queryByRole('button', { name: '打开' })).not.toBeInTheDocument()
+
+    fireEvent.contextMenu(screen.getByText('photo.png'))
+    const menu = await screen.findByRole('menu', { name: '附件' })
+    expect(within(menu).getByRole('menuitem', { name: '预览图片' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '用默认程序打开' })).toBeInTheDocument()
+    // Single attachment: Save all as ZIP is omitted.
+    expect(within(menu).queryByRole('menuitem', { name: '打包下载全部附件' })).not.toBeInTheDocument()
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '用默认程序打开' }))
+    await waitFor(() => expect(openAttachment).toHaveBeenCalledWith('mail-1', photo.id, undefined))
+  })
+
+  it('shows default-folder save, Save as, and persistent Show in folder in the context menu, and omits Open when unavailable', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const client = testClient()
+    await client.pickDownloadDirectory()
+    const webLikeClient = { ...client, openAttachment: undefined }
+    render(<AttachmentList client={webLikeClient} emailId="mail-1" attachments={[report]} />)
+
+    // Wait for directSave setting to load.
+    await screen.findByRole('button', { name: '另存附件 季度报告.pdf 到…' })
+
+    fireEvent.contextMenu(screen.getByText('季度报告.pdf'))
+    let menu = await screen.findByRole('menu', { name: '附件' })
+    expect(within(menu).queryByRole('menuitem', { name: '打开' })).not.toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '保存到默认下载位置' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '另存到…' })).toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: '在文件夹中显示' })).not.toBeInTheDocument()
+
+    // Save to default directory -> stores revealToken.
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '保存到默认下载位置' }))
+    expect(client.saveAttachment).toHaveBeenLastCalledWith('mail-1', report.id)
+    expect(await screen.findByRole('status')).toHaveTextContent('已保存')
+
+    // After the 6s inline status clears, Show in folder remains accessible in the context menu.
+    await act(async () => { await vi.advanceTimersByTimeAsync(6500) })
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+    fireEvent.contextMenu(screen.getByText('季度报告.pdf'))
+    menu = await screen.findByRole('menu', { name: '附件' })
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '在文件夹中显示' }))
+    expect(client.revealSavedAttachment).toHaveBeenCalledWith('reveal-file-1')
+
+    // Save as... prompts for location.
+    fireEvent.contextMenu(screen.getByText('季度报告.pdf'))
+    menu = await screen.findByRole('menu', { name: '附件' })
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '另存到…' }))
+    expect(client.saveAttachment).toHaveBeenLastCalledWith('mail-1', report.id, { prompt: true })
+  })
+
+  it('keeps the hover attachment popover open when moving the pointer onto its context menu', async () => {
+    const openAttachment = vi.fn().mockResolvedValue({ status: 'opened', fileName: notes.filename })
+    const client = { ...testClient(), openAttachment }
+    render(<AttachmentList client={client} emailId="mail-1" mode="hover" attachments={[notes]} />)
+
+    await userEvent.hover(screen.getByRole('button', { name: '查看全部' }))
+    const popover = await screen.findByRole('dialog', { name: '1 个附件' })
+
+    fireEvent.contextMenu(within(popover).getByText('notes.txt'))
+    const menu = await screen.findByRole('menu', { name: '附件' })
+    // Leaving the popover surface toward the portalled context menu must not unmount either.
+    fireEvent.mouseLeave(popover)
+    expect(popover).toBeInTheDocument()
+    expect(screen.getByRole('menu', { name: '附件' })).toBeInTheDocument()
+
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '打开' }))
+    await waitFor(() => expect(openAttachment).toHaveBeenCalledWith('mail-1', notes.id, undefined))
+    expect(screen.getByRole('dialog', { name: '1 个附件' })).toBeInTheDocument()
+  })
+
+  it('scopes the context menu properly for decrypted OpenPGP attachments', async () => {
+    const client = testClient()
+    await client.pickDownloadDirectory()
+    const saveOne = vi.fn().mockResolvedValue({
+      status: 'saved',
+      revealToken: 'pgp-reveal-1',
+      usedDefaultDirectory: false,
+      fallbackFromMissingDirectory: false,
+    })
+    const openOne = vi.fn()
+      .mockResolvedValueOnce({
+        status: 'confirmationRequired',
+        fileName: 'secret.png',
+        mimeType: 'image/png',
+        risk: 'none',
+        decrypted: true,
+      })
+      .mockResolvedValueOnce({ status: 'opened', fileName: 'secret.png' })
+    const secret: AttachmentSummary = {
+      id: '0',
+      filename: 'secret.png',
+      mimeType: 'image/png',
+      size: 512,
+      isInline: false,
+    }
+    const extra: AttachmentSummary = {
+      id: '1',
+      filename: 'second.txt',
+      mimeType: 'text/plain',
+      size: 16,
+      isInline: false,
+    }
+    render(
+      <AttachmentList
+        client={client}
+        emailId="mail-pgp"
+        attachments={[secret, extra]}
+        saveOne={saveOne}
+        openOne={openOne}
+      />,
+    )
+
+    await screen.findByRole('button', { name: '另存附件 secret.png 到…' })
+    fireEvent.contextMenu(screen.getByText('secret.png'))
+    const menu = await screen.findByRole('menu', { name: '附件' })
+    expect(within(menu).queryByRole('menuitem', { name: '预览图片' })).not.toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: '打包下载全部附件' })).not.toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '打开' })).toBeInTheDocument()
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '另存到…' }))
+    expect(saveOne).toHaveBeenCalledWith(secret, { prompt: true })
+
+    fireEvent.contextMenu(screen.getByText('secret.png'))
+    await userEvent.click(within(await screen.findByRole('menu', { name: '附件' })).getByRole('menuitem', { name: '打开' }))
+    const confirmDialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '生成副本并打开' }))
+    await waitFor(() => expect(openOne).toHaveBeenCalledWith(secret, { confirm: true }))
+  })
 })

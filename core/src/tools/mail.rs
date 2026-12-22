@@ -463,7 +463,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(search, mail_search);
 
@@ -484,7 +484,7 @@ pub(super) fn register(tools: &mut Tools) {
         },
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(read, mail_read);
 
@@ -499,7 +499,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(folders, mail_folders);
 }
@@ -813,7 +813,9 @@ fn download_body(call: &ToolCall<'_>, email_id: &str) -> Result<crate::EmailDeta
     Err(ToolError::new(match detail.body_failure {
         Some(BodyFailureCode::TooLarge) => ToolErrorCode::BodyTooLarge,
         Some(BodyFailureCode::Stale) => ToolErrorCode::NotFound,
-        Some(BodyFailureCode::Storage | BodyFailureCode::Corrupt) => ToolErrorCode::Internal,
+        Some(BodyFailureCode::Storage | BodyFailureCode::Corrupt | BodyFailureCode::Parse) => {
+            ToolErrorCode::Internal
+        }
         Some(_) | None => ToolErrorCode::DownloadFailed,
     }))
 }

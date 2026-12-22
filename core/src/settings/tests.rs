@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -845,7 +845,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "weekStartsOn": "monday"
                 },
                 "security": { "remoteImages": "ask", "senderAvatars": false, "trustedImageSenders": [], "trustedImageDomains": [] },
-                "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "accountOrder": [] },
+                "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "contactsListWidth": 320, "contextInspectorOpen": false, "accountOrder": [] },
                 "notifications": {
                     "enabled": true,
                     "showPreview": true,
@@ -861,7 +861,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
-                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false },
+                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true },
                 "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
                     "enabled": true,
@@ -952,6 +952,55 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
     );
     assert_eq!(restored.settings.appearance.interface_font_size, 18);
     assert_eq!(restored.settings.appearance.mail_font_size, 16);
+}
+
+#[test]
+fn contacts_layout_fields_validate_patch_and_clamp_on_load() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    // Out-of-range contacts_list_width is rejected on explicit patch.
+    let err = store
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                contacts_list_width: Some(100),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+
+    // Valid patch updates both contacts_list_width and context_inspector_open while preserving other fields.
+    let updated = store
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                contacts_list_width: Some(420),
+                context_inspector_open: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.settings.layout.contacts_list_width, 420);
+    assert!(updated.settings.layout.context_inspector_open);
+    assert_eq!(updated.settings.layout.list_width, 420);
+
+    // Corrupted on-disk value is clamped cleanly to [CONTACTS_LIST_WIDTH_MIN, CONTACTS_LIST_WIDTH_MAX].
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"layout":{"contactsListWidth":9999,"contextInspectorOpen":true}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        sanitized.settings.layout.contacts_list_width,
+        CONTACTS_LIST_WIDTH_MAX
+    );
+    assert!(sanitized.settings.layout.context_inspector_open);
 }
 
 #[test]
@@ -1894,6 +1943,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
             open_mode: ComposeOpenMode::Window,
             auto_save_contacts: false,
             auto_save_contacts_prompt_dismissed: false,
+            collapse_header: true,
         }
     );
     fs::write(
@@ -1906,11 +1956,13 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
         store.get().unwrap().settings.compose,
         ComposeSettings::default()
     );
+    assert!(store.get().unwrap().settings.compose.collapse_header);
 
     let compose = ComposeSettings {
         default_account_id: "  account-1 ".into(),
         undo_send_seconds: 20,
         open_mode: ComposeOpenMode::Inline,
+        collapse_header: false,
         ..ComposeSettings::default()
     };
     let saved = store
@@ -1922,6 +1974,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     assert_eq!(saved.settings.compose.default_account_id, "account-1");
     assert_eq!(saved.settings.compose.undo_send_seconds, 20);
     assert_eq!(saved.settings.compose.open_mode, ComposeOpenMode::Inline);
+    assert!(!saved.settings.compose.collapse_header);
     assert_eq!(saved.settings.appearance.theme, ThemeMode::Dark);
 
     store
@@ -1937,9 +1990,36 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     assert_eq!(reloaded.settings.compose.undo_send_seconds, 20);
     assert_eq!(reloaded.settings.compose.default_account_id, "account-1");
     assert_eq!(reloaded.settings.compose.open_mode, ComposeOpenMode::Inline);
+    assert!(!reloaded.settings.compose.collapse_header);
     let persisted: serde_json::Value =
         serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
     assert_eq!(persisted["settings"]["compose"]["openMode"], "inline");
+    assert_eq!(persisted["settings"]["compose"]["collapseHeader"], false);
+
+    let floating = ComposeSettings {
+        default_account_id: "account-1".into(),
+        undo_send_seconds: 20,
+        open_mode: ComposeOpenMode::Floating,
+        ..ComposeSettings::default()
+    };
+    let saved = store
+        .patch(SettingsPatch {
+            compose: Some(floating),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(saved.settings.compose.open_mode, ComposeOpenMode::Floating);
+    let reloaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        reloaded.settings.compose.open_mode,
+        ComposeOpenMode::Floating
+    );
+    let persisted: serde_json::Value =
+        serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
+    assert_eq!(persisted["settings"]["compose"]["openMode"], "floating");
 }
 
 #[test]
@@ -2006,13 +2086,32 @@ fn hand_edited_invalid_compose_values_fall_back_to_defaults() {
 }
 
 #[test]
+fn hand_edited_non_boolean_collapse_header_falls_back_to_the_default() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"compose":{"defaultAccountId":"keep-me","collapseHeader":"no"}}}"#,
+    )
+    .unwrap();
+    let compose = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap()
+        .settings
+        .compose;
+    assert!(compose.collapse_header);
+    assert_eq!(compose.default_account_id, "keep-me");
+}
+
+#[test]
 fn compose_open_mode_rejects_unknown_input_and_repairs_hand_edited_files() {
-    // Client input: only the two modes, reported as `compose.openMode`.
+    // Client input: only the three modes, reported as `compose.openMode`.
     let directory = TempDir::new().unwrap();
     let store = SettingsStore::open(directory.path()).unwrap();
     for value in [
         serde_json::json!("tab"),
         serde_json::json!("Window"),
+        serde_json::json!("Floating"),
         serde_json::json!(""),
         serde_json::json!(1),
         serde_json::json!(null),
@@ -2041,6 +2140,7 @@ fn compose_open_mode_rejects_unknown_input_and_repairs_hand_edited_files() {
     // Stored files: unknown values fall back to a window, the rest is kept.
     for (value, expected) in [
         (serde_json::json!("inline"), ComposeOpenMode::Inline),
+        (serde_json::json!("floating"), ComposeOpenMode::Floating),
         (serde_json::json!("window"), ComposeOpenMode::Window),
         (serde_json::json!("sheet"), ComposeOpenMode::Window),
         (serde_json::json!(7), ComposeOpenMode::Window),
@@ -2791,6 +2891,134 @@ fn inbox_view_and_unread_count_scope_defaults_migrate_repair_and_persist() {
     let serialized = serde_json::to_value(&reloaded).unwrap();
     assert_eq!(serialized["settings"]["mail"]["inboxView"], "simple");
     assert!(serialized["settings"]["mail"].get("focusedInbox").is_none());
+}
+
+#[test]
+fn offline_window_defaults_migrates_legacy_prefetch_repairs_and_persists() {
+    let defaults = MailSettings::default();
+    assert_eq!(defaults.offline_window, OfflineWindow::Off);
+    assert!(!defaults.offline_window.is_enabled());
+    assert!(OfflineWindow::Days90.exceeds_sync_window(SyncWindow::Days30));
+    assert!(!OfflineWindow::Days30.exceeds_sync_window(SyncWindow::Days30));
+    assert!(OfflineWindow::All.exceeds_sync_window(SyncWindow::Year1));
+
+    // Legacy `prefetchInboxBodies: true` migrates to `days30`.
+    let legacy_on = TempDir::new().unwrap();
+    fs::write(
+        legacy_on.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": { "mail": { "prefetchInboxBodies": true } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let migrated = SettingsStore::open(legacy_on.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(migrated.settings.mail.offline_window, OfflineWindow::Days30);
+    let serialized = serde_json::to_value(&migrated).unwrap();
+    assert!(
+        serialized["settings"]["mail"]
+            .get("prefetchInboxBodies")
+            .is_none()
+    );
+
+    // Legacy `prefetchInboxBodies: false` and non-bool values stay `off`.
+    for raw in [serde_json::json!(false), serde_json::json!("bad")] {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({
+                "version": 1,
+                "settings": { "mail": { "prefetchInboxBodies": raw } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            SettingsStore::open(dir.path())
+                .unwrap()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            OfflineWindow::Off
+        );
+    }
+
+    // Explicit `offlineWindow` wins over legacy `prefetchInboxBodies`.
+    let explicit = TempDir::new().unwrap();
+    fs::write(
+        explicit.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": { "mail": { "offlineWindow": "days7", "prefetchInboxBodies": true } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        SettingsStore::open(explicit.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .offline_window,
+        OfflineWindow::Days7
+    );
+
+    // Invalid `offlineWindow` is repaired to `off` on load and rejected on patch.
+    let invalid = TempDir::new().unwrap();
+    fs::write(
+        invalid.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": { "mail": { "offlineWindow": "forever" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let store = SettingsStore::open(invalid.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.mail.offline_window,
+        OfflineWindow::Off
+    );
+    let err = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                offline_window: OfflineWindow::Invalid,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.field.as_deref(), Some("mail.offlineWindow"));
+
+    // Persistence round-trip.
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                offline_window: OfflineWindow::All,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.settings.mail.offline_window, OfflineWindow::All);
+    assert_eq!(
+        SettingsStore::open(invalid.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .offline_window,
+        OfflineWindow::All
+    );
 }
 
 #[test]

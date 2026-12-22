@@ -140,6 +140,10 @@ const toast = {
   info: (title: string, options?: Options) => show("info", title, options),
   success: (title: string, options?: Options) => show("success", title, options),
   error: (title: string, options?: Options) => show("error", title, options),
+  /** Replaces a live toast's title in place. Its action and dismissal deadline stay. */
+  update: (id: string, title: string) => {
+    toastManager.update(id, { title })
+  },
   close: (id?: string) => {
     if (id === undefined) {
       deadlines.clear()
@@ -173,7 +177,7 @@ function ToastList() {
       >
         <HugeiconsIcon icon={ICONS[kind]} className={cn("mt-0.5 size-4 shrink-0", ICON_COLOR[kind])} />
         <ToastPrimitive.Content className={cn("flex min-w-0 flex-1 flex-col gap-0.5", kind === "error" && "select-text")}>
-          <ToastPrimitive.Title className="text-sm font-medium" />
+          <ToastPrimitive.Title className="text-sm font-medium tabular-nums" />
           <ToastPrimitive.Description className="text-xs text-muted-foreground" />
         </ToastPrimitive.Content>
         <ToastPrimitive.Action

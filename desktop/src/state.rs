@@ -34,6 +34,7 @@ struct Inner {
     failed_hooks: Mutex<Vec<ReadyHook>>,
     attachment_reveals: crate::attachment_save::RevealStore,
     staged_backups: crate::attachment_save::RevealStore,
+    opened_attachments: Mutex<Option<Arc<mailx_core::OpenedAttachmentStore>>>,
 }
 
 type ReadyHook = Arc<dyn Fn() + Send + Sync>;
@@ -58,12 +59,16 @@ impl DesktopState {
             assistant: Mutex::new(None),
             // The setup hook immediately schedules this first attempt. Keep
             // the state initializing during the short scheduling window.
-            startup: Mutex::new(StartupStatus::Initializing { revision: 1 }),
+            startup: Mutex::new(StartupStatus::Initializing {
+                revision: 1,
+                migration: None,
+            }),
             initialization_in_flight: AtomicBool::new(false),
             ready_hooks: Mutex::new(Vec::new()),
             failed_hooks: Mutex::new(Vec::new()),
             attachment_reveals: crate::attachment_save::RevealStore::default(),
             staged_backups: crate::attachment_save::RevealStore::default(),
+            opened_attachments: Mutex::new(None),
         }))
     }
 
@@ -81,6 +86,28 @@ impl DesktopState {
 
     pub(crate) fn resolve_staged_backup(&self, token: &str) -> Option<PathBuf> {
         self.0.staged_backups.resolve(token)
+    }
+
+    pub(crate) fn attachment_store(
+        &self,
+    ) -> Result<Arc<mailx_core::OpenedAttachmentStore>, AppError> {
+        let mut slot = self
+            .0
+            .opened_attachments
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        if let Some(store) = slot.as_ref() {
+            return Ok(store.clone());
+        }
+        let root = self
+            .0
+            .data_dir
+            .as_ref()
+            .map_err(Clone::clone)?
+            .join(mailx_core::OPENED_ATTACHMENTS_DIR);
+        let store = Arc::new(mailx_core::OpenedAttachmentStore::new(root));
+        *slot = Some(store.clone());
+        Ok(store)
     }
 
     /// Registers work to run whenever the core becomes ready, for services
@@ -225,7 +252,10 @@ impl DesktopState {
                     can_retry: true, ..
                 } => {
                     let revision = revision(&status).saturating_add(1);
-                    *status = StartupStatus::Initializing { revision };
+                    *status = StartupStatus::Initializing {
+                        revision,
+                        migration: None,
+                    };
                     true
                 }
                 _ => false,
@@ -382,7 +412,32 @@ impl DesktopState {
     fn open_service(&self) -> Result<MailxCore, AppError> {
         let path = self.0.data_dir.as_ref().map_err(Clone::clone)?;
         let tauri::async_runtime::RuntimeHandle::Tokio(runtime) = tauri::async_runtime::handle();
-        MailxCore::open(path, self.0.secrets.clone(), runtime, self.0.events.clone())
+        let on_progress = |progress: mailx_core::MigrationProgress| {
+            self.record_migration_progress(progress);
+        };
+        MailxCore::open_with_progress(
+            path,
+            self.0.secrets.clone(),
+            runtime,
+            self.0.events.clone(),
+            Some(&on_progress),
+        )
+    }
+
+    fn record_migration_progress(&self, progress: mailx_core::MigrationProgress) {
+        if let Ok(mut current) = self.0.startup.lock()
+            && let StartupStatus::Initializing { revision, .. } = &*current
+        {
+            let next_revision = revision.saturating_add(1);
+            *current = StartupStatus::Initializing {
+                revision: next_revision,
+                migration: Some(mailx_core::StartupMigrationStatus {
+                    from_version: progress.from_version,
+                    to_version: progress.to_version,
+                    current_version: progress.current_version,
+                }),
+            };
+        }
     }
 
     fn finish_initialization(&self, result: Result<MailxCore, AppError>) {
@@ -408,8 +463,8 @@ impl DesktopState {
                             snapshot.settings.mail.unread_counts_main_list_only,
                         );
                         let _ = core.set_sync_window(snapshot.settings.mail.sync_window);
-                        let _ = core.set_inbox_prefetch(
-                            snapshot.settings.mail.prefetch_inbox_bodies,
+                        let _ = core.set_offline_window(
+                            snapshot.settings.mail.offline_window,
                             snapshot.revision,
                         );
                     }
@@ -484,7 +539,7 @@ impl DesktopState {
 
 fn revision(status: &StartupStatus) -> u32 {
     match status {
-        StartupStatus::Initializing { revision }
+        StartupStatus::Initializing { revision, .. }
         | StartupStatus::Ready { revision }
         | StartupStatus::Failed { revision, .. } => *revision,
     }
@@ -591,6 +646,92 @@ mod tests {
         let log = std::fs::read_to_string(directory.path().join("logs/diagnostics.jsonl")).unwrap();
         let record: serde_json::Value = serde_json::from_str(&log).unwrap();
         assert_eq!(record["event"], "startup_ready");
+    }
+
+    #[test]
+    fn startup_upgrade_records_migration_diagnostics_before_ready() {
+        let directory = tempfile::tempdir().unwrap();
+        // Seed a minimal v1 schema database so DesktopState performs a real
+        // multi-step upgrade on an existing profile.
+        {
+            let db = rusqlite::Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+            let v1_sql = include_str!("../../core/src/storage/schema.sql");
+            db.execute_batch(v1_sql).unwrap();
+            db.execute(
+                "INSERT INTO schema_migrations(version, checksum) VALUES (1, ?1)",
+                ["0000000000000000000000000000000000000000000000000000000000000000"],
+            )
+            .unwrap();
+            db.pragma_update(None, "user_version", 1).unwrap();
+        }
+        // Replace the placeholder checksum with the real v1 checksum by copying it
+        // from a fresh database's schema_migrations row 1.
+        {
+            let scratch = tempfile::tempdir().unwrap();
+            let scratch_state = DesktopState::new(
+                Ok(scratch.path().to_owned()),
+                Arc::new(MemorySecrets::default()),
+                Arc::new(|_: &mailx_core::CoreEvent| {}),
+            );
+            open_and_wait_until_ready(&scratch_state);
+            let scratch_db =
+                rusqlite::Connection::open(scratch.path().join("mailx.sqlite3")).unwrap();
+            let v1_checksum: String = scratch_db
+                .query_row(
+                    "SELECT checksum FROM schema_migrations WHERE version = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let db = rusqlite::Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+            db.execute(
+                "UPDATE schema_migrations SET checksum = ?1 WHERE version = 1",
+                [v1_checksum],
+            )
+            .unwrap();
+        }
+
+        let logs = crate::diagnostics::Diagnostics::start(directory.path());
+        let state = DesktopState::new(
+            Ok(directory.path().to_owned()),
+            Arc::new(MemorySecrets::default()),
+            Arc::new(crate::DesktopEvents {
+                ui: Arc::new(|_: &mailx_core::CoreEvent| {}),
+                diagnostics: logs.sink(),
+            }),
+        );
+        open_and_wait_until_ready(&state);
+        logs.stop_and_wait_for_writer();
+
+        let log = std::fs::read_to_string(directory.path().join("logs/diagnostics.jsonl")).unwrap();
+        let events: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|e| {
+                matches!(
+                    e["event"].as_str(),
+                    Some(
+                        "migration_started"
+                            | "migration_finished"
+                            | "migration_failed"
+                            | "startup_ready"
+                            | "startup_failure"
+                    )
+                )
+            })
+            .collect();
+        let names: Vec<&str> = events
+            .iter()
+            .map(|e| e["event"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["migration_started", "migration_finished", "startup_ready"]
+        );
+        assert_eq!(events[0]["from_version"], 1);
+        assert!(events[0]["to_version"].as_u64().unwrap() > 1);
+        assert_eq!(events[1]["from_version"], 1);
+        assert_eq!(events[1]["to_version"], events[0]["to_version"]);
     }
 
     fn open_and_wait_until_ready(state: &DesktopState) {

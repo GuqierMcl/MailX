@@ -255,7 +255,7 @@ needs_server = capabilities.supports_server_delete
 
 | 类别 | 对应 `BodyFailureCode` 数据库值 | 说明 |
 | --- | --- | --- |
-| 永久失败（不重试） | `tooLarge`、`corrupt`（Phase 2 新增） | 超出 `MAX_MESSAGE_BYTES` 或本地 `authoritative` 原文损坏 |
+| 永久失败（不重试） | `tooLarge`、`corrupt`（Phase 2 新增） | 超出 `MAX_MESSAGE_BYTES`（IMAP 在落入 `tooLarge` 前会先尝试 `BODYSTRUCTURE` 局部读取）或本地 `authoritative` 原文损坏 |
 | 代际失效（不重试） | `stale` | 旧代际行失效（MCP 仍映射 `NotFound`），不应在旧行上重试 |
 | 瞬时失败（可重试） | `network`、`authentication`、`providerPolicy`、`protocol`、`storage` | 联网或凭据/服务端恢复后允许按需重试 |
 
@@ -296,7 +296,7 @@ needs_server = capabilities.supports_server_delete
 7. **导入批处理、超限保护与可自救备份**：
    - **超限拒绝与先落盘顺序**：本地导入前先校验原始字节大小；超过 `MAX_MESSAGE_BYTES`（100 MiB）的单封邮件**整封拒绝**并计入 `import_batches.failed_count` 与诊断日志（源文件留存磁盘，绝不写入无正文的 `local_only` 行）。正常邮件严格遵循 **先写入并 fsync `BlobStore` -> MIME 渲染 -> 单 SQLite 事务插入 `messages`（`body_state = 'ready'`、`local_only`、`authoritative`）+ `message_bodies` + `message_parts` + `search_index`** 的崩溃安全顺序。
    - **附件与阅读兜底**：本机/导入邮件的附件读取直接走 `BlobStore` + `render::attachment_content`，永不触发网络拉取；导入解析、POP3 同步或附件解码异常遵循[阅读优先](reading-first.md)兜底并写入诊断日志。
-   - **批处理与备份往返**：`.eml` / `.mbox`（按 mboxrd 规范流式逐封读取）按 500–2000 封分批提交事务、批量刷新 FTS 与会话聚合；日期优先级 `Date` > mbox `From ` 行 > 文件 mtime > 导入时刻（统一转为 UTC 毫秒文本）。`.eml` 导出直读 `BlobStore` 原文保证 SHA-256 往返一致；整文件夹 mboxrd 导出随 Phase 3 一并落地，以 mboxrd 自身往返测试（含 `From ` / `>From ` 行无损还原）为准，不以 Thunderbird 历史 mbox 实现为参照。
+   - **批处理与备份往返**：`.eml` / `.mbox`（按 mboxrd 规范流式逐封读取）按 500–2000 封分批提交事务、批量刷新 FTS 与会话聚合；日期优先级 `Date` > mbox `From ` 行 > 文件 mtime > 导入时刻（统一转为 UTC 毫秒文本）。`.eml` 导出直读 `BlobStore` 原文保证 SHA-256 往返一致；整文件夹 mboxrd 导出随 Phase 3 一并落地，并已在 Phase 4B 扩展至远端文件夹导出（`folders_export_mbox`，缺正文 / 局部正文先经 `BodyManager` 补齐再流式写出）与整夹备份到本地容器（`folders_backup_to_local`，分批事务复制为 `local_only` + `authoritative` 并复用 `raw_sha256`），均以 mboxrd 自身往返测试（含 `From ` / `>From ` 行无损还原）为准，不以 Thunderbird 历史 mbox 实现为参照。
 
 ## 5. 后端能力矩阵（`BackendCapabilities`）
 

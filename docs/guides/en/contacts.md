@@ -1,33 +1,42 @@
 ---
 title: Contacts and address book
-description: Manage your local address book, correspondents, groups and vCard import/export, and use contact names while composing and reading.
+description: Manage your local address book, correspondents, groups, duplicate merging, signature suggestions, vCard/CSV import & export, and email context while reading.
 ---
 
 Your contacts live on this computer and work alongside your existing accounts and mail — no extra server connection is needed.
 
 ## Open Contacts
 
-Click **Contacts** at the top of the sidebar to open the address book workspace:
+Click **Contacts** at the top of the sidebar to open the resizable two-pane address book workspace:
 
-- The left column lists **All contacts**, **Starred**, **Correspondents** (collected automatically) and your custom **groups**;
-- The search box filters by name, notes, email, company and group;
-- The right column shows the selected contact's card, related rules, OpenPGP public key status, and the mail and attachments you have exchanged with them.
+- **List header**: click **Contacts ▾** to filter or manage custom **groups** (create, rename, delete, or compose to a group). On the right, use **Select** for batch actions, **More** to import or export vCard and CSV files, and **New contact**.
+- **Search and sorting**: filter by name (including Pinyin initials for Chinese names), notes, email, company, phone, or group (press `/` to focus search). Switch between **All contacts**, **Starred**, and **Correspondents**, and sort by **Name (A–Z)**, **Recent activity**, **Most frequent**, or **Company / domain**.
+- **Details pane**: the top profile card switches cleanly into edit mode in place (click **Edit** or press `E`) while keeping rules, organization peers, correspondence, and attachments visible below.
 
-## Saved contacts and correspondents
+## Saved contacts, correspondents and batch actions
 
-- **Saved contacts**: click **New contact** to add a name, one or more email addresses (with an optional label and primary address), company, title, phone, notes, star and groups. One email address can belong to only one contact.
-- **Correspondents** are collected automatically from mail already cached on this device and never become formal contacts until you save them. Your own addresses, `noreply`-style addresses, saved contacts and blocked senders are left out. Select one to **Save as contact**, **Show correspondence**, or **Don't suggest again**, which hides an address you often mistype from autocomplete and this list; hidden addresses can be restored from the bottom of the Correspondents view.
+- **Saved contacts**: click **New contact** to add a name, one or more email addresses (with Work/Personal/Other or custom labels and a primary address), company, title, phone, notes, star, and groups (you can also type a new group name right inside the group picker). Each email address belongs to at most one contact.
+- **Correspondents**: collected automatically from cached mail on this device without cluttering your saved address book. Your own addresses, `noreply`-style addresses, saved contacts, and blocked senders are excluded. Select one to **Save as contact**, **Show correspondence**, or **Don't suggest again**. Hidden addresses are tucked neatly at the bottom of the Correspondents list where you can restore them anytime.
+- **Multi-select and merging duplicates**: click **Select** or a contact's avatar (or `Cmd/Ctrl` / `Shift`-click) to add contacts to a group, export selected contacts, delete them, or **Merge contacts** into one (keeping all email addresses and groups). When viewing a contact with a likely duplicate, a quiet banner lets you review and merge in one step.
 
-## Groups and vCard
+## Signature suggestions and same-organization peers
 
-- **Groups** organize contacts and work as mailing lists: click **+** in the Groups section to create one and tick groups when editing a contact; hover a group row to rename, delete, or **Compose to group** directly. Typing a group's name in the composer expands it into its members at once (and hides groups whose members are already in your recipients).
-- Use the import and export buttons at the top right of the workspace to import vCard files (`.vcf`, versions 2.1 / 3.0 / 4.0) or export your contacts as vCard 4.0. Importing an address that already exists merges into that contact and fills in missing fields instead of creating a duplicate. Extended fields from external vCards that the app does not show are preserved and written back on export.
+- **Signature suggestions**: when a saved contact is missing a company, title, or phone number, MailX checks recent cached mail from that sender offline and offers a dismissible one-click suggestion to fill in the missing details. While editing a contact, if the built-in AI assistant is enabled, you can also manually click **Extract with AI from recent mail** to prefill the draft fields before saving.
+- **Same organization**: other saved contacts and frequent correspondents sharing the same company or work email domain (excluding public consumer domains such as Gmail, Outlook, iCloud, QQ, or 163) are grouped automatically in the contact details pane and the reading context panel.
 
-## Contact names in mail
+## Groups and import / export (vCard & CSV)
 
-- Addresses saved in your address book show your saved contact name in mail lists, the reading pane, conversation cards, **Now**, command-palette mail search, and composer suggestions, and the avatar initial follows that name too.
-- To prevent spoofing, the reading-pane header and contact card always keep the real email address visible. When the original header name differs from your local name, the card notes the **original name**, along with any saved company, title, and notes. Unsaved strangers never borrow a saved contact's name.
-- Click a sender address in the reading pane to open their contact card, where you can **Save as contact** or **Edit display name**. In a contact's details panel, you can copy any email address directly, click any row under **Correspondence** or **Attachments** to open that message, or choose **Show all** to browse bidirectional mail (including local Sent copies).
+- **Groups**: manage groups and start group drafts from the **Contacts ▾** menu in the list header, or type a group name directly in the composer to expand all members at once.
+- **Import and export**: open the **···** menu in the list header to import or export **vCard (`.vcf`)** and **CSV (`.csv`)** files (common English and Chinese column headers are recognized automatically). Re-importing an existing email merges and fills missing fields instead of creating duplicates; in multi-select mode you can also export only the selected contacts.
+
+## Related context while reading and cross-navigation
+
+- **Related context panel**: while reading any message, click the **Related context** icon in the reader toolbar (or press `I`) to open the side inspector (which floats automatically on narrower windows) anchored on the current message:
+  - **People in this message**: consolidates senders and recipients with local names, titles, companies, and personal notes, letting you save contacts or switch focus between participants;
+  - **Same-group discussions**: surfaces other recent messages shared by the same group of people;
+  - **Correspondence and recent shared files**: filter between All, From them, and Sent by you, and preview, open, or save shared attachments directly.
+  - Clicking a related message opens it right in the reader without losing your place in the mail list, with a **Back to anchor** button at the top of the panel to jump right back.
+- **Names and return navigation**: saved contact names appear across mail lists, headers, conversation cards, **Now**, and the command palette (`Cmd/Ctrl+K`) while keeping real email addresses visible to prevent spoofing. Opening correspondence from a contact's details shows a **← Contact: Name** back button in the mail list header to return directly to that contact card.
 
 ## Automatically adding new recipients
 
@@ -38,5 +47,5 @@ Under **Settings → Sending** you can turn on **Automatically add new recipient
 
 ## Rules, encryption and sync
 
-- The existing priority / category / grouping / mute / blocked per-sender rules are still keyed by email address and live under **Settings → Rules**; a contact's details also show the rules and whether an OpenPGP public key is saved for its addresses.
-- With the **Tags & sender rules** category of encrypted preferences sync enabled, your local contacts and groups sync in encrypted form to your other devices; correspondents are recomputed from each device's own cached mail and are not synced.
+- The **Rules & encryption** card inside each contact's details lets you toggle priority status, category override, notifications, sender grouping, and blocking in place, check OpenPGP public key status, and jump straight to encryption settings. Full per-sender rule lists remain under **Settings → Rules**.
+- With the **Tags & sender rules** category of encrypted preferences sync enabled, your local contacts, groups, and merge updates sync in encrypted form to your other devices; correspondents are recomputed from each device's own cached mail and are not synced.
