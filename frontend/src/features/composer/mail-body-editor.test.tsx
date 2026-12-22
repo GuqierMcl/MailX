@@ -787,4 +787,25 @@ describe('MailBodyEditor', () => {
     expect(body.querySelector('hr')?.style.borderTopColor).toBe('rgb(18, 52, 86)')
   })
 
+  it('selects a divider by clicking it and changes it in place from the dialog', async () => {
+    renderEditor('<p>Before</p><hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px"><p>After</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    fireEvent.mouseDown(body.querySelector('hr')!)
+    expect(editor.isActive('horizontalRule')).toBe(true)
+
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    expect(await screen.findByRole('radio', { name: '短分隔线' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('radio', { name: '浅蓝' })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(screen.getByRole('radio', { name: '整行分隔线' }))
+    fireEvent.change(screen.getByLabelText('自定义颜色'), { target: { value: '#000000' } })
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
+
+    // The existing line is updated rather than a second divider being added.
+    expect(body.querySelectorAll('hr')).toHaveLength(1)
+    expect(editor.getHTML()).toContain('data-rule-color="#000000"')
+    expect(editor.getHTML()).not.toContain('data-rule-width')
+  })
+
 })

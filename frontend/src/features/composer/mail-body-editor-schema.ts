@@ -99,7 +99,8 @@ const MailHorizontalRule = Node.create({
   parseMarkdown: (_token, helpers) => helpers.createNode('horizontalRule'),
   renderMarkdown: () => '---',
   addNodeView() {
-    return ({ node }) => {
+    const editor = this.editor
+    return ({ node, getPos }) => {
       // The packaged app's CSP blocks a `style` attribute written through markup,
       // so the line's own length and colour are applied through the CSSOM instead.
       const dom = document.createElement('hr')
@@ -112,6 +113,16 @@ const MailHorizontalRule = Node.create({
         dom.style.marginRight = current.attrs.width && current.attrs.align === 'center' ? 'auto' : ''
       }
       paint()
+      // Clicking the line selects the rule itself, so the divider dialog can change it in place.
+      const selectRule = (event: MouseEvent) => {
+        if (event.button !== 0 || !editor.isEditable) return
+        const pos = typeof getPos === 'function' ? getPos() : undefined
+        if (typeof pos !== 'number') return
+        event.preventDefault()
+        event.stopPropagation()
+        editor.chain().focus().setNodeSelection(pos).run()
+      }
+      dom.addEventListener('mousedown', selectRule)
       return {
         dom,
         update(next) {
@@ -123,6 +134,7 @@ const MailHorizontalRule = Node.create({
         selectNode() { dom.classList.add('ProseMirror-selectednode') },
         deselectNode() { dom.classList.remove('ProseMirror-selectednode') },
         ignoreMutation: () => true,
+        destroy() { dom.removeEventListener('mousedown', selectRule) },
       }
     }
   },

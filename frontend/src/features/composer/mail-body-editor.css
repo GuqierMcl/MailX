@@ -99,7 +99,7 @@
 .mail-body-content ol { list-style-type: decimal; }
 .mail-body-content blockquote { margin: 0 0 0 0.8ex; padding-left: 1ex; border-left: 1px solid var(--muted-foreground); }
 .mail-body-content hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
-.mail-body-content hr.ProseMirror-selectednode { border-top-color: var(--primary); }
+.mail-body-content hr.ProseMirror-selectednode { border-top-color: var(--primary); outline: 2px solid var(--ring); outline-offset: 3px; border-radius: 2px; }
 .mail-body-content code {
   font-family: 'SF Mono', Menlo, Consolas, 'Courier New', monospace;
   font-size: 0.9em;
