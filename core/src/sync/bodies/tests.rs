@@ -3401,3 +3401,679 @@ async fn restart_cancels_a_warm_up_and_nothing_is_parked_afterwards() {
         .unwrap();
     assert_eq!(parked(&fixture), (false, false));
 }
+
+async fn reusable_snapshot_session(
+    events: mpsc::UnboundedSender<String>,
+    initial_visible_max: u32,
+    visible_max_by_examine: Vec<u32>,
+) -> (imap::Session, JoinHandle<()>) {
+    let (client, server) = tokio::io::duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server
+            .get_mut()
+            .write_all(b"* OK synthetic\r\n")
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "LOGIN \"fixture\" \"synthetic-password\"").await;
+        server
+            .get_mut()
+            .write_all(format!("{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "CAPABILITY").await;
+        server
+            .get_mut()
+            .write_all(format!("* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut visible_max = initial_visible_max;
+        let mut examines = 0usize;
+        while let Ok(command) = read_command(&mut server).await {
+            let Some((tag, value)) = command.trim_end().split_once(' ') else {
+                break;
+            };
+            if value == "NOOP" {
+                let _ = events.send("NOOP".into());
+                server
+                    .get_mut()
+                    .write_all(format!("{tag} OK\r\n").as_bytes())
+                    .await
+                    .unwrap();
+            } else if value == "EXAMINE \"INBOX\"" {
+                if !visible_max_by_examine.is_empty() {
+                    visible_max =
+                        visible_max_by_examine[examines.min(visible_max_by_examine.len() - 1)];
+                }
+                examines += 1;
+                let _ = events.send("EXAMINE".into());
+                server
+                    .get_mut()
+                    .write_all(
+                        format!("* OK [UIDVALIDITY 7]\r\n{tag} OK [READ-ONLY]\r\n").as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            } else if let Some(rest) = value.strip_prefix("UID FETCH ") {
+                let uid: u32 = rest
+                    .split_ascii_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let _ = events.send(format!("FETCH {uid}"));
+                if uid <= visible_max {
+                    let mut reply =
+                        format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", RAW.len()).into_bytes();
+                    reply.extend_from_slice(RAW);
+                    reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+                    server.get_mut().write_all(&reply).await.unwrap();
+                } else {
+                    server
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            } else {
+                break;
+            }
+        }
+    });
+    let login = ImapLogin {
+        host: "imap.example.test".into(),
+        port: 993,
+        tls: crate::accounts::types::TlsMode::Implicit,
+        username: "fixture".into(),
+        credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+            "synthetic-password".into(),
+        )),
+        trusted_certificate: None,
+    };
+    let session = imap::test_body_session(Box::new(client), &login)
+        .await
+        .unwrap();
+    (session, server)
+}
+
+#[tokio::test]
+async fn reused_selected_session_reexamines_before_marking_newly_arrived_uid_stale() {
+    let mut fixture = fixture(&[None, None]);
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_snapshot_session(events, 0, vec![1, 2]).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 1"));
+
+    // UID 2 arrived after the parked session's initial EXAMINE snapshot.
+    // The first UID FETCH returns empty, triggering a re-EXAMINE and retry.
+    let second = fetch(&fixture, 1);
+    let result = finished(second).await.unwrap();
+    assert_ready(&result);
+    assert_eq!(result.body_failure, None);
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 2"));
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 2"));
+    assert!(
+        timeout(Duration::from_millis(25), observed.recv())
+            .await
+            .is_err()
+    );
+    assert!(fixture.connections.try_recv().is_err());
+
+    let body_events: Vec<_> = fixture
+        .diagnostics
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            crate::diagnostics::DiagnosticEvent::BodyFetch {
+                outcome,
+                attempts,
+                session_reused,
+                ..
+            } => Some((*outcome, *attempts, *session_reused)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        body_events,
+        [
+            (BodyFetchOutcome::Downloaded, 1, false),
+            (BodyFetchOutcome::Downloaded, 2, true),
+        ]
+    );
+    assert!(
+        fixture
+            .manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .idle_sessions
+            .get(&fixture.account.id)
+            .is_some_and(|idle| idle.session.is_body_reusable())
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn reused_selected_session_marks_genuinely_missing_uid_stale_after_reexamine() {
+    let mut fixture = fixture(&[None, None]);
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_snapshot_session(events, 0, vec![1, 1]).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 1"));
+
+    // UID 2 is still absent even after a fresh EXAMINE, so stale is authoritative.
+    let second = fetch(&fixture, 1);
+    let result = finished(second).await.unwrap();
+    assert_eq!(result.summary.body_state, BodyState::Failed);
+    assert_eq!(result.body_failure, Some(BodyFailureCode::Stale));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 2"));
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 2"));
+    assert!(
+        timeout(Duration::from_millis(25), observed.recv())
+            .await
+            .is_err()
+    );
+    assert!(fixture.connections.try_recv().is_err());
+    let body_events: Vec<_> = fixture
+        .diagnostics
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            crate::diagnostics::DiagnosticEvent::BodyFetch {
+                outcome,
+                attempts,
+                session_reused,
+                ..
+            } => Some((*outcome, *attempts, *session_reused)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        body_events,
+        [
+            (BodyFetchOutcome::Downloaded, 1, false),
+            (BodyFetchOutcome::Stale, 2, true),
+        ]
+    );
+    assert!(
+        fixture
+            .manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .idle_sessions
+            .get(&fixture.account.id)
+            .is_some_and(|idle| idle.session.is_body_reusable())
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn neighbor_prefetch_reexamines_warm_session_without_poisoning_new_uid_stale() {
+    let mut fixture = fixture(&[Some(RAW.len() as u32); 2]);
+    {
+        let db =
+            rusqlite::Connection::open(fixture._directory.path().join("mailx.sqlite3")).unwrap();
+        for (idx, id) in fixture.messages.iter().enumerate() {
+            db.execute(
+                "UPDATE messages SET received_at = ?1 WHERE id = ?2",
+                rusqlite::params![format!("2026-10-19T00:0{idx}:00.000Z"), id],
+            )
+            .unwrap();
+        }
+    }
+    fixture
+        .manager
+        .set_offline_window(OfflineWindow::Days30, 1)
+        .unwrap();
+
+    // Park a warm session whose EXAMINE snapshot only knows UID 1, while
+    // re-EXAMINE exposes newly arrived neighbor UID 2.
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_snapshot_session(events, 1, vec![2]).await;
+    fixture
+        .manager
+        .shared
+        .flights
+        .lock()
+        .unwrap()
+        .idle_sessions
+        .insert(
+            fixture.account.id.clone(),
+            IdleBodySession {
+                mailbox_source_id: fixture.account.mailbox_source_id.clone(),
+                account_revision: fixture.account.revision,
+                selected: Some(("INBOX".into(), 7)),
+                last_used: Instant::now(),
+                last_alive: Instant::now(),
+                session,
+            },
+        );
+
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel();
+    fixture
+        .manager
+        .prefetch_neighbors(fixture.messages[0].clone(), move |ids| {
+            let _ = done_tx.send(ids);
+        });
+
+    let cached_ids = timeout(Duration::from_secs(3), done_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached_ids, vec![fixture.messages[1].clone()]);
+    assert_eq!(state(&fixture, 1), BodyState::Ready);
+    let stored = fixture
+        .service
+        .lock()
+        .unwrap()
+        .get_email(&fixture.messages[1])
+        .unwrap();
+    assert_eq!(stored.body_failure, None);
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 2"));
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 2"));
+    assert!(fixture.connections.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn reused_selected_session_reexamines_oversize_partial_body_without_false_too_large() {
+    const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+    const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <oversize-reexamine@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+    let structure = format!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 14 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+    );
+    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
+    let mut fixture = fixture(&[None, Some(oversize)]);
+
+    let (client, server_stream) = tokio::io::duplex(32 * 1024);
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let structure_for_server = structure.clone();
+    let server = tokio::spawn(async move {
+        let mut server = BufReader::new(server_stream);
+        server
+            .get_mut()
+            .write_all(b"* OK synthetic\r\n")
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "LOGIN \"fixture\" \"synthetic-password\"").await;
+        server
+            .get_mut()
+            .write_all(format!("{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "CAPABILITY").await;
+        server
+            .get_mut()
+            .write_all(format!("* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut visible_max = 0u32;
+        let mut examines = 0usize;
+        while let Ok(command) = read_command(&mut server).await {
+            let Some((tag, value)) = command.trim_end().split_once(' ') else {
+                break;
+            };
+            if value == "EXAMINE \"INBOX\"" {
+                examines += 1;
+                visible_max = if examines == 1 { 1 } else { 2 };
+                let _ = events.send("EXAMINE".into());
+                server
+                    .get_mut()
+                    .write_all(
+                        format!("* OK [UIDVALIDITY 7]\r\n{tag} OK [READ-ONLY]\r\n").as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            } else if let Some(rest) = value.strip_prefix("UID FETCH ") {
+                let mut parts = rest.splitn(2, ' ');
+                let uid: u32 = parts.next().unwrap().parse().unwrap();
+                let attrs = parts.next().unwrap_or("");
+                let _ = events.send(format!("FETCH {uid} {attrs}"));
+                if uid > visible_max {
+                    server
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                } else if attrs == "(UID BODYSTRUCTURE)" {
+                    server
+                        .get_mut()
+                        .write_all(
+                            format!(
+                                "* 2 FETCH (UID {uid} BODYSTRUCTURE {structure_for_server})\r\n{tag} OK\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                } else if attrs == "(UID BODY.PEEK[HEADER] BODY.PEEK[1])" {
+                    let mut reply =
+                        format!("* 2 FETCH (UID {uid} BODY[HEADER] {{{}}}\r\n", HEADER.len())
+                            .into_bytes();
+                    reply.extend_from_slice(HEADER);
+                    reply.extend_from_slice(
+                        format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+                    );
+                    server.get_mut().write_all(&reply).await.unwrap();
+                } else {
+                    let mut reply =
+                        format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", RAW.len()).into_bytes();
+                    reply.extend_from_slice(RAW);
+                    reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+                    server.get_mut().write_all(&reply).await.unwrap();
+                }
+            } else {
+                break;
+            }
+        }
+    });
+    let login = ImapLogin {
+        host: "imap.example.test".into(),
+        port: 993,
+        tls: crate::accounts::types::TlsMode::Implicit,
+        username: "fixture".into(),
+        credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+            "synthetic-password".into(),
+        )),
+        trusted_certificate: None,
+    };
+    let session = imap::test_body_session(Box::new(client), &login)
+        .await
+        .unwrap();
+
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(
+        observed.recv().await.as_deref(),
+        Some("FETCH 1 (UID BODY.PEEK[])")
+    );
+
+    // Oversize UID 2 arrived after snapshot 1: BODYSTRUCTURE returns empty OK,
+    // which must trigger re-EXAMINE instead of falling through to BODY.PEEK[]
+    // and permanently failing with BodyFailureCode::TooLarge.
+    let second = fetch(&fixture, 1);
+    let detail = finished(second).await.unwrap();
+    assert_ready(&detail);
+    assert_eq!(detail.body_failure, None);
+    assert_eq!(
+        observed.recv().await.as_deref(),
+        Some("FETCH 2 (UID BODYSTRUCTURE)")
+    );
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(
+        observed.recv().await.as_deref(),
+        Some("FETCH 2 (UID BODYSTRUCTURE)")
+    );
+    assert_eq!(
+        observed.recv().await.as_deref(),
+        Some("FETCH 2 (UID BODY.PEEK[HEADER] BODY.PEEK[1])")
+    );
+    assert!(fixture.connections.try_recv().is_err());
+    let service = fixture.service.lock().unwrap();
+    let identity = service.body_identity(&fixture.messages[1]).unwrap();
+    assert!(service.body_is_partial(&identity).unwrap());
+    server.abort();
+}
+
+#[tokio::test]
+async fn reused_selected_session_reexamine_uidvalidity_mismatch_marks_stale_without_second_fetch() {
+    let mut fixture = fixture(&[None, None]);
+    let (client, server_stream) = tokio::io::duplex(16 * 1024);
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let mut server = BufReader::new(server_stream);
+        server
+            .get_mut()
+            .write_all(b"* OK synthetic\r\n")
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "LOGIN \"fixture\" \"synthetic-password\"").await;
+        server
+            .get_mut()
+            .write_all(format!("{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "CAPABILITY").await;
+        server
+            .get_mut()
+            .write_all(format!("* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut examines = 0usize;
+        while let Ok(command) = read_command(&mut server).await {
+            let Some((tag, value)) = command.trim_end().split_once(' ') else {
+                break;
+            };
+            if value == "EXAMINE \"INBOX\"" {
+                examines += 1;
+                let validity = if examines == 1 { 7 } else { 8 };
+                let _ = events.send("EXAMINE".into());
+                server
+                    .get_mut()
+                    .write_all(
+                        format!("* OK [UIDVALIDITY {validity}]\r\n{tag} OK [READ-ONLY]\r\n")
+                            .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            } else if let Some(rest) = value.strip_prefix("UID FETCH ") {
+                let uid: u32 = rest
+                    .split_ascii_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let _ = events.send(format!("FETCH {uid}"));
+                if uid == 1 {
+                    let mut reply =
+                        format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", RAW.len()).into_bytes();
+                    reply.extend_from_slice(RAW);
+                    reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+                    server.get_mut().write_all(&reply).await.unwrap();
+                } else {
+                    server
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            } else {
+                break;
+            }
+        }
+    });
+    let login = ImapLogin {
+        host: "imap.example.test".into(),
+        port: 993,
+        tls: crate::accounts::types::TlsMode::Implicit,
+        username: "fixture".into(),
+        credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+            "synthetic-password".into(),
+        )),
+        trusted_certificate: None,
+    };
+    let session = imap::test_body_session(Box::new(client), &login)
+        .await
+        .unwrap();
+
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 1"));
+
+    let second = fetch(&fixture, 1);
+    let result = finished(second).await.unwrap();
+    assert_eq!(result.summary.body_state, BodyState::Failed);
+    assert_eq!(result.body_failure, Some(BodyFailureCode::Stale));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 2"));
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert!(
+        timeout(Duration::from_millis(25), observed.recv())
+            .await
+            .is_err()
+    );
+    assert!(fixture.connections.try_recv().is_err());
+    assert!(
+        fixture
+            .manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .idle_sessions
+            .get(&fixture.account.id)
+            .is_some_and(|idle| idle.selected.as_ref() == Some(&("INBOX".to_string(), 8)))
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn reused_selected_session_reexamine_disconnect_falls_back_to_fresh_connection() {
+    let mut fixture = fixture(&[None, None]);
+    let (client, server_stream) = tokio::io::duplex(16 * 1024);
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let mut server = BufReader::new(server_stream);
+        server
+            .get_mut()
+            .write_all(b"* OK synthetic\r\n")
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "LOGIN \"fixture\" \"synthetic-password\"").await;
+        server
+            .get_mut()
+            .write_all(format!("{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let tag = tagged_command(&mut server, "CAPABILITY").await;
+        server
+            .get_mut()
+            .write_all(format!("* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut examines = 0usize;
+        while let Ok(command) = read_command(&mut server).await {
+            let Some((tag, value)) = command.trim_end().split_once(' ') else {
+                break;
+            };
+            if value == "EXAMINE \"INBOX\"" {
+                examines += 1;
+                let _ = events.send("EXAMINE".into());
+                if examines == 1 {
+                    server
+                        .get_mut()
+                        .write_all(
+                            format!("* OK [UIDVALIDITY 7]\r\n{tag} OK [READ-ONLY]\r\n").as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                } else {
+                    // Simulate socket closing during re-EXAMINE.
+                    break;
+                }
+            } else if let Some(rest) = value.strip_prefix("UID FETCH ") {
+                let uid: u32 = rest
+                    .split_ascii_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let _ = events.send(format!("FETCH {uid}"));
+                if uid == 1 {
+                    let mut reply =
+                        format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", RAW.len()).into_bytes();
+                    reply.extend_from_slice(RAW);
+                    reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+                    server.get_mut().write_all(&reply).await.unwrap();
+                } else {
+                    server
+                        .get_mut()
+                        .write_all(format!("{tag} OK\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            } else {
+                break;
+            }
+        }
+    });
+    let login = ImapLogin {
+        host: "imap.example.test".into(),
+        port: 993,
+        tls: crate::accounts::types::TlsMode::Implicit,
+        username: "fixture".into(),
+        credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+            "synthetic-password".into(),
+        )),
+        trusted_certificate: None,
+    };
+    let first_session = imap::test_body_session(Box::new(client), &login)
+        .await
+        .unwrap();
+
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    assert!(request.send(Ok(first_session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 1"));
+
+    // UID 2 fails during re-EXAMINE on the parked socket and must transparently
+    // fall back to a fresh connection and succeed.
+    let second = fetch(&fixture, 1);
+    let fresh_request = connection(&mut fixture).await;
+    let (fresh_session, release, fresh_peer) = session(2, 7, RAW).await;
+    assert!(fresh_request.send(Ok(fresh_session)).is_ok());
+    release.send(()).unwrap();
+    let result = finished(second).await.unwrap();
+    assert_ready(&result);
+    assert_eq!(result.body_failure, None);
+    fresh_peer.await.unwrap();
+    server.await.unwrap();
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 2"));
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+
+    let body_events: Vec<_> = fixture
+        .diagnostics
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            crate::diagnostics::DiagnosticEvent::BodyFetch {
+                outcome,
+                attempts,
+                session_reused,
+                ..
+            } => Some((*outcome, *attempts, *session_reused)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        body_events,
+        [
+            (BodyFetchOutcome::Downloaded, 1, false),
+            (BodyFetchOutcome::Downloaded, 3, false),
+        ]
+    );
+}
