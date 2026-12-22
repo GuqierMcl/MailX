@@ -1,4 +1,5 @@
 import { CLASSIC_AMBIENT_GROUP, CLASSIC_AMBIENT_SCENES } from './themes/classic'
+import { GLOW_AMBIENT_GROUP, GLOW_AMBIENT_SCENES } from './themes/glow'
 import { SEASONAL_AMBIENT_GROUP, SEASONAL_AMBIENT_SCENES } from './themes/seasonal'
 import type { AmbientGroupDefinition, AmbientSceneDefinition } from './types'
 
@@ -11,11 +12,13 @@ import type { AmbientGroupDefinition, AmbientSceneDefinition } from './types'
 export const AMBIENT_GROUPS: readonly AmbientGroupDefinition[] = [
   CLASSIC_AMBIENT_GROUP,
   SEASONAL_AMBIENT_GROUP,
+  GLOW_AMBIENT_GROUP,
 ]
 
 export const AMBIENT_SCENES: readonly AmbientSceneDefinition[] = [
   ...CLASSIC_AMBIENT_SCENES,
   ...SEASONAL_AMBIENT_SCENES,
+  ...GLOW_AMBIENT_SCENES,
 ]
 
 export const DEFAULT_AMBIENT_SCENE_ID = 'auto'

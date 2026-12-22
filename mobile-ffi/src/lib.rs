@@ -1176,4 +1176,160 @@ mod tests {
             (SECRET_STATUS_FAILED, None)
         );
     }
+
+    #[test]
+    fn attachments_add_files_attaches_sandboxed_file_and_blocks_internal_data_dir() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("mailx-data");
+        let picked_dir = root.path().join("picked");
+        fs::create_dir_all(&picked_dir).unwrap();
+        assert_eq!(call_init(&data_dir)["ok"], true);
+
+        let created_account = call_invoke(
+            "accounts_create",
+            Some(sample_imap_account_payload(closed_port())),
+        );
+        assert_eq!(
+            created_account["ok"], true,
+            "accounts_create failed: {created_account}"
+        );
+        let account_id = created_account["data"]["id"].as_str().unwrap().to_owned();
+
+        let created_draft = call_invoke(
+            "drafts_create",
+            Some(json!({
+                "request": {
+                    "accountId": account_id,
+                    "to": [],
+                    "cc": [],
+                    "bcc": [],
+                    "subject": "Mobile attachment test",
+                    "bodyHtml": "<p>Hello</p>",
+                    "clientMutationId": Uuid::new_v4().to_string(),
+                }
+            })),
+        );
+        assert_eq!(
+            created_draft["ok"], true,
+            "drafts_create failed: {created_draft}"
+        );
+        let draft_id = created_draft["data"]["id"].as_str().unwrap().to_owned();
+        let revision = created_draft["data"]["revision"].as_u64().unwrap();
+
+        // 1) Valid file passed as percent-encoded file:// URI with explicit display filename override.
+        let sample_file = picked_dir.join("cached uuid 01.bin");
+        fs::write(&sample_file, b"hello mobile compose attachment").unwrap();
+        let sample_slash = sample_file.to_string_lossy().replace('\\', "/");
+        let encoded_uri = format!(
+            "file://{}{}",
+            if sample_slash.starts_with('/') {
+                ""
+            } else {
+                "/"
+            },
+            sample_slash.replace(' ', "%20")
+        );
+
+        let attached = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": revision,
+                "files": [
+                    {
+                        "path": encoded_uri,
+                        "fileName": "季度 报告.txt"
+                    }
+                ]
+            })),
+        );
+        assert_eq!(
+            attached["ok"], true,
+            "attachments_add_files failed: {attached}"
+        );
+        let rev_after_add = attached["data"]["revision"].as_u64().unwrap();
+        assert!(rev_after_add > revision);
+        let attachments = attached["data"]["attachments"].as_array().unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0]["fileName"], "季度 报告.txt");
+        let attachment_id = attachments[0]["id"].as_str().unwrap().to_owned();
+
+        // 2) Reject internal data_dir files such as mailx.sqlite3.
+        let db_path = data_dir.join("mailx.sqlite3");
+        let blocked_db = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": db_path.to_string_lossy() }]
+            })),
+        );
+        assert_eq!(blocked_db["ok"], false);
+        assert_eq!(blocked_db["error"]["code"], "validation");
+
+        // 3) Reject directories, content:// URIs, and missing files.
+        let blocked_dir = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": picked_dir.to_string_lossy() }]
+            })),
+        );
+        assert_eq!(blocked_dir["ok"], false);
+        assert_eq!(blocked_dir["error"]["code"], "validation");
+
+        let blocked_scheme = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": "content://com.android.providers/document/1" }]
+            })),
+        );
+        assert_eq!(blocked_scheme["ok"], false);
+        assert_eq!(blocked_scheme["error"]["code"], "validation");
+
+        let blocked_encoded_authority = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": "file://%2Ftmp%2Fescape.txt" }]
+            })),
+        );
+        assert_eq!(blocked_encoded_authority["ok"], false);
+        assert_eq!(blocked_encoded_authority["error"]["code"], "validation");
+
+        let missing_file = call_invoke(
+            "attachments_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": picked_dir.join("missing.pdf").to_string_lossy() }]
+            })),
+        );
+        assert_eq!(missing_file["ok"], false);
+        assert_eq!(missing_file["error"]["code"], "storageUnavailable");
+
+        // 4) Remove attachment cleanly via shared host-rpc command.
+        let removed = call_invoke(
+            "attachments_remove",
+            Some(json!({
+                "request": {
+                    "draftId": draft_id,
+                    "attachmentId": attachment_id,
+                    "expectedRevision": rev_after_add
+                }
+            })),
+        );
+        assert_eq!(removed["ok"], true, "attachments_remove failed: {removed}");
+        assert_eq!(removed["data"]["attachments"].as_array().unwrap().len(), 0);
+
+        let _ = take_json(mailx_shutdown());
+    }
 }

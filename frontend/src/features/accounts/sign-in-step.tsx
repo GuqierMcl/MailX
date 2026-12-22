@@ -37,6 +37,14 @@ type Phase =
   | { kind: 'needsMailbox'; sessionId: string; refusedSuggestion: boolean }
   | { kind: 'checking'; sessionId: string; refusedSuggestion: boolean }
 
+const OAUTH_ROUTE_ERROR_CODES = new Set<string>([
+  'oauthMailboxNetwork',
+  'oauthMailboxProxy',
+  'oauthMailboxTls',
+  'oauthMailboxTimeout',
+  'oauthProxy',
+])
+
 function openVerificationUrl(rawUrl: string): void {
   try {
     const parsed = new URL(rawUrl)
@@ -107,6 +115,7 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
     onBusyChange(false)
     setPhase({ kind: 'idle' })
     setError(failure)
+    if (OAUTH_ROUTE_ERROR_CODES.has(failure.code)) setAdvanced(true)
     if (failure.field) requestAnimationFrame(() => document.getElementById(failure.field!)?.focus())
   }
 
@@ -168,12 +177,16 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
       if (!alive.current) return
       const failure = clientFailure(cause)
       onBusyChange(false)
-      // A refused address can be fixed and tried again; anything else ended the session.
+      // A refused address can be fixed and tried again; anything else leaves
+      // `needsMailbox`, so drop the live backend session before returning to idle.
       if (failure.code === 'oauthMailboxRefused') {
         setError(failure)
         setPhase({ kind: 'needsMailbox', sessionId, refusedSuggestion })
         requestAnimationFrame(() => document.getElementById('emailAddress')?.focus())
-      } else fail(cause)
+      } else {
+        abandon()
+        fail(cause)
+      }
     }
   }
 

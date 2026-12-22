@@ -170,6 +170,25 @@
     "indentListShortcut": "增加缩进（Tab）",
     "outdentListShortcut": "减少缩进（Shift+Tab）"
   },
+  "table": {
+    "insert": "插入表格",
+    "insertDimensions": "插入 {{rows}} × {{cols}} 表格",
+    "menu": "表格操作",
+    "rowActions": "行操作",
+    "columnActions": "列操作",
+    "addRowBefore": "在上方插入行",
+    "addRowAfter": "在下方插入行",
+    "addColBefore": "在左侧插入列",
+    "addColAfter": "在右侧插入列",
+    "mergeCells": "合并单元格",
+    "splitCell": "拆分单元格",
+    "toggleHeaderRow": "切换表头行",
+    "toggleHeaderCol": "切换表头列",
+    "cellBackground": "单元格底色",
+    "deleteRow": "删除当前行",
+    "deleteCol": "删除当前列",
+    "deleteTable": "删除表格"
+  },
   "font": {
     "sans": "无衬线",
     "serif": "衬线（宋体）",
@@ -203,7 +222,30 @@
     "noOutboxDescription": "正在发送、定时发送、发送失败或需要确认的邮件会出现在这里。",
     "scheduledAt": "定时 · {{date}}",
     "noRecipients": "（无收件人）",
-    "noSubject": "（无主题）"
+    "noSubject": "（无主题）",
+    "selectionActions": "所选草稿的操作",
+    "outboxSelectionActions": "所选发件箱邮件的操作",
+    "draftSelectionSummary_other": "已选择 {{count}} 份草稿",
+    "outboxSelectionSummary_other": "已选择 {{count}} 封发件箱邮件",
+    "deleteDraftsTitle_other": "删除 {{count}} 份草稿？",
+    "deleteDraftsDescription": "选中的草稿会从这台电脑上删除，无法恢复。",
+    "deleteDraftsFailed_other": "有 {{count}} 份草稿未能删除",
+    "batchCancelQueued": "取消发送",
+    "batchCancelQueuedHint": "只有排队中或定时发送的邮件可以取消发送",
+    "batchCanceled_other": "已取消 {{count}} 封邮件的发送，并退回草稿",
+    "batchCanceledPartial_other": "已取消 {{count}} 封，另有 {{skipped}} 封不处于可取消状态",
+    "batchCancelFailed_other": "有 {{count}} 封邮件未能取消发送",
+    "batchSendOrRetry": "立即发送 / 重试",
+    "batchSendOrRetryHint": "只有定时发送或等待重试的邮件可以立即发送",
+    "batchSentNow_other": "已触发立即发送 {{count}} 封邮件",
+    "batchSentNowPartial_other": "已触发 {{count}} 封，另有 {{skipped}} 封不处于可立即发送状态",
+    "batchSendOrRetryFailed_other": "有 {{count}} 封邮件未能触发发送",
+    "deleteOutboxTitle_other": "删除 {{count}} 封未发送邮件？",
+    "deleteOutboxDescription": "选中的待发送或失败邮件及其草稿会从这台电脑上永久删除，无法恢复。",
+    "deleteOutboxDescriptionPartial_other": "将永久删除 {{count}} 封待发送或失败邮件及其草稿，无法恢复；另有 {{skipped}} 封正在发送、状态未知或已发出的邮件会保持保留。",
+    "deleteOutboxProtectedHint": "正在发送、状态未知或已发出的邮件不能直接删除",
+    "deleteOutboxFailed_other": "有 {{count}} 封邮件未能删除",
+    "deleteOutboxPartial_other": "已删除 {{count}} 封，另有 {{skipped}} 封保持保留"
   },
   "detail": {
     "actions": "操作",
@@ -422,7 +464,8 @@
     "nameRequired": "请输入模板名称。",
     "replaceDescriptionWithFiles": "套用“{{name}}”会替换你写的正文和模板带来的附件，签名和引用的原文不变。",
     "clearDescriptionWithFiles": "你写的正文和模板带来的附件会被清除，签名和引用的原文不变。",
-    "includeAttachments_other": "包括附件（{{count}} 个）"
+    "includeAttachments_other": "包括附件（{{count}} 个）",
+    "includeRecipients_other": "包括收件人、抄送与密送（{{count}} 人）"
   },
   "ai": {
     "button": "AI 写作",

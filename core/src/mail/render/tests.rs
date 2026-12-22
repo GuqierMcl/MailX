@@ -979,6 +979,10 @@ fn cached_image_layout_matches_protocol_slots_and_classifies_visible_content() {
         slots.iter().map(|s| s.url.as_str()).collect::<Vec<_>>()
     );
     assert_eq!(slots[0].url, slots[1].url);
+    assert!(!slots[0].hidden_tracking);
+    assert!(!slots[7].hidden_tracking);
+    assert!(!slots[8].hidden_tracking);
+    assert!(!slots[9].hidden_tracking);
     assert_eq!(
         slots.iter().map(|s| s.role).collect::<Vec<_>>(),
         [
@@ -986,6 +990,17 @@ fn cached_image_layout_matches_protocol_slots_and_classifies_visible_content() {
             Important, Decorative
         ]
     );
+}
+
+#[test]
+fn tiny_hidden_remote_images_are_marked_as_tracking_pixels() {
+    let hidden_pixel = html::sanitize(
+        r#"<img src="https://example.com/pixel" width="1" height="1" style="display:none">"#,
+    )
+    .html;
+    let slots = remote_image_slots(&hidden_pixel);
+    assert_eq!(slots.len(), 1);
+    assert!(slots[0].hidden_tracking);
 }
 
 #[test]
@@ -1690,4 +1705,189 @@ fn bind_stamps_blocked_remote_and_inline_data_image_indices_and_strips_forged_at
     let rgba = decode_rgba(&decoded_inline).expect("decode RGBA");
     assert_eq!((rgba.width, rgba.height), (1, 1));
     assert_eq!(rgba.rgba.len(), 4);
+}
+
+#[test]
+fn deferred_attachment_exposes_the_section_and_the_headers_its_fetch_needs() {
+    const PARTIAL: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <stub@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n--outer\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: 8BIT\r\n\r\nsynthetic body\r\n--outer\r\nContent-Type: application/pdf; name=\"big.pdf\"\r\nContent-Disposition: attachment; filename=\"big.pdf\"\r\nContent-Transfer-Encoding: BASE64\r\nX-MailX-Deferred-Attachment: 12\r\nX-MailX-Section: 2\r\n\r\n\r\n--outer--\r\n";
+    let rendered = render_stored(PARTIAL, "stub-message", true).unwrap();
+    let pdf = rendered
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("big.pdf"))
+        .expect("deferred attachment is listed");
+    let deferred = deferred_attachment(PARTIAL, pdf.part_index).expect("deferred stub");
+    assert_eq!(deferred.section, "2");
+    assert_eq!(deferred.size, Some(12));
+    let decoded = decode_deferred_attachment(&deferred, b"UERGIGRhdGE=").unwrap();
+    assert_eq!(decoded, b"PDF data");
+
+    // The text body and a complete (non-deferred) attachment carry no section.
+    assert!(deferred_attachment(PARTIAL, 0).is_none());
+    assert!(deferred_attachment(PARTIAL, 1).is_none());
+    let complete_raw = String::from_utf8(PARTIAL.to_vec()).unwrap().replace(
+        "X-MailX-Deferred-Attachment: 12\r\nX-MailX-Section: 2\r\n\r\n\r\n",
+        "\r\nUERGIGRhdGE=\r\n",
+    );
+    let complete = render_stored(complete_raw.as_bytes(), "complete", true).unwrap();
+    let pdf = complete
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("big.pdf"))
+        .unwrap();
+    assert!(deferred_attachment(complete_raw.as_bytes(), pdf.part_index).is_none());
+}
+
+#[test]
+fn deferred_section_decoder_streams_base64_across_chunk_boundaries() {
+    const PARTIAL: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <stub@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n--outer\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: 8BIT\r\n\r\nsynthetic body\r\n--outer\r\nContent-Type: application/pdf; name=\"big.pdf\"\r\nContent-Disposition: attachment; filename=\"big.pdf\"\r\nContent-Transfer-Encoding: BASE64\r\nX-MailX-Deferred-Attachment: 12\r\nX-MailX-Section: 2\r\n\r\n\r\n--outer--\r\n";
+    let rendered = render_stored(PARTIAL, "stub-message", true).unwrap();
+    let pdf = rendered
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("big.pdf"))
+        .unwrap();
+    let deferred = deferred_attachment(PARTIAL, pdf.part_index).unwrap();
+    assert_eq!(deferred.encoding.as_deref(), Some("base64"));
+    assert!(!deferred.is_text);
+    let mut decoder = DeferredSectionDecoder::for_deferred(&deferred).expect("base64 streams");
+    let mut out = Vec::new();
+    for chunk in b"UERGIGRhdGE=".chunks(3) {
+        decoder
+            .push(chunk, &mut |bytes| {
+                out.extend_from_slice(bytes);
+                Ok(())
+            })
+            .unwrap();
+    }
+    decoder
+        .finish(&mut |bytes| {
+            out.extend_from_slice(bytes);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out, b"PDF data");
+
+    // A text part keeps the buffered path for its charset conversion.
+    let text = DeferredAttachment {
+        section: "1".into(),
+        size: None,
+        headers: Vec::new(),
+        encoding: Some("base64".into()),
+        is_text: true,
+    };
+    assert!(DeferredSectionDecoder::for_deferred(&text).is_none());
+}
+
+#[test]
+fn unclosed_multipart_alternative_recovers_html_while_preserving_boundaries() {
+    let missing_end = concat!(
+        "From: sender@example.test\r\n",
+        "To: user@example.test\r\n",
+        "Subject: Unclosed\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/alternative; boundary=\"mx-test\"\r\n",
+        "\r\n",
+        "--mx-test\r\n",
+        "Content-Type: text/plain; charset=\"utf-8\"\r\n",
+        "\r\n",
+        "\r\n",
+        "--mx-test\r\n",
+        "Content-Type: text/html; charset=\"utf-8\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n",
+        "\r\n",
+        "PHA+SGVsbG88L3A+\r\n",
+    );
+    let with_end = format!("{missing_end}--mx-test--\r\n");
+    assert_eq!(
+        with_end.as_bytes().strip_prefix(missing_end.as_bytes()),
+        Some(b"--mx-test--\r\n".as_slice())
+    );
+
+    let recovered = render(missing_end.as_bytes(), "owner").unwrap();
+    let baseline = render(with_end.as_bytes(), "owner").unwrap();
+    assert_eq!(recovered.sanitized_html, baseline.sanitized_html);
+    assert!(
+        recovered
+            .sanitized_html
+            .as_deref()
+            .is_some_and(|html| html.contains("Hello")),
+        "{:?}",
+        recovered.sanitized_html
+    );
+    assert_eq!(recovered.plain_text.as_deref(), Some("Hello"));
+
+    // GB2312 HTML without trailing newline or closing boundary also recovers cleanly.
+    let mut gb_msg = Vec::new();
+    gb_msg.extend_from_slice(
+        concat!(
+            "From: admin@qq.example\r\n",
+            "Subject: Birthday\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/alternative; boundary=\"qq-2014\"\r\n",
+            "\r\n",
+            "--qq-2014\r\n",
+            "Content-Type: text/plain; charset=\"gb2312\"\r\n",
+            "\r\n",
+            "\r\n",
+            "--qq-2014\r\n",
+            "Content-Type: text/html; charset=\"gb2312\"\r\n",
+            "\r\n",
+            "<p>",
+        )
+        .as_bytes(),
+    );
+    // "生日快乐" in GB2312: C9 FA C8 D5 BF EC C0 D6
+    gb_msg.extend_from_slice(&[0xC9, 0xFA, 0xC8, 0xD5, 0xBF, 0xEC, 0xC0, 0xD6]);
+    gb_msg.extend_from_slice(b"</p>");
+    let gb_rendered = render(&gb_msg, "owner").unwrap();
+    assert!(
+        gb_rendered
+            .sanitized_html
+            .as_deref()
+            .is_some_and(|html| html.contains("生日快乐")),
+        "{:?}",
+        gb_rendered.sanitized_html
+    );
+
+    // Nested unclosed multipart/mixed -> multipart/alternative recovers both HTML and inline/text.
+    let nested_unclosed = concat!(
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/mixed; boundary=\"outer-b\"\r\n",
+        "\r\n",
+        "--outer-b\r\n",
+        "Content-Type: multipart/alternative; boundary=\"inner-b\"\r\n",
+        "\r\n",
+        "--inner-b\r\n",
+        "Content-Type: text/plain; charset=\"utf-8\"\r\n",
+        "\r\n",
+        "\r\n",
+        "--inner-b\r\n",
+        "Content-Type: text/html; charset=\"utf-8\"\r\n",
+        "\r\n",
+        "<p>Nested Hello</p>",
+    );
+    let nested_rendered = render(nested_unclosed.as_bytes(), "owner").unwrap();
+    assert!(
+        nested_rendered
+            .sanitized_html
+            .as_deref()
+            .is_some_and(|html| html.contains("Nested Hello"))
+    );
+
+    // Partial-download stub rendering (`allow_deferred_stubs = true`) does NOT repair unclosed multiparts.
+    assert_eq!(
+        render_stored(missing_end.as_bytes(), "owner", true).err(),
+        Some(RenderError::Protocol)
+    );
+
+    // A multipart whose opening boundary never appears is still rejected as Protocol.
+    assert_eq!(
+        render(
+            &email("multipart/mixed; boundary=absent", "not a boundary"),
+            "owner"
+        )
+        .err(),
+        Some(RenderError::Protocol)
+    );
 }

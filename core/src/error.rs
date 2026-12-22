@@ -77,6 +77,18 @@ pub enum ErrorCode {
     /// The mail server would not open the mailbox with the new sign-in.
     #[serde(rename = "oauthMailboxRefused")]
     OAuthMailboxRefused,
+    /// Browser sign-in succeeded, but connecting to the mail server failed.
+    #[serde(rename = "oauthMailboxNetwork")]
+    OAuthMailboxNetwork,
+    /// Browser sign-in succeeded, but connecting to the mail server through the proxy failed.
+    #[serde(rename = "oauthMailboxProxy")]
+    OAuthMailboxProxy,
+    /// Browser sign-in succeeded, but the TLS handshake with the mail server failed.
+    #[serde(rename = "oauthMailboxTls")]
+    OAuthMailboxTls,
+    /// Browser sign-in succeeded, but connecting to the mail server timed out.
+    #[serde(rename = "oauthMailboxTimeout")]
+    OAuthMailboxTimeout,
     /// A personal account was used in the organization entry.
     #[serde(rename = "oauthUsePersonalEntry")]
     OAuthUsePersonalEntry,
@@ -106,6 +118,10 @@ pub enum ErrorCode {
     AiQuotaExceeded,
     /// 404 on a test call: no such model.
     AiModelNotFound,
+    /// Input exceeded the model's context window.
+    AiContextTooLong,
+    /// The selected model rejected tool/function definitions.
+    AiToolsUnsupported,
     AiRateLimited,
     /// Any other 3xx / 4xx.
     AiRequestRejected,
@@ -225,7 +241,7 @@ impl AppError {
             ErrorCode::Unsupported => "当前版本尚不支持此认证方式。",
             ErrorCode::Network => "网络连接失败，请稍后重试。",
             ErrorCode::Proxy => "代理连接失败，请检查代理设置。",
-            ErrorCode::Tls => "无法建立安全连接，请检查服务器的加密配置。",
+            ErrorCode::Tls => "无法建立安全连接，请检查网络、代理或服务器加密配置。",
             ErrorCode::Certificate => {
                 "邮件服务器的证书无法验证，请到账号设置里验证连接，查看证书后决定是否信任。"
             }
@@ -256,6 +272,18 @@ impl AppError {
             ErrorCode::OAuthMailboxRefused => {
                 "无法用这个微软账号打开该邮箱。请检查邮箱地址（非微软后缀注册的账号请填写其 @outlook.com / @hotmail.com / @live.com 别名）。Outlook.com 请确认已在网页版开启 IMAP，并在 account.live.com/activity 确认登录未被拦截；使用代理时请确认节点放行 993 端口；工作或学校邮箱可能需要管理员允许 IMAP。"
             }
+            ErrorCode::OAuthMailboxNetwork => {
+                "浏览器授权已完成，但无法连接邮件服务器。若使用代理或防火墙，请确认已放行邮件协议端口（如 993 / 465），或在高级设置中调整连接方式。"
+            }
+            ErrorCode::OAuthMailboxProxy => {
+                "浏览器授权已完成，但无法通过所设代理连接邮件服务器。代理节点可能只放行了网页端口（443）而阻断了邮件端口（如 993 / 465），请更换节点或在高级设置中调整连接方式。"
+            }
+            ErrorCode::OAuthMailboxTls => {
+                "浏览器授权已完成，但与邮件服务器建立安全连接失败（TLS 握手中断）。若使用代理，节点可能阻断了邮件端口（如 993 / 465）或分流异常，请更换节点或在高级设置中调整连接方式。"
+            }
+            ErrorCode::OAuthMailboxTimeout => {
+                "浏览器授权已完成，但连接邮件服务器超时。若使用代理，节点可能未放行邮件端口（如 993 / 465），请更换节点或在高级设置中调整连接方式。"
+            }
             ErrorCode::OAuthUsePersonalEntry => "这是个人微软账号，请改用“Outlook”入口添加。",
             ErrorCode::OAuthUseOrganizationEntry => {
                 "这是工作或学校账号，请改用“Microsoft 365 / Exchange”入口添加。"
@@ -281,6 +309,8 @@ impl AppError {
             ErrorCode::AiKeyRejected => "服务商没有接受这个密钥，请检查后重新填写。",
             ErrorCode::AiQuotaExceeded => "服务商的余额或额度不足。",
             ErrorCode::AiModelNotFound => "服务商找不到这个模型，请换一个。",
+            ErrorCode::AiContextTooLong => "内容超出当前模型的上下文上限。",
+            ErrorCode::AiToolsUnsupported => "当前模型不支持工具调用，请在设置中更换模型。",
             ErrorCode::AiRateLimited => "请求太频繁，请稍等一会儿再试。",
             ErrorCode::AiRequestRejected => "服务商拒绝了这个请求，请检查接口地址和模型。",
             ErrorCode::AiUnavailable => "服务商暂时不可用，请稍后重试。",
@@ -290,7 +320,7 @@ impl AppError {
             ErrorCode::AiInvalidResponse => "服务商返回的内容无法使用，请检查接口地址和协议。",
             ErrorCode::AssistantDisabled => "助手已关闭，可以在设置里重新打开。",
             ErrorCode::AssistantBusy => "助手正忙，请等当前任务结束后再试。",
-            ErrorCode::AssistantContextFull => "这段对话太长了，请新开一个对话。",
+            ErrorCode::AssistantContextFull => "这段对话已超出模型上下文上限，请新开一个对话。",
             ErrorCode::SyncNotConfigured => "还没有配置同步后端，请先在同步与备份设置中填写。",
             ErrorCode::SyncLocked => "同步保险库尚未解锁，请输入同步口令。",
             ErrorCode::SyncPassphraseInvalid => "同步口令不正确，无法解密远端或备份数据。",

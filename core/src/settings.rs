@@ -248,7 +248,6 @@ pub struct AppearanceSettings {
     pub thread_order: ThreadOrder,
     /// Which messages open expanded by default when entering a conversation.
     pub thread_expand: ThreadExpand,
-    pub group_by_subject: bool,
     pub group_by_date: bool,
     pub week_starts_on: WeekStartsOn,
 }
@@ -272,7 +271,6 @@ impl Default for AppearanceSettings {
             mailbox_label: MailboxLabel::default(),
             thread_order: ThreadOrder::default(),
             thread_expand: ThreadExpand::default(),
-            group_by_subject: false,
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
         }
@@ -1469,7 +1467,7 @@ fn repair_translation(value: &mut serde_json::Value) {
 pub const UNDO_SEND_SECONDS: [u32; 5] = [0, 5, 10, 20, 30];
 
 /// Writing and sending mail.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ComposeSettings {
     /// Account used for new mail outside any account's folders; `""` for none.
@@ -1492,6 +1490,24 @@ pub struct ComposeSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub auto_save_contacts_prompt_dismissed: bool,
+    /// Fold the sender and recipient rows into one summary line while the
+    /// cursor is in the body (sending.md section 17.2). On by default; turning
+    /// it off keeps the full header expanded while writing.
+    #[ts(as = "Option<bool>", optional)]
+    pub collapse_header: bool,
+}
+
+impl Default for ComposeSettings {
+    fn default() -> Self {
+        Self {
+            default_account_id: String::new(),
+            undo_send_seconds: 0,
+            open_mode: ComposeOpenMode::default(),
+            auto_save_contacts: false,
+            auto_save_contacts_prompt_dismissed: false,
+            collapse_header: true,
+        }
+    }
 }
 
 /// Where the composer opens (sending.md section 17.7).
@@ -1788,6 +1804,8 @@ pub struct MailSettings {
     pub sync_window: SyncWindow,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
+    /// Show the reply / reply all / forward strip at the bottom of a message card in the reader.
+    pub quick_reply_bar: bool,
     /// Action for a left swipe on a message in the mail list. Defaults to archive.
     pub swipe_left: SwipeAction,
     /// Action for a right swipe on a message in the mail list. Defaults to toggling read status.
@@ -1813,6 +1831,7 @@ impl Default for MailSettings {
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             detect_action_items: true,
+            quick_reply_bar: true,
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
@@ -2103,6 +2122,7 @@ impl AppSettings {
             },
             auto_save_contacts: self.compose.auto_save_contacts,
             auto_save_contacts_prompt_dismissed: self.compose.auto_save_contacts_prompt_dismissed,
+            collapse_header: self.compose.collapse_header,
         };
         Self {
             network: self.network.sanitized(),
@@ -2943,6 +2963,21 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 }
             } else {
                 settings.remove("mail");
+            }
+        }
+        if let Some(compose) = settings.get_mut("compose") {
+            if let Some(compose) = compose.as_object_mut() {
+                for key in [
+                    "autoSaveContacts",
+                    "autoSaveContactsPromptDismissed",
+                    "collapseHeader",
+                ] {
+                    if compose.get(key).is_some_and(|value| !value.is_boolean()) {
+                        compose.remove(key);
+                    }
+                }
+            } else {
+                settings.remove("compose");
             }
         }
         if let Some(security) = settings.get_mut("security") {

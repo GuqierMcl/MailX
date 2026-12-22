@@ -21,6 +21,7 @@ const ERROR_EVENT_KEYS = {
   panic: 'panic',
   ui_failure: 'uiFailure',
   verification_code_copy_failure: 'verificationCodeCopyFailure',
+  remote_image_failure: 'remoteImageFailure',
   inbox_prefetch_failure: 'inboxPrefetchFailure',
   received_as_failure: 'receivedAsFailure',
   auto_save_contacts_failure: 'autoSaveContactsFailure',

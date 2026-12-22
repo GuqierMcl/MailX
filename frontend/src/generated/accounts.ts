@@ -1,6 +1,6 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "bodyFetchFailed" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "attachmentOpenFailed" | "unsupported" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "protocol" | "folderUnavailable" | "folderAlreadyExists" | "folderRejected" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncRecoveryKeyInvalid" | "syncRecoveryKeyVaultMismatch" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncResourceNotFound" | "syncDirectoryMissing" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "openPgpNoKeys" | "openPgpKeyTooLarge" | "openPgpPassphraseRequired" | "openPgpWrongPassphrase" | "openPgpNoSecretKey" | "openPgpDecryptFailed" | "openPgpLookupFailed" | "openPgpRecipientKeyMissing" | "openPgpSenderKeyMissing" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "bodyFetchFailed" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "attachmentOpenFailed" | "unsupported" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "protocol" | "folderUnavailable" | "folderAlreadyExists" | "folderRejected" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthMailboxNetwork" | "oauthMailboxProxy" | "oauthMailboxTls" | "oauthMailboxTimeout" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiContextTooLong" | "aiToolsUnsupported" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncRecoveryKeyInvalid" | "syncRecoveryKeyVaultMismatch" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncResourceNotFound" | "syncDirectoryMissing" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "openPgpNoKeys" | "openPgpKeyTooLarge" | "openPgpPassphraseRequired" | "openPgpWrongPassphrase" | "openPgpNoSecretKey" | "openPgpDecryptFailed" | "openPgpLookupFailed" | "openPgpRecipientKeyMissing" | "openPgpSenderKeyMissing" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
 export type AppError = { code: ErrorCode, message: string, field: string | null,
 /**
@@ -8,7 +8,9 @@ export type AppError = { code: ErrorCode, message: string, field: string | null,
  */
 affectedCount?: number, };
 
-export type StartupStatus = { "state": "initializing", revision: number, } | { "state": "ready", revision: number, } | { "state": "failed", revision: number, error: AppError, canRetry: boolean, };
+export type StartupMigrationStatus = { fromVersion: number, toVersion: number, currentVersion: number, };
+
+export type StartupStatus = { "state": "initializing", revision: number, migration?: StartupMigrationStatus, } | { "state": "ready", revision: number, } | { "state": "failed", revision: number, error: AppError, canRetry: boolean, };
 
 export type ApiSuccess<T> = { ok: true, data: T, requestId: string, };
 
@@ -421,7 +423,7 @@ addresses: Array<MailAddress>, total: number, };
 
 export type BodyState = "missing" | "fetching" | "ready" | "failed";
 
-export type BodyFailureCode = "tooLarge" | "corrupt" | "stale" | "network" | "authentication" | "providerPolicy" | "protocol" | "storage";
+export type BodyFailureCode = "tooLarge" | "corrupt" | "parse" | "stale" | "network" | "authentication" | "providerPolicy" | "protocol" | "storage";
 
 export type PreviewState = "missing" | "ready" | "failed";
 
@@ -489,11 +491,6 @@ matchSnippet: Array<SnippetSegment> | null,
 senderGroup: SenderGroup | null, };
 
 export type SenderGroup = {
-/**
- * A subject summary reuses the existing non-actionable group row and its counts.
- * In this case address identifies the latest sender, not a contact rule.
- */
-bySubject?: boolean,
 /**
  * Normalized (ASCII lowercase) sender address.
  */
@@ -706,6 +703,10 @@ export type ContactSuggestion = {
  */
 name: string | null,
 /**
+ * UTF-16 `[start, end)` code-unit span in `name` matched by the query, when `name` matched.
+ */
+nameMatch?: [number, number],
+/**
  * ASCII-lowercased address (empty for contact-group suggestions).
  */
 address: string,
@@ -783,15 +784,7 @@ correspondentAddresses?: Array<string>,
  * Collapse messages of aggregated senders into one row each. Ignored in
  * a text search and together with `from_address`.
  */
-groupSenders: boolean,
-/**
- * Collapse nonempty identical subjects before paging. Takes precedence over sender rules.
- */
-groupSubjects?: boolean,
-/**
- * Drill down into one subject, retaining the original folder and filter scope.
- */
-exactSubject?: string, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
+groupSenders: boolean, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
 
 export type Coverage = { headersComplete: boolean,
 /**
@@ -1047,7 +1040,7 @@ export type ConversationPage = { messages: Array<EmailSummary>,
  */
 possiblyIncomplete: boolean, };
 
-export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, tagIds?: Array<string>, };
+export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, tagIds?: Array<string>, senderAddress?: string, };
 
 export type EmailSelection = { items: Array<SelectedEmail>, truncated: boolean, };
 
@@ -1184,7 +1177,7 @@ threadOrder: ThreadOrder,
 /**
  * Which messages open expanded by default when entering a conversation.
  */
-threadExpand: ThreadExpand, groupBySubject: boolean, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
+threadExpand: ThreadExpand, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
 
 export type SystemFont = { family: string, label: string, };
 
@@ -1362,7 +1355,13 @@ autoSaveContacts?: boolean,
  * True once the user dismissed the in-composer reminder to enable
  * `auto_save_contacts`.
  */
-autoSaveContactsPromptDismissed?: boolean, };
+autoSaveContactsPromptDismissed?: boolean,
+/**
+ * Fold the sender and recipient rows into one summary line while the
+ * cursor is in the body (sending.md section 17.2). On by default; turning
+ * it off keeps the full header expanded while writing.
+ */
+collapseHeader?: boolean, };
 
 export type McpSettings = {
 /**
@@ -1495,6 +1494,10 @@ syncWindow: SyncWindow,
  * Highlight detected dates and high-signal action phrases in the reader body.
  */
 detectActionItems: boolean,
+/**
+ * Show the reply / reply all / forward strip at the bottom of a message card in the reader.
+ */
+quickReplyBar: boolean,
 /**
  * Action for a left swipe on a message in the mail list. Defaults to archive.
  */
@@ -1861,7 +1864,12 @@ templateId: string | null,
  * templates needs no confirmation. `null` once nothing app-made is left
  * to compare with, e.g. drafts created with text by MCP.
  */
-untouchedFingerprint: string | null, };
+untouchedFingerprint: string | null,
+/**
+ * Lowercased addresses in `to`, `cc`, and `bcc` added by the currently
+ * applied template so switching or clearing templates replaces only them.
+ */
+templateRecipients?: DraftTemplateRecipients, };
 
 export type DraftSummary = { id: string, accountId: string,
 /**
@@ -2337,6 +2345,18 @@ export type Template = { id: string, name: string,
  */
 subject: string,
 /**
+ * Optional preset To recipients merged when this template is applied.
+ */
+to: Array<MailAddress>,
+/**
+ * Optional preset Cc recipients merged when this template is applied.
+ */
+cc: Array<MailAddress>,
+/**
+ * Optional preset Bcc recipients merged when this template is applied.
+ */
+bcc: Array<MailAddress>,
+/**
  * Sanitized composer-whitelist HTML fragment.
  */
 bodyHtml: string,
@@ -2357,7 +2377,7 @@ export type AccountTemplateDefault = { accountId: string, kind: DraftKind, selec
 
 export type TemplatesState = { templates: Array<Template>, defaults: Array<TemplateDefault>, accountDefaults: Array<AccountTemplateDefault>, };
 
-export type SaveTemplateRequest = { id: string | null, name: string, subject: string, bodyHtml: string, stagedImages: Array<StagedSignatureImage>,
+export type SaveTemplateRequest = { id: string | null, name: string, subject: string, to?: Array<MailAddress>, cc?: Array<MailAddress>, bcc?: Array<MailAddress>, bodyHtml: string, stagedImages: Array<StagedSignatureImage>,
 /**
  * Ids of the template's current attachments to keep; omitted keeps all.
  */
@@ -2367,7 +2387,11 @@ export type SaveTemplateFromDraftRequest = { draftId: string, name: string,
 /**
  * Also keep the draft's attachments (its inline images always come along).
  */
-includeAttachments: boolean, };
+includeAttachments: boolean,
+/**
+ * Also keep the draft's To, Cc and Bcc recipients on the template.
+ */
+includeRecipients?: boolean, };
 
 export type SetDefaultTemplateRequest = { kind: DraftKind, templateId: string | null, };
 
@@ -2380,6 +2404,8 @@ export type ApplyDraftTemplateRequest = { draftId: string, expectedRevision: num
 templateId: string | null, };
 
 export type DraftTemplateSelection = { "mode": "default" } | { "mode": "none" } | { "mode": "specific", templateId: string, };
+
+export type DraftTemplateRecipients = { to: Array<string>, cc: Array<string>, bcc: Array<string>, };
 
 export type AttachmentOrigin = "user" | "forwarded" | "mcp" | "ai";
 
@@ -2600,7 +2626,15 @@ toolCall?: boolean,
 /**
  * Custom thinking capability override (`None` = auto).
  */
-thinking?: AiThinkingOverride, };
+thinking?: AiThinkingOverride,
+/**
+ * Custom sampling temperature override (`0.0..=2.0`; `None` omits the field).
+ */
+temperature?: number,
+/**
+ * Custom nucleus sampling (`top_p`) override (`0.0..=1.0`; `None` omits the field).
+ */
+topP?: number, };
 
 export type AiConnection = {
 /**
@@ -2639,7 +2673,15 @@ export type AiModelRef = { reasoning?: ModelThinking, connectionId: string, mode
  * Whether the model supports tool calls, when the catalog knew. `None`
  * (unknown, and every older settings file) is treated as "try".
  */
-toolCall?: boolean, };
+toolCall?: boolean,
+/**
+ * Custom sampling temperature override (`None` lets the server decide).
+ */
+temperature?: number,
+/**
+ * Custom `top_p` override (`None` lets the server decide).
+ */
+topP?: number, };
 
 export type AiSettings = { connections: Array<AiConnection>, defaultModel: AiModelRef | null,
 /**
@@ -2743,6 +2785,14 @@ export type AiModel = { reasoning?: ModelThinking, id: string, name: string, con
  * `None` when nobody says.
  */
 toolCall: boolean | null,
+/**
+ * Custom sampling temperature override, when configured on the connection.
+ */
+temperature?: number,
+/**
+ * Custom `top_p` override, when configured on the connection.
+ */
+topP?: number,
 /**
  * Display-only attribution reported by the list endpoint, never a route.
  */
@@ -2961,7 +3011,12 @@ continuation?: boolean,
  * after it are replaced. Needs `conversationId`; nothing after it
  * may have changed mail (`Conflict` otherwise).
  */
-edit?: number, } | { "type": "emailSummary", emailId: string, style?: SummaryStyle, language?: SummaryLanguage,
+edit?: number,
+/**
+ * Client's IANA time zone (e.g. `Asia/Shanghai`), used so relative
+ * date queries map to the user's local calendar day.
+ */
+timeZone?: string, } | { "type": "emailSummary", emailId: string, style?: SummaryStyle, language?: SummaryLanguage,
 /**
  * Skip the cached summary and ask the model again; the new one
  * replaces it.
@@ -3095,7 +3150,12 @@ reasoning: Array<RunReasoning>,
  * lack tool calling (it can only answer from the conversation) and for
  * Now summaries; `true` for every other chat.
  */
-toolsAvailable: boolean, error: ErrorCode | null, finishedReason: FinishedReason | null,
+toolsAvailable: boolean,
+/**
+ * `true` once earlier conversation context was automatically condensed
+ * during this run to stay within the model's context window.
+ */
+compacted: boolean, error: ErrorCode | null, finishedReason: FinishedReason | null,
 /**
  * When the run ended (`completed`, `failed` or `canceled`), RFC 3339 UTC
  * with milliseconds; `None` while it is going. A Now summary answered
@@ -3123,7 +3183,7 @@ export type AssistantEvent = { runId: string,
  */
 seq: number, kind: AssistantEventKind, };
 
-export type AssistantEventKind = { "type": "state", state: RunState, } | { "type": "text", delta: string, } | { "type": "reasoning", segment: number, delta: string, } | { "type": "reasoningEnd", segment: number, durationMs: number, } | { "type": "tool", callId: string, name: string, status: ToolStatus, summary: ToolActivitySummary, } | { "type": "confirm", requestId: string, callId: string, request: ConfirmationRequest, } | { "type": "finished", reason: FinishedReason, } | { "type": "failed", code: ErrorCode, };
+export type AssistantEventKind = { "type": "state", state: RunState, } | { "type": "text", delta: string, } | { "type": "reasoning", segment: number, delta: string, } | { "type": "reasoningEnd", segment: number, durationMs: number, } | { "type": "tool", callId: string, name: string, status: ToolStatus, summary: ToolActivitySummary, } | { "type": "confirm", requestId: string, callId: string, request: ConfirmationRequest, } | { "type": "compacted" } | { "type": "finished", reason: FinishedReason, } | { "type": "failed", code: ErrorCode, };
 
 export type ConversationSummary = { id: string,
 /**
@@ -3183,7 +3243,11 @@ finishedReason: FinishedReason | null,
 /**
  * Set when `state` is `failed`.
  */
-error: ErrorCode | null, at: string, };
+error: ErrorCode | null,
+/**
+ * `true` when earlier context was automatically condensed on this turn.
+ */
+compacted: boolean, at: string, };
 
 export type ConversationDetail = { id: string, title: string, createdAt: string, updatedAt: string, turns: Array<ChatTurn>, };
 

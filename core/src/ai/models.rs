@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{
     catalog::{CatalogData, CatalogModel, CatalogProvider},
     client::ProviderModel,
-    settings::{AiConnection, AiModelConfig, AiModelRef},
+    settings::{AiConnection, AiModelConfig, AiModelRef, SamplingFloat},
     thinking::{AiThinkingOverride, ModelThinking},
     validation::CUSTOM_PROVIDER_ID,
 };
@@ -50,6 +50,14 @@ pub struct AiModel {
     pub output_length: Option<u32>,
     /// `None` when nobody says.
     pub tool_call: Option<bool>,
+    /// Custom sampling temperature override, when configured on the connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub temperature: Option<SamplingFloat>,
+    /// Custom `top_p` override, when configured on the connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub top_p: Option<SamplingFloat>,
     /// Display-only attribution reported by the list endpoint, never a route.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -180,6 +188,8 @@ pub(crate) fn enrich(
                     .or_else(|| extra.and_then(|m| m.context)),
                 output_length: extra.and_then(|extra| extra.output),
                 tool_call: extra.and_then(|extra| extra.tool_call),
+                temperature: None,
+                top_p: None,
                 reasoning: model
                     .reasoning
                     .or_else(|| extra.map(|m| m.reasoning.clone()))
@@ -209,6 +219,8 @@ pub(crate) fn from_catalog(
             context_length: model.context,
             output_length: model.output,
             tool_call: model.tool_call,
+            temperature: None,
+            top_p: None,
             reasoning: ModelThinking::new(connection, &model.id, None, model.reasoning.clone()),
             owned_by: None,
             source: AiModelSource::Catalog,
@@ -228,6 +240,12 @@ fn apply_override(connection: &AiConnection, mut model: AiModel, cfg: &AiModelCo
     }
     if let Some(tool_call) = cfg.tool_call {
         model.tool_call = Some(tool_call);
+    }
+    if let Some(temperature) = cfg.temperature {
+        model.temperature = Some(temperature);
+    }
+    if let Some(top_p) = cfg.top_p {
+        model.top_p = Some(top_p);
     }
     if let Some(thinking) = &cfg.thinking {
         model.reasoning = match thinking {
@@ -257,6 +275,8 @@ fn custom_model(
         context_length: extra.and_then(|entry| entry.context),
         output_length: extra.and_then(|entry| entry.output),
         tool_call: extra.and_then(|entry| entry.tool_call),
+        temperature: None,
+        top_p: None,
         reasoning: extra.and_then(|entry| {
             ModelThinking::new(connection, &cfg.id, None, entry.reasoning.clone())
         }),
@@ -326,6 +346,8 @@ pub(crate) fn resolve_model_ref(
             context_length: extra.context,
             output_length: extra.output,
             tool_call: extra.tool_call,
+            temperature: None,
+            top_p: None,
             reasoning: ModelThinking::new(connection, model_id, None, extra.reasoning.clone()),
             owned_by: None,
             source: AiModelSource::Catalog,
@@ -344,6 +366,8 @@ pub(crate) fn resolve_model_ref(
             context_length: None,
             output_length: None,
             tool_call: None,
+            temperature: None,
+            top_p: None,
             reasoning: None,
             owned_by: None,
             source: AiModelSource::Custom,
@@ -356,6 +380,8 @@ pub(crate) fn resolve_model_ref(
         context_length: resolved.context_length,
         output_length: resolved.output_length,
         tool_call: resolved.tool_call,
+        temperature: resolved.temperature,
+        top_p: resolved.top_p,
         reasoning: resolved.reasoning,
     }
 }

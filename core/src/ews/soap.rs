@@ -891,7 +891,6 @@ pub(super) fn parse_mime(bytes: &[u8], limit: usize) -> Result<Vec<u8>, EwsError
     let encoded = child(item, TYPES, "MimeContent")
         .and_then(|node| node.text())
         .ok_or(EwsError::Protocol)?;
-    let limit = limit.min(32 * 1024 * 1024);
     let mut compact = Vec::new();
     for byte in encoded.bytes().filter(|byte| !byte.is_ascii_whitespace()) {
         if compact.len() > limit.saturating_add(2) / 3 * 4 + 4 {

@@ -21,7 +21,8 @@ use crate::{
     AppError, ErrorCode,
     accounts::{AccountService, backend::MailBackend, sync_plan::PlanError},
     diagnostics::{
-        BodyFetchMode, BodyFetchOutcome, DiagnosticBackend, DiagnosticEvent, DiagnosticSink,
+        BodyFetchMode, BodyFetchOutcome, BodyFetchStage, DiagnosticBackend, DiagnosticEvent,
+        DiagnosticSink,
     },
     events::{BodyDownloadProgress, CoreEvent, Events},
     imap::{self, ImapError},
@@ -31,7 +32,7 @@ use crate::{
     },
     settings::OfflineWindow,
     storage::bodies::{BlobStore, BodyIdentity, CachedBody},
-    sync::diagnostics::account_alias,
+    sync::diagnostics::{account_alias, message_alias},
 };
 
 mod offline;
@@ -50,6 +51,7 @@ const PREFETCH_PACE: Duration = Duration::from_millis(250);
 #[cfg(test)]
 const PREFETCH_PACE: Duration = Duration::ZERO;
 const OFFLINE_CANDIDATE_BATCH: u32 = 64;
+const OFFLINE_QUARANTINE_CAP: usize = 2048;
 #[cfg(not(test))]
 const OFFLINE_PACE: Duration = Duration::from_millis(150);
 #[cfg(test)]
@@ -178,6 +180,10 @@ struct Flights {
     /// Completed one-shot folders whose permanent failures stay visible until
     /// cleared or replaced. Display-only: never treated as queued work.
     offline_one_shot_failures: HashMap<String, HashSet<String>>,
+    /// Per-account single-message offline quarantine (`message_id -> (folder_id, code)`)
+    /// for repeated per-message protocol failures or partial-upgrade parse failures so
+    /// one broken message never head-of-line blocks the rest of the account's queue.
+    offline_quarantined: HashMap<String, HashMap<String, (String, BodyFailureCode)>>,
 }
 
 impl Flights {
@@ -380,6 +386,7 @@ impl Drop for ProgressReporter {
 #[derive(Clone, Copy)]
 struct BodyMetrics {
     account: u64,
+    message: u64,
     backend: DiagnosticBackend,
     mode: BodyFetchMode,
     started: Instant,
@@ -395,12 +402,14 @@ struct BodyMetrics {
 impl BodyMetrics {
     fn new(
         account_id: &str,
+        message_id: &str,
         backend: DiagnosticBackend,
         mode: BodyFetchMode,
         started: Instant,
     ) -> Self {
         Self {
             account: account_alias(account_id),
+            message: message_alias(message_id),
             backend,
             mode,
             started,
@@ -414,15 +423,23 @@ impl BodyMetrics {
         }
     }
 
-    fn emit(&self, shared: &Shared, outcome: BodyFetchOutcome, failure: Option<BodyFailureCode>) {
+    fn emit(
+        &self,
+        shared: &Shared,
+        outcome: BodyFetchOutcome,
+        stage: Option<BodyFetchStage>,
+        failure: Option<BodyFailureCode>,
+    ) {
         let Some(sink) = &shared.diagnostics else {
             return;
         };
         sink(DiagnosticEvent::BodyFetch {
             account: self.account,
+            message: self.message,
             backend: self.backend,
             mode: self.mode,
             outcome,
+            stage,
             elapsed_ms: elapsed_ms(self.started.elapsed()),
             queue_wait_ms: elapsed_ms(self.queue_wait),
             connect_ms: elapsed_ms(self.connect),
@@ -699,6 +716,11 @@ impl BodyManager {
             match wait_for_body(waiter).await {
                 FlightOutcome::Ready if joined && mode == ReadMode::Full => continue,
                 FlightOutcome::Ready => break,
+                FlightOutcome::PreservedFailure(BodyFailureCode::TooLarge)
+                    if joined && mode == ReadMode::Foreground =>
+                {
+                    continue;
+                }
                 FlightOutcome::RecordedFailure(_) | FlightOutcome::PreservedFailure(_)
                     if mode == ReadMode::Full =>
                 {
@@ -745,6 +767,12 @@ impl BodyManager {
     /// returned on the resulting DTO only.
     pub(crate) async fn refetch(&self, id: String) -> Result<EmailDetail, AppError> {
         let started = Instant::now();
+        if let Ok(mut flights) = self.shared.flights.lock() {
+            for quarantined in flights.offline_quarantined.values_mut() {
+                quarantined.remove(&id);
+            }
+            flights.offline_quarantined.retain(|_, map| !map.is_empty());
+        }
         let (waiter, _) = self
             .register(id.clone(), ReadMode::ForceReload, started)
             .await?
@@ -815,6 +843,177 @@ impl BodyManager {
         let manager = self.clone();
         self.runtime.spawn(async move {
             let result = tokio::time::timeout(timeout, manager.fetch_full(id)).await;
+            let _ = sender.send(result);
+        });
+        match receiver.recv() {
+            Ok(Ok(result)) => result.map_err(BlockingFetchError::App),
+            Ok(Err(_)) => Err(BlockingFetchError::Timeout),
+            Err(_) => Err(BlockingFetchError::Unavailable),
+        }
+    }
+
+    /// Resolves a deferred attachment stub of a cached partial body into what
+    /// an on-demand section fetch needs. `None` when the body is not a partial
+    /// plan, the part is not a deferred stub, or the account cannot read a
+    /// section on demand; the caller then keeps its usual full-body path.
+    async fn prepare_deferred_attachment(
+        &self,
+        email_id: String,
+        part_index: usize,
+    ) -> Result<Option<DeferredAttachmentRead>, AppError> {
+        let service = self.shared.service.upgrade().ok_or_else(internal)?;
+        self.runtime
+            .spawn_blocking(move || {
+                let service = crate::accounts::lock_service(&service);
+                let identity = service.body_identity(&email_id)?;
+                if service.account_backend(&identity.account_id)? != MailBackend::ImapSmtp {
+                    return Ok::<_, AppError>(None);
+                }
+                if !service.body_is_partial(&identity)?
+                    || !service.body_can_refetch_remote(&identity)?
+                {
+                    return Ok(None);
+                }
+                let Some((blob, _)) = service.body_attachment(&identity, part_index)? else {
+                    return Ok(None);
+                };
+                let blobs = service.body_blobs();
+                let raw = blobs.read(&blob).map_err(|_| internal())?;
+                let Some(deferred) = render::deferred_attachment(&raw, part_index) else {
+                    return Ok(None);
+                };
+                let plan = match service.sync_plan(&identity.account_id) {
+                    Ok(plan) => plan,
+                    Err(error) => return Err(plan_error(error)),
+                };
+                Ok(Some(DeferredAttachmentRead {
+                    identity,
+                    deferred,
+                    plan,
+                }))
+            })
+            .await
+            .map_err(|_| internal())?
+    }
+
+    /// Fetches one deferred attachment of a cached partial body by reading
+    /// only that MIME section from the IMAP server. Returns `Ok(None)` when the
+    /// cached body is not a partial plan, the part is not a deferred stub, or
+    /// the account cannot read a section on demand; the caller then keeps its
+    /// usual full-body path.
+    pub(crate) async fn fetch_deferred_attachment(
+        &self,
+        email_id: String,
+        part_index: usize,
+    ) -> Result<Option<Vec<u8>>, AppError> {
+        let Some(read) = self
+            .prepare_deferred_attachment(email_id, part_index)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut attempt = 1u32;
+        loop {
+            let error = match connect(&self.shared, &read.plan).await {
+                Ok(mut session) => match read_deferred_section(&mut session, &read).await {
+                    Ok(section) => {
+                        return render::decode_deferred_attachment(&read.deferred, &section)
+                            .map(Some)
+                            .map_err(|_| AppError::new(ErrorCode::BodyFetchFailed));
+                    }
+                    Err(error) => error,
+                },
+                Err(error) => error,
+            };
+            if attempt >= MAX_BODY_FETCH_ATTEMPTS || !retryable(&error) {
+                return Err(body_failure_error(imap_failure(error)));
+            }
+            retry_pause(attempt, Uuid::new_v4()).await;
+            attempt += 1;
+        }
+    }
+
+    /// Streams one deferred attachment of a cached partial body to `sink`,
+    /// decoding it while the IMAP section arrives instead of buffering the
+    /// payload. Returns `Ok(false)` when the part cannot stream (not a
+    /// deferred stub, a text part that needs the MIME parser's charset
+    /// conversion, or a transfer encoding that is only decoded buffered).
+    pub(crate) async fn stream_deferred_attachment(
+        &self,
+        email_id: String,
+        part_index: usize,
+        sink: &mut dyn crate::app::AttachmentSink,
+    ) -> Result<bool, AppError> {
+        let Some(read) = self
+            .prepare_deferred_attachment(email_id, part_index)
+            .await?
+        else {
+            return Ok(false);
+        };
+        if render::DeferredSectionDecoder::for_deferred(&read.deferred).is_none() {
+            return Ok(false);
+        }
+        let mut attempt = 1u32;
+        loop {
+            let mut emitted_to_sink = false;
+            let error = match connect(&self.shared, &read.plan).await {
+                Ok(mut session) => {
+                    let decoder = render::DeferredSectionDecoder::for_deferred(&read.deferred)
+                        .expect("streamable deferred attachment checked above");
+                    let mut decoding = DecodingAttachmentSink {
+                        decoder,
+                        sink,
+                        decoded: Vec::new(),
+                        emitted: false,
+                    };
+                    let outcome =
+                        read_deferred_section_streaming(&mut session, &read, &mut decoding).await;
+                    emitted_to_sink = decoding.emitted;
+                    match outcome {
+                        Ok(()) => {
+                            decoding.decoder.finish_into(&mut decoding.decoded);
+                            if !decoding.decoded.is_empty() {
+                                decoding.sink.on_chunk(&decoding.decoded).await?;
+                            }
+                            return Ok(true);
+                        }
+                        Err(imap::SectionStreamError::Sink(error)) => return Err(error),
+                        Err(imap::SectionStreamError::Imap(error)) => error,
+                    }
+                }
+                Err(error) => error,
+            };
+            // Never retry after any decoded bytes have reached an un-rewindable sink:
+            // restarting from byte 0 would concatenate a duplicate copy and corrupt the output.
+            if emitted_to_sink || attempt >= MAX_BODY_FETCH_ATTEMPTS || !retryable(&error) {
+                return Err(body_failure_error(imap_failure(error)));
+            }
+            retry_pause(attempt, Uuid::new_v4()).await;
+            attempt += 1;
+        }
+    }
+
+    /// Blocking variant of [`Self::fetch_deferred_attachment`] for callers on
+    /// a thread that may block.
+    pub(crate) fn fetch_deferred_attachment_blocking(
+        self: &Arc<Self>,
+        email_id: String,
+        part_index: usize,
+        timeout: std::time::Duration,
+    ) -> Result<Option<Vec<u8>>, BlockingFetchError> {
+        if Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread
+        }) {
+            return Err(BlockingFetchError::Unavailable);
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let manager = self.clone();
+        self.runtime.spawn(async move {
+            let result = tokio::time::timeout(
+                timeout,
+                manager.fetch_deferred_attachment(email_id, part_index),
+            )
+            .await;
             let _ = sender.send(result);
         });
         match receiver.recv() {
@@ -1101,6 +1300,7 @@ impl BodyManager {
         }
         flights.offline_one_shot.remove(account_id);
         flights.offline_one_shot_failures.remove(account_id);
+        flights.offline_quarantined.remove(account_id);
         flights.idle_sessions.remove(account_id);
         flights.stop_session_task(account_id);
         flights.prefetch_skipped.remove(account_id);
@@ -1151,6 +1351,7 @@ impl BodyManager {
         }
         flights.offline_one_shot.remove(account_id);
         flights.offline_one_shot_failures.remove(account_id);
+        flights.offline_quarantined.remove(account_id);
         flights.idle_sessions.remove(account_id);
         flights.stop_session_task(account_id);
         flights.prefetch_skipped.remove(account_id);
@@ -1190,6 +1391,7 @@ impl BodyManager {
             }
             flights.offline_one_shot.clear();
             flights.offline_one_shot_failures.clear();
+            flights.offline_quarantined.clear();
             for (_, flight) in flights.messages.drain() {
                 flight.abort.abort();
                 flight
@@ -1258,10 +1460,17 @@ fn register(
     }
     let warm_only = mode == ReadMode::Neighbor;
     let force_reload = mode == ReadMode::ForceReload;
-    let force_full = matches!(
-        mode,
-        ReadMode::Full | ReadMode::ForceReload | ReadMode::Offline { .. }
-    );
+    // Above the whole-message bound a complete MIME download can never
+    // succeed. An explicit reload then keeps the reading strategy
+    // (BODYSTRUCTURE partial plan) instead of forcing an impossible transfer.
+    let oversize = identity
+        .size
+        .is_some_and(|size| size > MAX_MESSAGE_BYTES as u64);
+    let force_full = match mode {
+        ReadMode::Full | ReadMode::Offline { .. } => true,
+        ReadMode::ForceReload => !oversize,
+        _ => false,
+    };
     if prefetch {
         if !flights.offline_window.is_enabled()
             || flights.messages.values().any(|flight| {
@@ -1328,10 +1537,16 @@ fn register(
         let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
         drop(tx);
         if mode == ReadMode::Foreground {
-            let metrics = BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+            let metrics = BodyMetrics::new(
+                &identity.account_id,
+                &identity.message_id,
+                backend,
+                diagnostic_mode,
+                started,
+            );
             drop(flights);
             drop(service);
-            metrics.emit(&shared, BodyFetchOutcome::CacheHit, None);
+            metrics.emit(&shared, BodyFetchOutcome::CacheHit, None, None);
         }
         return Ok(Some((rx, false)));
     }
@@ -1367,7 +1582,8 @@ fn register(
                 flight.result.subscribe(),
                 flight.token.prefetch
                     || (matches!(mode, ReadMode::Full | ReadMode::Offline { .. })
-                        && !flight.token.force_full),
+                        && !flight.token.force_full)
+                    || (mode == ReadMode::Foreground && flight.token.force_full),
             )));
         }
     }
@@ -1400,10 +1616,16 @@ fn register(
             };
             let (tx, rx) = watch::channel(Some(outcome));
             drop(tx);
-            let metrics = BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+            let metrics = BodyMetrics::new(
+                &identity.account_id,
+                &identity.message_id,
+                backend,
+                diagnostic_mode,
+                started,
+            );
             drop(flights);
             drop(service);
-            metrics.emit(&shared, BodyFetchOutcome::Skipped, None);
+            metrics.emit(&shared, BodyFetchOutcome::Skipped, None, None);
             return Ok(Some((rx, false)));
         }
         if let Some(other_id) = flights
@@ -1453,26 +1675,36 @@ fn register(
             let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
             drop(tx);
             if mode == ReadMode::Foreground {
-                let metrics =
-                    BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+                let metrics = BodyMetrics::new(
+                    &identity.account_id,
+                    &identity.message_id,
+                    backend,
+                    diagnostic_mode,
+                    started,
+                );
                 drop(flights);
                 drop(service);
-                metrics.emit(&shared, BodyFetchOutcome::CacheHit, None);
+                metrics.emit(&shared, BodyFetchOutcome::CacheHit, None, None);
             }
             return Ok(Some((rx, false)));
         }
         if cached.is_none() && !service.body_can_fetch_remote(&identity)? {
-            // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`), non-linked
+            // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`, `parse`), non-linked
             // messages (`detached`, `local_only`), and backends without on-demand
             // body downloads never trigger a network retry.
             let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
             drop(tx);
             if mode == ReadMode::Foreground {
-                let metrics =
-                    BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+                let metrics = BodyMetrics::new(
+                    &identity.account_id,
+                    &identity.message_id,
+                    backend,
+                    diagnostic_mode,
+                    started,
+                );
                 drop(flights);
                 drop(service);
-                metrics.emit(&shared, BodyFetchOutcome::Skipped, None);
+                metrics.emit(&shared, BodyFetchOutcome::Skipped, None, None);
             }
             return if prefetch {
                 Ok(None)
@@ -1534,6 +1766,7 @@ fn register(
     let is_cached = run_cached.is_some();
     let mut metrics = BodyMetrics::new(
         &token.identity.account_id,
+        &token.identity.message_id,
         backend,
         diagnostic_mode,
         started,
@@ -1643,6 +1876,7 @@ fn is_per_message_prefetch_failure(code: BodyFailureCode) -> bool {
             | BodyFailureCode::Stale
             | BodyFailureCode::Protocol
             | BodyFailureCode::Corrupt
+            | BodyFailureCode::Parse
     )
 }
 
@@ -1672,7 +1906,10 @@ async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Fli
     }
     if token.preserve_ready_cache {
         if token.offline
-            && !code.is_retryable()
+            && matches!(
+                code,
+                BodyFailureCode::TooLarge | BodyFailureCode::Corrupt | BodyFailureCode::Stale
+            )
             && let Err(error) = store(shared, token, move |service, identity| {
                 service.body_offline_skip(identity, code)?;
                 Ok(())
@@ -1701,6 +1938,7 @@ async fn fail_and_emit(
     shared: &Arc<Shared>,
     token: &Token,
     code: BodyFailureCode,
+    stage: BodyFetchStage,
     metrics: &BodyMetrics,
 ) -> FlightOutcome {
     let result = fail(shared, token, code).await;
@@ -1709,7 +1947,7 @@ async fn fail_and_emit(
     } else {
         BodyFetchOutcome::Failed
     };
-    metrics.emit(shared, outcome, Some(code));
+    metrics.emit(shared, outcome, Some(stage), Some(code));
     result
 }
 
@@ -1736,20 +1974,26 @@ async fn run(
         let is_partial = cached.is_partial;
         let Ok(updated) = tokio::task::spawn_blocking(move || {
             let raw = blobs.read(&cached.raw).map_err(|_| {
-                if authoritative {
-                    BodyFailureCode::Corrupt
-                } else {
-                    BodyFailureCode::Storage
-                }
+                (
+                    if authoritative {
+                        BodyFailureCode::Corrupt
+                    } else {
+                        BodyFailureCode::Storage
+                    },
+                    BodyFetchStage::Store,
+                )
             })?;
             let rendered = render::render_stored(&raw, &message_id, is_partial).map_err(|_| {
-                if authoritative {
-                    BodyFailureCode::Corrupt
-                } else {
-                    BodyFailureCode::Protocol
-                }
+                (
+                    if authoritative {
+                        BodyFailureCode::Corrupt
+                    } else {
+                        BodyFailureCode::Parse
+                    },
+                    BodyFetchStage::Render,
+                )
             })?;
-            Ok::<_, BodyFailureCode>((cached.raw, rendered))
+            Ok::<_, (BodyFailureCode, BodyFetchStage)>((cached.raw, rendered))
         })
         .await
         else {
@@ -1757,9 +2001,9 @@ async fn run(
         };
         let updated = match updated {
             Ok(updated) => updated,
-            Err(code) => {
+            Err((code, stage)) => {
                 metrics.process = process_started.elapsed();
-                return fail_and_emit(&shared, &token, code, metrics).await;
+                return fail_and_emit(&shared, &token, code, stage, metrics).await;
             }
         };
         let pin_offline = token.offline && token.offline_pin.load(Ordering::SeqCst);
@@ -1780,7 +2024,12 @@ async fn run(
         metrics.process = process_started.elapsed();
         return match committed {
             Ok(()) => {
-                metrics.emit(&shared, BodyFetchOutcome::Rebuilt, None);
+                clear_offline_quarantined_for_message(
+                    &shared,
+                    &token.identity.account_id,
+                    &token.identity.message_id,
+                );
+                metrics.emit(&shared, BodyFetchOutcome::Rebuilt, None, None);
                 if !token.offline && !token.prefetch {
                     wake_offline_hook(&shared, &token.identity.account_id);
                 }
@@ -1790,6 +2039,7 @@ async fn run(
                 metrics.emit(
                     &shared,
                     BodyFetchOutcome::Stale,
+                    Some(BodyFetchStage::Store),
                     Some(BodyFailureCode::Stale),
                 );
                 FlightOutcome::Err(error)
@@ -1797,13 +2047,14 @@ async fn run(
             Err(error) => FlightOutcome::Err(error),
         };
     }
-    if token
+    // A message above the whole-message bound cannot be downloaded in one
+    // piece. Resolve the backend first so EWS/Graph record permanent `tooLarge`
+    // immediately while IMAP can still read via BODYSTRUCTURE partial plans
+    // (and full/offline requests skip without poisoning unread `missing` rows).
+    let oversize = token
         .identity
         .size
-        .is_some_and(|size| size > MAX_MESSAGE_BYTES as u64)
-    {
-        return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics).await;
-    }
+        .is_some_and(|size| size > MAX_MESSAGE_BYTES as u64);
     enum DirectReadPlan {
         Ews(
             crate::accounts::sync_plan::EwsPlan,
@@ -1838,6 +2089,16 @@ async fn run(
     let mut progress = ProgressReporter::new(&shared, &token);
     let fetched = match direct {
         Ok(DirectReadPlan::Ews(plan, item)) => {
+            if oversize {
+                return fail_and_emit(
+                    &shared,
+                    &token,
+                    BodyFailureCode::TooLarge,
+                    BodyFetchStage::Plan,
+                    metrics,
+                )
+                .await;
+            }
             let limit = if token.prefetch {
                 PREFETCH_MAX_BYTES
             } else {
@@ -1868,6 +2129,16 @@ async fn run(
             result.map(|raw| raw.map(complete_body))
         }
         Ok(DirectReadPlan::Graph(plan, item)) => {
+            if oversize {
+                return fail_and_emit(
+                    &shared,
+                    &token,
+                    BodyFailureCode::TooLarge,
+                    BodyFetchStage::Plan,
+                    metrics,
+                )
+                .await;
+            }
             let limit = if token.prefetch {
                 PREFETCH_MAX_BYTES
             } else {
@@ -1898,9 +2169,55 @@ async fn run(
             result.map(|raw| raw.map(complete_body))
         }
         Err(error) => {
-            return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
+            return fail_and_emit(
+                &shared,
+                &token,
+                plan_failure(error),
+                BodyFetchStage::Plan,
+                metrics,
+            )
+            .await;
         }
         Ok(DirectReadPlan::Imap) => {
+            if oversize && token.force_full {
+                if token.preserve_ready_cache {
+                    return fail_and_emit(
+                        &shared,
+                        &token,
+                        BodyFailureCode::TooLarge,
+                        BodyFetchStage::Plan,
+                        metrics,
+                    )
+                    .await;
+                }
+                // An unopened oversize IMAP message cannot be downloaded whole,
+                // but foreground reading can still try BODYSTRUCTURE partial
+                // reading: reset `body_state` back to `missing` (and mark
+                // `offline_failure` for background offline queues) instead of
+                // poisoning `body_state = 'failed'`.
+                let is_offline = token.offline;
+                let reset = store(&shared, &token, move |service, identity| {
+                    let changed = if is_offline {
+                        service.body_reset_with_offline_skip(identity, BodyFailureCode::TooLarge)?
+                    } else {
+                        service.body_reset(identity)?
+                    };
+                    if changed { Ok(()) } else { Err(stale()) }
+                })
+                .await;
+                return match reset {
+                    Ok(()) => {
+                        metrics.emit(
+                            &shared,
+                            BodyFetchOutcome::Failed,
+                            Some(BodyFetchStage::Plan),
+                            Some(BodyFailureCode::TooLarge),
+                        );
+                        FlightOutcome::PreservedFailure(BodyFailureCode::TooLarge)
+                    }
+                    Err(error) => FlightOutcome::Err(error),
+                };
+            }
             let plan = match store(&shared, &token, |service, identity| {
                 Ok(service.sync_plan(&identity.account_id))
             })
@@ -1912,7 +2229,14 @@ async fn run(
             let plan = match plan {
                 Ok(plan) => plan,
                 Err(error) => {
-                    return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
+                    return fail_and_emit(
+                        &shared,
+                        &token,
+                        plan_failure(error),
+                        BodyFetchStage::Plan,
+                        metrics,
+                    )
+                    .await;
                 }
             };
             let imap_fetched =
@@ -1938,9 +2262,23 @@ async fn run(
     };
     let body = match fetched {
         Ok(Some(raw)) => raw,
-        Ok(None) => return fail_and_emit(&shared, &token, BodyFailureCode::Stale, metrics).await,
+        Ok(None) => {
+            return fail_and_emit(
+                &shared,
+                &token,
+                BodyFailureCode::Stale,
+                BodyFetchStage::Fetch,
+                metrics,
+            )
+            .await;
+        }
         Err(error) => {
-            return fail_and_emit(&shared, &token, imap_failure(error), metrics).await;
+            let stage = if metrics.transfer.is_zero() {
+                BodyFetchStage::Connect
+            } else {
+                BodyFetchStage::Fetch
+            };
+            return fail_and_emit(&shared, &token, imap_failure(error), stage, metrics).await;
         }
     };
     metrics.bytes_received = body.bytes_received;
@@ -1951,11 +2289,15 @@ async fn run(
     let Ok(prepared) = tokio::task::spawn_blocking(move || {
         let rendered =
             render::render_stored(&raw, &message_id, is_partial).map_err(|error| match error {
-                render::RenderError::TooLarge => BodyFailureCode::TooLarge,
-                _ => BodyFailureCode::Protocol,
+                render::RenderError::TooLarge => {
+                    (BodyFailureCode::TooLarge, BodyFetchStage::Render)
+                }
+                _ => (BodyFailureCode::Parse, BodyFetchStage::Render),
             })?;
-        let blob = blobs.put(&raw).map_err(|_| BodyFailureCode::Storage)?;
-        Ok::<_, BodyFailureCode>((blob, rendered))
+        let blob = blobs
+            .put(&raw)
+            .map_err(|_| (BodyFailureCode::Storage, BodyFetchStage::Store))?;
+        Ok::<_, (BodyFailureCode, BodyFetchStage)>((blob, rendered))
     })
     .await
     else {
@@ -1980,6 +2322,11 @@ async fn run(
             .await
             {
                 Ok(()) => {
+                    clear_offline_quarantined_for_message(
+                        &shared,
+                        &token.identity.account_id,
+                        &token.identity.message_id,
+                    );
                     metrics.process = process_started.elapsed();
                     progress.finish(
                         body.bytes_received,
@@ -1993,6 +2340,7 @@ async fn run(
                             BodyFetchOutcome::Downloaded
                         },
                         None,
+                        None,
                     );
                     if !token.offline && !token.prefetch {
                         wake_offline_hook(&shared, &token.identity.account_id);
@@ -2004,6 +2352,7 @@ async fn run(
                     metrics.emit(
                         &shared,
                         BodyFetchOutcome::Stale,
+                        Some(BodyFetchStage::Store),
                         Some(BodyFailureCode::Stale),
                     );
                     FlightOutcome::Err(error)
@@ -2011,9 +2360,20 @@ async fn run(
                 Err(error) => FlightOutcome::Err(error),
             }
         }
-        Err(code) => {
+        Err((code, stage)) => {
             metrics.process = process_started.elapsed();
-            fail_and_emit(&shared, &token, code, metrics).await
+            fail_and_emit(&shared, &token, code, stage, metrics).await
+        }
+    }
+}
+
+fn clear_offline_quarantined_for_message(shared: &Shared, account_id: &str, message_id: &str) {
+    if let Ok(mut flights) = shared.flights.lock()
+        && let Some(entries) = flights.offline_quarantined.get_mut(account_id)
+    {
+        entries.remove(message_id);
+        if entries.is_empty() {
+            flights.offline_quarantined.remove(account_id);
         }
     }
 }
@@ -2083,15 +2443,50 @@ async fn fetch_imap_body(
         idle => idle,
     };
     if let Some(mut idle) = idle {
+        let reused_selected = idle.selected.as_ref().is_some_and(|(name, validity)| {
+            name == &identity.remote_name && *validity == identity.uid_validity
+        });
         metrics.attempts += 1;
         progress.reset_attempt();
-        match fetch_selected(&mut idle, token, force_full, limit, metrics, progress).await {
-            Ok(body) => {
+        let mut outcome =
+            fetch_selected(&mut idle, token, force_full, limit, metrics, progress).await;
+        let mut reexamined = false;
+        if matches!(outcome, Ok(None)) && reused_selected && idle.session.is_body_reusable() {
+            // `fetch_selected` skipped `EXAMINE` because `idle.selected` matched
+            // a previous snapshot of this folder. On IMAP servers whose read-only
+            // `EXAMINE` view does not expose newly arrived/appended UIDs until
+            // refreshed, `UID FETCH` returns `OK` with no data (`Ok(None)`).
+            // Re-run `EXAMINE` once before treating `None` as a missing UID.
+            idle.selected = None;
+            reexamined = true;
+            metrics.attempts += 1;
+            progress.reset_attempt();
+            outcome = fetch_selected(&mut idle, token, force_full, limit, metrics, progress).await;
+        }
+        match outcome {
+            Ok(Some(body)) => {
                 metrics.session_reused = true;
                 if idle.session.is_body_reusable() {
                     cache_idle_session(shared, token, idle);
                 }
-                return Ok(Ok(ImapBodyFetch::Body(body)));
+                return Ok(Ok(ImapBodyFetch::Body(Some(body))));
+            }
+            Ok(None) => {
+                if reused_selected && !reexamined {
+                    // The initial empty `UID FETCH` left the socket non-reusable,
+                    // so we could not re-`EXAMINE` on it: fall back to a fresh
+                    // session (or abort warm-only neighbor prefetch) rather than
+                    // recording a false permanent `stale` failure.
+                    if token.warm_only {
+                        return Ok(Ok(ImapBodyFetch::WarmSessionUnavailable));
+                    }
+                } else {
+                    metrics.session_reused = true;
+                    if idle.session.is_body_reusable() {
+                        cache_idle_session(shared, token, idle);
+                    }
+                    return Ok(Ok(ImapBodyFetch::Body(None)));
+                }
             }
             Err(imap::ContentFetchError::FallbackFreshSession) => {
                 if token.warm_only {
@@ -2585,6 +2980,103 @@ impl Drop for Completion {
     fn drop(&mut self) {
         complete(&self.shared, &self.token, FlightOutcome::Err(internal()));
     }
+}
+
+/// One deferred attachment stub of a cached partial body, resolved enough to
+/// read its MIME section from the server.
+struct DeferredAttachmentRead {
+    identity: BodyIdentity,
+    deferred: render::DeferredAttachment,
+    plan: crate::accounts::sync_plan::SyncPlan,
+}
+
+struct DecodingAttachmentSink<'a> {
+    decoder: render::DeferredSectionDecoder,
+    sink: &'a mut dyn crate::app::AttachmentSink,
+    decoded: Vec<u8>,
+    emitted: bool,
+}
+
+impl crate::app::AttachmentSink for DecodingAttachmentSink<'_> {
+    fn on_chunk<'a>(
+        &'a mut self,
+        chunk: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            self.decoder.decode_chunk(chunk, &mut self.decoded)?;
+            if !self.decoded.is_empty() {
+                self.emitted = true;
+                self.sink.on_chunk(&self.decoded).await?;
+            }
+            Ok(())
+        })
+    }
+}
+
+async fn read_deferred_section_streaming(
+    session: &mut imap::Session,
+    read: &DeferredAttachmentRead,
+    sink: &mut dyn crate::app::AttachmentSink,
+) -> Result<(), imap::SectionStreamError> {
+    let mailbox = session
+        .examine(&read.identity.remote_name)
+        .await
+        .map_err(imap::SectionStreamError::Imap)?;
+    if mailbox.uid_validity != read.identity.uid_validity {
+        return Err(imap::SectionStreamError::Imap(ImapError::Protocol(
+            "folder generation changed".into(),
+        )));
+    }
+    session
+        .fetch_section_streaming(
+            read.identity.uid,
+            &read.deferred.section,
+            read.deferred.size,
+            sink,
+        )
+        .await
+}
+
+async fn read_deferred_section(
+    session: &mut imap::Session,
+    read: &DeferredAttachmentRead,
+) -> Result<Vec<u8>, ImapError> {
+    let mailbox = session.examine(&read.identity.remote_name).await?;
+    if mailbox.uid_validity != read.identity.uid_validity {
+        return Err(ImapError::Protocol("folder generation changed".into()));
+    }
+    session
+        .fetch_section(
+            read.identity.uid,
+            &read.deferred.section,
+            read.deferred.size,
+        )
+        .await?
+        .ok_or_else(|| ImapError::Protocol("attachment section vanished".into()))
+}
+
+fn plan_error(error: PlanError) -> AppError {
+    match error {
+        PlanError::Account(error) => error,
+        PlanError::CredentialMissing => AppError::new(ErrorCode::CredentialMissing),
+        PlanError::CredentialUntrusted => AppError::new(ErrorCode::CredentialUntrusted),
+    }
+}
+
+fn body_failure_error(code: BodyFailureCode) -> AppError {
+    let error_code = match code {
+        BodyFailureCode::Authentication => ErrorCode::Authentication,
+        BodyFailureCode::ProviderPolicy => ErrorCode::ProviderPolicy,
+        BodyFailureCode::Network => ErrorCode::Network,
+        BodyFailureCode::Storage => ErrorCode::StorageUnavailable,
+        BodyFailureCode::TooLarge
+        | BodyFailureCode::Corrupt
+        | BodyFailureCode::Parse
+        | BodyFailureCode::Stale
+        | BodyFailureCode::Protocol => ErrorCode::BodyFetchFailed,
+    };
+    AppError::new(error_code)
 }
 
 fn plan_failure(error: PlanError) -> BodyFailureCode {

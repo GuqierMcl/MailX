@@ -22,6 +22,25 @@ pub struct AttachmentFile {
     pub bytes: Vec<u8>,
 }
 
+/// Asynchronous destination for streamed attachment bytes.
+pub trait AttachmentSink: Send {
+    fn on_chunk<'a>(
+        &'a mut self,
+        chunk: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'a>>;
+}
+
+impl AttachmentSink for Vec<u8> {
+    fn on_chunk<'a>(
+        &'a mut self,
+        chunk: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'a>>
+    {
+        self.extend_from_slice(chunk);
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
 fn missing() -> AppError {
     AppError::new(ErrorCode::NotFound)
 }
@@ -73,10 +92,12 @@ impl MailxCore {
         .map_err(|_| AppError::new(ErrorCode::Internal))?
     }
 
-    /// The decoded content, read from the local raw copy: no network. The body
-    /// must still be the one that was read when the bytes are returned, so an
-    /// attachment of a message that was deleted or re-synced meanwhile is never
-    /// handed out.
+    /// The decoded content of one listed attachment. Normally it comes from the
+    /// local raw copy without touching the network; the deferred attachment of
+    /// an oversize partial body has no local bytes and fetches only its MIME
+    /// section on demand. The body must still be the one that was read when the
+    /// bytes are returned, so an attachment of a message that was deleted or
+    /// re-synced meanwhile is never handed out.
     pub async fn attachment_content(
         &self,
         email_id: String,
@@ -155,6 +176,56 @@ impl MailxCore {
         .map_err(|_| AppError::new(ErrorCode::Internal))?
     }
 
+    /// Streams one listed attachment to `sink` in chunks.
+    ///
+    /// A normal attachment is decoded from the local copy and handed over as
+    /// one chunk. The deferred attachment of an oversize partial body is
+    /// streamed straight from its IMAP section fetch, so the payload is never
+    /// held in memory; parts that need the MIME parser (a text part's charset
+    /// conversion) keep the buffered path and arrive as one chunk.
+    pub async fn attachment_content_streaming(
+        &self,
+        email_id: String,
+        attachment_id: String,
+        sink: &mut dyn AttachmentSink,
+    ) -> Result<AttachmentInfo, AppError> {
+        let index = part_index(&email_id, &attachment_id)?;
+        let (identity, partial, blob, part) = {
+            let service = self.read_accounts()?;
+            let identity = service.body_identity(&email_id)?;
+            let partial = service.body_is_partial(&identity)?;
+            let (blob, part) = service
+                .body_attachment(&identity, index)?
+                .ok_or_else(missing)?;
+            (identity, partial, blob, part)
+        };
+        if partial && !part.is_inline {
+            let cannot_upgrade = identity
+                .size
+                .is_some_and(|size| size > render::MAX_MESSAGE_BYTES as u64);
+            if cannot_upgrade
+                && self
+                    .bodies
+                    .stream_deferred_attachment(email_id.clone(), index, sink)
+                    .await?
+            {
+                let unchanged = self
+                    .read_accounts()?
+                    .body_stamp(&identity)?
+                    .is_some_and(|(current, _)| current == blob);
+                if !unchanged {
+                    return Err(missing());
+                }
+                return Ok(info(&part));
+            }
+        }
+        let file = self.attachment_content(email_id, attachment_id).await?;
+        if !file.bytes.is_empty() {
+            sink.on_chunk(&file.bytes).await?;
+        }
+        Ok(file.info)
+    }
+
     /// Synchronous equivalent for the shared blocking tool layer.
     pub(crate) fn attachment_content_blocking(
         &self,
@@ -162,17 +233,51 @@ impl MailxCore {
         attachment_id: &str,
     ) -> Result<AttachmentFile, AppError> {
         let index = part_index(email_id, attachment_id)?;
-        let (identity, partial, part) = {
+        let (identity, partial, blob, part) = {
             let service = self.read_accounts()?;
             let identity = service.body_identity(email_id)?;
             let partial = service.body_is_partial(&identity)?;
-            let (_, part) = service
+            let (blob, part) = service
                 .body_attachment(&identity, index)?
                 .ok_or_else(missing)?;
-            (identity, partial, part)
+            (identity, partial, blob, part)
         };
         if partial && !part.is_inline {
-            self.ensure_full_body_blocking(email_id)?;
+            // A deferred attachment lives only on the server. When the message
+            // is above the whole-message bound the body can never be upgraded:
+            // read a deferred stub through its MIME section, reject an
+            // unfetchable stub rather than returning 0 bytes, and read small
+            // non-deferred attachments directly from the local partial blob.
+            let cannot_upgrade = identity
+                .size
+                .is_some_and(|size| size > render::MAX_MESSAGE_BYTES as u64);
+            if cannot_upgrade {
+                let blobs = self.read_accounts()?.body_blobs();
+                let raw = self.read_attachment_snapshot(&identity, &blob, &blobs)?;
+                let has_section = render::deferred_attachment(&raw, index).is_some();
+                let is_deferred_stub = render::is_deferred_attachment_stub(&raw, index);
+                if has_section {
+                    let bytes = self
+                        .deferred_attachment_blocking(email_id, index)?
+                        .ok_or_else(|| AppError::new(ErrorCode::BodyFetchFailed))?;
+                    let unchanged = self
+                        .read_accounts()?
+                        .body_stamp(&identity)?
+                        .is_some_and(|(current, _)| current == blob);
+                    if !unchanged {
+                        return Err(missing());
+                    }
+                    return Ok(AttachmentFile {
+                        info: info(&part),
+                        bytes,
+                    });
+                }
+                if is_deferred_stub {
+                    return Err(AppError::new(ErrorCode::BodyFetchFailed));
+                }
+            } else {
+                self.ensure_full_body_blocking(email_id)?;
+            }
         }
         let (raw, blobs, part) = {
             let service = self.read_accounts()?;
@@ -187,6 +292,30 @@ impl MailxCore {
             info: info(&part),
             bytes: content.bytes,
         })
+    }
+
+    /// Reads one deferred attachment of a partial body from the server.
+    /// `Ok(None)` means this body has no deferred stub to fetch on demand.
+    pub(crate) fn deferred_attachment_blocking(
+        &self,
+        email_id: &str,
+        part_index: usize,
+    ) -> Result<Option<Vec<u8>>, AppError> {
+        self.bodies
+            .fetch_deferred_attachment_blocking(
+                email_id.to_owned(),
+                part_index,
+                std::time::Duration::from_secs(600),
+            )
+            .map_err(|error| match error {
+                crate::sync::bodies::BlockingFetchError::App(error) => error,
+                crate::sync::bodies::BlockingFetchError::Timeout => {
+                    AppError::new(ErrorCode::BodyFetchFailed)
+                }
+                crate::sync::bodies::BlockingFetchError::Unavailable => {
+                    AppError::new(ErrorCode::Internal)
+                }
+            })
     }
 
     fn read_attachment_snapshot(
@@ -257,5 +386,272 @@ mod tests {
             .err()
             .expect("disguised svg rejected");
         assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn attachment_content_streaming_decodes_deferred_binary_base64_once() {
+        use base64::Engine as _;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        const BINARY_PAYLOAD: &[u8] = b"%PDF-1.7\n\x93\x8c\x8b\x9e\x00\xff binary content";
+        const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+        const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <stream-bin@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+
+        let dir = TempDir::new().unwrap();
+        let core = MailxCore::open(
+            dir.path(),
+            std::sync::Arc::new(crate::secrets::test_support::MemorySecrets::default()),
+            tokio::runtime::Handle::current(),
+            std::sync::Arc::new(|_: &crate::events::CoreEvent| {}),
+        )
+        .unwrap();
+        let (connector, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        core.bodies.set_test_connector(connector);
+
+        let oversize = u32::try_from(render::MAX_MESSAGE_BYTES + 1).unwrap();
+        let email_id = {
+            let mut accounts = core.accounts().unwrap();
+            let account = crate::sync::bodies::tests::create_account(&mut accounts, "stream");
+            let (_, ids) =
+                crate::sync::bodies::tests::seed(&mut accounts, &account, &[Some(oversize)]);
+            ids[0].clone()
+        };
+
+        let login = crate::imap::ImapLogin {
+            host: "imap.example.test".into(),
+            port: 993,
+            tls: crate::accounts::types::TlsMode::Implicit,
+            username: "stream".into(),
+            credential: crate::imap::ProtocolCredential::Password(
+                crate::secrets::SecretValue::new("synthetic-password".into()),
+            ),
+            trusted_certificate: None,
+        };
+
+        // 1. Fetch oversize message through BODYSTRUCTURE partial plan.
+        let fetch_core = core.clone();
+        let fetch_id = email_id.clone();
+        let fetch_job = tokio::spawn(async move { fetch_core.bodies.fetch(fetch_id).await });
+        let req = tokio::time::timeout(std::time::Duration::from_secs(3), connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (client, server) = tokio::io::duplex(32 * 1024);
+        let structure = format!(
+            "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 14 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+        );
+        let peer = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+            for (verb, reply) in [
+                ("LOGIN", "{tag} OK\r\n"),
+                ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+                (
+                    "EXAMINE",
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+                ),
+            ] {
+                let mut line = String::new();
+                server.read_line(&mut line).await.unwrap();
+                assert!(line.contains(verb), "expected {verb}, got {line}");
+                let tag = line.split_ascii_whitespace().next().unwrap();
+                server
+                    .get_mut()
+                    .write_all(reply.replace("{tag}", tag).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let mut line = String::new();
+            server.read_line(&mut line).await.unwrap();
+            assert!(line.contains("(UID BODYSTRUCTURE)"), "got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(
+                    format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 1)\r\n{tag} OK\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+            line.clear();
+            server.read_line(&mut line).await.unwrap();
+            assert!(
+                line.contains("(UID BODY.PEEK[HEADER] BODY.PEEK[1])"),
+                "got {line}"
+            );
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            let mut reply =
+                format!("* 1 FETCH (UID 1 BODY[HEADER] {{{}}}\r\n", HEADER.len()).into_bytes();
+            reply.extend_from_slice(HEADER);
+            reply.extend_from_slice(
+                format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+            );
+            server.get_mut().write_all(&reply).await.unwrap();
+        });
+        let session = crate::imap::test_body_session(Box::new(client), &login)
+            .await
+            .unwrap();
+        assert!(req.send(Ok(session)).is_ok());
+        let detail = tokio::time::timeout(std::time::Duration::from_secs(3), fetch_job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        peer.await.unwrap();
+        let attachment = detail
+            .attachments
+            .iter()
+            .find(|a| a.filename == "big.pdf")
+            .expect("deferred pdf attachment");
+
+        // 2. Stream via MailxCore::attachment_content_streaming and confirm exact
+        // binary bytes arrive without double Base64 decoding.
+        let encoded = base64::engine::general_purpose::STANDARD.encode(BINARY_PAYLOAD);
+        let stream_core = core.clone();
+        let stream_email_id = email_id.clone();
+        let stream_att_id = attachment.id.clone();
+        let stream_job = tokio::spawn(async move {
+            let mut out = Vec::new();
+            let info = stream_core
+                .attachment_content_streaming(stream_email_id, stream_att_id, &mut out)
+                .await?;
+            Ok::<_, AppError>((info, out))
+        });
+        let req = tokio::time::timeout(std::time::Duration::from_secs(3), connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (client, server) = tokio::io::duplex(32 * 1024);
+        let peer = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+            for (verb, reply) in [
+                ("LOGIN", "{tag} OK\r\n"),
+                ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+                (
+                    "EXAMINE",
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+                ),
+            ] {
+                let mut line = String::new();
+                server.read_line(&mut line).await.unwrap();
+                assert!(line.contains(verb), "expected {verb}, got {line}");
+                let tag = line.split_ascii_whitespace().next().unwrap();
+                server
+                    .get_mut()
+                    .write_all(reply.replace("{tag}", tag).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let mut line = String::new();
+            server.read_line(&mut line).await.unwrap();
+            assert!(line.contains("(UID BODY.PEEK[2])"), "got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            let mut reply =
+                format!("* 1 FETCH (UID 1 BODY[2] {{{}}}\r\n", encoded.len()).into_bytes();
+            reply.extend_from_slice(encoded.as_bytes());
+            reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+            server.get_mut().write_all(&reply).await.unwrap();
+        });
+        let session = crate::imap::test_body_session(Box::new(client), &login)
+            .await
+            .unwrap();
+        assert!(req.send(Ok(session)).is_ok());
+        let (info, out) = tokio::time::timeout(std::time::Duration::from_secs(3), stream_job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        peer.await.unwrap();
+
+        assert_eq!(info.file_name, "big.pdf");
+        assert_eq!(out, BINARY_PAYLOAD);
+    }
+
+    #[tokio::test]
+    async fn oversize_partial_body_reads_inline_small_attachment_locally_and_rejects_legacy_stub() {
+        const PARTIAL: &[u8] = b"From: sender@example.test\r\n\
+            Subject: mixed oversize partial\r\n\
+            Message-ID: <mixed-partial@example.test>\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: multipart/mixed; boundary=\"mix\"\r\n\r\n\
+            --mix\r\n\
+            Content-Type: text/plain; charset=\"utf-8\"\r\n\r\n\
+            body\r\n\
+            --mix\r\n\
+            Content-Type: text/calendar; name=\"invite.ics\"\r\n\
+            Content-Disposition: attachment; filename=\"invite.ics\"\r\n\r\n\
+            BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n\
+            --mix\r\n\
+            Content-Type: application/pdf; name=\"legacy.pdf\"\r\n\
+            Content-Disposition: attachment; filename=\"legacy.pdf\"\r\n\
+            Content-Transfer-Encoding: base64\r\n\
+            X-MailX-Deferred-Attachment: 150000000\r\n\r\n\r\n\
+            --mix--\r\n";
+
+        let dir = TempDir::new().unwrap();
+        let core = MailxCore::open(
+            dir.path(),
+            std::sync::Arc::new(crate::secrets::test_support::MemorySecrets::default()),
+            tokio::runtime::Handle::current(),
+            std::sync::Arc::new(|_: &crate::events::CoreEvent| {}),
+        )
+        .unwrap();
+        let (connector, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        core.bodies.set_test_connector(connector);
+
+        let oversize = u32::try_from(render::MAX_MESSAGE_BYTES + 1).unwrap();
+        let email_id = {
+            let mut accounts = core.accounts().unwrap();
+            let account = crate::sync::bodies::tests::create_account(&mut accounts, "mixed");
+            let (_, ids) =
+                crate::sync::bodies::tests::seed(&mut accounts, &account, &[Some(oversize)]);
+            let email_id = ids[0].clone();
+            let identity = accounts.body_identity(&email_id).unwrap();
+            assert!(accounts.body_begin(&identity).unwrap());
+            let blobs = accounts.body_blobs();
+            let blob = blobs.put(PARTIAL).unwrap();
+            let rendered = render::render_stored(PARTIAL, &email_id, true).unwrap();
+            assert!(
+                accounts
+                    .body_commit_download(&identity, &blob, &rendered, true, false)
+                    .unwrap()
+            );
+            email_id
+        };
+
+        let detail = core.get_email(&email_id).unwrap();
+        let small = detail
+            .attachments
+            .iter()
+            .find(|a| a.filename == "invite.ics")
+            .expect("small non-deferred attachment");
+        let legacy = detail
+            .attachments
+            .iter()
+            .find(|a| a.filename == "legacy.pdf")
+            .expect("legacy deferred stub");
+
+        // 1. Small non-deferred attachment on oversize partial body reads and streams locally.
+        let file = core
+            .attachment_content(email_id.clone(), small.id.clone())
+            .await
+            .expect("small local attachment succeeds without full upgrade");
+        assert_eq!(file.bytes, b"BEGIN:VCALENDAR\r\nEND:VCALENDAR");
+        let mut streamed = Vec::new();
+        core.attachment_content_streaming(email_id.clone(), small.id.clone(), &mut streamed)
+            .await
+            .expect("small local attachment streams without full upgrade");
+        assert_eq!(streamed, b"BEGIN:VCALENDAR\r\nEND:VCALENDAR");
+        assert!(connections.try_recv().is_err());
+
+        // 2. Legacy deferred stub without X-MailX-Section fails with BodyFetchFailed (never 0 bytes).
+        let err = core
+            .attachment_content(email_id.clone(), legacy.id.clone())
+            .await
+            .err()
+            .expect("legacy stub without section must fail");
+        assert_eq!(err.code, ErrorCode::BodyFetchFailed);
+        assert!(connections.try_recv().is_err());
     }
 }

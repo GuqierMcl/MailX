@@ -30,6 +30,9 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
       if (field === 'displayName') return t('accounts:accountNameRequired')
       if (field === 'template.name') return t('settings:templatesNameInvalid')
       if (field === 'template.subject') return t('settings:templatesSubjectInvalid')
+      if (field === 'template.to' || field === 'template.cc' || field === 'template.bcc' || field === 'template.recipients') {
+        return t('settings:templatesRecipientsInvalid')
+      }
       if (field === 'templates.limit') return t('settings:templatesLimit')
       if (field === 'scheduledAt') return t('composer:schedule.pastError')
       if (field === 'folder.name') return t('mail:folderNameInvalid')

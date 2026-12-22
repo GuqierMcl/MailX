@@ -3,6 +3,7 @@
 
 pub mod csv;
 pub mod org;
+pub mod pinyin_match;
 pub mod signature_extract;
 pub mod vcard;
 

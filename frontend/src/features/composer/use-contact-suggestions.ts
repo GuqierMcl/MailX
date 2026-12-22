@@ -22,6 +22,7 @@ function isSuggestionAvailable(item: ContactSuggestion, exclude: ReadonlySet<str
  */
 export function useContactSuggestions(suggest: SuggestContacts | undefined, exclude: ReadonlySet<string>) {
   const [items, setItems] = useState<ContactSuggestion[]>([])
+  const [resolvedQuery, setResolvedQuery] = useState('')
   const [active, setActive] = useState(0)
   const latest = useRef(0)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -32,6 +33,7 @@ export function useContactSuggestions(suggest: SuggestContacts | undefined, excl
     latest.current += 1
     clearTimeout(timer.current)
     setItems([])
+    setResolvedQuery('')
     setActive(0)
   }, [])
   useEffect(() => () => {
@@ -45,6 +47,7 @@ export function useContactSuggestions(suggest: SuggestContacts | undefined, excl
     clearTimeout(timer.current)
     if (!suggest || !query) {
       setItems([])
+      setResolvedQuery('')
       setActive(0)
       return
     }
@@ -53,9 +56,13 @@ export function useContactSuggestions(suggest: SuggestContacts | undefined, excl
         if (id !== latest.current) return
         const next = found.filter((item) => isSuggestionAvailable(item, excluded.current)).slice(0, SUGGEST_LIMIT)
         setItems(next)
+        setResolvedQuery(query)
         setActive(0)
       }, () => {
-        if (id === latest.current) setItems([])
+        if (id === latest.current) {
+          setItems([])
+          setResolvedQuery('')
+        }
       })
     }, SUGGEST_DELAY_MS)
   }, [suggest])
@@ -64,6 +71,7 @@ export function useContactSuggestions(suggest: SuggestContacts | undefined, excl
   const visible = items.filter((item) => isSuggestionAvailable(item, exclude))
   return {
     items: visible,
+    resolvedQuery,
     active: Math.min(active, Math.max(visible.length - 1, 0)),
     open: visible.length > 0,
     request,

@@ -902,7 +902,7 @@ impl Storage {
     }
 
     fn has_aggregated_rules(&self, query: &EmailListQuery) -> Result<bool, AppError> {
-        if !grouping(query) || query.group_subjects == Some(true) {
+        if !grouping(query) {
             return Ok(false);
         }
         Ok(self
@@ -915,7 +915,7 @@ impl Storage {
         &self,
         query: &EmailListQuery,
     ) -> Result<Vec<AggregatedRuleMeta>, AppError> {
-        if !grouping(query) || query.group_subjects == Some(true) {
+        if !grouping(query) {
             return Ok(Vec::new());
         }
         let mut stmt = self.db.prepare_cached(
@@ -1020,13 +1020,7 @@ impl Storage {
             base_content.clone()
         };
         let aggregated = self.aggregated_rules(query)?;
-        let by_subject = grouping(query) && query.group_subjects == Some(true);
-        let has_grouping = by_subject || !aggregated.is_empty();
-        let grouped_predicate = if by_subject {
-            SUBJECT_PRESENT
-        } else {
-            SENDER_GROUPED
-        };
+        let has_grouping = !aggregated.is_empty();
         let has_moves = self.has_pending_moves()?;
         let not_moving = if has_moves {
             format!(" AND {NOT_MOVING}")
@@ -1061,9 +1055,7 @@ impl Storage {
                 aggregated.iter().map(|rule| rule.address.clone()).collect();
             distinct_addresses.sort();
             distinct_addresses.dedup();
-            let agg_clause = if by_subject {
-                SUBJECT_PRESENT.to_owned()
-            } else if distinct_addresses.len() <= 64 {
+            let agg_clause = if distinct_addresses.len() <= 64 {
                 cte_values.extend(distinct_addresses.iter().cloned().map(Value::from));
                 format!(
                     "lower(m.from_address) IN ({}) AND {SENDER_GROUPED}",
@@ -1078,15 +1070,6 @@ impl Storage {
             } else {
                 "m.received_at"
             };
-            let partition_key = if by_subject {
-                "trim(m.subject) COLLATE BINARY".to_owned()
-            } else {
-                format!("(SELECT r.address || char(9) || r.sender_name_key
-                                  FROM contact_aggregations r
-                                 WHERE r.address = lower(m.from_address)
-                                   AND (r.sender_name_key = '' OR r.sender_name_key = {SENDER_NAME_KEY_SQL})
-                                 LIMIT 1)")
-            };
             ctes.push(format!(
                 "g AS (SELECT id, grp_key, total, unread, effective_at FROM (
                     SELECT id, grp_key, effective_at,
@@ -1095,7 +1078,11 @@ impl Storage {
                            ROW_NUMBER() OVER (PARTITION BY grp_key ORDER BY effective_at DESC, id DESC) AS rn
                     FROM (
                         SELECT m.id AS id,
-                               {partition_key} AS grp_key,
+                               (SELECT r.address || char(9) || r.sender_name_key
+                                  FROM contact_aggregations r
+                                 WHERE r.address = lower(m.from_address)
+                                   AND (r.sender_name_key = '' OR r.sender_name_key = {SENDER_NAME_KEY_SQL})
+                                 LIMIT 1) AS grp_key,
                                CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END AS unread_flag,
                                {group_sort_expr} AS effective_at
                         {VISIBLE_MESSAGES}{not_moving} AND {} AND {agg_clause}
@@ -1175,7 +1162,7 @@ impl Storage {
         let mut msg_extra_clauses: Vec<String> = content.clauses.clone();
         let mut msg_extra_values: Vec<Value> = content.values.clone();
         if has_grouping {
-            msg_extra_clauses.push(format!("NOT {grouped_predicate}"));
+            msg_extra_clauses.push(format!("NOT {SENDER_GROUPED}"));
         }
         if has_awakened {
             msg_extra_clauses.push(format!("NOT {}", awakened_sql!()));
@@ -1224,7 +1211,7 @@ impl Storage {
             clauses.extend(content.clauses.iter().cloned());
             awakened_values.extend(content.values.iter().cloned());
             if has_grouping {
-                clauses.push(format!("NOT {grouped_predicate}"));
+                clauses.push(format!("NOT {SENDER_GROUPED}"));
             }
             if let Some(cursor) = &validated.cursor {
                 clauses.push(format!("({AWAKENED_SORT_AT}, m.id) < (?, ?)"));
@@ -1283,14 +1270,8 @@ impl Storage {
             } else {
                 ""
             };
-            // A unique subject remains a normal, individually actionable mail.
-            let row_key = if by_subject {
-                "CASE WHEN g.total > 1 THEN lower(m.from_address) END"
-            } else {
-                "g.grp_key"
-            };
             arms.push(format!(
-                "SELECT {SUMMARY_COLUMNS}, {row_key}, g.total, g.unread, NULL, NULL, NULL, NULL, g.effective_at FROM g JOIN messages m ON m.id = g.id JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id{cursor_sql} ORDER BY g.effective_at DESC, m.id DESC LIMIT ?"
+                "SELECT {SUMMARY_COLUMNS}, g.grp_key, g.total, g.unread, NULL, NULL, NULL, NULL, g.effective_at FROM g JOIN messages m ON m.id = g.id JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id{cursor_sql} ORDER BY g.effective_at DESC, m.id DESC LIMIT ?"
             ));
             values.push(page_limit.into());
         }
@@ -1337,10 +1318,7 @@ impl Storage {
         let mut items = Vec::with_capacity(mapped.len());
         let mut sort_keys = Vec::with_capacity(mapped.len());
         for entry in mapped {
-            let (mut item, anomaly, sort_at) = entry?;
-            if by_subject && let Some(group) = item.sender_group.as_mut() {
-                group.by_subject = Some(true);
-            }
+            let (item, anomaly, sort_at) = entry?;
             if anomaly {
                 self.emit_local_body_unavailable(&item.id);
             }
@@ -1612,21 +1590,6 @@ impl Storage {
             items.truncate(limit as usize);
             self.attach_selected_tags(&mut items)?;
             return Ok(EmailSelection { items, truncated });
-        }
-        // Select-all must skip collapsed summary rows just like individual selection.
-        let mut content = content;
-        if grouping(query) && query.group_subjects == Some(true) {
-            let scope = ScopeFilter::new(query)?;
-            let mut clauses = scope.clauses;
-            clauses.extend(content.clauses.iter().cloned());
-            clauses.push(SUBJECT_PRESENT.into());
-            let mut args = scope.values;
-            args.extend(content.values.iter().cloned());
-            content.clauses.push(format!(
-                "trim(m.subject) NOT IN (SELECT trim(m.subject) {VISIBLE_MESSAGES}{not_moving} AND {} GROUP BY trim(m.subject) COLLATE BINARY HAVING count(*) > 1)",
-                clauses.join(" AND ")
-            ));
-            content.values.extend(args);
         }
         let has_grouping = self.has_aggregated_rules(query)?;
         let has_awakened = !matches!(query.archive, Some(ArchiveScope::Only))
@@ -2443,20 +2406,21 @@ const SELECTED_COLUMNS: &str = concat!(
     ", m.received_at, m.is_read, m.is_flagged, ",
     archived_sql!(),
     ", 0, ",
-    snoozed_sql!()
+    snoozed_sql!(),
+    ", m.from_address"
 );
 const AWAKENED_SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
-    ", CASE WHEN s.awakened_at > m.received_at THEN s.awakened_at ELSE m.received_at END, m.is_read, m.is_flagged, 0, 0, 0"
+    ", CASE WHEN s.awakened_at > m.received_at THEN s.awakened_at ELSE m.received_at END, m.is_read, m.is_flagged, 0, 0, 0, m.from_address"
 );
 const SNOOZED_SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
-    ", s.snoozed_until, m.is_read, m.is_flagged, 0, 0, 1"
+    ", s.snoozed_until, m.is_read, m.is_flagged, 0, 0, 1, m.from_address"
 );
 const LOCAL_SELECTED_COLUMNS: &str =
-    "'local-sent:' || o.id, o.account_id, f.id, o.accepted_at, 1, 0, 0, 1, 0";
+    "'local-sent:' || o.id, o.account_id, f.id, o.accepted_at, 1, 0, 0, 1, 0, NULL";
 /// Messages on their way to another folder of the same account (see
 /// `storage::moves`), joined to the folder they are moving to: lists show them
 /// there while the messages row still names the source. Pair with
@@ -2615,6 +2579,10 @@ fn selected_row(row: &Row<'_>) -> rusqlite::Result<SelectedEmail> {
         local_only: row.get(7)?,
         snoozed: row.get::<_, bool>(8)?.then_some(true),
         tag_ids: Vec::new(),
+        sender_address: row
+            .get::<_, Option<String>>(9)?
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()),
     })
 }
 
@@ -2635,7 +2603,6 @@ fn list_summary(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary, bool, S
             .map(|(a, k)| (a.to_owned(), k.to_owned()))
             .unwrap_or((group_key, String::new()));
         item.sender_group = Some(SenderGroup {
-            by_subject: None,
             address,
             sender_name: (!sender_name_key.is_empty()).then_some(sender_name_key),
             display_name: None,
@@ -2691,8 +2658,7 @@ fn recipients(row: &Row<'_>) -> rusqlite::Result<EmailRecipients> {
 /// Whether the list collapses aggregated senders: never in a text search,
 /// single-sender view, or the Snoozed due-order view.
 fn grouping(query: &EmailListQuery) -> bool {
-    (query.group_senders || query.group_subjects == Some(true))
-        && query.exact_subject.is_none()
+    query.group_senders
         && query.text.is_none()
         && query.from_address.is_none()
         && query.correspondent_addresses.is_empty()
@@ -2708,8 +2674,6 @@ struct AggregatedRuleMeta {
     sender_name: Option<String>,
     custom_name: Option<String>,
 }
-
-const SUBJECT_PRESENT: &str = "trim(m.subject) <> ''";
 
 /// A message matching an active contact aggregation rule (either address-wide
 /// or `(address + senderName)`). Written NULL-safe so it works as `NOT`.
@@ -2785,10 +2749,6 @@ fn content_filters(
 > {
     let mut filter = ScopeFilter::empty();
     let mut local = ScopeFilter::empty();
-    if let Some(subject) = &query.exact_subject {
-        filter.add("trim(m.subject) = trim(?) COLLATE BINARY", subject.clone());
-        local.add("trim(o.subject) = trim(?) COLLATE BINARY", subject.clone());
-    }
     if let Some(unread) = query.unread {
         if query.keep_ids.is_empty() {
             filter.add("m.is_read = ?", i64::from(!unread));

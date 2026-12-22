@@ -2,6 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <!-- macOS picks the app language by intersecting the user's preferred languages with these
+       identifiers. Without them the bundle is English-only and every framework-supplied string
+       (WebKit text-field context menus, file panels, permission prompts) stays English on a
+       Chinese system. The interface itself ships Simplified Chinese and English; listing
+       Traditional Chinese as well keeps Chinese systems' native strings in their own script.
+       Localized permission prompts live in Resources/<language>.lproj/InfoPlist.strings. -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>zh-Hans</string>
+    <string>zh-Hant</string>
+  </array>
   <!-- Login launches resolve the Dock preference before becoming visible. -->
   <key>LSUIElement</key>
   <true/>

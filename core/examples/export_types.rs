@@ -10,6 +10,7 @@ fn main() {
     export!(
         ErrorCode,
         AppError,
+        StartupMigrationStatus,
         StartupStatus,
         ApiSuccess<String>,
         ApiFailure,
@@ -364,6 +365,7 @@ fn main() {
         SetAccountTemplateRequest,
         ApplyDraftTemplateRequest,
         DraftTemplateSelection,
+        DraftTemplateRecipients,
         AttachmentOrigin,
         AttachmentPolicy,
         OutboxState,

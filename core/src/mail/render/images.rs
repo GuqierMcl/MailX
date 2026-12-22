@@ -294,7 +294,59 @@ fn decode_any_image(
         return decode_fallback_raster(bytes, input_limit, output_limit)
             .map_err(RemoteDecodeError::from);
     }
+    if is_known_unsupported_image(bytes) {
+        return Err(RemoteDecodeError::UnsupportedType);
+    }
     rasterize_svg(bytes, output_limit)
+}
+
+/// Recognize image containers that we intentionally do not decode. Empty
+/// responses, HTML error pages, corrupt data and arbitrary binary payloads are
+/// invalid images rather than unsupported formats.
+fn is_known_unsupported_image(bytes: &[u8]) -> bool {
+    // JPEG XL codestream/container, JPEG 2000 codestream/container and OpenEXR.
+    if bytes.starts_with(&[0xff, 0x0a])
+        || bytes.starts_with(&[
+            0x00, 0x00, 0x00, 0x0c, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a,
+        ])
+        || bytes.starts_with(&[
+            0x00, 0x00, 0x00, 0x0c, 0x6a, 0x50, 0x20, 0x20, 0x0d, 0x0a, 0x87, 0x0a,
+        ])
+        || bytes.starts_with(&[0x76, 0x2f, 0x31, 0x01])
+    {
+        return true;
+    }
+    // HEIC/HEIF use ISOBMFF, but their HEVC payload cannot be decoded here.
+    // AVIF is handled by the native path above and excluded from this check.
+    let Ok(Some((kind, payload_start, end))) = next_isobmff_box(bytes, 0) else {
+        return false;
+    };
+    if &kind != b"ftyp" || end.saturating_sub(payload_start) < 8 {
+        return false;
+    }
+    let payload = &bytes[payload_start..end];
+    let major = &payload[..4];
+    let brands = std::iter::once(major).chain(payload[8..].chunks_exact(4));
+    let is_avif = brands
+        .clone()
+        .any(|brand| matches!(brand, b"avif" | b"avis"));
+    if is_avif {
+        return false;
+    }
+    matches!(
+        major,
+        b"heic"
+            | b"heix"
+            | b"hevc"
+            | b"hevx"
+            | b"heim"
+            | b"heis"
+            | b"hevm"
+            | b"hevs"
+            | b"heif"
+            | b"mif1"
+            | b"msf1"
+    )
 }
 
 fn validate_native_slice<'a>(bytes: &'a [u8], mime: &'static str) -> Result<&'a [u8], RenderError> {
@@ -713,12 +765,12 @@ fn rasterize_svg_with_limits(
 ) -> Result<InlineImage, RemoteDecodeError> {
     use resvg::{tiny_skia, usvg};
 
-    let text = std::str::from_utf8(bytes).map_err(|_| RemoteDecodeError::UnsupportedType)?;
+    let text = std::str::from_utf8(bytes).map_err(|_| RemoteDecodeError::InvalidImage)?;
     if !text
         .trim_start_matches(['\u{feff}', ' ', '\r', '\n', '\t'])
         .starts_with('<')
     {
-        return Err(RemoteDecodeError::UnsupportedType);
+        return Err(RemoteDecodeError::InvalidImage);
     }
     if bytes.len() > max_input_bytes {
         return Err(RemoteDecodeError::TooLarge);
@@ -736,7 +788,7 @@ fn rasterize_svg_with_limits(
     if root.tag_name().name() != "svg"
         || root.tag_name().namespace() != Some("http://www.w3.org/2000/svg")
     {
-        return Err(RemoteDecodeError::UnsupportedType);
+        return Err(RemoteDecodeError::InvalidImage);
     }
     if xml.descendants().any(|node| node.ancestors().count() > 32) {
         return Err(RemoteDecodeError::InvalidImage);
@@ -1844,6 +1896,10 @@ mod remote_tests {
         let mp4 = synthetic_isobmff(b"mp42", 1920, 1080);
         assert_eq!(sniff_isobmff_mime(&mp4), None);
         assert_eq!(sniff_attachment_image_mime(&mp4), None);
+        assert_eq!(
+            decode_remote_image(&mp4).err(),
+            Some(RemoteDecodeError::InvalidImage)
+        );
     }
 
     #[test]
@@ -2090,6 +2146,24 @@ mod remote_tests {
         ] {
             assert!(decode_remote_raster(bytes).is_err());
         }
+        // Empty and HTML responses are invalid image data, not unsupported
+        // image formats; known unsupported image containers stay distinct.
+        assert_eq!(
+            decode_remote_image(b"").err(),
+            Some(RemoteDecodeError::InvalidImage)
+        );
+        assert_eq!(
+            decode_remote_image(b"<html>not an image</html>").err(),
+            Some(RemoteDecodeError::InvalidImage)
+        );
+        assert_eq!(
+            decode_remote_image(b"\xff\x0ajpeg-xl").err(),
+            Some(RemoteDecodeError::UnsupportedType)
+        );
+        assert_eq!(
+            decode_remote_image(b"\x76\x2f\x31\x01unsupported exr").err(),
+            Some(RemoteDecodeError::UnsupportedType)
+        );
         let tga = encoded(ImageFormat::Tga, 3, 2);
         assert!(remote_raster_format(&tga[..tga.len() - 26]).is_none());
         assert!(remote_raster_format(b"\x76\x2f\x31\x01unsupported exr").is_none());

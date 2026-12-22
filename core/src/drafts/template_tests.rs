@@ -18,6 +18,7 @@ fn save(f: &Fixture, name: &str, subject: &str, body_html: &str) -> (String, Tem
             staged_images: vec![],
             kept_attachments: None,
             staged_attachments: vec![],
+            ..Default::default()
         })
         .unwrap();
     let id = state
@@ -74,6 +75,7 @@ async fn template_names_subjects_and_bodies_are_validated() {
         staged_images: vec![],
         kept_attachments: None,
         staged_attachments: vec![],
+        ..Default::default()
     };
     assert_eq!(
         code(f.core.save_template(request("  ", ""))),
@@ -104,6 +106,7 @@ async fn template_names_subjects_and_bodies_are_validated() {
             staged_images: vec![],
             kept_attachments: None,
             staged_attachments: vec![],
+            ..Default::default()
         })
         .unwrap();
     assert!(
@@ -383,6 +386,7 @@ async fn template_images_are_copied_into_each_draft() {
             staged_images: vec![staged],
             kept_attachments: None,
             staged_attachments: vec![],
+            ..Default::default()
         })
         .unwrap();
     let template = &state.templates[0];
@@ -440,6 +444,7 @@ async fn a_draft_can_be_saved_as_a_template() {
             draft_id: reply.id.clone(),
             name: "Agree".into(),
             include_attachments: false,
+            include_recipients: false,
         })
         .unwrap();
     let template = &state.templates[0];
@@ -476,6 +481,7 @@ async fn a_draft_can_be_saved_as_a_template() {
             draft_id: updated.id.clone(),
             name: "Status".into(),
             include_attachments: false,
+            include_recipients: false,
         })
         .unwrap();
     let saved = state.templates.iter().find(|t| t.name == "Status").unwrap();
@@ -532,30 +538,31 @@ fn user_region_and_fingerprint_rules() {
     );
 
     // The fingerprint ignores whitespace and the signature, not text or images.
-    let base = untouched_fingerprint("Subject", "<p>Hello world</p>", 0);
+    let base = untouched_fingerprint("Subject", "<p>Hello world</p>", 0, 0);
     assert_eq!(
         base,
-        untouched_fingerprint(" Subject ", "<p>Hello\u{a0}world</p>\n<p></p>", 0)
+        untouched_fingerprint(" Subject ", "<p>Hello\u{a0}world</p>\n<p></p>", 0, 0)
     );
     assert_eq!(
         base,
         untouched_fingerprint(
             "Subject",
             r#"<p>Hello world</p><div data-mailx-signature="x"><p>Sig</p></div>"#,
+            0,
             0
         )
     );
     assert_ne!(
         base,
-        untouched_fingerprint("Subject", "<p>Hello world!</p>", 0)
+        untouched_fingerprint("Subject", "<p>Hello world!</p>", 0, 0)
     );
     assert_ne!(
         base,
-        untouched_fingerprint("Other", "<p>Hello world</p>", 0)
+        untouched_fingerprint("Other", "<p>Hello world</p>", 0, 0)
     );
     assert_ne!(
         base,
-        untouched_fingerprint("Subject", r#"<p>Hello world<img src="cid:a@b"></p>"#, 0)
+        untouched_fingerprint("Subject", r#"<p>Hello world<img src="cid:a@b"></p>"#, 0, 0)
     );
     assert_eq!(base.len(), 16);
 
@@ -565,12 +572,14 @@ fn user_region_and_fingerprint_rules() {
         "",
         r#"<p><span data-mailx-var="recipientName" data-mailx-value="张三">张三</span>，您好</p>"#,
         0,
+        0,
     );
     assert_eq!(
         filled,
         untouched_fingerprint(
             "",
             r#"<p><span data-mailx-var="recipientName" data-mailx-value="李四">李四</span>，您好</p>"#,
+            0,
             0
         )
     );
@@ -579,6 +588,7 @@ fn user_region_and_fingerprint_rules() {
         untouched_fingerprint(
             "",
             r#"<p><span data-mailx-var="recipientName" data-mailx-value="张三">张总</span>，您好</p>"#,
+            0,
             0
         )
     );
@@ -588,6 +598,7 @@ fn user_region_and_fingerprint_rules() {
         untouched_fingerprint(
             "周报 Weekly",
             r#"<p>Hello <strong>世界</strong></p><p><img src="cid:a@b"></p><div data-mailx-signature=""><p>Sig</p></div>"#,
+            0,
             0
         ),
         "5952ed82c2d206d6"
@@ -597,18 +608,30 @@ fn user_region_and_fingerprint_rules() {
         untouched_fingerprint(
             "",
             r#"<p><span data-mailx-var="today">今天日期</span>好</p>"#,
+            0,
             0
         ),
         untouched_fingerprint(
             "",
             r#"<p><span data-mailx-var="today">Today's date</span>好</p>"#,
+            0,
             0
         )
     );
     // Template files count too; with none the value is unchanged from before.
     assert_eq!(
-        untouched_fingerprint("周报", "<p>Hi</p>", 2),
+        untouched_fingerprint("周报", "<p>Hi</p>", 2, 0),
         "1e2ab31f944a99bc"
+    );
+    // Template recipients use an `r` prefix so they never collide with template files.
+    // Same vectors as `draft-html.test.ts`.
+    assert_eq!(
+        untouched_fingerprint("周报", "<p>Hi</p>", 0, 2),
+        "8c4e6ca8fa0a220a"
+    );
+    assert_eq!(
+        untouched_fingerprint("周报", "<p>Hi</p>", 1, 2),
+        "59df8a0a87d2d162"
     );
 }
 
@@ -736,4 +759,310 @@ async fn deleting_a_template_falls_back_to_the_account() {
         "{}",
         draft.body_html
     );
+}
+
+#[tokio::test]
+async fn template_preset_recipients_validate_merge_switch_and_preserve_blank_detection() {
+    let f = fixture(&[plain("Original body")]);
+
+    // Invalid preset recipient is rejected with a targeted field error.
+    let bad = f.core.save_template(SaveTemplateRequest {
+        name: "Bad".into(),
+        cc: vec![MailAddress {
+            name: None,
+            address: "not-an-email".into(),
+        }],
+        body_html: "<p>Hi</p>".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        code(bad),
+        (ErrorCode::Validation, Some("template.cc".into()))
+    );
+
+    // Deduplicates across To -> Cc -> Bcc case-insensitively.
+    let state = f
+        .core
+        .save_template(SaveTemplateRequest {
+            name: "Auto CC".into(),
+            subject: "周报".into(),
+            to: vec![MailAddress {
+                name: Some("王总".into()),
+                address: "wang@corp.invalid".into(),
+            }],
+            cc: vec![
+                MailAddress {
+                    name: Some("Duplicate".into()),
+                    address: "WANG@corp.invalid".into(),
+                },
+                MailAddress {
+                    name: Some("谢总".into()),
+                    address: "xie@corp.invalid".into(),
+                },
+            ],
+            bcc: vec![MailAddress {
+                name: None,
+                address: "audit@corp.invalid".into(),
+            }],
+            body_html: r#"<p><span data-mailx-var="recipientName" data-fallback="各位">收件人姓名</span>，请查收</p>"#.into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let tpl_a = state
+        .templates
+        .iter()
+        .find(|t| t.name == "Auto CC")
+        .unwrap();
+    assert_eq!(tpl_a.to.len(), 1);
+    assert_eq!(tpl_a.cc.len(), 1);
+    assert_eq!(tpl_a.cc[0].address, "xie@corp.invalid");
+    assert_eq!(tpl_a.bcc.len(), 1);
+
+    let state = f
+        .core
+        .save_template(SaveTemplateRequest {
+            name: "Second".into(),
+            cc: vec![MailAddress {
+                name: None,
+                address: "ops@corp.invalid".into(),
+            }],
+            body_html: "<p>Second body</p>".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let tpl_b = state.templates.iter().find(|t| t.name == "Second").unwrap();
+
+    set_default(&f, DraftKind::New, Some(&tpl_a.id));
+
+    // New draft gets preset To/Cc/Bcc, immediately fills {{recipientName}} from preset To,
+    // and still counts as untouched blank so closing leaves no junk draft.
+    let draft = f.core.draft_create(f.blank(None), NONE).unwrap();
+    assert_eq!(draft.to.len(), 1);
+    assert_eq!(draft.cc.len(), 1);
+    assert_eq!(draft.bcc.len(), 1);
+    assert!(
+        draft.body_html.contains("王总"),
+        "preset To should fill recipientName: {}",
+        draft.body_html
+    );
+    assert_eq!(draft.template_recipients.to, vec!["wang@corp.invalid"]);
+    assert_eq!(draft.template_recipients.cc, vec!["xie@corp.invalid"]);
+    assert_eq!(draft.template_recipients.bcc, vec!["audit@corp.invalid"]);
+    assert!(draft.is_untouched());
+    assert!(draft.is_blank());
+    assert!(f.core.draft_list(None).unwrap().is_empty());
+
+    // Adding a user recipient marks the draft non-blank while keeping it untouched.
+    let with_user = f
+        .core
+        .draft_update(UpdateDraftRequest {
+            id: draft.id.clone(),
+            expected_revision: draft.revision,
+            account_id: None,
+            sender_address: None,
+            to: draft.to.clone(),
+            cc: vec![
+                draft.cc[0].clone(),
+                MailAddress {
+                    name: None,
+                    address: "manual@corp.invalid".into(),
+                },
+            ],
+            bcc: draft.bcc.clone(),
+            subject: draft.subject.clone(),
+            body_html: draft.body_html.clone(),
+        })
+        .unwrap();
+    assert!(with_user.is_untouched());
+    assert!(!with_user.is_blank());
+
+    // Switching to tpl_b replaces ONLY tpl_a's template recipients and preserves manual@corp.invalid.
+    let switched = apply(&f, &with_user, Some(&tpl_b.id));
+    assert!(switched.to.is_empty());
+    assert_eq!(
+        switched
+            .cc
+            .iter()
+            .map(|entry| entry.address.as_str())
+            .collect::<Vec<_>>(),
+        vec!["manual@corp.invalid", "ops@corp.invalid"]
+    );
+    assert!(switched.bcc.is_empty());
+    assert_eq!(switched.template_recipients.cc, vec!["ops@corp.invalid"]);
+
+    // Clearing the template removes ops@corp.invalid while still keeping manual@corp.invalid.
+    let cleared = apply(&f, &switched, None);
+    assert_eq!(
+        cleared
+            .cc
+            .iter()
+            .map(|entry| entry.address.as_str())
+            .collect::<Vec<_>>(),
+        vec!["manual@corp.invalid"]
+    );
+    assert!(cleared.template_recipients.is_empty());
+
+    // Removing a template-brought recipient marks the draft touched and non-blank.
+    let fresh = f.core.draft_create(f.blank(None), NONE).unwrap();
+    let removed_cc = f
+        .core
+        .draft_update(UpdateDraftRequest {
+            id: fresh.id.clone(),
+            expected_revision: fresh.revision,
+            account_id: None,
+            sender_address: None,
+            to: fresh.to.clone(),
+            cc: vec![],
+            bcc: fresh.bcc.clone(),
+            subject: fresh.subject.clone(),
+            body_html: fresh.body_html.clone(),
+        })
+        .unwrap();
+    assert!(!removed_cc.is_untouched());
+    assert!(!removed_cc.is_blank());
+    assert!(removed_cc.template_recipients.cc.is_empty());
+}
+
+#[tokio::test]
+async fn reply_template_merges_recipients_excluding_self_and_preserves_original_recipients() {
+    let f = fixture(&[plain("Original body")]);
+    let own_addr: String =
+        f.db.query_row(
+            "SELECT email_address FROM accounts WHERE id = ?1",
+            params![f.account],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let to_json = format!(r#"[{{"name":null,"address":"{own_addr}"}}]"#);
+    f.set_headers(
+        0,
+        "Project update",
+        ("Sender", "sender@corp.invalid"),
+        (&to_json, "[]", "[]"),
+        None,
+    );
+    let state = f
+        .core
+        .save_template(SaveTemplateRequest {
+            name: "Reply CC".into(),
+            to: vec![MailAddress {
+                name: None,
+                address: own_addr.clone(),
+            }],
+            cc: vec![
+                MailAddress {
+                    name: None,
+                    address: own_addr.clone(),
+                },
+                MailAddress {
+                    name: None,
+                    address: "lead@corp.invalid".into(),
+                },
+            ],
+            bcc: vec![MailAddress {
+                name: None,
+                address: "archive@corp.invalid".into(),
+            }],
+            body_html: "<p>收到，谢谢！</p>".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let tpl_id = state.templates[0].id.clone();
+    set_default(&f, DraftKind::Reply, Some(&tpl_id));
+
+    let reply = derive_with(&f, DraftKind::Reply, None);
+    let orig_to = reply.to.clone();
+    assert!(!orig_to.is_empty());
+    assert!(
+        !reply
+            .to
+            .iter()
+            .chain(&reply.cc)
+            .any(|entry| entry.address.eq_ignore_ascii_case(&own_addr)),
+        "own account address must be excluded on reply"
+    );
+    assert_eq!(
+        reply
+            .cc
+            .iter()
+            .map(|entry| entry.address.as_str())
+            .collect::<Vec<_>>(),
+        vec!["lead@corp.invalid"]
+    );
+    assert_eq!(
+        reply
+            .bcc
+            .iter()
+            .map(|entry| entry.address.as_str())
+            .collect::<Vec<_>>(),
+        vec!["archive@corp.invalid"]
+    );
+
+    // Clearing the template removes template Cc/Bcc while keeping original reply To intact.
+    let cleared = apply(&f, &reply, None);
+    assert_eq!(cleared.to, orig_to);
+    assert!(cleared.cc.is_empty());
+    assert!(cleared.bcc.is_empty());
+}
+
+#[tokio::test]
+async fn saving_draft_as_template_includes_recipients_only_when_opted_in() {
+    let f = fixture(&[plain("x")]);
+    let draft = f.core.draft_create(f.blank(None), NONE).unwrap();
+    let draft = f
+        .core
+        .draft_update(UpdateDraftRequest {
+            id: draft.id.clone(),
+            expected_revision: draft.revision,
+            account_id: None,
+            sender_address: None,
+            to: vec![MailAddress {
+                name: Some("客户".into()),
+                address: "client@corp.invalid".into(),
+            }],
+            cc: vec![MailAddress {
+                name: None,
+                address: "boss@corp.invalid".into(),
+            }],
+            bcc: vec![],
+            subject: "合作方案".into(),
+            body_html: "<p>请查阅</p>".into(),
+        })
+        .unwrap();
+
+    let without = f
+        .core
+        .save_template_from_draft(SaveTemplateFromDraftRequest {
+            draft_id: draft.id.clone(),
+            name: "BodyOnly".into(),
+            include_attachments: false,
+            include_recipients: false,
+        })
+        .unwrap();
+    let body_only = without
+        .templates
+        .iter()
+        .find(|t| t.name == "BodyOnly")
+        .unwrap();
+    assert!(body_only.to.is_empty());
+    assert!(body_only.cc.is_empty());
+
+    let with_recips = f
+        .core
+        .save_template_from_draft(SaveTemplateFromDraftRequest {
+            draft_id: draft.id.clone(),
+            name: "WithRecips".into(),
+            include_attachments: false,
+            include_recipients: true,
+        })
+        .unwrap();
+    let full = with_recips
+        .templates
+        .iter()
+        .find(|t| t.name == "WithRecips")
+        .unwrap();
+    assert_eq!(full.to.len(), 1);
+    assert_eq!(full.to[0].address, "client@corp.invalid");
+    assert_eq!(full.cc.len(), 1);
+    assert_eq!(full.cc[0].address, "boss@corp.invalid");
 }

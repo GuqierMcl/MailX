@@ -757,7 +757,7 @@ async fn fetch(
             continue;
         }
 
-        let raw = match session.retr(candidate.number).await {
+        let raw = match session.retr(candidate.number, candidate.size).await {
             Ok(raw) => raw,
             // The server refused this one message: leave it for the next round
             // rather than stopping the mailbox.
@@ -784,7 +784,7 @@ async fn fetch(
                     Err(_) => Prepared::Failed(BodyFailureCode::Storage),
                 },
                 Err(render::RenderError::TooLarge) => Prepared::Failed(BodyFailureCode::TooLarge),
-                Err(_) => Prepared::Failed(BodyFailureCode::Protocol),
+                Err(_) => Prepared::Failed(BodyFailureCode::Parse),
             })
             .await
             .map_err(|_| Pop3Error::Io)?

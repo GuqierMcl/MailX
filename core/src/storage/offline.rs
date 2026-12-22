@@ -80,7 +80,7 @@ const SCOPED_MESSAGES_CTE: &str = "
              m.body_state = 'ready' AND COALESCE(b.is_partial, 1) = 0 AS is_done,
              CASE
                WHEN m.body_state = 'failed'
-                    AND m.body_failure IN ('tooLarge', 'corrupt', 'stale')
+                    AND m.body_failure IN ('tooLarge', 'corrupt', 'stale', 'parse')
                  THEN m.body_failure
                WHEN m.offline_failure IS NOT NULL THEN m.offline_failure
                ELSE NULL
@@ -344,11 +344,11 @@ impl Storage {
             "SELECT f.id, f.account_id, f.attributes, f.role,
                     COUNT(*) AS total,
                     COALESCE(SUM(CASE WHEN m.body_state = 'ready' AND COALESCE(b.is_partial, 1) = 0 THEN 1 ELSE 0 END), 0) AS done,
-                    COALESCE(SUM(CASE WHEN (m.body_state = 'failed' AND m.body_failure IN ('tooLarge', 'corrupt', 'stale'))
+                    COALESCE(SUM(CASE WHEN (m.body_state = 'failed' AND m.body_failure IN ('tooLarge', 'corrupt', 'stale', 'parse'))
                                         OR m.offline_failure IS NOT NULL THEN 1 ELSE 0 END), 0) AS failed,
                     COALESCE(SUM(CASE WHEN m.body_state = 'ready' AND COALESCE(b.is_partial, 1) = 0 THEN COALESCE(b.raw_size, 0) ELSE 0 END), 0) AS bytes,
                     COALESCE(SUM(CASE WHEN NOT (m.body_state = 'ready' AND COALESCE(b.is_partial, 1) = 0)
-                                       AND NOT ((m.body_state = 'failed' AND m.body_failure IN ('tooLarge', 'corrupt', 'stale'))
+                                       AND NOT ((m.body_state = 'failed' AND m.body_failure IN ('tooLarge', 'corrupt', 'stale', 'parse'))
                                                 OR m.offline_failure IS NOT NULL)
                                       THEN COALESCE(m.size, 0) ELSE 0 END), 0) AS estimated_bytes
              FROM folders f
@@ -561,10 +561,10 @@ impl Storage {
                )
                AND NOT (
                  m.body_state = 'failed'
-                 AND m.body_failure IN ('tooLarge', 'corrupt', 'stale')
+                 AND m.body_failure IN ('tooLarge', 'corrupt', 'stale', 'parse')
                )
                AND m.offline_failure IS NULL
-             ORDER BY m.received_at DESC, m.id DESC
+             ORDER BY (m.body_state = 'failed') ASC, m.received_at DESC, m.id DESC
              LIMIT ?4",
         )?;
         Ok(stmt
@@ -724,6 +724,42 @@ impl Storage {
             .collect::<Result<_, _>>()?)
     }
 
+    /// Returns `Some(size)` when `message_id` is still a pending offline
+    /// candidate for `spec` (present, linked, not deleted, not complete, and
+    /// not already permanently skipped in SQLite), or `None` otherwise.
+    pub(crate) fn offline_pending_message_size_in(
+        &self,
+        spec: &OfflineFolderSpec,
+        message_id: &str,
+    ) -> Result<Option<u64>, AppError> {
+        let pin_flag = i32::from(spec.pin());
+        let size: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT COALESCE(m.size, 0) FROM messages m
+                 LEFT JOIN message_bodies b ON b.message_id = m.id
+                 WHERE m.id = ?1
+                   AND m.folder_id = ?2
+                   AND m.remote_state = 'present'
+                   AND m.sync_link_state = 'linked'
+                   AND (?3 IS NULL OR m.received_at >= ?3)
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND NOT (
+                     m.body_state = 'ready' AND COALESCE(b.is_partial, 1) = 0
+                     AND (?4 = 0 OR m.body_retention IN ('pinned', 'authoritative'))
+                   )
+                   AND NOT (
+                     m.body_state = 'failed'
+                     AND m.body_failure IN ('tooLarge', 'corrupt', 'stale', 'parse')
+                   )
+                   AND m.offline_failure IS NULL",
+                params![message_id, &spec.folder_id, spec.cutoff_after(), pin_flag],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(size.map(non_negative))
+    }
+
     /// Returns true when the message holds a complete (`is_partial = 0`) ready
     /// body locally, without changing `body_retention`.
     pub(crate) fn offline_verify_window_complete(
@@ -774,6 +810,32 @@ impl Storage {
                  SELECT 1 FROM message_bodies b
                  WHERE b.message_id = messages.id AND b.is_partial = 1
                )",
+            params![identity.message_id, code.as_db_str()],
+        )? > 0;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Resets an unopened `fetching` message back to `missing` while recording
+    /// a permanent `offline_failure` skip marker, so background offline sync
+    /// skips the oversize message without blocking foreground partial reading.
+    pub(crate) fn body_reset_with_offline_skip(
+        &mut self,
+        identity: &BodyIdentity,
+        code: BodyFailureCode,
+    ) -> Result<bool, AppError> {
+        let tx = self.db.transaction()?;
+        if !body_identity_current(&tx, identity)? {
+            return Ok(false);
+        }
+        let changed = tx.execute(
+            "UPDATE messages
+             SET body_state = 'missing',
+                 body_failure = NULL,
+                 offline_failure = ?2
+             WHERE id = ?1
+               AND body_state = 'fetching'
+               AND body_retention <> 'authoritative'",
             params![identity.message_id, code.as_db_str()],
         )? > 0;
         tx.commit()?;

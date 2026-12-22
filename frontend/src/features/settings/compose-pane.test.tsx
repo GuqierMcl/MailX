@@ -22,6 +22,16 @@ describe('compose account choices', () => {
     expect(client.updateSettings).not.toHaveBeenCalled()
   })
 
+  it('lets the sender and recipient rows stay expanded while writing', async () => {
+    const client = testClient([exampleAccount()])
+    render(<ComposePane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '编辑正文时收起发件人与收件人' })
+    expect(toggle).toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({ compose: expect.objectContaining({ collapseHeader: false }) }))
+    expect(toggle).not.toBeChecked()
+  })
+
   it('offers where the composer opens and saves the choice', async () => {
     const client = testClient([exampleAccount()])
     render(<ComposePane client={client} />)

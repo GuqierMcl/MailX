@@ -362,6 +362,13 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       void forwardMenuCommand('signatures')
     }
   }, [])
+  const openAiSettings = useCallback(() => {
+    if (currentMenuWindow() === 'main') {
+      requestSettings({ section: 'ai' })
+    } else {
+      void forwardMenuCommand('aiSettings')
+    }
+  }, [])
   const bodyRef = useRef<MailBodyEditorHandle | null>(null)
   const [missingImages, setMissingImages] = useState(0)
   // Each stored image is inserted where the cursor is once the host has given it a Content-ID.
@@ -624,7 +631,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       onError: (cause) => toast.error(t('composer:notice.autoSaveContactsFailed'), { description: errorText(cause) }),
     })
   }
-  const collapsed = body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
+  // Settings -> Sending -> Writing; on unless the user turned the fold off.
+  const collapseHeader = composePrefs?.collapseHeader ?? true
+  const collapsed = collapseHeader && body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
   const senderIdentity = resolveSenderIdentity(identities ?? [], fields.accountId, fields.senderAddress)
   const autoBcc = senderIdentity?.bcc ?? []
   const reminder = reminderAt === reminderKey && !error && !hasInvalid
@@ -787,7 +796,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           onInsertImage={insertPicked}
           onPasteImages={pasteImages}
           foldReplyQuote={foldsReplyQuote(editor.kind)}
-          ai={{ client, draftId, kind: editor.kind, onAskAi }}
+          ai={{ client, draftId, kind: editor.kind, onAskAi, onOpenSettings: openAiSettings }}
         />
       ) : editorLoadFailed ? (
         <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2">

@@ -226,6 +226,8 @@ fn run_server() -> ExitCode {
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut main_rx = shutdown_rx.clone();
+        // One check shortly after startup, then hourly; disabled checks do nothing.
+        let updater_task = state.updater.spawn_scheduler(shutdown_rx.clone());
 
         let main_app = mailx_server::api::router(Arc::clone(&state))
             .into_make_service_with_connect_info::<SocketAddr>();
@@ -255,6 +257,9 @@ fn run_server() -> ExitCode {
             "[mailx-server] shutdown signal received; draining HTTP servers and tenant runtimes..."
         );
         let _ = shutdown_tx.send(true);
+        // The updater task only holds the global notice; stop it immediately so
+        // an in-flight check never eats into the tenant shutdown budget.
+        updater_task.abort();
 
         let _ = tokio::time::timeout(Duration::from_secs(10), async {
             let _ = main_task.await;

@@ -1,5 +1,6 @@
 use std::fs;
 
+use chrono::{TimeZone, Utc};
 use mailx_core::diagnostics::{DiagnosticBackend, DiagnosticContext};
 use serde_json::{Value, json};
 
@@ -186,6 +187,50 @@ fn rotation_preserves_exactly_the_newest_logs_and_respects_the_cap() {
 }
 
 #[test]
+fn retention_prunes_records_older_than_thirty_days_and_compacts_archives() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir(&logs).unwrap();
+    let now = Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+    let old = r#"{"timestamp":"2026-11-20T11:59:59.999Z","event":"startup"}"#;
+    let boundary = r#"{"timestamp":"2026-11-20T12:00:00.000Z","event":"startup"}"#;
+    let recent = r#"{"timestamp":"2026-12-19T00:00:00.000Z","event":"startup"}"#;
+    fs::write(logs.join("diagnostics.jsonl"), format!("{old}\n{recent}\n")).unwrap();
+    fs::write(logs.join("diagnostics.1.jsonl"), format!("{old}\n")).unwrap();
+    fs::write(logs.join("diagnostics.2.jsonl"), format!("{boundary}\n")).unwrap();
+    fs::write(logs.join("diagnostics.3.jsonl"), format!("{old}\n")).unwrap();
+
+    drop(LogFiles::open_at(profile.path(), now).unwrap());
+
+    assert_eq!(
+        fs::read_to_string(logs.join("diagnostics.jsonl")).unwrap(),
+        format!("{recent}\n")
+    );
+    assert_eq!(
+        fs::read_to_string(logs.join("diagnostics.1.jsonl")).unwrap(),
+        format!("{boundary}\n")
+    );
+    assert!(!logs.join("diagnostics.2.jsonl").exists());
+    assert!(!logs.join("diagnostics.3.jsonl").exists());
+}
+
+#[test]
+fn retention_prunes_expired_records_while_the_writer_is_running() {
+    let profile = tempfile::tempdir().unwrap();
+    let opened_at = Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+    let later = opened_at + chrono::Duration::days(31);
+    let old = b"{\"timestamp\":\"2026-12-20T12:00:00.000Z\",\"event\":\"startup\"}\n";
+    let recent = b"{\"timestamp\":\"2027-01-20T12:00:00.000Z\",\"event\":\"startup\"}\n";
+    let mut writer = LogFiles::open_at(profile.path(), opened_at).unwrap();
+    writer.append_at(old, opened_at).unwrap();
+    writer.append_at(recent, later).unwrap();
+    drop(writer);
+
+    let current = profile.path().join("logs/diagnostics.jsonl");
+    assert_eq!(fs::read(&current).unwrap(), recent);
+}
+
+#[test]
 fn reopens_after_an_interrupted_rotation_and_bounds_oversize_archives() {
     const FILE_LIMIT: usize = 1024 * 1024;
     let profile = tempfile::tempdir().unwrap();
@@ -274,6 +319,51 @@ fn rejects_symlinks_and_uses_private_permissions() {
     symlink(&target, &active).unwrap();
     assert!(LogFiles::open(profile.path()).is_err());
     assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
+}
+
+#[test]
+fn remote_image_failures_are_listed_with_their_fixed_reason() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir(&logs).unwrap();
+    let line = r#"{"timestamp":"2026-12-16T10:05:00.000Z","event":"remote_image_failure","code":"unsupportedType","role":"important"}"#;
+    fs::write(logs.join("diagnostics.jsonl"), format!("{line}\n")).unwrap();
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(summary.error_count, 1);
+    assert_eq!(summary.recent_errors[0].event, "remote_image_failure");
+    assert_eq!(
+        summary.recent_errors[0].detail.as_deref(),
+        Some("unsupportedType")
+    );
+}
+
+#[test]
+fn remote_image_failure_content_type_is_allowlisted_before_display() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir(&logs).unwrap();
+    let line = r#"{"timestamp":"2026-12-16T10:05:00.000Z","event":"remote_image_failure","code":"unsupportedType","role":"important","content_type":"image/heic"}"#;
+    fs::write(logs.join("diagnostics.jsonl"), format!("{line}\n")).unwrap();
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(
+        summary.recent_errors[0].detail.as_deref(),
+        Some("unsupportedType · image/heic")
+    );
+
+    let line = r#"{"timestamp":"2026-12-16T10:05:00.000Z","event":"remote_image_failure","code":"unsupportedType","role":"important","content_type":"private@example.com"}"#;
+    fs::write(logs.join("diagnostics.jsonl"), format!("{line}\n")).unwrap();
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(
+        summary.recent_errors[0].detail.as_deref(),
+        Some("unsupportedType")
+    );
+    assert!(
+        !summary.recent_errors[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("private")
+    );
 }
 
 #[test]

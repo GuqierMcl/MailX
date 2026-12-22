@@ -65,7 +65,7 @@ export function exampleSyncState(overrides: Partial<AccountSyncState> = {}): Acc
 }
 
 export function testClient(rows: Account[] = [], startup: StartupStatus = { state: 'ready', revision: 1 }) {
-  let preferences: import('@/generated/accounts').AppSettings = { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }
+  let preferences: import('@/generated/accounts').AppSettings = { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }
   let networkProxyPasswordConfigured = false
   let settingsRevision = 0
   let autostart = { enabled: false, available: true }
@@ -424,6 +424,10 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     bodyImagePreview: vi.fn<NonNullable<MailxClient['bodyImagePreview']>>().mockResolvedValue(
       new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer,
     ),
+    hydrateBodyImage: vi.fn<NonNullable<MailxClient['hydrateBodyImage']>>().mockResolvedValue({
+      mimeType: 'image/png',
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    }),
     copyBodyImage: vi.fn<NonNullable<MailxClient['copyBodyImage']>>().mockResolvedValue(undefined),
     saveBodyImage: vi.fn<NonNullable<MailxClient['saveBodyImage']>>().mockResolvedValue({
       status: 'saved',
@@ -502,6 +506,12 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     prepareBody: vi.fn<MailxClient['prepareBody']>().mockResolvedValue({ documentToken: 'test-document' }),
     releaseBody: vi.fn<MailxClient['releaseBody']>().mockResolvedValue(undefined),
     bodyDelivered: vi.fn<MailxClient['bodyDelivered']>().mockResolvedValue(true),
+    bodySubresourceStatus: vi.fn<NonNullable<MailxClient['bodySubresourceStatus']>>().mockResolvedValue({
+      boundImageSlots: 0,
+      subresourceHits: 0,
+      hydrateImages: false,
+      reactiveFallbackAllowed: false,
+    }),
     imageStatus: vi.fn<MailxClient['imageStatus']>().mockResolvedValue([]),
     retryImages: vi.fn<MailxClient['retryImages']>().mockResolvedValue({ documentToken: 'retry-document' }),
     bodyLinks: vi.fn<MailxClient['bodyLinks']>().mockImplementation(async (_id, documentToken) => ({ documentToken, links: [] })),
@@ -666,7 +676,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     sendOutboxNow: vi.fn<MailxClient['sendOutboxNow']>().mockRejectedValue(new Error('unused')),
     retryOutboxNow: vi.fn<MailxClient['retryOutboxNow']>().mockRejectedValue(new Error('unused')),
     retrySentCopy: vi.fn<MailxClient['retrySentCopy']>().mockRejectedValue(new Error('unused')),
-    removeLocalCopy: vi.fn<MailxClient['removeLocalCopy']>().mockRejectedValue(new Error('unused')),
+    removeLocalCopy: vi.fn<MailxClient['removeLocalCopy']>().mockResolvedValue(undefined),
     resolveUnknown: vi.fn<MailxClient['resolveUnknown']>().mockRejectedValue(new Error('unused')),
     openComposer: vi.fn<MailxClient['openComposer']>().mockResolvedValue(undefined),
     focusComposer: vi.fn<MailxClient['focusComposer']>().mockResolvedValue(false),

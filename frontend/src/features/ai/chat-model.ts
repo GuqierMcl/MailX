@@ -19,7 +19,9 @@ export type ChatTurn = {
   error: ErrorCode | null
   finishedReason: FinishedReason | null
   finishedAt: Date | null
-  /** Set on a reply read back from the saved conversations: its confirmations are one-line outcomes and it cannot be retried. */
+  /** True when earlier conversation context was automatically condensed on this turn. */
+  compacted?: boolean
+  /** Set on a reply read back from the saved conversations: its confirmations are one-line outcomes. */
   saved?: { outcomes: SavedOutcome[] }
 }
 
@@ -64,6 +66,7 @@ export function joinTurns(before: ChatTurn, after: ChatTurn): ChatTurn {
     ],
     confirms: [...before.confirms, ...after.confirms.map((confirm) => ({ ...confirm, at: confirm.at + shift }))],
     answers: { ...before.answers, ...after.answers },
+    compacted: Boolean(before.compacted || after.compacted),
     ...(outcomes.length > 0 ? { saved: { outcomes } } : { saved: undefined }),
   }
 }
@@ -147,6 +150,7 @@ function savedReply(turn: Extract<SavedTurn, { role: 'assistant' }>): ChatTurn {
       segment, text: thought.text, at: thought.textOffset, toolsBefore: thought.toolsBefore, startedAt: 0, durationMs: thought.durationMs,
     })),
     confirms: [], answers: {}, pendingId: null, error: turn.error, finishedReason: turn.finishedReason,
+    compacted: Boolean(turn.compacted),
     finishedAt: turn.state === 'completed' && !Number.isNaN(finished.getTime()) ? finished : null,
     saved: { outcomes: turn.confirmations.map((item) => ({ callId: item.callId, tool: item.tool, action: item.action, outcome: item.outcome, at: item.textOffset })) },
   }

@@ -12,7 +12,7 @@ use std::{
 use serde_json::Value;
 
 use super::{
-    Gate, Inner, Ready, confirm,
+    Gate, Inner, Ready, compact, confirm,
     conversations::{ActiveConversation, RunExtras, ToolRecord},
     history::{self, End, SaveGuard},
     policy::{self, Decision, DraftSource},
@@ -32,7 +32,7 @@ use crate::{
             Endpoint,
             stream::{
                 CHAT_STREAM_LIMITS, ChatMessage, ChatRequest, FinishReason, StreamEvent,
-                ToolCallRequest, ToolDefinition, stream_chat,
+                ToolCallRequest, ToolDefinition, Usage, stream_chat,
             },
         },
         reasoning::{AssistantReasoning, ReasoningEcho, ReasoningOrigin, ReasoningSpan, echo_for},
@@ -45,11 +45,17 @@ pub(crate) const MAX_TURNS: usize = 20;
 /// Tool calls run per model turn; more get an error result.
 pub(crate) const MAX_TOOL_CALLS_PER_TURN: usize = 8;
 /// Assumed context window when the selected model has no known limit.
-pub(crate) const DEFAULT_CONTEXT_TOKENS: u32 = 32_000;
+pub(crate) const DEFAULT_CONTEXT_TOKENS: u32 = 64_000;
 /// A conversation stops growing at this share of the window.
 const CONTEXT_SHARE_PERCENT: u64 = 80;
+/// Share of the budget at which prior-turn tool results are folded.
+const FOLD_TRIGGER_PERCENT: u64 = 65;
 /// Longest tool result handed to the model, in characters.
-pub(super) const MAX_RESULT_CHARS: usize = 64_000;
+pub(super) const MAX_RESULT_CHARS: usize = 32_000;
+/// Maximum output tokens requested for an internal compaction summary.
+const COMPACTION_OUTPUT_CAP: u32 = 2_048;
+/// At most this many automatic compactions per user message.
+const MAX_COMPACTIONS_PER_RUN: usize = 2;
 const MAX_SUMMARY_ITEMS: usize = 50;
 
 enum Outcome {
@@ -120,6 +126,10 @@ fn budget(target: &crate::ai::AiModelTarget) -> u64 {
     u64::from(target.context_length.unwrap_or(DEFAULT_CONTEXT_TOKENS)) * CONTEXT_SHARE_PERCENT / 100
 }
 
+fn scaled_tokens(raw: u64, scale: f64) -> u64 {
+    ((raw as f64) * scale).ceil() as u64
+}
+
 // ------------------------------------------------------------------- stream
 
 /// The server and model a request goes to, for keeping reasoning apart.
@@ -137,6 +147,7 @@ struct Turn {
     text: String,
     calls: Vec<ToolCallRequest>,
     reason: Option<FinishReason>,
+    usage: Option<Usage>,
     echo: Option<ReasoningEcho>,
     spans: Vec<ReasoningSpan>,
     /// The thinking stretch going on now.
@@ -181,6 +192,13 @@ impl Turn {
     }
 }
 
+struct TurnFailure {
+    code: ErrorCode,
+    /// True once any reasoning, text, or tool call has been emitted to the run;
+    /// callers must not transparently retry after visible output started.
+    emitted: bool,
+}
+
 /// One streaming request. Text and thinking go to the run as they arrive;
 /// what the model said before a failure stays in the run's snapshot.
 /// `max_output` `None` sends no cap on OpenAI-compatible servers.
@@ -192,7 +210,7 @@ async fn model_turn(
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
     max_output: Option<u32>,
-) -> Result<Turn, ErrorCode> {
+) -> Result<Turn, TurnFailure> {
     let target = &ready.target;
     let origin = origin(target);
     let extra_headers = target.exposed_headers();
@@ -202,6 +220,8 @@ async fn model_turn(
         base_url: &target.binding.base_url,
         key: Some(target.key.expose_secret()),
         extra_headers: &extra_headers,
+        temperature: target.temperature,
+        top_p: target.top_p,
         route: &target.route,
     };
     let request = ChatRequest {
@@ -213,32 +233,92 @@ async fn model_turn(
         origin: &origin,
     };
     let mut turn = Turn::default();
+    let mut emitted = false;
     let result = stream_chat(
         &endpoint,
         &request,
         CHAT_STREAM_LIMITS,
         |event| match event {
-            StreamEvent::Reasoning(delta) => turn.think(inner, run_id, delta),
+            StreamEvent::Reasoning(delta) => {
+                emitted = true;
+                turn.think(inner, run_id, delta);
+            }
             StreamEvent::ReasoningEcho(echo) => turn.echo = Some(echo),
             StreamEvent::Text(delta) => {
+                emitted = true;
                 turn.stop_thinking(inner, run_id);
                 turn.text.push_str(&delta);
                 inner.runs.text(run_id, delta);
             }
             StreamEvent::ToolCall(call) => {
+                emitted = true;
                 turn.stop_thinking(inner, run_id);
                 turn.calls.push(call);
             }
-            StreamEvent::Finished { reason, .. } => {
+            StreamEvent::Finished { reason, usage } => {
                 turn.stop_thinking(inner, run_id);
                 turn.reason = Some(reason);
+                turn.usage = usage;
             }
         },
     )
     .await;
     turn.stop_thinking(inner, run_id);
-    result?;
+    result.map_err(|code| TurnFailure { code, emitted })?;
     Ok(turn)
+}
+
+/// Silent tool-less model call used to condense earlier turns into a compact
+/// factual summary. Falls back to a deterministic digest if the model call
+/// fails (e.g. tiny context window) or returns nothing.
+async fn summarize_prefix(
+    ready: &Ready,
+    previous_summary: Option<&str>,
+    slice: &[ChatMessage],
+    budget_tokens: u64,
+) -> String {
+    let max_transcript_chars = ((budget_tokens / 2).clamp(2_000, 24_000) * 3) as usize;
+    let transcript =
+        compact::format_transcript_for_summary(previous_summary, slice, max_transcript_chars);
+    let system = prompt::compaction_system(ready.locale);
+    let messages = [ChatMessage::User(transcript)];
+    let target = &ready.target;
+    let origin = origin(target);
+    let extra_headers = target.exposed_headers();
+    let endpoint = Endpoint {
+        thinking: None,
+        protocol: target.protocol,
+        base_url: &target.binding.base_url,
+        key: Some(target.key.expose_secret()),
+        extra_headers: &extra_headers,
+        temperature: None,
+        top_p: None,
+        route: &target.route,
+    };
+    let max_output = target
+        .output_length
+        .map_or(COMPACTION_OUTPUT_CAP, |n| n.min(COMPACTION_OUTPUT_CAP));
+    let request = ChatRequest {
+        model: &target.model_id,
+        system: Some(&system),
+        messages: &messages,
+        tools: &[],
+        max_output: Some(max_output),
+        origin: &origin,
+    };
+    let mut text = String::new();
+    let result = stream_chat(&endpoint, &request, CHAT_STREAM_LIMITS, |event| {
+        if let StreamEvent::Text(delta) = event {
+            text.push_str(&delta);
+        }
+    })
+    .await;
+    let trimmed = text.trim();
+    if result.is_ok() && !trimmed.is_empty() {
+        trimmed.to_owned()
+    } else {
+        compact::deterministic_fallback_summary(previous_summary, slice)
+    }
 }
 
 // --------------------------------------------------------------------- chat
@@ -250,6 +330,7 @@ pub(crate) async fn chat(
     mut messages: Vec<ChatMessage>,
     context: Option<ChatContext>,
     continuing: bool,
+    time_zone: Option<String>,
 ) {
     let _end = EndGuard {
         inner: inner.clone(),
@@ -260,22 +341,25 @@ pub(crate) async fn chat(
     let mut save = SaveGuard::new(inner.clone(), conversation);
     let id = save.id();
     let mut extras = RunExtras::default();
+    let mut checkpoint = inner.conversations.checkpoint(&id);
     let outcome = chat_loop(
         &inner,
         &run_id,
         &id,
         &mut messages,
         &mut extras,
+        &mut checkpoint,
         context,
         continuing,
+        time_zone,
     )
     .await;
-    save.finish(match &outcome {
+    let end = match &outcome {
         Outcome::Finished(reason) => End::finished(*reason),
         Outcome::Failed(code) => End::failed(*code),
         Outcome::NeedsConsent => End::canceled(),
-    })
-    .await;
+    };
+    save.finish(end).await;
     report(&inner, &run_id, outcome);
 }
 
@@ -291,18 +375,17 @@ fn definitions(tools: &Tools) -> Vec<ToolDefinition> {
         .collect()
 }
 
-fn utc_now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
+#[allow(clippy::too_many_arguments)]
 async fn chat_loop(
     inner: &Arc<Inner>,
     run_id: &str,
     conversation_id: &str,
     messages: &mut Vec<ChatMessage>,
     extras: &mut RunExtras,
+    checkpoint: &mut Option<(usize, String)>,
     context: Option<ChatContext>,
     continuing: bool,
+    time_zone: Option<String>,
 ) -> Outcome {
     let definitions = definitions(&inner.tools);
     let definitions_cost = estimate(
@@ -318,6 +401,10 @@ async fn chat_loop(
     let mut memory = Memory::default();
     // What the user is looking at, read once on the first turn.
     let mut view_note: Option<String> = None;
+    let mut force_no_tools = false;
+    let mut usage_scale: f64 = 1.0;
+    let mut compactions_done: usize = 0;
+
     for turn_number in 1..=MAX_TURNS {
         // Settings are read again every turn: a switched-off assistant, a
         // revoked consent or another model applies at once.
@@ -326,60 +413,176 @@ async fn chat_loop(
             Ok(Gate::NeedsConsent) => return Outcome::NeedsConsent,
             Err(error) => return Outcome::Failed(error.code),
         };
-        // `None` (unknown) tries with tools; only a known "no" leaves them out.
-        let with_tools = ready.target.tool_call != Some(false);
-        let tools: &[ToolDefinition] = if with_tools { &definitions } else { &[] };
-        if view_note.is_none() {
-            let described = match &context {
-                Some(context) => view::describe(inner, run_id, context.clone(), with_tools).await,
-                None => None,
-            };
-            view_note = Some(match described {
-                Some(described) => {
-                    extras.accounts.extend(described.accounts);
-                    memory.seen.extend(described.addresses);
-                    described.note
-                }
-                None => String::new(),
-            });
-        }
-        let mut system = prompt::chat_system(
-            ready.locale,
-            &utc_now(),
-            &ready.settings.instructions,
-            with_tools,
-        );
-        system.push_str(view_note.as_deref().unwrap_or_default());
-        // Going on with a cut-off reply: said once, in the turn that resumes it.
-        if continuing && turn_number == 1 {
-            system.push_str(
-                "\n\nThe user asked you to go on with your previous reply, which was cut off \
-                 (stopped, or too long for the output limit). Continue it exactly where it stopped: \
-                 no greeting, no repetition of what you already wrote, and finish the thought.",
+        let target_origin = origin(&ready.target);
+        let target_budget = budget(&ready.target);
+
+        let mut turn = loop {
+            // `None` (unknown) tries with tools; only a known "no" (or a
+            // runtime tool-rejection fallback) leaves them out.
+            let with_tools = !force_no_tools && ready.target.tool_call != Some(false);
+            let tools: &[ToolDefinition] = if with_tools { &definitions } else { &[] };
+            if view_note.is_none() {
+                let described = match &context {
+                    Some(context) => {
+                        view::describe(inner, run_id, context.clone(), with_tools).await
+                    }
+                    None => None,
+                };
+                view_note = Some(match described {
+                    Some(described) => {
+                        extras.accounts.extend(described.accounts);
+                        memory.seen.extend(described.addresses);
+                        described.note
+                    }
+                    None => String::new(),
+                });
+            }
+            let time_line = prompt::format_chat_time(chrono::Utc::now(), time_zone.as_deref());
+            let mut system = prompt::chat_system(
+                ready.locale,
+                &time_line,
+                &ready.settings.instructions,
+                with_tools,
             );
-        }
-        let tools_cost = if with_tools { definitions_cost } else { 0 };
-        let cost =
-            estimate(&system) + tools_cost + estimate_messages(messages, &origin(&ready.target));
-        if cost > budget(&ready.target) {
-            return Outcome::Failed(ErrorCode::AssistantContextFull);
-        }
-        let mut turn = match model_turn(
-            inner,
-            run_id,
-            &ready,
-            &system,
-            messages,
-            tools,
-            ready.target.output_length,
-        )
-        .await
-        {
-            Ok(turn) => turn,
-            Err(code) => return Outcome::Failed(code),
+            system.push_str(view_note.as_deref().unwrap_or_default());
+            // Going on with a cut-off reply: said once, in the turn that resumes it.
+            if continuing && turn_number == 1 {
+                system.push_str(
+                    "\n\nThe user asked you to go on with your previous reply, which was cut off \
+                     (stopped, or too long for the output limit). Continue it exactly where it stopped: \
+                     no greeting, no repetition of what you already wrote, and finish the thought.",
+                );
+            }
+            let tools_cost = if with_tools { definitions_cost } else { 0 };
+            let fixed_cost = estimate(&system) + tools_cost;
+
+            let mut active = compact::build_active_messages(messages, checkpoint.as_ref());
+            let fold_threshold = target_budget * FOLD_TRIGGER_PERCENT / 100;
+            if scaled_tokens(
+                fixed_cost + estimate_messages(&active, &target_origin),
+                usage_scale,
+            ) >= fold_threshold
+            {
+                compact::fold_prior_turns(&mut active);
+            }
+            if scaled_tokens(
+                fixed_cost + estimate_messages(&active, &target_origin),
+                usage_scale,
+            ) > target_budget
+            {
+                compact::fold_earlier_rounds_in_current_turn(&mut active);
+            }
+            while scaled_tokens(
+                fixed_cost + estimate_messages(&active, &target_origin),
+                usage_scale,
+            ) > target_budget
+            {
+                if compactions_done >= MAX_COMPACTIONS_PER_RUN {
+                    break;
+                }
+                let prev_at = checkpoint.as_ref().map_or(0, |(at, _)| *at);
+                let Some(split_at) = compact::choose_split_point(messages, prev_at) else {
+                    break;
+                };
+                let summary = summarize_prefix(
+                    &ready,
+                    checkpoint.as_ref().map(|(_, s)| s.as_str()),
+                    &messages[prev_at..split_at],
+                    target_budget,
+                )
+                .await;
+                *checkpoint = Some((split_at, summary));
+                inner
+                    .conversations
+                    .record_compaction(conversation_id, checkpoint.clone());
+                compactions_done += 1;
+                inner.runs.compacted(run_id);
+                active = compact::build_active_messages(messages, checkpoint.as_ref());
+                if scaled_tokens(
+                    fixed_cost + estimate_messages(&active, &target_origin),
+                    usage_scale,
+                ) >= fold_threshold
+                {
+                    compact::fold_prior_turns(&mut active);
+                }
+                if scaled_tokens(
+                    fixed_cost + estimate_messages(&active, &target_origin),
+                    usage_scale,
+                ) > target_budget
+                {
+                    compact::fold_earlier_rounds_in_current_turn(&mut active);
+                }
+            }
+
+            let raw_estimate = fixed_cost + estimate_messages(&active, &target_origin);
+            if scaled_tokens(raw_estimate, usage_scale) > target_budget {
+                return Outcome::Failed(ErrorCode::AssistantContextFull);
+            }
+
+            match model_turn(
+                inner,
+                run_id,
+                &ready,
+                &system,
+                &active,
+                tools,
+                ready.target.output_length,
+            )
+            .await
+            {
+                Ok(turn) => {
+                    if let Some(actual) = turn.usage.as_ref().and_then(|u| u.input_tokens)
+                        && actual > 0
+                        && raw_estimate > 0
+                    {
+                        usage_scale = (f64::from(actual) / (raw_estimate as f64)).clamp(0.5, 2.0);
+                    }
+                    break turn;
+                }
+                Err(TurnFailure {
+                    code: ErrorCode::AiToolsUnsupported,
+                    emitted: false,
+                }) if turn_number == 1
+                    && with_tools
+                    && !force_no_tools
+                    && ready.target.tool_call.is_none() =>
+                {
+                    force_no_tools = true;
+                    inner.runs.set_no_tools(run_id);
+                    view_note = None;
+                    continue;
+                }
+                Err(TurnFailure {
+                    code: ErrorCode::AiContextTooLong,
+                    emitted,
+                }) => {
+                    if !emitted && compactions_done < MAX_COMPACTIONS_PER_RUN {
+                        let prev_at = checkpoint.as_ref().map_or(0, |(at, _)| *at);
+                        if let Some(split_at) = compact::choose_split_point(messages, prev_at) {
+                            let summary = summarize_prefix(
+                                &ready,
+                                checkpoint.as_ref().map(|(_, s)| s.as_str()),
+                                &messages[prev_at..split_at],
+                                target_budget,
+                            )
+                            .await;
+                            *checkpoint = Some((split_at, summary));
+                            inner
+                                .conversations
+                                .record_compaction(conversation_id, checkpoint.clone());
+                            compactions_done += 1;
+                            usage_scale = usage_scale.max(1.25);
+                            inner.runs.compacted(run_id);
+                            continue;
+                        }
+                    }
+                    return Outcome::Failed(ErrorCode::AssistantContextFull);
+                }
+                Err(TurnFailure { code, .. }) => return Outcome::Failed(code),
+            }
         };
         messages.push(ChatMessage::Assistant {
-            reasoning: turn.reasoning(origin(&ready.target)),
+            reasoning: turn.reasoning(target_origin),
             text: std::mem::take(&mut turn.text),
             tool_calls: turn.calls.clone(),
         });
@@ -958,7 +1161,7 @@ async fn summary_turn(inner: &Arc<Inner>, run_id: &str, input: String, key: Stri
     .await
     {
         Ok(turn) => turn,
-        Err(code) => return Outcome::Failed(code),
+        Err(TurnFailure { code, .. }) => return Outcome::Failed(code),
     };
     let answer = turn.text.trim().to_owned();
     if answer.is_empty() {
@@ -1005,7 +1208,7 @@ async fn briefing_turn(inner: &Arc<Inner>, run_id: &str, input: String, key: Str
     .await
     {
         Ok(turn) => turn,
-        Err(code) => return Outcome::Failed(code),
+        Err(TurnFailure { code, .. }) => return Outcome::Failed(code),
     };
     let answer = turn.text.trim().to_owned();
     if answer.is_empty() || turn.reason == Some(FinishReason::Length) {
@@ -1063,7 +1266,7 @@ async fn email_summary_turn(inner: &Arc<Inner>, run_id: &str, job: EmailSummaryJ
     .await
     {
         Ok(turn) => turn,
-        Err(code) => return Outcome::Failed(code),
+        Err(TurnFailure { code, .. }) => return Outcome::Failed(code),
     };
     let answer = turn.text.trim().to_owned();
     if answer.is_empty() {
@@ -1139,7 +1342,7 @@ async fn extract_action_items_turn(
     .await
     {
         Ok(turn) => turn,
-        Err(code) => return Outcome::Failed(code),
+        Err(TurnFailure { code, .. }) => return Outcome::Failed(code),
     };
     if turn.reason == Some(FinishReason::Length) {
         return Outcome::Finished(FinishedReason::Length);
@@ -1199,7 +1402,7 @@ async fn compose_turn(inner: &Arc<Inner>, run_id: &str, system: &str, input: Str
     .await
     {
         Ok(turn) => turn,
-        Err(code) => return Outcome::Failed(code),
+        Err(TurnFailure { code, .. }) => return Outcome::Failed(code),
     };
     if turn.text.trim().is_empty() {
         return Outcome::Failed(ErrorCode::AiInvalidResponse);

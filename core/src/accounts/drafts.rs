@@ -170,17 +170,30 @@ impl AccountService {
         let has_body = has_written_body(&base_content);
         // A subject from the caller (a mailto link, an agent) is content too.
         let app_made = !has_body && base_content.subject.trim().is_empty();
-        let values =
-            self.variable_values(&account_id, sender.as_deref(), &base_content.to, None)?;
-        let template = self.prepare_template_for_draft(
+        let loaded_template = self.load_template_for_draft(
             &account_id,
             sender.as_deref(),
             DraftKind::New,
             request.template.as_ref(),
             has_body,
-            &values,
         )?;
         let mut content = base_content;
+        let (to, cc, bcc, template_recipients) = super::templates::merge_template_recipients(
+            DraftKind::New,
+            content.to,
+            content.cc,
+            content.bcc,
+            &DraftTemplateRecipients::default(),
+            loaded_template.as_ref().map(|item| &item.template),
+            &[],
+        );
+        content.to = to;
+        content.cc = cc;
+        content.bcc = bcc;
+        let values = self.variable_values(&account_id, sender.as_deref(), &content.to, None)?;
+        let template = loaded_template
+            .map(|item| self.materialize_loaded_template(&account_id, item, &values))
+            .transpose()?;
         if let Some(template) = &template {
             content.body_html = if has_body {
                 format!("{}{}", template.body_html, content.body_html)
@@ -214,6 +227,7 @@ impl AccountService {
                 &content.subject,
                 &content.body_html,
                 template_files,
+                template_recipients.len(),
             )
         });
         let id = new_id();
@@ -247,6 +261,7 @@ impl AccountService {
                 canonical: &canonical,
                 template_id: template.as_ref().map(|template| template.id.as_str()),
                 untouched_fingerprint: fingerprint.as_deref(),
+                template_recipients: &template_recipients,
             },
             &attachments,
         )
@@ -471,21 +486,35 @@ impl AccountService {
         // A template goes first, above any supplied text and the quote. An
         // edit-as-new draft already has the original's structure and
         // signature: no default template or signature is added again.
+        let no_default = edit_as_new.then_some(&crate::DraftTemplateSelection::None);
+        let loaded_template = self.load_template_for_draft(
+            &detail.summary.account_id,
+            sender.as_deref(),
+            request.kind,
+            request.template.as_ref().or(no_default),
+            has_intro,
+        )?;
+        let (to, cc, bcc, template_recipients) = super::templates::merge_template_recipients(
+            request.kind,
+            content.to,
+            content.cc,
+            content.bcc,
+            &DraftTemplateRecipients::default(),
+            loaded_template.as_ref().map(|item| &item.template),
+            &own,
+        );
+        content.to = to;
+        content.cc = cc;
+        content.bcc = bcc;
         let values = self.variable_values(
             &detail.summary.account_id,
             sender.as_deref(),
             &content.to,
             Some(&detail.summary),
         )?;
-        let no_default = edit_as_new.then_some(&crate::DraftTemplateSelection::None);
-        let template = self.prepare_template_for_draft(
-            &detail.summary.account_id,
-            sender.as_deref(),
-            request.kind,
-            request.template.as_ref().or(no_default),
-            has_intro,
-            &values,
-        )?;
+        let template = loaded_template
+            .map(|item| self.materialize_loaded_template(&detail.summary.account_id, item, &values))
+            .transpose()?;
         if let Some(template) = &template {
             content.body_html = format!("{}{}", template.body_html, content.body_html);
         }
@@ -514,6 +543,7 @@ impl AccountService {
                 &content.subject,
                 &content.body_html,
                 template_files,
+                template_recipients.len(),
             )
         });
         let canonical = Self::from_canonical(request)?;
@@ -578,6 +608,7 @@ impl AccountService {
                 canonical: &canonical,
                 template_id: template.as_ref().map(|template| template.id.as_str()),
                 untouched_fingerprint: fingerprint.as_deref(),
+                template_recipients: &template_recipients,
             },
             &attachments,
         )?;
@@ -661,6 +692,11 @@ impl AccountService {
         // Variables still waiting for a recipient get their value as soon as
         // the draft has one (sending.md 17.11), from the address it sends from.
         let template_files = current.template_files();
+        let pruned_template_recipients =
+            current
+                .template_recipients
+                .pruned(&content.to, &content.cc, &content.bcc);
+        let active_template_recipients = pruned_template_recipients.len();
         let was_untouched = current
             .untouched_fingerprint
             .as_deref()
@@ -670,6 +706,7 @@ impl AccountService {
                         &content.subject,
                         &content.body_html,
                         template_files,
+                        active_template_recipients,
                     )
             });
         let mut refreshed_fingerprint = None;
@@ -712,6 +749,7 @@ impl AccountService {
                         &content.subject,
                         &content.body_html,
                         template_files,
+                        active_template_recipients,
                     ));
                 }
                 content
@@ -732,6 +770,7 @@ impl AccountService {
             &content,
             &now(),
             refreshed_fingerprint.as_deref(),
+            &pruned_template_recipients,
         )
     }
 

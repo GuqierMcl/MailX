@@ -42,6 +42,8 @@ const PRESET_ENDPOINTS: &[(&str, u16)] = &[
     ("smtp.yeah.net", 465),
     ("imap.139.com", 993),
     ("smtp.139.com", 465),
+    ("imap.189.cn", 993),
+    ("smtp.189.cn", 465),
     ("imap.sina.com", 993),
     ("smtp.sina.com", 465),
     ("imap.sina.cn", 993),

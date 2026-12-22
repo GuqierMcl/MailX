@@ -17,7 +17,7 @@ const ready: AiState = {
 }
 
 const snapshot = (over: Partial<RunSnapshot> = {}): RunSnapshot => ({
-  runId: 'chat1', kind: 'chat', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: true, error: null, finishedReason: null, completedAt: null, seq: 1, conversationId: 'conv-live', pending: null, ...over,
+  runId: 'chat1', kind: 'chat', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: true, compacted: false, error: null, finishedReason: null, completedAt: null, seq: 1, conversationId: 'conv-live', pending: null, ...over,
 })
 const event = (seq: number, kind: AssistantEventKind, runId = 'chat1'): AssistantEvent => ({ runId, seq, kind })
 const done = (from: number) => [event(from, { type: 'finished', reason: 'stop' }), event(from + 1, { type: 'state', state: 'completed' })]
@@ -31,7 +31,7 @@ const PAST: ConversationDetail = {
   turns: [
     { role: 'user', text: '把推广邮件归档', at: daysAgo(3) },
     {
-      role: 'assistant', text: '先搜索，然后已经归档了。', state: 'completed', finishedReason: 'stop', error: null, at: daysAgo(3),
+      role: 'assistant', text: '先搜索，然后已经归档了。', state: 'completed', finishedReason: 'stop', error: null, compacted: false, at: daysAgo(3),
       tools: [
         { callId: 'a', name: 'mail_search', status: 'done', summary: { type: 'found', count: 3 }, textOffset: 0 },
         { callId: 'b', name: 'mail_archive', status: 'done', summary: { type: 'changed', count: 2, emailIds: [], undo: null }, textOffset: 4 },
@@ -40,7 +40,7 @@ const PAST: ConversationDetail = {
       confirmations: [{ callId: 'b', tool: 'mail_archive', action: 'organize', outcome: 'approved', textOffset: 4 }],
     },
     { role: 'user', text: '再发一封', at: daysAgo(3) },
-    { role: 'assistant', text: '', state: 'failed', finishedReason: null, error: 'aiUnavailable', tools: [], reasoning: [], confirmations: [], at: daysAgo(3) },
+    { role: 'assistant', text: '', state: 'failed', finishedReason: null, error: 'aiUnavailable', compacted: false, tools: [], reasoning: [], confirmations: [], at: daysAgo(3) },
   ],
 }
 
@@ -126,12 +126,12 @@ describe('history button and panel', () => {
     expect(slot.querySelectorAll('[data-slot="tool-row"]')).toHaveLength(1)
     expect(slot.querySelector('[data-slot="confirm-card"]')).toHaveTextContent('已同意 · 已整理')
     expect(within(log).queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
-    // A failed reply read back shows its reason but no retry: its words are already in the conversation.
+    // A failed reply read back shows its reason and a quiet retry button (which regenerates without duplicating the user message).
     expect(log).toHaveTextContent('再发一封')
-    expect(within(log).queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+    expect(within(log).getByRole('button', { name: '重试' })).toBeInTheDocument()
     // The next message continues that conversation.
     await userEvent.type(screen.getByRole('textbox', { name: '问问你的邮件' }), '继续{Enter}')
-    await waitFor(() => expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', conversationId: 'conv-old', message: '继续' } }))
+    await waitFor(() => expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: expect.objectContaining({ type: 'chat', conversationId: 'conv-old', message: '继续' }) }))
     expect(within(screen.getByRole('log')).getByText('把推广邮件归档')).toBeInTheDocument()
   })
 
@@ -141,7 +141,7 @@ describe('history button and panel', () => {
       ...PAST,
       turns: [
         { role: 'user', text: '查一下', at: daysAgo(1) },
-        { role: 'assistant', text: '先看看。结果如下。', state: 'completed', finishedReason: 'stop', error: null, at: daysAgo(1), confirmations: [], reasoning: [], tools: [{ callId: 'a', name: 'mail_search', status: 'done', summary: { type: 'found', count: 7 }, textOffset: 4 }] },
+        { role: 'assistant', text: '先看看。结果如下。', state: 'completed', finishedReason: 'stop', error: null, compacted: false, at: daysAgo(1), confirmations: [], reasoning: [], tools: [{ callId: 'a', name: 'mail_search', status: 'done', summary: { type: 'found', count: 7 }, textOffset: 4 }] },
       ],
     })
     const panel = await openPanel()

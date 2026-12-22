@@ -610,11 +610,12 @@ pub enum PreviewState {
 }
 
 /// Controlled reasons only; server text and local paths are never persisted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum BodyFailureCode {
     TooLarge,
     Corrupt,
+    Parse,
     Stale,
     Network,
     Authentication,
@@ -639,6 +640,7 @@ impl BodyFailureCode {
         match value {
             "tooLarge" => Some(Self::TooLarge),
             "corrupt" => Some(Self::Corrupt),
+            "parse" => Some(Self::Parse),
             "stale" => Some(Self::Stale),
             "network" => Some(Self::Network),
             "authentication" => Some(Self::Authentication),
@@ -653,6 +655,7 @@ impl BodyFailureCode {
         match self {
             Self::TooLarge => "tooLarge",
             Self::Corrupt => "corrupt",
+            Self::Parse => "parse",
             Self::Stale => "stale",
             Self::Network => "network",
             Self::Authentication => "authentication",
@@ -664,7 +667,7 @@ impl BodyFailureCode {
 
     pub const fn kind(self) -> BodyFailureKind {
         match self {
-            Self::TooLarge | Self::Corrupt => BodyFailureKind::Permanent,
+            Self::TooLarge | Self::Corrupt | Self::Parse => BodyFailureKind::Permanent,
             Self::Stale => BodyFailureKind::Stale,
             Self::Network
             | Self::Authentication
@@ -781,6 +784,7 @@ impl OfflineState {
         }
         if let Some(failure) = body_failure
             && !failure.is_retryable()
+            && !matches!(failure, BodyFailureCode::Parse)
         {
             return (Self::BodyUnavailable, false);
         }
@@ -914,11 +918,6 @@ pub struct EmailSummary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SenderGroup {
-    /// A subject summary reuses the existing non-actionable group row and its counts.
-    /// In this case address identifies the latest sender, not a contact rule.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub by_subject: Option<bool>,
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
     /// Trimmed sender display name when scoped to `(address + senderName)`;
@@ -1064,6 +1063,10 @@ pub struct SenderRulesSnapshot {
 pub struct ContactSuggestion {
     /// Display name: saved contact display name, group name, or newest mail display name.
     pub name: Option<String>,
+    /// UTF-16 `[start, end)` code-unit span in `name` matched by the query, when `name` matched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name_match: Option<[u32; 2]>,
     /// ASCII-lowercased address (empty for contact-group suggestions).
     pub address: String,
     /// Saved contact ID when backed by a formal contact.
@@ -1207,14 +1210,6 @@ pub struct EmailListQuery {
     /// Collapse messages of aggregated senders into one row each. Ignored in
     /// a text search and together with `from_address`.
     pub group_senders: bool,
-    /// Collapse nonempty identical subjects before paging. Takes precedence over sender rules.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub group_subjects: Option<bool>,
-    /// Drill down into one subject, retaining the original folder and filter scope.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub exact_subject: Option<String>,
     pub received_after: Option<String>,
     pub received_before: Option<String>,
     #[ts(type = "number | null")]
@@ -1275,6 +1270,9 @@ pub struct SelectedEmail {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub tag_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_address: Option<String>,
 }
 
 /// The first messages of a list query, in list order; `truncated` says more
@@ -1346,6 +1344,31 @@ mod tests {
         assert!(!BodyFailureCode::TooLarge.is_retryable());
         assert_eq!(BodyFailureCode::Corrupt.kind(), BodyFailureKind::Permanent);
         assert!(!BodyFailureCode::Corrupt.is_retryable());
+        assert_eq!(BodyFailureCode::Parse.kind(), BodyFailureKind::Permanent);
+        assert!(!BodyFailureCode::Parse.is_retryable());
+        assert_eq!(
+            BodyFailureCode::from_db_str("parse"),
+            Some(BodyFailureCode::Parse)
+        );
+        assert_eq!(BodyFailureCode::Parse.as_db_str(), "parse");
+        assert_eq!(
+            OfflineState::derive(
+                BodyState::Failed,
+                false,
+                Some(BodyFailureCode::Parse),
+                SyncLinkState::Linked,
+            ),
+            (OfflineState::HeadersOnly, false)
+        );
+        assert_eq!(
+            OfflineState::derive(
+                BodyState::Failed,
+                false,
+                Some(BodyFailureCode::Parse),
+                SyncLinkState::Detached,
+            ),
+            (OfflineState::BodyUnavailable, false)
+        );
 
         assert_eq!(BodyFailureCode::Stale.kind(), BodyFailureKind::Stale);
         assert!(!BodyFailureCode::Stale.is_retryable());

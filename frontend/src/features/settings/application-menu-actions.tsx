@@ -41,6 +41,7 @@ export function PreferencesMenuActions() {
   const { snapshot, check, openDialog } = useUpdater()
   useAppMenuCommands({
     settings: { run: () => requestSettings({ section: 'general' }) },
+    aiSettings: { run: () => requestSettings({ section: 'ai' }) },
     signatures: { run: () => requestSettings({ section: 'compose' }) },
     about: { run: () => requestSettings({ section: 'about' }) },
     shortcuts: { run: () => requestSettings({ section: 'shortcuts' }) },

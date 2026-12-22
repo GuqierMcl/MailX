@@ -17,7 +17,9 @@ export const DRIFT_WINDOW_MS = 2000
 const MAX_MENU_SELECTION_CHARS = 1_000_000
 const MAX_IMAGE_ALT_CHARS = 200
 const MAX_GALLERY_IMAGES = 50
+const MAX_HYDRATE_SLOTS = 200
 const MAX_HEIGHT_CACHE_ENTRIES = 240
+const ALLOWED_HYDRATED_DATA_URL_RE = /^data:image\/(png|jpeg|gif|webp|avif|bmp|x-icon);base64,/i
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -29,10 +31,44 @@ function hasControlChar(value: string): boolean {
 
 const bodyHeightCaches = new WeakMap<object, Map<string, number>>()
 
+/**
+ * Measured heights also live here, so a message reopened after a restart is
+ * shown at its last height at once instead of behind a mask while it is
+ * measured again. Keys hold only opaque message ids and the variant.
+ */
+const HEIGHT_STORAGE_KEY = 'mailx.bodyHeights.v1'
+const MAX_STORED_KEY_LENGTH = 256
+
+function storedHeights(): Map<string, number> {
+  const heights = new Map<string, number>()
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(HEIGHT_STORAGE_KEY) ?? '[]')
+    if (!Array.isArray(value)) return heights
+    for (const entry of value.slice(-MAX_HEIGHT_CACHE_ENTRIES)) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue
+      const [key, height] = entry as unknown[]
+      if (typeof key !== 'string' || key.length === 0 || key.length > MAX_STORED_KEY_LENGTH || hasControlChar(key)) continue
+      if (typeof height !== 'number' || !Number.isFinite(height) || height < MIN_AUTO_HEIGHT || height > MAX_AUTO_HEIGHT) continue
+      heights.set(key, Math.ceil(height))
+    }
+  } catch {
+    // Unreadable or unavailable storage: start with nothing remembered.
+  }
+  return heights
+}
+
+function storeHeights(heights: Map<string, number>) {
+  try {
+    localStorage.setItem(HEIGHT_STORAGE_KEY, JSON.stringify([...heights]))
+  } catch {
+    // Full or unavailable storage: keep remembering in memory only.
+  }
+}
+
 function cacheForClient(client: object): Map<string, number> {
   let cache = bodyHeightCaches.get(client)
   if (!cache) {
-    cache = new Map<string, number>()
+    cache = storedHeights()
     bodyHeightCaches.set(client, cache)
   }
   return cache
@@ -43,8 +79,7 @@ export function bodyHeightCacheKey(emailId: string, translation?: string, biling
 }
 
 export function getCachedBodyHeight(client: object, key: string): number | null {
-  const cache = bodyHeightCaches.get(client)
-  if (!cache) return null
+  const cache = cacheForClient(client)
   const cached = cache.get(key)
   if (cached === undefined) return null
   // Refresh LRU order.
@@ -57,6 +92,7 @@ export function rememberBodyHeight(client: object, key: string, height: number):
   if (!Number.isFinite(height) || height < MIN_AUTO_HEIGHT) return
   const cache = cacheForClient(client)
   const normalized = Math.min(MAX_AUTO_HEIGHT, Math.ceil(height))
+  const unchanged = cache.get(key) === normalized
   if (cache.has(key)) cache.delete(key)
   cache.set(key, normalized)
   while (cache.size > MAX_HEIGHT_CACHE_ENTRIES) {
@@ -64,10 +100,16 @@ export function rememberBodyHeight(client: object, key: string, height: number):
     if (oldest === undefined) break
     cache.delete(oldest)
   }
+  if (!unchanged && key.length <= MAX_STORED_KEY_LENGTH) storeHeights(cache)
 }
 
 export function clearBodyHeightCache(client: object): void {
   bodyHeightCaches.get(client)?.clear()
+  try {
+    localStorage.removeItem(HEIGHT_STORAGE_KEY)
+  } catch {
+    // Unavailable storage: clearing memory is enough.
+  }
 }
 
 export type BodyHeightPayload = {
@@ -130,6 +172,13 @@ export type BodyInputHandler = {
   onKey?: (payload: BodyForwardedKeyPayload) => void
 }
 
+export type HydratableBodyImageSource = Exclude<BodyImageSource, { kind: 'data' }>
+
+export type BodyHydrateSlot = {
+  slotId: number
+  source: HydratableBodyImageSource
+}
+
 export type BodyFrameHandlers = {
   onHeight?: (payload: BodyHeightPayload) => void
   onFocus?: () => void
@@ -137,6 +186,8 @@ export type BodyFrameHandlers = {
   onContextMenu?: (payload: BodyContextMenuPayload) => void
   onDismissMenu?: () => void
   onImageOpen?: (payload: BodyImageOpenPayload) => void
+  onHydrateSlots?: (slots: BodyHydrateSlot[]) => void
+  onSubresourceError?: (slot: BodyHydrateSlot) => void
 }
 
 export function postBodyHeightAck(target: Window | null | undefined, overflow: 'hidden' | 'auto') {
@@ -163,10 +214,57 @@ export function postBodySelectAll(target: Window | null | undefined) {
   }
 }
 
+export function postBodyCollectImages(target: Window | null | undefined) {
+  try {
+    target?.postMessage({ type: 'mailx:body-collect-images' }, '*')
+  } catch {
+    // Frame may already be detached.
+  }
+}
+
+export function postBodyHydrateImage(
+  target: Window | null | undefined,
+  slotId: number,
+  dataUrl: string,
+) {
+  if (!Number.isSafeInteger(slotId) || slotId < 0 || slotId >= MAX_HYDRATE_SLOTS || !ALLOWED_HYDRATED_DATA_URL_RE.test(dataUrl)) {
+    return
+  }
+  try {
+    target?.postMessage({ type: 'mailx:body-hydrate-image', slotId, dataUrl }, '*')
+  } catch {
+    // Frame may already be detached.
+  }
+}
+
 const handlers = new WeakMap<MessageEventSource, BodyFrameHandlers>()
 const registeredEntries = new Set<BodyFrameHandlers>()
 const extraMenuDismissers = new Set<() => void>()
 const bodyInputHandlers = new Set<BodyInputHandler>()
+let legacyWebviewNoticeDismissed = false
+const legacyWebviewNoticeListeners = new Set<() => void>()
+
+export function isLegacyWebviewNoticeDismissed(): boolean {
+  return legacyWebviewNoticeDismissed
+}
+
+export function dismissLegacyWebviewNotice(): void {
+  if (legacyWebviewNoticeDismissed) return
+  legacyWebviewNoticeDismissed = true
+  for (const listener of legacyWebviewNoticeListeners) listener()
+}
+
+export function subscribeLegacyWebviewNotice(listener: () => void): () => void {
+  legacyWebviewNoticeListeners.add(listener)
+  return () => {
+    legacyWebviewNoticeListeners.delete(listener)
+  }
+}
+
+export function resetLegacyWebviewNoticeForTests(): void {
+  legacyWebviewNoticeDismissed = false
+  for (const listener of legacyWebviewNoticeListeners) listener()
+}
 
 const ALLOWED_UNMODIFIED_FORWARDED_KEYS = new Set([
   'Escape', 'Delete', 'Backspace',
@@ -252,6 +350,35 @@ function parseContextMenuLink(raw: unknown): BodyContextMenuLink | null {
     return { kind: record.kind, index: record.index }
   }
   return null
+}
+
+function parseHydratableSource(raw: unknown): HydratableBodyImageSource | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  if (record.kind === 'part' && typeof record.cid === 'string' && record.cid.length > 0 && !hasControlChar(record.cid)) {
+    return { kind: 'part', cid: record.cid }
+  }
+  if (
+    (record.kind === 'partIndex' || record.kind === 'remote')
+    && typeof record.index === 'number'
+    && Number.isSafeInteger(record.index)
+    && record.index >= 0
+  ) {
+    return { kind: record.kind, index: record.index }
+  }
+  return null
+}
+
+function parseHydrateSlot(raw: unknown): BodyHydrateSlot | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  const slotId = record.slotId
+  if (typeof slotId !== 'number' || !Number.isSafeInteger(slotId) || slotId < 0 || slotId >= MAX_HYDRATE_SLOTS) {
+    return null
+  }
+  const source = parseHydratableSource(record.source)
+  if (!source) return null
+  return { slotId, source }
 }
 
 function parseContextMenuImage(raw: unknown): BodyContextMenuImage | null {
@@ -345,6 +472,21 @@ function onWindowMessage(event: MessageEvent) {
     const rawIndex = typeof data.activeIndex === 'number' && Number.isSafeInteger(data.activeIndex) ? data.activeIndex : 0
     const activeIndex = Math.min(Math.max(rawIndex, 0), items.length - 1)
     entry.onImageOpen?.({ activeIndex, items })
+    return
+  }
+  if (data.type === 'mailx:body-hydrate-slots') {
+    if (!Array.isArray(data.slots)) return
+    const slots: BodyHydrateSlot[] = []
+    for (const candidate of data.slots.slice(0, MAX_HYDRATE_SLOTS)) {
+      const parsed = parseHydrateSlot(candidate)
+      if (parsed) slots.push(parsed)
+    }
+    entry.onHydrateSlots?.(slots)
+    return
+  }
+  if (data.type === 'mailx:body-subresource-error') {
+    const slot = parseHydrateSlot(data)
+    if (slot) entry.onSubresourceError?.(slot)
     return
   }
   if (data.type !== 'mailx:body-height') return

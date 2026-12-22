@@ -4,6 +4,7 @@ import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatSize } from '@/features/mail/format'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { failureText, releaseDate, releaseUrl, restartBlockedText, retry as retryUpdate } from './details'
 import { UpdateNotes } from './update-notes'
@@ -69,7 +70,11 @@ export function UpdateDialog({ client, snapshot, open, onOpenChange }: {
           {info?.notes
             ? <UpdateNotes notes={info.notes} onOpenLink={openLink} truncatedHint={t('updater:notesTruncated')} />
             : <p className="text-sm text-muted-foreground">{t('updater:noNotes')}</p>}
-          {!snapshot.canInstall && <p className="mt-3 text-xs text-muted-foreground">{t('updater:installUnavailable')}</p>}
+          {!snapshot.canInstall && (
+            <p className="mt-3 text-xs text-muted-foreground">
+              {t(supports('inAppUpdate') ? 'updater:installUnavailable' : 'updater:webInstallUnavailable')}
+            </p>
+          )}
         </div>
         {showStatusStrip && (
           <div className="border-t bg-muted/30 px-5 py-2.5">

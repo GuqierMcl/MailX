@@ -35,6 +35,12 @@
     "createUpdaterArtifacts": true,
     "active": true,
     "targets": ["app", "dmg", "nsis", "deb", "rpm", "appimage"],
+    "macOS": {
+      "files": {
+        "Resources/zh-Hans.lproj/InfoPlist.strings": "InfoPlist/zh-Hans.lproj/InfoPlist.strings",
+        "Resources/zh-Hant.lproj/InfoPlist.strings": "InfoPlist/zh-Hant.lproj/InfoPlist.strings"
+      }
+    },
     "linux": {
       "deb": {
         "depends": ["libc6 (>= 2.35)", "libasound2t64 | libasound2", "libdbus-1-3", "libssl3t64 | libssl3"],

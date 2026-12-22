@@ -384,6 +384,36 @@ async fn delivery_is_reported_only_after_the_document_is_served() {
 }
 
 #[tokio::test]
+async fn a_failed_reload_of_a_served_token_is_not_reported_as_delivered() {
+    let (_directory, core, ids, db) = fixture();
+    let protocol = BodyProtocol::new(false);
+    let token = protocol
+        .prepare(&core, ids[0].clone())
+        .await
+        .unwrap()
+        .document_token;
+    let url = format!("{BODY_ORIGIN}/document/{}?token={token}", ids[0]);
+    let (response, _) = protocol
+        .serve(&core, request(Method::GET, &url), APP_ORIGIN)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(protocol.body_delivered(&ids[0], &token).unwrap());
+
+    // The cached body changed after the token was issued: reloading the same
+    // token now fails, and the UI must learn that rather than trust the first load.
+    db.execute(
+        "UPDATE message_bodies SET sanitizer_version = sanitizer_version + 1 WHERE message_id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    let (response, _) = protocol
+        .serve(&core, request(Method::GET, &url), APP_ORIGIN)
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(!protocol.body_delivered(&ids[0], &token).unwrap());
+}
+
+#[tokio::test]
 async fn document_loads_real_png_with_current_message_only_csp_and_new_tokens() {
     let (_directory, core, ids, _db) = fixture();
     let protocol = BodyProtocol::new(false);
@@ -1407,7 +1437,25 @@ async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css()
     let plain_body_start = plain_html.find("<body>").expect("body start");
     assert!(plain_script_pos < plain_head_end && plain_head_end < plain_body_start);
     assert!(!plain_html.contains(AUTOSIZE_SCRIPT));
+    assert!(!plain_html.contains(BODY_THEME_SCRIPT));
     assert!(!plain_html[plain_body_start..].contains("<script"));
+
+    let dark_url = format!("{plain_url}&scheme=dark");
+    let (dark_resp, _) = protocol
+        .serve(&core, request(Method::GET, &dark_url), APP_ORIGIN)
+        .await;
+    assert_eq!(dark_resp.status(), StatusCode::OK);
+    let dark_csp = dark_resp.headers()["Content-Security-Policy"]
+        .to_str()
+        .unwrap();
+    assert!(dark_csp.contains(&format!(
+        "sandbox allow-scripts; script-src {} {expected_link_hash};",
+        body_theme_script_hash()
+    )));
+    let dark_html = String::from_utf8(dark_resp.into_body()).unwrap();
+    let (dark_head, _) = dark_html.split_once("</head>").unwrap();
+    assert!(dark_head.contains(&format!("<script>{BODY_THEME_SCRIPT}</script>")));
+    assert!(dark_head.contains(DARK_CSS));
 
     // Legacy numbered-links mode keeps non-autosize documents strictly zero-script.
     let numbered = BodyProtocol::new(true);
@@ -1482,6 +1530,29 @@ async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css()
     assert!(!auto_html.contains("sticky"));
     assert!(auto_html.contains("padding:8px"));
     assert!(auto_html.contains("color:blue"));
+}
+
+#[test]
+fn autosize_reported_height_adds_document_box_chrome_once() {
+    // Message CSS often pads the real `body`. The root's own box misses that
+    // padding and `html.scrollHeight` only reveals it while the frame is too
+    // short, so the report used to depend on the frame's current height and
+    // flip-flop with the reading pane scrollbar. The box chrome is added once
+    // for scaled and unscaled roots alike; the scroll fallback stays a maximum
+    // on top of it because `scrollHeight` already includes that chrome.
+    assert!(AUTOSIZE_SCRIPT.contains(
+        "h+=boxChrome(b,viewW)+boxChrome(de,viewW);if(scaledNatW===0&&de.scrollHeight>de.clientHeight)h=Math.max(h,de.scrollHeight);"
+    ));
+    assert_eq!(AUTOSIZE_SCRIPT.matches("boxChrome(b,viewW)").count(), 1);
+    assert_eq!(AUTOSIZE_SCRIPT.matches("boxChrome(de,viewW)").count(), 1);
+    // Vertical box only, from computed styles; percentages resolve against
+    // the viewport width and anything but a positive length contributes zero.
+    assert!(AUTOSIZE_SCRIPT.contains(
+        "return v('marginTop')+v('borderTopWidth')+v('paddingTop')+v('paddingBottom')+v('borderBottomWidth')+v('marginBottom');"
+    ));
+    assert!(AUTOSIZE_SCRIPT.contains("getCompStyle.call(window,el)"));
+    assert!(AUTOSIZE_SCRIPT.contains("return s.indexOf('%')>0?n*baseW/100:n;"));
+    assert!(AUTOSIZE_SCRIPT.contains("if(!(n>0))return 0;"));
 }
 
 #[tokio::test]
@@ -1719,4 +1790,179 @@ async fn resolve_remote_image_url_and_data_image_preview_respect_document_tokens
             .code,
         ErrorCode::NotFound
     );
+}
+
+#[tokio::test]
+async fn legacy_webview_runtime_flags_prepared_body_and_tracks_subresource_hits() {
+    let (_directory, core, ids, _db) = fixture();
+    let protocol = BodyProtocol::default();
+    let normal = protocol.prepare(&core, ids[0].clone()).await.unwrap();
+    assert!(!normal.hydrate_images);
+    assert_eq!(normal.legacy_webview_version, None);
+
+    // Before serving the document HTML, bound_image_slots and subresource_hits are 0.
+    let before_serve = protocol
+        .subresource_status(&ids[0], &normal.document_token)
+        .unwrap();
+    assert_eq!(before_serve.bound_image_slots, 0);
+    assert_eq!(before_serve.subresource_hits, 0);
+    assert!(!before_serve.hydrate_images);
+
+    // Serving the document binds the inline CID slot; no subresource has hit yet.
+    let doc_url = format!(
+        "{BODY_ORIGIN}/document/{}?token={}",
+        ids[0], normal.document_token
+    );
+    let (doc_reply, _) = protocol
+        .serve(&core, request(Method::GET, &doc_url), APP_ORIGIN)
+        .await;
+    assert_eq!(doc_reply.status(), StatusCode::OK);
+    let after_doc = protocol
+        .subresource_status(&ids[0], &normal.document_token)
+        .unwrap();
+    assert_eq!(after_doc.bound_image_slots, 1);
+    assert_eq!(after_doc.subresource_hits, 0);
+
+    // Fetching the CID subresource records a subresource hit.
+    let part_url = format!(
+        "{BODY_ORIGIN}/part/{}/pixel?token={}",
+        ids[0], normal.document_token
+    );
+    let (part_reply, _) = protocol
+        .serve(&core, request(Method::GET, &part_url), APP_ORIGIN)
+        .await;
+    assert_eq!(part_reply.status(), StatusCode::OK);
+    let after_part = protocol
+        .subresource_status(&ids[0], &normal.document_token)
+        .unwrap();
+    assert_eq!(after_part.bound_image_slots, 1);
+    assert_eq!(after_part.subresource_hits, 1);
+
+    // Marking the runtime as modern WebView2 disables reactive fallback.
+    protocol.set_webview_runtime(crate::webview_runtime::WebViewRuntimeStatus {
+        subframe_protocol_supported: Some(true),
+        version: Some("124.0.2478.80".into()),
+    });
+    let modern = protocol.prepare(&core, ids[0].clone()).await.unwrap();
+    assert!(!modern.hydrate_images);
+    assert_eq!(modern.legacy_webview_version, None);
+    let modern_status = protocol
+        .subresource_status(&ids[0], &modern.document_token)
+        .unwrap();
+    assert!(!modern_status.hydrate_images);
+    assert!(!modern_status.reactive_fallback_allowed);
+
+    // Recording a rejected remote subresource hit increments subresource_hits
+    // so a policy-blocked request is never mistaken for a dropped legacy request.
+    protocol.record_subresource_hit(&ids[0], &modern.document_token);
+    assert_eq!(
+        protocol
+            .subresource_status(&ids[0], &modern.document_token)
+            .unwrap()
+            .subresource_hits,
+        1
+    );
+
+    // Marking the runtime as legacy WebView2 surfaces hydrate_images + version.
+    protocol.set_webview_runtime(crate::webview_runtime::WebViewRuntimeStatus {
+        subframe_protocol_supported: Some(false),
+        version: Some("120.0.2210.144".into()),
+    });
+    let legacy = protocol.prepare(&core, ids[0].clone()).await.unwrap();
+    assert!(legacy.hydrate_images);
+    assert_eq!(
+        legacy.legacy_webview_version.as_deref(),
+        Some("120.0.2210.144")
+    );
+    let legacy_status = protocol
+        .subresource_status(&ids[0], &legacy.document_token)
+        .unwrap();
+    assert!(legacy_status.hydrate_images);
+    assert!(legacy_status.reactive_fallback_allowed);
+
+    // Passive raster MIME allowlist strictly excludes SVG.
+    assert!(is_allowed_hydrated_raster_mime("image/png"));
+    assert!(is_allowed_hydrated_raster_mime("image/webp"));
+    assert!(!is_allowed_hydrated_raster_mime("image/svg+xml"));
+
+    // Cross-email / invalid token subresource status fails closed.
+    assert_eq!(
+        protocol
+            .subresource_status(&ids[1], &legacy.document_token)
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+}
+
+#[tokio::test]
+async fn hydrate_image_returns_data_uri_and_enforces_source_token_and_remote_policy() {
+    let (_directory, core, ids, _db) = fixture();
+    let protocol = BodyProtocol::default();
+    let prepared = protocol.prepare(&core, ids[0].clone()).await.unwrap();
+    let token = &prepared.document_token;
+
+    let hydrated = protocol
+        .hydrate_image(
+            &core,
+            &ids[0],
+            token,
+            BodyImageSource::Part {
+                cid: "pixel".into(),
+            },
+            mailx_core::RemoteImagePolicy::Never,
+        )
+        .await
+        .expect("inline CID image hydrates to data URI");
+    assert_eq!(hydrated.mime_type, "image/png");
+    assert!(hydrated.data_url.starts_with("data:image/png;base64,"));
+
+    // Data sources are already inline and must be rejected by hydrate_image;
+    // ungranted remote images, Never policy, and wrong email IDs must fail closed.
+    for (email_id, source, policy) in [
+        (
+            ids[0].as_str(),
+            BodyImageSource::Data { index: 0 },
+            mailx_core::RemoteImagePolicy::Automatic,
+        ),
+        (
+            ids[0].as_str(),
+            BodyImageSource::Remote { index: 0 },
+            mailx_core::RemoteImagePolicy::Ask,
+        ),
+        (
+            ids[0].as_str(),
+            BodyImageSource::Remote { index: 0 },
+            mailx_core::RemoteImagePolicy::Never,
+        ),
+        (
+            ids[1].as_str(),
+            BodyImageSource::Part {
+                cid: "pixel".into(),
+            },
+            mailx_core::RemoteImagePolicy::Automatic,
+        ),
+    ] {
+        let err = protocol
+            .hydrate_image(&core, email_id, token, source, policy)
+            .await
+            .expect_err("disallowed hydration source rejected");
+        assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    // Releasing the token immediately revokes hydration.
+    protocol.release(&ids[0], token).unwrap();
+    let err = protocol
+        .hydrate_image(
+            &core,
+            &ids[0],
+            token,
+            BodyImageSource::Part {
+                cid: "pixel".into(),
+            },
+            mailx_core::RemoteImagePolicy::Automatic,
+        )
+        .await
+        .expect_err("released token rejected");
+    assert_eq!(err.code, ErrorCode::NotFound);
 }

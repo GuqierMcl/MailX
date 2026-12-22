@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Account, Draft, SenderIdentity, Signature } from '@/generated/accounts'
+import type { Account, AppSettings, Draft, SenderIdentity, Signature } from '@/generated/accounts'
 import { MailxClientError, type FileDragEvent } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
 import { Composer } from './composer'
@@ -37,9 +37,10 @@ function draft(overrides: Partial<Draft> = {}): Draft {
   }
 }
 
-function setup(initial: Draft = draft(), accounts: Account[] = [account], { identities, signatures, ...extra }: { headerActions?: React.ReactNode; dropAnywhere?: boolean; identities?: SenderIdentity[]; signatures?: Signature[] } = {}) {
+function setup(initial: Draft = draft(), accounts: Account[] = [account], { identities, signatures, compose, ...extra }: { headerActions?: React.ReactNode; dropAnywhere?: boolean; identities?: SenderIdentity[]; signatures?: Signature[]; compose?: Partial<AppSettings['compose']> } = {}) {
   const client = testClient(accounts)
   if (identities) client.listIdentities.mockResolvedValue(identities)
+  if (compose) void client.updateSettings({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', ...compose } })
   if (signatures) client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [] })
   let current = initial
   client.getDraft.mockImplementation(async () => structuredClone(current))
@@ -945,6 +946,20 @@ describe('header collapse', () => {
     // The subject is part of the header that stays; focusing it keeps the summary.
     act(() => screen.getByRole('textbox', { name: '主题' }).focus())
     expect(rowsCollapsed()).toBe(true)
+  })
+
+  it('keeps the sender and recipient rows expanded while writing when the setting is off', async () => {
+    setup(draft({ to: [zhang, li], cc: [wang] }), [account], { compose: { collapseHeader: false } })
+    const text = await body()
+    act(() => text.focus())
+    expect(rowsCollapsed()).toBe(false)
+    expect(headerRows().firstElementChild).not.toHaveAttribute('inert')
+    expect(summary().parentElement).toHaveAttribute('inert')
+    expect(screen.getByRole('combobox', { name: '收件人' })).toBeVisible()
+    expect(screen.getByRole('combobox', { name: '抄送' })).toBeVisible()
+    await userEvent.click(text)
+    await userEvent.keyboard('a')
+    expect(rowsCollapsed()).toBe(false)
   })
 
   it('shows Cc count clearly in the collapsed summary and reveals all Cc chips when expanded', async () => {

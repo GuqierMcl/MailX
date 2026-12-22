@@ -194,6 +194,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const rowRef = useRef<HTMLDivElement | null>(null)
   const hideTimer = useRef<number | null>(null)
   const armTimer = useRef<number | null>(null)
+  const draggedAt = useRef(0)
   const { ref: dragRef, isDragging } = useDraggable<MailDragData>({
     id: `mail-drag:${email.id}`,
     type: MAIL_DRAG_TYPE,
@@ -282,6 +283,15 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
     registerHover(email.id, controller)
     return () => { registerHover(email.id, null) }
   }, [email.id, registerHover])
+  useLayoutEffect(() => {
+    if (!isDragging) return
+    pointerDown.current = false
+    latestHover.current.hideActions()
+    draggedAt.current = Date.now()
+    return () => {
+      draggedAt.current = Date.now()
+    }
+  }, [isDragging])
   useEffect(() => {
     if (!actionsMounted) return
     // Paint the transparent controls once before fading them in.
@@ -424,6 +434,13 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         // Shift+click picks a range; it must not also select the text in between.
         if (event.shiftKey) event.preventDefault()
       }}
+      onClickCapture={(event) => {
+        // Swallow stray clicks fired immediately after a drag ends or is Escape-canceled.
+        if (isDragging || Date.now() - draggedAt.current < 250) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }}
       onClick={(event) => {
         if ((event.target as HTMLElement).closest('[data-row-action]')) return
         onSelect({ toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
@@ -431,8 +448,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       data-picked={selectionMode && !isGroup && picked ? '' : undefined}
       data-dragging={isDragging ? '' : undefined}
       data-menu-open={menuOpen ? '' : undefined}
-      data-subject-group={group?.bySubject ? '' : undefined}
-      data-sender-group={group && !group.bySubject ? '' : undefined}
+      data-sender-group={group ? '' : undefined}
       data-category-group={categoryGroup ? categoryGroup.category : undefined}
       data-density={listDensity}
       className={cn(
@@ -567,7 +583,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 unread: categoryGroup.unread,
               })
             : group
-              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: group.bySubject ? email.subject : groupDisplayName ?? displayName(email.from), total: group.total, unread: group.unread })
+              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: groupDisplayName ?? displayName(email.from), total: group.total, unread: group.unread })
               : undefined}
           className="order-3 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
         >
@@ -586,7 +602,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                       ? categoryTitle
                       : sentView
                         ? <HighlightedRecipients to={email.to} terms={highlightTerms} />
-                        : <HighlightText text={group?.bySubject ? email.subject : groupDisplayName ?? displayName(resolvedFrom)} terms={highlightTerms} />}
+                        : <HighlightText text={groupDisplayName ?? displayName(resolvedFrom)} terms={highlightTerms} />}
                   </span>
                   {categoryGroup && (
                     <>
@@ -644,7 +660,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                         ? `${categorySendersLine} · ${email.subject || t('mail:noSubject')}`
                         : categorySendersLine
                       : (email.subject || t('mail:noSubject'))
-                    : group?.bySubject ? displayName(resolvedFrom) : email.subject
+                    : email.subject
                       ? <HighlightText text={email.subject} terms={highlightTerms} />
                       : t('mail:noSubject')}
                 </span>

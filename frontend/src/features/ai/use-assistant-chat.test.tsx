@@ -6,7 +6,7 @@ import { turnFragments } from './chat-model'
 import { useAssistantChat } from './use-assistant-chat'
 
 const snapshot = (over: Partial<RunSnapshot> = {}): RunSnapshot => ({
-  runId: 'r1', kind: 'chat', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: true, error: null, finishedReason: null, completedAt: null, seq: 1, conversationId: 'c1', pending: null, ...over,
+  runId: 'r1', kind: 'chat', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: true, compacted: false, error: null, finishedReason: null, completedAt: null, seq: 1, conversationId: 'c1', pending: null, ...over,
 })
 const event = (seq: number, kind: AssistantEventKind, runId = 'r1'): AssistantEvent => ({ runId, seq, kind })
 const SEND: ConfirmationRequest = {
@@ -30,29 +30,35 @@ function setup() {
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('useAssistantChat', () => {
-  it('sends a chat run and keeps the user message and the reply in order', async () => {
+  it('sends a chat run with local timeZone and keeps the user message and the reply in order', async () => {
     const { client, result, emit } = setup()
     await act(async () => { await result.current.send('  你好  ') })
-    expect(client.assistantStart).toHaveBeenCalledWith({ kind: { type: 'chat', message: '你好' } })
+    expect(client.assistantStart).toHaveBeenCalledWith({
+      kind: expect.objectContaining({ type: 'chat', message: '你好', timeZone: expect.any(String) }),
+    })
     expect(result.current.busy).toBe(true)
-    await emit(event(2, { type: 'text', delta: '你好，' }), event(3, { type: 'text', delta: '有什么可以帮你？' }), event(4, { type: 'finished', reason: 'stop' }), event(5, { type: 'state', state: 'completed' }))
+    await emit(event(2, { type: 'compacted' }), event(3, { type: 'text', delta: '你好，' }), event(4, { type: 'text', delta: '有什么可以帮你？' }), event(5, { type: 'finished', reason: 'stop' }), event(6, { type: 'state', state: 'completed' }))
     await waitFor(() => expect(result.current.busy).toBe(false))
     expect(result.current.messages.map((message) => message.role)).toEqual(['user', 'assistant'])
     const reply = result.current.messages[1]
-    expect(reply.role === 'assistant' && reply.turn).toMatchObject({ state: 'completed', text: '你好，有什么可以帮你？' })
+    expect(reply.role === 'assistant' && reply.turn).toMatchObject({ state: 'completed', compacted: true, text: '你好，有什么可以帮你？' })
   })
 
   it('sends what the user looks at with the message, and asks again about the same thing on retry', async () => {
     const { client, result, emit } = setup()
     const context = { type: 'email' as const, emailId: 'e1' }
     await act(async () => { await result.current.send('这封说了什么', context) })
-    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', message: '这封说了什么', context } })
+    expect(client.assistantStart).toHaveBeenLastCalledWith({
+      kind: expect.objectContaining({ type: 'chat', message: '这封说了什么', context }),
+    })
     await emit(event(2, { type: 'state', state: 'failed' }))
     await waitFor(() => expect(result.current.busy).toBe(false))
     client.assistantStart.mockResolvedValue(snapshot({ runId: 'r2' }))
     await act(async () => { await result.current.retry() })
     // The message reached the host: it is answered again, not said twice.
-    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', conversationId: 'c1', message: '', regenerate: true, context } })
+    expect(client.assistantStart).toHaveBeenLastCalledWith({
+      kind: expect.objectContaining({ type: 'chat', conversationId: 'c1', message: '', regenerate: true, context }),
+    })
   })
 
   it('ignores an empty message and one sent while a reply is going', async () => {
@@ -69,7 +75,7 @@ describe('useAssistantChat', () => {
     await emit(event(2, { type: 'finished', reason: 'stop' }), event(3, { type: 'state', state: 'completed' }))
     client.assistantStart.mockResolvedValue(snapshot({ runId: 'r2' }))
     await act(async () => { await result.current.send('第二句') })
-    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', conversationId: 'c1', message: '第二句' } })
+    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: expect.objectContaining({ type: 'chat', conversationId: 'c1', message: '第二句' }) })
     expect(result.current.messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
   })
 
@@ -88,7 +94,7 @@ describe('useAssistantChat', () => {
     expect(result.current.messages.length).toBeGreaterThan(0)
     client.assistantStart.mockResolvedValue(snapshot({ runId: 'r2', conversationId: 'c2' }))
     await act(async () => { await result.current.send('二') })
-    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', message: '二' } })
+    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: expect.objectContaining({ type: 'chat', message: '二' }) })
   })
 
   it('stops the reply, and keeps the words written so far', async () => {
@@ -138,7 +144,7 @@ describe('useAssistantChat', () => {
     client.assistantStart.mockResolvedValue(snapshot({ runId: 'r2' }))
     await act(async () => { await result.current.retry() })
     // The host has the message already: the reply is asked for again, the message is not added twice.
-    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', conversationId: 'c1', message: '', regenerate: true } })
+    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: expect.objectContaining({ type: 'chat', conversationId: 'c1', message: '', regenerate: true }) })
     expect(result.current.messages.map((message) => message.role)).toEqual(['user', 'assistant'])
     expect(result.current.messages[1]).toMatchObject({ turn: { state: 'running', error: null } })
   })
@@ -158,7 +164,7 @@ describe('useAssistantChat', () => {
     // The conversation id of that snapshot is not adopted.
     client.assistantStart.mockResolvedValue(snapshot())
     await act(async () => { await result.current.send('你好') })
-    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', message: '你好' } })
+    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: expect.objectContaining({ type: 'chat', message: '你好' }) })
   })
 
   it('starts over on request', async () => {
@@ -169,7 +175,7 @@ describe('useAssistantChat', () => {
     expect(result.current.messages).toEqual([])
     client.assistantStart.mockResolvedValue(snapshot({ runId: 'r2', conversationId: 'c2' }))
     await act(async () => { await result.current.send('新的') })
-    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', message: '新的' } })
+    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: expect.objectContaining({ type: 'chat', message: '新的' }) })
   })
 
   it('learns that the model has no tools when a reply ends', async () => {
@@ -202,7 +208,7 @@ describe('asking again', () => {
     const first = result.current.messages[0]
     client.assistantStart.mockResolvedValue(snapshot({ runId: 'r3' }))
     await act(async () => { expect(await result.current.edit(first.id, '第一句，改过')).toBe('sent') })
-    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', conversationId: 'c1', message: '第一句，改过', edit: 0 } })
+    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: expect.objectContaining({ type: 'chat', conversationId: 'c1', message: '第一句，改过', edit: 0 }) })
     await emit(event(2, { type: 'text', delta: '新答' }, 'r3'), event(3, { type: 'finished', reason: 'stop' }, 'r3'), event(4, { type: 'state', state: 'completed' }, 'r3'))
     await waitFor(() => expect(said(result.current.messages)).toEqual(['第一句，改过', '新答']))
   })
@@ -219,7 +225,7 @@ describe('asking again', () => {
     const { client, result, emit } = await talked()
     client.assistantStart.mockResolvedValue(snapshot({ runId: 'r3' }))
     await act(async () => { await result.current.regenerate() })
-    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', conversationId: 'c1', message: '', regenerate: true } })
+    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: expect.objectContaining({ type: 'chat', conversationId: 'c1', message: '', regenerate: true }) })
     expect(said(result.current.messages)).toEqual(['第一句', '答一', '第二句', ''])
     await emit(event(2, { type: 'text', delta: '再答二' }, 'r3'), event(3, { type: 'state', state: 'completed' }, 'r3'))
     await waitFor(() => expect(said(result.current.messages)).toEqual(['第一句', '答一', '第二句', '再答二']))
@@ -232,9 +238,18 @@ describe('asking again', () => {
     await waitFor(() => expect(result.current.busy).toBe(false))
     client.assistantStart.mockResolvedValue(snapshot({ runId: 'r2' }))
     await act(async () => { await result.current.continueReply() })
-    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: { type: 'chat', conversationId: 'c1', message: '', continuation: true } })
+    expect(client.assistantStart).toHaveBeenLastCalledWith({ kind: expect.objectContaining({ type: 'chat', conversationId: 'c1', message: '', continuation: true }) })
     await emit(event(2, { type: 'text', delta: '后半' }, 'r2'), event(3, { type: 'state', state: 'completed' }, 'r2'))
     await waitFor(() => expect(said(result.current.messages)).toEqual(['写长一点', '前半后半']))
+  })
+
+  it('returns consent from retry when consent was revoked after a failure', async () => {
+    const { client, result, emit } = setup()
+    await act(async () => { await result.current.send('试试看') })
+    await emit(event(2, { type: 'failed', code: 'aiNetwork' }), event(3, { type: 'state', state: 'failed' }))
+    await waitFor(() => expect(result.current.busy).toBe(false))
+    client.assistantStart.mockResolvedValue(snapshot({ runId: 'r2', state: 'awaitingConsent' }))
+    await act(async () => { expect(await result.current.retry()).toBe('consent') })
   })
 })
 

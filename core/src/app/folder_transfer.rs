@@ -150,6 +150,7 @@ fn map_transient_body_error(code: BodyFailureCode) -> AppError {
         BodyFailureCode::Protocol
         | BodyFailureCode::TooLarge
         | BodyFailureCode::Corrupt
+        | BodyFailureCode::Parse
         | BodyFailureCode::Stale => ErrorCode::Protocol,
     };
     AppError::new(error_code)

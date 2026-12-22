@@ -27,7 +27,6 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   mailboxLabel: 'name',
   threadOrder: 'oldestFirst',
   threadExpand: 'all',
-  groupBySubject: false,
   groupByDate: true,
   weekStartsOn: 'monday',
 }
@@ -260,7 +259,6 @@ export function cachedAppearance(): AppearanceSettings {
         mailboxLabel: MAILBOX_LABELS.includes(cached.mailboxLabel as string) ? (cached.mailboxLabel as MailboxLabel) : 'name',
         threadOrder: THREAD_ORDERS.includes(cached.threadOrder as string) ? (cached.threadOrder as ThreadOrder) : DEFAULT_APPEARANCE.threadOrder,
         threadExpand: THREAD_EXPANDS.includes(cached.threadExpand as string) ? (cached.threadExpand as ThreadExpand) : DEFAULT_APPEARANCE.threadExpand,
-        groupBySubject: typeof cached.groupBySubject === 'boolean' ? cached.groupBySubject : DEFAULT_APPEARANCE.groupBySubject,
         groupByDate: typeof cached.groupByDate === 'boolean' ? cached.groupByDate : DEFAULT_APPEARANCE.groupByDate,
         weekStartsOn: WEEK_STARTS.includes(cached.weekStartsOn as string) ? (cached.weekStartsOn as WeekStartsOn) : DEFAULT_APPEARANCE.weekStartsOn,
       }

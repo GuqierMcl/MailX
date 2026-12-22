@@ -44,6 +44,7 @@
   "indicatorDownloading": "Downloading {{version}} ({{percent}}%)",
   "indicatorReady": "Restart to update to {{version}}",
   "installUnavailable": "This installation cannot update itself. Download the new version from GitHub, or use the package manager you installed MailX with.",
+  "webInstallUnavailable": "You are using a self-hosted MailX Web instance. Server updates are managed by the instance administrator via container image or binary upgrades.",
   "restartFailed": "Could not restart. Try again.",
   "autoUpdate": "Automatic updates",
   "autoUpdateDescription": "Automatically download updates, then remind you to restart or install when you quit. MailX never restarts automatically. Checks continue when this is off.",

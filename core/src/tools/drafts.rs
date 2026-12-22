@@ -41,7 +41,9 @@ pub struct CreateDraftInput {
     #[schemars(length(max = 998))]
     pub subject: String,
     /// HTML body, at most 200000 bytes. MailX sanitizes it to its composer
-    /// whitelist (scripts, styles and remote content are removed).
+    /// whitelist (paragraphs, headings h1-h3, emphasis, lists, quotes, code,
+    /// dividers, links, `cid:` images, and HTML tables with `colspan`/`rowspan`;
+    /// scripts, arbitrary inline styles and remote content are removed).
     pub body_html: String,
     /// UUID that makes retries return the same draft. Generated when omitted.
     pub client_mutation_id: Option<String>,
@@ -175,6 +177,15 @@ pub struct TemplateListItem {
     pub name: String,
     /// Subject for new mail; empty when the template sets none.
     pub subject: String,
+    /// Optional preset To recipients merged when the template is applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<Address>,
+    /// Optional preset Cc recipients merged when the template is applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<Address>,
+    /// Optional preset Bcc recipients merged when the template is applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bcc: Vec<Address>,
     /// Single-line plain-text preview of the body.
     pub preview: String,
     /// Variables MailX fills in when the template is applied, such as
@@ -221,7 +232,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::WRITES_LOCAL,
     )
     .requires(&[Action::DraftCreate])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(spec, draft_create);
 
@@ -238,7 +249,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::WRITES_LOCAL,
     )
     .requires(&[Action::DraftCreate, Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(reply, draft_reply);
 
@@ -252,7 +263,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(list, draft_list);
 
@@ -266,7 +277,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(read, draft_read);
 
@@ -282,7 +293,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::WRITES_LOCAL,
     )
     .requires(&[Action::DraftWrite])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(update, draft_update);
 
@@ -296,7 +307,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::DESTROYS_LOCAL,
     )
     .requires(&[Action::DraftWrite])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(delete, draft_delete);
 
@@ -308,7 +319,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(list_sigs, signatures_list);
 
@@ -322,7 +333,7 @@ pub(super) fn register(tools: &mut Tools) {
         Annotations::READ_ONLY,
     )
     .requires(&[Action::MailRead])
-    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(list_templates, templates_list);
 }
@@ -401,6 +412,9 @@ fn templates_list(
             id: template.id,
             name: template.name,
             subject: template.subject,
+            to: template.to.into_iter().map(Address::from).collect(),
+            cc: template.cc.into_iter().map(Address::from).collect(),
+            bcc: template.bcc.into_iter().map(Address::from).collect(),
         })
         .collect();
     Ok(ListTemplatesOutput {

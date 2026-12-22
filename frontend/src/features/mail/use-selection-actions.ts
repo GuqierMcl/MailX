@@ -7,25 +7,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import type { SelectionActions } from './selection-header'
 import { canArchive } from './use-archive-email'
 import type { BatchResult, BatchSettle } from './use-delete-email'
-import { SELECTION_LIMIT, toSelected, type ListSelection } from './use-list-selection'
-
-// Filtering to unread before grouping could expose the only unread member
-// of a collapsed subject. Pick only single rows of the original scoped list.
-async function selectUnreadRows(client: MailxClient, query: EmailListQuery) {
-  if (!query.groupSubjects) return client.selectEmails({ ...query, unread: true, keepIds: [], limit: null, cursor: null })
-  const items: SelectedEmail[] = []
-  let cursor: string | null = null
-  do {
-    const page = await client.listEmails({ ...query, limit: 200, cursor })
-    for (const row of page.items) {
-      if (row.senderGroup || row.categoryGroup || row.isRead) continue
-      if (items.length === SELECTION_LIMIT) return { items, truncated: true }
-      items.push(toSelected(row))
-    }
-    cursor = page.nextCursor
-  } while (cursor)
-  return { items, truncated: false }
-}
+import type { ListSelection } from './use-list-selection'
 
 type Options = {
   client: MailxClient
@@ -37,15 +19,25 @@ type Options = {
   archivedView: boolean
   /** The snoozed view, where snoozing turns into "cancel snooze". */
   snoozedView?: boolean
+  /** The local Blocked Senders view: offers batch Unblock Senders and hides inapplicable Archive/Snooze. */
+  blockedView?: boolean
+  /** Shows the Restore to Inbox button in Trash / Junk views (else only shown when picked items can restore). */
+  showRestoreToInbox?: boolean
+  /** Current tag when inside a specific local tag view, for one-click batch removal. */
+  activeTag?: Pick<MailTag, 'id' | 'name'> | null
   deleteMany: (items: SelectedEmail[], settle: BatchSettle) => void
   /** Opens the folder picker for the picked messages; absent where moving is not offered. */
   moveMany?: (items: SelectedEmail[], settle: BatchSettle) => void
   /** Whether these picked messages can move together. */
   canMoveMany?: (items: SelectedEmail[]) => boolean
-  /** Moves the picked Trash messages back to their account's inbox; absent where not offered. */
+  /** Moves the picked Trash/Junk messages back to their account's inbox; absent where not offered. */
   restoreMany?: (items: SelectedEmail[], settle: BatchSettle) => void
-  /** Whether all picked messages can go back to their account's inbox. */
+  /** Whether at least one picked message can go back to its account's inbox; see `canRestoreToInbox`. */
   canRestoreMany?: (items: SelectedEmail[]) => boolean
+  /** Unblocks the distinct senders of the picked messages in the Blocked view. */
+  unblockMany?: (items: SelectedEmail[], settle: BatchSettle) => Promise<void>
+  /** Whether at least one picked message carries a sender address that can be unblocked. */
+  canUnblockMany?: (items: SelectedEmail[]) => boolean
   /** Opens the local folder picker for the picked messages; absent where saving is not offered. */
   saveMany?: (items: SelectedEmail[]) => void
   /** Whether at least one picked message can be copied locally. */
@@ -63,18 +55,51 @@ type Options = {
 
 /**
  * Connects the selection header to the batch variants of the delete, archive,
- * snooze and flag hooks. After an action the finished messages leave the
- * selection and the ones that could not be changed stay picked; the mode stays on.
+ * snooze, restore, unblock, tag and flag hooks. After an action the finished
+ * messages leave the selection and the ones that could not be changed stay
+ * picked; the mode stays on.
  */
-export function useSelectionActions({ client, selection, listQuery, folders, archivedView, snoozedView = false, deleteMany, moveMany, canMoveMany, restoreMany, canRestoreMany, saveMany, canSaveMany, archiveMany, snoozeMany, unsnoozeMany, weekStartsOn, flagMany, tags, tagBusy, tagMany, createAndTagMany }: Options): SelectionActions {
+export function useSelectionActions({
+  client,
+  selection,
+  listQuery,
+  folders,
+  archivedView,
+  snoozedView = false,
+  blockedView = false,
+  showRestoreToInbox = false,
+  activeTag = null,
+  deleteMany,
+  moveMany,
+  canMoveMany,
+  restoreMany,
+  canRestoreMany,
+  unblockMany,
+  canUnblockMany,
+  saveMany,
+  canSaveMany,
+  archiveMany,
+  snoozeMany,
+  unsnoozeMany,
+  weekStartsOn,
+  flagMany,
+  tags,
+  tagBusy,
+  tagMany,
+  createAndTagMany,
+}: Options): SelectionActions {
   const [busy, setBusy] = useState(false)
   const selectingRef = useRef(false)
-  const canArchiveItem = (item: SelectedEmail) => archivedView
-    ? item.archived && !item.localOnly
-    : !item.archived && canArchive(item, folders)
-  const canSnoozeItem = (item: SelectedEmail) => snoozedView
-    ? Boolean(item.snoozed) && !item.localOnly
-    : canArchive(item, folders)
+  const canArchiveItem = (item: SelectedEmail) => blockedView
+    ? false
+    : archivedView
+      ? item.archived && !item.localOnly
+      : !item.archived && canArchive(item, folders)
+  const canSnoozeItem = (item: SelectedEmail) => blockedView
+    ? false
+    : snoozedView
+      ? Boolean(item.snoozed) && !item.localOnly
+      : canArchive(item, folders)
 
   /** Starts an action unless one is running; `leave` says what drops out of the selection afterwards. */
   const run = (action: (settle: BatchSettle) => void, leave: (result: BatchResult) => void) => {
@@ -108,7 +133,7 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
       if (selectingRef.current || busy) return
       selectingRef.current = true
       void selection
-        .selectUnread(() => selectUnreadRows(client, listQuery))
+        .selectUnread(() => client.selectEmails({ ...listQuery, unread: true, keepIds: [], limit: null, cursor: null }))
         .then((selectedCount) => {
           if (selectedCount === 0) toast.info(t('mail:noUnreadToSelect'))
         })
@@ -128,14 +153,32 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
     onArchive: () => run((settle) => void archiveMany(selection.items, !archivedView, canArchiveItem, settle), leaveDone),
     snoozeMode: snoozedView ? 'unsnooze' : 'snooze',
     canSnoozeItem,
-    onSnooze: snoozeMany ? (until) => run((settle) => void snoozeMany(selection.items, until, canSnoozeItem, settle), leaveDone) : undefined,
-    onUnsnooze: unsnoozeMany ? () => run((settle) => void unsnoozeMany(selection.items, canSnoozeItem, settle), leaveDone) : undefined,
+    onSnooze: !blockedView && snoozeMany ? (until) => run((settle) => void snoozeMany(selection.items, until, canSnoozeItem, settle), leaveDone) : undefined,
+    onUnsnooze: !blockedView && unsnoozeMany ? () => run((settle) => void unsnoozeMany(selection.items, canSnoozeItem, settle), leaveDone) : undefined,
     weekStartsOn,
     onDelete: () => run((settle) => deleteMany(selection.items, settle), leaveDone),
     onMove: moveMany ? () => run((settle) => moveMany(selection.items, settle), leaveDone) : undefined,
     canMovePicked: Boolean(canMoveMany?.(selection.items)),
+    showRestoreToInbox,
     onRestoreToInbox: restoreMany ? () => run((settle) => restoreMany(selection.items, settle), leaveDone) : undefined,
     canRestorePicked: Boolean(canRestoreMany?.(selection.items)),
+    blockedView,
+    onUnblockSenders: blockedView && unblockMany ? () => run((settle) => void unblockMany(selection.items, settle), leaveDone) : undefined,
+    canUnblockPicked: Boolean(blockedView && canUnblockMany?.(selection.items)),
+    activeTag,
+    onRemoveActiveTag: activeTag && tagMany
+      ? () => {
+          if (busy || tagBusy || selection.items.length === 0) return
+          run(
+            (settle) => {
+              void tagMany(selection.items, activeTag.id, false)
+                .then(() => settle({ done: [], failed: [] }))
+                .catch(() => settle({ done: [], failed: [] }))
+            },
+            () => undefined,
+          )
+        }
+      : undefined,
     onSaveToLocal: saveMany ? () => saveMany(selection.items) : undefined,
     canSavePicked: Boolean(canSaveMany?.(selection.items)),
     tags,
@@ -176,6 +219,6 @@ export function selectionAvailability(selection: Pick<ListSelection, 'items' | '
     archiveBlocked: count > 0 && archivable === 0,
     snoozable,
     snoozeBlocked: count > 0 && snoozable === 0,
-    deletable: changeable.length,
+    deletable: count,
   }
 }

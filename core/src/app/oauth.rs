@@ -100,12 +100,31 @@ fn error(error: crate::auth::OAuthError) -> AppError {
             ErrorCode::OAuthInvalidResponse
         }
         OAuthError::MailboxRefused => ErrorCode::OAuthMailboxRefused,
+        OAuthError::MailboxNetwork => ErrorCode::OAuthMailboxNetwork,
+        OAuthError::MailboxProxy => ErrorCode::OAuthMailboxProxy,
+        OAuthError::MailboxTls => ErrorCode::OAuthMailboxTls,
+        OAuthError::MailboxTimeout => ErrorCode::OAuthMailboxTimeout,
         OAuthError::UsePersonalEntry => ErrorCode::OAuthUsePersonalEntry,
         OAuthError::UseOrganizationEntry => ErrorCode::OAuthUseOrganizationEntry,
         OAuthError::InvalidRegistration => ErrorCode::Unsupported,
         OAuthError::Random => ErrorCode::Internal,
     })
 }
+fn finish_diagnostic_stage<T>(
+    result: &Result<T, AppError>,
+) -> crate::diagnostics::OAuthDiagnosticStage {
+    match result.as_ref().err().map(|err| err.code) {
+        Some(
+            ErrorCode::OAuthMailboxRefused
+            | ErrorCode::OAuthMailboxNetwork
+            | ErrorCode::OAuthMailboxProxy
+            | ErrorCode::OAuthMailboxTls
+            | ErrorCode::OAuthMailboxTimeout,
+        ) => crate::diagnostics::OAuthDiagnosticStage::InitialMailboxProof,
+        _ => crate::diagnostics::OAuthDiagnosticStage::Finish,
+    }
+}
+
 /// Upper bound for quit-time OAuth settlement, after the host has committed
 /// to exiting. Persistence retries take a few seconds at most when healthy.
 const OAUTH_SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -382,8 +401,8 @@ impl MailxCore {
             .await
             .map(Into::into)
             .map_err(error);
-        let result =
-            self.record_oauth_result(crate::diagnostics::OAuthDiagnosticStage::Finish, result);
+        let stage = finish_diagnostic_stage(&result);
+        let result = self.record_oauth_result(stage, result);
         if let Ok(ref state) = result {
             self.record_sign_in_state(state);
         }
@@ -400,8 +419,8 @@ impl MailxCore {
             .await
             .map(|opt| opt.map(Into::into))
             .map_err(error);
-        let result =
-            self.record_oauth_result(crate::diagnostics::OAuthDiagnosticStage::Finish, result);
+        let stage = finish_diagnostic_stage(&result);
+        let result = self.record_oauth_result(stage, result);
         if let Ok(Some(ref state)) = result {
             self.record_sign_in_state(state);
         }
@@ -577,6 +596,34 @@ mod tests {
         assert_eq!(
             error(OAuthError::MailboxRefused).code,
             ErrorCode::OAuthMailboxRefused
+        );
+        assert_eq!(
+            error(OAuthError::MailboxNetwork).code,
+            ErrorCode::OAuthMailboxNetwork
+        );
+        assert_eq!(
+            error(OAuthError::MailboxProxy).code,
+            ErrorCode::OAuthMailboxProxy
+        );
+        assert_eq!(
+            error(OAuthError::MailboxTls).code,
+            ErrorCode::OAuthMailboxTls
+        );
+        assert_eq!(
+            error(OAuthError::MailboxTimeout).code,
+            ErrorCode::OAuthMailboxTimeout
+        );
+        assert_eq!(
+            finish_diagnostic_stage::<()>(&Err(error(OAuthError::MailboxTls))),
+            crate::diagnostics::OAuthDiagnosticStage::InitialMailboxProof
+        );
+        assert_eq!(
+            finish_diagnostic_stage::<()>(&Err(error(OAuthError::MailboxRefused))),
+            crate::diagnostics::OAuthDiagnosticStage::InitialMailboxProof
+        );
+        assert_eq!(
+            finish_diagnostic_stage::<()>(&Err(error(OAuthError::Tls))),
+            crate::diagnostics::OAuthDiagnosticStage::Finish
         );
         assert_eq!(
             error(OAuthError::UsePersonalEntry).code,

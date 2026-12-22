@@ -40,6 +40,7 @@ mod storage;
 mod sync;
 pub mod tools;
 pub mod translate;
+pub mod updater;
 
 pub use accounts::AccountService;
 pub use accounts::backend::{BackendCapabilities, MailBackend, OwnershipMode};
@@ -52,24 +53,24 @@ pub use ai::{
 pub use app::{
     AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiHeaderInput,
     AiService, AiState, ArchiveOutcome, AttachmentCopyKey, AttachmentFile, AttachmentInfo,
-    AvatarImage, AvatarKind, AwaitingReplyItem, BeginOAuthAccount, BeginOAuthReauthorization,
-    BodyBinding, BodyDocument, BodyLinks, CancelConnectionVerification, CancelDraftVerification,
-    CleanupReport, CodeCandidate, ConfirmOAuthMailbox, ConnectionVerificationCode,
-    ConnectionVerificationStage, ConnectionVerificationStatus, CreateOAuthAccount,
-    DECRYPTED_RETENTION_DAYS, DayActivity, DraftBodyBinding, DraftConnectionVerification,
-    EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome, FlagChange,
-    LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview, MailOverviewQuery, MailxCore,
-    MessageFlag, NetworkProxyPasswordState, NewMailOverview, OAuthBrowserAuthorization,
-    OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
-    OPENED_ATTACHMENTS_DIR, OpenPgpBodyBinding, OpenedAttachmentStore, OverviewActionItem,
-    OverviewActivity, OverviewCode, OverviewContact, OverviewSender, OverviewSnoozes,
-    ProtocolVerification, REGULAR_RETENTION_DAYS, RecentAttachment, RemoteImageStatus,
-    RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection, SnoozeOutcome, StageRequest,
-    StagedCopy, TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
-    TranslationProxyPasswordState, TranslationStatus, TranslationTest, VerificationCodeCleanup,
-    VerificationCodeCopyOutcome, VerificationCodeState, VerificationCodeStatus,
-    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp, attachment_part_index,
-    unix_now,
+    AttachmentSink, AvatarImage, AvatarKind, AwaitingReplyItem, BeginOAuthAccount,
+    BeginOAuthReauthorization, BodyBinding, BodyDocument, BodyLinks, CancelConnectionVerification,
+    CancelDraftVerification, CleanupReport, CodeCandidate, ConfirmOAuthMailbox,
+    ConnectionVerificationCode, ConnectionVerificationStage, ConnectionVerificationStatus,
+    CreateOAuthAccount, DECRYPTED_RETENTION_DAYS, DayActivity, DraftBodyBinding,
+    DraftConnectionVerification, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome,
+    FlagBatchOutcome, FlagChange, LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview,
+    MailOverviewQuery, MailxCore, MessageFlag, NetworkProxyPasswordState, NewMailOverview,
+    OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
+    OAuthSignInResult, OPENED_ATTACHMENTS_DIR, OpenPgpBodyBinding, OpenedAttachmentStore,
+    OverviewActionItem, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
+    OverviewSnoozes, ProtocolVerification, REGULAR_RETENTION_DAYS, RecentAttachment,
+    RemoteImageStatus, RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection,
+    SnoozeOutcome, StageRequest, StagedCopy, TodayActivity, TranslationCacheStats, TranslationInfo,
+    TranslationKeyState, TranslationProxyPasswordState, TranslationStatus, TranslationTest,
+    VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
+    VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
+    attachment_part_index, unix_now,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
@@ -191,7 +192,8 @@ pub use settings::{
     ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle, TranslationProviderId,
     TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
-pub use startup::StartupStatus;
+pub use startup::{StartupMigrationStatus, StartupStatus};
+pub use storage::MigrationProgress;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{
     AccountSyncState, FlagWriteBack, FolderSyncPhase, FolderSyncState, MessagesDeleted,

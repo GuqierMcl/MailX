@@ -38,19 +38,28 @@ import {
   FALLBACK_AUTO_HEIGHT,
   bodyHeightCacheKey,
   createHeightGuard,
+  dismissLegacyWebviewNotice,
   getCachedBodyHeight,
+  isLegacyWebviewNoticeDismissed,
+  postBodyCollectImages,
   postBodyHeightAck,
   postBodyHeightProbe,
+  postBodyHydrateImage,
   postBodySelectAll,
   registerBodyHeightListener,
   rememberBodyHeight,
+  subscribeLegacyWebviewNotice,
   type BodyContextMenuPayload,
+  type BodyHydrateSlot,
   type BodyImageGalleryItem,
   type BodyImageOpenPayload,
 } from './body-height'
+import { bodyTokenKey, claimBodyToken, dropBodyToken, parkBodyToken } from './body-document-tokens'
 
 const DevelopmentBody = mockBackend ? lazy(() => import('./development-body')) : null
 const PREPARE_AUTO_RETRY_DELAY_MS = 120
+const HYDRATION_CONCURRENCY = 4
+const WEBVIEW2_DOWNLOAD_URL = 'https://developer.microsoft.com/microsoft-edge/webview2/'
 
 /** The translated variant of the body, which exists only once a translation has been made. */
 export type BodyTranslation = {
@@ -109,6 +118,7 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
   // Deliberately omit `forceLight` from `key` so toggling light/dark preview swaps
   // only the document URL scheme without re-calling `prepareBody` or resetting scroll.
   return <Reader key={`${emailId}:${version}:${reloadVersion}:${policy}:${dark}:${detect}:${mailTypography}`} client={client} emailId={emailId}
+    generation={`${version}:${reloadVersion}`}
     senderAddress={senderAddress} senderTrusted={senderTrusted} securitySettings={securitySettings}
     policy={policy} dark={dark} forceLight={forceLight}
     hasRemoteImages={hasRemoteImages} sparseText={sparseText} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton} banner={banner} translated={translated}
@@ -116,8 +126,10 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
     onReload={() => setVersion((value) => value + 1)} />
 }
 
-function Reader({ client, emailId, senderAddress, senderTrusted, securitySettings, policy, dark, forceLight, hasRemoteImages, sparseText, autoHeight, immediateSkeleton, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+function Reader({ client, emailId, generation, senderAddress, senderTrusted, securitySettings, policy, dark, forceLight, hasRemoteImages, sparseText, autoHeight, immediateSkeleton, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
   client: MailxClient; emailId: string; senderAddress: string | null; senderTrusted: boolean; securitySettings?: SecuritySettings; policy: RemoteImagePolicy; dark: boolean; forceLight: boolean; hasRemoteImages: boolean; sparseText: boolean; autoHeight: boolean; immediateSkeleton: boolean; banner: ReactNode
+  /** Changes on an explicit reload or a body downloaded again; documents of an older generation are never reused. */
+  generation: string
   translated: BodyTranslation | null
   onDocumentActions?: (items: DetectedActionItem[]) => void
   onActionItemClick?: (item: DetectedActionItem) => void
@@ -130,6 +142,23 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
   const headerSlot = useContext(ImageDetailsSlot)
   const [granted, setGranted] = useState(false)
   const [dismissed, setDismissed] = useState(false)
+  const [legacyRuntime, setLegacyRuntime] = useState<{ detected: boolean; version: string | null }>({
+    detected: false,
+    version: null,
+  })
+  const [legacyNoticeDismissed, setLegacyNoticeDismissed] = useState(() => isLegacyWebviewNoticeDismissed())
+  useEffect(() => {
+    const sync = () => setLegacyNoticeDismissed(isLegacyWebviewNoticeDismissed())
+    const stop = subscribeLegacyWebviewNotice(sync)
+    sync()
+    return stop
+  }, [])
+  const handleLegacyRuntimeDetected = useCallback((version: string | null) => {
+    setLegacyRuntime((current) => {
+      if (current.detected && (current.version || !version)) return current
+      return { detected: true, version }
+    })
+  }, [])
   const update = useUpdateSecurityImmediate(client)
   // The translated document is prepared the first time it is shown, then kept alongside the original.
   const translationKey = translated ? `${translated.target}:${translated.version}` : null
@@ -270,6 +299,37 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
   return <div className={cn('flex flex-col gap-2', !autoHeight && 'min-h-0 flex-1')}>
     {remoteImagePill && headerSlot && createPortal(remoteImagePill, headerSlot)}
     {banner && <div className={chromePad}>{banner}</div>}
+    {legacyRuntime.detected && !legacyNoticeDismissed && (
+      <div className={chromePad}>
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/65 px-2.5 py-1.5 text-xs text-muted-foreground ring-1 ring-border/40 dark:bg-white/[0.05] dark:ring-white/[0.08]"
+        >
+          <span className="min-w-0 flex-1">
+            {legacyRuntime.version
+              ? t('mail:legacyWebviewNotice', { version: legacyRuntime.version })
+              : t('mail:legacyWebviewNoticeGeneric')}
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => { void client.openExternalLink(WEBVIEW2_DOWNLOAD_URL).catch(() => undefined) }}
+              className="rounded px-2 py-0.5 font-medium text-foreground/90 transition-colors hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              {t('mail:legacyWebviewUpdate')}
+            </button>
+            <button
+              type="button"
+              onClick={dismissLegacyWebviewNotice}
+              aria-label={t('mail:closeLegacyWebviewNotice')}
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              <HugeiconsIcon icon={Cancel01Icon} className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
     {remoteImagePill && !headerSlot && (
       <div className={cn(chromePad, 'flex items-center')}>
         {remoteImagePill}
@@ -294,18 +354,20 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
           />
         )}
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated bilingualStyle={inlineBilingualStyle} autoHeight={autoHeight} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-          <BodySession key={`${allowImages}:${translationKey}`} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
+          <BodySession key={`${allowImages}:${translationKey}`} client={client} emailId={emailId} generation={generation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
             canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
             onGrantRemoteImages={() => setGranted(true)}
+            onLegacyRuntimeDetected={handleLegacyRuntimeDetected}
             dark={effectiveDark} autoHeight={autoHeight} showing={showTranslated} translation={translated.target} bilingualStyle={inlineBilingualStyle} title={t('mail:htmlBodyTranslated')} onActionItemClick={onActionItemClick} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload}
             onPrepareFailed={(failure) => { setFailedKey(translationKey); translated.onFailed(failure) }} />}
       </div>}
       <div className={originalClass} inert={!showOriginal}>
         <ImageDetailsSlot.Provider value={stackCompare ? null : headerSlot}>
           {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-            <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
+            <BodySession key={String(allowImages)} client={client} emailId={emailId} generation={generation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
               canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
               onGrantRemoteImages={() => setGranted(true)}
+              onLegacyRuntimeDetected={handleLegacyRuntimeDetected}
               showing={showOriginal} dark={effectiveDark} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton && !granted} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
         </ImageDetailsSlot.Provider>
       </div>
@@ -314,12 +376,18 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
 }
 
 /** The host binds this read-only session to either a saved draft revision or an email. */
-export function BodySession({ client, emailId, allowImages = false, hasRemoteImages = false, sparseText = false, canGrantRemoteImages = false, onGrantRemoteImages, showing = true, dark, autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, bilingualStyle, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
-  client: MailxClient; emailId: string; allowImages?: boolean; hasRemoteImages?: boolean; sparseText?: boolean; canGrantRemoteImages?: boolean; onGrantRemoteImages?: () => void; dark: boolean; autoHeight?: boolean; immediateSkeleton?: boolean; draftRevision?: number
+export function BodySession({ client, emailId, generation = '', allowImages = false, hasRemoteImages = false, sparseText = false, canGrantRemoteImages = false, onGrantRemoteImages, onLegacyRuntimeDetected, showing = true, dark, autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, bilingualStyle, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+  client: MailxClient; emailId: string; allowImages?: boolean; hasRemoteImages?: boolean; sparseText?: boolean; canGrantRemoteImages?: boolean; onGrantRemoteImages?: () => void; onLegacyRuntimeDetected?: (version: string | null) => void; dark: boolean; autoHeight?: boolean; immediateSkeleton?: boolean; draftRevision?: number
   /** The decrypted HTML of an OpenPGP message, held in memory by the host; never remote images, translation or action items. */
   openpgp?: boolean
   /** Target language of the translated variant of the email body; the original when absent. */
   translation?: string
+  /**
+   * The reader's document generation. A received message's document that was
+   * shown successfully stays reusable for a short while after this session
+   * ends, but only for a session of the same generation and variant.
+   */
+  generation?: string
   /** Inline bilingual comparison style; only present when comparing in inline mode. */
   bilingualStyle?: TranslationComparisonStyle
   showing?: boolean
@@ -352,6 +420,11 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   const retriedFrame = useRef(false)
   const retriedPrepare = useRef(false)
   const currentToken = useRef<string | null>(null)
+  // When the current document was issued, and the one the host confirmed it
+  // served: only a confirmed document is kept for reuse after this session ends.
+  const issuedAt = useRef(0)
+  const deliveredToken = useRef<string | null>(null)
+  const reuseKey = draftRevision === undefined && !openpgp ? bodyTokenKey(emailId, allowImages, translation, generation) : null
   const loaded = useRef(false)
   const active = useRef(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -366,6 +439,18 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   const [documentActionItems, setDocumentActionItems] = useState<DetectedActionItem[]>([])
   const [imageGallery, setImageGallery] = useState<{ items: (LightboxImageItem & { raw: BodyImageGalleryItem })[]; initialIndex: number } | null>(null)
   const menuSeq = useRef(0)
+  const hydrateModeRef = useRef(false)
+  const legacyVersionRef = useRef<string | undefined>(undefined)
+  const loadGenRef = useRef(0)
+  const attemptedSlotsRef = useRef(new Set<number>())
+  const probedSubresourceGenRef = useRef<number | null>(null)
+  const hydrationQueueRef = useRef<BodyHydrateSlot[]>([])
+  const hydrationInFlightRef = useRef(0)
+  const hydrationGenRef = useRef<{ loadGen: number; running: number; sawRemote: boolean }>({
+    loadGen: 0,
+    running: 0,
+    sawRemote: false,
+  })
   const [prevShowing, setPrevShowing] = useState(showing)
   if (prevShowing !== showing) {
     setPrevShowing(showing)
@@ -383,10 +468,110 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   useLayoutEffect(() => {
     // Switching light/dark scheme or bilingual comparison style on the same document
     // reloads the iframe URL without re-calling prepareBody; allow that reload without
-    // triggering onReload(), and reset the height guard for fresh measurement.
+    // triggering onReload(), and reset the height guard + hydration slots for fresh load.
     loaded.current = false
     guardRef.current.reset()
-  }, [dark, bilingualStyle])
+    loadGenRef.current += 1
+    attemptedSlotsRef.current.clear()
+    probedSubresourceGenRef.current = null
+    hydrationQueueRef.current = []
+    hydrationGenRef.current = { loadGen: loadGenRef.current, running: 0, sawRemote: false }
+  }, [dark, bilingualStyle, documentToken])
+  const handleLegacyRuntime = useEffectEvent((version: string | null) => {
+    onLegacyRuntimeDetected?.(version)
+  })
+  const refreshRemoteImageStatus = useEffectEvent((token: string, loadGen: number) => {
+    if (!allowImages || !hasRemoteImages) return
+    void client.imageStatus(emailId, token).then(
+      (statuses) => {
+        if (!active.current || currentToken.current !== token || loadGenRef.current !== loadGen) return
+        setImageStatuses(statuses)
+        if (!statuses.some((status) => status.loading)) setImagesSettled(true)
+      },
+      () => undefined,
+    )
+  })
+  const pumpHydration = useEffectEvent(() => {
+    function drain() {
+      const token = currentToken.current
+      const hydrate = client.hydrateBodyImage
+      if (!active.current || !token || !hydrate) return
+      const genState = hydrationGenRef.current
+      while (hydrationInFlightRef.current < HYDRATION_CONCURRENCY && hydrationQueueRef.current.length > 0) {
+        const next = hydrationQueueRef.current.shift()
+        if (!next) break
+        hydrationInFlightRef.current += 1
+        genState.running += 1
+        if (next.source.kind === 'remote') genState.sawRemote = true
+        void hydrate({ emailId, documentToken: token, source: next.source }).then(
+          (hydrated) => {
+            if (!active.current || currentToken.current !== token || loadGenRef.current !== genState.loadGen) return
+            postBodyHydrateImage(iframeRef.current?.contentWindow, next.slotId, hydrated.dataUrl)
+          },
+          () => undefined,
+        ).finally(() => {
+          hydrationInFlightRef.current = Math.max(0, hydrationInFlightRef.current - 1)
+          genState.running = Math.max(0, genState.running - 1)
+          if (
+            active.current
+            && currentToken.current === token
+            && loadGenRef.current === genState.loadGen
+            && genState.running === 0
+            && hydrationQueueRef.current.length === 0
+            && genState.sawRemote
+          ) {
+            genState.sawRemote = false
+            refreshRemoteImageStatus(token, genState.loadGen)
+          }
+          if (active.current && hydrationQueueRef.current.length > 0) {
+            drain()
+          }
+        })
+      }
+    }
+    drain()
+  })
+  const enqueueHydrationSlots = useEffectEvent((slots: BodyHydrateSlot[]) => {
+    const token = currentToken.current
+    if (!active.current || !token || !client.hydrateBodyImage || slots.length === 0) return
+    let added = 0
+    for (const slot of slots) {
+      if (attemptedSlotsRef.current.has(slot.slotId)) continue
+      attemptedSlotsRef.current.add(slot.slotId)
+      hydrationQueueRef.current.push(slot)
+      added += 1
+    }
+    if (added > 0) pumpHydration()
+  })
+  const handleHydrateSlots = useEffectEvent((slots: BodyHydrateSlot[]) => {
+    if (!hydrateModeRef.current) return
+    enqueueHydrationSlots(slots)
+  })
+  const handleSubresourceError = useEffectEvent((slot: BodyHydrateSlot) => {
+    const token = currentToken.current
+    if (!active.current || !token || !client.hydrateBodyImage) return
+    if (hydrateModeRef.current) {
+      enqueueHydrationSlots([slot])
+      return
+    }
+    const probe = client.bodySubresourceStatus
+    const loadGen = loadGenRef.current
+    if (!probe || probedSubresourceGenRef.current === loadGen) return
+    probedSubresourceGenRef.current = loadGen
+    void probe(emailId, token).then(
+      (status) => {
+        if (!active.current || currentToken.current !== token || loadGenRef.current !== loadGen) return
+        if (status.hydrateImages || (status.reactiveFallbackAllowed && status.boundImageSlots > 0 && status.subresourceHits === 0)) {
+          hydrateModeRef.current = true
+          legacyVersionRef.current = status.legacyWebviewVersion
+          handleLegacyRuntime(status.legacyWebviewVersion ?? null)
+          enqueueHydrationSlots([slot])
+          postBodyCollectImages(iframeRef.current?.contentWindow)
+        }
+      },
+      () => undefined,
+    )
+  })
   const handleHeightChange = useEffectEvent((height: number) => {
     onHeightChange?.(height)
   })
@@ -526,14 +711,40 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
           handleActionClick(event.item)
         })
       : () => undefined
-    const preparation = openpgp
+    // Coming back to a message soon reuses the document its last session
+    // showed. A retry never does: the last attempt failed.
+    const reused = reuseKey !== null && attempt === 0 ? claimBodyToken(client, reuseKey) : null
+    if (reuseKey !== null && attempt > 0) dropBodyToken(client, reuseKey)
+    const preparation = reused
+      ? Promise.resolve({
+          documentToken: reused.token,
+          ...(reused.hydrateImages ? { hydrateImages: reused.hydrateImages } : {}),
+          ...(reused.legacyWebviewVersion ? { legacyWebviewVersion: reused.legacyWebviewVersion } : {}),
+        })
+      : openpgp
       ? client.prepareOpenPgpBody(emailId)
       : draftRevision !== undefined
       ? client.prepareDraftBody(emailId, draftRevision)
       : translation === undefined ? client.prepareBody(emailId, allowImages) : client.prepareBody(emailId, allowImages, translation)
     void preparation.then((prepared) => {
-      if (!live) { release(prepared.documentToken); return }
+      if (!live) {
+        if (reused && reuseKey !== null) {
+          parkBodyToken(client, reuseKey, emailId, reused.token, reused.issuedAt, {
+            hydrateImages: reused.hydrateImages,
+            legacyWebviewVersion: reused.legacyWebviewVersion,
+          })
+        } else release(prepared.documentToken)
+        return
+      }
       retriedPrepare.current = false
+      issuedAt.current = reused?.issuedAt ?? Date.now()
+      // A reused document was served before; it stays reusable unless this reload fails.
+      deliveredToken.current = reused ? reused.token : null
+      hydrateModeRef.current = Boolean(prepared.hydrateImages)
+      legacyVersionRef.current = prepared.legacyWebviewVersion
+      if (prepared.hydrateImages) {
+        handleLegacyRuntime(prepared.legacyWebviewVersion ?? null)
+      }
       currentToken.current = prepared.documentToken
       setDocumentToken(prepared.documentToken)
     }).catch((failure: unknown) => {
@@ -553,13 +764,23 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       live = false
       if (retryTimer !== undefined) clearTimeout(retryTimer)
       active.current = false
+      hydrationQueueRef.current = []
       stop()
       stopAction()
-      if (currentToken.current) release(currentToken.current)
+      const token = currentToken.current
+      if (token) {
+        if (reuseKey !== null && deliveredToken.current === token) {
+          parkBodyToken(client, reuseKey, emailId, token, issuedAt.current, {
+            hydrateImages: hydrateModeRef.current,
+            legacyWebviewVersion: legacyVersionRef.current,
+          })
+        } else release(token)
+      }
       currentToken.current = null
+      deliveredToken.current = null
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the failure callback is only read when preparing fails
-  }, [client, emailId, allowImages, draftRevision, openpgp, translation, attempt])
+  }, [client, emailId, allowImages, draftRevision, openpgp, translation, reuseKey, attempt])
 
   const reloadFrame = () => {
     loaded.current = false
@@ -606,6 +827,8 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
           onContextMenu: (payload) => { handleContextMenu(payload) },
           onDismissMenu: () => { handleDismissMenu() },
           onImageOpen: (payload) => { handleImageOpen(payload) },
+          onHydrateSlots: (slots) => { handleHydrateSlots(slots) },
+          onSubresourceError: (slot) => { handleSubresourceError(slot) },
         })
       : () => undefined
     const container = effectiveAutoHeight ? containerRef.current : null
@@ -628,7 +851,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       observer?.disconnect()
       handleDismissMenu()
     }
-  }, [client, effectiveAutoHeight, documentToken, heightKey])
+  }, [client, effectiveAutoHeight, documentToken, heightKey, dark])
 
   const visibleContextMenu = showing && contextMenu && contextMenu.documentToken === documentToken ? contextMenu : null
 
@@ -661,6 +884,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
 
   const checkDelivery = (token: string) => {
     void client.bodyDelivered(emailId, token).catch(() => false).then((delivered) => {
+      if (currentToken.current === token) deliveredToken.current = delivered ? token : null
       if (delivered || !active.current || currentToken.current !== token) return
       if (retriedFrame.current) setFrameFailed(true)
       else { retriedFrame.current = true; reloadFrame() }
@@ -685,6 +909,12 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
         return
       }
       currentToken.current = prepared.documentToken
+      issuedAt.current = Date.now()
+      hydrateModeRef.current = hydrateModeRef.current || Boolean(prepared.hydrateImages)
+      legacyVersionRef.current = prepared.legacyWebviewVersion ?? legacyVersionRef.current
+      if (prepared.hydrateImages) {
+        onLegacyRuntimeDetected?.(prepared.legacyWebviewVersion ?? null)
+      }
       loaded.current = false
       guardRef.current.reset()
       setFrameReady(false)
@@ -756,6 +986,9 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
         // Re-probe on load in case the initial DOMContentLoaded message fired
         // before the parent listener attached.
         postBodyHeightProbe(iframeRef.current?.contentWindow)
+      }
+      if (hydrateModeRef.current && client.hydrateBodyImage) {
+        postBodyCollectImages(iframeRef.current?.contentWindow)
       }
       if (documentToken) {
         checkDelivery(documentToken)

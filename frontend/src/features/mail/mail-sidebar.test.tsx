@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
-import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
+import { exampleAccount, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import type { DraftSummary, Folder, OutboxItem } from '@/generated/accounts'
 import { Workbench } from './workbench'
 import { expandAccount } from '@/test/sidebar'
@@ -432,5 +432,46 @@ describe('expandable top-level views and scope subtitles', () => {
     await userEvent.click(screen.getByRole('button', { name: '草稿' }))
     const draftHeading = await screen.findByRole('heading', { name: '草稿' })
     expect(within(draftHeading.parentElement!).getByText('全部账号')).toBeInTheDocument()
+  })
+
+  it('resolves inherited app default proxy in sidebar sync failure tooltip', async () => {
+    const solo = exampleAccount({
+      id: 'solo',
+      displayName: '主力邮箱',
+      emailAddress: 'solo@icloud.com',
+      providerId: 'icloud',
+      imap: { host: 'imap.mail.me.com', port: 993, tls: 'implicit', username: 'solo@icloud.com' },
+      smtp: { host: 'smtp.mail.me.com', port: 587, tls: 'startTls', username: 'solo@icloud.com' },
+      route: { kind: 'inherit' },
+    })
+    const client = testClient([solo])
+    await client.updateSettings({
+      network: {
+        route: {
+          kind: 'custom',
+          proxyKind: 'socks5',
+          host: '127.0.0.1',
+          port: 7897,
+          username: '',
+          imageProxyDns: false,
+        },
+      },
+    })
+    client.listFolders.mockResolvedValue([{
+      id: 'inbox-solo', accountId: solo.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true,
+      countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
+    }])
+    client.listSyncStates.mockResolvedValue([
+      exampleSyncState({
+        accountId: solo.id,
+        phase: 'failed',
+        failure: { code: 'tls', message: '', detail: null, willRetry: true },
+        failureSince: '2020-01-01T00:00:00Z',
+      }),
+    ])
+    render(withTitleBar(<Workbench client={client} />))
+    const trigger = await screen.findByRole('button', { name: /同步失败/ })
+    await userEvent.hover(trigger)
+    expect(await screen.findByText(/当前通过 SOCKS5 127\.0\.0\.1:7897 连接邮件服务器 imap\.mail\.me\.com:993/)).toBeInTheDocument()
   })
 })

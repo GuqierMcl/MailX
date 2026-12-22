@@ -317,8 +317,13 @@ impl Storage {
             let mut domain_candidates: Vec<(String, Option<String>, String, u32)> = Vec::new();
             for domain in &target_domains {
                 let suffix = format!("@{domain}");
-                let cands = self
-                    .contact_candidates(&CandidateFilter::Contains(suffix.clone()), account_ids)?;
+                let cands = self.contact_candidates(
+                    &CandidateFilter::Contains {
+                        text: suffix.clone(),
+                        pinyin: false,
+                    },
+                    account_ids,
+                )?;
                 let filtered: Vec<String> = cands
                     .into_iter()
                     .filter(|addr| {

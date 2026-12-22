@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@/test/render'
+import { fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EmailContextSnapshot, EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
@@ -117,6 +117,16 @@ describe('Reader Context Inspector (#379)', () => {
     expect(within(inspector).getByText('Budget Signoff')).toBeInTheDocument()
     expect(within(inspector).getByText('Contract Draft')).toBeInTheDocument()
     expect(within(inspector).getByText('contract.pdf')).toBeInTheDocument()
+
+    // Right-click a shared attachment to access quick actions including Open source email.
+    fireEvent.contextMenu(within(inspector).getByText('contract.pdf'))
+    const attachmentMenu = await screen.findByRole('menu', { name: '附件' })
+    expect(within(attachmentMenu).getByRole('menuitem', { name: '保存到…' })).toBeInTheDocument()
+    expect(within(attachmentMenu).getByRole('menuitem', { name: '复制文件名' })).toBeInTheDocument()
+    await userEvent.click(within(attachmentMenu).getByRole('menuitem', { name: '打开原邮件' }))
+    expect(await screen.findByRole('heading', { level: 2, name: 'Contract Draft' })).toBeInTheDocument()
+    await userEvent.click(await within(inspector).findByRole('button', { name: /回到锚点邮件：Q4 Launch Plan/ }))
+    expect(await screen.findByRole('heading', { level: 2, name: 'Q4 Launch Plan' })).toBeInTheDocument()
 
     // Clicking a related email opens it in the reader and shows back-to-anchor pill
     await userEvent.click(within(inspector).getByText('Budget Signoff'))

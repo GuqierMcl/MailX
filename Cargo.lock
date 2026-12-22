@@ -4080,7 +4080,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-core"
-version = "0.9.6"
+version = "0.9.8"
 dependencies = [
  "ammonia",
  "argon2",
@@ -4112,6 +4112,7 @@ dependencies = [
  "oauth2",
  "percent-encoding",
  "pgp",
+ "pinyin",
  "rand 0.8.8",
  "rcgen",
  "resvg",
@@ -4146,7 +4147,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-desktop"
-version = "0.9.6"
+version = "0.9.8"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -4190,15 +4191,17 @@ dependencies = [
  "tokio",
  "toml_edit 0.25.17+spec-1.1.0",
  "uuid",
+ "webview2-com",
  "winapi-util",
  "windows",
+ "windows-core",
  "winreg",
  "zbus 5.19.0",
 ]
 
 [[package]]
 name = "mailx-host-rpc"
-version = "0.9.6"
+version = "0.9.8"
 dependencies = [
  "mailx-core",
  "serde",
@@ -4209,7 +4212,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mcp-bridge"
-version = "0.9.6"
+version = "0.9.8"
 dependencies = [
  "mailx-core",
  "mailx-mcp-server",
@@ -4221,7 +4224,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mcp-server"
-version = "0.9.6"
+version = "0.9.8"
 dependencies = [
  "getrandom 0.3.4",
  "mailx-core",
@@ -4237,7 +4240,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mobile-ffi"
-version = "0.9.6"
+version = "0.9.8"
 dependencies = [
  "jni 0.22.4",
  "mailx-core",
@@ -4255,7 +4258,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-server"
-version = "0.9.6"
+version = "0.9.8"
 dependencies = [
  "argon2",
  "axum",
@@ -5730,6 +5733,12 @@ name = "pin-utils"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13bee6c73da26345c729282832b60b0363cf3dd9f4bfd81d8551b7a1c889a113"
+
+[[package]]
+name = "pinyin"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e225f595052d9c46045755be4b8d7950b6d9f3c33e0c0b74ba58f11bbfa8c64b"
 
 [[package]]
 name = "piper"

@@ -115,6 +115,11 @@ pub enum RunKind {
         #[serde(default)]
         #[ts(optional)]
         edit: Option<u32>,
+        /// Client's IANA time zone (e.g. `Asia/Shanghai`), used so relative
+        /// date queries map to the user's local calendar day.
+        #[serde(default)]
+        #[ts(optional)]
+        time_zone: Option<String>,
     },
     /// A summary of one email for the reader (`docs/architecture/ai-chat-ui.md`
     /// section 5.2). The core reads the email itself, within the assistant's
@@ -472,6 +477,9 @@ pub struct RunSnapshot {
     /// lack tool calling (it can only answer from the conversation) and for
     /// Now summaries; `true` for every other chat.
     pub tools_available: bool,
+    /// `true` once earlier conversation context was automatically condensed
+    /// during this run to stay within the model's context window.
+    pub compacted: bool,
     pub error: Option<ErrorCode>,
     pub finished_reason: Option<FinishedReason>,
     /// When the run ended (`completed`, `failed` or `canceled`), RFC 3339 UTC
@@ -688,6 +696,9 @@ pub enum AssistantEventKind {
         call_id: String,
         request: Box<ConfirmationRequest>,
     },
+    /// Earlier conversation turns or tool outputs were automatically condensed
+    /// during this run to fit within the model's context window.
+    Compacted,
     Finished {
         reason: FinishedReason,
     },
@@ -804,6 +815,9 @@ pub enum ChatTurn {
         finished_reason: Option<FinishedReason>,
         /// Set when `state` is `failed`.
         error: Option<ErrorCode>,
+        /// `true` when earlier context was automatically condensed on this turn.
+        #[serde(default)]
+        compacted: bool,
         at: String,
     },
 }

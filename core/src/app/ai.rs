@@ -20,7 +20,7 @@ use crate::{
     AppError, ErrorCode,
     ai::{
         AiCatalog, AiConnection, AiModel, AiModelConfig, AiModelRef, AiModelSource, AiModelTarget,
-        AiProtocol, AiProviderIcon, AiSettings, AiTestResult, catalog,
+        AiProtocol, AiProviderIcon, AiSettings, AiTestResult, SamplingFloat, catalog,
         client::{self, Endpoint, ProviderModel},
         icons, models,
         validation::{
@@ -236,6 +236,13 @@ fn resolve_header_updates(
         next.insert(name, value);
     }
     Ok((names, next))
+}
+
+fn effective_override<'a>(
+    connection: &'a AiConnection,
+    model_id: &str,
+) -> Option<&'a AiModelConfig> {
+    connection.models.iter().find(|entry| entry.id == model_id)
 }
 
 fn sync_model_ref(
@@ -968,6 +975,8 @@ impl AiService {
             base_url: &target.base_url,
             key: Some(key),
             extra_headers,
+            temperature: None,
+            top_p: None,
             route: &route,
         };
         client::list_models(&endpoint).await.map_err(AppError::new)
@@ -1132,12 +1141,15 @@ impl AiService {
         let route = self
             .route(&ai_route, connection.use_proxy, Some(&connection.base_url))
             .await?;
+        let cfg = effective_override(&connection, model_id);
         let endpoint = Endpoint {
             thinking: None,
             protocol: connection.protocol,
             base_url: &connection.base_url,
             key: Some(&key),
             extra_headers: &headers,
+            temperature: cfg.and_then(|c| c.temperature).map(SamplingFloat::get),
+            top_p: cfg.and_then(|c| c.top_p).map(SamplingFloat::get),
             route: &route,
         };
         let latency_ms = client::test(&endpoint, model_id)
@@ -1170,6 +1182,8 @@ impl AiService {
             base_url: &connection.base_url,
             key: Some(&key),
             extra_headers: &headers,
+            temperature: None,
+            top_p: None,
             route: &route,
         };
         client::complete(
@@ -1256,6 +1270,10 @@ impl AiService {
         let route = self
             .route(&ai_route, connection.use_proxy, Some(&connection.base_url))
             .await?;
+        let cfg = effective_override(&connection, &model.model_id);
+        let output_length = cfg.and_then(|c| c.output_length).or(model.output_length);
+        let temperature = cfg.and_then(|c| c.temperature).map(SamplingFloat::get);
+        let top_p = cfg.and_then(|c| c.top_p).map(SamplingFloat::get);
         Ok(AiModelTarget::new(
             AiConsent {
                 connection_id: connection.id,
@@ -1264,12 +1282,13 @@ impl AiService {
             connection.provider_id,
             connection.protocol,
             model.model_id,
-            model.output_length,
+            output_length,
             key,
             route,
         )
         .with_headers(headers)
-        .with_thinking(thinking))
+        .with_thinking(thinking)
+        .with_sampling(temperature, top_p))
     }
 
     // ---------------------------------------------------------- assistant
@@ -1431,6 +1450,12 @@ impl AiService {
         let route = self
             .route(&ai_route, connection.use_proxy, Some(&connection.base_url))
             .await?;
+        let cfg = effective_override(&connection, &model.model_id);
+        let output_length = cfg.and_then(|c| c.output_length).or(model.output_length);
+        let context_length = cfg.and_then(|c| c.context_length).or(model.context_length);
+        let tool_call = cfg.and_then(|c| c.tool_call).or(model.tool_call);
+        let temperature = cfg.and_then(|c| c.temperature).map(SamplingFloat::get);
+        let top_p = cfg.and_then(|c| c.top_p).map(SamplingFloat::get);
         Ok(AiModelTarget::new(
             AiConsent {
                 connection_id: connection.id,
@@ -1439,14 +1464,15 @@ impl AiService {
             connection.provider_id,
             connection.protocol,
             model.model_id,
-            model.output_length,
+            output_length,
             key,
             route,
         )
         .with_headers(headers)
         .with_thinking(thinking)
-        .with_context_length(model.context_length)
-        .with_tool_call(model.tool_call))
+        .with_context_length(context_length)
+        .with_tool_call(tool_call)
+        .with_sampling(temperature, top_p))
     }
 
     /// Everything a summary, action-item or compose-assist call needs.
@@ -1494,6 +1520,12 @@ impl AiService {
         let route = self
             .route(&ai_route, connection.use_proxy, Some(&connection.base_url))
             .await?;
+        let cfg = effective_override(&connection, &model.model_id);
+        let output_length = cfg.and_then(|c| c.output_length).or(model.output_length);
+        let context_length = cfg.and_then(|c| c.context_length).or(model.context_length);
+        let tool_call = cfg.and_then(|c| c.tool_call).or(model.tool_call);
+        let temperature = cfg.and_then(|c| c.temperature).map(SamplingFloat::get);
+        let top_p = cfg.and_then(|c| c.top_p).map(SamplingFloat::get);
         Ok(AiModelTarget::new(
             AiConsent {
                 connection_id: connection.id,
@@ -1502,14 +1534,15 @@ impl AiService {
             connection.provider_id,
             connection.protocol,
             model.model_id,
-            model.output_length,
+            output_length,
             key,
             route,
         )
         .with_headers(headers)
         .with_thinking(thinking)
-        .with_context_length(model.context_length)
-        .with_tool_call(model.tool_call))
+        .with_context_length(context_length)
+        .with_tool_call(tool_call)
+        .with_sampling(temperature, top_p))
     }
 
     // ------------------------------------------------------------ catalog

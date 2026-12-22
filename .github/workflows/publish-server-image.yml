@@ -17,7 +17,7 @@ name: Publish server container image
 
 on:
   release:
-    types: [published, unpublished, deleted, released, edited]
+    types: [published, unpublished, deleted, released, prereleased, edited]
   workflow_dispatch:
     inputs:
       tag:
@@ -34,7 +34,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-server-image-${{ github.event.release.tag_name || inputs.tag }}
+  # Keep skipped plain-text `edited` runs out of the per-tag lock so paired
+  # `published` + `released` events never overflow GitHub's single pending slot.
+  group: >-
+    ${{
+      (
+        github.event_name == 'release' &&
+        github.event.action == 'edited' &&
+        github.event.release.draft != true &&
+        github.event.changes.prerelease == null &&
+        github.event.changes.make_latest == null
+      ) && format('publish-server-image-skip-{0}', github.run_id)
+      || format('publish-server-image-{0}', github.event.release.tag_name || inputs.tag)
+    }}
   cancel-in-progress: false
 
 jobs:
@@ -48,6 +60,7 @@ jobs:
         github.event.action == 'unpublished' ||
         github.event.action == 'deleted' ||
         github.event.action == 'released' ||
+        github.event.action == 'prereleased' ||
         (
           github.event.action == 'edited' &&
           (
@@ -113,14 +126,15 @@ jobs:
           }
 
           # Withdrawal / demotion path: reverting a published release to Draft,
-          # demoting a formal release to Pre-release (`changes.prerelease != null`),
-          # or deleting it never builds draft code; it only restores `:latest`
-          # (and `:X.Y`) to GitHub's current Latest tag when GHCR differs. Plain
-          # text edits on an existing Pre-release do not set `CHANGED_PRERELEASE`
-          # and stay a no-op.
+          # demoting a formal release to Pre-release (`prereleased` or
+          # `changes.prerelease != null`), or deleting it never builds draft code;
+          # it only restores `:latest` (and `:X.Y`) to GitHub's current Latest tag
+          # when GHCR differs. Plain text edits on an existing Pre-release do not
+          # set `CHANGED_PRERELEASE` and stay a no-op.
           if [ "$EVENT_NAME" = "release" ] && {
             [ "$EVENT_ACTION" = "deleted" ] ||
             [ "$EVENT_ACTION" = "unpublished" ] ||
+            [ "$EVENT_ACTION" = "prereleased" ] ||
             [ "$EVENT_IS_DRAFT" = "true" ] ||
             { [ "$EVENT_ACTION" = "edited" ] && [ "$CHANGED_PRERELEASE" = "true" ] && [ "$EVENT_IS_PRERELEASE" = "true" ]; };
           }; then
@@ -201,12 +215,14 @@ jobs:
               ;;
           esac
 
-          # Fast-path for `released` / Pre-release -> formal Release promotion:
-          # if `published` already built and pushed `:<version>` to GHCR, avoid
-          # a duplicate multi-arch Rust rebuild and only promote `:X.Y`/`:latest`
-          # when `:latest` does not already point to `:<version>`'s manifest digest.
+          # Fast-path for paired `published` + `released` events (in either queue
+          # order) and Pre-release -> formal Release promotion: if `:<version>` is
+          # already published on GHCR, avoid a duplicate multi-arch Rust rebuild
+          # and only promote `:X.Y`/`:latest` when `:latest` does not already point
+          # to `:<version>`'s manifest digest. Manual `workflow_dispatch` runs keep
+          # `mode=build` so maintainers can dry-run or backfill explicitly.
           mode="build"
-          if [ "$EVENT_NAME" = "release" ] && [ "$EVENT_ACTION" != "published" ]; then
+          if [ "$EVENT_NAME" = "release" ]; then
             ver_digest=$(manifest_digest "ghcr.io/guqiermcl/mailx-server:${pkg_version}")
             if [ -n "$ver_digest" ]; then
               latest_digest=$(manifest_digest "ghcr.io/guqiermcl/mailx-server:latest")
@@ -257,7 +273,7 @@ jobs:
           tags: mailx-server:verify
           # Ephemeral runner-local disk cache only (never touches the shared 10 GB
           # GitHub Actions cache pool) so the post-smoke digest push reuses layers.
-          cache-to: type=local,dest=${{ runner.temp }}/buildx-cache
+          cache-to: type=local,dest=${{ runner.temp }}/buildx-cache,mode=max
           labels: |
             org.opencontainers.image.title=MailX Server
             org.opencontainers.image.description=Self-hosted multi-user MailX web server and remote MCP host
@@ -268,7 +284,15 @@ jobs:
       - name: Smoke-check zero-config startup and HTTP healthcheck before push
         run: |
           set -euo pipefail
-          docker run --rm mailx-server:verify --help >/dev/null
+          help_out="$(docker run --rm mailx-server:verify --help 2>&1)"
+          case "$help_out" in
+            *"Usage:"*"mailx-server"*) ;;
+            *)
+              printf '%s\n' "$help_out" >&2
+              echo "::error::Unexpected --help output from mailx-server:verify."
+              exit 1
+              ;;
+          esac
           cid="$(docker run -d -p 127.0.0.1:18080:8080 mailx-server:verify)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           ok=0
@@ -289,10 +313,39 @@ jobs:
             echo "::error::mailx-server failed healthcheck within 30s."
             exit 1
           fi
-          test "$(docker exec "$cid" stat -c '%u:%g %a' /data/auth/master.key)" = "10001:10001 600"
-          docker logs "$cid" 2>&1 | grep -q "ONE-TIME ADMIN SETUP TOKEN"
-          curl -fsS http://127.0.0.1:18080/api/v1/auth/session | grep -q '"setupRequired":true'
-          curl -fsS http://127.0.0.1:18080/ | grep -qi '<!doctype html'
+          key_stat="$(docker exec "$cid" stat -c '%u:%g %a' /data/auth/master.key)"
+          if [ "$key_stat" != "10001:10001 600" ]; then
+            docker logs "$cid" >&2 || true
+            echo "::error::Expected /data/auth/master.key to have '10001:10001 600', got '$key_stat'."
+            exit 1
+          fi
+          logs="$(docker logs "$cid" 2>&1)"
+          case "$logs" in
+            *"One-time setup token: "*) ;;
+            *)
+              printf '%s\n' "$logs" >&2
+              echo "::error::Expected zero-config startup logs to include the one-time setup token banner."
+              exit 1
+              ;;
+          esac
+          session_json="$(curl -fsS http://127.0.0.1:18080/api/v1/auth/session)"
+          case "$session_json" in
+            *'"setupRequired":true'*) ;;
+            *)
+              printf '%s\n' "$session_json" >&2
+              echo "::error::Expected /api/v1/auth/session to report setupRequired=true."
+              exit 1
+              ;;
+          esac
+          index_html="$(curl -fsS http://127.0.0.1:18080/)"
+          case "${index_html,,}" in
+            *"<!doctype html"*) ;;
+            *)
+              printf '%.500s\n' "$index_html" >&2
+              echo "::error::Expected GET / to serve the frontend HTML entrypoint."
+              exit 1
+              ;;
+          esac
       - name: Log in to GitHub Container Registry
         if: needs.plan.outputs.push == 'true'
         uses: docker/login-action@v3

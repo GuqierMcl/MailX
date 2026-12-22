@@ -18,6 +18,10 @@ export type ChatEnv = {
   respond: (approved: boolean) => void
   /** Asks again after a failure. */
   retry: () => void
+  /** Starts a fresh conversation (e.g. when the current chat hit the context limit). */
+  newChat?: () => void
+  /** Opens the AI settings pane (e.g. when the key, model or proxy failed). */
+  openSettings?: () => void
   /** Answers the last message again in place of its reply. */
   regenerate: () => void
   /** Goes on with a reply that stopped short. */

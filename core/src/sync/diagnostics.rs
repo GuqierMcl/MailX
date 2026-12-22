@@ -25,6 +25,14 @@ pub(crate) fn folder_alias(folder_id: &str) -> u64 {
     ALIASES.hash_one(folder_id)
 }
 
+/// The same opaque, per-launch treatment for messages: enough to correlate
+/// repeated retries of the same message within one run without recording UIDs,
+/// message IDs, subjects, or addresses.
+pub(crate) fn message_alias(message_id: &str) -> u64 {
+    static ALIASES: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    ALIASES.hash_one(message_id)
+}
+
 /// A fresh context for one sync or write-back round of `account_id`. Rounds
 /// share one counter, so a write-back round never reuses a sync round's number.
 pub(crate) fn round_context(account_id: &str, backend: DiagnosticBackend) -> DiagnosticContext {

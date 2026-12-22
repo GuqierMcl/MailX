@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{Storage, bodies::StoredBlob};
+use super::{Storage, bodies::StoredBlob, decode, encode};
 use crate::{
     AppError, ErrorCode,
     drafts::{
@@ -13,6 +13,7 @@ use crate::{
         },
         types::DraftKind,
     },
+    mail::MailAddress,
 };
 
 pub(crate) struct TemplateImageRow {
@@ -46,6 +47,9 @@ pub(crate) struct SaveTemplateRow<'a> {
     pub is_new: bool,
     pub name: &'a str,
     pub subject: &'a str,
+    pub to: &'a [MailAddress],
+    pub cc: &'a [MailAddress],
+    pub bcc: &'a [MailAddress],
     pub body_html: &'a str,
     pub body_text: &'a str,
     pub images: &'a [NewTemplateImage<'a>],
@@ -53,21 +57,36 @@ pub(crate) struct SaveTemplateRow<'a> {
     pub now: &'a str,
 }
 
-const TEMPLATE_COLUMNS: &str = "id, name, subject, body_html, body_text, created_at, updated_at";
+const TEMPLATE_COLUMNS: &str = "id, name, subject, to_addresses, cc_addresses, bcc_addresses, body_html, body_text, created_at, updated_at";
 
-fn parse_template(row: &Row<'_>) -> rusqlite::Result<Template> {
-    Ok(Template {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        subject: row.get(2)?,
-        body_html: row.get(3)?,
-        body_text: row.get(4)?,
-        images: Vec::new(),
-        attachments: Vec::new(),
-        variables: Vec::new(),
-        created_at: row.get(5)?,
-        updated_at: row.get(6)?,
-    })
+fn parse_template(row: &Row<'_>) -> rusqlite::Result<Result<Template, AppError>> {
+    let id: String = row.get(0)?;
+    let name: String = row.get(1)?;
+    let subject: String = row.get(2)?;
+    let to_raw: String = row.get(3)?;
+    let cc_raw: String = row.get(4)?;
+    let bcc_raw: String = row.get(5)?;
+    let body_html: String = row.get(6)?;
+    let body_text: String = row.get(7)?;
+    let created_at: String = row.get(8)?;
+    let updated_at: String = row.get(9)?;
+    Ok((|| {
+        Ok(Template {
+            id,
+            name,
+            subject,
+            to: decode(&to_raw)?,
+            cc: decode(&cc_raw)?,
+            bcc: decode(&bcc_raw)?,
+            body_html,
+            body_text,
+            images: Vec::new(),
+            attachments: Vec::new(),
+            variables: Vec::new(),
+            created_at,
+            updated_at,
+        })
+    })())
 }
 
 fn size_of(value: i64) -> rusqlite::Result<u64> {
@@ -202,13 +221,14 @@ impl Storage {
             .query_map([], parse_template)?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
-            .map(|mut template| {
+            .map(|template| {
+                let mut template = template?;
                 template.images = images.remove(&template.id).unwrap_or_default();
                 template.attachments = attachments.remove(&template.id).unwrap_or_default();
                 template.fill_variables();
-                template
+                Ok(template)
             })
-            .collect();
+            .collect::<Result<Vec<_>, AppError>>()?;
         let defaults = self
             .db
             .prepare("SELECT kind, template_id FROM template_defaults ORDER BY kind")?
@@ -262,7 +282,7 @@ impl Storage {
                 parse_template,
             )
             .optional()?
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))??;
         let rows = images_for(&self.db, id)?;
         let files = attachments_for(&self.db, id)?;
         template.images = rows.iter().map(|row| row.summary.clone()).collect();
@@ -305,6 +325,9 @@ impl Storage {
     }
 
     pub(crate) fn save_template(&mut self, row: &SaveTemplateRow<'_>) -> Result<(), AppError> {
+        let to_json = encode(&row.to)?;
+        let cc_json = encode(&row.cc)?;
+        let bcc_json = encode(&row.bcc)?;
         let tx = self.db.transaction()?;
         if row.is_new {
             let count: i64 = tx.query_row("SELECT COUNT(*) FROM templates", [], |r| r.get(0))?;
@@ -318,12 +341,15 @@ impl Storage {
             )?;
             tx.execute(
                 "INSERT INTO templates
-                    (id, name, subject, body_html, body_text, sort_order, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                    (id, name, subject, to_addresses, cc_addresses, bcc_addresses, body_html, body_text, sort_order, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
                 params![
                     row.id,
                     row.name,
                     row.subject,
+                    to_json,
+                    cc_json,
+                    bcc_json,
                     row.body_html,
                     row.body_text,
                     next_order,
@@ -332,13 +358,16 @@ impl Storage {
             )?;
         } else {
             let updated = tx.execute(
-                "UPDATE templates SET name = ?2, subject = ?3, body_html = ?4, body_text = ?5,
-                    updated_at = ?6
+                "UPDATE templates SET name = ?2, subject = ?3, to_addresses = ?4, cc_addresses = ?5,
+                    bcc_addresses = ?6, body_html = ?7, body_text = ?8, updated_at = ?9
                  WHERE id = ?1",
                 params![
                     row.id,
                     row.name,
                     row.subject,
+                    to_json,
+                    cc_json,
+                    bcc_json,
                     row.body_html,
                     row.body_text,
                     row.now

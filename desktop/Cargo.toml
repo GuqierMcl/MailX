@@ -59,6 +59,8 @@ security-framework = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_UI_WindowsAndMessaging"] }
+windows-core = "0.62.2"
+webview2-com = "0.39.1"
 winreg = "0.56"
 winapi-util = "0.1.11"
 keyring = { version = "3.6.3", features = ["windows-native"] }

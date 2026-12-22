@@ -129,10 +129,6 @@ export function AppearancePane({ client }: { client: MailxClient }) {
           previewLines={appearance.previewLines}
           mailboxLabel={appearance.mailboxLabel}
         />
-        <SettingsRow label={t('settings:groupBySubject')} description={t('settings:groupBySubjectHint')} htmlFor="appearance.groupBySubject">
-          <Switch id="appearance.groupBySubject" checked={appearance.groupBySubject}
-            onCheckedChange={(groupBySubject) => change({ groupBySubject })} />
-        </SettingsRow>
         <SettingsRow label={t('settings:groupByDate')} htmlFor="appearance.groupByDate">
           <Switch id="appearance.groupByDate" checked={appearance.groupByDate}
             onCheckedChange={(groupByDate) => change({ groupByDate })} />
@@ -177,7 +173,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
             onChange={(mailboxLabel) => change({ mailboxLabel })}
           />
         </SettingsRow>
-        <SettingsSaveError update={update} fields={['groupBySubject', 'groupByDate', 'weekStartsOn', 'listDensity', 'listDividers', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
+        <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'listDividers', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
         <SettingsSaveError update={updateLayout} message={t('settings:saveFailed')} />
       </SettingsGroup>
 

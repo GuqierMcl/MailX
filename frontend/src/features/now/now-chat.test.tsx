@@ -22,7 +22,7 @@ const SEND: ConfirmationRequest = {
 }
 
 const snapshot = (over: Partial<RunSnapshot> = {}): RunSnapshot => ({
-  runId: 'chat1', kind: 'chat', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: true, error: null, finishedReason: null, completedAt: null, seq: 1, conversationId: 'conv1', pending: null, ...over,
+  runId: 'chat1', kind: 'chat', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: true, compacted: false, error: null, finishedReason: null, completedAt: null, seq: 1, conversationId: 'conv1', pending: null, ...over,
 })
 const event = (seq: number, kind: AssistantEventKind, runId = 'chat1'): AssistantEvent => ({ runId, seq, kind })
 const done = (from: number, runId = 'chat1') => [event(from, { type: 'finished', reason: 'stop' }, runId), event(from + 1, { type: 'state', state: 'completed' }, runId)]
@@ -167,7 +167,7 @@ describe('Now page: conversation', () => {
     const { client, emit } = setup()
     await screen.findByRole('heading', { level: 1 })
     await ask('我有什么新邮件')
-    expect(chatStarts(client)).toEqual([{ type: 'chat', message: '我有什么新邮件' }])
+    expect(chatStarts(client)).toEqual([expect.objectContaining({ type: 'chat', message: '我有什么新邮件' })])
     expect(await screen.findByRole('button', { name: '返回' })).toBeInTheDocument()
     expect(greeting()).not.toBeInTheDocument()
     expect(screen.getByText('我有什么新邮件')).toBeInTheDocument()
@@ -223,7 +223,7 @@ describe('Now page: conversation', () => {
     expect(await screen.findByRole('heading', { level: 1 })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '回到对话' })).not.toBeInTheDocument()
     await ask('第二个')
-    expect(chatStarts(client)).toEqual([{ type: 'chat', message: '第一个' }, { type: 'chat', message: '第二个' }])
+    expect(chatStarts(client)).toEqual([expect.objectContaining({ type: 'chat', message: '第一个' }), expect.objectContaining({ type: 'chat', message: '第二个' })])
   })
 
   it('shows the quiet hint when the model cannot work with mail', async () => {
@@ -265,7 +265,7 @@ describe('Now page: consent', () => {
     expect(screen.queryByRole('button', { name: '返回' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '同意' }))
     expect(client.assistantGrantConsent).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(chatStarts(client)).toEqual([{ type: 'chat', message: '先问我' }, { type: 'chat', message: '先问我' }]))
+    await waitFor(() => expect(chatStarts(client)).toEqual([expect.objectContaining({ type: 'chat', message: '先问我' }), expect.objectContaining({ type: 'chat', message: '先问我' })]))
     expect(await screen.findByRole('button', { name: '返回' })).toBeInTheDocument()
     expect(screen.getByText('先问我')).toBeInTheDocument()
   })

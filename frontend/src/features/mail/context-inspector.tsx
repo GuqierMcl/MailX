@@ -38,7 +38,9 @@ import {
   isPreviewableImageAttachment,
   middleTruncateFilename,
 } from './attachment-format'
+import { AttachmentContextMenu } from './attachment-context-menu'
 import { AttachmentOpenDialog, type PendingAttachmentOpen } from './attachment-open-dialog'
+import { useSettings } from '@/features/settings/settings-queries'
 import { formatListTime, formatSize } from './format'
 import { ImageLightbox, type LightboxImageItem } from './image-lightbox'
 
@@ -83,8 +85,18 @@ export function ContextInspector({
   const [focusOverride, setFocusOverride] = useState<{ emailId: string; address: string } | null>(null)
   const [corrFilter, setCorrFilter] = useState<CorrespondenceFilter>('all')
   const [savingAddr, setSavingAddr] = useState<string | null>(null)
+  const [revealTokensState, setRevealTokensState] = useState<{ emailId: string; tokens: Record<string, string> }>({
+    emailId,
+    tokens: {},
+  })
   const [previewState, setPreviewState] = useState<{ emailId: string; index: number } | null>(null)
   const [pendingOpenState, setPendingOpenState] = useState<{ emailId: string; item: CorrespondentAttachment; prompt: PendingAttachmentOpen } | null>(null)
+  const settings = useSettings(client)
+  const directSave = Boolean(
+    settings.data?.settings.general.downloadDirectory
+    && !settings.data.settings.general.askDownloadLocation,
+  )
+  const revealTokens = revealTokensState.emailId === emailId ? revealTokensState.tokens : {}
   const activeEmailIdRef = useRef(emailId)
   useEffect(() => { activeEmailIdRef.current = emailId }, [emailId])
 
@@ -178,15 +190,36 @@ export function ContextInspector({
     }
   }
 
-  const saveAttachment = async (item: CorrespondentAttachment) => {
+  const saveAttachment = async (item: CorrespondentAttachment, prompt?: boolean) => {
     if (!client.saveAttachment) return
+    const startedFor = emailId
     try {
-      const outcome = await client.saveAttachment(item.emailId, item.attachment.id)
-      if (outcome.status === 'saved') toast.success(t('mail:saved'))
-      else if (outcome.status === 'downloaded') toast.info(t('mail:downloadStarted'))
+      const outcome = prompt
+        ? await client.saveAttachment(item.emailId, item.attachment.id, { prompt: true })
+        : await client.saveAttachment(item.emailId, item.attachment.id)
+      if (outcome.status === 'saved') {
+        if (outcome.revealToken && activeEmailIdRef.current === startedFor) {
+          const tokenKey = `${item.emailId}:${item.attachment.id}`
+          setRevealTokensState((prev) => ({
+            emailId: startedFor,
+            tokens: prev.emailId === startedFor
+              ? { ...prev.tokens, [tokenKey]: outcome.revealToken! }
+              : { [tokenKey]: outcome.revealToken! },
+          }))
+        }
+        toast.success(t('mail:saved'))
+      } else if (outcome.status === 'downloaded') {
+        toast.info(t('mail:downloadStarted'))
+      }
     } catch (error) {
       toast.error(t('contacts:attachmentSaveFailed'), { description: errorText(error) })
     }
+  }
+
+  const revealAttachment = (token: string) => {
+    client.revealSavedAttachment(token).catch((error: unknown) => {
+      toast.error(t('contacts:attachmentSaveFailed'), { description: errorText(error) })
+    })
   }
 
   const openAttachment = async (item: CorrespondentAttachment, confirm = false) => {
@@ -481,41 +514,54 @@ export function ContextInspector({
                     const imgIdx = previewableImages.findIndex(
                       (entry) => entry.item.emailId === item.emailId && entry.item.attachment.id === item.attachment.id,
                     )
+                    const tokenKey = `${item.emailId}:${item.attachment.id}`
                     return (
-                      <li
+                      <AttachmentContextMenu
                         key={`${item.emailId}:${item.attachment.id}`}
-                        className="flex items-center gap-2 rounded-xl bg-background/60 p-2 transition-colors hover:bg-background"
+                        client={client}
+                        rawFilename={item.attachment.filename}
+                        onPreview={imgIdx >= 0 ? () => setPreviewIndex(imgIdx) : undefined}
+                        onOpen={client.openAttachment ? () => void openAttachment(item) : undefined}
+                        directSave={directSave}
+                        onSave={(prompt) => void saveAttachment(item, prompt)}
+                        revealToken={revealTokens[tokenKey] ?? null}
+                        onReveal={revealAttachment}
+                        onOpenSourceEmail={() => void openAttachmentSource(item)}
                       >
-                        <HugeiconsIcon icon={visual.icon} className={cn('size-4 shrink-0', visual.iconClass)} aria-hidden />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium text-foreground select-text" title={item.attachment.filename}>
-                            {fileLabel}
+                        <li
+                          className="flex items-center gap-2 rounded-xl bg-background/60 p-2 transition-colors hover:bg-background data-popup-open:bg-background"
+                        >
+                          <HugeiconsIcon icon={visual.icon} className={cn('size-4 shrink-0', visual.iconClass)} aria-hidden />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-medium text-foreground select-text" title={item.attachment.filename}>
+                              {fileLabel}
+                            </div>
+                            <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                              <span className="tabular-nums">{formatSize(item.attachment.size)}</span>
+                              <span>·</span>
+                              <span className="truncate">{formatListTime(item.receivedAt)}</span>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
-                            <span className="tabular-nums">{formatSize(item.attachment.size)}</span>
-                            <span>·</span>
-                            <span className="truncate">{formatListTime(item.receivedAt)}</span>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            {imgIdx >= 0 && (
+                              <IconButton label={t('contacts:previewImage')} className="size-6" onClick={() => setPreviewIndex(imgIdx)}>
+                                <HugeiconsIcon icon={ViewIcon} className="size-3" />
+                              </IconButton>
+                            )}
+                            {client.openAttachment && (
+                              <IconButton label={t('contacts:openAttachment')} className="size-6" onClick={() => void openAttachment(item)}>
+                                <HugeiconsIcon icon={SquareArrowUpRightIcon} className="size-3" />
+                              </IconButton>
+                            )}
+                            <IconButton label={t('contacts:saveAttachment')} className="size-6" onClick={() => void saveAttachment(item)}>
+                              <HugeiconsIcon icon={Download04Icon} className="size-3" />
+                            </IconButton>
+                            <IconButton label={t('contacts:openSourceEmail')} className="size-6" onClick={() => void openAttachmentSource(item)}>
+                              <HugeiconsIcon icon={Mail01Icon} className="size-3" />
+                            </IconButton>
                           </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          {imgIdx >= 0 && (
-                            <IconButton label={t('contacts:previewImage')} className="size-6" onClick={() => setPreviewIndex(imgIdx)}>
-                              <HugeiconsIcon icon={ViewIcon} className="size-3" />
-                            </IconButton>
-                          )}
-                          {client.openAttachment && (
-                            <IconButton label={t('contacts:openAttachment')} className="size-6" onClick={() => void openAttachment(item)}>
-                              <HugeiconsIcon icon={SquareArrowUpRightIcon} className="size-3" />
-                            </IconButton>
-                          )}
-                          <IconButton label={t('contacts:saveAttachment')} className="size-6" onClick={() => void saveAttachment(item)}>
-                            <HugeiconsIcon icon={Download04Icon} className="size-3" />
-                          </IconButton>
-                          <IconButton label={t('contacts:openSourceEmail')} className="size-6" onClick={() => void openAttachmentSource(item)}>
-                            <HugeiconsIcon icon={Mail01Icon} className="size-3" />
-                          </IconButton>
-                        </div>
-                      </li>
+                        </li>
+                      </AttachmentContextMenu>
                     )
                   })}
                 </ul>

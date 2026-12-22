@@ -141,6 +141,8 @@ struct LogLineView<'a> {
     #[serde(borrow)]
     code: Option<&'a str>,
     #[serde(borrow)]
+    content_type: Option<&'a str>,
+    #[serde(borrow)]
     command: Option<&'a str>,
     #[serde(borrow)]
     location: Option<&'a str>,
@@ -154,6 +156,8 @@ struct LogLineView<'a> {
     reason: Option<&'a str>,
     #[serde(borrow)]
     failure: Option<&'a str>,
+    #[serde(borrow)]
+    stage: Option<&'a str>,
 }
 
 /// Summarizes the diagnostic log files the user can export. Only typed records
@@ -218,6 +222,33 @@ pub(crate) fn export_to(data_dir: &Path, destination: &Path) -> Result<(), mailx
     })
 }
 
+/// Mirrors the fixed response media type allowlist in core. A manually edited
+/// or older log must not be able to expose arbitrary response header text in
+/// the settings summary.
+fn is_known_remote_image_content_type(value: &str) -> bool {
+    matches!(
+        value,
+        "image/png"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/webp"
+            | "image/avif"
+            | "image/heic"
+            | "image/heif"
+            | "image/jxl"
+            | "image/svg+xml"
+            | "image/bmp"
+            | "image/tiff"
+            | "image/x-icon"
+            | "application/octet-stream"
+            | "text/html"
+            | "text/plain"
+            | "application/json"
+            | "application/xml"
+            | "unknown"
+    )
+}
+
 /// Allowed client-generated IMAP verbs reported in folder failure summaries.
 fn is_known_imap_command(verb: &str) -> bool {
     matches!(
@@ -274,6 +305,10 @@ fn is_known_deletion_give_back(reason: &str) -> bool {
     )
 }
 
+fn is_known_body_fetch_stage(stage: &str) -> bool {
+    matches!(stage, "plan" | "connect" | "fetch" | "render" | "store")
+}
+
 /// Classifies one record. `None` means the event is informational; `Some(detail)`
 /// is an error with its fixed detail (code, area, surface, location), if any.
 fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>> {
@@ -298,6 +333,15 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
             }
         }
         "panic" => owned(record.location),
+        "remote_image_failure" => {
+            let content_type = record
+                .content_type
+                .filter(|value| is_known_remote_image_content_type(value));
+            match (record.code, content_type) {
+                (Some(code), Some(content_type)) => Some(format!("{code} · {content_type}")),
+                (code, _) => owned(code),
+            }
+        }
         "ui_failure" => owned(record.area),
         "unread_indicator_failed" => owned(record.surface),
         "window_load_stalled"
@@ -309,7 +353,13 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
             if record.outcome != Some("failed") && record.failure.is_none() {
                 return None;
             }
-            owned(record.failure)
+            let stage = record
+                .stage
+                .filter(|value| is_known_body_fetch_stage(value));
+            match (record.failure, stage) {
+                (Some(failure), Some(stage)) => Some(format!("{failure} · {stage}")),
+                (failure, _) => owned(failure),
+            }
         }
         "imap_deletion_failure" => {
             let outcome = record.outcome.filter(|value| is_known_imap_outcome(value));
@@ -325,6 +375,9 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
             .reason
             .filter(|value| is_known_deletion_give_back(value))
             .map(str::to_owned),
+        // `migration_started`, `migration_finished`, and `migration_failed`
+        // stay informational here so migration failures are not double-counted
+        // alongside the enclosing `startup_failure` record.
         _ => return None,
     };
     Some(detail)

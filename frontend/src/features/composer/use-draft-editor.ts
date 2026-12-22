@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Draft, DraftAttachmentSummary, DraftKind, DraftOrigin, InlineImage } from '@/generated/accounts'
+import type { Draft, DraftAttachmentSummary, DraftKind, DraftOrigin, DraftTemplateRecipients, InlineImage } from '@/generated/accounts'
 import { clientFailure, clientFailureCode, type MailxClient, type ClientFailure } from '@/lib/mailx-client'
 import { recipientsFromAddresses, toMailAddresses, type Recipient } from './address-parse'
 import { draftHtmlIsEmpty, draftIsUntouched, mergeDraftSignature } from './draft-html'
@@ -47,18 +47,41 @@ export function fieldsAreEmpty(fields: EditorFields) {
   return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && draftHtmlIsEmpty(fields.bodyHtml)
 }
 
-/** The template last applied, and the fingerprint of what the app made (see `Draft.untouchedFingerprint`). */
-export type TemplateStamp = { templateId: string | null; fingerprint: string | null }
+/** The template last applied, the fingerprint of what the app made, and the addresses the template added. */
+export type TemplateStamp = {
+  templateId: string | null
+  fingerprint: string | null
+  recipients?: DraftTemplateRecipients
+}
+
+const EMPTY_TEMPLATE_RECIPIENTS: DraftTemplateRecipients = { to: [], cc: [], bcc: [] }
+
+function templateRecipientsOf(stamp: TemplateStamp): DraftTemplateRecipients {
+  return stamp.recipients ?? EMPTY_TEMPLATE_RECIPIENTS
+}
+
+export function countActiveTemplateRecipients(fields: Pick<EditorFields, 'to' | 'cc' | 'bcc'>, recipients: DraftTemplateRecipients = EMPTY_TEMPLATE_RECIPIENTS): number {
+  const countRow = (list: readonly Recipient[], owned: readonly string[]) =>
+    owned.length === 0 ? 0 : owned.filter((addr) => list.some((item) => item.valid && item.address.trim().toLowerCase() === addr)).length
+  return countRow(fields.to, recipients.to) + countRow(fields.cc, recipients.cc) + countRow(fields.bcc, recipients.bcc)
+}
+
+export function hasNonTemplateRecipients(fields: Pick<EditorFields, 'to' | 'cc' | 'bcc'>, recipients: DraftTemplateRecipients = EMPTY_TEMPLATE_RECIPIENTS): boolean {
+  const hasOther = (list: readonly Recipient[], owned: readonly string[]) =>
+    list.some((item) => !item.valid || !owned.includes(item.address.trim().toLowerCase()))
+  return hasOther(fields.to, recipients.to) || hasOther(fields.cc, recipients.cc) || hasOther(fields.bcc, recipients.bcc)
+}
 
 /**
- * No recipients, and nothing written: empty, or (new mail only, as in the core) still exactly what the app put
- * there, such as an untouched template.
+ * No user-added recipients, and nothing written: empty, or (new mail only, as in the core) still exactly what the app
+ * put there, such as an untouched template (including its preset recipients).
  */
 export function fieldsAreBlank(fields: EditorFields, stamp: TemplateStamp, kind: DraftKind, templateFiles = 0) {
-  return (fieldsAreEmpty(fields) && templateFiles === 0) || (
-    kind === 'new' && fields.to.length + fields.cc.length + fields.bcc.length === 0
-    && draftIsUntouched(fields.subject, fields.bodyHtml, stamp.fingerprint, templateFiles)
-  )
+  if (fieldsAreEmpty(fields) && templateFiles === 0) return true
+  if (kind !== 'new') return false
+  const owned = templateRecipientsOf(stamp)
+  if (hasNonTemplateRecipients(fields, owned)) return false
+  return draftIsUntouched(fields.subject, fields.bodyHtml, stamp.fingerprint, templateFiles, countActiveTemplateRecipients(fields, owned))
 }
 
 /** Content identity for "changed since the window opened" (recipient chips compare by address). */
@@ -101,11 +124,15 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   // User edits and reloads withdraw send confirmation; an acknowledgement that
   // merely canonicalizes HTML must not invalidate the save it just confirmed.
   const [changeToken, setChangeToken] = useState(0)
-  const [templateStamp, setTemplateStamp] = useState<TemplateStamp>({ templateId: null, fingerprint: null })
-  const stamp = useRef<TemplateStamp>({ templateId: null, fingerprint: null })
+  const [templateStamp, setTemplateStamp] = useState<TemplateStamp>({ templateId: null, fingerprint: null, recipients: EMPTY_TEMPLATE_RECIPIENTS })
+  const stamp = useRef<TemplateStamp>({ templateId: null, fingerprint: null, recipients: EMPTY_TEMPLATE_RECIPIENTS })
   const kindRef = useRef<DraftKind>('new')
   const applyStamp = useCallback((draft: Draft) => {
-    const next = { templateId: draft.templateId, fingerprint: draft.untouchedFingerprint }
+    const next: TemplateStamp = {
+      templateId: draft.templateId,
+      fingerprint: draft.untouchedFingerprint,
+      recipients: draft.templateRecipients ?? EMPTY_TEMPLATE_RECIPIENTS,
+    }
     stamp.current = next
     setTemplateStamp(next)
   }, [])
@@ -131,7 +158,15 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   }, [])
   const mutating = useRef<Promise<unknown> | null>(null)
   const untouched = useCallback(
-    () => (latest.current ? draftIsUntouched(latest.current.subject, latest.current.bodyHtml, stamp.current.fingerprint, templateFileCount.current) : false),
+    () => (latest.current
+      ? draftIsUntouched(
+        latest.current.subject,
+        latest.current.bodyHtml,
+        stamp.current.fingerprint,
+        templateFileCount.current,
+        countActiveTemplateRecipients(latest.current, templateRecipientsOf(stamp.current)),
+      )
+      : false),
     [],
   )
   const notice = useRef(onNotice)
@@ -434,7 +469,14 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
         const current = latest.current ?? fieldsOf(draft)
         const next = operation === 'signature'
           ? { ...current, bodyHtml: current.bodyHtml === savedHtml ? draft.bodyHtml : mergeDraftSignature(current.bodyHtml, draft.bodyHtml, draft.kind) }
-          : { ...current, subject: draft.subject, bodyHtml: draft.bodyHtml }
+          : {
+            ...current,
+            to: recipientsFromAddresses(draft.to),
+            cc: recipientsFromAddresses(draft.cc),
+            bcc: recipientsFromAddresses(draft.bcc),
+            subject: draft.subject,
+            bodyHtml: draft.bodyHtml,
+          }
         latest.current = next
         setFields(next)
         setChangeToken((value) => value + 1)

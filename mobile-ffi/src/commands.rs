@@ -6,12 +6,13 @@ use std::future::Future;
 use std::sync::Arc;
 
 use std::fs;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use mailx_core::{
-    Activity, AiService, AppError, Assistant, ErrorCode, MailxCore, SettingsStore,
-    VerificationCodeCopyOutcome,
+    Activity, AddAttachmentRequest, AiService, AppError, Assistant, Draft, ErrorCode, MailxCore,
+    SettingsStore, VerificationCodeCopyOutcome,
 };
 use mailx_host_rpc::{BatchIdArgs, EmptyArgs, HostRpcContext, RpcScope, parse_args, to_json};
 use serde::{Deserialize, Serialize};
@@ -131,6 +132,24 @@ struct ExportAttachmentArgs {
     attachment_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MobileAttachmentFile {
+    path: String,
+    #[serde(default)]
+    file_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddAttachmentFilesArgs {
+    draft_id: String,
+    expected_revision: u32,
+    files: Vec<MobileAttachmentFile>,
+}
+
+const MAX_ATTACHMENT_FILES: usize = 100;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ExportedAttachment {
@@ -202,6 +221,171 @@ fn prune_attachment_cache(cache_root: &Path) {
             let _ = fs::remove_dir_all(path);
         }
     }
+}
+
+fn percent_decode_path(input: &str) -> Result<String, AppError> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(AppError::validation("files"));
+            }
+            let hi = (bytes[i + 1] as char)
+                .to_digit(16)
+                .ok_or_else(|| AppError::validation("files"))?;
+            let lo = (bytes[i + 2] as char)
+                .to_digit(16)
+                .ok_or_else(|| AppError::validation("files"))?;
+            let value = ((hi << 4) | lo) as u8;
+            if value == 0 {
+                return Err(AppError::validation("files"));
+            }
+            decoded.push(value);
+            i += 3;
+        } else {
+            if bytes[i] == 0 {
+                return Err(AppError::validation("files"));
+            }
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(decoded).map_err(|_| AppError::validation("files"))
+}
+
+fn strip_windows_drive_uri_slash(decoded: &str) -> &str {
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 4
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && (bytes[3] == b'/' || bytes[3] == b'\\')
+    {
+        &decoded[1..]
+    } else {
+        decoded
+    }
+}
+
+fn resolve_local_file_path(raw: &str) -> Result<PathBuf, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(AppError::validation("files"));
+    }
+    let path_str = if let Some(rest) = trimmed.strip_prefix("file://") {
+        let raw_path = if rest.starts_with('/') {
+            rest
+        } else if rest.starts_with("localhost/") {
+            &rest["localhost".len()..]
+        } else {
+            return Err(AppError::validation("files"));
+        };
+        let decoded = percent_decode_path(raw_path)?;
+        if cfg!(windows) {
+            strip_windows_drive_uri_slash(&decoded).to_owned()
+        } else {
+            decoded
+        }
+    } else if trimmed.contains("://") {
+        return Err(AppError::validation("files"));
+    } else {
+        trimmed.to_owned()
+    };
+
+    let path = PathBuf::from(&path_str);
+    if !path.is_absolute() {
+        return Err(AppError::validation("files"));
+    }
+    Ok(path)
+}
+
+fn read_sandboxed_attachment_file(
+    data_dir: &Path,
+    input: &MobileAttachmentFile,
+    limit: u64,
+) -> Result<(String, Vec<u8>), AppError> {
+    let path = resolve_local_file_path(&input.path)?;
+    let symlink_meta =
+        fs::symlink_metadata(&path).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    if symlink_meta.file_type().is_symlink() || !symlink_meta.is_file() {
+        return Err(AppError::validation("files"));
+    }
+    if symlink_meta.len() > limit {
+        return Err(AppError::new(ErrorCode::AttachmentTooLarge));
+    }
+
+    let canonical_path =
+        fs::canonicalize(&path).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    let canonical_data_dir = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let allowed_export_cache = canonical_data_dir.join(ATTACHMENT_CACHE_DIR);
+    if canonical_path.starts_with(&canonical_data_dir)
+        && !canonical_path.starts_with(&allowed_export_cache)
+    {
+        return Err(AppError::validation("files"));
+    }
+
+    let file = fs::File::open(&canonical_path)
+        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    if !opened_meta.is_file() {
+        return Err(AppError::validation("files"));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    if bytes.len() as u64 > limit {
+        return Err(AppError::new(ErrorCode::AttachmentTooLarge));
+    }
+
+    let file_name = input
+        .file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            canonical_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| AppError::validation("files"))?;
+
+    Ok((file_name, bytes))
+}
+
+fn add_attachment_files(
+    core: &MailxCore,
+    data_dir: &Path,
+    args: AddAttachmentFilesArgs,
+) -> Result<Draft, AppError> {
+    if args.files.is_empty() || args.files.len() > MAX_ATTACHMENT_FILES {
+        return Err(AppError::validation("files"));
+    }
+    let draft = core.get_draft(&args.draft_id)?;
+    let limit = core.attachment_policy(&draft.account_id)?.max_total_bytes;
+    let mut revision = args.expected_revision;
+    let mut latest = None;
+    for file in &args.files {
+        let (file_name, bytes) = read_sandboxed_attachment_file(data_dir, file, limit)?;
+        let added = core.add_attachment(
+            AddAttachmentRequest {
+                draft_id: args.draft_id.clone(),
+                expected_revision: revision,
+                file_name,
+            },
+            &bytes,
+        )?;
+        revision = added.revision;
+        latest = Some(added);
+    }
+    latest.ok_or_else(|| AppError::validation("files"))
 }
 pub(crate) fn dispatch(
     host: HostHandles,
@@ -281,6 +465,17 @@ pub(crate) fn dispatch(
                 &file.bytes,
             )?)
         }
+        "attachments_add_files" => {
+            let args: AddAttachmentFilesArgs = parse_args(payload)?;
+            let core = host.core.clone();
+            let data_dir = host.data_dir.clone();
+            let updated = host.runtime.block_on(async move {
+                tokio::task::spawn_blocking(move || add_attachment_files(&core, &data_dir, args))
+                    .await
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?
+            })?;
+            to_json(updated)
+        }
 
         // Verification code copy (returns `{ code, outcome }` for native clipboard write)
         "emails_copy_verification_code" => {
@@ -314,5 +509,30 @@ pub(crate) fn dispatch(
         }
 
         _ => Err(AppError::validation("command")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_windows_drive_uri_slash;
+
+    #[test]
+    fn strip_windows_drive_uri_slash_handles_rfc8089_drive_paths() {
+        assert_eq!(
+            strip_windows_drive_uri_slash("/C:/Users/runner/cached uuid 01.bin"),
+            "C:/Users/runner/cached uuid 01.bin"
+        );
+        assert_eq!(
+            strip_windows_drive_uri_slash("/d:\\temp\\a.txt"),
+            "d:\\temp\\a.txt"
+        );
+        assert_eq!(
+            strip_windows_drive_uri_slash("/var/folders/a.txt"),
+            "/var/folders/a.txt"
+        );
+        assert_eq!(
+            strip_windows_drive_uri_slash("/C:relative.txt"),
+            "/C:relative.txt"
+        );
     }
 }

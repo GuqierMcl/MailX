@@ -7,6 +7,7 @@ import { errorText } from '@/i18n/errors'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
 import { AiGeneratedMark } from './ai-mark'
+import { chatFailureAction } from './ai-error-action'
 import {
   confirmStatus, messageTime, turnCanContinue, turnChangedMail, turnFragments, turnWorking,
   type ChatMessage, type ChatTurn,
@@ -164,10 +165,17 @@ const AssistantMessage = memo(function AssistantMessage({ turn, latest }: { turn
   const slow = useAfter(thinking, SLOW_REPLY_MS)
   const openLink = (url: string) => { void env.client.openExternalLink(url).catch(() => undefined) }
   const failed = turn.state === 'failed'
+  const failureAction = failed && latest ? chatFailureAction(turn.error) : null
+  const canRetry = !turnChangedMail(turn)
   return (
     <div data-slot="chat-assistant" data-state={turn.state} className={cn('group animate-now-text-in relative flex flex-col gap-2.5 pl-6')}>
       {/* As tall as any first row (a line of text, a thinking or tool row: 24px), so the mark sits on its middle whatever comes first. */}
       <span className="absolute top-0 left-0 flex h-6 items-center"><AiGeneratedMark at={turn.finishedAt} /></span>
+      {turn.compacted && (
+        <p data-slot="chat-compacted" className="text-xs leading-6 text-muted-foreground">
+          {t('ai:chat.compacted')}
+        </p>
+      )}
       {fragments.map((fragment) => {
         switch (fragment.kind) {
           case 'text': return <Markdown key={fragment.key} text={fragment.text} streaming={fragment.streaming} onOpenLink={openLink} />
@@ -193,9 +201,23 @@ const AssistantMessage = memo(function AssistantMessage({ turn, latest }: { turn
       )}
       {turn.state === 'canceled' && <p className="text-sm text-muted-foreground">{t('ai:chat.stopped')}</p>}
       {failed && (
-        <p className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
-          <span className="select-text">{errorText(turn.error ? { code: turn.error } : null)}</span>
-          {latest && !turn.saved && <Button type="button" variant="ghost" size="lg" onClick={env.retry}>{t('ai:chat.retry')}</Button>}
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+          <span role="alert" className="select-text">{errorText(turn.error ? { code: turn.error } : null)}</span>
+          {failureAction === 'newChat' && env.newChat && (
+            <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs text-foreground/85 hover:text-foreground" onClick={env.newChat}>
+              {t('ai:chat.newConversation')}
+            </Button>
+          )}
+          {failureAction === 'settings' && env.openSettings && (
+            <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs text-foreground/85 hover:text-foreground" onClick={env.openSettings}>
+              {t('ai:chat.openSettings')}
+            </Button>
+          )}
+          {failureAction === 'retry' && canRetry && (
+            <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs text-foreground/85 hover:text-foreground" onClick={env.retry}>
+              {t('ai:chat.retry')}
+            </Button>
+          )}
         </p>
       )}
       {!working && (
