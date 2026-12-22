@@ -36,6 +36,7 @@ impl WebViewRuntimeStatus {
 
 /// Extracts a clean dotted numeric runtime version (e.g. `"120.0.2210.144"`),
 /// discarding channel suffixes or unexpected path text.
+#[cfg(any(windows, test))]
 pub(crate) fn sanitize_version(raw: &str) -> Option<String> {
     let token = raw.split_whitespace().next()?;
     if token.is_empty()
@@ -51,6 +52,7 @@ pub(crate) fn sanitize_version(raw: &str) -> Option<String> {
     Some(token.to_owned())
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn major_version(version: &str) -> Option<u32> {
     version.split('.').next()?.parse::<u32>().ok()
 }

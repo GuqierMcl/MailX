@@ -612,6 +612,7 @@ impl BodyProtocol {
         }
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn set_webview_runtime(&self, status: crate::webview_runtime::WebViewRuntimeStatus) {
         if let Ok(mut current) = self.webview_runtime.lock() {
             *current = status;
