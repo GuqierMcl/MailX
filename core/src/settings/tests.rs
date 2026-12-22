@@ -861,7 +861,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
-                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false },
+                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true },
                 "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
                     "enabled": true,
@@ -1943,6 +1943,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
             open_mode: ComposeOpenMode::Window,
             auto_save_contacts: false,
             auto_save_contacts_prompt_dismissed: false,
+            collapse_header: true,
         }
     );
     fs::write(
@@ -1955,11 +1956,13 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
         store.get().unwrap().settings.compose,
         ComposeSettings::default()
     );
+    assert!(store.get().unwrap().settings.compose.collapse_header);
 
     let compose = ComposeSettings {
         default_account_id: "  account-1 ".into(),
         undo_send_seconds: 20,
         open_mode: ComposeOpenMode::Inline,
+        collapse_header: false,
         ..ComposeSettings::default()
     };
     let saved = store
@@ -1971,6 +1974,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     assert_eq!(saved.settings.compose.default_account_id, "account-1");
     assert_eq!(saved.settings.compose.undo_send_seconds, 20);
     assert_eq!(saved.settings.compose.open_mode, ComposeOpenMode::Inline);
+    assert!(!saved.settings.compose.collapse_header);
     assert_eq!(saved.settings.appearance.theme, ThemeMode::Dark);
 
     store
@@ -1986,9 +1990,11 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     assert_eq!(reloaded.settings.compose.undo_send_seconds, 20);
     assert_eq!(reloaded.settings.compose.default_account_id, "account-1");
     assert_eq!(reloaded.settings.compose.open_mode, ComposeOpenMode::Inline);
+    assert!(!reloaded.settings.compose.collapse_header);
     let persisted: serde_json::Value =
         serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
     assert_eq!(persisted["settings"]["compose"]["openMode"], "inline");
+    assert_eq!(persisted["settings"]["compose"]["collapseHeader"], false);
 
     let floating = ComposeSettings {
         default_account_id: "account-1".into(),
@@ -2076,6 +2082,24 @@ fn hand_edited_invalid_compose_values_fall_back_to_defaults() {
         .settings
         .compose;
     assert_eq!(compose.undo_send_seconds, 0);
+    assert_eq!(compose.default_account_id, "keep-me");
+}
+
+#[test]
+fn hand_edited_non_boolean_collapse_header_falls_back_to_the_default() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"compose":{"defaultAccountId":"keep-me","collapseHeader":"no"}}}"#,
+    )
+    .unwrap();
+    let compose = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap()
+        .settings
+        .compose;
+    assert!(compose.collapse_header);
     assert_eq!(compose.default_account_id, "keep-me");
 }
 

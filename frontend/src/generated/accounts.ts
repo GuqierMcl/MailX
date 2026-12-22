@@ -1355,7 +1355,13 @@ autoSaveContacts?: boolean,
  * True once the user dismissed the in-composer reminder to enable
  * `auto_save_contacts`.
  */
-autoSaveContactsPromptDismissed?: boolean, };
+autoSaveContactsPromptDismissed?: boolean,
+/**
+ * Fold the sender and recipient rows into one summary line while the
+ * cursor is in the body (sending.md section 17.2). On by default; turning
+ * it off keeps the full header expanded while writing.
+ */
+collapseHeader?: boolean, };
 
 export type McpSettings = {
 /**

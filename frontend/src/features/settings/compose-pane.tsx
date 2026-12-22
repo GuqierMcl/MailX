@@ -76,7 +76,12 @@ export function ComposePane({ client }: { client: MailxClient }) {
           onChange={(openMode) => update.mutate({ openMode })}
         />
       </SettingsRow>
-      <SettingsSaveError update={update} fields={['defaultAccountId', 'openMode']} />
+      <SettingsRow label={t('settings:composeCollapseHeader')} htmlFor="compose.collapseHeader"
+        description={t('settings:composeCollapseHeaderDescription')}>
+        <Switch id="compose.collapseHeader" checked={compose.collapseHeader ?? true}
+          onCheckedChange={(collapseHeader) => update.mutate({ collapseHeader })} />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['defaultAccountId', 'openMode', 'collapseHeader']} />
     </SettingsGroup>
     <SettingsGroup title={t('settings:send')}>
       <SettingsRow label={t('settings:undo')} htmlFor="compose.undoSend"
