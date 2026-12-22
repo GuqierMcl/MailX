@@ -260,7 +260,28 @@ impl MailxCore {
             runtime,
             events,
             SendConfig::default(),
+            crate::storage::StorageTuning::default(),
             on_migration_progress,
+        )
+    }
+
+    /// Opens the store with an explicit SQLite read-pool and memory-budget preset.
+    /// Intended for multi-tenant server hosts that bound per-tenant memory footprint.
+    pub fn open_with_tuning(
+        path: &Path,
+        secrets: Arc<dyn SecretStore>,
+        runtime: Handle,
+        events: Events,
+        tuning: crate::storage::StorageTuning,
+    ) -> Result<Self, AppError> {
+        Self::open_with_options(
+            path,
+            secrets,
+            runtime,
+            events,
+            SendConfig::default(),
+            tuning,
+            None,
         )
     }
 
@@ -274,7 +295,15 @@ impl MailxCore {
         events: Events,
         send: SendConfig,
     ) -> Result<Self, AppError> {
-        Self::open_with_options(path, secrets, runtime, events, send, None)
+        Self::open_with_options(
+            path,
+            secrets,
+            runtime,
+            events,
+            send,
+            crate::storage::StorageTuning::default(),
+            None,
+        )
     }
 
     fn open_with_options(
@@ -283,6 +312,7 @@ impl MailxCore {
         runtime: Handle,
         events: Events,
         send: SendConfig,
+        tuning: crate::storage::StorageTuning,
         on_migration_progress: Option<&dyn Fn(crate::MigrationProgress)>,
     ) -> Result<Self, AppError> {
         // Create and lock the profile before touching its shared image cache.
@@ -305,10 +335,8 @@ impl MailxCore {
             .map(|snap| snap.settings)
             .unwrap_or_default();
         service.set_default_route(initial_settings.network.route.clone());
-        let readers = Arc::new(crate::accounts::ReadServicePool::open(
-            path,
-            &service,
-            crate::accounts::DEFAULT_READ_POOL_SIZE,
+        let readers = Arc::new(crate::accounts::ReadServicePool::open_with_tuning(
+            path, &service, tuning,
         )?);
         let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
         let accounts = service.list()?;
@@ -2902,6 +2930,15 @@ impl MailxCore {
         self.outbox.shutdown_idle()
     }
 
+    /// Releases free SQLite page-cache memory from the writer connection (when
+    /// uncontended) and from currently idle read-pool connections.
+    pub fn shrink_memory(&self) {
+        if let Ok(writer) = self.service.try_lock() {
+            writer.storage().shrink_memory();
+        }
+        self.readers.shrink_idle_memory();
+    }
+
     /// Removes retired, unused blobs without running startup recovery.
     pub fn prune_retired_blobs(&self, min_age_secs: i64, limit: usize) -> Result<usize, AppError> {
         self.accounts()?.prune_retired_blobs(min_age_secs, limit)
@@ -3528,6 +3565,42 @@ mod tests {
         assert!(seen.waited_for(2), "deleting did not reach the POP3 worker");
         assert!(!core.sync.has_worker(&account.id));
         assert!(!core.outbox.has_worker(&account.id));
+    }
+
+    #[test]
+    fn open_with_tuning_applies_server_preset_pool_cache_mmap_and_shrink_memory() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let tuning = crate::StorageTuning::multi_tenant_server();
+        let events: Events = Arc::new(|_: &crate::events::CoreEvent| {});
+        let core = MailxCore::open_with_tuning(
+            directory.path(),
+            Arc::new(MemorySecrets::default()),
+            runtime.handle().clone(),
+            events,
+            tuning,
+        )
+        .unwrap();
+        assert_eq!(core.readers.idle_len(), 2);
+        let reader = core.read_accounts().unwrap();
+        let cache_size: i64 = reader
+            .storage()
+            .db
+            .pragma_query_value(None, "cache_size", |row| row.get(0))
+            .unwrap();
+        assert_eq!(cache_size, -4096);
+        #[cfg(not(windows))]
+        {
+            let mmap_size: i64 = reader
+                .storage()
+                .db
+                .pragma_query_value(None, "mmap_size", |row| row.get(0))
+                .unwrap();
+            assert_eq!(mmap_size, 67_108_864);
+        }
+        drop(reader);
+        core.shrink_memory();
+        core.shrink_memory();
     }
 
     #[test]

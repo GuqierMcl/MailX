@@ -157,7 +157,10 @@ pub struct UserRuntime {
     sse_seq: Arc<AtomicU64>,
     active_sse_clients: Arc<AtomicUsize>,
     last_active: AtomicI64,
+    last_shrunk_active: AtomicI64,
 }
+
+const SOFT_IDLE_SHRINK_SECS: u64 = 300;
 
 impl UserRuntime {
     pub fn touch(&self) {
@@ -195,6 +198,22 @@ impl UserRuntime {
         let last_active = self.last_active_unix();
         (last_active <= stale_sse_cutoff || (last_active <= cutoff && self.active_sse_count() == 0))
             && self.core.shutdown_idle()
+    }
+
+    fn should_shrink_memory(&self, shrink_cutoff: i64) -> Option<i64> {
+        let last_active = self.last_active_unix();
+        if last_active <= shrink_cutoff
+            && self.last_shrunk_active.load(Ordering::Acquire) < last_active
+        {
+            Some(last_active)
+        } else {
+            None
+        }
+    }
+
+    fn mark_shrunk(&self, shrunk_for_active: i64) {
+        self.last_shrunk_active
+            .fetch_max(shrunk_for_active, Ordering::Release);
     }
 
     pub fn emit_sse(&self, event_name: &str, data: Value) {
@@ -492,7 +511,13 @@ impl TenantManager {
                 }
             });
 
-            let core = MailxCore::open(&user_dir, secrets, tokio_handle, events.clone())?;
+            let core = MailxCore::open_with_tuning(
+                &user_dir,
+                secrets,
+                tokio_handle,
+                events.clone(),
+                mailx_core::StorageTuning::multi_tenant_server(),
+            )?;
             core.attach_settings_store(settings.clone());
             if let Ok(snap) = settings.get() {
                 core.set_mark_read_on_archive_or_delete(
@@ -529,6 +554,7 @@ impl TenantManager {
                 sse_seq,
                 active_sse_clients: Arc::new(AtomicUsize::new(0)),
                 last_active: AtomicI64::new(Utc::now().timestamp()),
+                last_shrunk_active: AtomicI64::new(0),
             });
             let _ = runtime_slot.set(Arc::downgrade(&runtime));
             Ok(runtime)
@@ -632,8 +658,36 @@ impl TenantManager {
                         eviction_cutoff(now, stale_sse_secs),
                     )
                     .await;
+                manager
+                    .shrink_idle_memory(eviction_cutoff(now, SOFT_IDLE_SHRINK_SECS))
+                    .await;
             }
         });
+    }
+
+    async fn shrink_idle_memory(&self, shrink_cutoff: i64) {
+        let targets: Vec<(Arc<UserRuntime>, i64)> = self
+            .runtimes
+            .read()
+            .ok()
+            .map(|map| {
+                map.values()
+                    .filter_map(|rt| {
+                        rt.should_shrink_memory(shrink_cutoff)
+                            .map(|last_active| (Arc::clone(rt), last_active))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for (rt, last_active) in targets {
+            let rt_for_task = Arc::clone(&rt);
+            let _ = tokio::task::spawn_blocking(move || {
+                rt_for_task.core.shrink_memory();
+                rt_for_task.mark_shrunk(last_active);
+            })
+            .await;
+        }
     }
 
     async fn evict_idle(&self, cutoff: i64, stale_sse_cutoff: i64) {
@@ -757,6 +811,39 @@ mod tests {
         })
         .unwrap();
         TenantManager::new(Arc::new(cfg)).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn soft_idle_memory_shrink_runs_once_per_activity_epoch() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(
+            ServerConfig::from_lookup(|k| match k {
+                "MAILX_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+                "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+                "MAILX_IDLE_EVICT_SECS" => Some("0".to_owned()),
+                _ => None,
+            })
+            .unwrap(),
+        );
+        let mgr = TenantManager::new(cfg).unwrap();
+        let uid = Uuid::new_v4().hyphenated().to_string();
+        let rt = mgr.get_or_open(&uid).await.unwrap();
+
+        let now = Utc::now().timestamp();
+        let cutoff = eviction_cutoff(now, SOFT_IDLE_SHRINK_SECS);
+        let past = cutoff - 60;
+        rt.last_active.store(past, Ordering::Release);
+        assert_eq!(rt.should_shrink_memory(cutoff), Some(past));
+        mgr.shrink_idle_memory(cutoff).await;
+        assert_eq!(rt.last_shrunk_active.load(Ordering::Acquire), past);
+        assert_eq!(rt.should_shrink_memory(cutoff), None);
+
+        // Fresh activity allows shrinking again after the next idle window.
+        let newer = past + 10;
+        rt.last_active.store(newer, Ordering::Release);
+        assert_eq!(rt.should_shrink_memory(cutoff), Some(newer));
+
+        mgr.shutdown_all().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

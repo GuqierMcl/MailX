@@ -69,6 +69,48 @@ mod phase3_tests;
 #[cfg(any(test, feature = "test-support"))]
 mod test_template;
 
+pub const DEFAULT_READ_POOL_SIZE: usize = 4;
+pub const DEFAULT_READ_CACHE_SIZE_KIB: u32 = 16_000;
+pub const DEFAULT_READ_MMAP_SIZE_BYTES: u64 = 268_435_456;
+
+pub const SERVER_READ_POOL_SIZE: usize = 2;
+pub const SERVER_READ_CACHE_SIZE_KIB: u32 = 4_096;
+pub const SERVER_READ_MMAP_SIZE_BYTES: u64 = 67_108_864;
+
+/// SQLite read-pool and memory-budget preset per [`crate::MailxCore`].
+///
+/// Desktop and mobile use [`StorageTuning::default`] (4 read-only connections,
+/// 16 MiB page cache per connection, 256 MiB mmap). Multi-tenant servers use
+/// [`StorageTuning::multi_tenant_server`] (2 read-only connections, 4 MiB page
+/// cache per connection, 64 MiB mmap) so per-tenant memory stays bounded out of
+/// the box without extra configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageTuning {
+    pub read_pool_size: usize,
+    pub read_cache_size_kib: u32,
+    pub read_mmap_size_bytes: u64,
+}
+
+impl StorageTuning {
+    pub const fn multi_tenant_server() -> Self {
+        Self {
+            read_pool_size: SERVER_READ_POOL_SIZE,
+            read_cache_size_kib: SERVER_READ_CACHE_SIZE_KIB,
+            read_mmap_size_bytes: SERVER_READ_MMAP_SIZE_BYTES,
+        }
+    }
+}
+
+impl Default for StorageTuning {
+    fn default() -> Self {
+        Self {
+            read_pool_size: DEFAULT_READ_POOL_SIZE,
+            read_cache_size_kib: DEFAULT_READ_CACHE_SIZE_KIB,
+            read_mmap_size_bytes: DEFAULT_READ_MMAP_SIZE_BYTES,
+        }
+    }
+}
+
 pub(crate) struct Storage {
     pub db: Connection,
     pub(crate) blobs: bodies::BlobStore,
@@ -126,19 +168,30 @@ impl Storage {
         self._lock.is_none()
     }
 
+    pub(crate) fn shrink_memory(&self) {
+        let _ = self.db.execute_batch("PRAGMA shrink_memory;");
+    }
+
     /// Opens an additional `PRAGMA query_only = ON` connection against an
-    /// already-locked, WAL-initialized profile directory so read queries can
-    /// execute on independent WAL snapshots while a background sync transaction
-    /// holds the single writer lock.
-    pub(crate) fn open_read_only_sibling(&self, directory: &Path) -> Result<Self, AppError> {
+    /// already-locked, WAL-initialized profile directory with explicit cache and mmap bounds.
+    pub(crate) fn open_read_only_sibling_with_tuning(
+        &self,
+        directory: &Path,
+        tuning: StorageTuning,
+    ) -> Result<Self, AppError> {
         let db = Connection::open(directory.join("mailx.sqlite3"))?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "query_only", true)?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
-        db.pragma_update(None, "cache_size", -16_000i64)?;
+        let cache_kib = -i64::from(tuning.read_cache_size_kib.max(512));
+        db.pragma_update(None, "cache_size", cache_kib)?;
         #[cfg(not(windows))]
-        let _ = db.pragma_update(None, "mmap_size", 268_435_456i64);
+        let _ = db.pragma_update(
+            None,
+            "mmap_size",
+            i64::try_from(tuning.read_mmap_size_bytes).unwrap_or(i64::MAX),
+        );
         Ok(Self {
             db,
             blobs: self.blobs.clone(),
