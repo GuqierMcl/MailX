@@ -361,6 +361,12 @@ pub fn import_backup_bytes(
                 .into_iter()
                 .map(|r| r.address.to_ascii_lowercase())
                 .collect();
+            let local_mail_rule_ids: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_mail_rules()?
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
             let local_contact_groups = service.storage().export_synced_contact_groups()?;
             let local_contact_group_ids: std::collections::HashSet<String> =
                 local_contact_groups.iter().map(|g| g.id.clone()).collect();
@@ -490,6 +496,7 @@ pub fn import_backup_bytes(
                         .is_some_and(|r| {
                             local_rule_addrs.contains(&r.address.to_ascii_lowercase())
                         }),
+                    super::model::record_kinds::MAIL_RULE => local_mail_rule_ids.contains(&env.id),
                     super::model::record_kinds::CONTACT_GROUP => {
                         local_contact_group_ids.contains(&env.id)
                             || plain

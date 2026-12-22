@@ -97,6 +97,11 @@ import type {
   MailOverviewQuery,
   MailStateChanged,
   MailTag,
+  MailRule,
+  MailRulePreview,
+  MailRuleRunOutcome,
+  UpsertMailRuleRequest,
+  RunMailRuleRequest,
   OfflineDownload,
   OfflineStorageSummary,
   MarkReadScope,
@@ -466,6 +471,12 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     updateMailTag: (request: UpdateMailTagRequest) => call<MailTag>('tags_update', { request }),
     deleteMailTag: (id: string) => call<void>('tags_delete', { id }),
     reorderMailTags: (tagIds: string[]) => call<MailTag[]>('tags_reorder', { request: { tagIds } }),
+    listMailRules: () => call<MailRule[]>('rules_list'),
+    upsertMailRule: (request: UpsertMailRuleRequest) => call<MailRule>('rules_upsert', { request }),
+    deleteMailRule: (id: string) => call<boolean>('rules_delete', { id }),
+    reorderMailRules: (ruleIds: string[]) => call<MailRule[]>('rules_reorder', { request: { ruleIds } }),
+    previewMailRule: (request: RunMailRuleRequest) => call<MailRulePreview>('rules_preview', { request }),
+    runMailRule: (request: RunMailRuleRequest) => call<MailRuleRunOutcome>('rules_run', { request }),
     getAvatar: (accountId: string, address: string) =>
       call<AvatarImage | null>('avatars_get', { accountId, address }),
     clearImageCache: () => call<void>('image_cache_clear'),
@@ -585,13 +596,14 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     setContactAggregation: (
       address: string,
       aggregated: boolean,
-      options?: { senderName?: string | null; customName?: string | null },
+      options?: { senderName?: string | null; customName?: string | null; groupBySubject?: boolean },
     ) =>
       call<SavedContactAggregation[]>('contacts_set_aggregation', {
         address,
         aggregated,
         ...(options?.senderName != null ? { senderName: options.senderName } : {}),
         ...(options?.customName != null ? { customName: options.customName } : {}),
+        ...(options?.groupBySubject !== undefined ? { groupBySubject: options.groupBySubject } : {}),
       }),
     renameContactAggregation: (
       address: string,

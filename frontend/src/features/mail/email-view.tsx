@@ -159,6 +159,7 @@ export type EmailViewProps = {
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
+  onCreateRule?: (email: EmailSummary) => void
   /** Switches from Single view to Conversation view when the message belongs to a multi-message thread. */
   onViewConversation?: () => void
 }
@@ -222,6 +223,7 @@ export function EmailView({
   onToggleTag,
   onCreateAndApplyTag,
   onSelectTag,
+  onCreateRule,
   onViewConversation,
 }: EmailViewProps) {
   useTranslation()
@@ -276,6 +278,7 @@ export function EmailView({
       tags,
       onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
       onOpenTagPicker: tags && onToggleTag && onCreateAndApplyTag ? () => setTagDialogTarget(displaySummary) : undefined,
+      onCreateRule,
       onDelete,
       onRemoveLocal: onRemoveLocal ? () => setConfirmingRemoveTarget(displaySummary) : undefined,
       translation,
@@ -297,6 +300,7 @@ export function EmailView({
     tags,
     onToggleTag,
     onCreateAndApplyTag,
+    onCreateRule,
     onDelete,
     onRemoveLocal,
     translation,
@@ -411,6 +415,7 @@ export function EmailView({
             tagBusy={tagBusy}
             onToggleTag={onToggleTag}
             onCreateAndApplyTag={onCreateAndApplyTag}
+            onCreateRule={onCreateRule}
             translation={translation}
             aiSummary={aiSummary}
             actionItems={externalActionItems !== undefined ? (externalActionItems ?? undefined) : (actionItems ?? undefined)}

@@ -70,6 +70,10 @@ import type {
   MailCategory,
   MailStateChanged,
   MailTag,
+  MailRule,
+  MailRulePreview,
+  MailRuleRunOutcome,
+  UpsertMailRuleRequest,
   OfflineDownload,
   CreateMailTagRequest,
   UpdateMailTagRequest,
@@ -271,7 +275,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   let networkProxyPasswordValue: string | null = null
   let defaultRouteRevision = 1
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -1183,6 +1187,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     senderNameKey: string
     senderName: string | null
     customName: string | null
+    groupBySubject: boolean
     createdAt: string
   }>()
   const savedContacts = new Map<string, Contact>()
@@ -1241,6 +1246,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const senderRules = new Map<string, { isPriority: boolean; isBlocked: boolean; categoryOverride: MailCategory | null; showInMainList: boolean; updatedAt: string }>()
   /** Local mail tags and email -> tagIds bindings. */
   const mailTags: Array<{ id: string; name: string; color: string; sortOrder: number; createdAt: string; updatedAt: string }> = []
+  const mailRules: MailRule[] = []
   const emailTagSets = new Map<string, Set<string>>()
 
   const orderedTagIdsFor = (emailId: string): string[] => {
@@ -1383,6 +1389,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     if (fromSenderName != null && fromAddress == null) {
       throw new MailxClientError({ code: 'validation', message: '', field: 'fromSenderName' })
     }
+    const trimSubject = (subject: string) => subject.replace(/^ +| +$/g, '')
+    const exactSubject = query.exactSubject == null ? null : trimSubject(query.exactSubject)
+    // eslint-disable-next-line no-control-regex
+    if (exactSubject != null && (fromAddress == null || !exactSubject.trim() || Array.from(exactSubject).length > 998 || /[\u0000-\u001f\u007f-\u009f]/.test(exactSubject))) {
+      throw new MailxClientError({ code: 'validation', message: '', field: 'exactSubject' })
+    }
     const correspondentSet = query.correspondentAddresses?.length
       ? new Set(query.correspondentAddresses.map((addr) => senderAddress(addr, 'correspondentAddresses')))
       : null
@@ -1417,6 +1429,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         ? accounts.find((account) => account.id === email.summary.accountId)?.emailAddress.toLowerCase() === fromAddress
         : email.summary.from.address.toLowerCase() === fromAddress)) &&
       (fromSenderName == null || (normalizeSenderNameKey(email.summary.from.name)?.key ?? '') === fromSenderName) &&
+      (exactSubject == null || trimSubject(email.summary.subject) === exactSubject) &&
       (!correspondentSet || (() => {
         if (!email.summary.localOnly && correspondentSet.has(email.summary.from.address.toLowerCase())) return true
         const isSent = email.summary.localOnly
@@ -1451,7 +1464,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       && terms.length === 0
       && after === null
       && before === null
-      && fromAddress == null
+      && (fromAddress == null || exactSubject != null)
       && query.priority == null
       && archiveScope === 'exclude'
       && snoozeScope === 'exclude'
@@ -1461,31 +1474,42 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const foldedRows = focused ? matched.filter((email) => !isInMainListSummary(email, now)) : []
     // Never in a text search, single-sender view, Snoozed due-order view, or Blocked view.
     const grouping = query.groupSenders && terms.length === 0 && fromAddress == null && snoozeScope !== 'only' && blockedScope !== 'only'
-    const ruleKeyFor = (email: EmailSummary): string | null => {
+    const groupFor = (email: EmailSummary) => {
       if (!grouping) return null
       const rule = matchingContactRule(email)
-      return rule ? `${rule.address}\t${rule.senderNameKey}` : null
+      if (!rule) return null
+      const subject = rule.groupBySubject ? trimSubject(email.subject) : null
+      // Invalid exact-subject values must remain individual: a group could not be opened.
+      // eslint-disable-next-line no-control-regex
+      if (subject != null && (!subject.trim() || Array.from(subject).length > 998 || /[\u0000-\u001f\u007f-\u009f]/.test(subject))) return null
+      return { rule, subject, key: JSON.stringify([rule.address, rule.senderNameKey, subject]) }
     }
     const groups = new Map<string, { total: number; unread: number }>()
     for (const email of mainRows) {
-      const key = ruleKeyFor(email)
-      if (!key) continue
-      const group = groups.get(key) ?? { total: 0, unread: 0 }
-      group.total += 1
-      if (!email.isRead) group.unread += 1
-      groups.set(key, group)
+      const group = groupFor(email)
+      if (!group) continue
+      const { key } = group
+      const counts = groups.get(key) ?? { total: 0, unread: 0 }
+      counts.total += 1
+      if (!email.isRead) counts.unread += 1
+      groups.set(key, counts)
+    }
+    const collapsedGroupFor = (email: EmailSummary) => {
+      const group = groupFor(email)
+      return group && (group.subject == null || groups.get(group.key)!.total > 1) ? group : null
     }
     const shown = new Set<string>()
     const regularItems = mainRows.filter((email) => {
-      const key = ruleKeyFor(email)
-      if (!key) return true
+      const group = collapsedGroupFor(email)
+      if (!group) return true
+      const { key } = group
       if (shown.has(key)) return false
       shown.add(key)
       return true
     }).map((email) => {
-      const key = ruleKeyFor(email)
-      if (!key) return email
-      const rule = contactRules.get(key)!
+      const group = collapsedGroupFor(email)
+      if (!group) return email
+      const { key, rule, subject } = group
       const fromName = email.from.name?.trim() || null
       const multiSender = rule.senderNameKey === '' && !rule.customName && addressDistinctSenders(rule.address).length >= 2
       const displayName = rule.customName
@@ -1497,12 +1521,13 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ...(rule.senderName ? { senderName: rule.senderName } : {}),
           displayName,
           ...(rule.customName ? { customName: rule.customName } : {}),
+          ...(subject != null ? { subject } : {}),
           ...groups.get(key)!,
         },
       }
     })
     const categoryItems: EmailSummary[] = []
-    if (focused && foldedRows.length > 0) {
+    if (focused && exactSubject == null && foldedRows.length > 0) {
       for (const cat of ['notifications', 'newsletters'] as const) {
         const bucket = foldedRows.filter((email) => effectiveCategoryOf(email) === cat)
         if (bucket.length === 0) continue
@@ -1526,7 +1551,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
     }
     const items = [...regularItems, ...categoryItems].sort(sortRows)
-    return { inScope, items, individual: mainRows.filter((email) => !ruleKeyFor(email)) }
+    return { inScope, items, individual: mainRows.filter((email) => !collapsedGroupFor(email)) }
   }
 
   const openPgp = createMockOpenPgp(() => [
@@ -2307,7 +2332,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     async selectEmails(query) {
       // Group rows stand for several messages and cannot be selected.
-      const { individual: items } = matchingEmails(query)
+      const { individual } = matchingEmails(query.selectUnreadOnly && query.unread === true ? { ...query, unread: null } : query)
+      const items = query.selectUnreadOnly ? individual.filter((email) => !email.isRead) : individual
       return {
         items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil, tagIds, from }) => {
           const senderAddress = !localOnly ? from.address.trim() : ''
@@ -2432,6 +2458,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           name: newestName,
           ...(rule.senderName ? { senderName: rule.senderName } : {}),
           ...(rule.customName ? { customName: rule.customName } : {}),
+          groupBySubject: rule.groupBySubject,
           displayName,
           multiSenderAddress,
           messageCount: own.length,
@@ -2453,6 +2480,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           address: rule.address,
           ...(rule.senderName ? { senderName: rule.senderName } : {}),
           ...(rule.customName ? { customName: rule.customName } : {}),
+          groupBySubject: rule.groupBySubject,
         }))
       if (!aggregated) {
         const targetKey = sender?.key ?? ''
@@ -2470,6 +2498,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           senderNameKey: '',
           senderName: null,
           customName: customName ?? prev?.customName ?? null,
+          groupBySubject: options?.groupBySubject ?? prev?.groupBySubject ?? false,
           createdAt: prev?.createdAt ?? new Date().toISOString(),
         })
         return toSaved(existing)
@@ -2482,6 +2511,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         senderNameKey: sender.key,
         senderName: sender.display,
         customName: customName ?? prev?.customName ?? null,
+        groupBySubject: options?.groupBySubject ?? prev?.groupBySubject ?? false,
         createdAt: prev?.createdAt ?? new Date().toISOString(),
       })
       return toSaved(affected)
@@ -3243,6 +3273,64 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       })
       emitTagChange()
       return structuredClone(listMockTags())
+    },
+    async listMailRules() {
+      return structuredClone([...mailRules].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt)))
+    },
+    async upsertMailRule(request: UpsertMailRuleRequest) {
+      const name = request.name.trim()
+      if (!name) throw new MailxClientError({ code: 'validation', message: '规则名称不能为空。', field: 'name' })
+      const now = new Date().toISOString()
+      const existing = request.id ? mailRules.find((r) => r.id === request.id) : undefined
+      if (existing) {
+        existing.name = name
+        existing.enabled = request.enabled
+        existing.accountId = request.accountId
+        existing.matchMode = request.matchMode
+        existing.conditions = structuredClone(request.conditions)
+        existing.actions = structuredClone(request.actions)
+        existing.stopProcessing = request.stopProcessing
+        existing.updatedAt = now
+        return structuredClone(existing)
+      }
+      const created: MailRule = {
+        id: request.id ?? crypto.randomUUID(),
+        name,
+        enabled: request.enabled,
+        sortOrder: mailRules.reduce((max, r) => Math.max(max, r.sortOrder), -1) + 1,
+        accountId: request.accountId,
+        matchMode: request.matchMode,
+        conditions: structuredClone(request.conditions),
+        actions: structuredClone(request.actions),
+        stopProcessing: request.stopProcessing,
+        hitCount: 0,
+        lastHitAt: null,
+        unresolvedFolderName: null,
+        createdAt: now,
+        updatedAt: now,
+      }
+      mailRules.push(created)
+      return structuredClone(created)
+    },
+    async deleteMailRule(id: string) {
+      const idx = mailRules.findIndex((r) => r.id === id)
+      if (idx < 0) return false
+      mailRules.splice(idx, 1)
+      return true
+    },
+    async reorderMailRules(ruleIds: string[]) {
+      const order = new Map(ruleIds.map((id, idx) => [id, idx]))
+      mailRules.forEach((rule) => {
+        const next = order.get(rule.id)
+        if (next !== undefined) rule.sortOrder = next
+      })
+      return structuredClone([...mailRules].sort((a, b) => a.sortOrder - b.sortOrder))
+    },
+    async previewMailRule(): Promise<MailRulePreview> {
+      return { totalMatched: 0, actionableCount: 0, capped: false, samples: [] }
+    },
+    async runMailRule(): Promise<MailRuleRunOutcome> {
+      return { matchedCount: 0, appliedCount: 0, capped: false }
     },
     async setEmailTags(request: SetEmailTagsRequest, partial = false): Promise<SetEmailTagsOutcome> {
       const addIds = [...new Set(request.addTagIds)]

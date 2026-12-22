@@ -201,6 +201,16 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
   <img src="https://contrib.rocks/image?repo=GuqierMcl/MailX" alt="MailX 贡献者" />
 </a>
 
+## Star 历史
+
+<a href="https://www.star-history.com/#GuqierMcl/MailX&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuqierMcl/MailX&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=GuqierMcl/MailX&type=Date" />
+    <img alt="MailX Star 历史" src="https://api.star-history.com/svg?repos=GuqierMcl/MailX&type=Date" />
+  </picture>
+</a>
+
 ## 许可证
 
 MailX 采用 [Apache License 2.0](LICENSE) 许可。

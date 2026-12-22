@@ -1689,11 +1689,24 @@ impl MailxCore {
         aggregated: bool,
         custom_name: Option<&str>,
     ) -> Result<Vec<SavedContactAggregation>, AppError> {
-        self.accounts()?.set_contact_aggregation_scoped(
+        self.set_contact_aggregation_with_mode(address, sender_name, aggregated, custom_name, None)
+    }
+
+    /// Sets a rule and optionally updates its subject grouping mode.
+    pub fn set_contact_aggregation_with_mode(
+        &self,
+        address: &str,
+        sender_name: Option<&str>,
+        aggregated: bool,
+        custom_name: Option<&str>,
+        group_by_subject: Option<bool>,
+    ) -> Result<Vec<SavedContactAggregation>, AppError> {
+        self.accounts()?.set_contact_aggregation_scoped_with_mode(
             address,
             sender_name,
             aggregated,
             custom_name,
+            group_by_subject,
         )
     }
 

@@ -492,6 +492,10 @@ senderGroup: SenderGroup | null, };
 
 export type SenderGroup = {
 /**
+ * Exact subject for a multi-message subject row within this sender rule.
+ */
+subject?: string,
+/**
  * Normalized (ASCII lowercase) sender address.
  */
 address: string,
@@ -511,6 +515,10 @@ displayName?: string,
 customName?: string, total: number, unread: number, };
 
 export type ContactAggregation = {
+/**
+ * Split this rule by non-empty exact subject. Off for existing rules.
+ */
+groupBySubject?: boolean,
 /**
  * Normalized (ASCII lowercase) sender address.
  */
@@ -543,6 +551,10 @@ multiSenderAddress?: boolean,
 messageCount: number, latestReceivedAt: string | null, createdAt: string, };
 
 export type SavedContactAggregation = {
+/**
+ * Split this rule by non-empty exact subject. Off for existing rules.
+ */
+groupBySubject?: boolean,
 /**
  * Normalized (ASCII lowercase) sender address.
  */
@@ -628,6 +640,35 @@ export type ReorderMailTagsRequest = { tagIds: Array<string>, };
 export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
 export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
+
+export type MailRuleMatchMode = "all" | "any";
+
+export type MailRuleTextOp = "contains" | "notContains" | "equals" | "domainEquals" | "startsWith" | "endsWith";
+
+export type MailRuleCondition = { "field": "from", op: MailRuleTextOp, values: Array<string>, } | { "field": "recipient", op: MailRuleTextOp, values: Array<string>, } | { "field": "subject", op: MailRuleTextOp, values: Array<string>, } | { "field": "attachment", hasAttachment: boolean, };
+
+export type MailRuleActions = { tagIds: Array<string>, skipInbox: boolean, moveToFolderId: string | null, markRead: boolean, markStarred: boolean, muteNotification: boolean, moveToTrash: boolean, setCategory: MailCategory | null, };
+
+export type MailRule = { id: string, name: string, enabled: boolean, sortOrder: number, accountId: string | null, matchMode: MailRuleMatchMode, conditions: Array<MailRuleCondition>, actions: MailRuleActions, stopProcessing: boolean, hitCount: number, lastHitAt: string | null,
+/**
+ * Populated when a synced remote folder target has not appeared on this device yet.
+ */
+unresolvedFolderName: string | null, createdAt: string, updatedAt: string, };
+
+export type UpsertMailRuleRequest = { id: string | null, name: string, enabled: boolean, accountId: string | null, matchMode: MailRuleMatchMode, conditions: Array<MailRuleCondition>, actions: MailRuleActions, stopProcessing: boolean,
+/**
+ * When updating a synced rule whose remote folder has not appeared on this
+ * device yet, setting this to `true` preserves `move_to_folder_remote_name`.
+ */
+keepUnresolvedFolder?: boolean, };
+
+export type RunMailRuleRequest = { ruleId: string | null, draft: UpsertMailRuleRequest | null, includeArchived: boolean, };
+
+export type MailRulePreviewSample = { id: string, accountId: string, from: MailAddress, subject: string, receivedAt: string, };
+
+export type MailRulePreview = { totalMatched: number, actionableCount: number, capped: boolean, samples: Array<MailRulePreviewSample>, };
+
+export type MailRuleRunOutcome = { matchedCount: number, appliedCount: number, capped: boolean, };
 
 export type ContactSource = "manual" | "autoSent" | "import" | "remote";
 
@@ -774,6 +815,14 @@ fromAddress: string | null,
  * ASCII case-insensitive). Rejected when `from_address` is `None`.
  */
 fromSenderName?: string | null,
+/**
+ * Exact subject within a from_address scope (case sensitive).
+ */
+exactSubject?: string | null,
+/**
+ * Select unread single rows without changing the original grouping scope.
+ */
+selectUnreadOnly?: boolean | null,
 /**
  * Bidirectional correspondence filter: matches messages received from OR sent
  * to any of these normalized email addresses (including local Sent copies).
@@ -1408,7 +1457,11 @@ releaseUiInBackground: boolean,
 /**
  * Optional macOS menu bar shortcut.
  */
-showMenuBarIcon: boolean, hideDockInBackground: boolean,
+showMenuBarIcon: boolean,
+/**
+ * Show the configured unread badge count next to the macOS menu bar icon even while the Dock icon remains visible.
+ */
+showMenuBarUnreadCount: boolean, hideDockInBackground: boolean,
 /**
  * Hide the main window only on a registered desktop login launch. The
  * desktop host still requires an available Dock/tray recovery entry.

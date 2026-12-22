@@ -50,6 +50,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { sanitizeDraftRecipient } from './mailto'
+import { GroupingModeSelect } from './contact-aggregation-dialog'
 import { SenderAvatar } from './sender-avatar'
 
 export type AddressActions = {
@@ -59,6 +60,8 @@ export type AddressActions = {
   viewingContact?: string | { address: string; senderName?: string | null } | null
   onSearchAddress?: (address: string) => void
   isAggregated?: (target: MailAddress | string) => boolean
+  groupBySubject?: (person: MailAddress) => boolean
+  onGroupMode?: (person: MailAddress, enabled: boolean) => void
   onAggregate?: (person: MailAddress, aggregate: boolean) => void
   isPriority?: (address: string) => boolean
   onSetPriority?: (person: MailAddress, priority: boolean) => void
@@ -785,6 +788,13 @@ function AddressPopoverBody({
             checked={actions.isAggregated!(address)}
             onCheckedChange={(checked) => actions.onAggregate!(address, checked)}
           />
+        )}
+        {actions?.onGroupMode && actions.isAggregated?.(address) && (
+          <div className="flex items-center justify-between gap-2 px-2 text-xs">
+            <span>{t('mail:groupModeLabel')}</span>
+            <GroupingModeSelect value={Boolean(actions.groupBySubject?.(address))}
+              onChange={(enabled) => actions.onGroupMode?.(address, enabled)} />
+          </div>
         )}
         <PreferenceRow
           icon={Notification03Icon}

@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { cn } from '@/lib/utils'
@@ -30,6 +31,26 @@ function hasControlChars(value: string): boolean {
 export type ContactAggregationChoice = {
   scope: 'sender' | 'address'
   customName: string | null
+  groupBySubject: boolean
+}
+
+export function GroupingModeSelect({ value, onChange, disabled, label }: {
+  value: boolean
+  onChange: (value: boolean) => void
+  disabled?: boolean
+  label?: string
+}) {
+  const items = { sender: t('mail:groupModeSender'), subject: t('mail:groupModeSubject') }
+  return (
+    <Select value={value ? 'subject' : 'sender'} items={items} disabled={disabled}
+      onValueChange={(next: string | null) => { if (next) onChange(next === 'subject') }}>
+      <SelectTrigger className="max-w-56" aria-label={label ?? t('mail:groupModeLabel')}><SelectValue className="min-w-0 overflow-hidden" /></SelectTrigger>
+      <SelectContent className="min-w-64">
+        <SelectItem value="sender">{items.sender}</SelectItem>
+        <SelectItem value="subject">{items.subject}</SelectItem>
+      </SelectContent>
+    </Select>
+  )
 }
 
 /**
@@ -53,9 +74,10 @@ export function ContactAggregationDialog({
 }) {
   const { i18n } = useTranslation()
   const trimmedSender = senderName?.trim() || null
-  const canChooseSender = Boolean(trimmedSender)
+  const canChooseSender = Boolean(trimmedSender && (preview.isSharedAddress || preview.existingSubRuleCount > 0))
   const [scope, setScope] = useState<'sender' | 'address'>(canChooseSender ? 'sender' : 'address')
   const [customName, setCustomName] = useState('')
+  const [groupBySubject, setGroupBySubject] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<unknown>(null)
   const [busy, setBusy] = useState(false)
@@ -72,7 +94,9 @@ export function ContactAggregationDialog({
       : t('mail:contactGroupRelayDesc', { address })
     : preview.distinctSenderCount >= 2 && examples
       ? t('mail:contactGroupMultiSenderAddressOnlyDesc', { address, examples })
-      : t('mail:contactGroupReplaceSubRulesDesc', { address })
+      : preview.existingSubRuleCount > 0
+        ? t('mail:contactGroupReplaceSubRulesDesc', { address })
+        : t('mail:contactGroupSimpleDesc', { address })
 
   const handleRadioKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!canChooseSender || busy) return
@@ -103,6 +127,7 @@ export function ContactAggregationDialog({
     void onConfirm({
       scope: effectiveScope,
       customName: trimmedCustom || null,
+      groupBySubject,
     })
       .then(() => onClose())
       .catch((cause) => setSubmitError(cause))
@@ -157,6 +182,11 @@ export function ContactAggregationDialog({
               {t('mail:contactGroupMergeSubRules', { count: preview.existingSubRuleCount })}
             </p>
           )}
+
+          <Field>
+            <FieldLabel>{t('mail:groupModeLabel')}</FieldLabel>
+            <GroupingModeSelect value={groupBySubject} onChange={setGroupBySubject} disabled={busy} />
+          </Field>
 
           {effectiveScope === 'address' && (
             <Field>

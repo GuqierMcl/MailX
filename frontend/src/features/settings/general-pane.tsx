@@ -81,12 +81,17 @@ export function GeneralPane({ client }: { client: MailxClient }) {
           disabled={!settings.data || snapshot.quitting}
           onCheckedChange={(showMenuBarIcon) => update.mutate(showMenuBarIcon ? { showMenuBarIcon } : { showMenuBarIcon, hideDockInBackground: false })} />
       </SettingsRow>}
+      {snapshot.platform === 'macos' && <SettingsRow label={t('showMenuBarUnreadCount')} description={t('showMenuBarUnreadCountHint')} htmlFor="general.showMenuBarUnreadCount">
+        <Switch id="general.showMenuBarUnreadCount" checked={Boolean(settings.data?.settings.general.showMenuBarIcon && settings.data.settings.general.showMenuBarUnreadCount)}
+          disabled={!settings.data?.settings.general.showMenuBarIcon || snapshot.quitting}
+          onCheckedChange={(showMenuBarUnreadCount) => update.mutate({ showMenuBarUnreadCount })} />
+      </SettingsRow>}
       {snapshot.platform === 'macos' && <SettingsRow label={t('hideDock')} description={t('hideDockHint')} htmlFor="general.hideDockInBackground">
         <Switch id="general.hideDockInBackground" checked={Boolean(settings.data?.settings.general.showMenuBarIcon && settings.data.settings.general.hideDockInBackground)}
           disabled={!settings.data?.settings.general.showMenuBarIcon || snapshot.quitting}
           onCheckedChange={hideDockInBackground => update.mutate({ hideDockInBackground })} />
       </SettingsRow>}
-      <SettingsSaveError update={update} fields={['closeBehavior', 'releaseUiInBackground', 'showMenuBarIcon', 'hideDockInBackground']} />
+      <SettingsSaveError update={update} fields={['closeBehavior', 'releaseUiInBackground', 'showMenuBarIcon', 'showMenuBarUnreadCount', 'hideDockInBackground']} />
       <SettingsRow label={t('quitMailx')} description={t('quitMailxHint')}>
         <Button variant="outline" size="sm" disabled={quitPending || snapshot.quitting} onClick={() => void quit()}>{t('quitMailx')}</Button>
       </SettingsRow>

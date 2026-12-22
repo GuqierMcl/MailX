@@ -12,6 +12,7 @@ import {
   Delete02Icon,
   Download04Icon,
   File01Icon,
+  FilterHorizontalIcon,
   Folder01Icon,
   FolderExportIcon,
   Forward01Icon,
@@ -566,6 +567,15 @@ export function BodyContextMenu({
             <DropdownMenuItem key="export-eml" onClick={() => runAndClose(() => moving.onExportLocal?.(summary))}>
               <HugeiconsIcon icon={File01Icon} />
               {t('mail:exportEml')}
+            </DropdownMenuItem>,
+          )
+        }
+        if (!localOnly && summary.from.address.trim() !== '' && actions.onCreateRule) {
+          const onCreateRule = actions.onCreateRule
+          organizeGroup.push(
+            <DropdownMenuItem key="create-rule" onClick={() => runAndClose(() => onCreateRule(summary))}>
+              <HugeiconsIcon icon={FilterHorizontalIcon} />
+              {t('mail:createMailRule')}
             </DropdownMenuItem>,
           )
         }

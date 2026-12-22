@@ -39,6 +39,7 @@ import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { ShellLayout } from '@/features/shell/shell-layout'
 import { useSettingsRequests } from '@/features/settings/settings-requests'
 import { SettingsDialog, type SettingsTarget } from '@/features/settings/settings-dialog'
+import { normalizeRuleSubject } from '@/features/settings/mail-rule-utils'
 import { QuickAiSetupDialog } from '@/features/settings/ai-provider-dialog'
 import { AccountsDialog, type AccountsTarget } from '@/features/accounts/accounts-dialog'
 import { MailProfileDialog } from '@/features/accounts/mail-profile-dialog'
@@ -77,7 +78,8 @@ import { TagPickerDialog } from './tag-picker'
 import type { TagTarget } from './tag-utils'
 import { useMailTags } from './use-mail-tags'
 import { useItemSelection } from './use-item-selection'
-import { useListSelection } from './use-list-selection'
+import { SELECTION_LIMIT, useListSelection } from './use-list-selection'
+import { subjectMembers } from './subject-group'
 import { selectionAvailability, useSelectionActions } from './use-selection-actions'
 import { SelectionSummary } from './selection-summary'
 import { ShortcutHelpDialog } from './shortcut-help'
@@ -90,6 +92,7 @@ import {
   sameMailbox,
   subviewDepth,
   useWorkbenchNavigation,
+  type NavigationContact,
   type NavigationDirection,
   type NavigationSnapshot,
 } from './use-workbench-navigation'
@@ -174,7 +177,7 @@ type OpenedState = OpenedEmail & { source: string | null; swipeAction?: SwipeRea
  * that was showing (which stays highlighted); `accountId` is that mailbox's
  * account when it was scoped to one, so the contact view stays inside it.
  */
-type ContactView = { address: string; senderName: string | null; name: string | null; accountId: string | null }
+type ContactView = NavigationContact
 
 export function Workbench({ client }: { client: MailxClient }) {
   useTranslation()
@@ -738,8 +741,9 @@ export function Workbench({ client }: { client: MailxClient }) {
   const baseInboxView = mailView && !archivedView && !snoozedView && !starredView && !blockedView && !tagView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
   const inboxView = baseInboxView && !contactView
+  const subjectView = Boolean(contactView?.subject)
   const activeCategoryView = baseInboxView ? categoryView : null
-  const showingCategoryList = inboxView ? categoryView : null
+  const showingCategoryList = inboxView || subjectView ? categoryView : null
   const inboxViewSetting = settingsQuery.data?.settings.mail.inboxView ?? 'focused'
   const focusedInboxSetting = inboxViewSetting === 'focused'
   const prevFocusedInboxRef = useRef(focusedInboxSetting)
@@ -772,16 +776,16 @@ export function Workbench({ client }: { client: MailxClient }) {
   const underlyingPriorityFilter = effectiveFilter === 'priority' && !blockedView && !rawSentView && !tagView && !showingCategoryList
   const globalPriorityFilter = effectiveFilter === 'priority'
   const listPriorityFilter = globalSearchActive ? globalPriorityFilter : underlyingPriorityFilter
-  const focusedInboxActive = inboxView && !showingCategoryList && focusedInboxSetting && !hasActiveSearch && !listPriorityFilter
+  const focusedInboxActive = (inboxView || subjectView) && !showingCategoryList && focusedInboxSetting && !hasActiveSearch && !listPriorityFilter
   const contactViewAddresses = useMemo(() => {
-    if (!contactView || contactView.senderName) return null
+    if (!contactView || contactView.senderName || contactView.subject) return null
     const lower = contactView.address.trim().toLowerCase()
     const saved = (contactsQuery.data ?? []).find((contact) => contact.emails.some((email) => email.address.trim().toLowerCase() === lower))
     const addresses = saved ? saved.emails.map((email) => email.address) : [contactView.address]
     const unique = [...new Set(addresses.map((item) => item.trim().toLowerCase()).filter(Boolean))]
     return unique.slice(0, 32)
   }, [contactView, contactsQuery.data])
-  const underlyingListQuery = useMemo(() => contactView ? (
+  const underlyingListQuery = useMemo(() => contactView && !contactView.subject ? (
     contactView.senderName
       ? emailQuery({
           fromAddress: contactView.address,
@@ -858,6 +862,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     focusedInbox: focusedInboxActive,
     // Grouped senders collapse into one row, in inbox views (including category sub-views) only.
     groupSenders: inboxView && !hasActiveSearch,
+    ...(contactView?.subject ? {
+      fromAddress: contactView.address,
+      fromSenderName: contactView.senderName,
+      exactSubject: contactView.subject,
+    } : {}),
     limit: PAGE_SIZE,
   }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
   const globalListQuery = useMemo(() => emailQuery({
@@ -910,6 +919,8 @@ export function Workbench({ client }: { client: MailxClient }) {
       return previousQuery?.queryKey[2] === sourceIdentity &&
         sameCorrespondent &&
         previousListQuery?.fromAddress === listQuery.fromAddress &&
+        previousListQuery?.fromSenderName === listQuery.fromSenderName &&
+        previousListQuery?.exactSubject === listQuery.exactSubject &&
         previousListQuery?.category === listQuery.category &&
         previousListQuery?.focusedInbox === listQuery.focusedInbox &&
         previousListQuery?.tagId === listQuery.tagId ? previous : undefined
@@ -1562,6 +1573,37 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [])
 
   const contactRules = useContactAggregation(client)
+  const subjectActionBusy = useRef(false)
+  const runSubjectAction = async (email: EmailSummary, action: 'read' | 'archive') => {
+    if (subjectActionBusy.current || globalSearchActive) return
+    const group = email.senderGroup
+    const scope = group?.subject ? {
+      ...selectQuery,
+      fromAddress: group.address,
+      fromSenderName: group.senderName ?? null,
+      exactSubject: group.subject,
+      groupSenders: false,
+    } : selectQuery
+    if (!scope.exactSubject || !scope.fromAddress) return
+    subjectActionBusy.current = true
+    try {
+      const members = await subjectMembers(client, scope)
+      const items = members.filter((item) => action === 'read' ? !item.isRead : canArchive(item, folders))
+      for (let start = 0; start < items.length; start += SELECTION_LIMIT) {
+        const batch = items.slice(start, start + SELECTION_LIMIT)
+        let failed = false
+        const settle: BatchSettle = (result) => { failed = result.failed.length > 0 }
+        if (action === 'read') await setFlags(batch, 'read', true, settle)
+        else await archiveEmails(batch, true, () => true, settle)
+        if (failed) break
+      }
+    } catch (error) {
+      toast.error(t('mail:selectAllFailed'), { description: errorText(error) })
+    } finally {
+      subjectActionBusy.current = false
+      void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+    }
+  }
   const baseTitle = mailboxTitle(activeMailbox, mailTags.tags)
   const categoryLabel = useCallback(
     (category: 'notifications' | 'newsletters') =>
@@ -1583,6 +1625,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [])
   // Into the contact view: remember where the list was, then slide to the sender's mail.
   const openScopedContactView = useCallback((target: {
+    subject?: string | null
     address: string
     senderName?: string | null
     name: string | null
@@ -1595,8 +1638,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (globalSearchActive) {
       setSearch((current) => current.scope === 'all' ? { ...current, scope: 'current' } : current)
     }
+    if (target.subject) {
+      liveScroll.current = 0
+      setRestoreScroll(0)
+      setScrollRestore(null)
+    }
     setContact({
       address,
+      subject: target.subject,
       senderName: target.senderName?.trim() || null,
       name: target.name?.trim() || null,
       accountId: target.accountId !== undefined ? target.accountId : (globalSearchActive ? null : selectedAccountId),
@@ -1647,6 +1696,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       const group = email.senderGroup
       openScopedContactView({
         address: group.address,
+        subject: group.subject,
         senderName: group.senderName ?? null,
         name: group.customName?.trim() || group.displayName?.trim() || email.from.name?.trim() || null,
       })
@@ -1828,6 +1878,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     const found = emails.find((item) => !item.localOnly && !item.categoryGroup && item.from.address.trim().toLowerCase() === lower && item.category)
     return found?.category ?? 'personal'
   }, [emails, openedSummary])
+  const { findMatchingRule } = contactRules
   const addressActions = useMemo<AddressActions>(() => ({
     onComposeTo: (recipient, intent, accountId) => {
       const sanitized = sanitizeDraftRecipient(recipient)
@@ -1860,6 +1911,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     },
     isAggregated: contactRules.isAddressAggregated,
     onAggregate: contactRules.setAddressAggregated,
+    groupBySubject: (person) => Boolean(findMatchingRule(person)?.groupBySubject),
+    onGroupMode: contactRules.setGroupBySubject,
     isPriority,
     onSetPriority: (person, priority) => { void setPriority(person.address, priority) },
     isBlocked,
@@ -1881,6 +1934,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     contact,
     contactRules.isAddressAggregated,
     contactRules.setAddressAggregated,
+    findMatchingRule,
+    contactRules.setGroupBySubject,
     contactView,
     effectiveCategoryOf,
     emailCategoryFallback,
@@ -2162,10 +2217,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     } else if (mailboxChanged) {
       setSlide(null)
     }
-    if (target.contact === null && contextChanged) {
+    if (contextChanged && (!target.contact || target.contact.subject)) {
       liveScroll.current = target.listScrollTop
       setRestoreScroll(target.listScrollTop)
       setScrollRestore((previous) => ({ top: target.listScrollTop, seq: (previous?.seq ?? 0) + 1 }))
+    }
+    if (target.contact === null && contextChanged) {
       if (target.categoryView === null) {
         savedInboxScroll.current = target.listScrollTop
         savedScroll.current = target.listScrollTop
@@ -3140,7 +3197,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             // The whole pane content slides as one piece on a base <-> category <-> contact switch; the
             // key replays it per view. Never the virtual rows themselves.
             <div
-              key={contactView ? `contact:${contactView.address.toLowerCase()}:${contactView.senderName?.toLowerCase() ?? ''}` : activeCategoryView ? `category:${activeCategoryView}` : 'base'}
+              key={contactView ? `contact:${contactView.address.toLowerCase()}:${contactView.senderName?.toLowerCase() ?? ''}:${contactView.subject ?? ''}` : activeCategoryView ? `category:${activeCategoryView}` : 'base'}
               data-slot="list-pane"
               className={cn('h-full min-h-0', slide && !reducedMotion && listSlideClass(slide))}
             >
@@ -3160,6 +3217,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 : headerScopeName}
               contact={!globalSearchActive && contactView ? {
                 name: contactView.name,
+                subject: contactView.subject,
                 address: contactView.address,
                 senderName: contactView.senderName,
                 backTitle: contactReturnTarget
@@ -3214,15 +3272,29 @@ export function Workbench({ client }: { client: MailxClient }) {
                 },
                 onOpenSettings: () => setSettings({ section: 'receiving' }),
               } : undefined}
-              initialScrollTop={contactView ? undefined : restoreScroll}
-              scrollRestore={contactView ? null : scrollRestore}
-              onScrollOffset={contactView ? undefined : trackScroll}
+              initialScrollTop={contactView && !subjectView ? undefined : restoreScroll}
+              scrollRestore={contactView && !subjectView ? null : scrollRestore}
+              onScrollOffset={contactView && !subjectView ? undefined : trackScroll}
               onViewContact={viewContact}
               onAggregate={contactRules.setAggregated}
               onRenameAggregation={contactRules.openRenameForEmail}
+              onGroupMode={contactRules.setGroupBySubject}
+              onSubjectAction={runSubjectAction}
               isAggregated={contactRules.isAggregated}
               onSetPriority={(email, priority) => { void senderRules.setPriority(email.from.address, priority) }}
               isPriority={(email) => senderRules.isPriority(email.from.address)}
+              onCreateRule={(email) => {
+                setSettings({
+                  section: 'contacts',
+                  contactsTab: 'incoming',
+                  ruleDraft: {
+                    accountId: email.accountId,
+                    senderAddress: email.from.address,
+                    senderName: email.from.name,
+                    subjectSuggestion: normalizeRuleSubject(email.subject) || null,
+                  },
+                })
+              }}
               onBlockSender={(email) => blockAddress(email.from)}
               onUnblockSender={(email) => { void senderRules.unblockSender(email.from.address) }}
               isBlocked={(email) => senderRules.isBlocked(email.from.address)}
@@ -3504,6 +3576,18 @@ export function Workbench({ client }: { client: MailxClient }) {
               onToggleTag={(email, tagId, attach) => toggleTagForIds([email.id], tagId, attach)}
               onCreateAndApplyTag={(email, name, color) => createAndApplyTagForIds([email.id], name, color)}
               onSelectTag={(tagId) => selectMailbox({ kind: 'tag', tagId })}
+              onCreateRule={(email) => {
+                setSettings({
+                  section: 'contacts',
+                  contactsTab: 'incoming',
+                  ruleDraft: {
+                    accountId: email.accountId,
+                    senderAddress: email.from.address,
+                    senderName: email.from.name,
+                    subjectSuggestion: normalizeRuleSubject(email.subject) || null,
+                  },
+                })
+              }}
               contextAccountIds={profileAccountIds}
               contextInspectorOpen={contextInspectorOpen}
               onToggleContextInspector={toggleContextInspector}

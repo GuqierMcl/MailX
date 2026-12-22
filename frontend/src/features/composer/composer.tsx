@@ -788,6 +788,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       <div className="contents" {...body.handlers}>
       {MailBodyEditor ? (
         <MailBodyEditor
+          client={client}
           value={fields.bodyHtml}
           readOnly={readOnly}
           onChange={(bodyHtml) => editor.update({ bodyHtml })}

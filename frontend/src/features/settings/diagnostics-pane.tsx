@@ -25,6 +25,7 @@ const ERROR_EVENT_KEYS = {
   inbox_prefetch_failure: 'inboxPrefetchFailure',
   received_as_failure: 'receivedAsFailure',
   auto_save_contacts_failure: 'autoSaveContactsFailure',
+  mail_rule_execution_failure: 'mailRuleExecutionFailure',
   local_body_unavailable: 'localBodyUnavailable',
   authoritative_body_corrupt: 'authoritativeBodyCorrupt',
   body_fetch: 'bodyFetchFailure',

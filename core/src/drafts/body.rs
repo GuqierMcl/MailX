@@ -118,6 +118,10 @@ const FONT_FAMILIES: &[(&str, &str)] = &[
         "'Songti SC','SimSun','Noto Serif CJK SC',Georgia,serif",
     ),
     (
+        "fangsong",
+        "'FangSong_GB2312','FangSong','STFangsong','FZFangSong-Z02S','FZFangSong-Z02',fangsong,serif",
+    ),
+    (
         "kai",
         "'Kaiti SC','STKaiti','KaiTi','Noto Serif CJK SC',serif",
     ),
@@ -147,10 +151,76 @@ fn palette_name(palette: &'static [(&str, &str)], value: &str) -> Option<&'stati
         .find_map(|(key, color)| value.trim().eq_ignore_ascii_case(color).then_some(*key))
 }
 
+const CUSTOM_FONT_PREFIX: &str = "family:";
+const MAX_CUSTOM_FONT_CHARS: usize = 80;
+const DISALLOWED_CUSTOM_FONTS: &[&str] = &[
+    "inherit",
+    "initial",
+    "unset",
+    "revert",
+    "revert-layer",
+    "default",
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "math",
+    "emoji",
+    "fangsong",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "-apple-system",
+    "blinkmacsystemfont",
+];
+
 fn font_family(name: &str) -> Option<&'static str> {
     FONT_FAMILIES
         .iter()
         .find_map(|(key, stack)| (*key == name).then_some(*stack))
+}
+
+fn valid_custom_font_family(family: &str) -> Option<&str> {
+    if family.is_empty() || family != family.trim() {
+        return None;
+    }
+    if family.chars().count() > MAX_CUSTOM_FONT_CHARS {
+        return None;
+    }
+    if family
+        .chars()
+        .any(|c| c.is_control() || ",\"'\\;{}()<>".contains(c))
+    {
+        return None;
+    }
+    if DISALLOWED_CUSTOM_FONTS
+        .iter()
+        .any(|keyword| family.eq_ignore_ascii_case(keyword))
+    {
+        return None;
+    }
+    Some(family)
+}
+
+fn custom_font_family(value: &str) -> Option<&str> {
+    value
+        .strip_prefix(CUSTOM_FONT_PREFIX)
+        .and_then(valid_custom_font_family)
+}
+
+fn allowed_data_font(value: &str) -> bool {
+    font_family(value).is_some() || custom_font_family(value).is_some()
+}
+
+fn email_font_stack(value: &str) -> Option<Cow<'static, str>> {
+    if let Some(stack) = font_family(value) {
+        return Some(Cow::Borrowed(stack));
+    }
+    let family = custom_font_family(value)?;
+    Some(Cow::Owned(format!("'{family}',sans-serif")))
 }
 
 /// The font key whose fixed stack a style declaration carries.
@@ -166,6 +236,34 @@ fn font_key(value: &str) -> Option<&'static str> {
     FONT_FAMILIES
         .iter()
         .find_map(|(key, stack)| (normalize(stack) == value).then_some(*key))
+}
+
+/// Recovers either a preset key or MailX's emitted custom font (`'<Family>',sans-serif`)
+/// from an outgoing inline `font-family` style declaration during Edit-as-New.
+fn recover_style_font(value: &str) -> Option<Cow<'static, str>> {
+    if let Some(key) = font_key(value) {
+        return Some(Cow::Borrowed(key));
+    }
+    let mut parts = value.split(',');
+    let first = parts.next()?.trim();
+    let second = parts.next()?.trim();
+    if parts.next().is_some() || !second.eq_ignore_ascii_case("sans-serif") {
+        return None;
+    }
+    let unquoted = ['\'', '"']
+        .into_iter()
+        .find_map(|quote| first.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(first);
+    let family = valid_custom_font_family(unquoted)?;
+    Some(Cow::Owned(format!("{CUSTOM_FONT_PREFIX}{family}")))
+}
+
+fn escape_attr_amp(value: &str) -> Cow<'_, str> {
+    if value.contains('&') {
+        Cow::Owned(value.replace('&', "&amp;"))
+    } else {
+        Cow::Borrowed(value)
+    }
 }
 
 fn font_size(value: &str) -> Option<&'static str> {
@@ -1021,7 +1119,7 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             ("span", "data-color") if palette_color(TEXT_COLORS, value).is_some() => {
                 Some(Cow::Borrowed(value))
             }
-            ("span", "data-font") if font_family(value).is_some() => Some(Cow::Borrowed(value)),
+            ("span", "data-font") if allowed_data_font(value) => Some(Cow::Borrowed(value)),
             ("span", "data-size") if font_size(value).is_some() => Some(Cow::Borrowed(value)),
             ("span", "data-mailx-var") if TemplateVariable::parse(value).is_some() => {
                 Some(Cow::Borrowed(value))
@@ -2168,8 +2266,11 @@ fn serialize_nodes(
                     element
                         .value()
                         .attr("data-font")
-                        .filter(|name| font_family(name).is_some())
-                        .or_else(|| style_property(style, "font-family").and_then(font_key))
+                        .filter(|name| allowed_data_font(name))
+                        .map(Cow::Borrowed)
+                        .or_else(|| {
+                            style_property(style, "font-family").and_then(recover_style_font)
+                        })
                 })
                 .flatten();
             let size = (!quoting && tag == "span")
@@ -2215,7 +2316,7 @@ fn serialize_nodes(
                     if let Some(color) = color.and_then(|name| palette_color(TEXT_COLORS, name)) {
                         push_style(&mut style, &format!("color:{color}"));
                     }
-                    if let Some(stack) = font.and_then(font_family) {
+                    if let Some(stack) = font.as_deref().and_then(email_font_stack) {
                         push_style(&mut style, &format!("font-family:{stack}"));
                     }
                     if let Some(size) = size {
@@ -2224,7 +2325,7 @@ fn serialize_nodes(
                     if style.is_empty() {
                         full = !escape_into(fallback, &mut output, limit.saturating_sub(reserved));
                     } else {
-                        let span_open = format!("<span style=\"{style}\">");
+                        let span_open = format!("<span style=\"{}\">", escape_attr_amp(&style));
                         let span_close = "</span>";
                         if span_open.len() + span_close.len()
                             <= limit.saturating_sub(output.len()).saturating_sub(reserved)
@@ -2367,12 +2468,12 @@ fn serialize_nodes(
                         ("data-indent", indent_str.as_deref()),
                         ("data-first-indent", first_indent.then_some("1")),
                         ("data-color", color),
-                        ("data-font", font),
+                        ("data-font", font.as_deref()),
                         ("data-size", size),
                         ("data-highlight", highlight),
                     ] {
                         if let Some(value) = value {
-                            open.push_str(&format!(" {attribute}=\"{value}\""));
+                            open.push_str(&format!(" {attribute}=\"{}\"", escape_attr_amp(value)));
                         }
                     }
                     if tag == "hr" {
@@ -2451,7 +2552,7 @@ fn serialize_nodes(
                     if let Some(color) = color.and_then(|name| palette_color(TEXT_COLORS, name)) {
                         push_style(&mut style, &format!("color:{color}"));
                     }
-                    if let Some(stack) = font.and_then(font_family) {
+                    if let Some(stack) = font.as_deref().and_then(email_font_stack) {
                         push_style(&mut style, &format!("font-family:{stack}"));
                     }
                     if let Some(size) = size {
@@ -2466,7 +2567,7 @@ fn serialize_nodes(
                         );
                     }
                     if !style.is_empty() {
-                        open.push_str(&format!(" style=\"{style}\""));
+                        open.push_str(&format!(" style=\"{}\"", escape_attr_amp(&style)));
                     }
                 }
                 open.push('>');
@@ -3669,10 +3770,78 @@ mod tests {
             visual_sig.html,
             "<p><span data-font=\"georgia\"><span data-size=\"12\">Signed</span></span></p>"
         );
+
+        // Installed/custom system fonts use the `family:` prefix, serialize safely to email,
+        // survive reader sanitization, and work in templates and visual signatures.
+        for (family, expected_attr, expected_style, survives_reader_css) in [
+            (
+                "FangSong_GB2312",
+                "family:FangSong_GB2312",
+                "'FangSong_GB2312',sans-serif",
+                true,
+            ),
+            ("华文仿宋", "family:华文仿宋", "'华文仿宋',sans-serif", true),
+            (
+                "FZFangSong-Z02",
+                "family:FZFangSong-Z02",
+                "'FZFangSong-Z02',sans-serif",
+                true,
+            ),
+            (
+                "B&H Lucida",
+                "family:B&amp;H Lucida",
+                "'B&amp;H Lucida',sans-serif",
+                false,
+            ),
+        ] {
+            let input = format!(
+                "<p><span data-font=\"family:{}\">公文正文</span></p>",
+                escape_attr_amp(family)
+            );
+            let body = normalize(&input).unwrap();
+            assert_eq!(
+                body.html,
+                format!("<p><span data-font=\"{expected_attr}\">公文正文</span></p>")
+            );
+            let email = email_document(&body.html);
+            assert!(
+                email.contains(&format!(
+                    "<span style=\"font-family:{expected_style}\">公文正文</span>"
+                )),
+                "{family}: {email}"
+            );
+            if survives_reader_css {
+                let preview = crate::mail::render::sanitize_document(&email);
+                assert!(
+                    preview.html.contains(family),
+                    "preview dropped custom font-family for {family}: {}",
+                    preview.html
+                );
+                let restored =
+                    edit_cached_source(Some(&preview.html), &[], "", &HashMap::new()).html;
+                assert_eq!(
+                    restored,
+                    format!("<p><span data-font=\"{expected_attr}\">公文正文</span></p>"),
+                    "edit-as-new failed to restore custom font {family}"
+                );
+            } else {
+                let restored = edit_cached_source(Some(&email), &[], "", &HashMap::new()).html;
+                assert_eq!(
+                    restored,
+                    format!("<p><span data-font=\"{expected_attr}\">公文正文</span></p>"),
+                    "edit-as-new failed to restore custom font {family}"
+                );
+            }
+            let tpl = normalize_template(&input).unwrap();
+            assert_eq!(tpl.html, body.html);
+            let sig = normalize_signature(&input, SignatureEditorMode::Visual).unwrap();
+            assert_eq!(sig.html, body.html);
+        }
     }
 
     #[test]
     fn invalid_font_and_size_attributes_are_stripped() {
+        let too_long = format!("family:{}", "A".repeat(MAX_CUSTOM_FONT_CHARS + 1));
         for value in [
             "",
             "SERIF",
@@ -3680,8 +3849,24 @@ mod tests {
             "PingFang SC",
             "url(https://evil.invalid)",
             "serif;color:red",
+            "family:",
+            "family: ",
+            "family: FangSong",
+            "family:FangSong ",
+            "family:FangSong;color:red",
+            "family:a'b",
+            "family:a\"b",
+            "family:a,b",
+            "family:url(https://evil.invalid)",
+            "family:inherit",
+            "family:sans-serif",
+            "family:fangsong",
+            too_long.as_str(),
         ] {
-            let body = normalize(&format!("<p><span data-font='{value}'>Keep</span></p>")).unwrap();
+            let mut escaped = String::new();
+            escape_into(value, &mut escaped, usize::MAX);
+            let body =
+                normalize(&format!("<p><span data-font=\"{escaped}\">Keep</span></p>")).unwrap();
             assert_eq!(body.html, "<p>Keep</p>", "{value}");
         }
         for value in ["", "12px", "10", "13", "32", "999", " 14", "16;color:red"] {

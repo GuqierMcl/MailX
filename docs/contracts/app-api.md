@@ -64,7 +64,7 @@ type BodyState = "missing" | "fetching" | "ready" | "failed";
 - `unread=true` 仅未读，false 仅已读，null 不限；`keepIds`（可省略，默认空数组，最多 500 个有效邮件 ID，否则返回 `validation`，字段 `keepIds`）中的邮件不受 `unread` 限制，其他条件照常生效，用于“未读”视图里已打开的邮件读后仍留在列表，直到视图改变；`hasAttachment` 同样按 true / false / null 筛选。`starred` 按 true / false / null 筛选星标，核心 SQL 在分页前处理，本机已发送副本不带星标；标记写回见后文。
 - `text` 为本地全文搜索（[存储与搜索 5.1](../architecture/storage-search.md#51-本地全文搜索第一批已实现尚未手测)）：按 Unicode 空白拆词，所有词都须命中，双引号括起的部分作为整体；最多 16 个词、256 个字符，超出返回 `validation`（字段 `text`）；空白文本视为不限。检索主题、人员（发件人、收件人、抄送的名字与地址）、预览、已缓存正文（每封最多 64 KiB）与附件名，全角 ASCII 与半角互相匹配；不少于 3 个字符的词用 FTS5 trigram，少于 3 个字符的词退回参数化 LIKE；用户文本不作为 SQL 或 FTS 表达式执行，不调用服务商搜索。`EmailSummary.matchSnippet` 为命中片段 `SnippetSegment[] | null`（`{ text, hit }` 纯文本分段，无 HTML，仅在正文或附件名命中时给出），`coverage.indexedBodies` 为作用域内已收进索引的正文数。
 - `fromAddress` 只列发件地址等于它的邮件，不区分大小写（ASCII 小写，与 SQLite `lower()` 一致）；去除首尾空白后须非空、不超过 320 个字符、含 `@` 且无控制字符，否则返回 `validation`（字段 `fromAddress`）。本机已发送副本按入队时冻结的信封发件地址匹配。只按完整地址匹配，不按域名，也不合并同一个人的多个地址。
-- `groupSenders`（缺省 false）为 true 时，有聚合规则的发件人（见下文“联系人聚合”）的邮件在列表中折叠为每个发件人一行；存在 `text` 或 `fromAddress` 时被忽略（搜索和单个联系人视图从不折叠）。
+- `groupSenders`（缺省 false）为 true 时，有聚合规则的发件人（见下文“联系人聚合”）的邮件在列表中按发件人或该发件人下的主题折叠；存在 `text` 或 `fromAddress` 时被忽略（搜索和单个联系人视图从不折叠）。
 - `receivedAfter` / `receivedBefore` 为 RFC 3339 时间，规范化为 UTC 毫秒格式后按左闭右开区间过滤；无效时间返回 `validation`。
 - `limit` 为 null 或省略时默认 50，有效范围 1–200；工作台请求 100。越界返回 `validation`。
 - `cursor` 为 null 时从第一页开始，否则原样传回服务端提供的游标。更改查询条件后须清空游标重新开始；游标不是权限凭据。
@@ -778,12 +778,13 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 
 ### 联系人聚合（主窗口）
 
-用户可以把某个发件地址，或共用通知地址下的某一位发件人（`address + senderName`）“聚合”：之后在收件箱类视图中，匹配该规则的邮件折叠成一行，点击后打开对应范围的联系人视图（`fromAddress` / `fromSenderName` 查询）。规则保存在本机 `contact_aggregations` 表（迁移 0026、0066），对所有账号生效，同一地址下“整地址聚合”与“单发件人子聚合”互斥（设置整地址聚合时自动合并取代该地址原有单发件人子规则，设置单发件人子规则时自动移除该地址的整地址规则）。MCP 搜索通过 `fromAddress` 复用精确发件人筛选，但不使用界面的发件人聚合显示；接口见 [MCP 契约](mcp.md)。
+用户可以把某个发件地址，或共用通知地址下的某一位发件人（`address + senderName`）“聚合”：之后在收件箱类视图中，匹配该规则的邮件默认折叠成一行，点击后打开对应范围的联系人视图（`fromAddress` / `fromSenderName` 查询）。规则保存在本机 `contact_aggregations` 表（迁移 0026、0066、0080），对所有账号生效，同一地址下“整地址聚合”与“单发件人子聚合”互斥（设置整地址聚合时自动合并取代该地址原有单发件人子规则，设置单发件人子规则时自动移除该地址的整地址规则）。MCP 搜索通过 `fromAddress` 复用精确发件人筛选，但不使用界面的发件人聚合显示；接口见 [MCP 契约](mcp.md)。
 
-- **折叠行。** `groupSenders: true` 且无 `text`、无 `fromAddress` 时，列表中匹配同一聚合规则的邮件被一行取代，这一行就是通过本次查询全部条件的该规则最新一封邮件（`id`、主题、标记、`receivedAt`、预览均取自它），并带 `EmailSummary.senderGroup: SenderGroup | null`，`SenderGroup { address, senderName?, displayName?, customName?, total, unread }`（`address` 为规范化地址，`senderName` 仅在单发件人规则时存在，`displayName` 优先取 `customName`，其次取单发件人名或单发件人地址的最新发件人名，多发件人整地址规则未设自定义名时回退为 `address`；`total` / `unread` 为通过所有筛选条件的邮件数与其中未读数）。因此“未读”页只在组内有未读邮件时才显示折叠行，且行为其最新未读邮件。折叠行与普通行按 `(receivedAt DESC, id DESC)`（以其最新邮件为准）混排并共用同一游标，分页无重复、无遗漏，包括时间戳相同的情况。本机已发送副本从不折叠。
-- **全选。** `selectEmails` 在折叠生效时排除命中聚合规则的邮件（折叠行不可选择），其余与 `emails_list` 的独立行一致。
-- **规则列表。** `listContactAggregations()` 对应 `contacts_list_aggregations`（无参数），返回 `ContactAggregation[]`，`ContactAggregation { address, name: string | null, senderName?, customName?, displayName?, multiSenderAddress?, messageCount, latestReceivedAt: string | null, createdAt }`：`messageCount` 为所有账号中命中该规则且在垃圾邮件和已删除邮件之外的可见邮件数（与联系人视图一致），按 `displayName` 不区分大小写排序。
-- **设置规则。** `setContactAggregation(address, aggregated, options?)` 对应 `contacts_set_aggregation`，`{ address, senderName?, aggregated: boolean, customName? }`，返回被本次写入替换或移除的原规则列表 `SavedContactAggregation[]`（供前端一步撤销完整恢复原规则及自定义名）；地址校验同 `fromAddress`，`senderName` 与 `customName` 拒绝控制字符及超长内容（`customName` 最长 120 字符）。
+- **折叠行。** `groupSenders: true` 且无 `text`、无 `fromAddress` 时，默认将匹配同一聚合规则的邮件折叠为一行，这一行就是通过本次查询全部条件的该规则最新一封邮件（`id`、主题、标记、`receivedAt`、预览均取自它），并带 `EmailSummary.senderGroup: SenderGroup | null`，`SenderGroup { address, senderName?, subject?, displayName?, customName?, total, unread }`（`address` 为规范化地址，`senderName` 仅在单发件人规则时存在，`displayName` 优先取 `customName`，其次取单发件人名或单发件人地址的最新发件人名，多发件人整地址规则未设自定义名时回退为 `address`；`total` / `unread` 为通过所有筛选条件的邮件数与其中未读数）。因此“未读”页只在组内有未读邮件时才显示折叠行，且行为其最新未读邮件。折叠行与普通行按 `(receivedAt DESC, id DESC)`（以其最新邮件为准）混排并共用同一游标，分页无重复、无遗漏，包括时间戳相同的情况。本机已发送副本从不折叠。
+- **主题模式。** 新规则默认 `groupBySubject: false`，更新时省略则保留旧值。开启后仅在该规则内按去首尾 ASCII 空格的主题逐字分组，区分大小写和回复前缀，不按收件地址分组。仅两封以上返回带 `senderGroup.subject` 的汇总行。单封、空白及不合法主题保持普通行。展开时使用相同的账号、文件夹及筛选范围，传入 `fromAddress`、规则的可选 `fromSenderName` 和 `exactSubject`，不再折叠。`exactSubject` 须与 `fromAddress` 同传，去除首尾 ASCII 空格后不得全为空白、含控制字符或超过 998 个 Unicode 标量。
+- **全选和选未读。** `selectEmails` 排除实际折叠的组，保留独立行。普通列表执行“选未读”时传入 `unread: true, selectUnreadOnly: true`，按原列表计算分组后仅选未读单封。在未读视图中全选则仅传 `unread: true`，先过滤再计算分组。
+- **规则列表。** `listContactAggregations()` 对应 `contacts_list_aggregations`（无参数），返回 `ContactAggregation[]`，`ContactAggregation { address, name: string | null, senderName?, customName?, displayName?, multiSenderAddress?, groupBySubject?, messageCount, latestReceivedAt: string | null, createdAt }`：`messageCount` 为所有账号中命中该规则且在垃圾邮件和已删除邮件之外的可见邮件数（与联系人视图一致），按 `displayName` 不区分大小写排序。
+- **设置规则。** `setContactAggregation(address, aggregated, options?)` 对应 `contacts_set_aggregation`，`{ address, senderName?, aggregated: boolean, customName?, groupBySubject?: boolean }`，返回被本次写入替换或移除的原规则列表 `SavedContactAggregation[]`（含 groupBySubject，供撤销恢复原规则、模式及自定义名）；地址校验同 `fromAddress`，`senderName` 与 `customName` 拒绝控制字符及超长内容（`customName` 最长 120 字符）。
 - **重命名规则。** `renameContactAggregation(address, customName, senderName?)` 对应 `contacts_rename_aggregation`，`{ address, senderName?, customName?: string | null }`，更新或清空（留空 / `null`）已有聚合规则的本机 `customName`，返回更新后的 `ContactAggregation`；规则不存在时返回 `notFound`。
 - **共用地址检测。** `inspectContactAggregation(address, senderName?)` 对应 `contacts_inspect_aggregation`，`{ address, senderName? }`，返回 `ContactSenderPreview { address, distinctSenderNames, distinctSenderCount, isSharedAddress, existingSubRuleCount, hasAddressRule }`，用于前端在聚合与“查看此联系人的邮件”时识别多发件人或共用通知代发地址，避免静默扩大范围。
 - **TypeScript。** `EmailListQuery` 支持 `fromAddress: string | null`、`fromSenderName?: string | null`（必须与 `fromAddress` 搭配，否则 `validation`）与 `groupSenders: boolean`；`mock-client` 按同样语义实现。以上命令只开放给主窗口，参数拒绝未知字段。
@@ -798,6 +799,20 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
   - 当收件箱视图开启 `focusedInbox: true`（无搜索、无日期边界、无 `priority` 筛选与 `fromAddress`）时，主列表直接透出满足以下任一条件的邮件（不重复计入折叠行）：有效分类为 `personal`、发件人设置了 `showInMainList` 或 `isPriority`、存在未消除的到期延后提醒（`snoozePending`）、或为 15 分钟内到达的验证码候选邮件（过期后自动折叠回 `notifications`）。其余 `notifications` / `newsletters` 邮件分别折叠为至多 2 条 `CategoryGroup` 汇总行，按各自最新被折叠邮件的时间 `(receivedAt DESC, id DESC)` 动态混排，与普通行共用同一游标。
   - `selectEmails` 在 `focusedInbox: true` 下只选中主列表独立行，不含被折叠的分类邮件；进入分类子视图（`category: 'notifications' | 'newsletters'`、`focusedInbox: false`）后支持常规联系人聚合、多选与批量操作。
 - **设置与未读/通知口径。** `MailSettings` 新增 `inboxView`（`InboxView`: `focused | simple`，默认 `focused`；读取旧配置文件时若缺失 `inboxView` 且 `focusedInbox: false`，自动迁移为 `simple` 并清理旧字段）与 `unreadCountsMainListOnly`（默认 `false`；开启时收件箱 `Folder.unreadCount` 与应用图标角标排除被折叠的非主列表分类未读）。`EmailListQuery.focusedInbox` 保留为存储查询参数，表示是否折叠分类汇总行。`NotificationSettings` 新增 `scope`（`all | mainList | priorityOnly`，默认 `all`，向后兼容旧配置 `priorityOnly: true`）。`NewMailMessage` 附带 `inMainList`，供桌面端在 `scope: 'mainList'` 下仅对主列表新邮件派发系统通知。`mock-client` 按同等语义实现。
+
+### 收信自动化规则（主窗口 / 共享 RPC）
+
+用户可在「设置 → 规则 → 收信规则」或邮件右键 / 阅读区 `···` 菜单中创建按优先级顺序执行的收信自动化规则，保存在 `mail_rules` / `mail_rule_tags` / `mail_rule_applied` 表（迁移 0081）。规则仅在主窗口、`server` 与 `mobile-ffi` 通过 `host-rpc` 共享命令管理；写信窗口拒绝调用，MCP 与内置 AI 助手在第一期不暴露任何读写规则的工具。
+
+- **命令。**
+  - `listMailRules()` 对应 `rules_list`（无参数），按 `sortOrder ASC` 返回 `MailRule[]`（含 `id, name, enabled, sortOrder, accountId, matchMode, conditions, actions, stopProcessing, hitCount, lastHitAt, unresolvedFolderName, createdAt, updatedAt`）。
+  - `upsertMailRule(request)` 对应 `rules_upsert { request: UpsertMailRuleRequest }`，创建或更新规则；校验非空名称、1–10 条条件（每条文本条件至少 1 个关键词，最多 20 个）、至少 1 项动作、单账号目录归属（IMAP / Graph / EWS 仅允许同账号可选自定义远端目录，POP3 仅允许用户创建的本机目录，跨账号规则不允许移入文件夹，`moveToTrash` 与 `moveToFolderId` 互斥）。
+  - `deleteMailRule(id)` 对应 `rules_delete { id }`，删除规则并返回 `boolean`（不撤回已处理邮件）。
+  - `reorderMailRules(ruleIds)` 对应 `rules_reorder { request: { ruleIds } }`，更新规则执行优先级并返回排序后的 `MailRule[]`。
+  - `previewMailRule(request)` 对应 `rules_preview { request: RunMailRuleRequest }`，对已保存规则（`ruleId`）或未保存草稿（`draft`）在收件箱（默认排除已归档，可设 `includeArchived: true`）执行只读试运行，返回 `MailRulePreview { totalMatched, actionableCount, capped, samples }`（最多 5 条示例，单次执行上限 500 封）。
+  - `runMailRule(request)` 对应 `rules_run { request: RunMailRuleRequest }`，对最新的至多 500 封匹配收件箱邮件执行规则，返回 `MailRuleRunOutcome { matchedCount, appliedCount, capped }` 并广播 `mailx://mail-state-changed` 与唤醒写回。
+- **匹配与级联语义。** 仅基于信头匹配（`from`、`recipient` 覆盖 `To/Cc`、`subject`、`attachment`），不触发后台正文下载，不支持正则；文本条件支持多关键词数组（正向算子命中任一即成立，`notContains` 要求全部均未出现）。增量收信（IMAP / Graph / EWS / POP3 首轮同步完成后）中，已屏蔽发件人（`sender_rules.is_blocked = 1`）优先短路跳过全部收信规则；多条规则连续命中且未启用 `stopProcessing` 时，排他动作（目录移动 / 移入废纸篓、`setCategory`）以先命中者为准，叠加动作（标签、已读、标星、静音、跳过收件箱）累积生效；执行异常隔离并写入 `mail_rule_execution_failure` 诊断事件，不阻断收信与阅读。
+- **同步与备份。** `MAIL_RULE` 归属端到端加密同步与 `.mailxbak` 备份的 `organize` 分类：同步规则主体、标签关联与远端目录名（另一台设备在目录同步后惰性解析），排除本机统计字段（`hitCount`、`lastHitAt`）与不可移植的 POP3 本机目录 ID。
 
 ### OpenPGP（主窗口）
 
@@ -1418,7 +1433,7 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 
 `mailx://lifecycle` 向 main 推送同形快照；先订阅再读快照，按 revision 丢弃旧结果。closeRequestId 为 null 或当前待处理请求的编号，重复关窗不建立第二个弹窗。过期或重复提交返回 conflict。后台不可用时不能选择 background；能力在保存期间消失也保留窗口。取消不写偏好；勾选记住后选择后台或退出才原子更新 `general.closeBehavior`，并发送既有 settings-changed 事件。保存失败保留弹窗，不隐藏也不退出。
 
-`general.closeBehavior` 为 `ask`（默认）、`background`、`quit`；`general.showMenuBarIcon` 默认 true，仅 macOS 使用。旧文件自动补默认值，已经保存的 `false` 仍保留，设置仅影响下一次关窗。macOS 默认通过 Dock 恢复。`general.hideDockInBackground` 默认 false，开启后仅在菜单栏入口可用时隐藏 Dock；Windows/Linux 需要托盘入口，Linux 还检查 AppIndicator 运行库与当前桌面宿主。运行库加载失败时主窗口仍可使用，`backgroundAvailable` 为 false。已记住 background 但当前不可用时重新询问，保留原偏好，不静默退出。
+`general.closeBehavior` 为 `ask`（默认）、`background`、`quit`；`general.showMenuBarIcon` 默认 true，`general.showMenuBarUnreadCount` 默认 false，均仅 macOS 使用（后者开启且菜单栏图标可见、存在未读角标数时，在保留 Dock 图标的同时于菜单栏图标旁常显未读数）。旧文件自动补默认值，已经保存的 `false` 仍保留，设置仅影响下一次关窗。macOS 默认通过 Dock 恢复。`general.hideDockInBackground` 默认 false，开启后仅在菜单栏入口可用时隐藏 Dock；Windows/Linux 需要托盘入口，Linux 还检查 AppIndicator 运行库与当前桌面宿主。运行库加载失败时主窗口仍可使用，`backgroundAvailable` 为 false。已记住 background 但当前不可用时重新询问，保留原偏好，不静默退出。
 
 `mailx://desktop-action` 定向发送给主工作台。托盘动作载荷为 `"settings"` 或 `"compose"`，应用菜单跨窗口转发的载荷为 `{ menuCommand: id }`，两者复用同一订阅和 ready 确认。主窗口收到转发后按当前界面状态执行命令，操作不可用时给出提示。托盘的打开窗口、立即同步和退出由 Rust 宿主执行。普通最小化保留平台原生行为，关窗隐藏不暂停收发任务。
 

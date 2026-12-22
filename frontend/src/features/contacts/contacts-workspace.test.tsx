@@ -223,7 +223,7 @@ describe('Contacts workspace', () => {
     }
     client.listContacts.mockResolvedValue([item])
     client.listContactAggregations.mockResolvedValue([{
-      address: 'zhang@corp.test', name: '张总',
+      address: 'zhang@corp.test', name: '张总', customName: '客户', groupBySubject: true,
       multiSenderAddress: false, messageCount: 2, latestReceivedAt: '2026-12-17T00:00:00.000Z',
       createdAt: '2026-12-17T00:00:00.000Z',
     }])
@@ -246,6 +246,13 @@ describe('Contacts workspace', () => {
     await userEvent.click(await within(list).findByText('张总'))
 
     expect(await screen.findByText('聚合邮件')).toBeInTheDocument()
+    const groupingMode = screen.getByRole('combobox', { name: '聚合粒度' })
+    expect(groupingMode).toHaveTextContent('同发件人下按主题分别聚合')
+    await userEvent.click(groupingMode)
+    await userEvent.click(await screen.findByRole('option', { name: '按发件人合并为一行' }))
+    await waitFor(() => expect(client.setContactAggregation).toHaveBeenCalledWith('zhang@corp.test', true, {
+      customName: '客户', groupBySubject: false,
+    }))
     expect(screen.getByText('已静音通知')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '复制邮箱地址 zhang@corp.test' }))
     expect(copyText).toHaveBeenCalledWith('zhang@corp.test')

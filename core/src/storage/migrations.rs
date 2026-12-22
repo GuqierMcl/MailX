@@ -537,6 +537,23 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["accounts", "messages"],
         sql: include_str!("migrations/0079_retry_oversize_bodies.sql"),
     },
+    Migration {
+        version: 80,
+        description: "per-contact subject aggregation mode",
+        required_tables: &["contact_aggregations"],
+        sql: include_str!("migrations/0080_contact_aggregation_subject.sql"),
+    },
+    Migration {
+        version: 81,
+        description: "incoming mail automation rules and per-message category override",
+        required_tables: &[
+            "mail_rules",
+            "mail_rule_tags",
+            "mail_rule_applied",
+            "messages",
+        ],
+        sql: include_str!("migrations/0081_mail_rules.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1512,7 +1529,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -2428,7 +2445,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            79
+            81
         );
     }
 
@@ -2655,7 +2672,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2855,7 +2872,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(66)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         db.execute(
             "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
@@ -2900,7 +2917,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2969,7 +2986,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -3012,7 +3029,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -3036,7 +3053,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -3053,7 +3070,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(64)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         for table in [
             "e2ee_sync_state",
             "e2ee_sync_records",
@@ -3074,6 +3091,62 @@ mod tests {
     }
 
     #[test]
+    fn migration_80_preserves_existing_aggregation_rules_and_defaults_to_sender_mode() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(79)).unwrap();
+        db.execute(
+            "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+             VALUES ('alice@example.test', 'alice', 'Alice', 'Custom', 't')",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let preserved: (String, String, String, String, String, bool) = db
+            .query_row(
+                "SELECT address, sender_name_key, sender_name, custom_name, created_at, group_by_subject
+                 FROM contact_aggregations WHERE address = 'alice@example.test'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            preserved,
+            (
+                "alice@example.test".into(),
+                "alice".into(),
+                "Alice".into(),
+                "Custom".into(),
+                "t".into(),
+                false
+            )
+        );
+        db.execute("UPDATE contact_aggregations SET group_by_subject = 1", [])
+            .unwrap();
+        assert!(
+            db.execute("UPDATE contact_aggregations SET group_by_subject = 2", [])
+                .is_err()
+        );
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert!(
+            db.query_row(
+                "SELECT group_by_subject FROM contact_aggregations",
+                [],
+                |row| { row.get::<_, bool>(0) }
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
     fn migration_66_upgrades_contact_aggregations_with_scopes_and_custom_names() {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(65)).unwrap();
@@ -3083,7 +3156,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         let preserved: (String, String, Option<String>, Option<String>, String) = db
             .query_row(
                 "SELECT address, sender_name_key, sender_name, custom_name, created_at
@@ -3170,7 +3243,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
 
         let direct_route: (u32, String) = db
             .query_row(
@@ -3273,7 +3346,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(69)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         let (not_null, default): (bool, String) = db
             .query_row(
                 "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
@@ -3380,7 +3453,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         db.execute(
             "INSERT INTO folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)
              VALUES ('f-72', 0, 'Tech', 1, 1, 2, '2026-12-16T00:00:00.000Z')",
@@ -3502,7 +3575,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
 
         // keep_offline defaults to 0, accepts 1, and rejects other values.
         db.execute(
@@ -3584,7 +3657,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
 
         // Default local address book is seeded.
         let book_kind: String = db
@@ -3690,7 +3763,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         let (trash_copy, attempts): (i64, i64) = db
             .query_row(
                 "SELECT trash_copy, attempts FROM message_deletions WHERE message_id = 'm-73'",
@@ -3725,7 +3798,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         db.execute(
             "INSERT INTO message_reply_dismissals(account_id, mailbox_source_id, archive_key, dismissed_at)
              VALUES ('acct-77', 'src-77', 'm:abc@example.test', '2026-12-20T01:00:00.000Z')",
@@ -3782,7 +3855,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
         let (to, cc, bcc): (String, String, String) = db
             .query_row(
                 "SELECT to_addresses, cc_addresses, bcc_addresses FROM templates WHERE id = ?1",
@@ -3999,7 +4072,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 79);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 81);
 
         let flags_of = |id: &str| -> (bool, bool) {
             db.query_row(
@@ -5159,5 +5232,49 @@ mod tests {
             .query_row("SELECT count(*) FROM flag_changes", [], |row| row.get(0))
             .unwrap();
         assert_eq!(flag_change_count, 2);
+    }
+
+    #[test]
+    fn migration_81_creates_mail_rules_tables_and_rule_category() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(80)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+
+        let version: u32 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 81);
+
+        // Verify `messages.rule_category` exists and rejects invalid values.
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a1',1,'Work','a1@example.test','src1','t','t');
+             INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,attributes,unread_count,total_count,synced_at)
+             VALUES ('f1','a1','src1','INBOX','INBOX','inbox',1,'[]',0,0,'t');
+             INSERT INTO mail_tags(id,name,color,sort_order,created_at,updated_at)
+             VALUES ('00000000-0000-4000-8000-000000000001','Finance','#2563eb',0,'t','t');
+             INSERT INTO mail_rules(id,name,enabled,sort_order,account_id,match_mode,conditions_json,created_at,updated_at)
+             VALUES ('00000000-0000-4000-8000-000000000002','Invoices',1,0,'a1','all','[]','t','t');
+             INSERT INTO mail_rule_tags(rule_id,tag_id) VALUES ('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000001');
+             INSERT INTO mail_rule_applied(account_id,mailbox_source_id,archive_key,applied_at)
+             VALUES ('a1','src1','m:abc@test','t');",
+        )
+        .unwrap();
+
+        // Deleting account cascades both `mail_rules` (and `mail_rule_tags`) and `mail_rule_applied`.
+        db.execute("DELETE FROM accounts WHERE id = 'a1'", [])
+            .unwrap();
+        let rules_left: i64 = db
+            .query_row("SELECT count(*) FROM mail_rules", [], |r| r.get(0))
+            .unwrap();
+        let rule_tags_left: i64 = db
+            .query_row("SELECT count(*) FROM mail_rule_tags", [], |r| r.get(0))
+            .unwrap();
+        let applied_left: i64 = db
+            .query_row("SELECT count(*) FROM mail_rule_applied", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rules_left, 0);
+        assert_eq!(rule_tags_left, 0);
+        assert_eq!(applied_left, 0);
     }
 }

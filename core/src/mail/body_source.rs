@@ -18,8 +18,17 @@ pub const BODY_TOKEN_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
 /// Inverts the whole page, then inverts images back so photos keep their colors.
 /// The canvas color is the inverse of the app's near-black background.
-/// The desktop reader can keep the sender's palette by marking the document root.
-pub const DARK_BODY_CSS: &str = "html:where(:not(.mailx-original-dark)){background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}:where(html:not(.mailx-original-dark)) img{filter:invert(1) hue-rotate(180deg)}html:where(.mailx-original-dark){background:#171717}";
+/// The desktop reader can keep the sender's palette by marking the document root;
+/// host-injected quote pills and blocked-image placeholders adapt to dark surfaces
+/// when full-page inversion is skipped.
+pub const DARK_BODY_CSS: &str = concat!(
+    "html:where(:not(.mailx-original-dark)){background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}",
+    ":where(html:not(.mailx-original-dark)) img{filter:invert(1) hue-rotate(180deg)}",
+    "html:where(.mailx-original-dark){background:#171717}",
+    "html:where(.mailx-original-dark) details.mailx-quote>summary{background:#27272a;color:#a1a1aa}",
+    "html:where(.mailx-original-dark) details.mailx-quote>summary:hover{background:#3f3f46;color:#e4e4e7}",
+    "html:where(.mailx-original-dark) .mailx-blocked-image{background-color:rgba(148,163,184,0.1)!important;border-color:rgba(148,163,184,0.32)!important;color:#94a3b8!important}",
+);
 
 /// Returns [`DARK_BODY_CSS`] when `dark_mode` is enabled, or an empty string in light mode.
 pub const fn body_dark_css(dark_mode: bool) -> &'static str {
@@ -203,6 +212,10 @@ mod tests {
         assert_eq!(body_dark_css(false), "");
         assert_eq!(body_dark_css(true), DARK_BODY_CSS);
         assert!(DARK_BODY_CSS.contains("filter:invert(1) hue-rotate(180deg)"));
+        assert!(
+            DARK_BODY_CSS.contains("details.mailx-quote>summary{background:#27272a;color:#a1a1aa}")
+        );
+        assert!(DARK_BODY_CSS.contains(".mailx-blocked-image{"));
 
         let appearance = AppearanceSettings {
             mail_font: "Georgia".into(),

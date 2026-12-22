@@ -75,6 +75,11 @@ import type {
   MessagesMoved,
   MailStateChanged,
   MailTag,
+  MailRule,
+  MailRulePreview,
+  MailRuleRunOutcome,
+  UpsertMailRuleRequest,
+  RunMailRuleRequest,
   FolderBackupOutcome,
   FolderExportOutcome,
   FolderTransferProgress,
@@ -517,6 +522,18 @@ export interface MailxClient {
   deleteMailTag(id: string): Promise<void>
   /** Reorders local mail tags by id. */
   reorderMailTags(tagIds: string[]): Promise<MailTag[]>
+  /** Lists incoming mail automation rules in execution priority order. */
+  listMailRules(): Promise<MailRule[]>
+  /** Creates or updates an incoming mail automation rule. */
+  upsertMailRule(request: UpsertMailRuleRequest): Promise<MailRule>
+  /** Deletes an incoming mail automation rule by id. */
+  deleteMailRule(id: string): Promise<boolean>
+  /** Reorders incoming mail automation rules by priority. */
+  reorderMailRules(ruleIds: string[]): Promise<MailRule[]>
+  /** Previews existing Inbox matches for a saved or draft incoming mail rule. */
+  previewMailRule(request: RunMailRuleRequest): Promise<MailRulePreview>
+  /** Executes a saved or draft incoming mail rule over up to 500 matching Inbox messages. */
+  runMailRule(request: RunMailRuleRequest): Promise<MailRuleRunOutcome>
   /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
   markScopeRead(scope: MarkReadScope, accountIds?: string[] | null): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
@@ -602,7 +619,7 @@ export interface MailxClient {
   setContactAggregation(
     address: string,
     aggregated: boolean,
-    options?: { senderName?: string | null; customName?: string | null },
+    options?: { senderName?: string | null; customName?: string | null; groupBySubject?: boolean },
   ): Promise<SavedContactAggregation[]>
   /** Updates or clears the local custom display name of an existing aggregation rule. */
   renameContactAggregation(

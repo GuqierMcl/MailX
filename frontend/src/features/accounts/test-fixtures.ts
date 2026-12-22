@@ -65,7 +65,7 @@ export function exampleSyncState(overrides: Partial<AccountSyncState> = {}): Acc
 }
 
 export function testClient(rows: Account[] = [], startup: StartupStatus = { state: 'ready', revision: 1 }) {
-  let preferences: import('@/generated/accounts').AppSettings = { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }
+  let preferences: import('@/generated/accounts').AppSettings = { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }
   let networkProxyPasswordConfigured = false
   let settingsRevision = 0
   let autostart = { enabled: false, available: true }
@@ -491,6 +491,36 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     })),
     deleteMailTag: vi.fn<MailxClient['deleteMailTag']>().mockResolvedValue(undefined),
     reorderMailTags: vi.fn<MailxClient['reorderMailTags']>().mockResolvedValue([]),
+    listMailRules: vi.fn<MailxClient['listMailRules']>().mockResolvedValue([]),
+    upsertMailRule: vi.fn<MailxClient['upsertMailRule']>().mockImplementation(async (request) => ({
+      id: request.id ?? 'rule-1',
+      name: request.name,
+      enabled: request.enabled,
+      sortOrder: 0,
+      accountId: request.accountId,
+      matchMode: request.matchMode,
+      conditions: request.conditions,
+      actions: request.actions,
+      stopProcessing: request.stopProcessing,
+      hitCount: 0,
+      lastHitAt: null,
+      unresolvedFolderName: null,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    })),
+    deleteMailRule: vi.fn<MailxClient['deleteMailRule']>().mockResolvedValue(true),
+    reorderMailRules: vi.fn<MailxClient['reorderMailRules']>().mockResolvedValue([]),
+    previewMailRule: vi.fn<MailxClient['previewMailRule']>().mockResolvedValue({
+      totalMatched: 0,
+      actionableCount: 0,
+      capped: false,
+      samples: [],
+    }),
+    runMailRule: vi.fn<MailxClient['runMailRule']>().mockResolvedValue({
+      matchedCount: 0,
+      appliedCount: 0,
+      capped: false,
+    }),
     setEmailTags: vi.fn<MailxClient['setEmailTags']>().mockImplementation(async (request) => ({
       changedCount: request.emailIds.length,
       processedCount: request.emailIds.length,

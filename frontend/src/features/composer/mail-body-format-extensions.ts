@@ -1,9 +1,10 @@
 import { Extension, Mark, Node, textblockTypeInputRule, type Command, type Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, Selection } from '@tiptap/pm/state'
+import { fontFamilyCss } from '@/lib/appearance'
 import {
   isMailColor, isMailFirstIndent, isMailFont, isMailFontSize, isMailHighlight, isMailIndent, isMailTextAlign,
-  MAIL_FIRST_INDENT, MAIL_MAX_INDENT, parseMailIndent,
+  MAIL_FIRST_INDENT, MAIL_MAX_INDENT, parseCustomMailFontFamily, parseMailIndent,
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
 
@@ -215,6 +216,20 @@ export const MailTextFont = Mark.create({
   },
   renderHTML({ HTMLAttributes }) {
     return ['span', HTMLAttributes, 0]
+  },
+  addMarkView() {
+    return ({ HTMLAttributes }) => {
+      const dom = document.createElement('span')
+      const font = typeof HTMLAttributes['data-font'] === 'string' ? HTMLAttributes['data-font'] : ''
+      if (font) {
+        dom.setAttribute('data-font', font)
+        const customFamily = parseCustomMailFontFamily(font)
+        if (customFamily) {
+          dom.style.fontFamily = fontFamilyCss(customFamily)
+        }
+      }
+      return { dom, contentDOM: dom }
+    }
   },
   addCommands() {
     return {

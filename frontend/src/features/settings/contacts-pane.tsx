@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
@@ -16,28 +16,35 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
-import { ContactAggregationDialog, RenameAggregationDialog } from '@/features/mail/contact-aggregation-dialog'
+import { ContactAggregationDialog, GroupingModeSelect, RenameAggregationDialog } from '@/features/mail/contact-aggregation-dialog'
 import { avatarHue, formatListTime, initials } from '@/features/mail/format'
 import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { defaultRuleName, effectiveRuleName, ruleKey } from '@/features/mail/use-contact-aggregation'
 import { isExactSenderAddress, normalizeSenderAddress, useSenderRules } from '@/features/mail/use-sender-rules'
 import type { MailxClient } from '@/lib/mailx-client'
-import { contactKeys, mailKeys } from '@/lib/query-client'
+import { contactKeys, mailKeys, ruleKeys } from '@/lib/query-client'
+import { IncomingRulesTab } from './incoming-rules-tab'
+import type { MailRulePrefill } from './mail-rule-utils'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateNotifications } from './settings-queries'
 
-export type ContactsTab = 'priority' | 'categories' | 'grouped' | 'muted' | 'blocked'
+export type ContactsTab = 'incoming' | 'priority' | 'categories' | 'grouped' | 'muted' | 'blocked'
 
-/** Contact preferences: priority senders, category rules, grouped senders, muted notifications, and blocked senders. */
+/** Mail automation rules and sender preferences: incoming rules, priority senders, category rules, grouped senders, muted notifications, and blocked senders. */
 export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   client: MailxClient
-  initialTabRequest?: { tab: ContactsTab; nonce: number }
+  initialTabRequest?: { tab: ContactsTab; nonce: number; ruleDraft?: MailRulePrefill }
   onViewContact?: (person: { address: string; senderName?: string | null; name: string | null }) => void
 }) {
   useTranslation()
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState<ContactsTab>(initialTabRequest?.tab ?? 'priority')
+  const [tab, setTab] = useState<ContactsTab>(initialTabRequest?.tab ?? 'incoming')
   const [appliedRequestNonce, setAppliedRequestNonce] = useState<number | undefined>(initialTabRequest?.nonce)
+  const [pendingRuleDraft, setPendingRuleDraft] = useState<{ draft: MailRulePrefill; nonce: number } | null>(() => (
+    initialTabRequest?.ruleDraft
+      ? { draft: initialTabRequest.ruleDraft, nonce: initialTabRequest.nonce }
+      : null
+  ))
   const [newCategory, setNewCategory] = useState<MailCategory>('notifications')
   const [draft, setDraft] = useState('')
   const [inputError, setInputError] = useState<string | null>(null)
@@ -48,27 +55,36 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   if (initialTabRequest && initialTabRequest.nonce !== appliedRequestNonce) {
     setAppliedRequestNonce(initialTabRequest.nonce)
     setTab(initialTabRequest.tab)
+    if (initialTabRequest.ruleDraft) {
+      setPendingRuleDraft({ draft: initialTabRequest.ruleDraft, nonce: initialTabRequest.nonce })
+    }
     setInputError(null)
     setSuggestionsOpen(false)
   }
 
+  const mailRules = useQuery({
+    queryKey: ruleKeys.list(),
+    queryFn: () => client.listMailRules(),
+  })
   const senderRules = useSenderRules(client)
   const aggregations = useQuery({
     queryKey: contactKeys.aggregations(),
     queryFn: () => client.listContactAggregations(),
   })
   const groupMutation = useMutation({
-    mutationFn: ({ address, aggregated, senderName, customName }: {
+    mutationFn: ({ address, aggregated, senderName, customName, groupBySubject }: {
       address: string
       aggregated: boolean
       senderName?: string | null
       customName?: string | null
+      groupBySubject?: boolean
     }) => {
-      const hasOptions = Boolean(senderName || customName)
+      const hasOptions = Boolean(senderName || customName) || groupBySubject !== undefined
       return hasOptions
         ? client.setContactAggregation(address, aggregated, {
             ...(senderName ? { senderName } : {}),
             ...(customName ? { customName } : {}),
+            ...(groupBySubject !== undefined ? { groupBySubject } : {}),
           })
         : client.setContactAggregation(address, aggregated)
     },
@@ -223,7 +239,8 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   const busyAdding = senderRules.isPending || groupMutation.isPending || updateNotifications.isPending || inspectingAddress
   const suggestionItems = suggestions.data ?? []
 
-  const groupMeta: Record<ContactsTab, { title: string; description: string; emptyIcon: IconSvgElement; emptyTitle: string; emptyDescription: string }> = {
+  const incomingRuleCount = mailRules.data?.length ?? 0
+  const groupMeta: Record<Exclude<ContactsTab, 'incoming'>, { title: string; description: string; emptyIcon: IconSvgElement; emptyTitle: string; emptyDescription: string }> = {
     priority: {
       title: t('settings:contactsPriorityTitle'),
       description: t('settings:contactsPriorityDescription'),
@@ -265,6 +282,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
     <SettingsPage>
       <Tabs value={tab} onValueChange={(value) => switchTab(value as ContactsTab)} className="gap-4">
         <TabsList>
+          <TabsTrigger value="incoming">{tabLabel(t('settings:contactsTabIncoming'), incomingRuleCount)}</TabsTrigger>
           <TabsTrigger value="priority">{tabLabel(t('settings:contactsTabPriority'), priorityList.length)}</TabsTrigger>
           <TabsTrigger value="categories">{tabLabel(t('settings:contactsTabCategories'), categorizedList.length)}</TabsTrigger>
           <TabsTrigger value="grouped">{tabLabel(t('settings:contactsTabGrouped'), ruleList.length)}</TabsTrigger>
@@ -272,6 +290,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
           <TabsTrigger value="blocked">{tabLabel(t('settings:contactsTabBlocked'), blockedList.length)}</TabsTrigger>
         </TabsList>
 
+        {tab !== 'incoming' && (
         <form onSubmit={handleSubmit} className="relative flex flex-col gap-1.5">
           <div className="flex items-center gap-2">
             <Input
@@ -341,6 +360,15 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
             </ul>
           )}
         </form>
+        )}
+
+        <TabsContent value="incoming">
+          <IncomingRulesTab
+            client={client}
+            pendingDraft={pendingRuleDraft}
+            onDraftConsumed={() => setPendingRuleDraft(null)}
+          />
+        </TabsContent>
 
         <TabsContent value="priority">
           <SettingsGroup
@@ -501,6 +529,15 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
                       name={nameForRow}
                       secondaryLine={secondaryLine}
                       subtitle={countSubtitle(rule.messageCount, rule.latestReceivedAt)}
+                      extraAction={<GroupingModeSelect
+                        value={Boolean(rule.groupBySubject)}
+                        disabled={groupMutation.isPending}
+                        label={t('mail:groupModeFor', { name: label })}
+                        onChange={(groupBySubject) => groupMutation.mutate({
+                          address: rule.address, aggregated: true,
+                          senderName: rule.senderName, customName: rule.customName, groupBySubject,
+                        })}
+                      />}
                       onViewContact={onViewContact
                         ? () => onViewContact({ address: rule.address, senderName: rule.senderName ?? null, name: label })
                         : undefined}
@@ -534,6 +571,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
               onConfirm={async (choice) => {
                 await client.setContactAggregation(addScopePrompt.address, true, {
                   ...(choice.customName ? { customName: choice.customName } : {}),
+                  groupBySubject: choice.groupBySubject,
                 })
                 void queryClient.invalidateQueries({ queryKey: contactKeys.aggregations() })
                 void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
@@ -675,6 +713,7 @@ function ContactRuleRow({
   secondaryActionLabel,
   secondaryActionAriaLabel,
   onSecondaryAction,
+  extraAction,
   actionLabel,
   actionAriaLabel,
   busy,
@@ -688,6 +727,7 @@ function ContactRuleRow({
   secondaryActionLabel?: string
   secondaryActionAriaLabel?: string
   onSecondaryAction?: () => void
+  extraAction?: ReactNode
   actionLabel: string
   actionAriaLabel: string
   busy: boolean
@@ -696,7 +736,7 @@ function ContactRuleRow({
   const label = name ?? address
   const secondLine = secondaryLine !== undefined ? secondaryLine : (name ? address : null)
   return (
-    <li className="flex items-center gap-3 rounded-lg px-2 py-2">
+    <li className="flex flex-wrap items-center gap-3 rounded-lg px-2 py-2">
       <Avatar>
         <AvatarFallback className="text-white" style={{ backgroundColor: `hsl(${avatarHue(address)} 45% 42%)` }}>
           {initials({ name, address })}
@@ -707,7 +747,8 @@ function ContactRuleRow({
         {secondLine && <span className="truncate text-xs text-muted-foreground select-text" title={secondLine}>{secondLine}</span>}
         {subtitle && <span className="truncate text-xs text-muted-foreground">{subtitle}</span>}
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {extraAction}
         {onViewContact && (
           <Button type="button" variant="ghost" size="sm" onClick={onViewContact}>
             {t('mail:viewContactMail')}

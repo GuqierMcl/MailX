@@ -127,6 +127,7 @@ describe('grouped sender rows', () => {
     expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
       '查看此联系人的邮件',
       '编辑聚合名称…',
+      '改为按主题分别聚合',
       '取消聚合此联系人',
       '标记为优先',
       '屏蔽发件人',
@@ -226,5 +227,58 @@ describe('grouped sender rows', () => {
       groupSenders: false,
     })
     expect(screen.getByRole('heading', { level: 1, name: 'Dependabot' })).toBeInTheDocument()
+  })
+})
+
+describe('subject rows in a sender rule', () => {
+  it('opens only the matching inbox subject and restores it with navigation history', async () => {
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox, sent])
+    const subject = 'Order shipped'
+    const members = items.filter((item) => item.from === alice).map((item) => ({ ...item, subject }))
+    const summary = { ...members[0], senderGroup: { address: alice.address, subject, total: 3, unread: 2 } }
+    client.listEmails.mockImplementation(async (query) => page(query.exactSubject ? members : [summary, items[1]]))
+    render(withTitleBar(<Workbench client={client} />))
+    await userEvent.click(await screen.findByRole('button', { name: /Alice · Order shipped/ }))
+    await screen.findByRole('heading', { level: 1, name: subject })
+    expect(lastQuery(client)).toMatchObject({ exactSubject: subject, fromAddress: alice.address, folderRole: 'inbox', groupSenders: false })
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    client.selectEmails.mockResolvedValue({ items: members, truncated: false })
+    fireEvent.contextMenu(rows()[0])
+    await userEvent.click(await screen.findByRole('menuitem', { name: '归档此主题的邮件' }))
+    await waitFor(() => expect(client.archiveEmails).toHaveBeenCalledWith(members.map((item) => item.id), true))
+    expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({
+      folderRole: 'inbox', fromAddress: alice.address, exactSubject: subject, groupSenders: false,
+    }))
+    fireEvent.mouseUp(document.body, { button: 3 })
+    await screen.findByRole('button', { name: /Alice · Order shipped/ })
+    fireEvent.mouseUp(document.body, { button: 4 })
+    await screen.findByRole('heading', { level: 1, name: subject })
+    await userEvent.keyboard('{Escape}')
+    await screen.findByRole('button', { name: /Alice · Order shipped/ })
+  })
+
+  it('selects only this scoped subject for a group read, including batches beyond 500', async () => {
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    const subject = 'Weekly report'
+    const members = Array.from({ length: 501 }, (_, i) => email(String(i), alice, { isRead: false, subject }))
+    const group = { ...members[0], senderGroup: { address: alice.address, senderName: alice.name, subject, total: 501, unread: 501 } }
+    client.listEmails.mockImplementation(async (query) => {
+      if (!query.exactSubject) return page([group])
+      const start = Number(query.cursor ?? 0)
+      return { ...page(members.slice(start, start + 200)), nextCursor: start + 200 < members.length ? String(start + 200) : null }
+    })
+    client.selectEmails.mockResolvedValue({ items: [], truncated: true })
+    client.setFlags.mockResolvedValue({ results: [] })
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('button', { name: /Alice · Weekly report/ })
+    fireEvent.contextMenu(groupRow())
+    await userEvent.click(await screen.findByRole('menuitem', { name: '将此主题全部标为已读' }))
+    await waitFor(() => expect(client.setFlags).toHaveBeenCalledTimes(2))
+    expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({
+      fromAddress: alice.address, fromSenderName: alice.name, exactSubject: subject, folderRole: 'inbox', groupSenders: false,
+    }))
+    expect(client.setFlags.mock.calls.flatMap(([ids]) => ids)).toEqual(members.map((item) => item.id))
   })
 })

@@ -313,6 +313,11 @@ pub enum DiagnosticEvent {
     VerificationCodeCopyFailure {
         code: crate::ErrorCode,
     },
+    /// Automatic incoming mail rule evaluation failed and was skipped so sync
+    /// and basic reading continue unaffected. No rule names, senders or subjects.
+    MailRuleExecutionFailure {
+        code: crate::ErrorCode,
+    },
     /// A remote image in the reader could not be loaded. Only the fixed reason
     /// code, presentation role and allowlisted response media type — never a
     /// URL, raw response header, sender or mail text.
@@ -626,6 +631,16 @@ mod tests {
             serde_json::json!({
                 "event": "legacy_web_view_runtime",
                 "major_version": 120,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::MailRuleExecutionFailure {
+                code: crate::ErrorCode::StorageIncompatible,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "mail_rule_execution_failure",
+                "code": "storageIncompatible",
             })
         );
     }

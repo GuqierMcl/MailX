@@ -381,6 +381,10 @@ impl Storage {
             )?;
         }
         for id in &subtree {
+            tx.execute(
+                "UPDATE mail_rules SET move_to_folder_id = NULL, move_to_folder_remote_name = NULL WHERE move_to_folder_id = ?1",
+                [id],
+            )?;
             tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
         }
         tx.commit()?;
@@ -502,6 +506,10 @@ impl Storage {
                 )?;
             }
             for id in &subtree {
+                tx.execute(
+                    "UPDATE mail_rules SET move_to_folder_id = NULL, move_to_folder_remote_name = NULL WHERE move_to_folder_id = ?1",
+                    [id],
+                )?;
                 tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
             }
             tx.commit()?;
@@ -912,14 +920,14 @@ fn copy_one_message_to_local(
             has_attachment, remote_state, updated_at, original_message_id, sent_identity_policy,
             in_reply_to, references_header, conversation_id, threading_version,
             body_state, body_failure, preview_state, preview, sync_link_state, body_retention,
-            detected_category, is_code_candidate, list_unsubscribe)
+            detected_category, rule_category, is_code_candidate, list_unsubscribe)
          SELECT ?1, ?2, 'local', ?3, ?4, ?5,
             message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
             reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, is_replied, is_forwarded, flags,
             has_attachment, 'present', ?6, original_message_id, sent_identity_policy,
             in_reply_to, references_header, conversation_id, threading_version,
             body_state, NULL, preview_state, preview, 'local_only', 'authoritative',
-            detected_category, is_code_candidate, list_unsubscribe
+            detected_category, rule_category, is_code_candidate, list_unsubscribe
          FROM messages WHERE id = ?7",
         params![
             new_id,

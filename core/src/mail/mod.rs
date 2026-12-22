@@ -918,6 +918,10 @@ pub struct EmailSummary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SenderGroup {
+    /// Exact subject for a multi-message subject row within this sender rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subject: Option<String>,
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
     /// Trimmed sender display name when scoped to `(address + senderName)`;
@@ -944,6 +948,10 @@ pub struct SenderGroup {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactAggregation {
+    /// Split this rule by non-empty exact subject. Off for existing rules.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub group_by_subject: bool,
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
     /// Display name of the newest visible message matching this rule.
@@ -977,6 +985,10 @@ pub struct ContactAggregation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedContactAggregation {
+    /// Split this rule by non-empty exact subject. Off for existing rules.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub group_by_subject: bool,
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1201,6 +1213,14 @@ pub struct EmailListQuery {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub from_sender_name: Option<String>,
+    /// Exact subject within a from_address scope (case sensitive).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub exact_subject: Option<String>,
+    /// Select unread single rows without changing the original grouping scope.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub select_unread_only: Option<bool>,
     /// Bidirectional correspondence filter: matches messages received from OR sent
     /// to any of these normalized email addresses (including local Sent copies).
     /// Mutually exclusive with `from_address` / `from_sender_name`.
@@ -1322,6 +1342,187 @@ pub struct EmailDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unsubscribe: Option<EmailUnsubscribe>,
+}
+
+/// Maximum number of incoming mail automation rules.
+pub const MAX_MAIL_RULES: usize = 200;
+/// Maximum character length of a rule's display name.
+pub const MAX_RULE_NAME_CHARS: usize = 80;
+/// Maximum conditions in a single rule.
+pub const MAX_RULE_CONDITIONS: usize = 16;
+/// Maximum keyword chips in a single text condition.
+pub const MAX_RULE_CONDITION_VALUES: usize = 20;
+/// Maximum character length of a single keyword chip.
+pub const MAX_RULE_VALUE_CHARS: usize = 120;
+/// Maximum existing inbox messages modified by one manual rule run.
+pub const MAX_MANUAL_RULE_BATCH: usize = 500;
+
+/// How multiple conditions inside one incoming mail rule combine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MailRuleMatchMode {
+    All,
+    Any,
+}
+
+impl MailRuleMatchMode {
+    pub(crate) fn as_db_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Any => "any",
+        }
+    }
+
+    pub(crate) fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "all" => Some(Self::All),
+            "any" => Some(Self::Any),
+            _ => None,
+        }
+    }
+}
+
+/// Text comparison operator for header-based rule conditions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MailRuleTextOp {
+    Contains,
+    NotContains,
+    Equals,
+    DomainEquals,
+    StartsWith,
+    EndsWith,
+}
+
+/// One pure-header predicate inside an incoming mail rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "field", rename_all = "camelCase")]
+pub enum MailRuleCondition {
+    From {
+        op: MailRuleTextOp,
+        values: Vec<String>,
+    },
+    Recipient {
+        op: MailRuleTextOp,
+        values: Vec<String>,
+    },
+    Subject {
+        op: MailRuleTextOp,
+        values: Vec<String>,
+    },
+    Attachment {
+        #[serde(rename = "hasAttachment")]
+        has_attachment: bool,
+    },
+}
+
+/// Composable actions executed when an incoming mail rule matches.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MailRuleActions {
+    #[serde(default)]
+    pub tag_ids: Vec<String>,
+    #[serde(default)]
+    pub skip_inbox: bool,
+    #[serde(default)]
+    pub move_to_folder_id: Option<String>,
+    #[serde(default)]
+    pub mark_read: bool,
+    #[serde(default)]
+    pub mark_starred: bool,
+    #[serde(default)]
+    pub mute_notification: bool,
+    #[serde(default)]
+    pub move_to_trash: bool,
+    #[serde(default)]
+    pub set_category: Option<MailCategory>,
+}
+
+/// Stored incoming mail automation rule returned to hosts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MailRule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub sort_order: i32,
+    pub account_id: Option<String>,
+    pub match_mode: MailRuleMatchMode,
+    pub conditions: Vec<MailRuleCondition>,
+    pub actions: MailRuleActions,
+    pub stop_processing: bool,
+    pub hit_count: u32,
+    pub last_hit_at: Option<String>,
+    /// Populated when a synced remote folder target has not appeared on this device yet.
+    pub unresolved_folder_name: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Create or update payload for an incoming mail rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertMailRuleRequest {
+    pub id: Option<String>,
+    pub name: String,
+    pub enabled: bool,
+    pub account_id: Option<String>,
+    pub match_mode: MailRuleMatchMode,
+    pub conditions: Vec<MailRuleCondition>,
+    pub actions: MailRuleActions,
+    pub stop_processing: bool,
+    /// When updating a synced rule whose remote folder has not appeared on this
+    /// device yet, setting this to `true` preserves `move_to_folder_remote_name`.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub keep_unresolved_folder: bool,
+}
+
+/// Reorders all incoming mail rules by ascending execution priority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReorderMailRulesRequest {
+    pub rule_ids: Vec<String>,
+}
+
+/// Preview or execute one saved rule (by `rule_id`) or unsaved `draft` against existing Inbox mail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RunMailRuleRequest {
+    pub rule_id: Option<String>,
+    pub draft: Option<UpsertMailRuleRequest>,
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+/// One sample message returned by a rule dry-run preview.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MailRulePreviewSample {
+    pub id: String,
+    pub account_id: String,
+    pub from: MailAddress,
+    pub subject: String,
+    pub received_at: String,
+}
+
+/// Dry-run preview result before running a rule over existing Inbox messages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MailRulePreview {
+    pub total_matched: u32,
+    pub actionable_count: u32,
+    pub capped: bool,
+    pub samples: Vec<MailRulePreviewSample>,
+}
+
+/// Result of manually running a rule over existing Inbox messages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MailRuleRunOutcome {
+    pub matched_count: u32,
+    pub applied_count: u32,
+    pub capped: bool,
 }
 
 #[cfg(test)]
