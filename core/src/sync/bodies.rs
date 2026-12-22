@@ -2306,15 +2306,50 @@ async fn fetch_imap_body(
         idle => idle,
     };
     if let Some(mut idle) = idle {
+        let reused_selected = idle.selected.as_ref().is_some_and(|(name, validity)| {
+            name == &identity.remote_name && *validity == identity.uid_validity
+        });
         metrics.attempts += 1;
         progress.reset_attempt();
-        match fetch_selected(&mut idle, token, force_full, limit, metrics, progress).await {
-            Ok(body) => {
+        let mut outcome =
+            fetch_selected(&mut idle, token, force_full, limit, metrics, progress).await;
+        let mut reexamined = false;
+        if matches!(outcome, Ok(None)) && reused_selected && idle.session.is_body_reusable() {
+            // `fetch_selected` skipped `EXAMINE` because `idle.selected` matched
+            // a previous snapshot of this folder. On IMAP servers whose read-only
+            // `EXAMINE` view does not expose newly arrived/appended UIDs until
+            // refreshed, `UID FETCH` returns `OK` with no data (`Ok(None)`).
+            // Re-run `EXAMINE` once before treating `None` as a missing UID.
+            idle.selected = None;
+            reexamined = true;
+            metrics.attempts += 1;
+            progress.reset_attempt();
+            outcome = fetch_selected(&mut idle, token, force_full, limit, metrics, progress).await;
+        }
+        match outcome {
+            Ok(Some(body)) => {
                 metrics.session_reused = true;
                 if idle.session.is_body_reusable() {
                     cache_idle_session(shared, token, idle);
                 }
-                return Ok(Ok(ImapBodyFetch::Body(body)));
+                return Ok(Ok(ImapBodyFetch::Body(Some(body))));
+            }
+            Ok(None) => {
+                if reused_selected && !reexamined {
+                    // The initial empty `UID FETCH` left the socket non-reusable,
+                    // so we could not re-`EXAMINE` on it: fall back to a fresh
+                    // session (or abort warm-only neighbor prefetch) rather than
+                    // recording a false permanent `stale` failure.
+                    if token.warm_only {
+                        return Ok(Ok(ImapBodyFetch::WarmSessionUnavailable));
+                    }
+                } else {
+                    metrics.session_reused = true;
+                    if idle.session.is_body_reusable() {
+                        cache_idle_session(shared, token, idle);
+                    }
+                    return Ok(Ok(ImapBodyFetch::Body(None)));
+                }
             }
             Err(imap::ContentFetchError::FallbackFreshSession) => {
                 if token.warm_only {

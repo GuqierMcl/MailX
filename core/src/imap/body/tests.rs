@@ -102,9 +102,11 @@ fn bodystructure_supports_trailing_uid_and_imap_literals_with_utf8_and_parens() 
     );
     // Trailing `UID 42)` right before the closing parenthesis (Exchange, Cyrus, Coremail).
     let trailing_uid = format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 42)\r\n");
-    let extracted = bodystructure_response(trailing_uid.as_bytes(), 42)
-        .unwrap()
-        .expect("trailing UID 42) must match");
+    let UntaggedBodyStructure::Structure(extracted) =
+        bodystructure_response(trailing_uid.as_bytes(), 42).unwrap()
+    else {
+        panic!("trailing UID 42) must match");
+    };
     assert_eq!(extracted, structure.as_bytes());
 
     // Prefix `UID 420` must NOT match UID 42.

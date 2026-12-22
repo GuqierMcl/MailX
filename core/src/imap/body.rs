@@ -202,7 +202,7 @@ impl Session {
                 self.body_poisoned = false;
             }
             match checked {
-                Ok(Some(structure)) => match partial_plan(&structure) {
+                Ok(BodyStructureOutcome::Found(structure)) => match partial_plan(&structure) {
                     Ok(Some(plan)) => {
                         self.body_tag = self.body_tag.wrapping_add(1).max(1);
                         guard.reset_budget();
@@ -261,7 +261,13 @@ impl Session {
                         }
                     }
                 },
-                Ok(None) | Err(ImapError::Rejected) => {
+                Ok(BodyStructureOutcome::Missing) => {
+                    if !self.is_body_reusable() {
+                        return Err(ContentFetchError::FallbackFreshSession);
+                    }
+                    return Ok(None);
+                }
+                Ok(BodyStructureOutcome::Fallback) | Err(ImapError::Rejected) => {
                     if !self.is_body_reusable() {
                         return Err(ContentFetchError::FallbackFreshSession);
                     }
@@ -552,11 +558,24 @@ async fn fetch_with_progress<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+enum BodyStructureOutcome {
+    Found(Vec<u8>),
+    Fallback,
+    Missing,
+}
+
+enum UntaggedBodyStructure {
+    NotFetch,
+    UnrelatedFetch,
+    MissingAttr,
+    Structure(Vec<u8>),
+}
+
 async fn fetch_bodystructure<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     tag: &str,
     uid: u32,
-) -> Result<Option<Vec<u8>>, ImapError> {
+) -> Result<BodyStructureOutcome, ImapError> {
     stream
         .write_all(format!("{tag} UID FETCH {uid} (UID BODYSTRUCTURE)\r\n").as_bytes())
         .await
@@ -565,6 +584,7 @@ async fn fetch_bodystructure<S: AsyncRead + AsyncWrite + Unpin>(
     let mut reader = BufReader::with_capacity(READ_CHUNK, stream);
     let mut budget = Budget::default();
     let mut structure = None;
+    let mut saw_missing_attr = false;
     let mut parse_failed = false;
     loop {
         let raw = read_response(&mut reader, &mut budget, Limits::default()).await?;
@@ -585,7 +605,15 @@ async fn fetch_bodystructure<S: AsyncRead + AsyncWrite + Unpin>(
         }
         if let Some(status) = tagged_status(&raw, tag) {
             return match status {
-                Status::Ok => Ok((!parse_failed).then_some(structure).flatten()),
+                Status::Ok => Ok(if parse_failed {
+                    BodyStructureOutcome::Fallback
+                } else if let Some(structure) = structure {
+                    BodyStructureOutcome::Found(structure)
+                } else if saw_missing_attr {
+                    BodyStructureOutcome::Fallback
+                } else {
+                    BodyStructureOutcome::Missing
+                }),
                 Status::No | Status::Bad => Err(ImapError::Rejected),
                 _ => Err(protocol()),
             };
@@ -594,12 +622,15 @@ async fn fetch_bodystructure<S: AsyncRead + AsyncWrite + Unpin>(
             return Err(protocol());
         }
         match bodystructure_response(&raw, uid) {
-            Ok(Some(value)) => {
+            Ok(UntaggedBodyStructure::Structure(value)) => {
                 if structure.replace(value).is_some() {
                     parse_failed = true;
                 }
             }
-            Ok(None) => {}
+            Ok(UntaggedBodyStructure::MissingAttr) => {
+                saw_missing_attr = true;
+            }
+            Ok(UntaggedBodyStructure::NotFetch | UntaggedBodyStructure::UnrelatedFetch) => {}
             // Drain remaining untagged responses through the tagged completion
             // line so a quirky BODYSTRUCTURE never leaves bytes on the socket.
             Err(_) => parse_failed = true,
@@ -623,9 +654,9 @@ fn tagged_status(raw: &[u8], tag: &str) -> Option<Status> {
     }
 }
 
-fn bodystructure_response(raw: &[u8], uid: u32) -> Result<Option<Vec<u8>>, ImapError> {
+fn bodystructure_response(raw: &[u8], uid: u32) -> Result<UntaggedBodyStructure, ImapError> {
     if !raw.starts_with(b"* ") {
-        return Ok(None);
+        return Ok(UntaggedBodyStructure::NotFetch);
     }
     let mut cursor = 2;
     skip_horizontal_space(raw, &mut cursor);
@@ -634,19 +665,19 @@ fn bodystructure_response(raw: &[u8], uid: u32) -> Result<Option<Vec<u8>>, ImapE
         cursor += 1;
     }
     if cursor == seq_start || raw.get(cursor) != Some(&b' ') {
-        return Ok(None);
+        return Ok(UntaggedBodyStructure::NotFetch);
     }
     skip_horizontal_space(raw, &mut cursor);
     if !raw
         .get(cursor..cursor + 5)
         .is_some_and(|word| word.eq_ignore_ascii_case(b"FETCH"))
     {
-        return Ok(None);
+        return Ok(UntaggedBodyStructure::NotFetch);
     }
     cursor += 5;
     skip_horizontal_space(raw, &mut cursor);
     if raw.get(cursor) != Some(&b'(') {
-        return Ok(None);
+        return Ok(UntaggedBodyStructure::NotFetch);
     }
     cursor += 1;
 
@@ -661,9 +692,14 @@ fn bodystructure_response(raw: &[u8], uid: u32) -> Result<Option<Vec<u8>>, ImapE
                 return Err(protocol());
             }
             return match structure_range {
-                Some(range) if found_uid == Some(uid) => Ok(Some(raw[range].to_vec())),
+                Some(range) if found_uid == Some(uid) => {
+                    Ok(UntaggedBodyStructure::Structure(raw[range].to_vec()))
+                }
                 Some(_) => Err(protocol()),
-                None => Ok(None),
+                None if found_uid.is_some_and(|found| found != uid) => {
+                    Ok(UntaggedBodyStructure::UnrelatedFetch)
+                }
+                None => Ok(UntaggedBodyStructure::MissingAttr),
             };
         }
         let attr_name = read_fetch_attr_name(raw, &mut cursor)?;
