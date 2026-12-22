@@ -1087,7 +1087,7 @@ describe('auto-height body document and feedback guard', () => {
     const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
-    const selectionHtml = '<div style="font-size:13.3333px">梁超 产品经理</div><hr color="#b5c4df" size="1" align="left" style="height:1px;width:210px;background-color:rgb(181, 196, 223);border-color:rgb(181, 196, 223)">'
+    const selectionHtml = '<div style="font-size:13.3333px">张三 产品经理</div><hr color="#b5c4df" size="1" align="left" style="height:1px;width:210px;background-color:rgb(181, 196, 223);border-color:rgb(181, 196, 223)">'
     try {
       render(<BodyDocument client={client} emailId="one" />)
       const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
@@ -1096,7 +1096,7 @@ describe('auto-height body document and feedback guard', () => {
           origin: 'null',
           source: iframe.contentWindow,
           data: {
-            type: 'mailx:body-context-menu', x: 20, y: 20, selection: '梁超 产品经理',
+            type: 'mailx:body-context-menu', x: 20, y: 20, selection: '张三 产品经理',
             selectionHtml, link: null, image: null, blockedRemoteIndex: null,
           },
         }))
@@ -1106,7 +1106,7 @@ describe('auto-height body document and feedback guard', () => {
       fireEvent.click(await screen.findByRole('menuitem', { name: '复制' }))
       await waitFor(() => expect(execCommand).toHaveBeenCalledWith('copy'))
       expect(captured[0]).toContain('<hr color="#b5c4df" size="1" align="left"')
-      expect(captured[0]).toContain('梁超 产品经理')
+      expect(captured[0]).toContain('张三 产品经理')
       expect(writeText).not.toHaveBeenCalled()
       // The hidden copy buffer is gone once the command returns.
       expect(document.querySelector('[data-mailx-copy-buffer]')).toBeNull()
@@ -1115,7 +1115,7 @@ describe('auto-height body document and feedback guard', () => {
       execCommand.mockReturnValueOnce(false)
       open()
       fireEvent.click(await screen.findByRole('menuitem', { name: '复制' }))
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith('梁超 产品经理'))
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('张三 产品经理'))
     } finally {
       Reflect.deleteProperty(document, 'execCommand')
       if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
