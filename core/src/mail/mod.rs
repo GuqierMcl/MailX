@@ -610,11 +610,12 @@ pub enum PreviewState {
 }
 
 /// Controlled reasons only; server text and local paths are never persisted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum BodyFailureCode {
     TooLarge,
     Corrupt,
+    Parse,
     Stale,
     Network,
     Authentication,
@@ -639,6 +640,7 @@ impl BodyFailureCode {
         match value {
             "tooLarge" => Some(Self::TooLarge),
             "corrupt" => Some(Self::Corrupt),
+            "parse" => Some(Self::Parse),
             "stale" => Some(Self::Stale),
             "network" => Some(Self::Network),
             "authentication" => Some(Self::Authentication),
@@ -653,6 +655,7 @@ impl BodyFailureCode {
         match self {
             Self::TooLarge => "tooLarge",
             Self::Corrupt => "corrupt",
+            Self::Parse => "parse",
             Self::Stale => "stale",
             Self::Network => "network",
             Self::Authentication => "authentication",
@@ -664,7 +667,7 @@ impl BodyFailureCode {
 
     pub const fn kind(self) -> BodyFailureKind {
         match self {
-            Self::TooLarge | Self::Corrupt => BodyFailureKind::Permanent,
+            Self::TooLarge | Self::Corrupt | Self::Parse => BodyFailureKind::Permanent,
             Self::Stale => BodyFailureKind::Stale,
             Self::Network
             | Self::Authentication
@@ -781,6 +784,7 @@ impl OfflineState {
         }
         if let Some(failure) = body_failure
             && !failure.is_retryable()
+            && !matches!(failure, BodyFailureCode::Parse)
         {
             return (Self::BodyUnavailable, false);
         }
@@ -1340,6 +1344,31 @@ mod tests {
         assert!(!BodyFailureCode::TooLarge.is_retryable());
         assert_eq!(BodyFailureCode::Corrupt.kind(), BodyFailureKind::Permanent);
         assert!(!BodyFailureCode::Corrupt.is_retryable());
+        assert_eq!(BodyFailureCode::Parse.kind(), BodyFailureKind::Permanent);
+        assert!(!BodyFailureCode::Parse.is_retryable());
+        assert_eq!(
+            BodyFailureCode::from_db_str("parse"),
+            Some(BodyFailureCode::Parse)
+        );
+        assert_eq!(BodyFailureCode::Parse.as_db_str(), "parse");
+        assert_eq!(
+            OfflineState::derive(
+                BodyState::Failed,
+                false,
+                Some(BodyFailureCode::Parse),
+                SyncLinkState::Linked,
+            ),
+            (OfflineState::HeadersOnly, false)
+        );
+        assert_eq!(
+            OfflineState::derive(
+                BodyState::Failed,
+                false,
+                Some(BodyFailureCode::Parse),
+                SyncLinkState::Detached,
+            ),
+            (OfflineState::BodyUnavailable, false)
+        );
 
         assert_eq!(BodyFailureCode::Stale.kind(), BodyFailureKind::Stale);
         assert!(!BodyFailureCode::Stale.is_retryable());

@@ -972,7 +972,7 @@ impl Storage {
                AND (body_state = 'missing'
                     OR (body_state = 'failed'
                         AND (body_failure IS NULL
-                             OR body_failure NOT IN ('tooLarge', 'corrupt', 'stale'))))",
+                             OR body_failure NOT IN ('tooLarge', 'corrupt', 'stale', 'parse'))))",
             [&identity.message_id],
         )? > 0;
         tx.commit()?;

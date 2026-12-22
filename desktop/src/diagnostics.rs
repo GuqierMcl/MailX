@@ -156,6 +156,8 @@ struct LogLineView<'a> {
     reason: Option<&'a str>,
     #[serde(borrow)]
     failure: Option<&'a str>,
+    #[serde(borrow)]
+    stage: Option<&'a str>,
 }
 
 /// Summarizes the diagnostic log files the user can export. Only typed records
@@ -303,6 +305,10 @@ fn is_known_deletion_give_back(reason: &str) -> bool {
     )
 }
 
+fn is_known_body_fetch_stage(stage: &str) -> bool {
+    matches!(stage, "plan" | "connect" | "fetch" | "render" | "store")
+}
+
 /// Classifies one record. `None` means the event is informational; `Some(detail)`
 /// is an error with its fixed detail (code, area, surface, location), if any.
 fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>> {
@@ -347,7 +353,13 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
             if record.outcome != Some("failed") && record.failure.is_none() {
                 return None;
             }
-            owned(record.failure)
+            let stage = record
+                .stage
+                .filter(|value| is_known_body_fetch_stage(value));
+            match (record.failure, stage) {
+                (Some(failure), Some(stage)) => Some(format!("{failure} · {stage}")),
+                (failure, _) => owned(failure),
+            }
         }
         "imap_deletion_failure" => {
             let outcome = record.outcome.filter(|value| is_known_imap_outcome(value));

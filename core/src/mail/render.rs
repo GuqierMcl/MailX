@@ -130,7 +130,7 @@ pub(crate) fn render_stored(
     if message_id.is_empty() {
         return Err(RenderError::Protocol);
     }
-    let message = parse(raw)?;
+    let message = parse_with_repair(raw, !allow_deferred_stubs)?;
     let entities = entities(&message)?;
     let mut truncated = false;
     let mut plain_text = collect_body(&message, false, &mut truncated);
@@ -158,8 +158,13 @@ pub(crate) fn render_stored(
         links = sanitized.links;
         remote_images_blocked = sanitized.remote_images_blocked;
         // Derive the readable text from the rendered document when there is no
-        // plain part, and when the plain part only carried HTML source.
-        if plain_text.is_none() || plain_is_document {
+        // plain part (or only a whitespace stub), and when the plain part only
+        // carried HTML source.
+        if plain_text
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty())
+            || plain_is_document
+        {
             let text = html::plain_text(&sanitized.html);
             plain_text = Some(truncate(text, &mut truncated));
         }
@@ -401,7 +406,7 @@ fn flush_base64(state: &mut Base64State, out: &mut Vec<u8>) {
 /// (empty payload carrying `X-MailX-Deferred-Attachment`), whether or not it
 /// also carries `X-MailX-Section`.
 pub fn is_deferred_attachment_stub(raw: &[u8], part_index: usize) -> bool {
-    let Ok(message) = parse(raw) else {
+    let Ok(message) = parse_with_repair(raw, false) else {
         return false;
     };
     let Ok(entities) = entities(&message) else {
@@ -430,7 +435,7 @@ fn entity_has_deferred_stub(entity: &Entity<'_>) -> bool {
 /// Reads the deferred stub of one listed attachment, when the cached body is a
 /// partial plan and the part's bytes have not been downloaded yet.
 pub fn deferred_attachment(raw: &[u8], part_index: usize) -> Option<DeferredAttachment> {
-    let message = parse(raw).ok()?;
+    let message = parse_with_repair(raw, false).ok()?;
     let entities = entities(&message).ok()?;
     let entity = entities
         .into_iter()
@@ -715,6 +720,114 @@ fn part_filename(part: &mail_parser::MessagePart<'_>, mime_type: &str) -> Option
 }
 
 pub(crate) fn parse(raw: &[u8]) -> Result<Message<'_>, RenderError> {
+    parse_with_repair(raw, true)
+}
+
+fn drop_nested_messages(message: Message<'_>) {
+    // mail-parser uses a stack for unencoded nested message/rfc822 parts.
+    // Do not recursively drop an adversarially deep tree on rejection.
+    let mut pending = vec![message];
+    while let Some(mut message) = pending.pop() {
+        for part in message.parts.drain(..) {
+            if let PartType::Message(nested) = part.body {
+                pending.push(nested);
+            }
+        }
+    }
+}
+
+/// Checks whether `body` contains at least one opening `--<boundary>` delimiter
+/// line and whether a closing `--<boundary>--` delimiter line already exists.
+fn multipart_boundary_presence(body: &[u8], boundary: &[u8]) -> (bool, bool) {
+    let mut has_opening = false;
+    let mut has_closing = false;
+    for line in body.split(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(after_dashes) = line.strip_prefix(b"--") else {
+            continue;
+        };
+        let Some(rest) = after_dashes.strip_prefix(boundary) else {
+            continue;
+        };
+        if let Some(after_close) = rest.strip_prefix(b"--") {
+            if after_close
+                .iter()
+                .all(|&byte| byte == b' ' || byte == b'\t')
+            {
+                has_closing = true;
+            }
+        } else if rest.iter().all(|&byte| byte == b' ' || byte == b'\t') {
+            has_opening = true;
+        }
+    }
+    (has_opening, has_closing)
+}
+
+/// Collects unclosed `multipart/*` boundaries from the root message tree (depth
+/// bounded by `MAX_MIME_DEPTH`) when at least one opening `--<boundary>` line
+/// exists in the body but the closing `--<boundary>--` delimiter is missing.
+fn repair_unclosed_multipart(raw: &[u8], message: &Message<'_>) -> Option<Vec<u8>> {
+    if !message.parts.iter().any(|part| part.is_encoding_problem) {
+        return None;
+    }
+    let mut unclosed: Vec<&[u8]> = Vec::new();
+    let mut stack: Vec<(u32, usize)> = vec![(0, 1)];
+    while let Some((id, depth)) = stack.pop() {
+        if depth > MAX_MIME_DEPTH || unclosed.len() >= MAX_MIME_DEPTH {
+            return None;
+        }
+        let part = message.parts.get(id as usize)?;
+        if let PartType::Multipart(children) = &part.body {
+            // Only a multipart container that still reaches EOF can be repaired
+            // by appending closing delimiters at EOF; skip already-closed
+            // earlier siblings so wide trees never cause quadratic scans.
+            if part.offset_end != 0 && (part.offset_end as usize) < raw.len() {
+                continue;
+            }
+            if mime_type(part).starts_with("multipart/")
+                && let Some(boundary) = part
+                    .content_type()
+                    .and_then(|ct| ct.attribute("boundary"))
+                    .map(str::as_bytes)
+                && !boundary.is_empty()
+                && boundary.len() <= 128
+                && !boundary.iter().any(|&b| b == b'\r' || b == b'\n')
+                && boundary.iter().any(|&b| b != b' ' && b != b'\t')
+                && let Some(body) = raw.get(part.offset_body as usize..)
+            {
+                let (has_opening, has_closing) = multipart_boundary_presence(body, boundary);
+                if has_opening && !has_closing && !unclosed.contains(&boundary) {
+                    unclosed.push(boundary);
+                }
+            }
+            for &child in children.iter().rev() {
+                stack.push((child, depth + 1));
+            }
+        }
+    }
+    if unclosed.is_empty() {
+        return None;
+    }
+    let mut suffix = Vec::new();
+    if !raw.ends_with(b"\n") {
+        suffix.extend_from_slice(b"\r\n");
+    }
+    for boundary in unclosed.into_iter().rev() {
+        suffix.extend_from_slice(b"--");
+        suffix.extend_from_slice(boundary);
+        suffix.extend_from_slice(b"--\r\n");
+    }
+    let total = raw.len().checked_add(suffix.len())?;
+    if total > MAX_MESSAGE_BYTES {
+        return None;
+    }
+    let mut repaired = Vec::with_capacity(total);
+    repaired.extend_from_slice(raw);
+    repaired.extend_from_slice(&suffix);
+    Some(repaired)
+}
+
+fn parse_with_repair(raw: &[u8], allow_unclosed_repair: bool) -> Result<Message<'_>, RenderError> {
     if raw.len() > MAX_MESSAGE_BYTES {
         return Err(RenderError::TooLarge);
     }
@@ -722,14 +835,16 @@ pub(crate) fn parse(raw: &[u8]) -> Result<Message<'_>, RenderError> {
         .parse(raw)
         .ok_or(RenderError::Protocol)?;
     if let Err(error) = entities(&message) {
-        // mail-parser uses a stack for unencoded nested message/rfc822 parts.
-        // Do not recursively drop an adversarially deep tree on rejection.
-        let mut pending = vec![message];
-        while let Some(mut message) = pending.pop() {
-            for part in message.parts.drain(..) {
-                if let PartType::Message(nested) = part.body {
-                    pending.push(nested);
-                }
+        let repaired = allow_unclosed_repair
+            .then(|| repair_unclosed_multipart(raw, &message))
+            .flatten();
+        drop_nested_messages(message);
+        if let Some(repaired) = repaired
+            && let Some(reparsed) = MessageParser::default().parse(&repaired)
+        {
+            match entities(&reparsed) {
+                Ok(_) => return Ok(reparsed.into_owned()),
+                Err(_) => drop_nested_messages(reparsed),
             }
         }
         return Err(error);
