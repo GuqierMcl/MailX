@@ -4136,6 +4136,7 @@ async fn edit_as_new_restores_mailx_rich_text_as_editor_attributes() {
         <h2 style=\"margin:0;font-size:18px;font-weight:bold;text-align:center\">Heading</h2>\
         <p style=\"margin:0;text-align:right\"><span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:inherit\">Warm</mark></span></p>\
         <p style=\"margin:0 0 0 2em;text-indent:2em\"><span style=\"font-family:'Songti SC','SimSun','Noto Serif CJK SC',Georgia,serif;font-size:18px\">Big serif</span></p>\
+        <p style=\"margin:0\"><span style=\"font-family:'FangSong_GB2312',sans-serif\">Official text</span></p>\
         <ol start=\"3\"><li><p style=\"margin:0\"><a href=\"https://example.com/\">Link</a></p></li></ol>\
         <p style=\"margin:0\"><img src=\"https://tracker.example/x.png\" alt=\"chart\"></p>\
         </div>";
@@ -4148,6 +4149,7 @@ async fn edit_as_new_restores_mailx_rich_text_as_editor_attributes() {
         "<span data-color=\"red\"><mark data-highlight=\"yellow\">Warm</mark></span>",
         "<p data-indent=\"1\" data-first-indent=\"1\">",
         "<span data-font=\"serif\" data-size=\"18\">Big serif</span>",
+        "<span data-font=\"family:FangSong_GB2312\">Official text</span>",
         "<ol start=\"3\">",
         "href=\"https://example.com/\"",
         "chart",

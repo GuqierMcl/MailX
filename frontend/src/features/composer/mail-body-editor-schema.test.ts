@@ -170,6 +170,13 @@ describe('heading, alignment and palette mail schema', () => {
       expect(editor.getHTML()).toBe(html)
       expect(engine(html).getHTML()).toBe(html)
     }
+    expect(MAIL_FONTS.some((font) => font.name === 'fangsong')).toBe(true)
+    for (const custom of ['family:FangSong_GB2312', 'family:华文仿宋', 'family:FZFangSong-Z02'] as const) {
+      expect(editor.commands.setMailFont(custom)).toBe(true)
+      const html = `<p><span data-font="${custom}">Text</span></p>`
+      expect(editor.getHTML()).toBe(html)
+      expect(engine(html).getHTML()).toBe(html)
+    }
     editor.commands.unsetMailFont()
     for (const { name } of MAIL_FONT_SIZES) {
       expect(editor.commands.setMailSize(name)).toBe(true)
@@ -178,10 +185,15 @@ describe('heading, alignment and palette mail schema', () => {
       expect(engine(html).getHTML()).toBe(html)
     }
     expect(editor.commands.setMailFont('Comic Sans' as MailFont)).toBe(false)
+    expect(editor.commands.setMailFont('family:FangSong;color:red' as MailFont)).toBe(false)
+    expect(editor.commands.setMailFont('family:url(https://evil.invalid)' as MailFont)).toBe(false)
+    expect(editor.commands.setMailFont('family:inherit' as MailFont)).toBe(false)
     expect(editor.commands.setMailSize('99' as MailFontSize)).toBe(false)
-    const rejected = engine('<p><span data-font="PingFang SC" data-size="99">Safe</span><span data-font="serif" data-size="18" data-color="blue">Styled</span></p>')
+    const rejected = engine('<p><span data-font="PingFang SC" data-size="99">Safe</span><span data-font="family:FangSong;color:red">Bad</span><span data-font="serif" data-size="18" data-color="blue">Styled</span></p>')
     expect(rejected.getHTML()).toContain('Safe')
+    expect(rejected.getHTML()).toContain('Bad')
     expect(rejected.getHTML()).not.toContain('PingFang')
+    expect(rejected.getHTML()).not.toContain('FangSong;color:red')
     expect(rejected.getHTML()).not.toContain('99')
     expect(rejected.getHTML()).toContain('data-font="serif"')
     expect(rejected.getHTML()).toContain('data-size="18"')

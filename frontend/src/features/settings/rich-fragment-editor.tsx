@@ -188,6 +188,7 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
       <MailFormatToolbar
         editor={editor}
         preset={variables ? 'template' : 'signature'}
+        client={client}
         imageDisabled={pickingImage}
         onInsertImage={() => void pickImages()}
         toolbarRef={toolbarRef}

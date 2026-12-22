@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { Editor } from '@tiptap/core'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import type { MailxClient } from '@/lib/mailx-client'
 import MailBodyEditor, { type MailBodyEditorHandle } from './mail-body-editor'
 import { allowedMailLink, mailEditorOptions } from './mail-body-editor-schema'
 
@@ -117,10 +118,10 @@ describe('mail editor schema and clipboard', () => {
   })
 })
 
-function renderEditor(value = '<p>Hello</p>', readOnly = false) {
+function renderEditor(value = '<p>Hello</p>', readOnly = false, client?: MailxClient) {
   const onChange = vi.fn()
   const editorRef = createRef<MailBodyEditorHandle>()
-  const component = (html: string, locked: boolean) => <TooltipProvider><MailBodyEditor value={html} onChange={onChange} readOnly={locked} editorRef={editorRef} /></TooltipProvider>
+  const component = (html: string, locked: boolean) => <TooltipProvider><MailBodyEditor client={client} value={html} onChange={onChange} readOnly={locked} editorRef={editorRef} /></TooltipProvider>
   const view = render(component(value, readOnly))
   return { onChange, editorRef, unmount: view.unmount, rerender: (html: string, locked = readOnly) => view.rerender(component(html, locked)) }
 }
@@ -448,7 +449,7 @@ describe('MailBodyEditor', () => {
     act(() => editorRef.current?.setSelection(first))
 
     await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
-    expect(screen.getByRole('menuitemradio', { name: '默认' })).toHaveFocus()
+    expect(screen.getByRole('textbox', { name: '搜索字体' })).toHaveFocus()
     await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
     expect(onChange).toHaveBeenLastCalledWith('<p><span data-font="serif">Hello</span> World</p>')
     expect(body).toHaveFocus()
@@ -476,6 +477,87 @@ describe('MailBodyEditor', () => {
     expect(onChange).toHaveBeenLastCalledWith('<p>Hello World</p>')
     expect(screen.getByRole('button', { name: '字体：默认' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '字号：默认' })).toBeInTheDocument()
+  })
+
+  it('searches and applies installed system fonts and supports manual font names when unavailable', async () => {
+    const installedClient = {
+      listSystemFonts: vi.fn().mockResolvedValue([
+        { family: 'FangSong', label: 'FangSong' },
+        { family: 'Bad(Font)', label: 'Bad(Font)' },
+        { family: 'FangSong_GB2312', label: '仿宋_GB2312' },
+        { family: 'STFangsong', label: '华文仿宋' },
+        { family: 'FZFangSong-Z02', label: '方正仿宋_GBK' },
+      ]),
+    } as unknown as MailxClient
+
+    const { onChange, editorRef, unmount } = renderEditor('<p>Hello World</p>', false, installedClient)
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    act(() => editorRef.current?.setSelection({ from: 1, to: 6 }))
+
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    const search = screen.getByRole('textbox', { name: '搜索字体' })
+    expect(search).toHaveFocus()
+    expect(await screen.findByRole('menuitemradio', { name: '仿宋_GB2312' })).toBeInTheDocument()
+    // Disallowed CSS keywords and unsafe family names are filtered out so no dead item appears.
+    expect(screen.queryByRole('menuitemradio', { name: 'FangSong' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitemradio', { name: 'Bad(Font)' })).not.toBeInTheDocument()
+
+    // Searching Chinese matches both the FangSong preset and installed FangSong faces.
+    await userEvent.type(search, '仿宋')
+    expect(screen.getByRole('menuitemradio', { name: '仿宋' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: '仿宋_GB2312' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: '华文仿宋' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: '方正仿宋_GBK' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitemradio', { name: '等宽' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '仿宋_GB2312' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p><span data-font="family:FangSong_GB2312">Hello</span> World</p>')
+    expect(screen.getByRole('button', { name: '字体：仿宋_GB2312' })).toBeInTheDocument()
+    const styledSpan = body.querySelector('span[data-font="family:FangSong_GB2312"]') as HTMLElement | null
+    expect(styledSpan).not.toBeNull()
+    expect(styledSpan?.style.fontFamily).toContain('FangSong_GB2312')
+
+    // Searching by English family name matches its localized Chinese label.
+    await userEvent.click(screen.getByRole('button', { name: '字体：仿宋_GB2312' }))
+    await userEvent.type(screen.getByRole('textbox', { name: '搜索字体' }), 'STFangsong')
+    expect(screen.getByRole('menuitemradio', { name: '华文仿宋' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '华文仿宋' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p><span data-font="family:STFangsong">Hello</span> World</p>')
+    expect(screen.getByRole('button', { name: '字体：华文仿宋' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p>Hello World</p>')
+    unmount()
+
+    // Hosts without installed font enumeration (e.g. Web) still allow typing a font name.
+    const emptyClient = { listSystemFonts: vi.fn().mockResolvedValue([]) } as unknown as MailxClient
+    const web = renderEditor('<p></p>', false, emptyClient)
+    const webBody = await screen.findByRole('textbox', { name: '正文' })
+    act(() => web.editorRef.current?.setSelection({ from: 1, to: 1 }))
+
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    await userEvent.type(screen.getByRole('textbox', { name: '搜索字体' }), 'LXGW WenKai')
+    const customOption = screen.getByRole('menuitemradio', { name: '使用“LXGW WenKai”' })
+    await userEvent.click(customOption)
+    act(() => typeText((webBody as HTMLElement & { editor: Editor }).editor, '仿宋'))
+    expect(webBody.querySelector('span[data-font="family:LXGW WenKai"]')).toHaveTextContent('仿宋')
+    expect(screen.getByRole('button', { name: '字体：LXGW WenKai' })).toBeInTheDocument()
+
+    // Searching an already-active unlisted font does not duplicate it or match the internal prefix.
+    await userEvent.click(screen.getByRole('button', { name: '字体：LXGW WenKai' }))
+    const activeSearch = screen.getByRole('textbox', { name: '搜索字体' })
+    await userEvent.type(activeSearch, 'LXGW WenKai')
+    expect(screen.getAllByRole('menuitemradio', { checked: true })).toHaveLength(1)
+    expect(screen.queryByRole('menuitemradio', { name: '使用“LXGW WenKai”' })).not.toBeInTheDocument()
+    await userEvent.clear(activeSearch)
+    await userEvent.type(activeSearch, 'family')
+    expect(screen.queryByRole('menuitemradio', { name: 'LXGW WenKai' })).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+
+    await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
+    act(() => typeText((webBody as HTMLElement & { editor: Editor }).editor, ' plain'))
+    expect(webBody.querySelector('p')?.lastChild?.nodeType).toBe(Node.TEXT_NODE)
+    expect(webBody.querySelector('p')?.lastChild?.textContent).toBe(' plain')
   })
 
   it('keeps pending font and size on an empty caret and clears them via clear formatting', async () => {

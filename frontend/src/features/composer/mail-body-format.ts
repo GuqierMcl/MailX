@@ -61,6 +61,7 @@ export const MAIL_CELL_BG_HEX: Record<string, MailCellBg> = {
 export const MAIL_FONTS = [
   { name: 'sans', get label() { return t('composer:font.sans') } },
   { name: 'serif', get label() { return t('composer:font.serif') } },
+  { name: 'fangsong', get label() { return t('composer:font.fangsong') } },
   { name: 'kai', get label() { return t('composer:font.kai') } },
   { name: 'mono', get label() { return t('composer:font.mono') } },
   { name: 'arial', get label() { return t('composer:font.arial') } },
@@ -68,6 +69,17 @@ export const MAIL_FONTS = [
   { name: 'times', get label() { return t('composer:font.times') } },
   { name: 'verdana', get label() { return t('composer:font.verdana') } },
 ] as const
+
+export const CUSTOM_MAIL_FONT_PREFIX = 'family:'
+export const MAX_CUSTOM_MAIL_FONT_CHARS = 80
+
+const DISALLOWED_CUSTOM_MAIL_FONTS = new Set([
+  'inherit', 'initial', 'unset', 'revert', 'revert-layer', 'default',
+  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
+  'math', 'emoji', 'fangsong',
+  'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded',
+  '-apple-system', 'blinkmacsystemfont',
+])
 
 /** Fixed pixel sizes for inline runs; default body (14px) has no stored attribute. */
 export const MAIL_FONT_SIZES = [
@@ -83,7 +95,9 @@ export const MAIL_FONT_SIZES = [
 export type MailColor = (typeof MAIL_COLORS)[number]['name']
 export type MailHighlight = (typeof MAIL_HIGHLIGHTS)[number]['name']
 export type MailCellBg = (typeof MAIL_CELL_BACKGROUNDS)[number]['name']
-export type MailFont = (typeof MAIL_FONTS)[number]['name']
+export type MailPresetFont = (typeof MAIL_FONTS)[number]['name']
+export type MailCustomFont = `${typeof CUSTOM_MAIL_FONT_PREFIX}${string}`
+export type MailFont = MailPresetFont | MailCustomFont
 export type MailFontSize = (typeof MAIL_FONT_SIZES)[number]['name']
 export type MailTextAlign = 'left' | 'center' | 'right'
 export type MailStoredTextAlign = Exclude<MailTextAlign, 'left'>
@@ -151,8 +165,34 @@ export function formatMailColwidth(widths: unknown): string | null {
   return normalized.some((width) => width > 0) ? normalized.join(',') : null
 }
 
-export function isMailFont(value: unknown): value is MailFont {
+export function isMailPresetFont(value: unknown): value is MailPresetFont {
   return MAIL_FONTS.some((font) => font.name === value)
+}
+
+export function isValidCustomMailFontFamily(family: string): boolean {
+  if (!family || family !== family.trim()) return false
+  if ([...family].length > MAX_CUSTOM_MAIL_FONT_CHARS) return false
+  for (const ch of family) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return false
+    if (',"\'\\;{}()<>'.includes(ch)) return false
+  }
+  return !DISALLOWED_CUSTOM_MAIL_FONTS.has(family.toLowerCase())
+}
+
+export function parseCustomMailFontFamily(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.startsWith(CUSTOM_MAIL_FONT_PREFIX)) return null
+  const family = value.slice(CUSTOM_MAIL_FONT_PREFIX.length)
+  return isValidCustomMailFontFamily(family) ? family : null
+}
+
+export function formatCustomMailFont(family: string): MailCustomFont | null {
+  const trimmed = family.trim()
+  return isValidCustomMailFontFamily(trimmed) ? `${CUSTOM_MAIL_FONT_PREFIX}${trimmed}` : null
+}
+
+export function isMailFont(value: unknown): value is MailFont {
+  return isMailPresetFont(value) || parseCustomMailFontFamily(value) !== null
 }
 
 export function isMailFontSize(value: unknown): value is MailFontSize {
