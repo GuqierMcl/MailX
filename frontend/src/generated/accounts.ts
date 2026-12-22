@@ -1457,7 +1457,11 @@ releaseUiInBackground: boolean,
 /**
  * Optional macOS menu bar shortcut.
  */
-showMenuBarIcon: boolean, hideDockInBackground: boolean,
+showMenuBarIcon: boolean,
+/**
+ * Show the configured unread badge count next to the macOS menu bar icon even while the Dock icon remains visible.
+ */
+showMenuBarUnreadCount: boolean, hideDockInBackground: boolean,
 /**
  * Hide the main window only on a registered desktop login launch. The
  * desktop host still requires an available Dock/tray recovery entry.

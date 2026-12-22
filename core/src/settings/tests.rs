@@ -821,7 +821,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
         serde_json::json!({
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
-                "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
+                "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
                 "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
                 "appearance": {
@@ -2363,6 +2363,7 @@ fn saved_background_preferences_recover_independently() {
                 close_behavior,
                 release_ui_in_background: false,
                 show_menu_bar_icon,
+                show_menu_bar_unread_count: false,
                 hide_dock_in_background: false,
                 silent_start: false,
                 single_key_shortcuts: true,
@@ -2383,6 +2384,7 @@ fn saved_background_preferences_recover_independently() {
             close_behavior: CloseBehavior::Quit,
             release_ui_in_background: true,
             show_menu_bar_icon: true,
+            show_menu_bar_unread_count: false,
             hide_dock_in_background: false,
             silent_start: true,
             single_key_shortcuts: true,
@@ -2398,8 +2400,52 @@ fn saved_background_preferences_recover_independently() {
     assert_eq!(settings.general.close_behavior, CloseBehavior::Quit);
     assert!(settings.general.release_ui_in_background);
     assert!(settings.general.show_menu_bar_icon);
+    assert!(!settings.general.show_menu_bar_unread_count);
     assert!(settings.general.silent_start);
     assert_eq!(settings.general.startup_view, StartupView::Now);
+}
+
+#[test]
+fn menu_bar_unread_count_defaults_recovers_persists_and_stays_local_on_sync() {
+    let directory = TempDir::new().unwrap();
+    for general in [
+        serde_json::json!({"language": "en"}),
+        serde_json::json!({"language": "en", "showMenuBarUnreadCount": "yes"}),
+        serde_json::json!({"language": "en", "showMenuBarUnreadCount": 1}),
+    ] {
+        let value = serde_json::json!({"version": 1, "settings": {"general": general}});
+        fs::write(directory.path().join(SETTINGS_FILE_NAME), value.to_string()).unwrap();
+        let snapshot = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap();
+        assert!(!snapshot.settings.general.show_menu_bar_unread_count);
+        assert_eq!(snapshot.settings.general.language, "en");
+        assert!(!snapshot.recovered);
+    }
+
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let mut updated = store.get().unwrap().settings;
+    updated.general.show_menu_bar_unread_count = true;
+    store.update(updated).unwrap();
+    assert!(
+        SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .general
+            .show_menu_bar_unread_count
+    );
+
+    let synced = store
+        .apply_synced_settings(false, |settings| {
+            settings.general.show_menu_bar_unread_count = false;
+            settings.general.language = "zh-CN".into();
+        })
+        .unwrap();
+    assert!(synced.settings.general.show_menu_bar_unread_count);
+    assert_eq!(synced.settings.general.language, "zh-CN");
 }
 
 #[test]

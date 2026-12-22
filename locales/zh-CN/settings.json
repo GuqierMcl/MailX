@@ -384,6 +384,8 @@
   "trayUnavailable": "当前无法使用系统托盘，不能隐藏窗口后台运行。可保留窗口，或直接退出应用；已保存的关闭偏好不会自动更改。",
   "showMenuBarIcon": "在菜单栏显示 MailX",
   "showMenuBarIconHint": "提供打开窗口和退出等快捷操作。关闭图标不影响后台运行。",
+  "showMenuBarUnreadCount": "在菜单栏显示未读邮件数",
+  "showMenuBarUnreadCountHint": "保留 Dock 图标和 Cmd+Tab 切换的同时，有未读邮件时在菜单栏图标旁常驻显示数量；统计范围跟随「通知 → 应用图标角标」设置。",
   "quitMailx": "退出 MailX",
   "quitMailxHint": "保存草稿并停止后台收发；下次打开时继续。",
   "quitting": "正在保存草稿并等待发送完成…",
