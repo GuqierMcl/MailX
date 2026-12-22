@@ -183,9 +183,13 @@ function offlineFailureLabel(status: FolderOfflineStatus) {
       ? t('mail:folderOfflineFailureTooLarge')
       : entry.code === 'corrupt'
         ? t('mail:folderOfflineFailureCorrupt')
-        : entry.code === 'stale'
-          ? t('mail:folderOfflineFailureStale')
-          : entry.code
+        : entry.code === 'parse'
+          ? t('mail:folderOfflineFailureParse')
+          : entry.code === 'protocol'
+            ? t('mail:folderOfflineFailureProtocol')
+            : entry.code === 'stale'
+              ? t('mail:folderOfflineFailureStale')
+              : entry.code
     return t('mail:folderOfflineFailureReason', { label, count: entry.count })
   }).join(t('mail:folderOfflineFailureJoiner'))
   return reasons

@@ -423,7 +423,7 @@ addresses: Array<MailAddress>, total: number, };
 
 export type BodyState = "missing" | "fetching" | "ready" | "failed";
 
-export type BodyFailureCode = "tooLarge" | "corrupt" | "stale" | "network" | "authentication" | "providerPolicy" | "protocol" | "storage";
+export type BodyFailureCode = "tooLarge" | "corrupt" | "parse" | "stale" | "network" | "authentication" | "providerPolicy" | "protocol" | "storage";
 
 export type PreviewState = "missing" | "ready" | "failed";
 

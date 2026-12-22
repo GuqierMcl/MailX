@@ -784,7 +784,7 @@ async fn fetch(
                     Err(_) => Prepared::Failed(BodyFailureCode::Storage),
                 },
                 Err(render::RenderError::TooLarge) => Prepared::Failed(BodyFailureCode::TooLarge),
-                Err(_) => Prepared::Failed(BodyFailureCode::Protocol),
+                Err(_) => Prepared::Failed(BodyFailureCode::Parse),
             })
             .await
             .map_err(|_| Pop3Error::Io)?

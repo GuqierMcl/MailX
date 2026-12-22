@@ -21,7 +21,8 @@ use crate::{
     AppError, ErrorCode,
     accounts::{AccountService, backend::MailBackend, sync_plan::PlanError},
     diagnostics::{
-        BodyFetchMode, BodyFetchOutcome, DiagnosticBackend, DiagnosticEvent, DiagnosticSink,
+        BodyFetchMode, BodyFetchOutcome, BodyFetchStage, DiagnosticBackend, DiagnosticEvent,
+        DiagnosticSink,
     },
     events::{BodyDownloadProgress, CoreEvent, Events},
     imap::{self, ImapError},
@@ -31,7 +32,7 @@ use crate::{
     },
     settings::OfflineWindow,
     storage::bodies::{BlobStore, BodyIdentity, CachedBody},
-    sync::diagnostics::account_alias,
+    sync::diagnostics::{account_alias, message_alias},
 };
 
 mod offline;
@@ -50,6 +51,7 @@ const PREFETCH_PACE: Duration = Duration::from_millis(250);
 #[cfg(test)]
 const PREFETCH_PACE: Duration = Duration::ZERO;
 const OFFLINE_CANDIDATE_BATCH: u32 = 64;
+const OFFLINE_QUARANTINE_CAP: usize = 2048;
 #[cfg(not(test))]
 const OFFLINE_PACE: Duration = Duration::from_millis(150);
 #[cfg(test)]
@@ -178,6 +180,10 @@ struct Flights {
     /// Completed one-shot folders whose permanent failures stay visible until
     /// cleared or replaced. Display-only: never treated as queued work.
     offline_one_shot_failures: HashMap<String, HashSet<String>>,
+    /// Per-account single-message offline quarantine (`message_id -> (folder_id, code)`)
+    /// for repeated per-message protocol failures or partial-upgrade parse failures so
+    /// one broken message never head-of-line blocks the rest of the account's queue.
+    offline_quarantined: HashMap<String, HashMap<String, (String, BodyFailureCode)>>,
 }
 
 impl Flights {
@@ -380,6 +386,7 @@ impl Drop for ProgressReporter {
 #[derive(Clone, Copy)]
 struct BodyMetrics {
     account: u64,
+    message: u64,
     backend: DiagnosticBackend,
     mode: BodyFetchMode,
     started: Instant,
@@ -395,12 +402,14 @@ struct BodyMetrics {
 impl BodyMetrics {
     fn new(
         account_id: &str,
+        message_id: &str,
         backend: DiagnosticBackend,
         mode: BodyFetchMode,
         started: Instant,
     ) -> Self {
         Self {
             account: account_alias(account_id),
+            message: message_alias(message_id),
             backend,
             mode,
             started,
@@ -414,15 +423,23 @@ impl BodyMetrics {
         }
     }
 
-    fn emit(&self, shared: &Shared, outcome: BodyFetchOutcome, failure: Option<BodyFailureCode>) {
+    fn emit(
+        &self,
+        shared: &Shared,
+        outcome: BodyFetchOutcome,
+        stage: Option<BodyFetchStage>,
+        failure: Option<BodyFailureCode>,
+    ) {
         let Some(sink) = &shared.diagnostics else {
             return;
         };
         sink(DiagnosticEvent::BodyFetch {
             account: self.account,
+            message: self.message,
             backend: self.backend,
             mode: self.mode,
             outcome,
+            stage,
             elapsed_ms: elapsed_ms(self.started.elapsed()),
             queue_wait_ms: elapsed_ms(self.queue_wait),
             connect_ms: elapsed_ms(self.connect),
@@ -750,6 +767,12 @@ impl BodyManager {
     /// returned on the resulting DTO only.
     pub(crate) async fn refetch(&self, id: String) -> Result<EmailDetail, AppError> {
         let started = Instant::now();
+        if let Ok(mut flights) = self.shared.flights.lock() {
+            for quarantined in flights.offline_quarantined.values_mut() {
+                quarantined.remove(&id);
+            }
+            flights.offline_quarantined.retain(|_, map| !map.is_empty());
+        }
         let (waiter, _) = self
             .register(id.clone(), ReadMode::ForceReload, started)
             .await?
@@ -1277,6 +1300,7 @@ impl BodyManager {
         }
         flights.offline_one_shot.remove(account_id);
         flights.offline_one_shot_failures.remove(account_id);
+        flights.offline_quarantined.remove(account_id);
         flights.idle_sessions.remove(account_id);
         flights.stop_session_task(account_id);
         flights.prefetch_skipped.remove(account_id);
@@ -1327,6 +1351,7 @@ impl BodyManager {
         }
         flights.offline_one_shot.remove(account_id);
         flights.offline_one_shot_failures.remove(account_id);
+        flights.offline_quarantined.remove(account_id);
         flights.idle_sessions.remove(account_id);
         flights.stop_session_task(account_id);
         flights.prefetch_skipped.remove(account_id);
@@ -1366,6 +1391,7 @@ impl BodyManager {
             }
             flights.offline_one_shot.clear();
             flights.offline_one_shot_failures.clear();
+            flights.offline_quarantined.clear();
             for (_, flight) in flights.messages.drain() {
                 flight.abort.abort();
                 flight
@@ -1511,10 +1537,16 @@ fn register(
         let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
         drop(tx);
         if mode == ReadMode::Foreground {
-            let metrics = BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+            let metrics = BodyMetrics::new(
+                &identity.account_id,
+                &identity.message_id,
+                backend,
+                diagnostic_mode,
+                started,
+            );
             drop(flights);
             drop(service);
-            metrics.emit(&shared, BodyFetchOutcome::CacheHit, None);
+            metrics.emit(&shared, BodyFetchOutcome::CacheHit, None, None);
         }
         return Ok(Some((rx, false)));
     }
@@ -1584,10 +1616,16 @@ fn register(
             };
             let (tx, rx) = watch::channel(Some(outcome));
             drop(tx);
-            let metrics = BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+            let metrics = BodyMetrics::new(
+                &identity.account_id,
+                &identity.message_id,
+                backend,
+                diagnostic_mode,
+                started,
+            );
             drop(flights);
             drop(service);
-            metrics.emit(&shared, BodyFetchOutcome::Skipped, None);
+            metrics.emit(&shared, BodyFetchOutcome::Skipped, None, None);
             return Ok(Some((rx, false)));
         }
         if let Some(other_id) = flights
@@ -1637,26 +1675,36 @@ fn register(
             let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
             drop(tx);
             if mode == ReadMode::Foreground {
-                let metrics =
-                    BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+                let metrics = BodyMetrics::new(
+                    &identity.account_id,
+                    &identity.message_id,
+                    backend,
+                    diagnostic_mode,
+                    started,
+                );
                 drop(flights);
                 drop(service);
-                metrics.emit(&shared, BodyFetchOutcome::CacheHit, None);
+                metrics.emit(&shared, BodyFetchOutcome::CacheHit, None, None);
             }
             return Ok(Some((rx, false)));
         }
         if cached.is_none() && !service.body_can_fetch_remote(&identity)? {
-            // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`), non-linked
+            // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`, `parse`), non-linked
             // messages (`detached`, `local_only`), and backends without on-demand
             // body downloads never trigger a network retry.
             let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
             drop(tx);
             if mode == ReadMode::Foreground {
-                let metrics =
-                    BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+                let metrics = BodyMetrics::new(
+                    &identity.account_id,
+                    &identity.message_id,
+                    backend,
+                    diagnostic_mode,
+                    started,
+                );
                 drop(flights);
                 drop(service);
-                metrics.emit(&shared, BodyFetchOutcome::Skipped, None);
+                metrics.emit(&shared, BodyFetchOutcome::Skipped, None, None);
             }
             return if prefetch {
                 Ok(None)
@@ -1718,6 +1766,7 @@ fn register(
     let is_cached = run_cached.is_some();
     let mut metrics = BodyMetrics::new(
         &token.identity.account_id,
+        &token.identity.message_id,
         backend,
         diagnostic_mode,
         started,
@@ -1827,6 +1876,7 @@ fn is_per_message_prefetch_failure(code: BodyFailureCode) -> bool {
             | BodyFailureCode::Stale
             | BodyFailureCode::Protocol
             | BodyFailureCode::Corrupt
+            | BodyFailureCode::Parse
     )
 }
 
@@ -1856,7 +1906,10 @@ async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Fli
     }
     if token.preserve_ready_cache {
         if token.offline
-            && !code.is_retryable()
+            && matches!(
+                code,
+                BodyFailureCode::TooLarge | BodyFailureCode::Corrupt | BodyFailureCode::Stale
+            )
             && let Err(error) = store(shared, token, move |service, identity| {
                 service.body_offline_skip(identity, code)?;
                 Ok(())
@@ -1885,6 +1938,7 @@ async fn fail_and_emit(
     shared: &Arc<Shared>,
     token: &Token,
     code: BodyFailureCode,
+    stage: BodyFetchStage,
     metrics: &BodyMetrics,
 ) -> FlightOutcome {
     let result = fail(shared, token, code).await;
@@ -1893,7 +1947,7 @@ async fn fail_and_emit(
     } else {
         BodyFetchOutcome::Failed
     };
-    metrics.emit(shared, outcome, Some(code));
+    metrics.emit(shared, outcome, Some(stage), Some(code));
     result
 }
 
@@ -1920,20 +1974,26 @@ async fn run(
         let is_partial = cached.is_partial;
         let Ok(updated) = tokio::task::spawn_blocking(move || {
             let raw = blobs.read(&cached.raw).map_err(|_| {
-                if authoritative {
-                    BodyFailureCode::Corrupt
-                } else {
-                    BodyFailureCode::Storage
-                }
+                (
+                    if authoritative {
+                        BodyFailureCode::Corrupt
+                    } else {
+                        BodyFailureCode::Storage
+                    },
+                    BodyFetchStage::Store,
+                )
             })?;
             let rendered = render::render_stored(&raw, &message_id, is_partial).map_err(|_| {
-                if authoritative {
-                    BodyFailureCode::Corrupt
-                } else {
-                    BodyFailureCode::Protocol
-                }
+                (
+                    if authoritative {
+                        BodyFailureCode::Corrupt
+                    } else {
+                        BodyFailureCode::Parse
+                    },
+                    BodyFetchStage::Render,
+                )
             })?;
-            Ok::<_, BodyFailureCode>((cached.raw, rendered))
+            Ok::<_, (BodyFailureCode, BodyFetchStage)>((cached.raw, rendered))
         })
         .await
         else {
@@ -1941,9 +2001,9 @@ async fn run(
         };
         let updated = match updated {
             Ok(updated) => updated,
-            Err(code) => {
+            Err((code, stage)) => {
                 metrics.process = process_started.elapsed();
-                return fail_and_emit(&shared, &token, code, metrics).await;
+                return fail_and_emit(&shared, &token, code, stage, metrics).await;
             }
         };
         let pin_offline = token.offline && token.offline_pin.load(Ordering::SeqCst);
@@ -1964,7 +2024,12 @@ async fn run(
         metrics.process = process_started.elapsed();
         return match committed {
             Ok(()) => {
-                metrics.emit(&shared, BodyFetchOutcome::Rebuilt, None);
+                clear_offline_quarantined_for_message(
+                    &shared,
+                    &token.identity.account_id,
+                    &token.identity.message_id,
+                );
+                metrics.emit(&shared, BodyFetchOutcome::Rebuilt, None, None);
                 if !token.offline && !token.prefetch {
                     wake_offline_hook(&shared, &token.identity.account_id);
                 }
@@ -1974,6 +2039,7 @@ async fn run(
                 metrics.emit(
                     &shared,
                     BodyFetchOutcome::Stale,
+                    Some(BodyFetchStage::Store),
                     Some(BodyFailureCode::Stale),
                 );
                 FlightOutcome::Err(error)
@@ -2024,7 +2090,14 @@ async fn run(
     let fetched = match direct {
         Ok(DirectReadPlan::Ews(plan, item)) => {
             if oversize {
-                return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics).await;
+                return fail_and_emit(
+                    &shared,
+                    &token,
+                    BodyFailureCode::TooLarge,
+                    BodyFetchStage::Plan,
+                    metrics,
+                )
+                .await;
             }
             let limit = if token.prefetch {
                 PREFETCH_MAX_BYTES
@@ -2057,7 +2130,14 @@ async fn run(
         }
         Ok(DirectReadPlan::Graph(plan, item)) => {
             if oversize {
-                return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics).await;
+                return fail_and_emit(
+                    &shared,
+                    &token,
+                    BodyFailureCode::TooLarge,
+                    BodyFetchStage::Plan,
+                    metrics,
+                )
+                .await;
             }
             let limit = if token.prefetch {
                 PREFETCH_MAX_BYTES
@@ -2089,13 +2169,26 @@ async fn run(
             result.map(|raw| raw.map(complete_body))
         }
         Err(error) => {
-            return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
+            return fail_and_emit(
+                &shared,
+                &token,
+                plan_failure(error),
+                BodyFetchStage::Plan,
+                metrics,
+            )
+            .await;
         }
         Ok(DirectReadPlan::Imap) => {
             if oversize && token.force_full {
                 if token.preserve_ready_cache {
-                    return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics)
-                        .await;
+                    return fail_and_emit(
+                        &shared,
+                        &token,
+                        BodyFailureCode::TooLarge,
+                        BodyFetchStage::Plan,
+                        metrics,
+                    )
+                    .await;
                 }
                 // An unopened oversize IMAP message cannot be downloaded whole,
                 // but foreground reading can still try BODYSTRUCTURE partial
@@ -2117,6 +2210,7 @@ async fn run(
                         metrics.emit(
                             &shared,
                             BodyFetchOutcome::Failed,
+                            Some(BodyFetchStage::Plan),
                             Some(BodyFailureCode::TooLarge),
                         );
                         FlightOutcome::PreservedFailure(BodyFailureCode::TooLarge)
@@ -2135,7 +2229,14 @@ async fn run(
             let plan = match plan {
                 Ok(plan) => plan,
                 Err(error) => {
-                    return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
+                    return fail_and_emit(
+                        &shared,
+                        &token,
+                        plan_failure(error),
+                        BodyFetchStage::Plan,
+                        metrics,
+                    )
+                    .await;
                 }
             };
             let imap_fetched =
@@ -2161,9 +2262,23 @@ async fn run(
     };
     let body = match fetched {
         Ok(Some(raw)) => raw,
-        Ok(None) => return fail_and_emit(&shared, &token, BodyFailureCode::Stale, metrics).await,
+        Ok(None) => {
+            return fail_and_emit(
+                &shared,
+                &token,
+                BodyFailureCode::Stale,
+                BodyFetchStage::Fetch,
+                metrics,
+            )
+            .await;
+        }
         Err(error) => {
-            return fail_and_emit(&shared, &token, imap_failure(error), metrics).await;
+            let stage = if metrics.transfer.is_zero() {
+                BodyFetchStage::Connect
+            } else {
+                BodyFetchStage::Fetch
+            };
+            return fail_and_emit(&shared, &token, imap_failure(error), stage, metrics).await;
         }
     };
     metrics.bytes_received = body.bytes_received;
@@ -2174,11 +2289,15 @@ async fn run(
     let Ok(prepared) = tokio::task::spawn_blocking(move || {
         let rendered =
             render::render_stored(&raw, &message_id, is_partial).map_err(|error| match error {
-                render::RenderError::TooLarge => BodyFailureCode::TooLarge,
-                _ => BodyFailureCode::Protocol,
+                render::RenderError::TooLarge => {
+                    (BodyFailureCode::TooLarge, BodyFetchStage::Render)
+                }
+                _ => (BodyFailureCode::Parse, BodyFetchStage::Render),
             })?;
-        let blob = blobs.put(&raw).map_err(|_| BodyFailureCode::Storage)?;
-        Ok::<_, BodyFailureCode>((blob, rendered))
+        let blob = blobs
+            .put(&raw)
+            .map_err(|_| (BodyFailureCode::Storage, BodyFetchStage::Store))?;
+        Ok::<_, (BodyFailureCode, BodyFetchStage)>((blob, rendered))
     })
     .await
     else {
@@ -2203,6 +2322,11 @@ async fn run(
             .await
             {
                 Ok(()) => {
+                    clear_offline_quarantined_for_message(
+                        &shared,
+                        &token.identity.account_id,
+                        &token.identity.message_id,
+                    );
                     metrics.process = process_started.elapsed();
                     progress.finish(
                         body.bytes_received,
@@ -2216,6 +2340,7 @@ async fn run(
                             BodyFetchOutcome::Downloaded
                         },
                         None,
+                        None,
                     );
                     if !token.offline && !token.prefetch {
                         wake_offline_hook(&shared, &token.identity.account_id);
@@ -2227,6 +2352,7 @@ async fn run(
                     metrics.emit(
                         &shared,
                         BodyFetchOutcome::Stale,
+                        Some(BodyFetchStage::Store),
                         Some(BodyFailureCode::Stale),
                     );
                     FlightOutcome::Err(error)
@@ -2234,9 +2360,20 @@ async fn run(
                 Err(error) => FlightOutcome::Err(error),
             }
         }
-        Err(code) => {
+        Err((code, stage)) => {
             metrics.process = process_started.elapsed();
-            fail_and_emit(&shared, &token, code, metrics).await
+            fail_and_emit(&shared, &token, code, stage, metrics).await
+        }
+    }
+}
+
+fn clear_offline_quarantined_for_message(shared: &Shared, account_id: &str, message_id: &str) {
+    if let Ok(mut flights) = shared.flights.lock()
+        && let Some(entries) = flights.offline_quarantined.get_mut(account_id)
+    {
+        entries.remove(message_id);
+        if entries.is_empty() {
+            flights.offline_quarantined.remove(account_id);
         }
     }
 }
@@ -2900,6 +3037,7 @@ fn body_failure_error(code: BodyFailureCode) -> AppError {
         BodyFailureCode::Storage => ErrorCode::StorageUnavailable,
         BodyFailureCode::TooLarge
         | BodyFailureCode::Corrupt
+        | BodyFailureCode::Parse
         | BodyFailureCode::Stale
         | BodyFailureCode::Protocol => ErrorCode::BodyFetchFailed,
     };

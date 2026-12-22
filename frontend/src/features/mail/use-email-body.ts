@@ -13,6 +13,7 @@ export function bodyFailureMessage(code: BodyFailureCode): string {
   switch (code) {
     case 'tooLarge': return t('mail:messageTooLarge')
     case 'corrupt': return t('mail:bodyCorrupt')
+    case 'parse': return t('mail:bodyParseFailed')
     case 'stale': return t('mail:messageMovedOrDeleted')
     case 'network': return t('mail:mailConnectionFailed')
     case 'authentication': return t('mail:mailAuthenticationFailed')
@@ -177,7 +178,10 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
     if (flights.current.has(flightKey)) return
     recordBodyAttempt(attempts, flightKey, Date.now())
     flights.current.add(flightKey)
-    mutate({ email: detail.data, identity, key, flight: flightKey })
+    const force = detail.data.summary.bodyState === 'failed'
+      && detail.data.bodyFailure !== null
+      && !isRetryableBodyFailure(detail.data.bodyFailure)
+    mutate({ email: detail.data, identity, key, flight: flightKey, force })
   }, [attempts, detail.data, identity, pending, flightKey, key, mutate])
   const refetch = useCallback(() => {
     if (!detail.data || !identity || pending) return
@@ -350,7 +354,10 @@ export function useConversationCardBody({
     flightAbort.current?.abort()
     const controller = new AbortController()
     flightAbort.current = controller
-    mutate({ email: detail.data, identity, key, flight: flightId, priority, signal: controller.signal })
+    const force = detail.data.summary.bodyState === 'failed'
+      && detail.data.bodyFailure !== null
+      && !isRetryableBodyFailure(detail.data.bodyFailure)
+    mutate({ email: detail.data, identity, key, flight: flightId, priority, signal: controller.signal, force })
   }, [attempts, detail.data, identity, pending, flightId, mutate, key, priority])
 
   const refetch = useCallback(() => {

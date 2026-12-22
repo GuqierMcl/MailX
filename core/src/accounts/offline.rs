@@ -78,6 +78,15 @@ impl AccountService {
         self.storage.offline_verify_window_complete(message_id)
     }
 
+    pub(crate) fn offline_pending_message_size_in(
+        &self,
+        spec: &OfflineFolderSpec,
+        message_id: &str,
+    ) -> Result<Option<u64>, AppError> {
+        self.storage
+            .offline_pending_message_size_in(spec, message_id)
+    }
+
     pub(crate) fn offline_estimate(
         &self,
         folder_id: &str,

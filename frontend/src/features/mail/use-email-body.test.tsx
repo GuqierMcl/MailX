@@ -355,4 +355,22 @@ describe('on-demand body queries', () => {
     expect(canRefetchEmailBody({ ...base, accountId: pop3Account.id }, [pop3Account], [{ ...remoteFolder, accountId: pop3Account.id }])).toBe(false)
     expect(canRefetchEmailBody({ ...base, accountId: localAccount.id }, [localAccount], [{ ...remoteFolder, accountId: localAccount.id }])).toBe(false)
   })
+
+  it('does not auto-retry parse failures on open, and sends force: true on explicit Retry', async () => {
+    const { client, wrapper } = setup()
+    const failedParse: EmailDetail = {
+      ...mail('one', false),
+      summary: { ...mail('one', false).summary, bodyState: 'failed', offlineState: 'headersOnly' },
+      bodyFailure: 'parse',
+    }
+    client.getEmail.mockResolvedValue(failedParse)
+    client.fetchBody.mockResolvedValueOnce(mail('one', true))
+    const { result } = renderHook(() => useEmailBody(client, { id: 'one', accountId: account.id }, [account], { [account.id]: state }), { wrapper })
+    await waitFor(() => expect(result.current.email?.bodyFailure).toBe('parse'))
+    expect(client.fetchBody).not.toHaveBeenCalled()
+
+    await act(async () => { result.current.download() })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('ready'))
+    expect(client.fetchBody).toHaveBeenCalledWith('one', { force: true })
+  })
 })

@@ -1778,3 +1778,116 @@ fn deferred_section_decoder_streams_base64_across_chunk_boundaries() {
     };
     assert!(DeferredSectionDecoder::for_deferred(&text).is_none());
 }
+
+#[test]
+fn unclosed_multipart_alternative_recovers_html_while_preserving_boundaries() {
+    let missing_end = concat!(
+        "From: sender@example.test\r\n",
+        "To: user@example.test\r\n",
+        "Subject: Unclosed\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/alternative; boundary=\"mx-test\"\r\n",
+        "\r\n",
+        "--mx-test\r\n",
+        "Content-Type: text/plain; charset=\"utf-8\"\r\n",
+        "\r\n",
+        "\r\n",
+        "--mx-test\r\n",
+        "Content-Type: text/html; charset=\"utf-8\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n",
+        "\r\n",
+        "PHA+SGVsbG88L3A+\r\n",
+    );
+    let with_end = format!("{missing_end}--mx-test--\r\n");
+    assert_eq!(
+        with_end.as_bytes().strip_prefix(missing_end.as_bytes()),
+        Some(b"--mx-test--\r\n".as_slice())
+    );
+
+    let recovered = render(missing_end.as_bytes(), "owner").unwrap();
+    let baseline = render(with_end.as_bytes(), "owner").unwrap();
+    assert_eq!(recovered.sanitized_html, baseline.sanitized_html);
+    assert!(
+        recovered
+            .sanitized_html
+            .as_deref()
+            .is_some_and(|html| html.contains("Hello")),
+        "{:?}",
+        recovered.sanitized_html
+    );
+    assert_eq!(recovered.plain_text.as_deref(), Some("Hello"));
+
+    // GB2312 HTML without trailing newline or closing boundary also recovers cleanly.
+    let mut gb_msg = Vec::new();
+    gb_msg.extend_from_slice(
+        concat!(
+            "From: admin@qq.example\r\n",
+            "Subject: Birthday\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/alternative; boundary=\"qq-2014\"\r\n",
+            "\r\n",
+            "--qq-2014\r\n",
+            "Content-Type: text/plain; charset=\"gb2312\"\r\n",
+            "\r\n",
+            "\r\n",
+            "--qq-2014\r\n",
+            "Content-Type: text/html; charset=\"gb2312\"\r\n",
+            "\r\n",
+            "<p>",
+        )
+        .as_bytes(),
+    );
+    // "生日快乐" in GB2312: C9 FA C8 D5 BF EC C0 D6
+    gb_msg.extend_from_slice(&[0xC9, 0xFA, 0xC8, 0xD5, 0xBF, 0xEC, 0xC0, 0xD6]);
+    gb_msg.extend_from_slice(b"</p>");
+    let gb_rendered = render(&gb_msg, "owner").unwrap();
+    assert!(
+        gb_rendered
+            .sanitized_html
+            .as_deref()
+            .is_some_and(|html| html.contains("生日快乐")),
+        "{:?}",
+        gb_rendered.sanitized_html
+    );
+
+    // Nested unclosed multipart/mixed -> multipart/alternative recovers both HTML and inline/text.
+    let nested_unclosed = concat!(
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/mixed; boundary=\"outer-b\"\r\n",
+        "\r\n",
+        "--outer-b\r\n",
+        "Content-Type: multipart/alternative; boundary=\"inner-b\"\r\n",
+        "\r\n",
+        "--inner-b\r\n",
+        "Content-Type: text/plain; charset=\"utf-8\"\r\n",
+        "\r\n",
+        "\r\n",
+        "--inner-b\r\n",
+        "Content-Type: text/html; charset=\"utf-8\"\r\n",
+        "\r\n",
+        "<p>Nested Hello</p>",
+    );
+    let nested_rendered = render(nested_unclosed.as_bytes(), "owner").unwrap();
+    assert!(
+        nested_rendered
+            .sanitized_html
+            .as_deref()
+            .is_some_and(|html| html.contains("Nested Hello"))
+    );
+
+    // Partial-download stub rendering (`allow_deferred_stubs = true`) does NOT repair unclosed multiparts.
+    assert_eq!(
+        render_stored(missing_end.as_bytes(), "owner", true).err(),
+        Some(RenderError::Protocol)
+    );
+
+    // A multipart whose opening boundary never appears is still rejected as Protocol.
+    assert_eq!(
+        render(
+            &email("multipart/mixed; boundary=absent", "not a boundary"),
+            "owner"
+        )
+        .err(),
+        Some(RenderError::Protocol)
+    );
+}

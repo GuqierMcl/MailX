@@ -53,6 +53,16 @@ pub enum BodyFetchOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum BodyFetchStage {
+    Plan,
+    Connect,
+    Fetch,
+    Render,
+    Store,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiagnosticBackend {
     Imap,
     Exchange,
@@ -334,9 +344,12 @@ pub enum DiagnosticEvent {
     /// On-demand or background message body fetch / rebuild metrics. No message text or ids.
     BodyFetch {
         account: u64,
+        message: u64,
         backend: DiagnosticBackend,
         mode: BodyFetchMode,
         outcome: BodyFetchOutcome,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stage: Option<BodyFetchStage>,
         elapsed_ms: u64,
         queue_wait_ms: u64,
         connect_ms: u64,
@@ -515,9 +528,11 @@ mod tests {
         assert_eq!(
             serde_json::to_value(DiagnosticEvent::BodyFetch {
                 account: 42,
+                message: 99,
                 backend: DiagnosticBackend::Imap,
                 mode: BodyFetchMode::Foreground,
                 outcome: BodyFetchOutcome::Downloaded,
+                stage: None,
                 elapsed_ms: 100,
                 queue_wait_ms: 10,
                 connect_ms: 30,
@@ -532,6 +547,7 @@ mod tests {
             serde_json::json!({
                 "event": "body_fetch",
                 "account": 42,
+                "message": 99,
                 "backend": "imap",
                 "mode": "foreground",
                 "outcome": "downloaded",
@@ -544,6 +560,44 @@ mod tests {
                 "session_reused": false,
                 "attempts": 1,
                 "failure": null,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::BodyFetch {
+                account: 42,
+                message: 99,
+                backend: DiagnosticBackend::Imap,
+                mode: BodyFetchMode::Offline,
+                outcome: BodyFetchOutcome::Failed,
+                stage: Some(BodyFetchStage::Render),
+                elapsed_ms: 50,
+                queue_wait_ms: 0,
+                connect_ms: 10,
+                transfer_ms: 30,
+                process_ms: 10,
+                bytes_received: 4134,
+                session_reused: true,
+                attempts: 1,
+                failure: Some(crate::mail::BodyFailureCode::Parse),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "body_fetch",
+                "account": 42,
+                "message": 99,
+                "backend": "imap",
+                "mode": "offline",
+                "outcome": "failed",
+                "stage": "render",
+                "elapsed_ms": 50,
+                "queue_wait_ms": 0,
+                "connect_ms": 10,
+                "transfer_ms": 30,
+                "process_ms": 10,
+                "bytes_received": 4134,
+                "session_reused": true,
+                "attempts": 1,
+                "failure": "parse",
             })
         );
         assert_eq!(

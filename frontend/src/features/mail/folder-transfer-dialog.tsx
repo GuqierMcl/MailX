@@ -30,9 +30,13 @@ function formatSkipReasons(count: number, reasons?: OfflineFailureCount[] | null
       ? t('mail:folderOfflineFailureTooLarge')
       : entry.code === 'corrupt'
         ? t('mail:folderOfflineFailureCorrupt')
-        : entry.code === 'stale'
-          ? t('mail:folderOfflineFailureStale')
-          : entry.code
+        : entry.code === 'parse'
+          ? t('mail:folderOfflineFailureParse')
+          : entry.code === 'protocol'
+            ? t('mail:folderOfflineFailureProtocol')
+            : entry.code === 'stale'
+              ? t('mail:folderOfflineFailureStale')
+              : entry.code
     return t('mail:folderOfflineFailureReason', { label, count: entry.count })
   }).join(t('mail:folderOfflineFailureJoiner'))
   return t('mail:folderTransferSkippedWithReasons', { count, reasons: formatted })

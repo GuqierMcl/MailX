@@ -108,6 +108,26 @@ describe('body failure guidance', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/已损坏或丢失/)
     expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
   })
+
+  it('explains parse failure distinctly from connection errors and allows manual retry on remote-linked mail', async () => {
+    const account = exampleAccount()
+    const email: EmailDetail = {
+      summary: {
+        senderGroup: null,
+        id: 'parse-mail', accountId: account.id, folderId: 'inbox', subject: 'Malformed MIME',
+        from: { name: null, address: 'synthetic@example.com' }, receivedAt: '2026-10-28T00:00:00Z',
+        isRead: false, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, hasAttachment: false, bodyState: 'failed', previewState: 'failed', offlineState: 'headersOnly', preview: '',
+      },
+      to: [], cc: [], replyTo: [], attachments: [], receivedAs: null, body: null, bodyFailure: 'parse',
+    }
+    const onDownload = vi.fn()
+    render(<TooltipProvider><EmailView client={testClient([account])} email={email} providerId={null} loading={false} error={null} downloading={false}
+      onDownload={onDownload} onFlag={vi.fn()} onClose={vi.fn()} onRespond={vi.fn()} /></TooltipProvider>)
+    expect(screen.getByRole('alert')).toHaveTextContent(/格式异常，无法解析正文/)
+    expect(onDownload).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(onDownload).toHaveBeenCalledOnce()
+  })
 })
 
 describe('local-only sent copy', () => {
