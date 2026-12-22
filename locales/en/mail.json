@@ -991,6 +991,7 @@
   "openDecryptedPlaintextHint": "Opening \"{{name}}\" with the system default app writes a temporary plaintext copy in MailX's data folder. It is automatically removed after 24 hours.",
   "openDecryptedConfirm": "Open copy",
   "imagePreviewTitle": "Image preview",
+  "imageOverview": "Image overview",
   "closeImagePreview": "Close image preview",
   "loadingImage": "Loading image",
   "imageLoadFailed": "Unable to preview this image",
