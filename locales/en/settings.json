@@ -904,9 +904,10 @@
   "nowAmbientStatic": "Static only",
   "nowAmbientOff": "Off",
   "nowAmbientScene": "Scene style",
-  "nowAmbientSceneDescription": "Choose between classic fine-line scenes (automatically following the time of day) and minimalist seasonal illustrations.",
+  "nowAmbientSceneDescription": "Choose between classic fine-line scenes (automatically following the time of day), minimalist seasonal illustrations, and soft time-of-day color gradients.",
   "nowAmbientGroupClassic": "Classic",
   "nowAmbientGroupSeasonal": "Seasonal",
+  "nowAmbientGroupGlow": "Gradient",
   "nowAmbientSceneAutoBadge": "Auto",
   "nowAmbientSceneSeasonalBadge": "Seasonal",
   "nowAmbientScenes": {
@@ -920,7 +921,13 @@
     "summer": "Summer lotus",
     "autumn": "Autumn gold",
     "winter": "Winter plum",
-    "minimal": "Minimal sky"
+    "minimal": "Minimal sky",
+    "glow": "Dynamic glow",
+    "glowDawn": "Dawn rose",
+    "glowMorning": "Morning sky",
+    "glowAfternoon": "Afternoon amber",
+    "glowDusk": "Evening dusk",
+    "glowNight": "Midnight indigo"
   },
   "nowAmbientHolidays": {
     "springFestivalEve": "Lunar New Year's Eve",
