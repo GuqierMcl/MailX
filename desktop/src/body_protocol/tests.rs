@@ -1437,7 +1437,25 @@ async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css()
     let plain_body_start = plain_html.find("<body>").expect("body start");
     assert!(plain_script_pos < plain_head_end && plain_head_end < plain_body_start);
     assert!(!plain_html.contains(AUTOSIZE_SCRIPT));
+    assert!(!plain_html.contains(BODY_THEME_SCRIPT));
     assert!(!plain_html[plain_body_start..].contains("<script"));
+
+    let dark_url = format!("{plain_url}&scheme=dark");
+    let (dark_resp, _) = protocol
+        .serve(&core, request(Method::GET, &dark_url), APP_ORIGIN)
+        .await;
+    assert_eq!(dark_resp.status(), StatusCode::OK);
+    let dark_csp = dark_resp.headers()["Content-Security-Policy"]
+        .to_str()
+        .unwrap();
+    assert!(dark_csp.contains(&format!(
+        "sandbox allow-scripts; script-src {} {expected_link_hash};",
+        body_theme_script_hash()
+    )));
+    let dark_html = String::from_utf8(dark_resp.into_body()).unwrap();
+    let (dark_head, _) = dark_html.split_once("</head>").unwrap();
+    assert!(dark_head.contains(&format!("<script>{BODY_THEME_SCRIPT}</script>")));
+    assert!(dark_head.contains(DARK_CSS));
 
     // Legacy numbered-links mode keeps non-autosize documents strictly zero-script.
     let numbered = BodyProtocol::new(true);
