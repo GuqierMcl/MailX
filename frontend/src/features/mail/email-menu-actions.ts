@@ -60,6 +60,8 @@ export type EmailMenuCallbacks = {
   /** Turns grouping of the sender's mail on or off. */
   onAggregate?: (email: EmailSummary, aggregate: boolean) => void
   /** Edits the local custom display name of an aggregated sender group row. */
+  onGroupMode?: (email: EmailSummary, bySubject: boolean) => void
+  onSubjectAction?: (email: EmailSummary, action: 'read' | 'archive') => void
   onRenameAggregation?: (email: EmailSummary) => void
   /** Whether the sender's mail is already grouped. */
   isAggregated?: (email: EmailSummary) => boolean
@@ -84,7 +86,7 @@ export type EmailMenuCallbacks = {
   onMarkCategoryRead?: (category: 'notifications' | 'newsletters', unreadCount: number) => void
   onArchiveCategory?: (category: 'notifications' | 'newsletters') => void
   /** The sender whose contact view is on screen, if any; "view" is not offered for it again. */
-  viewingContact?: string | { address: string; senderName?: string | null } | null
+  viewingContact?: string | { address: string; senderName?: string | null; subject?: string | null } | null
   /** Local tags catalog for right-click tagging submenu. */
   tags?: MailTag[]
   /** Attaches or removes one local tag on the message. */
@@ -97,8 +99,9 @@ export type EmailMenuCallbacks = {
 export type MoveMenu = Pick<EmailMenuCallbacks, 'onMove' | 'canMove' | 'onMoveToInbox' | 'canMoveToInbox' | 'onSaveToLocal' | 'canSaveToLocal' | 'onExportLocal' | 'canExportLocal'>
 
 export type EmailMenuAction = {
-  kind: 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
+  kind: 'groupMode' | 'subjectRead' | 'subjectArchive' | 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
   label:
+    | 'mail:subjectGroupRead' | 'mail:subjectGroupArchive' | 'mail:switchToSenderGrouping' | 'mail:switchToSubjectGrouping'
     | 'mail:openMessage' | 'mail:reply' | 'mail:replyAll' | 'mail:forward' | 'mail:editAsNew'
     | 'mail:markRead' | 'mail:markUnread' | 'mail:star' | 'mail:unstar'
     | 'mail:archive' | 'mail:unarchive' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:saveToLocal' | 'mail:exportEml' | 'mail:delete' | 'mail:removeLocalCopy'
@@ -146,6 +149,14 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
   }
   if (hasContact && email.senderGroup && onRenameAggregation) {
     contact.push({ kind: 'renameAggregation', label: 'mail:renameAggregatedContact', icon: PencilEdit02Icon, run: () => onRenameAggregation(email) })
+  }
+  const subject = email.senderGroup?.subject || (sameViewedContact && typeof viewingContact === 'object' && viewingContact?.subject)
+  if (subject && available.onSubjectAction) {
+    contact.push({ kind: 'subjectRead', label: 'mail:subjectGroupRead', icon: MailOpen01Icon, run: () => available.onSubjectAction?.(email, 'read') })
+    contact.push({ kind: 'subjectArchive', label: 'mail:subjectGroupArchive', icon: Archive02Icon, run: () => available.onSubjectAction?.(email, 'archive') })
+  }
+  if (hasContact && available.onGroupMode && (email.senderGroup || (sameViewedContact && isAggregated?.(email)))) {
+    contact.push({ kind: 'groupMode', label: subject ? 'mail:switchToSenderGrouping' : 'mail:switchToSubjectGrouping', icon: UserMultiple02Icon, run: () => available.onGroupMode?.(email, !subject) })
   }
   if (hasContact && onAggregate) {
     contact.push(isAggregated?.(email)

@@ -45,6 +45,7 @@ function setup(
       current = current.filter((item) => item.address !== key)
       current = [...current, rule(key, null, {
         customName: options?.customName?.trim() || undefined,
+        groupBySubject: options?.groupBySubject,
         displayName: options?.customName?.trim() || key,
         messageCount: 0,
         latestReceivedAt: null,
@@ -175,7 +176,7 @@ describe('contacts settings page', () => {
     setup([rule('wang@example.com', '王芳', { messageCount: 12 }), rule('news@example.com', null, { messageCount: 3, latestReceivedAt: null })])
     await userEvent.click(await screen.findByRole('tab', { name: /邮件聚合/ }))
     const group = await screen.findByRole('group', { name: '邮件聚合' })
-    expect(within(group).getByText(/收成一行/)).toBeInTheDocument()
+    expect(within(group).getByText(/按发件人或主题聚合/)).toBeInTheDocument()
     const items = screen.getAllByRole('listitem')
     expect(items).toHaveLength(2)
     expect(within(items[0]).getByText('王芳')).toBeInTheDocument()
@@ -194,6 +195,18 @@ describe('contacts settings page', () => {
     expect(screen.getByText('李雷')).toBeInTheDocument()
     expect(invalidate).toHaveBeenCalledWith({ queryKey: contactKeys.aggregations() })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.emailLists() })
+  })
+
+  it('changes the grouping mode while retaining the rule name', async () => {
+    const { client } = setup([rule('wang@example.com', '王芳', { customName: '好友', groupBySubject: true })])
+    await userEvent.click(await screen.findByRole('tab', { name: /邮件聚合/ }))
+    const mode = await screen.findByRole('combobox', { name: '好友 的聚合粒度' })
+    expect(mode).toHaveTextContent('同发件人下按主题分别聚合')
+    await userEvent.click(mode)
+    await userEvent.click(await screen.findByRole('option', { name: '按发件人合并为一行' }))
+    await waitFor(() => expect(client.setContactAggregation).toHaveBeenCalledWith('wang@example.com', true, {
+      customName: '好友', groupBySubject: false,
+    }))
   })
 
   it('says so when stopping fails and keeps the contact', async () => {
@@ -341,7 +354,7 @@ describe('contacts settings page', () => {
     await userEvent.type(within(confirmDialog).getByLabelText('聚合显示名称（可选）'), 'GitHub 全部')
     await userEvent.click(within(confirmDialog).getByRole('button', { name: '确认聚合' }))
     await waitFor(() =>
-      expect(client.setContactAggregation).toHaveBeenCalledWith('notifications@github.com', true, { customName: 'GitHub 全部' }),
+      expect(client.setContactAggregation).toHaveBeenCalledWith('notifications@github.com', true, { customName: 'GitHub 全部', groupBySubject: false }),
     )
   })
 })

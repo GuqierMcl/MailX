@@ -239,7 +239,9 @@ describe('grouping a contact from the menu', () => {
     const listed = client.listContactAggregations.mock.calls.length
     const menu = await openMenu('主题 b1')
     await userEvent.click(within(menu).getByRole('menuitem', { name: '聚合此联系人的邮件' }))
-    expect(client.setContactAggregation).toHaveBeenCalledWith('bob@example.com', true)
+    const dialog = await screen.findByRole('dialog', { name: '聚合此邮箱地址的全部邮件' })
+    await userEvent.click(within(dialog).getByRole('button', { name: '确认聚合' }))
+    expect(client.setContactAggregation).toHaveBeenCalledWith('bob@example.com', true, { groupBySubject: false })
     await screen.findByText('已聚合 Bob 的邮件')
     await waitFor(() => expect(client.listContactAggregations.mock.calls.length).toBeGreaterThan(listed))
     const lists = client.listEmails.mock.calls.length
@@ -265,6 +267,8 @@ describe('grouping a contact from the menu', () => {
     client.setContactAggregation.mockRejectedValueOnce(new Error('boom'))
     const menu = await openMenu('主题 b1')
     await userEvent.click(within(menu).getByRole('menuitem', { name: '聚合此联系人的邮件' }))
+    const dialog = await screen.findByRole('dialog', { name: '聚合此邮箱地址的全部邮件' })
+    await userEvent.click(within(dialog).getByRole('button', { name: '确认聚合' }))
     expect((await screen.findAllByText('无法聚合此联系人的邮件')).length).toBeGreaterThan(0)
   })
 
@@ -295,14 +299,16 @@ describe('grouping a contact from the menu', () => {
     await userEvent.click(within(menu1).getByRole('menuitem', { name: '聚合此联系人的邮件' }))
     const dialog1 = await screen.findByRole('dialog', { name: '选择聚合范围' })
     expect(within(dialog1).getByRole('radio', { name: /仅聚合「Alice」/ })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(within(dialog1).getByRole('combobox', { name: '聚合粒度' }))
+    await userEvent.click(await screen.findByRole('option', { name: '同发件人下按主题分别聚合' }))
     await userEvent.click(within(dialog1).getByRole('button', { name: '确认聚合' }))
     await waitFor(() =>
-      expect(client.setContactAggregation).toHaveBeenCalledWith('notifications@github.com', true, { senderName: 'Alice' }),
+      expect(client.setContactAggregation).toHaveBeenCalledWith('notifications@github.com', true, { senderName: 'Alice', groupBySubject: true }),
     )
 
     // 2. Switching to whole-address with custom name replaces existing sub-rules and undo restores them.
     client.setContactAggregation.mockResolvedValueOnce([
-      { address: 'notifications@github.com', senderName: 'Alice', customName: 'Alice GH' },
+      { address: 'notifications@github.com', senderName: 'Alice', customName: 'Alice GH', groupBySubject: true },
     ])
     const menu2 = await openMenu('Issue comment from Bob')
     await userEvent.click(within(menu2).getByRole('menuitem', { name: '聚合此联系人的邮件' }))
@@ -311,7 +317,7 @@ describe('grouping a contact from the menu', () => {
     await userEvent.type(within(dialog2).getByLabelText('聚合显示名称（可选）'), 'GitHub')
     await userEvent.click(within(dialog2).getByRole('button', { name: '确认聚合' }))
     await waitFor(() =>
-      expect(client.setContactAggregation).toHaveBeenLastCalledWith('notifications@github.com', true, { customName: 'GitHub' }),
+      expect(client.setContactAggregation).toHaveBeenLastCalledWith('notifications@github.com', true, { customName: 'GitHub', groupBySubject: false }),
     )
     const githubNotice = (await screen.findByText('已聚合 GitHub 的邮件')).closest('[data-slot="toast"]') as HTMLElement
     await userEvent.click(within(githubNotice).getByRole('button', { name: '撤销' }))
@@ -319,6 +325,7 @@ describe('grouping a contact from the menu', () => {
       expect(client.setContactAggregation).toHaveBeenLastCalledWith('notifications@github.com', true, {
         senderName: 'Alice',
         customName: 'Alice GH',
+        groupBySubject: true,
       }),
     )
 

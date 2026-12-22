@@ -528,7 +528,7 @@
   "contactsRemovePriorityLabel": "Remove priority from {{name}}",
   "contactsGroupFailed": "Could not group sender",
   "contactsGroupedTitle": "Grouped mail",
-  "contactsGroupedDescription": "Mail from these contacts shows as one row in your inbox. Open it to see everything. Right-click a message to add someone.",
+  "contactsGroupedDescription": "Mail from these contacts is grouped by sender or subject in your inbox. Open a group to see its messages. Right-click a message to add someone.",
   "contactsEmptyTitle": "No grouped contacts yet",
   "contactsLoadFailed": "Couldn’t load grouped contacts",
   "contactsMessageSummary_one": "{{count}} message · latest {{date}}",

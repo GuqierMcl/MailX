@@ -602,7 +602,7 @@ export interface MailxClient {
   setContactAggregation(
     address: string,
     aggregated: boolean,
-    options?: { senderName?: string | null; customName?: string | null },
+    options?: { senderName?: string | null; customName?: string | null; groupBySubject?: boolean },
   ): Promise<SavedContactAggregation[]>
   /** Updates or clears the local custom display name of an existing aggregation rule. */
   renameContactAggregation(

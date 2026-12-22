@@ -59,6 +59,7 @@ import { AttachmentContextMenu } from '@/features/mail/attachment-context-menu'
 import { AttachmentOpenDialog, type PendingAttachmentOpen } from '@/features/mail/attachment-open-dialog'
 import { emailQuery, formatListTime, formatSize } from '@/features/mail/format'
 import { ImageLightbox, type LightboxImageItem } from '@/features/mail/image-lightbox'
+import { GroupingModeSelect } from '@/features/mail/contact-aggregation-dialog'
 import { useSenderRules } from '@/features/mail/use-sender-rules'
 import { useOpenPgpState } from '@/features/settings/openpgp-queries'
 import { useSettings, useUpdateNotifications } from '@/features/settings/settings-queries'
@@ -534,10 +535,11 @@ function InteractiveRulesSection({
         showInMainList: senderRules.isShownInMainList(primaryAddress),
       }
     : null
-  const isGrouped = useMemo(
-    () => (aggregations.data ?? []).some((rule) => !rule.senderName && rule.address.toLowerCase() === primaryAddress),
+  const groupRule = useMemo(
+    () => (aggregations.data ?? []).find((rule) => !rule.senderName && rule.address.toLowerCase() === primaryAddress),
     [aggregations.data, primaryAddress],
   )
+  const isGrouped = Boolean(groupRule)
   const mutedSenders = useMemo(
     () => settings.data?.settings.notifications.mutedSenders ?? [],
     [settings.data?.settings.notifications.mutedSenders],
@@ -553,7 +555,13 @@ function InteractiveRulesSection({
   }, [openPgp.data, addressSet])
 
   const groupMutation = useMutation({
-    mutationFn: (aggregated: boolean) => client.setContactAggregation(primaryAddress, aggregated),
+    mutationFn: ({ aggregated, groupBySubject }: { aggregated: boolean; groupBySubject?: boolean }) =>
+      groupBySubject === undefined
+        ? client.setContactAggregation(primaryAddress, aggregated)
+        : client.setContactAggregation(primaryAddress, aggregated, {
+            ...(groupRule?.customName ? { customName: groupRule.customName } : {}),
+            groupBySubject,
+          }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: contactKeys.aggregations() })
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
@@ -615,9 +623,17 @@ function InteractiveRulesSection({
             checked={isGrouped}
             disabled={groupMutation.isPending}
             aria-label={t('contacts:rulesAggregateLabel')}
-            onCheckedChange={(checked) => groupMutation.mutate(checked)}
+            onCheckedChange={(checked) => groupMutation.mutate({ aggregated: checked })}
           />
         </label>
+
+        {isGrouped && (
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-background/70 px-3 py-2 text-xs">
+            <span className="font-medium">{t('mail:groupModeLabel')}</span>
+            <GroupingModeSelect value={Boolean(groupRule?.groupBySubject)} disabled={groupMutation.isPending}
+              onChange={(groupBySubject) => groupMutation.mutate({ aggregated: true, groupBySubject })} />
+          </div>
+        )}
 
         {categoryInfo && (
           <div className="flex items-center justify-between gap-2 rounded-xl bg-background/70 px-3 py-2 text-xs">

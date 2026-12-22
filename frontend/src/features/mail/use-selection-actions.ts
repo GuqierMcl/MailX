@@ -133,7 +133,7 @@ export function useSelectionActions({
       if (selectingRef.current || busy) return
       selectingRef.current = true
       void selection
-        .selectUnread(() => client.selectEmails({ ...listQuery, unread: true, keepIds: [], limit: null, cursor: null }))
+        .selectUnread(() => client.selectEmails({ ...listQuery, unread: true, ...(listQuery.groupSenders ? { selectUnreadOnly: true } : {}), keepIds: [], limit: null, cursor: null }))
         .then((selectedCount) => {
           if (selectedCount === 0) toast.info(t('mail:noUnreadToSelect'))
         })

@@ -13,6 +13,7 @@ import {
 export const MAX_NAVIGATION_HISTORY = 30
 
 export type NavigationContact = {
+  subject?: string | null
   address: string
   senderName: string | null
   name: string | null
@@ -61,7 +62,8 @@ export function sameMailbox(a: Mailbox, b: Mailbox): boolean {
 export function sameContact(a: NavigationContact | null, b: NavigationContact | null): boolean {
   if (a === null && b === null) return true
   if (a === null || b === null) return false
-  return a.address.toLowerCase() === b.address.toLowerCase()
+  return (a.subject ?? null) === (b.subject ?? null)
+    && a.address.toLowerCase() === b.address.toLowerCase()
     && (a.senderName ?? '').toLowerCase() === (b.senderName ?? '').toLowerCase()
     && (a.accountId ?? null) === (b.accountId ?? null)
 }
@@ -163,7 +165,7 @@ export function createNavigationHistoryController(): NavigationHistoryController
     get forward() { return forward },
 
     noteScroll(scrollTop: number) {
-      if (current && current.contact === null) {
+      if (current && (!current.contact || current.contact.subject)) {
         current = { ...current, listScrollTop: scrollTop }
       }
     },
@@ -231,7 +233,7 @@ export function createNavigationHistoryController(): NavigationHistoryController
       if (samePlace(previous, next)) {
         current = {
           ...next,
-          listScrollTop: next.contact === null ? previous.listScrollTop : next.listScrollTop,
+          listScrollTop: !next.contact || next.contact.subject ? previous.listScrollTop : next.listScrollTop,
         }
         suppressedEmailIds.clear()
         suppressedAccountIds.clear()

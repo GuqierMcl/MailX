@@ -322,6 +322,7 @@ describe('selecting messages in the list', () => {
     expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({
       folderRole: 'inbox',
       unread: true,
+      selectUnreadOnly: true,
       keepIds: [],
       limit: null,
       cursor: null,

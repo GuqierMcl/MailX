@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emailQuery } from '@/features/mail/format'
 import { MailxClientError } from './mailx-client'
-import { createMockClient } from './mock-client'
+import { createMockClient, type Seed } from './mock-client'
+import { SHOWCASE_DATASET } from './mock-showcase'
 import type { AssistantEvent, ConnectionInput } from '@/generated/accounts'
 
 // Browser-preview mock client contract smoke suite.
@@ -251,6 +252,66 @@ describe('mock mail list, flags, archive, batch selection and overview', () => {
     const overview = await client.getMailOverview({ since: new Date(Date.now() - 6 * 3_600_000).toISOString() })
     expect(overview.newMail.total).toBeGreaterThan(0)
     expect(overview.verificationCodes.map((row) => row.code)).toEqual(['482913'])
+  })
+
+  it('subdivides only matching contact rules by exact subject and preserves selection and undo', async () => {
+    const [account, otherAccount] = SHOWCASE_DATASET.accounts.map((a) => a.id)
+    const address = 'notice@example.com'
+    const make = (subject: string, hoursAgo: number, name = 'Alpha', accountId = account, read = false, from = address): Seed => ({
+      account: accountId, from: { name, address: from }, subject, text: 'fixture', hoursAgo, read,
+    })
+    const fixtures = [
+      make(' Report ', 1), make('Report', 2, 'Alpha', otherAccount, true),
+      make('Report', 3, 'Beta'), make('Report', 4, 'Beta'),
+      make('Report', 5, 'Other', account, false, 'other@example.com'),
+      make('report', 6), make('Re: Report', 7), make('', 8), make('  ', 9),
+      make('bad\nsubject', 10), make('bad\nsubject', 11),
+    ]
+    const original = SHOWCASE_DATASET.seeds.splice(0, SHOWCASE_DATASET.seeds.length, ...fixtures)
+    let client: ReturnType<typeof createMockClient>
+    try { client = createMockClient({ seed: 'showcase' }) } finally { SHOWCASE_DATASET.seeds.splice(0, SHOWCASE_DATASET.seeds.length, ...original) }
+    const inbox = emailQuery({ folderRole: 'inbox', groupSenders: true, limit: 200 })
+    await client.setContactAggregation(address, true, { senderName: 'Alpha', groupBySubject: true })
+    await client.setContactAggregation(address, true, { senderName: 'Beta', groupBySubject: true })
+    const grouped = (await client.listEmails(inbox)).items
+    expect(grouped.map((item) => item.id)).toEqual(['mock-email-1', 'mock-email-3', 'mock-email-5', 'mock-email-6', 'mock-email-7', 'mock-email-8', 'mock-email-9', 'mock-email-10', 'mock-email-11'])
+    expect(grouped[0].senderGroup).toMatchObject({ address, senderName: 'Alpha', subject: 'Report', total: 2, unread: 1 })
+    expect(grouped[1].senderGroup).toMatchObject({ address, senderName: 'Beta', subject: 'Report', total: 2, unread: 2 })
+    expect(grouped.slice(2).every((item) => !item.senderGroup)).toBe(true)
+    const paged: string[] = []
+    let cursor: string | null = null
+    do {
+      const page = await client.listEmails({ ...inbox, limit: 2, cursor })
+      paged.push(...page.items.map((item) => item.id))
+      cursor = page.nextCursor
+    } while (cursor)
+    expect(paged).toEqual(grouped.map((item) => item.id))
+    expect((await client.selectEmails(inbox)).items.map((item) => item.id)).toEqual(grouped.slice(2).map((item) => item.id))
+    expect((await client.selectEmails({ ...inbox, unread: true, selectUnreadOnly: true })).items.map((item) => item.id)).toEqual(grouped.slice(2).map((item) => item.id))
+    // An actual unread view groups within its own filter: Alpha's one unread message is selectable.
+    expect((await client.selectEmails({ ...inbox, unread: true })).items.map((item) => item.id)).toContain('mock-email-1')
+    expect((await client.listEmails({ ...inbox, accountIds: [account] })).items.find((item) => item.id === 'mock-email-1')?.senderGroup).toBeNull()
+    const expanded = emailQuery({ folderRole: 'inbox', fromAddress: address, fromSenderName: 'alpha', exactSubject: ' Report ', groupSenders: true })
+    expect((await client.listEmails(expanded)).items.map((item) => item.id)).toEqual(['mock-email-1', 'mock-email-2'])
+    expect((await client.selectEmails(expanded)).items).toHaveLength(2)
+    expect((await client.listEmails({ ...inbox, text: 'fixture' })).items).toHaveLength(11)
+    for (const exactSubject of ['', '  ', 'x\ny', 'x'.repeat(999)]) {
+      await expect(client.listEmails({ ...expanded, exactSubject })).rejects.toMatchObject({ failure: { code: 'validation', field: 'exactSubject' } })
+    }
+    await expect(client.listEmails({ ...expanded, fromAddress: null })).rejects.toMatchObject({ failure: { code: 'validation' } })
+
+    const previous = await client.setContactAggregation(address, false, { senderName: 'Alpha' })
+    expect(previous).toEqual([{ address, senderName: 'Alpha', groupBySubject: true }])
+    await client.setContactAggregation(address, true, previous[0])
+    expect((await client.listContactAggregations()).find((rule) => rule.senderName === 'Alpha')).toMatchObject({ groupBySubject: true })
+    await client.setContactAggregation(address, true, { senderName: 'Alpha', customName: 'Alerts' })
+    expect((await client.listContactAggregations()).find((rule) => rule.senderName === 'Alpha')).toMatchObject({ groupBySubject: true, customName: 'Alerts' })
+    await client.setContactAggregation(address, true, { senderName: 'Alpha', groupBySubject: false })
+    expect((await client.listEmails(inbox)).items.find((item) => item.senderGroup?.senderName === 'Alpha')?.senderGroup).toMatchObject({ total: 8 })
+    const beforeEnable = await client.setContactAggregation(address, true, { senderName: 'Alpha', groupBySubject: true })
+    expect(beforeEnable).toEqual([{ address, senderName: 'Alpha', customName: 'Alerts', groupBySubject: false }])
+    await client.setContactAggregation(address, true, beforeEnable[0])
+    expect((await client.listContactAggregations()).find((rule) => rule.senderName === 'Alpha')?.groupBySubject).toBe(false)
   })
 
   it('loads showcase seed with fictitious demo domains, resolvable assistant cards and default dataset unchanged', async () => {

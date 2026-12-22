@@ -194,25 +194,32 @@ impl Storage {
         sender_name: Option<(&str, &str)>,
         aggregated: bool,
         custom_name: Option<&str>,
+        group_by_subject: Option<bool>,
     ) -> Result<Vec<SavedContactAggregation>, AppError> {
         let tx = self.db.transaction()?;
-        let existing: Vec<(String, Option<String>, Option<String>)> = {
+        type RuleRow = (String, Option<String>, Option<String>, bool);
+        let existing: Vec<RuleRow> = {
             let mut stmt = tx.prepare(
-                "SELECT sender_name_key, sender_name, custom_name
+                "SELECT sender_name_key, sender_name, custom_name, group_by_subject
                  FROM contact_aggregations
                  WHERE address = ?1
                  ORDER BY sender_name_key ASC",
             )?;
-            stmt.query_map([address], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?
+            stmt.query_map([address], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
         };
-        let to_saved = |rows: Vec<(String, Option<String>, Option<String>)>| {
+        let to_saved = |rows: Vec<RuleRow>| {
             rows.into_iter()
-                .map(|(_, sender_name, custom_name)| SavedContactAggregation {
-                    address: address.to_owned(),
-                    sender_name,
-                    custom_name,
-                })
+                .map(
+                    |(_, sender_name, custom_name, group_by_subject)| SavedContactAggregation {
+                        address: address.to_owned(),
+                        sender_name,
+                        custom_name,
+                        group_by_subject,
+                    },
+                )
                 .collect::<Vec<_>>()
         };
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -224,30 +231,32 @@ impl Storage {
                         [address],
                     )?;
                     tx.execute(
-                        "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
-                         VALUES (?1, '', NULL, ?2, ?3)
+                        "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at, group_by_subject)
+                         VALUES (?1, '', NULL, ?2, ?3, COALESCE(?4, 0))
                          ON CONFLICT(address, sender_name_key) DO UPDATE SET
-                            custom_name = COALESCE(excluded.custom_name, contact_aggregations.custom_name)",
-                        params![address, custom_name, now],
+                            custom_name = COALESCE(excluded.custom_name, contact_aggregations.custom_name),
+                            group_by_subject = COALESCE(?4, contact_aggregations.group_by_subject)",
+                        params![address, custom_name, now, group_by_subject],
                     )?;
                     to_saved(existing)
                 }
                 Some((display_sn, sn_key)) => {
                     let affected: Vec<_> = existing
                         .into_iter()
-                        .filter(|(key, _, _)| key.is_empty() || key == sn_key)
+                        .filter(|(key, _, _, _)| key.is_empty() || key == sn_key)
                         .collect();
                     tx.execute(
                         "DELETE FROM contact_aggregations WHERE address = ?1 AND sender_name_key = ''",
                         [address],
                     )?;
                     tx.execute(
-                        "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)
+                        "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at, group_by_subject)
+                         VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0))
                          ON CONFLICT(address, sender_name_key) DO UPDATE SET
                             sender_name = excluded.sender_name,
-                            custom_name = COALESCE(excluded.custom_name, contact_aggregations.custom_name)",
-                        params![address, sn_key, display_sn, custom_name, now],
+                            custom_name = COALESCE(excluded.custom_name, contact_aggregations.custom_name),
+                            group_by_subject = COALESCE(?6, contact_aggregations.group_by_subject)",
+                        params![address, sn_key, display_sn, custom_name, now, group_by_subject],
                     )?;
                     to_saved(affected)
                 }
@@ -256,7 +265,7 @@ impl Storage {
             let target_key = sender_name.map(|(_, key)| key).unwrap_or("");
             let affected: Vec<_> = existing
                 .into_iter()
-                .filter(|(key, _, _)| key == target_key)
+                .filter(|(key, _, _, _)| key == target_key)
                 .collect();
             tx.execute(
                 "DELETE FROM contact_aggregations WHERE address = ?1 AND sender_name_key = ?2",
@@ -397,7 +406,7 @@ impl Storage {
                 (SELECT m.from_name {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}
                     ORDER BY m.received_at DESC, m.id DESC LIMIT 1),
                 (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}),
-                {multi_sender_sql}
+                {multi_sender_sql}, r.group_by_subject
              FROM contact_aggregations r"
         );
         let mut statement = self.db.prepare(&sql)?;
@@ -412,6 +421,7 @@ impl Storage {
                 let raw_name: Option<String> = row.get(6)?;
                 let latest_received_at: Option<String> = row.get(7)?;
                 let multi_sender_address: bool = row.get(8)?;
+                let group_by_subject: bool = row.get(9)?;
                 let newest_name = raw_name
                     .map(|name| name.trim().to_owned())
                     .filter(|name| !name.is_empty());
@@ -434,6 +444,7 @@ impl Storage {
                     custom_name,
                     display_name: Some(display_name),
                     multi_sender_address,
+                    group_by_subject,
                     message_count: u32::try_from(count).unwrap_or(u32::MAX),
                     latest_received_at,
                     created_at,

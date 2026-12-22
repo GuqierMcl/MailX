@@ -492,6 +492,10 @@ senderGroup: SenderGroup | null, };
 
 export type SenderGroup = {
 /**
+ * Exact subject for a multi-message subject row within this sender rule.
+ */
+subject?: string,
+/**
  * Normalized (ASCII lowercase) sender address.
  */
 address: string,
@@ -511,6 +515,10 @@ displayName?: string,
 customName?: string, total: number, unread: number, };
 
 export type ContactAggregation = {
+/**
+ * Split this rule by non-empty exact subject. Off for existing rules.
+ */
+groupBySubject?: boolean,
 /**
  * Normalized (ASCII lowercase) sender address.
  */
@@ -543,6 +551,10 @@ multiSenderAddress?: boolean,
 messageCount: number, latestReceivedAt: string | null, createdAt: string, };
 
 export type SavedContactAggregation = {
+/**
+ * Split this rule by non-empty exact subject. Off for existing rules.
+ */
+groupBySubject?: boolean,
 /**
  * Normalized (ASCII lowercase) sender address.
  */
@@ -774,6 +786,14 @@ fromAddress: string | null,
  * ASCII case-insensitive). Rejected when `from_address` is `None`.
  */
 fromSenderName?: string | null,
+/**
+ * Exact subject within a from_address scope (case sensitive).
+ */
+exactSubject?: string | null,
+/**
+ * Select unread single rows without changing the original grouping scope.
+ */
+selectUnreadOnly?: boolean | null,
 /**
  * Bidirectional correspondence filter: matches messages received from OR sent
  * to any of these normalized email addresses (including local Sent copies).

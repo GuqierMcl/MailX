@@ -116,6 +116,7 @@ fn grouping_collapses_a_sender_into_its_newest_message_with_counts() {
     assert_eq!(
         items[1].sender_group,
         Some(SenderGroup {
+            subject: None,
             address: "news@example.test".into(),
             sender_name: None,
             display_name: Some("news@example.test".into()),
@@ -810,6 +811,7 @@ fn shared_address_sub_sender_grouping_and_address_wide_replacement() {
     assert_eq!(
         items[2].sender_group,
         Some(SenderGroup {
+            subject: None,
             address: "notifications@github.com".into(),
             sender_name: Some("Alice".into()),
             display_name: Some("Alice".into()),
@@ -855,6 +857,7 @@ fn shared_address_sub_sender_grouping_and_address_wide_replacement() {
     assert_eq!(
         two_groups[0].sender_group,
         Some(SenderGroup {
+            subject: None,
             address: "notifications@github.com".into(),
             sender_name: Some("dependabot[bot]".into()),
             display_name: Some("Dependabot".into()),
@@ -888,6 +891,7 @@ fn shared_address_sub_sender_grouping_and_address_wide_replacement() {
     assert_eq!(
         merged[0].sender_group,
         Some(SenderGroup {
+            subject: None,
             address: "notifications@github.com".into(),
             sender_name: None,
             display_name: Some("notifications@github.com".into()),
@@ -1662,4 +1666,176 @@ fn email_context_attachments_org_peers_and_offline_signature() {
     assert_eq!(ctx.to_correspondent[0].id, sent_to_alice);
     assert_eq!(ctx.shared_attachments.len(), 1);
     assert_eq!(ctx.same_org_peers.len(), 1);
+}
+
+#[test]
+fn subject_rules_keep_singletons_selectable_and_scope_the_detail() {
+    let mut f = setup();
+    let address = "notify@example.test";
+    let mut records = vec![];
+    for (index, title) in [
+        "Sale", " Sale ", "sale", "", " ", "Sale", "Re: Sale", "Sale",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut msg = from(
+            index as u32 + 1,
+            if index == 5 {
+                "other@example.test"
+            } else {
+                address
+            },
+            T,
+            index == 1,
+        );
+        msg.subject = title.to_string();
+        msg.from_name = Some(if index == 7 { "Bob" } else { "Alice" }.into());
+        msg.to_addresses[0].address = format!("alias{index}@example.test");
+        records.push(msg);
+    }
+    put(&mut f, &records);
+    f.service
+        .set_contact_aggregation_scoped_with_mode(
+            address,
+            Some("Alice"),
+            true,
+            Some("Shop"),
+            Some(true),
+        )
+        .unwrap();
+    let mut query = EmailListQuery {
+        limit: Some(1),
+        ..grouped()
+    };
+    let mut items = vec![];
+    loop {
+        let page = f.service.list_emails(&query).unwrap();
+        items.extend(page.items);
+        query.cursor = page.next_cursor;
+        if query.cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(items.len(), 7);
+    let groups: Vec<_> = items
+        .iter()
+        .filter_map(|i| i.sender_group.as_ref())
+        .collect();
+    assert_eq!(groups.len(), 1);
+    let group = groups[0];
+    assert_eq!(group.subject.as_deref(), Some("Sale"));
+    assert_eq!(group.display_name.as_deref(), Some("Shop"));
+    assert_eq!((group.total, group.unread), (2, 1));
+    let singles: Vec<_> = items
+        .iter()
+        .filter(|i| i.sender_group.is_none())
+        .map(|i| i.id.clone())
+        .collect();
+    for unread_only in [false, true] {
+        let selection = f
+            .service
+            .select_emails(&EmailListQuery {
+                unread: unread_only.then_some(true),
+                select_unread_only: Some(unread_only),
+                ..grouped()
+            })
+            .unwrap();
+        assert_eq!(
+            selection
+                .items
+                .into_iter()
+                .map(|i| i.id)
+                .collect::<Vec<_>>(),
+            singles
+        );
+    }
+    let query = EmailListQuery {
+        from_address: Some(address.into()),
+        from_sender_name: Some("Alice".into()),
+        exact_subject: Some(" Sale ".into()),
+        ..grouped()
+    };
+    let mut ids = uids(&f, &rows(&f, &query));
+    ids.sort();
+    assert_eq!(ids, vec![1, 2]);
+    assert_eq!(f.service.select_emails(&query).unwrap().items.len(), 2);
+    let prior = f
+        .service
+        .set_contact_aggregation_scoped_with_mode(address, Some("Alice"), true, None, Some(false))
+        .unwrap();
+    assert!(prior[0].group_by_subject);
+    assert_eq!(rows(&f, &grouped()).len(), 3);
+}
+
+#[test]
+fn invalid_subjects_stay_individual_and_cannot_widen_the_query() {
+    let mut f = setup();
+    let address = "sender@example.test";
+    let mut records = vec![];
+    for bad in [" ", "\u{a0}", "a\rb", &"x".repeat(999)] {
+        for _ in 0..2 {
+            let mut msg = from(records.len() as u32 + 1, address, T, false);
+            msg.subject = bad.into();
+            records.push(msg);
+        }
+        let query = EmailListQuery {
+            from_address: Some(address.into()),
+            exact_subject: Some(bad.into()),
+            ..grouped()
+        };
+        assert_eq!(
+            f.service
+                .select_emails(&query)
+                .unwrap_err()
+                .field
+                .as_deref(),
+            Some("exactSubject")
+        );
+    }
+    put(&mut f, &records);
+    f.service
+        .set_contact_aggregation_scoped_with_mode(address, None, true, None, Some(true))
+        .unwrap();
+    assert_eq!(rows(&f, &grouped()).len(), records.len());
+    assert!(
+        f.service
+            .list_emails(&EmailListQuery {
+                exact_subject: Some("Sale".into()),
+                ..grouped()
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn subject_window_seeks_the_sender_index_instead_of_scanning_it() {
+    let f = setup();
+    let mut args = Vec::new();
+    let groups = sender_groups(
+        &grouped(),
+        &ScopeFilter::empty(),
+        "",
+        "m.received_at",
+        &mut args,
+    )
+    .unwrap();
+    let sql = format!("EXPLAIN QUERY PLAN WITH {groups} SELECT * FROM g");
+    let plan =
+        f.db.prepare(&sql)
+            .unwrap()
+            .query_map(params_from_iter(args), |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+    assert!(
+        plan.iter().any(
+            |line| line.contains("SEARCH m USING") && line.contains("messages_by_sender_scope")
+        ),
+        "{plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.starts_with("SCAN m ")),
+        "{plan:?}"
+    );
 }
