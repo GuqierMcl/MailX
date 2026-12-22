@@ -850,6 +850,7 @@
   "unblockSender": "解除屏蔽",
   "markPriority": "标记为优先",
   "unmarkPriority": "取消优先",
+  "createMailRule": "创建收信规则…",
   "priorityFilter": "优先",
   "noPriorityMail": "没有来自优先发件人的邮件",
   "noPriorityMailHint": "将联系人设为优先发件人后，他们的来信会显示在这里",

@@ -39,6 +39,7 @@ import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { ShellLayout } from '@/features/shell/shell-layout'
 import { useSettingsRequests } from '@/features/settings/settings-requests'
 import { SettingsDialog, type SettingsTarget } from '@/features/settings/settings-dialog'
+import { normalizeRuleSubject } from '@/features/settings/mail-rule-utils'
 import { QuickAiSetupDialog } from '@/features/settings/ai-provider-dialog'
 import { AccountsDialog, type AccountsTarget } from '@/features/accounts/accounts-dialog'
 import { MailProfileDialog } from '@/features/accounts/mail-profile-dialog'
@@ -3282,6 +3283,18 @@ export function Workbench({ client }: { client: MailxClient }) {
               isAggregated={contactRules.isAggregated}
               onSetPriority={(email, priority) => { void senderRules.setPriority(email.from.address, priority) }}
               isPriority={(email) => senderRules.isPriority(email.from.address)}
+              onCreateRule={(email) => {
+                setSettings({
+                  section: 'contacts',
+                  contactsTab: 'incoming',
+                  ruleDraft: {
+                    accountId: email.accountId,
+                    senderAddress: email.from.address,
+                    senderName: email.from.name,
+                    subjectSuggestion: normalizeRuleSubject(email.subject) || null,
+                  },
+                })
+              }}
               onBlockSender={(email) => blockAddress(email.from)}
               onUnblockSender={(email) => { void senderRules.unblockSender(email.from.address) }}
               isBlocked={(email) => senderRules.isBlocked(email.from.address)}
@@ -3563,6 +3576,18 @@ export function Workbench({ client }: { client: MailxClient }) {
               onToggleTag={(email, tagId, attach) => toggleTagForIds([email.id], tagId, attach)}
               onCreateAndApplyTag={(email, name, color) => createAndApplyTagForIds([email.id], name, color)}
               onSelectTag={(tagId) => selectMailbox({ kind: 'tag', tagId })}
+              onCreateRule={(email) => {
+                setSettings({
+                  section: 'contacts',
+                  contactsTab: 'incoming',
+                  ruleDraft: {
+                    accountId: email.accountId,
+                    senderAddress: email.from.address,
+                    senderName: email.from.name,
+                    subjectSuggestion: normalizeRuleSubject(email.subject) || null,
+                  },
+                })
+              }}
               contextAccountIds={profileAccountIds}
               contextInspectorOpen={contextInspectorOpen}
               onToggleContextInspector={toggleContextInspector}

@@ -321,6 +321,7 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
         | "inbox_prefetch_failure"
         | "received_as_failure"
         | "auto_save_contacts_failure"
+        | "mail_rule_execution_failure"
         | "oauth_sign_in_failure" => owned(record.code),
         // A folder failure also names the operation that broke, so the report
         // says where to look. Only client-generated IMAP verbs in the allowlist

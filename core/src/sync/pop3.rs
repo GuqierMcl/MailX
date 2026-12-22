@@ -429,8 +429,32 @@ async fn sync_maildrop(
         reconciled
     };
 
-    let (arrivals, stored_ids) =
+    let (mut arrivals, stored_ids) =
         fetch(service, account_id, &state, &mut session, uidl_kind, fresh).await?;
+
+    let mut rule_tags_changed = false;
+    let mut rule_account_ids: Vec<String> = Vec::new();
+    if state.policy.initial_sync_completed && !stored_ids.is_empty() {
+        let rule_effects = {
+            let mut service = lock_service(service);
+            let effects =
+                service.apply_incoming_rules_to_message_ids(account_id, &stored_ids, Utc::now());
+            if !effects.wake_accounts.is_empty() {
+                let _ = service.execute_local_deletions(account_id, Utc::now());
+            }
+            if !effects.suppress_notification_ids.is_empty() {
+                arrivals.retain(|item| !effects.suppress_notification_ids.contains(&item.email_id));
+            }
+            if effects.affected.changed_count > 0 {
+                for item in &mut arrivals {
+                    item.in_main_list = service.is_message_in_main_list(&item.email_id);
+                }
+            }
+            effects
+        };
+        rule_tags_changed = rule_effects.tags_changed;
+        rule_account_ids = rule_effects.affected.account_ids;
+    }
 
     // Only after this round's new mail is durably stored: `deleteAfterFetch`
     // may reach the messages just fetched, and nothing may be deleted that
@@ -470,12 +494,22 @@ async fn sync_maildrop(
     if state_changed_count > 0 && (!settling_history || quit.is_err()) {
         let mut sampled_ids = stored_ids;
         sampled_ids.truncate(500);
+        let mut account_ids = vec![account_id.to_owned()];
+        for extra in rule_account_ids {
+            if !account_ids.contains(&extra) {
+                account_ids.push(extra);
+            }
+        }
         events.emit(&CoreEvent::MailStateChanged(
             crate::events::MailStateChanged {
-                account_ids: vec![account_id.to_owned()],
+                account_ids,
                 email_ids: sampled_ids,
                 source: crate::events::MailChangeSource::User,
-                kind: crate::events::MailStateChangeKind::Flags,
+                kind: if rule_tags_changed {
+                    crate::events::MailStateChangeKind::Tags
+                } else {
+                    crate::events::MailStateChangeKind::Flags
+                },
                 changed_count: state_changed_count,
                 undo_token: None,
             },

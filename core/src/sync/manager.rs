@@ -214,9 +214,51 @@ pub(super) struct Shared {
     /// Notified after a sync round or backfill turn stored headers, so folders
     /// kept offline can queue newly arrived mail.
     offline_notifier: Mutex<Option<OfflineNotifier>>,
+    /// Per-account write-back notify handles so sync workers can wake write-back
+    /// when incoming mail rules queue flags, moves, or deletions.
+    writer_wakers: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
 }
 
 impl Shared {
+    pub(super) fn wake_writer(&self, account_id: &str) {
+        if self.states.lock().is_ok_and(|states| {
+            states
+                .get(account_id)
+                .and_then(|state| state.failure.as_ref())
+                .is_some_and(|failure| failure.code == SyncFailureCode::ProviderPolicy)
+        }) {
+            return;
+        }
+        if let Ok(wakers) = self.writer_wakers.lock()
+            && let Some(wake) = wakers.get(account_id)
+        {
+            wake.notify_one();
+        }
+    }
+
+    pub(super) fn emit_rule_effects(&self, effects: &crate::storage::rules::IncomingRuleEffects) {
+        for account_id in &effects.wake_accounts {
+            self.wake_writer(account_id);
+        }
+        if effects.affected.changed_count > 0 {
+            let kind = if effects.tags_changed {
+                crate::events::MailStateChangeKind::Tags
+            } else {
+                crate::events::MailStateChangeKind::Flags
+            };
+            self.events.emit(&CoreEvent::MailStateChanged(
+                crate::events::MailStateChanged {
+                    account_ids: effects.affected.account_ids.clone(),
+                    email_ids: effects.affected.email_ids.clone(),
+                    source: crate::events::MailChangeSource::User,
+                    kind,
+                    changed_count: effects.affected.changed_count,
+                    undo_token: None,
+                },
+            ));
+        }
+    }
+
     pub(super) fn notify_offline(&self, account_id: &str) {
         let notifier = self
             .offline_notifier
@@ -620,6 +662,7 @@ impl SyncManager {
                 global_sync_window: Mutex::new(SyncWindow::Days30),
                 events,
                 offline_notifier: Mutex::new(None),
+                writer_wakers: Mutex::new(HashMap::new()),
             }),
             runtime,
             retired: Mutex::new(HashSet::new()),
@@ -754,6 +797,9 @@ impl SyncManager {
             worker.abort();
         }
         let wake = Arc::new(tokio::sync::Notify::new());
+        if let Ok(mut wakers) = self.shared.writer_wakers.lock() {
+            wakers.insert(account_id.to_owned(), wake.clone());
+        }
         // A change made before the worker existed (or before a restart) is
         // picked up by the first round.
         wake.notify_one();
@@ -1194,6 +1240,11 @@ impl SyncManager {
         {
             worker.abort();
         }
+        self.shared
+            .writer_wakers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(account_id);
         let watcher = self
             .watchers
             .lock()
@@ -1259,6 +1310,9 @@ impl SyncManager {
                 worker.abort();
                 stopped.push(worker.abort_handle());
             }
+        }
+        if let Ok(mut wakers) = self.shared.writer_wakers.lock() {
+            wakers.clear();
         }
         let watchers: Vec<Watcher> = self
             .watchers
@@ -3001,6 +3055,7 @@ mod tests {
             states: Mutex::new(HashMap::new()),
             global_sync_window: Mutex::new(SyncWindow::Days30),
             offline_notifier: Mutex::new(None),
+            writer_wakers: Mutex::new(HashMap::new()),
             events: Arc::new(|_: &CoreEvent| {}),
         };
         let token = WorkerToken {

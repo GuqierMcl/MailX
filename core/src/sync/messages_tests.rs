@@ -76,6 +76,7 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
         states: Mutex::new(HashMap::new()),
         global_sync_window: Mutex::new(crate::settings::SyncWindow::Days30),
         offline_notifier: Mutex::new(None),
+        writer_wakers: Mutex::new(HashMap::new()),
         events: Arc::new(move |event: &CoreEvent| match event {
             CoreEvent::Sync(state) => observed.lock().unwrap().push(state.clone()),
             CoreEvent::NewMail(mail) => arrived.lock().unwrap().push(mail.clone()),
@@ -3522,6 +3523,7 @@ async fn ews_backfill_paginates_cursor_before_and_completes() {
         states: Mutex::new(HashMap::new()),
         global_sync_window: Mutex::new(crate::settings::SyncWindow::Days90),
         offline_notifier: Mutex::new(None),
+        writer_wakers: Mutex::new(HashMap::new()),
         events,
     });
     let token = WorkerToken {

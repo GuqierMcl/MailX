@@ -22,22 +22,29 @@ import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { defaultRuleName, effectiveRuleName, ruleKey } from '@/features/mail/use-contact-aggregation'
 import { isExactSenderAddress, normalizeSenderAddress, useSenderRules } from '@/features/mail/use-sender-rules'
 import type { MailxClient } from '@/lib/mailx-client'
-import { contactKeys, mailKeys } from '@/lib/query-client'
+import { contactKeys, mailKeys, ruleKeys } from '@/lib/query-client'
+import { IncomingRulesTab } from './incoming-rules-tab'
+import type { MailRulePrefill } from './mail-rule-utils'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateNotifications } from './settings-queries'
 
-export type ContactsTab = 'priority' | 'categories' | 'grouped' | 'muted' | 'blocked'
+export type ContactsTab = 'incoming' | 'priority' | 'categories' | 'grouped' | 'muted' | 'blocked'
 
-/** Contact preferences: priority senders, category rules, grouped senders, muted notifications, and blocked senders. */
+/** Mail automation rules and sender preferences: incoming rules, priority senders, category rules, grouped senders, muted notifications, and blocked senders. */
 export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   client: MailxClient
-  initialTabRequest?: { tab: ContactsTab; nonce: number }
+  initialTabRequest?: { tab: ContactsTab; nonce: number; ruleDraft?: MailRulePrefill }
   onViewContact?: (person: { address: string; senderName?: string | null; name: string | null }) => void
 }) {
   useTranslation()
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState<ContactsTab>(initialTabRequest?.tab ?? 'priority')
+  const [tab, setTab] = useState<ContactsTab>(initialTabRequest?.tab ?? 'incoming')
   const [appliedRequestNonce, setAppliedRequestNonce] = useState<number | undefined>(initialTabRequest?.nonce)
+  const [pendingRuleDraft, setPendingRuleDraft] = useState<{ draft: MailRulePrefill; nonce: number } | null>(() => (
+    initialTabRequest?.ruleDraft
+      ? { draft: initialTabRequest.ruleDraft, nonce: initialTabRequest.nonce }
+      : null
+  ))
   const [newCategory, setNewCategory] = useState<MailCategory>('notifications')
   const [draft, setDraft] = useState('')
   const [inputError, setInputError] = useState<string | null>(null)
@@ -48,10 +55,17 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   if (initialTabRequest && initialTabRequest.nonce !== appliedRequestNonce) {
     setAppliedRequestNonce(initialTabRequest.nonce)
     setTab(initialTabRequest.tab)
+    if (initialTabRequest.ruleDraft) {
+      setPendingRuleDraft({ draft: initialTabRequest.ruleDraft, nonce: initialTabRequest.nonce })
+    }
     setInputError(null)
     setSuggestionsOpen(false)
   }
 
+  const mailRules = useQuery({
+    queryKey: ruleKeys.list(),
+    queryFn: () => client.listMailRules(),
+  })
   const senderRules = useSenderRules(client)
   const aggregations = useQuery({
     queryKey: contactKeys.aggregations(),
@@ -225,7 +239,8 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   const busyAdding = senderRules.isPending || groupMutation.isPending || updateNotifications.isPending || inspectingAddress
   const suggestionItems = suggestions.data ?? []
 
-  const groupMeta: Record<ContactsTab, { title: string; description: string; emptyIcon: IconSvgElement; emptyTitle: string; emptyDescription: string }> = {
+  const incomingRuleCount = mailRules.data?.length ?? 0
+  const groupMeta: Record<Exclude<ContactsTab, 'incoming'>, { title: string; description: string; emptyIcon: IconSvgElement; emptyTitle: string; emptyDescription: string }> = {
     priority: {
       title: t('settings:contactsPriorityTitle'),
       description: t('settings:contactsPriorityDescription'),
@@ -267,6 +282,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
     <SettingsPage>
       <Tabs value={tab} onValueChange={(value) => switchTab(value as ContactsTab)} className="gap-4">
         <TabsList>
+          <TabsTrigger value="incoming">{tabLabel(t('settings:contactsTabIncoming'), incomingRuleCount)}</TabsTrigger>
           <TabsTrigger value="priority">{tabLabel(t('settings:contactsTabPriority'), priorityList.length)}</TabsTrigger>
           <TabsTrigger value="categories">{tabLabel(t('settings:contactsTabCategories'), categorizedList.length)}</TabsTrigger>
           <TabsTrigger value="grouped">{tabLabel(t('settings:contactsTabGrouped'), ruleList.length)}</TabsTrigger>
@@ -274,6 +290,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
           <TabsTrigger value="blocked">{tabLabel(t('settings:contactsTabBlocked'), blockedList.length)}</TabsTrigger>
         </TabsList>
 
+        {tab !== 'incoming' && (
         <form onSubmit={handleSubmit} className="relative flex flex-col gap-1.5">
           <div className="flex items-center gap-2">
             <Input
@@ -343,6 +360,15 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
             </ul>
           )}
         </form>
+        )}
+
+        <TabsContent value="incoming">
+          <IncomingRulesTab
+            client={client}
+            pendingDraft={pendingRuleDraft}
+            onDraftConsumed={() => setPendingRuleDraft(null)}
+          />
+        </TabsContent>
 
         <TabsContent value="priority">
           <SettingsGroup

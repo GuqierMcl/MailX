@@ -70,6 +70,10 @@ import type {
   MailCategory,
   MailStateChanged,
   MailTag,
+  MailRule,
+  MailRulePreview,
+  MailRuleRunOutcome,
+  UpsertMailRuleRequest,
   OfflineDownload,
   CreateMailTagRequest,
   UpdateMailTagRequest,
@@ -1242,6 +1246,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const senderRules = new Map<string, { isPriority: boolean; isBlocked: boolean; categoryOverride: MailCategory | null; showInMainList: boolean; updatedAt: string }>()
   /** Local mail tags and email -> tagIds bindings. */
   const mailTags: Array<{ id: string; name: string; color: string; sortOrder: number; createdAt: string; updatedAt: string }> = []
+  const mailRules: MailRule[] = []
   const emailTagSets = new Map<string, Set<string>>()
 
   const orderedTagIdsFor = (emailId: string): string[] => {
@@ -3268,6 +3273,64 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       })
       emitTagChange()
       return structuredClone(listMockTags())
+    },
+    async listMailRules() {
+      return structuredClone([...mailRules].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt)))
+    },
+    async upsertMailRule(request: UpsertMailRuleRequest) {
+      const name = request.name.trim()
+      if (!name) throw new MailxClientError({ code: 'validation', message: '规则名称不能为空。', field: 'name' })
+      const now = new Date().toISOString()
+      const existing = request.id ? mailRules.find((r) => r.id === request.id) : undefined
+      if (existing) {
+        existing.name = name
+        existing.enabled = request.enabled
+        existing.accountId = request.accountId
+        existing.matchMode = request.matchMode
+        existing.conditions = structuredClone(request.conditions)
+        existing.actions = structuredClone(request.actions)
+        existing.stopProcessing = request.stopProcessing
+        existing.updatedAt = now
+        return structuredClone(existing)
+      }
+      const created: MailRule = {
+        id: request.id ?? crypto.randomUUID(),
+        name,
+        enabled: request.enabled,
+        sortOrder: mailRules.reduce((max, r) => Math.max(max, r.sortOrder), -1) + 1,
+        accountId: request.accountId,
+        matchMode: request.matchMode,
+        conditions: structuredClone(request.conditions),
+        actions: structuredClone(request.actions),
+        stopProcessing: request.stopProcessing,
+        hitCount: 0,
+        lastHitAt: null,
+        unresolvedFolderName: null,
+        createdAt: now,
+        updatedAt: now,
+      }
+      mailRules.push(created)
+      return structuredClone(created)
+    },
+    async deleteMailRule(id: string) {
+      const idx = mailRules.findIndex((r) => r.id === id)
+      if (idx < 0) return false
+      mailRules.splice(idx, 1)
+      return true
+    },
+    async reorderMailRules(ruleIds: string[]) {
+      const order = new Map(ruleIds.map((id, idx) => [id, idx]))
+      mailRules.forEach((rule) => {
+        const next = order.get(rule.id)
+        if (next !== undefined) rule.sortOrder = next
+      })
+      return structuredClone([...mailRules].sort((a, b) => a.sortOrder - b.sortOrder))
+    },
+    async previewMailRule(): Promise<MailRulePreview> {
+      return { totalMatched: 0, actionableCount: 0, capped: false, samples: [] }
+    },
+    async runMailRule(): Promise<MailRuleRunOutcome> {
+      return { matchedCount: 0, appliedCount: 0, capped: false }
     },
     async setEmailTags(request: SetEmailTagsRequest, partial = false): Promise<SetEmailTagsOutcome> {
       const addIds = [...new Set(request.addTagIds)]

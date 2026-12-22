@@ -4,6 +4,7 @@ import {
   ArchiveRestoreIcon,
   Delete02Icon,
   File01Icon,
+  FilterHorizontalIcon,
   FlashIcon,
   Folder01Icon,
   FolderExportIcon,
@@ -93,20 +94,22 @@ export type EmailMenuCallbacks = {
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => void
   /** Opens the full searchable tag picker dialog for this message. */
   onOpenTagPicker?: (email: EmailSummary) => void
+  /** Opens the incoming mail rule dialog prefilled from this message. */
+  onCreateRule?: (email: EmailSummary) => void
 }
 
 /** The move and save actions of a message, shared by the menu and the reader toolbars; see `useMoveEmail`. */
 export type MoveMenu = Pick<EmailMenuCallbacks, 'onMove' | 'canMove' | 'onMoveToInbox' | 'canMoveToInbox' | 'onSaveToLocal' | 'canSaveToLocal' | 'onExportLocal' | 'canExportLocal'>
 
 export type EmailMenuAction = {
-  kind: 'groupMode' | 'subjectRead' | 'subjectArchive' | 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
+  kind: 'groupMode' | 'subjectRead' | 'subjectArchive' | 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'createRule' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
   label:
     | 'mail:subjectGroupRead' | 'mail:subjectGroupArchive' | 'mail:switchToSenderGrouping' | 'mail:switchToSubjectGrouping'
     | 'mail:openMessage' | 'mail:reply' | 'mail:replyAll' | 'mail:forward' | 'mail:editAsNew'
     | 'mail:markRead' | 'mail:markUnread' | 'mail:star' | 'mail:unstar'
     | 'mail:archive' | 'mail:unarchive' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:saveToLocal' | 'mail:exportEml' | 'mail:delete' | 'mail:removeLocalCopy'
     | 'mail:viewContactMail' | 'mail:aggregateContact' | 'mail:unaggregateContact' | 'mail:renameAggregatedContact'
-    | 'mail:markPriority' | 'mail:unmarkPriority' | 'mail:blockSender' | 'mail:unblockSender'
+    | 'mail:markPriority' | 'mail:unmarkPriority' | 'mail:createMailRule' | 'mail:blockSender' | 'mail:unblockSender'
   icon: IconSvgElement
   destructive?: boolean
   /** Gets the click, so a Shift-click on a respond item can flip where it opens. */
@@ -119,7 +122,7 @@ export type EmailMenuAction = {
  * star, archive, delete or contact items, only removal from this device. Empty groups are dropped.
  */
 export function emailMenuActions(email: EmailSummary, available: EmailMenuCallbacks): EmailMenuAction[][] {
-  const { onOpen, onRespond, onFlag, onArchive, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
+  const { onOpen, onRespond, onFlag, onArchive, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onCreateRule, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
   const localOnly = email.localOnly
   const open: EmailMenuAction[] = onOpen ? [{ kind: 'open', label: 'mail:openMessage', icon: ViewIcon, run: () => onOpen(email) }] : []
   const respond: EmailMenuAction[] = onRespond
@@ -169,6 +172,9 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
     contact.push(senderPriority
       ? { kind: 'unpriority', label: 'mail:unmarkPriority', icon: FlashIcon, run: () => onSetPriority(email, false) }
       : { kind: 'priority', label: 'mail:markPriority', icon: FlashIcon, run: () => onSetPriority(email, true) })
+  }
+  if (hasContact && onCreateRule) {
+    contact.push({ kind: 'createRule', label: 'mail:createMailRule', icon: FilterHorizontalIcon, run: () => onCreateRule(email) })
   }
   if (hasContact && senderBlocked && onUnblockSender) {
     contact.push({ kind: 'unblockSender', label: 'mail:unblockSender', icon: UnavailableIcon, run: () => onUnblockSender(email) })

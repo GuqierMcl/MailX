@@ -27,9 +27,9 @@ use crate::settings::{
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
     E2eeSyncRecordRow, SyncedAccountPayload, SyncedContactGroupPayload, SyncedContactPayload,
-    SyncedIdentityDismissalPayload, SyncedIdentityPayload, SyncedMailTagPayload,
-    SyncedSenderRulePayload, SyncedSignatureBindingPayload, SyncedSignaturePayload,
-    SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
+    SyncedIdentityDismissalPayload, SyncedIdentityPayload, SyncedMailRulePayload,
+    SyncedMailTagPayload, SyncedSenderRulePayload, SyncedSignatureBindingPayload,
+    SyncedSignaturePayload, SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
     account_secret_refs_from_snapshot,
 };
 
@@ -633,6 +633,22 @@ pub(super) fn collect_local_records(
                 serde_json::to_vec(&rule).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::SENDER_RULE.to_owned(), rec_id, bytes));
         }
+        for mut mail_rule in storage.export_synced_mail_rules()? {
+            if let Some(ref acct) = mail_rule.account_id {
+                let mapped = map_account_id(acct);
+                if remotely_tombstoned_accounts.contains(&mapped) {
+                    continue;
+                }
+                mail_rule.account_id = Some(mapped);
+            }
+            let bytes =
+                serde_json::to_vec(&mail_rule).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::MAIL_RULE.to_owned(),
+                mail_rule.id.clone(),
+                bytes,
+            ));
+        }
         for group in storage.export_synced_contact_groups()? {
             let bytes =
                 serde_json::to_vec(&group).map_err(|_| AppError::new(ErrorCode::Internal))?;
@@ -1066,7 +1082,7 @@ pub fn preview_remote_document(
             record_kinds::SIGNATURE => remote_signature_count += 1,
             record_kinds::TEMPLATE => remote_template_count += 1,
             record_kinds::MAIL_TAG => remote_tag_count += 1,
-            record_kinds::SENDER_RULE => remote_rule_count += 1,
+            record_kinds::SENDER_RULE | record_kinds::MAIL_RULE => remote_rule_count += 1,
             k if k.starts_with("pref_") => has_remote_preferences = true,
             k if record_kinds::is_secret(k) => has_remote_secrets = true,
             _ => {}
@@ -1237,7 +1253,7 @@ fn apply_remote_winners_inner(
             | record_kinds::TEMPLATE_BINDING
             | record_kinds::IDENTITY_DISMISSAL => 3,
             record_kinds::MAIL_TAG | record_kinds::SENDER_RULE | record_kinds::CONTACT_GROUP => 4,
-            record_kinds::CONTACT => 5,
+            record_kinds::CONTACT | record_kinds::MAIL_RULE => 5,
             k if k.starts_with("pref_") => 6,
             k if record_kinds::is_secret(k) => 7,
             _ => 8,
@@ -1562,6 +1578,30 @@ fn apply_remote_winners_inner(
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
                     service.storage().apply_synced_sender_rule(&rule, &now)?;
                     report.applied_records += 1;
+                }
+            }
+            record_kinds::MAIL_RULE => {
+                if env.deleted {
+                    service.storage().delete_synced_mail_rule(&env.id)?;
+                    report.applied_records += 1;
+                } else {
+                    let mut rule: SyncedMailRulePayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if let Some(acct_id) = rule.account_id.as_deref()
+                        && let Some(mapped) = account_id_remap.get(acct_id)
+                    {
+                        rule.account_id = Some(mapped.clone());
+                    }
+                    match service.storage_mut().apply_synced_mail_rule(&rule) {
+                        Ok(()) => report.applied_records += 1,
+                        Err(e) if e.code == ErrorCode::NotFound => {
+                            service
+                                .storage()
+                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                            applied_ok = false;
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
             }
             record_kinds::CONTACT_GROUP => {

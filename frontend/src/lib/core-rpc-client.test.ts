@@ -44,6 +44,30 @@ describe('createCoreRpcMethods', () => {
     await rpc.updateMailTag({ id: 'tag-1', name: 'Follow up' })
     await rpc.deleteMailTag('tag-1')
     await rpc.reorderMailTags(['tag-2', 'tag-1'])
+    await rpc.listMailRules()
+    await rpc.upsertMailRule({
+      id: null,
+      name: 'Receipts',
+      enabled: true,
+      accountId: null,
+      matchMode: 'all',
+      conditions: [{ field: 'subject', op: 'contains', values: ['Invoice'] }],
+      actions: {
+        tagIds: ['tag-1'],
+        skipInbox: true,
+        moveToFolderId: null,
+        markRead: false,
+        markStarred: false,
+        muteNotification: true,
+        moveToTrash: false,
+        setCategory: null,
+      },
+      stopProcessing: true,
+    })
+    await rpc.deleteMailRule('rule-1')
+    await rpc.reorderMailRules(['rule-2', 'rule-1'])
+    await rpc.previewMailRule({ ruleId: 'rule-1', draft: null, includeArchived: false })
+    await rpc.runMailRule({ ruleId: 'rule-1', draft: null, includeArchived: true })
     await rpc.setEmailTags({ emailIds: ['mail-1'], addTagIds: ['tag-1'], removeTagIds: [] }, true)
     await rpc.setSenderRule('alice@example.com', true, false)
     await rpc.setSenderRule('news@example.com', false, false, { categoryOverride: 'newsletters', showInMainList: true })
@@ -77,6 +101,32 @@ describe('createCoreRpcMethods', () => {
       ['tags_update', { request: { id: 'tag-1', name: 'Follow up' } }],
       ['tags_delete', { id: 'tag-1' }],
       ['tags_reorder', { request: { tagIds: ['tag-2', 'tag-1'] } }],
+      ['rules_list'],
+      ['rules_upsert', {
+        request: {
+          id: null,
+          name: 'Receipts',
+          enabled: true,
+          accountId: null,
+          matchMode: 'all',
+          conditions: [{ field: 'subject', op: 'contains', values: ['Invoice'] }],
+          actions: {
+            tagIds: ['tag-1'],
+            skipInbox: true,
+            moveToFolderId: null,
+            markRead: false,
+            markStarred: false,
+            muteNotification: true,
+            moveToTrash: false,
+            setCategory: null,
+          },
+          stopProcessing: true,
+        },
+      }],
+      ['rules_delete', { id: 'rule-1' }],
+      ['rules_reorder', { request: { ruleIds: ['rule-2', 'rule-1'] } }],
+      ['rules_preview', { request: { ruleId: 'rule-1', draft: null, includeArchived: false } }],
+      ['rules_run', { request: { ruleId: 'rule-1', draft: null, includeArchived: true } }],
       ['emails_set_tags', { emailIds: ['mail-1'], addTagIds: ['tag-1'], removeTagIds: [], partial: true }],
       ['contacts_set_sender_rule', { address: 'alice@example.com', isPriority: true, isBlocked: false }],
       ['contacts_set_sender_rule', { address: 'news@example.com', isPriority: false, isBlocked: false, categoryOverride: 'newsletters', showInMainList: true }],

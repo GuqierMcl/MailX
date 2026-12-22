@@ -27,6 +27,7 @@ import { NotificationsPane } from './notifications-pane'
 import { NowPane } from './now-pane'
 import { ComposePane } from './compose-pane'
 import { ContactsPane, type ContactsTab } from './contacts-pane'
+import type { MailRulePrefill } from './mail-rule-utils'
 import { GeneralPane } from './general-pane'
 import { NetworkPane } from './network-pane'
 import { MailEnhancementsPane } from './mail-enhancements-pane'
@@ -45,7 +46,7 @@ import { cn } from '@/lib/utils'
 /** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
 export type SettingsSection = 'webAccount' | 'general' | 'network' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'diagnostics' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'offlineStorage' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
 /** Where the dialog opens. */
-export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab }
+export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill }
 
 
 
@@ -100,7 +101,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
     ] },
   ]
   const [section, setSection] = useState<SettingsSection>('general')
-  const [contactsTabRequest, setContactsTabRequest] = useState<{ tab: ContactsTab; nonce: number } | undefined>(undefined)
+  const [contactsTabRequest, setContactsTabRequest] = useState<{ tab: ContactsTab; nonce: number; ruleDraft?: MailRulePrefill } | undefined>(undefined)
 
   // Reset the view whenever the dialog is opened with a new target.
   const [openedFor, setOpenedFor] = useState<SettingsTarget | null>(null)
@@ -109,7 +110,13 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
     if (target) {
       setSection(target.section)
       setContactsTabRequest((prev) => (
-        target.contactsTab ? { tab: target.contactsTab, nonce: (prev?.nonce ?? 0) + 1 } : undefined
+        target.contactsTab || target.ruleDraft
+          ? {
+              tab: target.contactsTab ?? 'incoming',
+              nonce: (prev?.nonce ?? 0) + 1,
+              ...(target.ruleDraft ? { ruleDraft: target.ruleDraft } : {}),
+            }
+          : undefined
       ))
     }
   }

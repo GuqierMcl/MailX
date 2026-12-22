@@ -51,6 +51,7 @@ pub(crate) mod openpgp;
 pub(crate) mod outbox;
 pub(crate) mod previews;
 mod removal;
+pub(crate) mod rules;
 pub(crate) mod search_index;
 pub(crate) mod sequenced;
 pub(crate) mod signatures;

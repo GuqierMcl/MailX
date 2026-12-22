@@ -800,6 +800,20 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
   - `selectEmails` 在 `focusedInbox: true` 下只选中主列表独立行，不含被折叠的分类邮件；进入分类子视图（`category: 'notifications' | 'newsletters'`、`focusedInbox: false`）后支持常规联系人聚合、多选与批量操作。
 - **设置与未读/通知口径。** `MailSettings` 新增 `inboxView`（`InboxView`: `focused | simple`，默认 `focused`；读取旧配置文件时若缺失 `inboxView` 且 `focusedInbox: false`，自动迁移为 `simple` 并清理旧字段）与 `unreadCountsMainListOnly`（默认 `false`；开启时收件箱 `Folder.unreadCount` 与应用图标角标排除被折叠的非主列表分类未读）。`EmailListQuery.focusedInbox` 保留为存储查询参数，表示是否折叠分类汇总行。`NotificationSettings` 新增 `scope`（`all | mainList | priorityOnly`，默认 `all`，向后兼容旧配置 `priorityOnly: true`）。`NewMailMessage` 附带 `inMainList`，供桌面端在 `scope: 'mainList'` 下仅对主列表新邮件派发系统通知。`mock-client` 按同等语义实现。
 
+### 收信自动化规则（主窗口 / 共享 RPC）
+
+用户可在「设置 → 规则 → 收信规则」或邮件右键 / 阅读区 `···` 菜单中创建按优先级顺序执行的收信自动化规则，保存在 `mail_rules` / `mail_rule_tags` / `mail_rule_applied` 表（迁移 0081）。规则仅在主窗口、`server` 与 `mobile-ffi` 通过 `host-rpc` 共享命令管理；写信窗口拒绝调用，MCP 与内置 AI 助手在第一期不暴露任何读写规则的工具。
+
+- **命令。**
+  - `listMailRules()` 对应 `rules_list`（无参数），按 `sortOrder ASC` 返回 `MailRule[]`（含 `id, name, enabled, sortOrder, accountId, matchMode, conditions, actions, stopProcessing, hitCount, lastHitAt, unresolvedFolderName, createdAt, updatedAt`）。
+  - `upsertMailRule(request)` 对应 `rules_upsert { request: UpsertMailRuleRequest }`，创建或更新规则；校验非空名称、1–10 条条件（每条文本条件至少 1 个关键词，最多 20 个）、至少 1 项动作、单账号目录归属（IMAP / Graph / EWS 仅允许同账号可选自定义远端目录，POP3 仅允许用户创建的本机目录，跨账号规则不允许移入文件夹，`moveToTrash` 与 `moveToFolderId` 互斥）。
+  - `deleteMailRule(id)` 对应 `rules_delete { id }`，删除规则并返回 `boolean`（不撤回已处理邮件）。
+  - `reorderMailRules(ruleIds)` 对应 `rules_reorder { request: { ruleIds } }`，更新规则执行优先级并返回排序后的 `MailRule[]`。
+  - `previewMailRule(request)` 对应 `rules_preview { request: RunMailRuleRequest }`，对已保存规则（`ruleId`）或未保存草稿（`draft`）在收件箱（默认排除已归档，可设 `includeArchived: true`）执行只读试运行，返回 `MailRulePreview { totalMatched, actionableCount, capped, samples }`（最多 5 条示例，单次执行上限 500 封）。
+  - `runMailRule(request)` 对应 `rules_run { request: RunMailRuleRequest }`，对最新的至多 500 封匹配收件箱邮件执行规则，返回 `MailRuleRunOutcome { matchedCount, appliedCount, capped }` 并广播 `mailx://mail-state-changed` 与唤醒写回。
+- **匹配与级联语义。** 仅基于信头匹配（`from`、`recipient` 覆盖 `To/Cc`、`subject`、`attachment`），不触发后台正文下载，不支持正则；文本条件支持多关键词数组（正向算子命中任一即成立，`notContains` 要求全部均未出现）。增量收信（IMAP / Graph / EWS / POP3 首轮同步完成后）中，已屏蔽发件人（`sender_rules.is_blocked = 1`）优先短路跳过全部收信规则；多条规则连续命中且未启用 `stopProcessing` 时，排他动作（目录移动 / 移入废纸篓、`setCategory`）以先命中者为准，叠加动作（标签、已读、标星、静音、跳过收件箱）累积生效；执行异常隔离并写入 `mail_rule_execution_failure` 诊断事件，不阻断收信与阅读。
+- **同步与备份。** `MAIL_RULE` 归属端到端加密同步与 `.mailxbak` 备份的 `organize` 分类：同步规则主体、标签关联与远端目录名（另一台设备在目录同步后惰性解析），排除本机统计字段（`hitCount`、`lastHitAt`）与不可移植的 POP3 本机目录 ID。
+
 ### OpenPGP（主窗口）
 
 设计见 [OpenPGP](../architecture/openpgp.md)。除 `openpgp_compose_status`（写信窗口也可用）外只开放给主窗口，参数拒绝未知字段；Web 宿主经 `/api/v1/rpc/{command}` 提供同名命令；MCP 与内置助手没有对应工具，经它们发信时不加密、不签名。没有返回私钥或保护口令的命令；私钥备份只以用户新设口令保护的文件写出。

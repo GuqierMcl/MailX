@@ -24,6 +24,7 @@ export type BodyMenuActions = {
   tags?: MailTag[]
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => void
   onOpenTagPicker?: () => void
+  onCreateRule?: (email: EmailSummary) => void
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: () => void
   translation?: EmailTranslation

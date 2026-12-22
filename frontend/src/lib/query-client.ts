@@ -133,6 +133,12 @@ export const tagKeys = {
   list: () => [...tagKeys.all, 'list'] as const,
 }
 
+/** Incoming mail automation rules; refreshed on edits, manual runs, and E2EE sync. */
+export const ruleKeys = {
+  all: ['mail-rules'] as const,
+  list: () => [...ruleKeys.all, 'list'] as const,
+}
+
 /** Which translation services have a saved key, and what the saved translations take up. Only the user's own edits change them. */
 export const translationKeys = {
   all: ['translation'] as const,
@@ -164,6 +170,7 @@ export function invalidateSyncedCaches(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: identityKeys.all })
   void queryClient.invalidateQueries({ queryKey: templateKeys.all })
   void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+  void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
   void queryClient.invalidateQueries({ queryKey: contactKeys.all })
   void queryClient.invalidateQueries({ queryKey: aiKeys.all })
   void queryClient.invalidateQueries({ queryKey: translationKeys.all })

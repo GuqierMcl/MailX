@@ -272,6 +272,8 @@ pub(super) struct FolderRound {
     /// Cached mails whose flags the server would not confirm; they keep their
     /// last known state. Reported as a retryable warning, not a failure.
     pub unresolved_flags: usize,
+    /// Incoming rule side effects produced during this folder round.
+    pub rule_effects: crate::storage::rules::IncomingRuleEffects,
 }
 
 /// Syncs one folder.
@@ -557,17 +559,30 @@ pub(super) async fn sync_folder(
         let safe_highest = watermark.record_stored(records.iter().map(|record| record.uid));
         let guard = target.clone();
         let since = arrival_since.clone();
-        let (stored_rows, batch_arrivals) = with_store(shared, token, move |service| {
-            let rows = service.store_message_batch(&guard, &records, safe_highest)?;
-            let arrivals = if rows.is_some() && !committed_new_uids.is_empty() {
-                service.new_arrivals(&guard, &committed_new_uids, &since)?
-            } else {
-                Vec::new()
-            };
-            Ok((rows, arrivals))
-        })
-        .await?;
+        let (stored_rows, batch_arrivals, batch_rule_effects) =
+            with_store(shared, token, move |service| {
+                let rows = service.store_message_batch(&guard, &records, safe_highest)?;
+                let mut rule_effects = crate::storage::rules::IncomingRuleEffects::default();
+                let arrivals = if rows.is_some() && !committed_new_uids.is_empty() {
+                    rule_effects =
+                        service.apply_incoming_rules_to_uids(&guard, &committed_new_uids, now);
+                    let mut arrivals = service.new_arrivals(&guard, &committed_new_uids, &since)?;
+                    if !rule_effects.suppress_notification_ids.is_empty() {
+                        arrivals.retain(|item| {
+                            !rule_effects
+                                .suppress_notification_ids
+                                .contains(&item.email_id)
+                        });
+                    }
+                    arrivals
+                } else {
+                    Vec::new()
+                };
+                Ok((rows, arrivals, rule_effects))
+            })
+            .await?;
         written(stored_rows, changed)?;
+        shared.emit_rule_effects(&batch_rule_effects);
         persisted_highest_uid = persisted_highest_uid.max(safe_highest);
         if !batch_arrivals.is_empty() {
             let needs_resort = round
