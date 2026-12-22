@@ -898,9 +898,10 @@
   "nowAmbientStatic": "仅静态",
   "nowAmbientOff": "关闭",
   "nowAmbientScene": "场景风格",
-  "nowAmbientSceneDescription": "提供经典细线矢量（自动随早中晚夜切换）与时令节气极简画卷两组风格。",
+  "nowAmbientSceneDescription": "提供经典细线矢量（自动随早中晚夜切换）、时令节气极简画卷与柔和流光渐变三组风格。",
   "nowAmbientGroupClassic": "经典",
   "nowAmbientGroupSeasonal": "时令",
+  "nowAmbientGroupGlow": "渐变",
   "nowAmbientSceneAutoBadge": "随时间",
   "nowAmbientSceneSeasonalBadge": "随节气",
   "nowAmbientScenes": {
@@ -914,7 +915,13 @@
     "summer": "夏木阴阴",
     "autumn": "秋高气爽",
     "winter": "冬日梅雪",
-    "minimal": "素净天光"
+    "minimal": "素净天光",
+    "glow": "时段流光",
+    "glowDawn": "晨曦绯金",
+    "glowMorning": "晴空天青",
+    "glowAfternoon": "午后暖金",
+    "glowDusk": "暮色橘紫",
+    "glowNight": "静夜靛紫"
   },
   "nowAmbientHolidays": {
     "springFestivalEve": "除夕",
