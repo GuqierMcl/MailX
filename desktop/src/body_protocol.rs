@@ -329,6 +329,13 @@ pub(crate) fn autosize_script_hash() -> &'static str {
     HASH.get_or_init(|| render::csp_sha256_hash(AUTOSIZE_SCRIPT))
 }
 
+const BODY_THEME_SCRIPT: &str = include_str!("body_protocol/theme.js");
+
+fn body_theme_script_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| render::csp_sha256_hash(BODY_THEME_SCRIPT))
+}
+
 /// Static host-only body context-menu, inline image lightbox, and navigation
 /// interceptor placed in `<head>` before any untrusted HTML parses. Caches
 /// native prototype getters/methods up front to resist DOM clobbering, never
@@ -1069,32 +1076,33 @@ impl BodyProtocol {
                     _ => String::new(),
                 };
                 let autosize_css = if autosize { AUTOSIZE_CSS } else { "" };
-                let link_menu_script = if self.numbered_links {
-                    String::new()
-                } else {
-                    format!("<script>{LINK_MENU_SCRIPT}</script>")
-                };
-                let autosize_script = if autosize {
-                    format!("<script>{AUTOSIZE_SCRIPT}</script>")
-                } else {
-                    String::new()
-                };
-                let script_src = match (!self.numbered_links, autosize) {
-                    (true, true) => Some(format!(
-                        "{} {}",
-                        link_menu_script_hash(),
-                        autosize_script_hash()
-                    )),
-                    (true, false) => Some(link_menu_script_hash().to_owned()),
-                    (false, true) => Some(autosize_script_hash().to_owned()),
-                    (false, false) => None,
-                };
+                let mut scripts = Vec::new();
+                if !self.numbered_links {
+                    if dark {
+                        scripts.push((BODY_THEME_SCRIPT, body_theme_script_hash()));
+                    }
+                    scripts.push((LINK_MENU_SCRIPT, link_menu_script_hash()));
+                }
+                if autosize {
+                    scripts.push((AUTOSIZE_SCRIPT, autosize_script_hash()));
+                }
+                let script_html = scripts
+                    .iter()
+                    .map(|(script, _)| format!("<script>{script}</script>"))
+                    .collect::<String>();
+                let script_src = (!scripts.is_empty()).then(|| {
+                    scripts
+                        .iter()
+                        .map(|(_, hash)| *hash)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
                 let theme_css = {
                     let appearance = self.appearance.lock().map_err(|_| missing())?;
                     render_body_css(&appearance, dark)
                 };
                 let html = format!(
-                    "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{theme_css}{autosize_css}</style>{link_menu_script}{autosize_script}</head><body><div class=\"mailx-page\">{html}</div></body></html>",
+                    "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{theme_css}{autosize_css}</style>{script_html}</head><body><div class=\"mailx-page\">{html}</div></body></html>",
                 );
                 let scope =
                     format!("{origin}/part/{id}/ {origin}/partindex/{id}/ {origin}/remote/{id}/");
