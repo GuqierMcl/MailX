@@ -172,7 +172,9 @@
     "codeBlock": "Code block",
     "horizontalRule": "Divider",
     "dividerFull": "Full-width divider",
-    "dividerShortBlue": "Short divider (light blue)",
+    "dividerShort": "Short divider",
+    "dividerColor": "Color",
+    "dividerCustomColor": "Custom color",
     "indent": "Increase indent",
     "outdent": "Decrease indent",
     "firstIndent": "First-line indent",
@@ -220,7 +222,8 @@
     "green": "Green",
     "blue": "Blue",
     "purple": "Purple",
-    "pink": "Pink"
+    "pink": "Pink",
+    "lightBlue": "Light blue"
   },
   "list": {
     "drafts": "Drafts",

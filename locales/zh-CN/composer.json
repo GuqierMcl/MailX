@@ -168,7 +168,9 @@
     "codeBlock": "代码块",
     "horizontalRule": "分隔线",
     "dividerFull": "整行分隔线",
-    "dividerShortBlue": "短分隔线（浅蓝）",
+    "dividerShort": "短分隔线",
+    "dividerColor": "颜色",
+    "dividerCustomColor": "自定义颜色",
     "indent": "增加缩进",
     "outdent": "减少缩进",
     "firstIndent": "首行缩进",
@@ -216,7 +218,8 @@
     "green": "绿色",
     "blue": "蓝色",
     "purple": "紫色",
-    "pink": "粉色"
+    "pink": "粉色",
+    "lightBlue": "浅蓝"
   },
   "list": {
     "drafts": "草稿",
