@@ -917,26 +917,36 @@ impl AuthStore {
             return Err(OAuthTokenError::InvalidGrant);
         };
 
-        if consumed_at.is_some() || revoked_at.is_some() {
+        if revoked_at.is_some() {
+            // Already revoked (either by an earlier replay cascade or explicit revocation):
+            // reject without write churn or duplicate/spurious replay audit events.
+            return Err(OAuthTokenError::InvalidGrant);
+        }
+
+        if consumed_at.is_some() {
             // Refresh token replay / reuse detected: revoke entire family and commit immediately.
-            tx.execute(
-                "UPDATE mcp_oauth_refresh_tokens SET revoked_at = ?1
-                 WHERE family_id = ?2 AND revoked_at IS NULL",
-                params![now, family_id],
-            )
-            .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
-            tx.execute(
-                "UPDATE mcp_oauth_access_tokens SET revoked_at = ?1
-                 WHERE family_id = ?2 AND revoked_at IS NULL",
-                params![now, family_id],
-            )
-            .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
-            let _ = record_audit_tx(
-                &tx,
-                Some(&user_id),
-                "mcp_oauth_refresh_replay_revoked",
-                &json!({ "clientId": stored_cid, "familyId": family_id }).to_string(),
-            );
+            let revoked_refresh = tx
+                .execute(
+                    "UPDATE mcp_oauth_refresh_tokens SET revoked_at = ?1
+                     WHERE family_id = ?2 AND revoked_at IS NULL",
+                    params![now, family_id],
+                )
+                .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
+            let revoked_access = tx
+                .execute(
+                    "UPDATE mcp_oauth_access_tokens SET revoked_at = ?1
+                     WHERE family_id = ?2 AND revoked_at IS NULL",
+                    params![now, family_id],
+                )
+                .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
+            if revoked_refresh > 0 || revoked_access > 0 {
+                let _ = record_audit_tx(
+                    &tx,
+                    Some(&user_id),
+                    "mcp_oauth_refresh_replay_revoked",
+                    &json!({ "clientId": stored_cid, "familyId": family_id }).to_string(),
+                );
+            }
             tx.commit()
                 .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
             return Err(OAuthTokenError::InvalidGrant);
@@ -1736,5 +1746,123 @@ mod tests {
             store.verify_mcp_oauth_access_token(&issued.access_token).unwrap(),
             VerifyMcpOAuthTokenOutcome::Valid { user_id, .. } if user_id == uid
         ));
+    }
+
+    fn count_replay_audit_events(store: &AuthStore) -> i64 {
+        let conn = store.lock_conn().unwrap();
+        conn.query_row(
+            "SELECT COUNT(1) FROM audit_log WHERE action = 'mcp_oauth_refresh_replay_revoked'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn repeated_refresh_replay_emits_single_audit_event() {
+        let (_dir, store, uid) = test_store_with_user();
+        let reg = store
+            .register_dcr_oauth_client(
+                Some("Replay Dedup Test"),
+                &["http://127.0.0.1:49100/callback".to_owned()],
+                None,
+                &["127.0.0.1".to_owned()],
+            )
+            .unwrap();
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = pkce_s256_challenge(verifier);
+        let code = store
+            .create_mcp_oauth_code(
+                &reg.client_id,
+                &uid,
+                &reg.redirect_uris[0],
+                "mcp:tools offline_access",
+                Some(&challenge),
+                Some("S256"),
+                None,
+            )
+            .unwrap();
+        let issued = store
+            .consume_mcp_oauth_code_with_resource(
+                &code,
+                &reg.client_id,
+                &reg.redirect_uris[0],
+                Some(verifier),
+                None,
+            )
+            .unwrap();
+        let first_refresh = issued.refresh_token.as_deref().unwrap();
+        let rotated = store
+            .exchange_mcp_oauth_refresh_token(first_refresh, &reg.client_id, None)
+            .unwrap();
+        let second_refresh = rotated.refresh_token.as_deref().unwrap();
+
+        // Replay the consumed token 3 times, then try the cascaded revoked token once.
+        for _ in 0..3 {
+            assert_eq!(
+                store
+                    .exchange_mcp_oauth_refresh_token(first_refresh, &reg.client_id, None)
+                    .unwrap_err(),
+                OAuthTokenError::InvalidGrant
+            );
+        }
+        assert_eq!(
+            store
+                .exchange_mcp_oauth_refresh_token(second_refresh, &reg.client_id, None)
+                .unwrap_err(),
+            OAuthTokenError::InvalidGrant
+        );
+        assert_eq!(
+            store
+                .verify_mcp_oauth_access_token(&rotated.access_token)
+                .unwrap(),
+            VerifyMcpOAuthTokenOutcome::Invalid
+        );
+        assert_eq!(count_replay_audit_events(&store), 1);
+    }
+
+    #[test]
+    fn explicitly_revoked_refresh_token_does_not_emit_replay_audit() {
+        let (_dir, store, uid) = test_store_with_user();
+        let reg = store
+            .register_dcr_oauth_client(
+                Some("Explicit Revoke Test"),
+                &["http://127.0.0.1:49101/callback".to_owned()],
+                None,
+                &["127.0.0.1".to_owned()],
+            )
+            .unwrap();
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = pkce_s256_challenge(verifier);
+        let code = store
+            .create_mcp_oauth_code(
+                &reg.client_id,
+                &uid,
+                &reg.redirect_uris[0],
+                "mcp:tools offline_access",
+                Some(&challenge),
+                Some("S256"),
+                None,
+            )
+            .unwrap();
+        let issued = store
+            .consume_mcp_oauth_code_with_resource(
+                &code,
+                &reg.client_id,
+                &reg.redirect_uris[0],
+                Some(verifier),
+                None,
+            )
+            .unwrap();
+        let refresh = issued.refresh_token.as_deref().unwrap();
+
+        store.revoke_mcp_oauth_token(refresh, &reg.client_id).unwrap();
+        assert_eq!(
+            store
+                .exchange_mcp_oauth_refresh_token(refresh, &reg.client_id, None)
+                .unwrap_err(),
+            OAuthTokenError::InvalidGrant
+        );
+        assert_eq!(count_replay_audit_events(&store), 0);
     }
 }
