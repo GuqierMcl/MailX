@@ -51,7 +51,22 @@ const TAGS: &[&str] = &[
     "span",
     "mark",
     "img",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    "caption",
 ];
+const TABLE_TAGS: &[&str] = &[
+    "table", "thead", "tbody", "tfoot", "tr", "th", "td", "caption",
+];
+const MAX_TABLE_COLSPAN: u32 = 50;
+const MAX_TABLE_ROWSPAN: u32 = 200;
+const MIN_TABLE_COLWIDTH: u32 = 24;
+const MAX_TABLE_COLWIDTH: u32 = 2000;
 const MAX_ALT_CHARS: usize = 256;
 const MAX_IMAGE_EDGE: u32 = 10_000;
 const DROP_CONTENT: &[&str] = &[
@@ -77,6 +92,17 @@ const HIGHLIGHT_COLORS: &[(&str, &str)] = &[
     ("yellow", "#fef08a"),
     ("green", "#bbf7d0"),
     ("blue", "#bfdbfe"),
+];
+// Subtle pastel cell tints for composer/template data tables. Distinct from
+// default `<th>` background (`#f9fafb`) so Edit-as-New tells default headers
+// apart from explicitly shaded gray cells.
+const TABLE_CELL_BG_COLORS: &[(&str, &str)] = &[
+    ("gray", "#f3f4f6"),
+    ("blue", "#eff6ff"),
+    ("green", "#f0fdf4"),
+    ("yellow", "#fefce8"),
+    ("red", "#fef2f2"),
+    ("purple", "#faf5ff"),
 ];
 
 // Cross-platform email-safe font stacks. Stored HTML keeps the short key only;
@@ -186,6 +212,63 @@ fn push_style(style: &mut String, declaration: &str) {
 
 fn alignment(value: &str) -> Option<&str> {
     matches!(value, "center" | "right").then_some(value)
+}
+
+fn alignment_ci(value: &str) -> Option<&'static str> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("center") {
+        Some("center")
+    } else if trimmed.eq_ignore_ascii_case("right") {
+        Some("right")
+    } else {
+        None
+    }
+}
+
+fn bounded_u32(value: &str, min: u32, max: u32) -> Option<u32> {
+    let value = value.trim();
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (min..=max).contains(n))
+}
+
+fn parse_colwidth(value: &str, max_cols: u32) -> Option<Vec<u32>> {
+    let max_cols = max_cols.clamp(1, MAX_TABLE_COLSPAN) as usize;
+    let mut widths = Vec::new();
+    for part in value.split(',') {
+        if widths.len() >= max_cols {
+            return None;
+        }
+        let trimmed = part.trim();
+        let width = if trimmed == "0" {
+            0
+        } else {
+            bounded_u32(trimmed, MIN_TABLE_COLWIDTH, MAX_TABLE_COLWIDTH)?
+        };
+        widths.push(width);
+    }
+    (!widths.is_empty() && widths.iter().any(|&w| w > 0)).then_some(widths)
+}
+
+fn format_colwidth(widths: &[u32]) -> String {
+    widths
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_px_colwidth(value: &str) -> Option<u32> {
+    let trimmed = value.trim();
+    let digits = trimmed
+        .strip_suffix("px")
+        .or_else(|| trimmed.strip_suffix("PX"))
+        .unwrap_or(trimmed);
+    bounded_u32(digits, MIN_TABLE_COLWIDTH, MAX_TABLE_COLWIDTH)
 }
 
 const MAX_BLOCK_INDENT: u8 = 6;
@@ -333,6 +416,19 @@ fn referenced_cids_filtered(html: &str, exclude_signature: bool) -> Vec<String> 
         }
     }
     found
+}
+
+/// Number of `<td>` / `<th>` cells outside `<div data-mailx-signature>` blocks.
+pub(crate) fn table_cells_outside_signature(html: &str) -> usize {
+    let document = Html::parse_fragment(html);
+    document
+        .tree
+        .nodes()
+        .filter(|node| {
+            ElementRef::wrap(*node)
+                .is_some_and(|el| matches!(el.value().name(), "td" | "th") && !inside_signature(el))
+        })
+        .count()
 }
 
 /// Plain text of the draft excluding `<div data-mailx-signature>` blocks,
@@ -557,6 +653,7 @@ pub(crate) fn untouched_fingerprint(
         .collect();
     canonical.push('\u{1f}');
     let mut images = 0usize;
+    let mut table_cells = 0usize;
     for node in document.tree.nodes() {
         match node.value() {
             Node::Text(text) => {
@@ -583,6 +680,12 @@ pub(crate) fn untouched_fingerprint(
             {
                 images += 1;
             }
+            Node::Element(element)
+                if matches!(element.name(), "td" | "th")
+                    && ElementRef::wrap(node).is_some_and(|el| !inside_signature(el)) =>
+            {
+                table_cells += 1;
+            }
             _ => {}
         }
     }
@@ -596,6 +699,11 @@ pub(crate) fn untouched_fingerprint(
         canonical.push('\u{1f}');
         canonical.push('r');
         canonical.push_str(&template_recipients.to_string());
+    }
+    if table_cells > 0 {
+        canonical.push('\u{1f}');
+        canonical.push('t');
+        canonical.push_str(&table_cells.to_string());
     }
     // FNV-1a, 64 bit: cheap, stable and easy to mirror in the frontend.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -801,6 +909,28 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
         ),
         ("mark", HashSet::from(["data-highlight"])),
         ("img", HashSet::from(["src", "alt", "width", "height"])),
+        (
+            "td",
+            HashSet::from([
+                "colspan",
+                "rowspan",
+                "data-bg",
+                "data-colwidth",
+                "data-align",
+                "align",
+            ]),
+        ),
+        (
+            "th",
+            HashSet::from([
+                "colspan",
+                "rowspan",
+                "data-bg",
+                "data-colwidth",
+                "data-align",
+                "align",
+            ]),
+        ),
     ]
     .into_iter()
     .collect::<HashMap<_, _>>();
@@ -854,6 +984,18 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             ("img", "src") => cid_of(value).map(|_| Cow::Borrowed(value)),
             ("img", "alt") => Some(Cow::Owned(image_alt(value))),
             ("img", "width" | "height") => image_edge(value).map(|n| Cow::Owned(n.to_string())),
+            ("td" | "th", "colspan") => {
+                bounded_u32(value, 1, MAX_TABLE_COLSPAN).map(|n| Cow::Owned(n.to_string()))
+            }
+            ("td" | "th", "rowspan") => {
+                bounded_u32(value, 1, MAX_TABLE_ROWSPAN).map(|n| Cow::Owned(n.to_string()))
+            }
+            ("td" | "th", "data-bg") if palette_color(TABLE_CELL_BG_COLORS, value).is_some() => {
+                Some(Cow::Borrowed(value))
+            }
+            ("td" | "th", "data-colwidth") => parse_colwidth(value, MAX_TABLE_COLSPAN)
+                .map(|widths| Cow::Owned(format_colwidth(&widths))),
+            ("td" | "th", "data-align" | "align") => alignment_ci(value).map(Cow::Borrowed),
             _ => None,
         })
         .clean(html)
@@ -861,16 +1003,16 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
 }
 
 /// Normalizes a standalone signature's HTML body (no nested signature blocks).
-/// Visual signatures stay inside the composer whitelist they were written with;
-/// source signatures keep layout tags, table attributes and controlled inline
-/// styles. Which profile applies comes from the stored editor mode.
+/// Visual signatures stay inside the composer whitelist they were written with
+/// (without tables); source signatures keep layout tags, table attributes and
+/// controlled inline styles. Which profile applies comes from the stored editor mode.
 pub(crate) fn normalize_signature(
     html: &str,
     mode: SignatureEditorMode,
 ) -> Result<NormalizedBody, AppError> {
     match mode {
         SignatureEditorMode::Visual => {
-            normalize_fragment(html, MAX_SIGNATURE_HTML_BYTES, "signature.bodyHtml")
+            normalize_fragment(html, MAX_SIGNATURE_HTML_BYTES, "signature.bodyHtml", false)
         }
         SignatureEditorMode::Source => {
             if html.len() > MAX_SIGNATURE_HTML_BYTES || html.contains('\0') {
@@ -888,26 +1030,37 @@ pub(crate) fn normalize_signature(
     }
 }
 
-/// A template body: the composer whitelist without signature blocks.
+/// A template body: the composer whitelist (including data tables) without signature blocks.
 pub(crate) fn normalize_template(html: &str) -> Result<NormalizedBody, AppError> {
-    normalize_fragment(html, MAX_TEMPLATE_HTML_BYTES, "template.bodyHtml")
+    normalize_fragment(html, MAX_TEMPLATE_HTML_BYTES, "template.bodyHtml", true)
 }
 
 fn normalize_fragment(
     html: &str,
     max_bytes: usize,
     field: &'static str,
+    allow_tables: bool,
 ) -> Result<NormalizedBody, AppError> {
     if html.len() > max_bytes || html.contains('\0') {
         return Err(AppError::validation(field));
     }
     let clean = sanitize_with_signature(html, false);
     let document = Html::parse_fragment(&clean);
-    let html = serialize(&document, Mode::Draft, None, usize::MAX, None, None);
+    let html = serialize_nodes(
+        &top_level_nodes(&document),
+        Mode::Draft,
+        None,
+        usize::MAX,
+        None,
+        None,
+        allow_tables,
+        false,
+        None,
+    );
     if html.len() > max_bytes {
         return Err(AppError::validation(field));
     }
-    let text = plain_text(&document, &|_| None)?;
+    let text = plain_text(&Html::parse_fragment(&html), &|_| None)?;
     Ok(NormalizedBody { html, text })
 }
 
@@ -1197,9 +1350,516 @@ fn serialize(
         limit,
         known,
         images,
+        true,
+        false,
+        None,
     )
 }
 
+fn direct_table_rows(table: ElementRef<'_>) -> Vec<(ElementRef<'_>, bool)> {
+    let mut rows = Vec::new();
+    for child in table.child_elements() {
+        match child.value().name() {
+            "tr" => rows.push((child, false)),
+            "thead" => {
+                for row in child.child_elements() {
+                    if row.value().name() == "tr" {
+                        rows.push((row, true));
+                    }
+                }
+            }
+            "tbody" | "tfoot" => {
+                for row in child.child_elements() {
+                    if row.value().name() == "tr" {
+                        rows.push((row, false));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
+fn has_visible_css_border(element: ElementRef<'_>) -> bool {
+    let Some(style) = element.value().attr("style") else {
+        return false;
+    };
+    for prop in [
+        "border",
+        "border-top",
+        "border-right",
+        "border-bottom",
+        "border-left",
+        "border-width",
+    ] {
+        if let Some(value) = style_property(style, prop) {
+            let lower = value.trim().to_ascii_lowercase();
+            if !lower.is_empty()
+                && !matches!(lower.as_str(), "0" | "0px" | "none" | "hidden")
+                && !lower.starts_with("0 ")
+                && !lower.starts_with("0px ")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Distinguishes a genuine data table from an email layout wrapper when
+/// quoting, forwarding or re-editing an incoming email. An outer wrapper table
+/// that contains a nested table returns `false` so its shell unwraps and any
+/// inner data table is evaluated on its own.
+fn is_data_table(table: ElementRef<'_>) -> bool {
+    if let Some(role) = table.value().attr("role") {
+        let role = role.trim();
+        if role.eq_ignore_ascii_case("presentation") || role.eq_ignore_ascii_case("none") {
+            return false;
+        }
+    }
+    if table
+        .descendants()
+        .skip(1)
+        .any(|node| ElementRef::wrap(node).is_some_and(|el| el.value().name() == "table"))
+    {
+        return false;
+    }
+    let rows = direct_table_rows(table);
+    let mut cell_count = 0usize;
+    let mut has_th = false;
+    let mut has_border_style = has_visible_css_border(table);
+    let mut non_empty_rows = 0usize;
+    for (row, from_thead) in rows {
+        let mut row_cells = 0usize;
+        for cell in row.child_elements() {
+            match cell.value().name() {
+                "th" => {
+                    has_th = true;
+                    row_cells += 1;
+                    has_border_style |= has_visible_css_border(cell);
+                }
+                "td" => {
+                    if from_thead {
+                        has_th = true;
+                    }
+                    row_cells += 1;
+                    has_border_style |= has_visible_css_border(cell);
+                }
+                _ => {}
+            }
+        }
+        if row_cells > 0 {
+            non_empty_rows += 1;
+            cell_count += row_cells;
+        }
+    }
+    if non_empty_rows == 0 || (!has_th && cell_count < 2) {
+        return false;
+    }
+    if table
+        .value()
+        .attr("border")
+        .is_some_and(|border| border.trim() == "0")
+        && !has_th
+        && !has_border_style
+    {
+        return false;
+    }
+    true
+}
+
+fn is_cell_block_element(node: ego_tree::NodeRef<'_, Node>) -> bool {
+    ElementRef::wrap(node).is_some_and(|el| {
+        matches!(
+            el.value().name(),
+            "p" | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "ul"
+                | "ol"
+                | "blockquote"
+                | "pre"
+                | "hr"
+                | "div"
+                | "table"
+        )
+    })
+}
+
+fn wrap_inline_paragraph(inner: &str, mode: Mode, align: Option<&str>) -> String {
+    match mode {
+        Mode::Email => {
+            if let Some(align) = align {
+                format!("<p style=\"margin:0;text-align:{align}\">{inner}</p>")
+            } else {
+                format!("<p style=\"margin:0\">{inner}</p>")
+            }
+        }
+        Mode::Draft | Mode::EditAsNew => {
+            if let Some(align) = align {
+                format!("<p data-align=\"{align}\">{inner}</p>")
+            } else {
+                format!("<p>{inner}</p>")
+            }
+        }
+        Mode::Quote(..) => format!("<p>{inner}</p>"),
+    }
+}
+
+fn serialize_table(
+    table: ElementRef<'_>,
+    mode: Mode,
+    links: Option<&[String]>,
+    limit: usize,
+    known: Option<&HashSet<&str>>,
+    images: Option<&HashMap<String, String>>,
+) -> (String, bool) {
+    let quoting = matches!(mode, Mode::Quote(..));
+    let edit_as_new = mode == Mode::EditAsNew;
+    let editor_attrs = mode == Mode::Draft || edit_as_new;
+
+    let mut prefix = String::new();
+    let mut full = false;
+    for child in table.child_elements() {
+        if child.value().name() != "caption" {
+            continue;
+        }
+        let caption_children: Vec<_> = child.children().collect();
+        let remaining = limit.saturating_sub(prefix.len());
+        let cap_open = if mode == Mode::Email {
+            "<p style=\"margin:0\"><strong>"
+        } else {
+            "<p><strong>"
+        };
+        let cap_close = "</strong></p>";
+        if remaining <= cap_open.len() + cap_close.len() {
+            full = true;
+            break;
+        }
+        let cap_inner = serialize_nodes(
+            &caption_children,
+            mode,
+            links,
+            remaining - cap_open.len() - cap_close.len(),
+            known,
+            images,
+            false,
+            true,
+            None,
+        );
+        if !cap_inner.trim().is_empty() {
+            prefix.push_str(cap_open);
+            prefix.push_str(&cap_inner);
+            prefix.push_str(cap_close);
+        }
+    }
+
+    let rows = direct_table_rows(table);
+    let table_open = if mode == Mode::Email {
+        let mut table_width = "100%".to_owned();
+        if let Some((first_row, _)) = rows.iter().find(|(r, _)| {
+            r.child_elements()
+                .any(|c| matches!(c.value().name(), "td" | "th"))
+        }) {
+            let mut total_width = 0u32;
+            let mut all_sized = true;
+            let mut saw_cell = false;
+            for cell in first_row
+                .child_elements()
+                .filter(|c| matches!(c.value().name(), "td" | "th"))
+            {
+                saw_cell = true;
+                let span = cell
+                    .value()
+                    .attr("colspan")
+                    .and_then(|v| bounded_u32(v, 1, MAX_TABLE_COLSPAN))
+                    .unwrap_or(1);
+                match cell
+                    .value()
+                    .attr("data-colwidth")
+                    .and_then(|v| parse_colwidth(v, span))
+                {
+                    Some(widths)
+                        if widths.len() == span as usize && widths.iter().all(|&w| w > 0) =>
+                    {
+                        total_width = total_width.saturating_add(widths.iter().copied().sum());
+                    }
+                    _ => {
+                        all_sized = false;
+                        break;
+                    }
+                }
+            }
+            if saw_cell && all_sized && total_width >= MIN_TABLE_COLWIDTH {
+                table_width = format!("{total_width}px");
+            }
+        }
+        format!(
+            "<table style=\"border-collapse:collapse;width:{table_width};max-width:100%;margin:8px 0;white-space:normal\"><tbody>"
+        )
+    } else {
+        "<table><tbody>".to_owned()
+    };
+    let table_close = "</tbody></table>";
+
+    let mut body_rows = String::new();
+    let table_overhead = prefix.len() + table_open.len() + table_close.len();
+    if table_overhead >= limit {
+        return (prefix, true);
+    }
+
+    for (row, from_thead) in rows {
+        let cells: Vec<_> = row
+            .child_elements()
+            .filter(|c| matches!(c.value().name(), "td" | "th"))
+            .collect();
+        if cells.is_empty() {
+            continue;
+        }
+        let row_budget = limit.saturating_sub(table_overhead + body_rows.len());
+        if row_budget <= "<tr></tr>".len() {
+            full = true;
+            break;
+        }
+        let mut row_html = String::from("<tr>");
+        let mut row_cut = false;
+
+        for cell in cells {
+            let tag = if from_thead || cell.value().name() == "th" {
+                "th"
+            } else {
+                "td"
+            };
+            let colspan = cell
+                .value()
+                .attr("colspan")
+                .and_then(|v| bounded_u32(v, 1, MAX_TABLE_COLSPAN))
+                .filter(|&n| n > 1);
+            let effective_colspan = colspan.unwrap_or(1);
+            let rowspan = cell
+                .value()
+                .attr("rowspan")
+                .and_then(|v| bounded_u32(v, 1, MAX_TABLE_ROWSPAN))
+                .filter(|&n| n > 1);
+            let style_attr = edit_as_new
+                .then(|| cell.value().attr("style"))
+                .flatten()
+                .unwrap_or_default();
+            let bg = (!quoting)
+                .then(|| {
+                    cell.value()
+                        .attr("data-bg")
+                        .filter(|name| palette_color(TABLE_CELL_BG_COLORS, name).is_some())
+                        .or_else(|| {
+                            style_property(style_attr, "background-color")
+                                .and_then(|value| palette_name(TABLE_CELL_BG_COLORS, value))
+                        })
+                })
+                .flatten();
+            let colwidth = (!quoting)
+                .then(|| {
+                    cell.value()
+                        .attr("data-colwidth")
+                        .and_then(|v| parse_colwidth(v, effective_colspan))
+                        .or_else(|| {
+                            (edit_as_new && effective_colspan == 1)
+                                .then(|| {
+                                    style_property(style_attr, "width")
+                                        .and_then(parse_px_colwidth)
+                                        .or_else(|| {
+                                            cell.value().attr("width").and_then(parse_px_colwidth)
+                                        })
+                                        .map(|w| vec![w])
+                                })
+                                .flatten()
+                        })
+                })
+                .flatten();
+            let cell_align = (!quoting)
+                .then(|| {
+                    cell.value()
+                        .attr("data-align")
+                        .or_else(|| cell.value().attr("align"))
+                        .and_then(alignment_ci)
+                        .or_else(|| style_property(style_attr, "text-align").and_then(alignment_ci))
+                })
+                .flatten();
+
+            let mut cell_open = format!("<{tag}");
+            if let Some(n) = colspan {
+                cell_open.push_str(&format!(" colspan=\"{n}\""));
+            }
+            if let Some(n) = rowspan {
+                cell_open.push_str(&format!(" rowspan=\"{n}\""));
+            }
+            if editor_attrs {
+                if let Some(widths) = colwidth.as_deref() {
+                    cell_open.push_str(&format!(" data-colwidth=\"{}\"", format_colwidth(widths)));
+                }
+                if let Some(bg) = bg {
+                    cell_open.push_str(&format!(" data-bg=\"{bg}\""));
+                }
+            } else if mode == Mode::Email {
+                let mut cell_style = if tag == "th" {
+                    let bg_hex = bg
+                        .and_then(|name| palette_color(TABLE_CELL_BG_COLORS, name))
+                        .unwrap_or("#f9fafb");
+                    format!(
+                        "border:1px solid #d1d5db;padding:6px 10px;vertical-align:top;text-align:left;font-weight:600;background-color:{bg_hex};white-space:pre-wrap;overflow-wrap:break-word"
+                    )
+                } else {
+                    let mut base =
+                        "border:1px solid #d1d5db;padding:6px 10px;vertical-align:top".to_owned();
+                    if let Some(bg_hex) =
+                        bg.and_then(|name| palette_color(TABLE_CELL_BG_COLORS, name))
+                    {
+                        push_style(&mut base, &format!("background-color:{bg_hex}"));
+                    }
+                    push_style(&mut base, "white-space:pre-wrap;overflow-wrap:break-word");
+                    base
+                };
+                if let Some(widths) = colwidth.as_deref()
+                    && widths.iter().all(|&w| w > 0)
+                {
+                    let total: u32 = widths.iter().copied().sum();
+                    push_style(&mut cell_style, &format!("width:{total}px"));
+                }
+                cell_open.push_str(&format!(" style=\"{cell_style}\""));
+            }
+            cell_open.push('>');
+            let cell_close = format!("</{tag}>");
+
+            let cell_remaining = row_budget
+                .saturating_sub(row_html.len())
+                .saturating_sub("</tr>".len())
+                .saturating_sub(cell_open.len() + cell_close.len());
+            if cell_remaining == 0 {
+                row_cut = true;
+                break;
+            }
+
+            let mut cell_inner = String::new();
+            let mut inline_run: Vec<ego_tree::NodeRef<'_, Node>> = Vec::new();
+            let flush_inline =
+                |run: &mut Vec<ego_tree::NodeRef<'_, Node>>, out: &mut String, max_len: usize| {
+                    if run.is_empty() {
+                        return true;
+                    }
+                    let wrapper_len = wrap_inline_paragraph("", mode, cell_align).len();
+                    let remaining = max_len.saturating_sub(out.len());
+                    if remaining <= wrapper_len {
+                        let has_meaningful = run.iter().any(|node| match node.value() {
+                            Node::Text(text) => !text.text.trim().is_empty(),
+                            Node::Element(el) => !DROP_CONTENT.contains(&el.name()),
+                            _ => false,
+                        });
+                        run.clear();
+                        return !has_meaningful;
+                    }
+                    let serialized = serialize_nodes(
+                        run,
+                        mode,
+                        links,
+                        remaining - wrapper_len,
+                        known,
+                        images,
+                        false,
+                        true,
+                        None,
+                    );
+                    run.clear();
+                    let meaningful = !serialized.trim().is_empty()
+                        || serialized.contains("<img")
+                        || serialized.contains("<br");
+                    if meaningful {
+                        let wrapped = wrap_inline_paragraph(&serialized, mode, cell_align);
+                        if out.len() + wrapped.len() <= max_len {
+                            out.push_str(&wrapped);
+                        } else {
+                            return false;
+                        }
+                    }
+                    true
+                };
+
+            for child in cell.children() {
+                if is_cell_block_element(child) {
+                    if !flush_inline(&mut inline_run, &mut cell_inner, cell_remaining) {
+                        row_cut = true;
+                        break;
+                    }
+                    let remaining = cell_remaining.saturating_sub(cell_inner.len());
+                    if remaining == 0 {
+                        row_cut = true;
+                        break;
+                    }
+                    let block_html = serialize_nodes(
+                        &[child],
+                        mode,
+                        links,
+                        remaining,
+                        known,
+                        images,
+                        false,
+                        true,
+                        cell_align,
+                    );
+                    if cell_inner.len() + block_html.len() <= cell_remaining {
+                        cell_inner.push_str(&block_html);
+                    } else {
+                        row_cut = true;
+                        break;
+                    }
+                } else {
+                    inline_run.push(child);
+                }
+            }
+            if !row_cut && !flush_inline(&mut inline_run, &mut cell_inner, cell_remaining) {
+                row_cut = true;
+            }
+            if cell_inner.is_empty() {
+                let empty_p = if mode == Mode::Email {
+                    "<p style=\"margin:0\"><br></p>"
+                } else {
+                    "<p></p>"
+                };
+                if empty_p.len() <= cell_remaining {
+                    cell_inner.push_str(empty_p);
+                } else {
+                    row_cut = true;
+                }
+            }
+            if row_cut {
+                break;
+            }
+            row_html.push_str(&cell_open);
+            row_html.push_str(&cell_inner);
+            row_html.push_str(&cell_close);
+        }
+
+        row_html.push_str("</tr>");
+        if row_cut || table_overhead + body_rows.len() + row_html.len() > limit {
+            full = true;
+            break;
+        }
+        body_rows.push_str(&row_html);
+    }
+
+    if body_rows.is_empty() {
+        return (prefix, full);
+    }
+    let mut result = prefix;
+    result.push_str(&table_open);
+    result.push_str(&body_rows);
+    result.push_str(table_close);
+    (result, full)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn serialize_nodes(
     nodes: &[ego_tree::NodeRef<'_, Node>],
     mode: Mode,
@@ -1209,6 +1869,9 @@ fn serialize_nodes(
     // Old Content-ID to the forward's own copy of that image, for quoted
     // images that are kept.
     images: Option<&HashMap<String, String>>,
+    allow_tables: bool,
+    in_table_cell: bool,
+    inherited_align: Option<&str>,
 ) -> String {
     let quoting = matches!(mode, Mode::Quote(..));
     let edit_as_new = mode == Mode::EditAsNew;
@@ -1247,6 +1910,21 @@ fn serialize_nodes(
         if let Some(element) = ElementRef::wrap(node) {
             let original = element.value().name();
             if DROP_CONTENT.contains(&original) {
+                continue;
+            }
+            if original == "table"
+                && allow_tables
+                && !in_table_cell
+                && !inside_signature(element)
+                && (!(quoting || edit_as_new) || is_data_table(element))
+            {
+                let remaining = limit.saturating_sub(output.len()).saturating_sub(reserved);
+                let (table_html, table_full) =
+                    serialize_table(element, mode, links, remaining, known, images);
+                output.push_str(&table_html);
+                if table_full {
+                    full = true;
+                }
                 continue;
             }
             if let Mode::Quote(locale, keep_images) = mode
@@ -1358,6 +2036,14 @@ fn serialize_nodes(
                         .attr("data-align")
                         .and_then(alignment)
                         .or_else(|| style_property(style, "text-align").and_then(alignment))
+                        .or_else(|| {
+                            inherited_align.filter(|_| {
+                                element
+                                    .parent()
+                                    .and_then(ElementRef::wrap)
+                                    .is_some_and(|p| matches!(p.value().name(), "td" | "th"))
+                            })
+                        })
                 })
                 .flatten();
             let inside_li = matches!(tag, "p" | "h1" | "h2" | "h3")
@@ -1477,17 +2163,18 @@ fn serialize_nodes(
                 }
                 continue;
             }
-            let signature_attr = (!quoting && tag == "div")
+            let signature_attr = (!quoting && !in_table_cell && tag == "div")
                 .then(|| element.value().attr("data-mailx-signature"))
                 .flatten()
                 .and_then(|value| signature_id_attr(value).map(Cow::into_owned));
-            if (quoting || edit_as_new)
+            if (quoting || edit_as_new || in_table_cell)
                 && matches!(tag, "div" | "td" | "th")
                 && !has_block_children(element)
             {
                 open.push_str("<p>");
                 close.push_str("</p>");
             } else if TAGS.contains(&tag)
+                && !TABLE_TAGS.contains(&tag)
                 && (tag != "div" || signature_attr.is_some())
                 && (tag != "span"
                     || color.is_some()
@@ -1737,7 +2424,17 @@ fn serialize_document_with_signatures(
             && let Some(id) = source_signature_block(element, None)
         {
             if !run.is_empty() {
-                output.push_str(&serialize_nodes(&run, mode, None, usize::MAX, known, None));
+                output.push_str(&serialize_nodes(
+                    &run,
+                    mode,
+                    None,
+                    usize::MAX,
+                    known,
+                    None,
+                    true,
+                    false,
+                    None,
+                ));
                 run.clear();
             }
             output.push_str(&serialize_source_block(node, &id, mode, known));
@@ -1746,7 +2443,17 @@ fn serialize_document_with_signatures(
         }
     }
     if !run.is_empty() {
-        output.push_str(&serialize_nodes(&run, mode, None, usize::MAX, known, None));
+        output.push_str(&serialize_nodes(
+            &run,
+            mode,
+            None,
+            usize::MAX,
+            known,
+            None,
+            true,
+            false,
+            None,
+        ));
     }
     output
 }
@@ -2043,6 +2750,8 @@ struct TextWriter {
     quote_depth: usize,
     lists: Vec<Option<i64>>,
     items: Vec<ListItem>,
+    /// Depth inside `<td>` / `<th>` so block tags inside cells keep one row on one line.
+    cell_depth: usize,
     /// A table cell ended: the next text on this line is separated by one space.
     pending_space: bool,
 }
@@ -2159,10 +2868,25 @@ fn plain_text(
         let tag = element.value().name();
         if exiting {
             match tag {
-                "p" | "h1" | "h2" | "h3" => writer.flush(true)?,
-                "pre" => writer.flush(false)?,
+                "p" | "h1" | "h2" | "h3" => {
+                    if writer.cell_depth > 0 {
+                        writer.space();
+                    } else {
+                        writer.flush(true)?;
+                    }
+                }
+                "pre" => {
+                    if writer.cell_depth > 0 {
+                        writer.space();
+                    } else {
+                        writer.flush(false)?;
+                    }
+                }
                 // Table text: cells on one line, one row per line.
-                "td" | "th" => writer.space(),
+                "td" | "th" => {
+                    writer.cell_depth = writer.cell_depth.saturating_sub(1);
+                    writer.space();
+                }
                 "tr" => writer.flush(false)?,
                 "table" => writer.flush(false)?,
                 "caption" => writer.flush(true)?,
@@ -2203,15 +2927,34 @@ fn plain_text(
             continue;
         }
         match tag {
-            "p" | "h1" | "h2" | "h3" | "pre" => writer.flush(false)?,
+            "p" | "h1" | "h2" | "h3" | "pre" => {
+                if writer.cell_depth == 0 {
+                    writer.flush(false)?;
+                }
+            }
             "hr" => {
-                writer.flush(false)?;
-                writer.text("---")?;
-                writer.flush(true)?;
+                if writer.cell_depth > 0 {
+                    writer.space();
+                    writer.text("---")?;
+                    writer.space();
+                } else {
+                    writer.flush(false)?;
+                    writer.text("---")?;
+                    writer.flush(true)?;
+                }
                 continue;
             }
             "table" | "caption" => writer.flush(false)?,
-            "br" => writer.flush(true)?,
+            "td" | "th" => {
+                writer.cell_depth += 1;
+            }
+            "br" => {
+                if writer.cell_depth > 0 {
+                    writer.space();
+                } else {
+                    writer.flush(true)?;
+                }
+            }
             "img" if element.value().attr("src").and_then(cid_of).is_some() => {
                 let alt = element
                     .value()
@@ -2442,22 +3185,24 @@ mod tests {
     }
 
     #[test]
-    fn quoted_mail_downgrades_layout_and_keeps_alt_text() {
+    fn quoted_mail_keeps_data_tables_downgrades_layout_and_keeps_alt_text() {
         let html = quote_source(
             Some(
-                "<h2>标题</h2><table><tr><td>甲</td><td><p>乙</p><p>丙</p></td></tr></table><p><img src='https://bad' alt='图 &amp; &lt;x&gt;'></p><script>no</script>",
+                "<h2>标题</h2><table><tr><td>甲</td><td><p>乙</p><p>丙</p></td></tr></table><table role='presentation'><tr><td>壳甲</td><td>壳乙</td></tr></table><p><img src='https://bad' alt='图 &amp; &lt;x&gt;'></p><script>no</script>",
             ),
             "fallback",
         );
         assert!(
-            html.starts_with("<h2>标题</h2><p>甲</p><p>乙</p><p>丙</p>"),
+            html.starts_with(
+                "<h2>标题</h2><table><tbody><tr><td><p>甲</p></td><td><p>乙</p><p>丙</p></td></tr></tbody></table><p>壳甲</p><p>壳乙</p>"
+            ),
             "{html}"
         );
         assert_eq!(
             normalize(&html).unwrap().text,
-            "标题\n甲\n乙\n丙\n[图片：图 & <x>]"
+            "标题\n甲 乙 丙\n壳甲\n壳乙\n[图片：图 & <x>]"
         );
-        assert!(!html.contains("img") && !html.contains("script") && !html.contains("table"));
+        assert!(!html.contains("img") && !html.contains("script") && !html.contains("role="));
     }
 
     #[test]
@@ -3231,17 +3976,31 @@ mod tests {
 
     #[test]
     fn quoted_source_still_uses_the_strict_profile_when_it_has_tables_and_styles() {
-        let html = quote_source(
+        let data_html = quote_source(
             Some(
                 "<table><tr><td style='color:red'>A</td><td>B</td></tr></table><p style='font-size:40px'>C</p>",
             ),
             "",
         );
         assert!(
-            !html.contains("<table") && !html.contains("style="),
-            "{html}"
+            data_html.contains(
+                "<table><tbody><tr><td><p>A</p></td><td><p>B</p></td></tr></tbody></table>"
+            ) && !data_html.contains("style="),
+            "{data_html}"
         );
-        assert_eq!(normalize(&html).unwrap().text, "A\nB\nC");
+        assert_eq!(normalize(&data_html).unwrap().text, "A B\nC");
+
+        let layout_html = quote_source(
+            Some(
+                "<table border='0' width='600'><tr><td style='color:red'>A</td><td>B</td></tr></table><p style='font-size:40px'>C</p>",
+            ),
+            "",
+        );
+        assert!(
+            !layout_html.contains("<table") && !layout_html.contains("style="),
+            "{layout_html}"
+        );
+        assert_eq!(normalize(&layout_html).unwrap().text, "A\nB\nC");
     }
 
     #[test]
@@ -3391,5 +4150,225 @@ mod tests {
 
         let quoted = quote_source(Some("<p data-first-indent=\"1\">Original</p>"), "");
         assert_eq!(quoted, "<p>Original</p>");
+    }
+
+    #[test]
+    fn composer_tables_canonicalize_project_to_email_and_roundtrip_edit_as_new() {
+        let raw = concat!(
+            "<table border=\"1\" style=\"width:999px\" onclick=\"bad()\">",
+            "<caption>周报摘要</caption>",
+            "<thead><tr><td align=\"center\" data-colwidth=\"120\">姓名</td><th align=\"right\" data-bg=\"blue\" data-colwidth=\"240\">工作内容</th></tr></thead>",
+            "<tbody><tr><td>张三</td><td colspan=\"1\" rowspan=\"2\" data-bg=\"yellow\"><p>完成表格支持</p><p>补齐测试</p></td></tr>",
+            "<tr><td></td></tr></tbody></table>",
+        );
+        let body = normalize(raw).unwrap();
+        assert_eq!(
+            body.html,
+            concat!(
+                "<p><strong>周报摘要</strong></p>",
+                "<table><tbody>",
+                "<tr><th data-colwidth=\"120\"><p data-align=\"center\">姓名</p></th><th data-colwidth=\"240\" data-bg=\"blue\"><p data-align=\"right\">工作内容</p></th></tr>",
+                "<tr><td><p>张三</p></td><td rowspan=\"2\" data-bg=\"yellow\"><p>完成表格支持</p><p>补齐测试</p></td></tr>",
+                "<tr><td><p></p></td></tr>",
+                "</tbody></table>",
+            )
+        );
+        assert!(!body.html.contains("style="));
+        assert!(!body.html.contains("onclick"));
+        // Normalization is byte-for-byte idempotent.
+        assert_eq!(normalize(&body.html).unwrap(), body);
+        assert_eq!(
+            body.text,
+            "周报摘要\n姓名 工作内容\n张三 完成表格支持 补齐测试"
+        );
+
+        // Outgoing email emits conservative inline table CSS and explicit widths.
+        let email = email_document(&body.html);
+        assert!(
+            email.contains("<table style=\"border-collapse:collapse;width:360px;max-width:100%;margin:8px 0;white-space:normal\"><tbody>"),
+            "{email}"
+        );
+        assert!(email.contains("background-color:#f9fafb"), "{email}");
+        assert!(email.contains("background-color:#eff6ff"), "{email}");
+        assert!(email.contains("background-color:#fefce8"), "{email}");
+        assert!(email.contains("width:120px"), "{email}");
+        assert!(email.contains("width:240px"), "{email}");
+        assert!(email.contains("<p style=\"margin:0\"><br></p>"), "{email}");
+
+        // EditAsNew recovers table structure, palette background, colwidth, rowspan, and alignment.
+        let reedited = edit_cached_source(Some(&email), &[], "", &HashMap::new());
+        assert!(reedited.html.contains("<table"), "{}", reedited.html);
+        assert!(
+            reedited.html.contains("data-colwidth=\"120\""),
+            "{}",
+            reedited.html
+        );
+        assert!(
+            reedited.html.contains("data-colwidth=\"240\""),
+            "{}",
+            reedited.html
+        );
+        assert!(
+            reedited.html.contains("data-bg=\"blue\""),
+            "{}",
+            reedited.html
+        );
+        assert!(
+            reedited.html.contains("data-bg=\"yellow\""),
+            "{}",
+            reedited.html
+        );
+        assert!(reedited.html.contains("rowspan=\"2\""), "{}", reedited.html);
+        assert!(
+            reedited.html.contains("data-align=\"center\""),
+            "{}",
+            reedited.html
+        );
+        assert!(
+            reedited.html.contains("data-align=\"right\""),
+            "{}",
+            reedited.html
+        );
+        assert!(!reedited.html.contains("style="), "{}", reedited.html);
+    }
+
+    #[test]
+    fn nested_tables_flatten_in_drafts_and_outer_wrappers_unwrap_in_quotes() {
+        let nested = normalize(
+            "<table><tr><td><table><tr><td>内1</td><td>内2</td></tr></table></td><td>外</td></tr></table>",
+        )
+        .unwrap();
+        assert_eq!(
+            nested.html,
+            "<table><tbody><tr><td><p>内1</p><p>内2</p></td><td><p>外</p></td></tr></tbody></table>"
+        );
+        assert_eq!(nested.text, "内1 内2 外");
+
+        // Outer marketing wrapper table unwraps while the inner real data table survives.
+        let marketing = concat!(
+            "<table width=\"600\" border=\"0\" cellpadding=\"0\"><tr><td>",
+            "<p>日报</p>",
+            "<table border=\"1\"><tr><th>项目</th><th>状态</th></tr><tr><td>MailX</td><td>正常</td></tr></table>",
+            "</td></tr></table>",
+        );
+        let quoted = quote_source(Some(marketing), "");
+        assert_eq!(
+            quoted,
+            "<p>日报</p><table><tbody><tr><th><p>项目</p></th><th><p>状态</p></th></tr><tr><td><p>MailX</p></td><td><p>正常</p></td></tr></tbody></table>"
+        );
+
+        // 1x1 card wrapper without th unwraps in quote mode.
+        let card = quote_source(Some("<table><tr><td>Solo card</td></tr></table>"), "");
+        assert_eq!(card, "<p>Solo card</p>");
+    }
+
+    #[test]
+    fn table_attributes_enforce_bounds_and_visual_signatures_reject_tables() {
+        let bounded = normalize(
+            "<table><tr><td colspan=\"999\" rowspan=\"0\" data-bg=\"neon\" data-colwidth=\"10,5000\">X</td><td colspan=\"2\" data-colwidth=\"120,180\">Y</td></tr></table>",
+        )
+        .unwrap();
+        assert_eq!(
+            bounded.html,
+            "<table><tbody><tr><td><p>X</p></td><td colspan=\"2\" data-colwidth=\"120,180\"><p>Y</p></td></tr></tbody></table>"
+        );
+
+        // Empty table without valid cells is dropped.
+        assert_eq!(normalize("<table><tr></tr></table>").unwrap().html, "");
+
+        // Templates allow tables, visual standalone signatures do not.
+        let tpl = normalize_template("<table><tr><th>A</th><th>B</th></tr></table>").unwrap();
+        assert!(
+            tpl.html.contains(
+                "<table><tbody><tr><th><p>A</p></th><th><p>B</p></th></tr></tbody></table>"
+            )
+        );
+        let visual_sig = normalize_signature(
+            "<table><tr><th>A</th><th>B</th></tr></table>",
+            SignatureEditorMode::Visual,
+        )
+        .unwrap();
+        assert!(!visual_sig.html.contains("<table"), "{}", visual_sig.html);
+        assert_eq!(visual_sig.text, "AB");
+    }
+
+    #[test]
+    fn table_cells_affect_untouched_fingerprint_and_empty_table_plain_text() {
+        let empty_table = "<table><tbody><tr><td><p></p></td><td><p></p></td></tr></tbody></table>";
+        let body = normalize(empty_table).unwrap();
+        assert_eq!(body.text, "");
+        assert_eq!(table_cells_outside_signature(&body.html), 2);
+        assert_ne!(
+            untouched_fingerprint("", empty_table, 0, 0),
+            untouched_fingerprint("", "<p></p>", 0, 0)
+        );
+        // Adding a row changes the fingerprint even before text is typed.
+        let two_rows = "<table><tbody><tr><td><p></p></td><td><p></p></td></tr><tr><td><p></p></td><td><p></p></td></tr></tbody></table>";
+        assert_ne!(
+            untouched_fingerprint("", empty_table, 0, 0),
+            untouched_fingerprint("", two_rows, 0, 0)
+        );
+    }
+
+    #[test]
+    fn merged_colwidth_zeros_signature_inside_cell_and_tight_table_budget_are_handled() {
+        // Partial colwidth from prosemirror-tables on merged cells (0 = unset sub-column)
+        // survives Draft normalization, while all-zero values are dropped and Email omits partial widths.
+        let partial = normalize(concat!(
+            "<table><tbody>",
+            "<tr><td colspan=\"2\" data-colwidth=\"0,180\">Merged A</td><td data-colwidth=\"0\">B</td></tr>",
+            "<tr><td colspan=\"2\" data-colwidth=\"120,0\">Merged C</td><td data-colwidth=\"0,0\">D</td></tr>",
+            "</tbody></table>",
+        ))
+        .unwrap();
+        assert_eq!(
+            partial.html,
+            concat!(
+                "<table><tbody>",
+                "<tr><td colspan=\"2\" data-colwidth=\"0,180\"><p>Merged A</p></td><td><p>B</p></td></tr>",
+                "<tr><td colspan=\"2\" data-colwidth=\"120,0\"><p>Merged C</p></td><td><p>D</p></td></tr>",
+                "</tbody></table>",
+            )
+        );
+        let email = email_document(&partial.html);
+        assert!(email.contains("width:100%"), "{email}");
+        assert!(!email.contains("width:180px"), "{email}");
+        assert!(!email.contains("width:120px"), "{email}");
+
+        // A signature wrapper inside a table cell must be stripped so it cannot hijack signature stripping.
+        let sig_in_cell = normalize(concat!(
+            "<table><tbody><tr><td>",
+            "<div data-mailx-signature=\"11111111-1111-4111-8111-111111111111\"><p>Inside</p></div>",
+            "</td></tr></tbody></table>",
+        ))
+        .unwrap();
+        assert!(
+            !sig_in_cell.html.contains("data-mailx-signature"),
+            "{}",
+            sig_in_cell.html
+        );
+        assert_eq!(sig_in_cell.text, "Inside");
+
+        // Under a tight serialization budget, a non-empty cell must never silently collapse to `<p></p>`.
+        let doc = Html::parse_fragment(
+            "<table><tr><td>RowOne</td><td>SecondCellValue</td></tr><tr><td>RowTwo</td><td>Tail</td></tr></table>",
+        );
+        let full_first_row = "<table><tbody><tr><td><p>RowOne</p></td><td><p>SecondCellValue</p></td></tr></tbody></table>";
+        // Budget just short of fitting `<p>SecondCellValue</p>` inside the second cell.
+        for limit in 40..full_first_row.len() {
+            let cut = serialize(
+                &doc,
+                Mode::Quote(SupportedLocale::ZhCn, false),
+                None,
+                limit,
+                None,
+                None,
+            );
+            assert!(cut.len() <= limit, "limit={limit}, cut={cut}");
+            assert!(
+                !cut.contains("<td><p></p></td>"),
+                "non-empty cell was silently wiped at limit={limit}: {cut}"
+            );
+        }
     }
 }

@@ -1351,7 +1351,7 @@ async fn localized_image_labels_follow_creation_language_and_replay_unchanged() 
 
 #[tokio::test]
 async fn replies_and_forwards_reuse_cached_html_with_safe_links_and_simple_layout() {
-    let raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n<h2 align='right' style='color:red'>Heading</h2><h6>Small</h6><p style='text-align:center'><span style='color:red'><mark style='background-color:yellow'><strong>Bold</strong></mark></span> <a href='https://example.com'>Website</a></p><table><tr><td>Cell A</td><td>Cell B</td></tr></table><p><img src='https://example.com/image.png' alt='chart'></p><script>evil()</script>".to_vec();
+    let raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n<h2 align='right' style='color:red'>Heading</h2><h6>Small</h6><p style='text-align:center'><span style='color:red'><mark style='background-color:yellow'><strong>Bold</strong></mark></span> <a href='https://example.com'>Website</a></p><table><tr><td>Cell A</td><td>Cell B</td></tr></table><table role='presentation'><tr><td>Layout X</td><td>Layout Y</td></tr></table><p><img src='https://example.com/image.png' alt='chart'></p><script>evil()</script>".to_vec();
     let f = fixture(&[raw]);
     let reply = f.derive(0, DraftKind::Reply).unwrap();
     assert!(reply.body_html.starts_with("<p></p>"));
@@ -1359,11 +1359,16 @@ async fn replies_and_forwards_reuse_cached_html_with_safe_links_and_simple_layou
     assert!(reply.body_html.contains("<h2>Heading</h2><h3>Small</h3>"));
     assert!(reply.body_html.contains("<strong>Bold</strong>"));
     assert!(reply.body_html.contains("href=\"https://example.com"));
+    assert!(reply.body_html.contains(
+        "<table><tbody><tr><td><p>Cell A</p></td><td><p>Cell B</p></td></tr></tbody></table>"
+    ));
+    assert!(reply.body_html.contains("<p>Layout X</p><p>Layout Y</p>"));
     assert!(reply.body_text.contains("Website <https://example.com"));
-    assert!(reply.body_text.contains("Cell A") && reply.body_text.contains("Cell B"));
+    assert!(reply.body_text.contains("Cell A Cell B"));
+    assert!(reply.body_text.contains("Layout X") && reply.body_text.contains("Layout Y"));
     assert!(reply.body_text.contains("[图片：chart]"));
     for forbidden in [
-        "<table", "<img", "<h6", "data-", "style=", "align=", "<span", "<mark", "<script", "evil()",
+        "role=", "<img", "<h6", "data-", "style=", "align=", "<span", "<mark", "<script", "evil()",
     ] {
         assert!(!reply.body_html.contains(forbidden), "{forbidden}");
     }
@@ -1372,6 +1377,9 @@ async fn replies_and_forwards_reuse_cached_html_with_safe_links_and_simple_layou
     assert!(!forward.body_html.contains("<blockquote>"));
     assert!(forward.body_html.contains("<strong>Bold</strong>"));
     assert!(forward.body_html.contains("<h2>Heading</h2><h3>Small</h3>"));
+    assert!(forward.body_html.contains(
+        "<table><tbody><tr><td><p>Cell A</p></td><td><p>Cell B</p></td></tr></tbody></table>"
+    ));
 }
 
 fn add(f: &Fixture, draft: &Draft, file_name: &str, bytes: &[u8]) -> Result<Draft, AppError> {

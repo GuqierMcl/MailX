@@ -7,7 +7,7 @@ export function draftHtmlIsEmpty(html: string): boolean {
   template.innerHTML = html
   // An untouched default signature block does not count as user-authored body content.
   template.content.querySelectorAll('div[data-mailx-signature]').forEach((node) => node.remove())
-  return !template.content.textContent?.trim() && !template.content.querySelector('a[href], img[src^="cid:"]')
+  return !template.content.textContent?.trim() && !template.content.querySelector('a[href], img[src^="cid:"], table')
 }
 
 /** Extracts the first signature block's id and normalized inner HTML, or `null` if none exists. */
@@ -73,9 +73,11 @@ export function untouchedFingerprint(subject: string, html: string, templateFile
   })
   const text = template.content.textContent ?? ''
   const images = template.content.querySelectorAll('img[src^="cid:"]').length
+  const tableCells = template.content.querySelectorAll('td, th').length
   const filesPart = templateFiles > 0 ? `\u001f${templateFiles}` : ''
   const recipientsPart = templateRecipients > 0 ? `\u001fr${templateRecipients}` : ''
-  const canonical = `${subject.replace(FINGERPRINT_IGNORED, '')}\u001f${text.replace(FINGERPRINT_IGNORED, '')}\u001f${images}${filesPart}${recipientsPart}`
+  const tablePart = tableCells > 0 ? `\u001ft${tableCells}` : ''
+  const canonical = `${subject.replace(FINGERPRINT_IGNORED, '')}\u001f${text.replace(FINGERPRINT_IGNORED, '')}\u001f${images}${filesPart}${recipientsPart}${tablePart}`
   let hash = 0xcbf29ce484222325n
   for (const byte of new TextEncoder().encode(canonical)) {
     hash ^= BigInt(byte)

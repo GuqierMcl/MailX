@@ -260,6 +260,12 @@
   --mail-highlight-yellow: #fef08a;
   --mail-highlight-green: #bbf7d0;
   --mail-highlight-blue: #bfdbfe;
+  --mail-cell-bg-gray: #f3f4f6;
+  --mail-cell-bg-blue: #eff6ff;
+  --mail-cell-bg-green: #f0fdf4;
+  --mail-cell-bg-yellow: #fefce8;
+  --mail-cell-bg-red: #fef2f2;
+  --mail-cell-bg-purple: #faf5ff;
 }
 .dark {
   --mail-gray: #cbd5e1;
@@ -275,6 +281,12 @@
   --mail-highlight-yellow: #713f12;
   --mail-highlight-green: #14532d;
   --mail-highlight-blue: #1e3a8a;
+  --mail-cell-bg-gray: #262a33;
+  --mail-cell-bg-blue: #172554;
+  --mail-cell-bg-green: #052e16;
+  --mail-cell-bg-yellow: #422006;
+  --mail-cell-bg-red: #450a0a;
+  --mail-cell-bg-purple: #2e1065;
 }
 .mail-body-content [data-color="gray"], .mail-format-color-indicator[data-color="gray"] { color: var(--mail-gray); }
 .mail-color-swatch[data-swatch-color="gray"] { background: var(--mail-gray); }
@@ -442,4 +454,199 @@
 .mail-body-content .mail-linked-value-follows {
   border-bottom: 1px dotted color-mix(in oklab, var(--muted-foreground) 45%, transparent);
   cursor: help;
+}
+
+/* Composer & template data tables (sending.md section 14/15). All colors follow theme tokens;
+   column widths are updated via CSSOM by TableView, never through inline style attributes. */
+.mail-body-content .mail-table-wrapper {
+  overflow-x: auto;
+  margin: 8px 0;
+  padding: 2px 0;
+}
+.mail-body-content table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+  margin: 0;
+  white-space: normal;
+}
+.mail-body-content th,
+.mail-body-content td {
+  position: relative;
+  min-width: 48px;
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  vertical-align: top;
+  box-sizing: border-box;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.mail-body-content th {
+  background: color-mix(in oklab, var(--muted) 65%, transparent);
+  font-weight: 600;
+  text-align: left;
+}
+.mail-body-content td[data-bg="gray"],
+.mail-body-content th[data-bg="gray"],
+.mail-color-swatch[data-swatch-cell-bg="gray"] { background: var(--mail-cell-bg-gray); }
+.mail-body-content td[data-bg="blue"],
+.mail-body-content th[data-bg="blue"],
+.mail-color-swatch[data-swatch-cell-bg="blue"] { background: var(--mail-cell-bg-blue); }
+.mail-body-content td[data-bg="green"],
+.mail-body-content th[data-bg="green"],
+.mail-color-swatch[data-swatch-cell-bg="green"] { background: var(--mail-cell-bg-green); }
+.mail-body-content td[data-bg="yellow"],
+.mail-body-content th[data-bg="yellow"],
+.mail-color-swatch[data-swatch-cell-bg="yellow"] { background: var(--mail-cell-bg-yellow); }
+.mail-body-content td[data-bg="red"],
+.mail-body-content th[data-bg="red"],
+.mail-color-swatch[data-swatch-cell-bg="red"] { background: var(--mail-cell-bg-red); }
+.mail-body-content td[data-bg="purple"],
+.mail-body-content th[data-bg="purple"],
+.mail-color-swatch[data-swatch-cell-bg="purple"] { background: var(--mail-cell-bg-purple); }
+.mail-body-content .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in oklab, var(--primary) 14%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+.mail-body-content .column-resize-handle {
+  position: absolute;
+  right: -2px;
+  top: 0;
+  bottom: -2px;
+  width: 4px;
+  background: color-mix(in oklab, var(--primary) 65%, transparent);
+  pointer-events: none;
+  z-index: 3;
+}
+.mail-body-content.resize-cursor {
+  cursor: col-resize;
+}
+
+/* Toolbar table grid picker & edit menu. */
+.mail-table-popup {
+  left: var(--mail-popup-inset, 20px);
+  padding: 8px;
+}
+.mail-table-grid-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  user-select: none;
+}
+.mail-table-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 18px);
+  gap: 3px;
+}
+.mail-table-grid-cell {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid color-mix(in oklab, var(--foreground) 16%, transparent);
+  background: var(--background);
+  cursor: pointer;
+  transition: background-color 80ms ease, border-color 80ms ease;
+}
+.mail-table-grid-cell[data-active="true"] {
+  background: color-mix(in oklab, var(--primary) 22%, transparent);
+  border-color: color-mix(in oklab, var(--primary) 70%, transparent);
+}
+.mail-table-grid-cell:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.mail-table-grid-caption {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+.mail-table-toolbar-menu {
+  display: flex;
+  flex-direction: column;
+  width: 196px;
+  gap: 1px;
+}
+.mail-table-menu-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: color-mix(in oklab, var(--border) 70%, transparent);
+}
+.mail-table-bg-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 6px;
+}
+.mail-table-bg-label {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.mail-table-bg-swatches {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.mail-table-bg-swatch-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+}
+.mail-table-bg-swatch-btn[aria-checked="true"] {
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--primary);
+}
+.mail-choice-destructive {
+  color: var(--destructive);
+}
+
+/* Lightweight table edge handles (positioned via CSSOM; hidden during IME composition). */
+.mail-table-handles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 15;
+}
+.mail-table-handle {
+  position: absolute;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: translate(-50%, -50%);
+  border: 1px solid color-mix(in oklab, var(--foreground) 12%, transparent);
+  background: var(--popover);
+  color: var(--muted-foreground);
+  border-radius: 9999px;
+  cursor: pointer;
+  user-select: none;
+  opacity: 0.78;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.mail-table-handle:hover,
+.mail-table-handle:focus-visible {
+  opacity: 1;
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.mail-table-handle-col {
+  width: 22px;
+  height: 14px;
+}
+.mail-table-handle-row {
+  width: 14px;
+  height: 22px;
+}
+.mail-table-handle-add {
+  width: 16px;
+  height: 16px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mail-table-grid-cell,
+  .mail-table-handle { transition: none; }
 }
