@@ -14,10 +14,15 @@ import {
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Spinner } from '@/components/ui/spinner'
+import type { SystemFont } from '@/generated/accounts'
+import { fontFamilyCss } from '@/lib/appearance'
+import type { MailxClient } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
 import { allowedMailLink } from './mail-body-editor-schema'
 import {
-  MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
+  formatCustomMailFont, isValidCustomMailFontFamily, MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
+  parseCustomMailFontFamily,
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
 import { selectionMarkState } from './mail-body-format-extensions'
@@ -34,6 +39,8 @@ type MailFormatToolbarProps = {
   editor: Editor | null
   preset: ToolbarPreset
   readOnly?: boolean
+  /** Optional host client for loading installed system fonts in the font menu. */
+  client?: MailxClient
   /** Disables only the image picker button (e.g. while a native file dialog is open). */
   imageDisabled?: boolean
   onInsertImage?: () => void
@@ -112,8 +119,35 @@ function popupButtons(container: HTMLElement) {
   })
 }
 
-function fontLabel(name: string): string {
-  return MAIL_FONTS.find((font) => font.name === name)?.label ?? t('composer:toolbar.font')
+const systemFontsPromiseCache = new WeakMap<MailxClient, Promise<SystemFont[]>>()
+const systemFontsValueCache = new WeakMap<MailxClient, SystemFont[]>()
+
+function loadSystemFonts(client: MailxClient): Promise<SystemFont[]> {
+  let pending = systemFontsPromiseCache.get(client)
+  if (!pending) {
+    pending = client.listSystemFonts()
+      .then((fonts) => {
+        const list = Array.isArray(fonts) ? fonts : []
+        systemFontsValueCache.set(client, list)
+        return list
+      })
+      .catch(() => {
+        systemFontsValueCache.set(client, [])
+        return []
+      })
+    systemFontsPromiseCache.set(client, pending)
+  }
+  return pending
+}
+
+function fontLabel(name: string, installedFonts: readonly SystemFont[]): string {
+  const preset = MAIL_FONTS.find((font) => font.name === name)
+  if (preset) return preset.label
+  const customFamily = parseCustomMailFontFamily(name)
+  if (customFamily) {
+    return installedFonts.find((font) => font.family === customFamily)?.label ?? customFamily
+  }
+  return t('composer:toolbar.font')
 }
 
 /**
@@ -122,7 +156,7 @@ function fontLabel(name: string): string {
  * and collapses secondary groups into an overflow menu on narrow containers.
  */
 export function MailFormatToolbar({
-  editor, preset, readOnly = false, imageDisabled = false,
+  editor, preset, readOnly = false, client, imageDisabled = false,
   onInsertImage, leadingSlot, extraInsertTools, toolbarRef,
 }: MailFormatToolbarProps) {
   useTranslation('composer')
@@ -136,16 +170,23 @@ export function MailFormatToolbar({
   const [moreOpen, setMoreOpen] = useState(false)
   const [formatPopup, setFormatPopup] = useState<FormatPopup | null>(null)
   const [tablePopup, setTablePopup] = useState<TablePopup | null>(null)
+  const [fontSearch, setFontSearch] = useState('')
+  const [loadedFonts, setLoadedFonts] = useState<{ client: MailxClient; fonts: SystemFont[] } | null>(null)
   const toolbarEl = useRef<HTMLDivElement>(null)
   const leadingSlotEl = useRef<HTMLDivElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
+  const fontSearchInput = useRef<HTMLInputElement>(null)
+  const fontListEl = useRef<HTMLDivElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const linkComposing = useRef(false)
+  const fontComposing = useRef(false)
   const linkInputId = useId()
   const linkErrorId = useId()
 
   const dismissPopups = () => {
     linkComposing.current = false
+    fontComposing.current = false
+    setFontSearch('')
     setLinkPopup(null)
     setMoreOpen(false)
     setFormatPopup(null)
@@ -180,6 +221,22 @@ export function MailFormatToolbar({
       }
     },
   })
+
+  const activeCustomFontFamily = parseCustomMailFontFamily(state?.font.value)
+  const needsSystemFonts = Boolean(client) && (formatPopup?.kind === 'font' || activeCustomFontFamily !== null)
+  const cachedFonts = client ? systemFontsValueCache.get(client) : undefined
+  const installedFonts = cachedFonts ?? (client && loadedFonts?.client === client ? loadedFonts.fonts : [])
+  const fontsLoading = client !== undefined && needsSystemFonts && cachedFonts === undefined && loadedFonts?.client !== client
+
+  useEffect(() => {
+    if (!client || !needsSystemFonts || systemFontsValueCache.has(client)) return
+    let active = true
+    void loadSystemFonts(client).then((fonts) => {
+      if (!active) return
+      setLoadedFonts({ client, fonts })
+    })
+    return () => { active = false }
+  }, [client, needsSystemFonts])
 
   // Close stale popups whenever the document changes underneath (e.g. conflict reload).
   useEffect(() => {
@@ -250,6 +307,7 @@ export function MailFormatToolbar({
 
   useEffect(() => {
     if (linkPopup && !readOnly) linkInput.current?.focus()
+    else if (!readOnly && formatPopup?.kind === 'font') fontSearchInput.current?.focus()
     else if (!readOnly && popup.current && (moreOpen || formatPopup || tablePopup)) {
       const buttons = popupButtons(popup.current)
       ;(buttons.find((button) => button.getAttribute('aria-checked') === 'true')
@@ -266,6 +324,8 @@ export function MailFormatToolbar({
   function openFormat(kind: FormatPopup['kind']) {
     if (!editor?.isEditable) return
     const { from, to } = editor.state.selection
+    fontComposing.current = false
+    setFontSearch('')
     setLinkPopup(null)
     setMoreOpen(false)
     setTablePopup(null)
@@ -437,11 +497,11 @@ export function MailFormatToolbar({
       }}><HugeiconsIcon icon={action.icon} strokeWidth={1.8} aria-hidden="true" /></IconButton>
   ))
 
-  const currentFontText = state?.font.value ? fontLabel(state.font.value) : t('composer:toolbar.font')
+  const currentFontText = state?.font.value ? fontLabel(state.font.value, installedFonts) : t('composer:toolbar.font')
   const currentFontDesc = state?.font.mixed
     ? t('composer:toolbar.fontMixed')
     : state?.font.value
-      ? fontLabel(state.font.value)
+      ? fontLabel(state.font.value, installedFonts)
       : t('composer:toolbar.fontDefault')
 
   const currentSizeText = state?.size.value ? `${state.size.value}px` : t('composer:toolbar.fontSize')
@@ -465,7 +525,10 @@ export function MailFormatToolbar({
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => openFormat('font')}
       >
-        <span data-font-preview={state?.font.value || undefined}>{currentFontText}</span>
+        <span
+          data-font-preview={state?.font.value && !activeCustomFontFamily ? state.font.value : undefined}
+          style={activeCustomFontFamily ? { fontFamily: fontFamilyCss(activeCustomFontFamily) } : undefined}
+        >{currentFontText}</span>
         <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={1.8} aria-hidden="true" />
       </IconButton>
       <IconButton
@@ -505,11 +568,106 @@ export function MailFormatToolbar({
 
   const formatChoices = formatPopup?.kind === 'paragraph'
     ? [{ name: '0', label: t('composer:field.body') }, ...[1, 2, 3].map((level) => ({ name: String(level), label: t('composer:toolbar.heading', { level }) }))]
-    : formatPopup?.kind === 'font'
-      ? [{ name: '', label: t('composer:toolbar.fontDefault') }, ...MAIL_FONTS.map((font) => ({ name: font.name, label: font.label }))]
-      : formatPopup?.kind === 'size'
-        ? [{ name: '', label: t('composer:toolbar.fontSizeDefault') }, ...MAIL_FONT_SIZES]
-        : [{ name: '', label: formatPopup?.kind === 'color' ? t('composer:toolbar.auto') : t('composer:toolbar.none') }, ...(formatPopup?.kind === 'color' ? MAIL_COLORS : MAIL_HIGHLIGHTS)]
+    : formatPopup?.kind === 'size'
+      ? [{ name: '', label: t('composer:toolbar.fontSizeDefault') }, ...MAIL_FONT_SIZES]
+      : [{ name: '', label: formatPopup?.kind === 'color' ? t('composer:toolbar.auto') : t('composer:toolbar.none') }, ...(formatPopup?.kind === 'color' ? MAIL_COLORS : MAIL_HIGHLIGHTS)]
+
+  const fontQuery = fontSearch.trim().toLowerCase()
+  const typedFont = fontSearch.trim()
+  const presetFontChoices = [
+    { name: '', label: t('composer:toolbar.fontDefault'), customFamily: null as string | null },
+    ...MAIL_FONTS.map((font) => ({ name: font.name, label: font.label, customFamily: null as string | null })),
+  ]
+  const presetFontLabels = new Set(MAIL_FONTS.map((font) => font.label.toLowerCase()))
+  const validInstalledFonts = installedFonts.filter((font) => isValidCustomMailFontFamily(font.family))
+  const dedupedInstalledFonts = validInstalledFonts.filter(
+    (font) => font.family === activeCustomFontFamily || !presetFontLabels.has(font.label.toLowerCase()),
+  )
+  const activeUnlistedChoice = activeCustomFontFamily && !dedupedInstalledFonts.some((font) => font.family === activeCustomFontFamily)
+    ? { name: `family:${activeCustomFontFamily}`, label: activeCustomFontFamily, customFamily: activeCustomFontFamily }
+    : null
+  const filteredPresetFonts = (activeUnlistedChoice ? [...presetFontChoices, activeUnlistedChoice] : presetFontChoices).filter((choice) =>
+    fontQuery === ''
+    || choice.label.toLowerCase().includes(fontQuery)
+    || (!choice.customFamily && choice.name.toLowerCase().includes(fontQuery))
+    || (choice.customFamily?.toLowerCase().includes(fontQuery) ?? false))
+  const filteredInstalledFonts = dedupedInstalledFonts
+    .filter((font) => fontQuery === '' || font.label.toLowerCase().includes(fontQuery) || font.family.toLowerCase().includes(fontQuery))
+    .map((font) => ({ name: `family:${font.family}`, label: font.label, customFamily: font.family }))
+  const customFontValue = typedFont ? formatCustomMailFont(typedFont) : null
+  const exactKnownFont = fontQuery !== '' && (
+    presetFontChoices.some((choice) => choice.name.toLowerCase() === fontQuery || choice.label.toLowerCase() === fontQuery)
+    || validInstalledFonts.some((font) => font.family.toLowerCase() === fontQuery || font.label.toLowerCase() === fontQuery)
+    || activeCustomFontFamily?.toLowerCase() === fontQuery
+  )
+  const customTypedChoice = customFontValue && !exactKnownFont
+    ? { name: customFontValue, label: t('composer:toolbar.fontUse', { name: typedFont }), customFamily: typedFont }
+    : null
+  const showFontGroupLabels = dedupedInstalledFonts.length > 0 || fontsLoading
+
+  function fontMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const composing = fontComposing.current || event.nativeEvent.isComposing || event.keyCode === 229
+    if (event.key === 'Escape') {
+      if (composing) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.nativeEvent.stopPropagation()
+      closePopup()
+      return
+    }
+    const listContainer = fontListEl.current
+    if (!listContainer) return
+    const buttons = popupButtons(listContainer)
+    const inSearch = document.activeElement === fontSearchInput.current
+    if (inSearch) {
+      if (composing) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.ctrlKey || event.metaKey) return
+        const target = fontQuery !== ''
+          ? buttons[0]
+          : (buttons.find((button) => button.getAttribute('aria-checked') === 'true') ?? buttons[0])
+        target?.click()
+        return
+      }
+      if (event.key === 'ArrowDown' && buttons.length > 0) {
+        event.preventDefault()
+        event.stopPropagation()
+        const checkedIndex = fontQuery === '' ? buttons.findIndex((button) => button.getAttribute('aria-checked') === 'true') : -1
+        const nextIndex = checkedIndex >= 0 ? (checkedIndex + 1) % buttons.length : 0
+        buttons[nextIndex]?.focus()
+        return
+      }
+      if (event.key === 'ArrowUp' && buttons.length > 0) {
+        event.preventDefault()
+        event.stopPropagation()
+        buttons[buttons.length - 1]?.focus()
+      }
+      return
+    }
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey || composing)) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    if (event.key === 'ArrowUp' && index === 0) {
+      event.preventDefault()
+      event.stopPropagation()
+      fontSearchInput.current?.focus()
+      return
+    }
+    let next: number
+    if (event.key === 'ArrowDown') next = index + 1
+    else if (event.key === 'ArrowUp') next = index - 1
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = buttons.length - 1
+    else return
+    event.preventDefault()
+    event.stopPropagation()
+    buttons[(next + buttons.length) % buttons.length]?.focus()
+  }
 
   const formatChecked = (choiceName: string): boolean => {
     if (!formatPopup) return false
@@ -678,7 +836,75 @@ export function MailFormatToolbar({
           )}
         </div>
       )}
-      {!readOnly && formatPopup && (
+      {!readOnly && formatPopup && formatPopup.kind === 'font' && (
+        <div ref={popup} role="menu" aria-label={popupLabel}
+          className="mail-editor-popup mail-choice-popup mail-font-menu"
+          onKeyDownCapture={fontMenuKeyDown}>
+          <Input
+            ref={fontSearchInput}
+            value={fontSearch}
+            onChange={(event) => setFontSearch(event.target.value)}
+            onCompositionStart={() => { fontComposing.current = true }}
+            onCompositionEnd={() => { fontComposing.current = false }}
+            placeholder={t('composer:toolbar.fontSearch')}
+            aria-label={t('composer:toolbar.fontSearch')}
+            autoComplete="off"
+            className="mail-font-search"
+          />
+          <div ref={fontListEl} className="mail-font-list">
+            {showFontGroupLabels && filteredPresetFonts.length > 0 && (
+              <div className="mail-font-group-label">{t('composer:toolbar.fontPresets')}</div>
+            )}
+            {filteredPresetFonts.map((choice) => {
+              const checked = formatChecked(choice.name)
+              return (
+                <IconButton key={choice.name} label={choice.label} tip={choice.label}
+                  role="menuitemradio" aria-checked={checked} className="mail-choice-button" size="sm"
+                  onMouseDown={(event) => event.preventDefault()} onClick={() => applyFormat(choice.name)}>
+                  <span
+                    className="min-w-0 truncate"
+                    data-font-preview={choice.name && !choice.customFamily ? choice.name : undefined}
+                    style={choice.customFamily ? { fontFamily: fontFamilyCss(choice.customFamily) } : undefined}
+                  >{choice.label}</span>
+                  {checked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
+                </IconButton>
+              )
+            })}
+            {showFontGroupLabels && (filteredInstalledFonts.length > 0 || fontsLoading) && (
+              <div className="mail-font-group-label">{t('composer:toolbar.fontInstalled')}</div>
+            )}
+            {filteredInstalledFonts.map((choice) => {
+              const checked = formatChecked(choice.name)
+              return (
+                <IconButton key={choice.name} label={choice.label} tip={choice.label}
+                  role="menuitemradio" aria-checked={checked} className="mail-choice-button" size="sm"
+                  onMouseDown={(event) => event.preventDefault()} onClick={() => applyFormat(choice.name)}>
+                  <span className="min-w-0 truncate" style={{ fontFamily: fontFamilyCss(choice.customFamily) }}>{choice.label}</span>
+                  {checked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
+                </IconButton>
+              )
+            })}
+            {fontsLoading && (
+              <div role="status" className="mail-font-status">
+                <Spinner aria-hidden className="size-3.5" />
+                <span>{t('composer:toolbar.fontLoading')}</span>
+              </div>
+            )}
+            {customTypedChoice && (
+              <IconButton key={customTypedChoice.name} label={customTypedChoice.label} tip={customTypedChoice.label}
+                role="menuitemradio" aria-checked={formatChecked(customTypedChoice.name)} className="mail-choice-button" size="sm"
+                onMouseDown={(event) => event.preventDefault()} onClick={() => applyFormat(customTypedChoice.name)}>
+                <span className="min-w-0 truncate">{customTypedChoice.label}</span>
+                {formatChecked(customTypedChoice.name) && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
+              </IconButton>
+            )}
+            {!fontsLoading && filteredPresetFonts.length === 0 && filteredInstalledFonts.length === 0 && !customTypedChoice && (
+              <div role="status" className="mail-font-status">{t('composer:toolbar.fontEmpty')}</div>
+            )}
+          </div>
+        </div>
+      )}
+      {!readOnly && formatPopup && formatPopup.kind !== 'font' && (
         <div ref={popup} role="menu" aria-label={popupLabel}
           className={`mail-editor-popup mail-choice-popup ${popupClass}`}
           onKeyDownCapture={(event) => menuKeyDown(event, popupColumns)}>
@@ -694,7 +920,7 @@ export function MailFormatToolbar({
                     data-swatch-color={formatPopup.kind === 'color' ? choice.name : undefined}
                     data-swatch-highlight={formatPopup.kind === 'highlight' ? choice.name : undefined} />
                 )}
-                <span data-font-preview={formatPopup.kind === 'font' && choice.name ? choice.name : undefined}>{choice.label}</span>
+                <span>{choice.label}</span>
                 {checked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
               </IconButton>
             )

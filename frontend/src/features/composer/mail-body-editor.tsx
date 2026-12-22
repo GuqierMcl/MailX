@@ -10,6 +10,7 @@ import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import type { DraftAttachmentSummary, InlineImage } from '@/generated/accounts'
+import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { ComposeAi, type ComposeAiProps } from './ai/compose-ai-layer'
 import { InlineImageController } from './inline-image'
@@ -54,10 +55,12 @@ type MailBodyEditorProps = {
   foldReplyQuote?: boolean
   /** Writing help (ai-chat-ui.md 5.3); absent where the host offers none. */
   ai?: Omit<ComposeAiProps, 'editor' | 'readOnly' | 'toolbarSlot'>
+  /** Optional host client for loading installed system fonts in the toolbar. */
+  client?: MailxClient
 }
 
 /** A host-independent editor. Draft revisions, saving and sending live outside. */
-export default function MailBodyEditor({ value, onChange, readOnly = false, editorRef, inlineImages, onInsertImage, onPasteImages, foldReplyQuote = false, ai }: MailBodyEditorProps) {
+export default function MailBodyEditor({ value, onChange, readOnly = false, editorRef, inlineImages, onInsertImage, onPasteImages, foldReplyQuote = false, ai, client }: MailBodyEditorProps) {
   const { i18n } = useTranslation('composer')
   const [aiSlot, setAiSlot] = useState<HTMLDivElement | null>(null)
   const root = useRef<HTMLDivElement>(null)
@@ -231,6 +234,7 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
         editor={editor}
         preset="full"
         readOnly={readOnly}
+        client={client ?? ai?.client}
         onInsertImage={onInsertImage}
         leadingSlot={ai ? <div ref={setAiSlot} className="mail-format-group mail-ai-slot" /> : undefined}
         toolbarRef={toolbarRef}
