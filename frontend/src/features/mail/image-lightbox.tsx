@@ -71,17 +71,26 @@ function wheelZoomFactor(event: WheelEvent): number {
 function measureGeometry(frame: HTMLElement | null, img: HTMLImageElement | null): StageGeometry | null {
   if (!frame || !img) return null
   const rect = frame.getBoundingClientRect()
+  const width = frame.clientWidth > 0 ? frame.clientWidth : rect.width
+  const height = frame.clientHeight > 0 ? frame.clientHeight : rect.height
   const imageWidth = img.offsetWidth
   const imageHeight = img.offsetHeight
-  if (rect.width <= 0 || rect.height <= 0 || imageWidth <= 0 || imageHeight <= 0) return null
+  if (width <= 0 || height <= 0 || rect.width <= 0 || rect.height <= 0 || imageWidth <= 0 || imageHeight <= 0) {
+    return null
+  }
   return {
     centerX: rect.left + rect.width / 2,
     centerY: rect.top + rect.height / 2,
-    width: rect.width,
-    height: rect.height,
+    width,
+    height,
     imageWidth,
     imageHeight,
   }
+}
+
+function canPanGeometry(geometry: StageGeometry, zoom: number): boolean {
+  if (zoom <= 1) return false
+  return geometry.imageWidth * zoom > geometry.width || geometry.imageHeight * zoom > geometry.height
 }
 
 function clampView(view: LightboxView, geometry: StageGeometry): LightboxView {
@@ -134,9 +143,14 @@ function roundOverview(value: number): number {
   return Math.round(value * 100) / 100
 }
 
+function canPanMetrics(metrics: OverviewMetrics, zoom: number): boolean {
+  if (zoom <= 1) return false
+  return metrics.imageWidth * zoom > metrics.frameWidth || metrics.imageHeight * zoom > metrics.frameHeight
+}
+
 /** Maps the zoomed viewport onto a thumbnail of the full image. */
 function overviewLayout(metrics: OverviewMetrics, view: LightboxView) {
-  if (view.zoom <= 1) return null
+  if (!canPanMetrics(metrics, view.zoom)) return null
   const scale = Math.min(OVERVIEW_MAX_WIDTH / metrics.imageWidth, OVERVIEW_MAX_HEIGHT / metrics.imageHeight)
   const width = roundOverview(Math.max(1, metrics.imageWidth * scale))
   const height = roundOverview(Math.max(1, metrics.imageHeight * scale))
@@ -216,6 +230,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
   if (open !== prevOpen || (open && safeInitial !== prevInitial)) {
     setPrevOpen(open)
     setPrevInitial(safeInitial)
+    setPanning(false)
     if (open) {
       setOpenCount((count) => count + 1)
       setIndex(safeInitial)
@@ -237,6 +252,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
 
   useEffect(() => {
     if (!requestKey) return
+    const pointers = pointersRef.current
     let active = true
     let objectUrl: string | null = null
     void loadCurrentBytes().then(
@@ -253,21 +269,37 @@ export function ImageLightbox<T extends LightboxImageItem>({
     return () => {
       active = false
       if (objectUrl) URL.revokeObjectURL(objectUrl)
+      pointers.clear()
+      dragRef.current = null
+      pinchDistanceRef.current = null
+      overviewDragRef.current = null
     }
   }, [requestKey])
 
   const measureOverview = useCallback(() => {
     const geometry = measureGeometry(frameRef.current, imgRef.current)
     if (!geometry || !requestKey) return
-    setOverview({
-      key: requestKey,
-      metrics: {
-        imageWidth: geometry.imageWidth,
-        imageHeight: geometry.imageHeight,
-        frameWidth: geometry.width,
-        frameHeight: geometry.height,
-      },
+    setOverview((prev) => {
+      if (
+        prev?.key === requestKey
+        && prev.metrics.imageWidth === geometry.imageWidth
+        && prev.metrics.imageHeight === geometry.imageHeight
+        && prev.metrics.frameWidth === geometry.width
+        && prev.metrics.frameHeight === geometry.height
+      ) {
+        return prev
+      }
+      return {
+        key: requestKey,
+        metrics: {
+          imageWidth: geometry.imageWidth,
+          imageHeight: geometry.imageHeight,
+          frameWidth: geometry.width,
+          frameHeight: geometry.height,
+        },
+      }
     })
+    setView((prev) => clampView(prev, geometry))
   }, [requestKey])
 
   useEffect(() => {
@@ -277,27 +309,36 @@ export function ImageLightbox<T extends LightboxImageItem>({
     if (!frame || !img) return
     const observer = new ResizeObserver(measureOverview)
     observer.observe(frame)
-    img.addEventListener('load', measureOverview)
+    observer.observe(img)
     return () => {
       observer.disconnect()
-      img.removeEventListener('load', measureOverview)
     }
   }, [open, state.kind, measureOverview])
+
+  const clearPointers = useCallback(() => {
+    pointersRef.current.clear()
+    dragRef.current = null
+    pinchDistanceRef.current = null
+    overviewDragRef.current = null
+    setPanning(false)
+  }, [])
 
   const hasMultiple = items.length > 1
   const goPrev = useCallback(() => {
     if (items.length <= 1) return
+    clearPointers()
     setView(RESET_VIEW)
     setNavCount((count) => count + 1)
     setIndex((curr) => (curr - 1 + items.length) % items.length)
-  }, [items.length])
+  }, [items.length, clearPointers])
 
   const goNext = useCallback(() => {
     if (items.length <= 1) return
+    clearPointers()
     setView(RESET_VIEW)
     setNavCount((count) => count + 1)
     setIndex((curr) => (curr + 1) % items.length)
-  }, [items.length])
+  }, [items.length, clearPointers])
 
   const zoomByStep = useCallback((direction: 1 | -1) => {
     const geometry = measureGeometry(frameRef.current, imgRef.current)
@@ -312,7 +353,10 @@ export function ImageLightbox<T extends LightboxImageItem>({
     })
   }, [])
 
-  const resetView = useCallback(() => setView(RESET_VIEW), [])
+  const resetView = useCallback(() => {
+    clearPointers()
+    setView(RESET_VIEW)
+  }, [clearPointers])
 
   const toggleZoom = useCallback(() => {
     const geometry = measureGeometry(frameRef.current, imgRef.current)
@@ -335,6 +379,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
       pointersRef.current.clear()
       dragRef.current = null
       pinchDistanceRef.current = null
+      overviewDragRef.current = null
       return
     }
 
@@ -342,10 +387,10 @@ export function ImageLightbox<T extends LightboxImageItem>({
     let gestureActive = false
 
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY === 0) return
       // A trackpad pinch or Ctrl+wheel must never zoom the whole page, even
-      // while the image is still loading.
+      // while the image is still loading or when vertical delta is zero.
       if (event.ctrlKey && event.cancelable) event.preventDefault()
+      if (event.deltaY === 0) return
       if (!imgRef.current) return
       const geometry = measureGeometry(frameRef.current, imgRef.current)
       if (!geometry) return
@@ -436,7 +481,8 @@ export function ImageLightbox<T extends LightboxImageItem>({
       // Older WebViews can reject capture when the pointer is already released.
     }
     if (pointersRef.current.size === 1) {
-      if (view.zoom > 1) {
+      const geometry = measureGeometry(frameRef.current, imgRef.current)
+      if (geometry ? canPanGeometry(geometry, view.zoom) : view.zoom > 1) {
         dragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
         setPanning(true)
       }
@@ -479,17 +525,24 @@ export function ImageLightbox<T extends LightboxImageItem>({
   const handlePointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
     const pointers = pointersRef.current
     const wasPinching = pointers.size >= 2
-    pointers.delete(event.pointerId)
+    if (!pointers.delete(event.pointerId)) return
     if (dragRef.current?.pointerId === event.pointerId) {
       dragRef.current = null
       setPanning(false)
     }
-    if (pointers.size < 2) pinchDistanceRef.current = null
+    if (pointers.size < 2) {
+      pinchDistanceRef.current = null
+    } else {
+      pinchDistanceRef.current = pointerDistance(pointers)
+    }
     // Keep panning with the remaining finger after lifting one of two touches.
     if (wasPinching && pointers.size === 1) {
-      const [remainingId, remaining] = Array.from(pointers.entries())[0]
-      dragRef.current = { pointerId: remainingId, x: remaining.x, y: remaining.y }
-      setPanning(true)
+      const geometry = measureGeometry(frameRef.current, imgRef.current)
+      if (geometry ? canPanGeometry(geometry, view.zoom) : view.zoom > 1) {
+        const [remainingId, remaining] = Array.from(pointers.entries())[0]
+        dragRef.current = { pointerId: remainingId, x: remaining.x, y: remaining.y }
+        setPanning(true)
+      }
     }
   }
 
@@ -498,6 +551,11 @@ export function ImageLightbox<T extends LightboxImageItem>({
     if (!imgRef.current) return
     toggleZoom()
   }
+
+  const bindOverview = useCallback((node: HTMLSpanElement | null) => {
+    overviewRef.current = node
+    if (!node) overviewDragRef.current = null
+  }, [])
 
   const updateViewFromOverview = (clientX: number, clientY: number) => {
     const node = overviewRef.current
@@ -555,9 +613,9 @@ export function ImageLightbox<T extends LightboxImageItem>({
   }
 
   const transformed = view.zoom !== 1 || view.x !== 0 || view.y !== 0
-  const overviewView = state.kind === 'ready' && overview?.key === requestKey
-    ? overviewLayout(overview.metrics, view)
-    : null
+  const activeMetrics = state.kind === 'ready' && overview?.key === requestKey ? overview.metrics : null
+  const canPan = activeMetrics ? canPanMetrics(activeMetrics, view.zoom) : view.zoom > 1
+  const overviewView = activeMetrics ? overviewLayout(activeMetrics, view) : null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -717,7 +775,9 @@ export function ImageLightbox<T extends LightboxImageItem>({
                   : undefined}
                 className={cn(
                   'max-h-full max-w-full rounded-md object-contain shadow-sm select-none',
-                  view.zoom === 1 ? 'cursor-zoom-in' : panning ? 'cursor-grabbing' : 'cursor-grab',
+                  canPan
+                    ? panning ? 'cursor-grabbing' : 'cursor-grab'
+                    : view.zoom > 1 ? 'cursor-zoom-out' : 'cursor-zoom-in',
                 )}
               />
             )}
@@ -726,6 +786,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
           {state.kind === 'ready' && overviewView && (
             <button
               type="button"
+              tabIndex={-1}
               aria-label={t('mail:imageOverview')}
               title={t('mail:imageOverview')}
               onPointerDown={handleOverviewPointerDown}
@@ -737,7 +798,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
               className="absolute right-4 bottom-4 z-20 cursor-crosshair touch-none rounded-lg bg-background/90 p-1 shadow-lg ring-1 ring-foreground/10 backdrop-blur focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
               <span
-                ref={overviewRef}
+                ref={bindOverview}
                 className="relative block overflow-hidden rounded-[4px] bg-muted"
                 style={{ width: overviewView.width, height: overviewView.height }}
               >

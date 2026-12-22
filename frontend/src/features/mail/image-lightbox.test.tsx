@@ -85,6 +85,8 @@ describe('image lightbox zoom and pan', () => {
     expect(afterLine.zoom).toBeGreaterThan(afterWheel.zoom)
 
     // Chromium / WebView2 trackpad pinch arrives as ctrl+wheel with small pixel deltas.
+    const zeroDeltaPinchAllowed = fireEvent.wheel(img, { deltaY: 0, ctrlKey: true, clientX: 300, clientY: 200, cancelable: true })
+    expect(zeroDeltaPinchAllowed).toBe(false)
     const pinchAllowed = fireEvent.wheel(img, { deltaY: -50, ctrlKey: true, clientX: 300, clientY: 200, cancelable: true })
     expect(pinchAllowed).toBe(false)
     const afterPinch = readTransform(img)
@@ -246,5 +248,128 @@ describe('image lightbox zoom and pan', () => {
     const second = await screen.findByRole('img', { name: 'second.png' })
     expect(percentText(dialog)).toBe('100%')
     expect(second.style.transform).toBe('')
+  })
+
+  it('measures unscaled frame layout dimensions during dialog entrance scale animation', async () => {
+    renderLightbox()
+    const img = await screen.findByRole('img', { name: 'photo.png' })
+    Object.defineProperty(img, 'offsetWidth', { configurable: true, value: 400 })
+    Object.defineProperty(img, 'offsetHeight', { configurable: true, value: 300 })
+    const frame = img.parentElement
+    if (!frame) throw new Error('missing frame')
+    Object.defineProperty(frame, 'clientWidth', { configurable: true, value: 400 })
+    Object.defineProperty(frame, 'clientHeight', { configurable: true, value: 300 })
+    // Simulate DialogContent data-open:zoom-in-95 (0.95x visual bounding rect during initial load).
+    frame.getBoundingClientRect = () => ({
+      x: 110, y: 57.5, left: 110, top: 57.5, width: 380, height: 285, right: 490, bottom: 342.5,
+      toJSON: () => ({}),
+    }) as DOMRect
+    fireEvent.load(img)
+
+    const dialog = screen.getByRole('dialog')
+    fireEvent.doubleClick(img)
+    const overview = within(dialog).getByRole('button', { name: '图片缩略图' })
+    expect(overview.tabIndex).toBe(-1)
+    const viewport = overview.querySelector('[data-lightbox-overview-viewport]') as HTMLElement | null
+    if (!viewport) throw new Error('missing overview viewport')
+    // Uses unscaled 400×300 layout size (half of 128×96 = 64×48) rather than 0.95x scaled rect.
+    expect(parseFloat(viewport.style.width)).toBeCloseTo(64, 1)
+    expect(parseFloat(viewport.style.height)).toBeCloseTo(48, 1)
+  })
+
+  it('hides overview and grab cursor when zoomed out or when a small zoomed image still fits inside the frame', async () => {
+    renderLightbox()
+    const img = await screen.findByRole('img', { name: 'photo.png' })
+    Object.defineProperty(img, 'offsetWidth', { configurable: true, value: 120 })
+    Object.defineProperty(img, 'offsetHeight', { configurable: true, value: 90 })
+    const frame = img.parentElement
+    if (!frame) throw new Error('missing frame')
+    Object.defineProperty(frame, 'clientWidth', { configurable: true, value: 400 })
+    Object.defineProperty(frame, 'clientHeight', { configurable: true, value: 300 })
+    frame.getBoundingClientRect = () => ({
+      x: 100, y: 50, left: 100, top: 50, width: 400, height: 300, right: 500, bottom: 350,
+      toJSON: () => ({}),
+    }) as DOMRect
+    fireEvent.load(img)
+
+    const dialog = screen.getByRole('dialog')
+    const zoomOut = within(dialog).getByRole('button', { name: '缩小' })
+    const zoomIn = within(dialog).getByRole('button', { name: '放大' })
+
+    // Zoomed out (< 100%): cannot pan, cursor stays cursor-zoom-in and overview stays hidden.
+    fireEvent.click(zoomOut)
+    expect(percentText(dialog)).toBe('75%')
+    expect(img).toHaveClass('cursor-zoom-in')
+    expect(img).not.toHaveClass('cursor-grab')
+    expect(within(dialog).queryByRole('button', { name: '图片缩略图' })).not.toBeInTheDocument()
+
+    // Small 120×90 image at 200% (240×180 <= 400×300): still fits, no grab cursor or dead minimap.
+    fireEvent.click(zoomIn)
+    fireEvent.click(zoomIn)
+    expect(percentText(dialog)).toBe('200%')
+    expect(img).toHaveClass('cursor-zoom-out')
+    expect(img).not.toHaveClass('cursor-grab')
+    fireEvent.pointerDown(img, { button: 0, pointerId: 41, clientX: 300, clientY: 200 })
+    expect(img).not.toHaveClass('cursor-grabbing')
+    fireEvent.pointerUp(img, { pointerId: 41 })
+    expect(within(dialog).queryByRole('button', { name: '图片缩略图' })).not.toBeInTheDocument()
+
+    // At 400% (480×360 > 400×300): overflows frame, so grab cursor and overview minimap activate.
+    fireEvent.click(zoomIn)
+    fireEvent.click(zoomIn)
+    expect(percentText(dialog)).toBe('400%')
+    expect(img).toHaveClass('cursor-grab')
+    expect(within(dialog).getByRole('button', { name: '图片缩略图' })).toBeInTheDocument()
+  })
+
+  it('clears active dragging cursor when resetting zoom or navigating mid-drag', async () => {
+    const { img, dialog } = await openImage([
+      { id: 'img-1', label: 'photo.png' },
+      { id: 'img-2', label: 'second.png' },
+    ])
+
+    fireEvent.doubleClick(img)
+    fireEvent.pointerDown(img, { button: 0, pointerId: 31, clientX: 300, clientY: 200 })
+    expect(img).toHaveClass('cursor-grabbing')
+
+    // Resetting zoom mid-drag clears panning state so subsequent zoom starts with cursor-grab.
+    fireEvent.keyDown(window, { key: '0' })
+    fireEvent.doubleClick(img)
+    expect(img).toHaveClass('cursor-grab')
+    expect(img).not.toHaveClass('cursor-grabbing')
+
+    // Navigating mid-drag also clears panning state for the next image.
+    fireEvent.pointerDown(img, { button: 0, pointerId: 32, clientX: 300, clientY: 200 })
+    expect(img).toHaveClass('cursor-grabbing')
+    fireEvent.click(within(dialog).getByRole('button', { name: '下一张图片' }))
+    const second = await screen.findByRole('img', { name: 'second.png' })
+    Object.defineProperty(second, 'offsetWidth', { configurable: true, value: 400 })
+    Object.defineProperty(second, 'offsetHeight', { configurable: true, value: 300 })
+    fireEvent.load(second)
+    fireEvent.doubleClick(second)
+    expect(second).toHaveClass('cursor-grab')
+    expect(second).not.toHaveClass('cursor-grabbing')
+
+    // Unmounting the overview minimap mid-drag (e.g. zooming out with '-') clears overviewDragRef
+    // so hovering over the remounted minimap after zooming back in does not pan without mouse down.
+    const overview = within(dialog).getByRole('button', { name: '图片缩略图' })
+    const thumb = overview.firstElementChild as HTMLElement
+    thumb.getBoundingClientRect = () => ({
+      x: 1000, y: 500, left: 1000, top: 500, width: 128, height: 96, right: 1128, bottom: 596,
+      toJSON: () => ({}),
+    }) as DOMRect
+    fireEvent.pointerDown(overview, { button: 0, pointerId: 1, clientX: 1128, clientY: 596 })
+    expect(readTransform(second)).toMatchObject({ x: -200, y: -150, zoom: 2 })
+    fireEvent.keyDown(window, { key: '-' })
+    expect(within(dialog).queryByRole('button', { name: '图片缩略图' })).not.toBeInTheDocument()
+    fireEvent.doubleClick(second)
+    const remountedOverview = within(dialog).getByRole('button', { name: '图片缩略图' })
+    const remountedThumb = remountedOverview.firstElementChild as HTMLElement
+    remountedThumb.getBoundingClientRect = () => ({
+      x: 1000, y: 500, left: 1000, top: 500, width: 128, height: 96, right: 1128, bottom: 596,
+      toJSON: () => ({}),
+    }) as DOMRect
+    fireEvent.pointerMove(remountedOverview, { pointerId: 1, clientX: 1128, clientY: 596 })
+    expect(readTransform(second)).toEqual({ x: 0, y: 0, zoom: 2 })
   })
 })
