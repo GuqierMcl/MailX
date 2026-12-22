@@ -631,7 +631,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       onError: (cause) => toast.error(t('composer:notice.autoSaveContactsFailed'), { description: errorText(cause) }),
     })
   }
-  const collapsed = body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
+  // Settings -> Sending -> Writing; on unless the user turned the fold off.
+  const collapseHeader = composePrefs?.collapseHeader ?? true
+  const collapsed = collapseHeader && body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
   const senderIdentity = resolveSenderIdentity(identities ?? [], fields.accountId, fields.senderAddress)
   const autoBcc = senderIdentity?.bcc ?? []
   const reminder = reminderAt === reminderKey && !error && !hasInvalid

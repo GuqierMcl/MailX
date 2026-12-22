@@ -826,6 +826,8 @@
   "composeOpenInline": "阅读区内",
   "composeAutoSaveContacts": "发信后自动将新收件人加入联系人",
   "composeAutoSaveContactsDescription": "撤销发送倒计时结束后，把写信时填写的、尚未保存的收件人保存到本机通讯录。AI 与外部工具发信不会触发。",
+  "composeCollapseHeader": "编辑正文时收起发件人与收件人",
+  "composeCollapseHeaderDescription": "光标进入正文后，把发件人、收件人、抄送和密送收成一行摘要，点一下即可重新展开；主题行保持显示。关闭后这些行始终保持展开。",
   "quitInlineDraftFailed": "主窗口里正在写的邮件没能保存。",
   "mcpClientLabelsHint": "以上名称由客户端自行报告。",
   "mcpAgents": "接入智能体",

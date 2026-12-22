@@ -833,6 +833,8 @@
   "composeOpenInline": "Reading pane",
   "composeAutoSaveContacts": "Automatically add new recipients to contacts after sending",
   "composeAutoSaveContactsDescription": "After the undo-send countdown ends, save recipients entered in the composer that are not in your address book yet. Mail sent by AI or external tools is not affected.",
+  "composeCollapseHeader": "Collapse sender and recipients while editing the body",
+  "composeCollapseHeaderDescription": "When the cursor enters the body, the sender, To, Cc and Bcc rows fold into one summary line that opens when clicked; the Subject stays visible. Turn this off to keep these rows expanded.",
   "quitInlineDraftFailed": "The message being written in the main window couldn't be saved.",
   "mcpClientLabelsHint": "These names are reported by the clients themselves.",
   "mcpAgents": "Connect an agent",
