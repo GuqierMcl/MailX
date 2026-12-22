@@ -201,6 +201,16 @@ Thanks to everyone who has contributed to MailX!
   <img src="https://contrib.rocks/image?repo=GuqierMcl/MailX" alt="MailX contributors" />
 </a>
 
+## Star History
+
+<a href="https://www.star-history.com/#GuqierMcl/MailX&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=GuqierMcl/MailX&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=GuqierMcl/MailX&type=Date" />
+    <img alt="MailX Star History" src="https://api.star-history.com/svg?repos=GuqierMcl/MailX&type=Date" />
+  </picture>
+</a>
+
 ## License
 
 MailX is licensed under the [Apache License 2.0](LICENSE).
