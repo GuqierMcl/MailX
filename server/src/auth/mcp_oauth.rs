@@ -1856,7 +1856,9 @@ mod tests {
             .unwrap();
         let refresh = issued.refresh_token.as_deref().unwrap();
 
-        store.revoke_mcp_oauth_token(refresh, &reg.client_id).unwrap();
+        store
+            .revoke_mcp_oauth_token(refresh, &reg.client_id)
+            .unwrap();
         assert_eq!(
             store
                 .exchange_mcp_oauth_refresh_token(refresh, &reg.client_id, None)
