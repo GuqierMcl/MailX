@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
@@ -16,7 +16,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
-import { ContactAggregationDialog, RenameAggregationDialog } from '@/features/mail/contact-aggregation-dialog'
+import { ContactAggregationDialog, GroupingModeSelect, RenameAggregationDialog } from '@/features/mail/contact-aggregation-dialog'
 import { avatarHue, formatListTime, initials } from '@/features/mail/format'
 import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { defaultRuleName, effectiveRuleName, ruleKey } from '@/features/mail/use-contact-aggregation'
@@ -58,17 +58,19 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
     queryFn: () => client.listContactAggregations(),
   })
   const groupMutation = useMutation({
-    mutationFn: ({ address, aggregated, senderName, customName }: {
+    mutationFn: ({ address, aggregated, senderName, customName, groupBySubject }: {
       address: string
       aggregated: boolean
       senderName?: string | null
       customName?: string | null
+      groupBySubject?: boolean
     }) => {
-      const hasOptions = Boolean(senderName || customName)
+      const hasOptions = Boolean(senderName || customName) || groupBySubject !== undefined
       return hasOptions
         ? client.setContactAggregation(address, aggregated, {
             ...(senderName ? { senderName } : {}),
             ...(customName ? { customName } : {}),
+            ...(groupBySubject !== undefined ? { groupBySubject } : {}),
           })
         : client.setContactAggregation(address, aggregated)
     },
@@ -501,6 +503,15 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
                       name={nameForRow}
                       secondaryLine={secondaryLine}
                       subtitle={countSubtitle(rule.messageCount, rule.latestReceivedAt)}
+                      extraAction={<GroupingModeSelect
+                        value={Boolean(rule.groupBySubject)}
+                        disabled={groupMutation.isPending}
+                        label={t('mail:groupModeFor', { name: label })}
+                        onChange={(groupBySubject) => groupMutation.mutate({
+                          address: rule.address, aggregated: true,
+                          senderName: rule.senderName, customName: rule.customName, groupBySubject,
+                        })}
+                      />}
                       onViewContact={onViewContact
                         ? () => onViewContact({ address: rule.address, senderName: rule.senderName ?? null, name: label })
                         : undefined}
@@ -534,6 +545,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
               onConfirm={async (choice) => {
                 await client.setContactAggregation(addScopePrompt.address, true, {
                   ...(choice.customName ? { customName: choice.customName } : {}),
+                  groupBySubject: choice.groupBySubject,
                 })
                 void queryClient.invalidateQueries({ queryKey: contactKeys.aggregations() })
                 void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
@@ -675,6 +687,7 @@ function ContactRuleRow({
   secondaryActionLabel,
   secondaryActionAriaLabel,
   onSecondaryAction,
+  extraAction,
   actionLabel,
   actionAriaLabel,
   busy,
@@ -688,6 +701,7 @@ function ContactRuleRow({
   secondaryActionLabel?: string
   secondaryActionAriaLabel?: string
   onSecondaryAction?: () => void
+  extraAction?: ReactNode
   actionLabel: string
   actionAriaLabel: string
   busy: boolean
@@ -696,7 +710,7 @@ function ContactRuleRow({
   const label = name ?? address
   const secondLine = secondaryLine !== undefined ? secondaryLine : (name ? address : null)
   return (
-    <li className="flex items-center gap-3 rounded-lg px-2 py-2">
+    <li className="flex flex-wrap items-center gap-3 rounded-lg px-2 py-2">
       <Avatar>
         <AvatarFallback className="text-white" style={{ backgroundColor: `hsl(${avatarHue(address)} 45% 42%)` }}>
           {initials({ name, address })}
@@ -707,7 +721,8 @@ function ContactRuleRow({
         {secondLine && <span className="truncate text-xs text-muted-foreground select-text" title={secondLine}>{secondLine}</span>}
         {subtitle && <span className="truncate text-xs text-muted-foreground">{subtitle}</span>}
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {extraAction}
         {onViewContact && (
           <Button type="button" variant="ghost" size="sm" onClick={onViewContact}>
             {t('mail:viewContactMail')}

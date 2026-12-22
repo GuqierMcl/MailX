@@ -363,9 +363,9 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   )
   // In a view spanning accounts the owning mailbox is named after the sender,
   // shown as a leading vertical color bar, or marked by a badge on the avatar.
-  const mailboxNameMode = account && !isGroup && mailboxLabel === 'name'
-  const mailboxBar = account && !isGroup && mailboxLabel === 'bar'
-  const mailboxBadge = account && !isGroup && mailboxLabel === 'icon'
+  const mailboxNameMode = account && (!isGroup || group?.subject) && mailboxLabel === 'name'
+  const mailboxBar = account && (!isGroup || group?.subject) && mailboxLabel === 'bar'
+  const mailboxBadge = account && (!isGroup || group?.subject) && mailboxLabel === 'icon'
   const mailboxName = `${account?.displayName ?? ''} <${account?.emailAddress ?? ''}>`
   const categoryTitle = categoryGroup
     ? t(categoryGroup.category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters')
@@ -583,7 +583,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 unread: categoryGroup.unread,
               })
             : group
-              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: groupDisplayName ?? displayName(email.from), total: group.total, unread: group.unread })
+              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: [groupDisplayName ?? displayName(email.from), group.subject].filter(Boolean).join(' · '), total: group.total, unread: group.unread })
               : undefined}
           className="order-3 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
         >

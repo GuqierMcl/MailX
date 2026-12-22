@@ -641,6 +641,17 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
         "fromSenderName",
     )?
     .map(|(_, key)| key);
+    if let Some(subject) = &mut query.exact_subject {
+        let trimmed = subject.trim_matches(' ');
+        if query.from_address.is_none()
+            || trimmed.trim().is_empty()
+            || trimmed.chars().count() > 998
+            || trimmed.chars().any(char::is_control)
+        {
+            return Err(AppError::validation("exactSubject"));
+        }
+        *subject = trimmed.to_owned();
+    }
     if query.from_sender_name.is_some() && query.from_address.is_none() {
         return Err(AppError::validation("fromSenderName"));
     }

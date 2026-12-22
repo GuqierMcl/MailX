@@ -18,6 +18,8 @@ type ContactCallbacks =
   | 'onViewContact'
   | 'onAggregate'
   | 'onRenameAggregation'
+  | 'onGroupMode'
+  | 'onSubjectAction'
   | 'isAggregated'
   | 'onSetPriority'
   | 'isPriority'

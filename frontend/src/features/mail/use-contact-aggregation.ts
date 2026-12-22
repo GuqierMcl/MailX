@@ -130,15 +130,11 @@ export function useContactAggregation(client: MailxClient) {
     try {
       if (previous.length > 0) {
         for (const saved of previous) {
-          const opts = saved.senderName || saved.customName
-            ? {
-                ...(saved.senderName ? { senderName: saved.senderName } : {}),
-                ...(saved.customName ? { customName: saved.customName } : {}),
-              }
-            : undefined
-          await (opts
-            ? client.setContactAggregation(saved.address, true, opts)
-            : client.setContactAggregation(saved.address, true))
+          await client.setContactAggregation(saved.address, true, {
+            ...(saved.senderName ? { senderName: saved.senderName } : {}),
+            ...(saved.customName ? { customName: saved.customName } : {}),
+            groupBySubject: Boolean(saved.groupBySubject),
+          })
           if (!saved.customName && appliedCustomName) {
             await client.renameContactAggregation(saved.address, null, saved.senderName ?? null)
           }
@@ -163,15 +159,16 @@ export function useContactAggregation(client: MailxClient) {
     address: string,
     aggregated: boolean,
     label: string,
-    options?: { senderName?: string | null; customName?: string | null },
+    options?: { senderName?: string | null; customName?: string | null; groupBySubject?: boolean },
   ) => {
     const senderName = options?.senderName?.trim() || null
     const customName = options?.customName?.trim() || null
-    const hasOptions = Boolean(senderName || customName)
+    const hasOptions = Boolean(senderName || customName) || options?.groupBySubject !== undefined
     const previous = await (hasOptions
       ? client.setContactAggregation(address, aggregated, {
           ...(senderName ? { senderName } : {}),
           ...(customName ? { customName } : {}),
+          ...(options?.groupBySubject !== undefined ? { groupBySubject: options.groupBySubject } : {}),
         })
       : client.setContactAggregation(address, aggregated))
     invalidate()
@@ -189,7 +186,7 @@ export function useContactAggregation(client: MailxClient) {
     )
   }, [client, invalidate, restoreRules])
 
-  const setAddressAggregated = useCallback((person: MailAddress, aggregate: boolean) => {
+  const setAddressAggregated = useCallback((person: MailAddress, aggregate: boolean, chooseMode = false) => {
     const address = person.address.trim()
     if (!address) return
     const senderName = sanitizeIncomingSenderName(person.name)
@@ -205,7 +202,7 @@ export function useContactAggregation(client: MailxClient) {
     void (async () => {
       try {
         const preview = await client.inspectContactAggregation(address, senderName)
-        if (preview.isSharedAddress || preview.existingSubRuleCount > 0) {
+        if (chooseMode || preview.isSharedAddress || preview.existingSubRuleCount > 0) {
           setScopePrompt({ address: preview.address, senderName, preview })
           return
         }
@@ -225,18 +222,33 @@ export function useContactAggregation(client: MailxClient) {
       })
       return
     }
-    setAddressAggregated(email.from, aggregate)
+    setAddressAggregated(email.from, aggregate, aggregate)
   }, [applyRule, setAddressAggregated])
+
+  const setGroupBySubject = useCallback((target: EmailSummary | MailAddress, enabled: boolean) => {
+    const group = 'from' in target ? target.senderGroup : null
+    const person = 'from' in target ? target.from : target
+    const rule = group
+      ? rulesByKey.get(ruleKey(group.address, group.senderName))
+      : findMatchingRule(person)
+    const current = rule ?? group
+    if (!current) return
+    const { address, senderName, customName } = current
+    const label = rule ? effectiveRuleName(rule) : (group?.displayName || displayName(person))
+    void applyRule(address, true, label, { senderName, customName, groupBySubject: enabled }).catch((error) => {
+      toast.error(t('mail:groupContactFailed'), { description: errorText(error) })
+    })
+  }, [applyRule, findMatchingRule, rulesByKey])
 
   const confirmScopePrompt = useCallback(async (choice: ContactAggregationChoice) => {
     if (!scopePrompt) return
     const { address, senderName, preview } = scopePrompt
     if (choice.scope === 'sender' && senderName) {
-      await applyRule(address, true, senderName, { senderName })
+      await applyRule(address, true, senderName, { senderName, groupBySubject: choice.groupBySubject })
     } else {
       const defaultLabel = preview.distinctSenderCount >= 2 ? address : (senderName ?? address)
       const label = choice.customName?.trim() || defaultLabel
-      await applyRule(address, true, label, { customName: choice.customName })
+      await applyRule(address, true, label, { customName: choice.customName, groupBySubject: choice.groupBySubject })
     }
   }, [applyRule, scopePrompt])
 
@@ -265,6 +277,7 @@ export function useContactAggregation(client: MailxClient) {
   return {
     isAggregated,
     setAggregated,
+    setGroupBySubject,
     isAddressAggregated,
     setAddressAggregated,
     findMatchingRule,

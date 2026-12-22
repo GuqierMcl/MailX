@@ -918,6 +918,10 @@ pub struct EmailSummary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SenderGroup {
+    /// Exact subject for a multi-message subject row within this sender rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subject: Option<String>,
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
     /// Trimmed sender display name when scoped to `(address + senderName)`;
@@ -944,6 +948,10 @@ pub struct SenderGroup {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactAggregation {
+    /// Split this rule by non-empty exact subject. Off for existing rules.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub group_by_subject: bool,
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
     /// Display name of the newest visible message matching this rule.
@@ -977,6 +985,10 @@ pub struct ContactAggregation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedContactAggregation {
+    /// Split this rule by non-empty exact subject. Off for existing rules.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub group_by_subject: bool,
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1201,6 +1213,14 @@ pub struct EmailListQuery {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub from_sender_name: Option<String>,
+    /// Exact subject within a from_address scope (case sensitive).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub exact_subject: Option<String>,
+    /// Select unread single rows without changing the original grouping scope.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub select_unread_only: Option<bool>,
     /// Bidirectional correspondence filter: matches messages received from OR sent
     /// to any of these normalized email addresses (including local Sent copies).
     /// Mutually exclusive with `from_address` / `from_sender_name`.

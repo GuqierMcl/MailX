@@ -666,6 +666,8 @@ fn mail_search(
         cursor: input.cursor,
         from_address: input.from_address,
         from_sender_name: None,
+        exact_subject: None,
+        select_unread_only: None,
         correspondent_addresses: Vec::new(),
         group_senders: false,
     })?;

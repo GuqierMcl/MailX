@@ -324,6 +324,8 @@ frontend/src/features/startup/
 
 `0079_retry_oversize_bodies.sql` 只重置 `accounts` 中 IMAP 账号下 `body_state = 'failed'` 且 `body_failure = 'tooLarge'` 的邮件：把 `body_state` 改回 `missing` 并清空 `body_failure`，让解析器在打开这些邮件时重新走 `BODYSTRUCTURE` 局部读取。它不改变表结构，也不删除或改写任何邮件行、标签、星标、已读状态或本地副本；EWS / Graph 账号的 `tooLarge` 保持不变（它们只能下载完整 MIME，仍为永久失败）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+`0080_contact_aggregation_subject.sql` 为 `contact_aggregations` 添加非空布尔列 `group_by_subject`，仅接受 0 或 1，默认 0。已有规则保持原有的整发件人聚合模式；主题聚合模式按各规则独立保存。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

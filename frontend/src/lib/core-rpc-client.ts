@@ -585,13 +585,14 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     setContactAggregation: (
       address: string,
       aggregated: boolean,
-      options?: { senderName?: string | null; customName?: string | null },
+      options?: { senderName?: string | null; customName?: string | null; groupBySubject?: boolean },
     ) =>
       call<SavedContactAggregation[]>('contacts_set_aggregation', {
         address,
         aggregated,
         ...(options?.senderName != null ? { senderName: options.senderName } : {}),
         ...(options?.customName != null ? { customName: options.customName } : {}),
+        ...(options?.groupBySubject !== undefined ? { groupBySubject: options.groupBySubject } : {}),
       }),
     renameContactAggregation: (
       address: string,
