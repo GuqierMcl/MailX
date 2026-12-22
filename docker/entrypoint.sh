@@ -1,9 +1,19 @@
 #!/bin/sh
 set -eu
 
+JEMALLOC_LIB="/usr/local/lib/libjemalloc.so.2"
+DEFAULT_MALLOC_CONF="background_thread:true,dirty_decay_ms:5000,muzzy_decay_ms:5000"
+
+should_enable_jemalloc() {
+  [ "${1:-serve}" = "serve" ] && [ -r "$JEMALLOC_LIB" ] && [ -z "${LD_PRELOAD:-}" ]
+}
+
 # Run as-is when the container was already started with a non-root `--user`
 # (e.g. Kubernetes securityContext.runAsUser or rootless Podman).
 if [ "$(id -u)" != "0" ]; then
+  if should_enable_jemalloc "$@"; then
+    LD_PRELOAD="$JEMALLOC_LIB" MALLOC_CONF="${MALLOC_CONF:-$DEFAULT_MALLOC_CONF}" exec /app/mailx-server "$@"
+  fi
   exec /app/mailx-server "$@"
 fi
 
@@ -39,5 +49,12 @@ for sub in auth users; do
     fi
   fi
 done
+
+if should_enable_jemalloc "$@"; then
+  exec gosu "${TARGET_UID}:${TARGET_GID}" env \
+    LD_PRELOAD="$JEMALLOC_LIB" \
+    MALLOC_CONF="${MALLOC_CONF:-$DEFAULT_MALLOC_CONF}" \
+    /app/mailx-server "$@"
+fi
 
 exec gosu "${TARGET_UID}:${TARGET_GID}" /app/mailx-server "$@"

@@ -13,6 +13,9 @@ RUN bun run frontend:build
 
 FROM rust:1.94-bookworm AS rust-builder
 WORKDIR /build
+ENV CARGO_PROFILE_RELEASE_LTO=thin \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    CARGO_PROFILE_RELEASE_STRIP=symbols
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
 COPY core/Cargo.toml ./core/Cargo.toml
@@ -55,7 +58,10 @@ RUN cargo build --release -p mailx-server --locked
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tzdata gosu \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata gosu libjemalloc2 \
+    && jemalloc_lib="$(find /usr/lib -name 'libjemalloc.so.2' -print -quit)" \
+    && test -n "$jemalloc_lib" \
+    && ln -s "$jemalloc_lib" /usr/local/lib/libjemalloc.so.2 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 mailx \
     && useradd --uid 10001 --gid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin --no-create-home mailx \
