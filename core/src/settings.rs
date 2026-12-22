@@ -1615,6 +1615,8 @@ pub struct GeneralSettings {
     pub release_ui_in_background: bool,
     /// Optional macOS menu bar shortcut.
     pub show_menu_bar_icon: bool,
+    /// Show the configured unread badge count next to the macOS menu bar icon even while the Dock icon remains visible.
+    pub show_menu_bar_unread_count: bool,
     pub hide_dock_in_background: bool,
     /// Hide the main window only on a registered desktop login launch. The
     /// desktop host still requires an available Dock/tray recovery entry.
@@ -1860,6 +1862,7 @@ impl Default for GeneralSettings {
             close_behavior: CloseBehavior::Ask,
             release_ui_in_background: false,
             show_menu_bar_icon: true,
+            show_menu_bar_unread_count: false,
             hide_dock_in_background: false,
             silent_start: false,
             single_key_shortcuts: true,
@@ -2704,6 +2707,7 @@ impl SettingsStore {
         let local_close_behavior = state.settings.general.close_behavior;
         let local_release_ui = state.settings.general.release_ui_in_background;
         let local_menu_bar_icon = state.settings.general.show_menu_bar_icon;
+        let local_menu_bar_unread = state.settings.general.show_menu_bar_unread_count;
         let local_hide_dock = state.settings.general.hide_dock_in_background;
         let local_silent_start = state.settings.general.silent_start;
         let local_layout = state.settings.layout.clone();
@@ -2720,6 +2724,7 @@ impl SettingsStore {
         next.general.close_behavior = local_close_behavior;
         next.general.release_ui_in_background = local_release_ui;
         next.general.show_menu_bar_icon = local_menu_bar_icon;
+        next.general.show_menu_bar_unread_count = local_menu_bar_unread;
         next.general.hide_dock_in_background = local_hide_dock;
         next.general.silent_start = local_silent_start;
         next.layout = local_layout;
@@ -3065,6 +3070,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                         "autoUpdate",
                         "releaseUiInBackground",
                         "showMenuBarIcon",
+                        "showMenuBarUnreadCount",
                         "hideDockInBackground",
                         "silentStart",
                         "singleKeyShortcuts",

@@ -384,6 +384,8 @@
   "trayUnavailable": "The system tray is currently unavailable, so MailX cannot hide the window and keep running. Keep the window open, or quit the app. Your saved close preference will not change automatically.",
   "showMenuBarIcon": "Show MailX in the menu bar",
   "showMenuBarIconHint": "Adds shortcuts to open windows and quit. Hiding the icon does not stop background activity.",
+  "showMenuBarUnreadCount": "Show unread count in the menu bar",
+  "showMenuBarUnreadCountHint": "Shows the unread count next to the menu bar icon whenever there is unread mail, while keeping the Dock icon and Cmd+Tab. Follows your Notifications → App icon badge settings.",
   "quitMailx": "Quit MailX",
   "quitMailxHint": "Save drafts and stop background mail activity until you open MailX again.",
   "quitting": "Saving drafts and waiting for sending to finish…",

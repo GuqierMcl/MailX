@@ -32,7 +32,7 @@ struct Inner {
     locale: SupportedLocale,
     show_menu_bar_icon: bool,
     #[cfg(target_os = "macos")]
-    hide_dock: Option<bool>,
+    macos_tray_prefs: Option<(bool, bool)>,
     background_available: bool,
     background_checked: bool,
     desktop_ready: bool,
@@ -79,7 +79,7 @@ impl Default for LifecycleState {
             // avoids briefly showing it for users who explicitly turned it off.
             show_menu_bar_icon: false,
             #[cfg(target_os = "macos")]
-            hide_dock: None,
+            macos_tray_prefs: None,
             background_available: cfg!(target_os = "macos"),
             background_checked: false,
             desktop_ready: false,
@@ -339,7 +339,10 @@ pub(crate) fn settings_changed(app: &AppHandle, snapshot: &SettingsSnapshot) {
         inner.show_menu_bar_icon = snapshot.settings.general.show_menu_bar_icon;
         #[cfg(target_os = "macos")]
         {
-            inner.hide_dock = Some(snapshot.settings.general.hide_dock_in_background);
+            inner.macos_tray_prefs = Some((
+                snapshot.settings.general.hide_dock_in_background,
+                snapshot.settings.general.show_menu_bar_unread_count,
+            ));
         }
         drop(inner);
         crate::tray::refresh(app);
@@ -379,8 +382,8 @@ pub(crate) fn can_recreate_main_window(app: &AppHandle) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn hide_background_dock(app: &AppHandle) -> Option<bool> {
-    app.state::<LifecycleState>().lock().hide_dock
+pub(crate) fn macos_tray_preferences(app: &AppHandle) -> Option<(bool, bool)> {
+    app.state::<LifecycleState>().lock().macos_tray_prefs
 }
 
 pub(crate) fn set_login_startup_deferred(app: &AppHandle) {
@@ -617,8 +620,8 @@ pub(crate) fn setup(app: &AppHandle) {
             {
                 app.state::<LifecycleState>()
                     .lock()
-                    .hide_dock
-                    .get_or_insert(false);
+                    .macos_tray_prefs
+                    .get_or_insert((false, false));
                 crate::tray::refresh(&app);
             }
         }
