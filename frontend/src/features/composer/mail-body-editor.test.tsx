@@ -749,8 +749,12 @@ describe('MailBodyEditor', () => {
     // Picking a style or colour only changes the draft; nothing is inserted until 应用.
     act(() => editor.commands.setTextSelection(3))
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
-    await userEvent.click(await screen.findByRole('radio', { name: '短分隔线' }))
-    await userEvent.click(screen.getByRole('radio', { name: '浅蓝' }))
+    const shortChoice = await screen.findByRole('radio', { name: '短分隔线' })
+    expect(shortChoice).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(shortChoice)
+    // Choosing an option moves focus with the selection, so only the checked item looks selected.
+    fireEvent.click(screen.getByRole('radio', { name: '浅蓝' }))
+    expect(screen.getByRole('radio', { name: '浅蓝' })).toHaveFocus()
     expect(body.querySelector('hr')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: '应用' }))
     const rule = body.querySelector('hr')!

@@ -330,6 +330,28 @@ export function MailFormatToolbar({
     closePopup()
   }
 
+  /** Arrow-key navigation in the divider dialog follows the selection, so the focused option is the chosen one. */
+  function ruleDialogKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.target instanceof HTMLElement && event.target.tagName === 'INPUT') {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopup() }
+      return
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      const buttons = popupButtons(event.currentTarget)
+      const index = buttons.findIndex((button) => button === document.activeElement)
+      if (index >= 0) {
+        const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1
+        const next = buttons[(index + step + buttons.length) % buttons.length]
+        event.preventDefault()
+        event.stopPropagation()
+        next.focus()
+        if (next.getAttribute('role') === 'radio') next.click()
+      }
+      return
+    }
+    menuKeyDown(event)
+  }
+
   useImperativeHandle(toolbarRef, () => ({
     openLink,
     hasPopup: () => Boolean(popup.current),
@@ -903,13 +925,7 @@ export function MailFormatToolbar({
       {!readOnly && rulePopup && (
         <div ref={popup} role="dialog" aria-label={t('composer:toolbar.horizontalRule')}
           className="mail-editor-popup mail-choice-popup mail-rule-menu"
-          onKeyDownCapture={(event) => {
-            if (event.target instanceof HTMLElement && event.target.tagName === 'INPUT') {
-              if (event.key === 'Escape') closePopup()
-              return
-            }
-            menuKeyDown(event)
-          }}>
+          onKeyDownCapture={ruleDialogKeyDown}>
           <div className="mail-rule-group-label" id="mail-rule-length-label">{t('composer:toolbar.dividerLength')}</div>
           <div role="radiogroup" aria-labelledby="mail-rule-length-label">
             {dividerLengths.map((length) => {
@@ -917,7 +933,7 @@ export function MailFormatToolbar({
               return (
                 <IconButton key={length.name} label={length.label} tip={length.label} role="radio" aria-checked={checked}
                   className="mail-choice-button" size="sm" onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => setRuleLength(length.name)}>
+                  onClick={(event) => { event.currentTarget.focus(); setRuleLength(length.name) }}>
                   <span>{length.label}</span>
                   {checked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
                 </IconButton>
@@ -931,7 +947,7 @@ export function MailFormatToolbar({
               return (
                 <IconButton key={choice.name} label={choice.label} tip={choice.label} role="radio" aria-checked={checked}
                   className="mail-choice-button mail-rule-swatch" size="sm"
-                  onMouseDown={(event) => event.preventDefault()} onClick={() => setRuleColor(choice.hex)}>
+                  onMouseDown={(event) => event.preventDefault()} onClick={(event) => { event.currentTarget.focus(); setRuleColor(choice.hex) }}>
                   <span aria-hidden="true" className="mail-color-swatch" style={{ background: choice.hex ?? 'var(--border)' }} />
                   <span className="min-w-0 truncate">{choice.label}</span>
                 </IconButton>
