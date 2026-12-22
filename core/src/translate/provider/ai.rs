@@ -187,6 +187,8 @@ pub(super) async fn translate(
         base_url: &target.binding.base_url,
         key: Some(target.key.expose_secret()),
         extra_headers: &extra_headers,
+        temperature: target.temperature,
+        top_p: target.top_p,
         route: &target.route,
     };
     let reply = client::complete(

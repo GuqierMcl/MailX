@@ -343,6 +343,8 @@ fn model_ref(connection_id: &str, model_id: &str, context: Option<u32>) -> AiMod
         output_length: None,
         reasoning: Default::default(),
         tool_call: None,
+        temperature: None,
+        top_p: None,
     }
 }
 
@@ -2644,6 +2646,8 @@ async fn summary_model_routes_and_consents_independently_from_chat() {
                         crate::ThinkingLevel::High,
                     ],
                 }),
+                temperature: None,
+                top_p: None,
             },
         })
         .await

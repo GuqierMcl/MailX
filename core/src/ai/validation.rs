@@ -16,6 +16,10 @@ pub(crate) const MIN_CONTEXT_LENGTH: u32 = 1_024;
 pub(crate) const MAX_CONTEXT_LENGTH: u32 = 10_000_000;
 pub(crate) const MIN_OUTPUT_LENGTH: u32 = 256;
 pub(crate) const MAX_OUTPUT_LENGTH: u32 = 1_000_000;
+pub(crate) const MIN_TEMPERATURE: f64 = 0.0;
+pub(crate) const MAX_TEMPERATURE: f64 = 2.0;
+pub(crate) const MIN_TOP_P: f64 = 0.0;
+pub(crate) const MAX_TOP_P: f64 = 1.0;
 pub(crate) const MAX_CONFIGURED_MODELS: usize = 200;
 /// The id of a connection to a service that is not in the catalog.
 pub(crate) const CUSTOM_PROVIDER_ID: &str = "custom";

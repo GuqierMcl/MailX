@@ -31,6 +31,8 @@ fn endpoint<'a>(
         base_url: base,
         key,
         extra_headers: &[],
+        temperature: None,
+        top_p: None,
         route,
     }
 }
@@ -560,6 +562,8 @@ async fn bare_origin_falls_back_to_v1_on_404_and_injects_custom_headers() {
         base_url: &base,
         key: Some("sk-original"),
         extra_headers: &custom_headers,
+        temperature: None,
+        top_p: None,
         route: &route,
     };
     assert!(!format!("{ep:?}").contains("gw-secret-42"));

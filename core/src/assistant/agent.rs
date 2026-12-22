@@ -220,6 +220,8 @@ async fn model_turn(
         base_url: &target.binding.base_url,
         key: Some(target.key.expose_secret()),
         extra_headers: &extra_headers,
+        temperature: target.temperature,
+        top_p: target.top_p,
         route: &target.route,
     };
     let request = ChatRequest {
@@ -289,6 +291,8 @@ async fn summarize_prefix(
         base_url: &target.binding.base_url,
         key: Some(target.key.expose_secret()),
         extra_headers: &extra_headers,
+        temperature: None,
+        top_p: None,
         route: &target.route,
     };
     let max_output = target

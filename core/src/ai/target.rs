@@ -21,6 +21,10 @@ pub struct AiModelTarget {
     pub(crate) thinking: Option<super::thinking::RequestedThinking>,
     /// Whether the model supports tool calls; `None` when unknown.
     pub(crate) tool_call: Option<bool>,
+    /// Optional user-configured sampling temperature (`None` lets the server decide).
+    pub(crate) temperature: Option<f64>,
+    /// Optional user-configured nucleus sampling (`None` lets the server decide).
+    pub(crate) top_p: Option<f64>,
     /// Empty for a connection without a key (local servers).
     pub(crate) key: SecretValue,
     /// Custom HTTP request headers stored in `SecretStore`.
@@ -60,6 +64,12 @@ impl AiModelTarget {
         self
     }
 
+    pub(crate) fn with_sampling(mut self, temperature: Option<f64>, top_p: Option<f64>) -> Self {
+        self.temperature = temperature;
+        self.top_p = top_p;
+        self
+    }
+
     pub(crate) fn with_headers(mut self, headers: Vec<(String, SecretValue)>) -> Self {
         self.headers = headers;
         self
@@ -90,6 +100,8 @@ impl AiModelTarget {
             context_length: None,
             thinking: None,
             tool_call: None,
+            temperature: None,
+            top_p: None,
             key: SecretValue::new(key),
             headers: Vec::new(),
             route,

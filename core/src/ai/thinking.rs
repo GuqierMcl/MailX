@@ -350,6 +350,11 @@ impl RequestedThinking {
                 let budget = tokens.clamp(min, limit);
                 body["max_tokens"] = json!(answer_tokens.saturating_add(budget).min(output_limit));
                 body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+                // Anthropic's extended thinking API rejects custom sampling overrides.
+                if let Some(obj) = body.as_object_mut() {
+                    obj.remove("temperature");
+                    obj.remove("top_p");
+                }
             }
         }
         Some(body)

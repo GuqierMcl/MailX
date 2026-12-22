@@ -2620,7 +2620,15 @@ toolCall?: boolean,
 /**
  * Custom thinking capability override (`None` = auto).
  */
-thinking?: AiThinkingOverride, };
+thinking?: AiThinkingOverride,
+/**
+ * Custom sampling temperature override (`0.0..=2.0`; `None` omits the field).
+ */
+temperature?: number,
+/**
+ * Custom nucleus sampling (`top_p`) override (`0.0..=1.0`; `None` omits the field).
+ */
+topP?: number, };
 
 export type AiConnection = {
 /**
@@ -2659,7 +2667,15 @@ export type AiModelRef = { reasoning?: ModelThinking, connectionId: string, mode
  * Whether the model supports tool calls, when the catalog knew. `None`
  * (unknown, and every older settings file) is treated as "try".
  */
-toolCall?: boolean, };
+toolCall?: boolean,
+/**
+ * Custom sampling temperature override (`None` lets the server decide).
+ */
+temperature?: number,
+/**
+ * Custom `top_p` override (`None` lets the server decide).
+ */
+topP?: number, };
 
 export type AiSettings = { connections: Array<AiConnection>, defaultModel: AiModelRef | null,
 /**
@@ -2763,6 +2779,14 @@ export type AiModel = { reasoning?: ModelThinking, id: string, name: string, con
  * `None` when nobody says.
  */
 toolCall: boolean | null,
+/**
+ * Custom sampling temperature override, when configured on the connection.
+ */
+temperature?: number,
+/**
+ * Custom `top_p` override, when configured on the connection.
+ */
+topP?: number,
 /**
  * Display-only attribution reported by the list endpoint, never a route.
  */

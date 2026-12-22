@@ -199,7 +199,7 @@ pub(crate) async fn stream_chat(
     limits: StreamLimits,
     mut on_event: impl FnMut(StreamEvent),
 ) -> Result<(), ErrorCode> {
-    let (suffix, body, mut decoder): (_, _, Box<dyn Decoder + Send>) = match endpoint.protocol {
+    let (suffix, mut body, mut decoder): (_, _, Box<dyn Decoder + Send>) = match endpoint.protocol {
         AiProtocol::OpenaiCompatible => (
             "/chat/completions",
             openai::body(request),
@@ -211,6 +211,12 @@ pub(crate) async fn stream_chat(
             Box::<anthropic::AnthropicDecoder>::default(),
         ),
     };
+    super::apply_sampling(
+        endpoint.protocol,
+        &mut body,
+        endpoint.temperature,
+        endpoint.top_p,
+    );
     let mut target_url = url(endpoint, suffix)?;
     let proposed = endpoint
         .thinking

@@ -104,6 +104,8 @@ pub(super) async fn extract(
         base_url: &ready.target.binding.base_url,
         key: (!key.is_empty()).then_some(key),
         extra_headers: &extra_headers,
+        temperature: ready.target.temperature,
+        top_p: ready.target.top_p,
         route: &ready.target.route,
     };
 

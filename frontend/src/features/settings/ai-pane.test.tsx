@@ -440,6 +440,54 @@ describe('AI settings: default model', () => {
     await userEvent.click(await screen.findByRole('button', { name: '在网络设置中修改…' }))
     expect(onNavigate).toHaveBeenCalledExactlyOnceWith('network')
   })
+
+  it('edits context window and sampling parameters directly beside the selected model', async () => {
+    const c = connection()
+    const client = setup({
+      connections: [c],
+      defaultModel: {
+        connectionId: c.id,
+        modelId: 'my-unlisted-model',
+        name: 'my-unlisted-model',
+        contextLength: null,
+        outputLength: null,
+      },
+    })
+    await userEvent.click(await screen.findByRole('button', { name: '修改 my-unlisted-model 的模型参数' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('编辑模型参数')).toBeInTheDocument()
+
+    const contextTrigger = within(dialog).getByRole('combobox', { name: '上下文窗口' })
+    expect(contextTrigger).toHaveTextContent('自动（默认 64K）')
+    await userEvent.click(contextTrigger)
+    await userEvent.click(await screen.findByRole('option', { name: '自定义…' }))
+    const customContext = within(dialog).getByLabelText('自定义上下文窗口（Token）')
+    await userEvent.type(customContext, '100000')
+
+    const tempInput = within(dialog).getByLabelText('温度（Temperature）')
+    const topPInput = within(dialog).getByLabelText('核采样（Top P）')
+    await userEvent.type(tempInput, '0.6')
+    await userEvent.type(topPInput, '0.9')
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存模型' }))
+    await waitFor(() => expect(client.aiSaveModel).toHaveBeenCalledWith({
+      connectionId: c.id,
+      model: {
+        id: 'my-unlisted-model',
+        contextLength: 100000,
+        temperature: 0.6,
+        topP: 0.9,
+      },
+    }))
+
+    // Reopening the parameter dialog for an overridden model shows "恢复默认" and clears overrides via aiRemoveModel.
+    await userEvent.click(await screen.findByRole('button', { name: '修改 my-unlisted-model 的模型参数' }))
+    const dialog2 = await screen.findByRole('dialog')
+    const resetBtn = await within(dialog2).findByRole('button', { name: '恢复默认' })
+    expect(within(dialog2).queryByRole('button', { name: '删除模型' })).toBeNull()
+    await userEvent.click(resetBtn)
+    await waitFor(() => expect(client.aiRemoveModel).toHaveBeenCalledWith(c.id, 'my-unlisted-model'))
+  })
 })
 
 describe('provider icon', () => {

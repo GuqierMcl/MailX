@@ -44,7 +44,47 @@ pub(crate) struct Endpoint<'a> {
     pub key: Option<&'a str>,
     /// Optional user-configured HTTP headers; values are redacted in Debug.
     pub extra_headers: &'a [(String, String)],
+    /// Optional sampling temperature (`None` omits the parameter).
+    pub temperature: Option<f64>,
+    /// Optional nucleus sampling `top_p` (`None` omits the parameter).
+    pub top_p: Option<f64>,
     pub route: &'a NetRoute,
+}
+
+/// Applies optional user-configured sampling parameters (`temperature`, `top_p`)
+/// to an OpenAI-compatible or Anthropic request body. `None` leaves the field
+/// unset so the provider uses its own default. Current Anthropic models reject
+/// requests specifying both `temperature` and `top_p`, so `temperature` takes
+/// precedence when both are set on Anthropic connections.
+pub(super) fn apply_sampling(
+    protocol: AiProtocol,
+    body: &mut Value,
+    temperature: Option<f64>,
+    top_p: Option<f64>,
+) {
+    let normalize = |value: f64, max: f64| {
+        let clamped = value.clamp(0.0, max);
+        if clamped == 0.0 { 0.0 } else { clamped }
+    };
+    let temperature = temperature.filter(|v| v.is_finite());
+    let top_p = top_p.filter(|v| v.is_finite());
+    match protocol {
+        AiProtocol::OpenaiCompatible => {
+            if let Some(temperature) = temperature {
+                body["temperature"] = json!(normalize(temperature, 2.0));
+            }
+            if let Some(top_p) = top_p {
+                body["top_p"] = json!(normalize(top_p, 1.0));
+            }
+        }
+        AiProtocol::Anthropic => {
+            if let Some(temperature) = temperature {
+                body["temperature"] = json!(normalize(temperature, 1.0));
+            } else if let Some(top_p) = top_p {
+                body["top_p"] = json!(normalize(top_p, 1.0));
+            }
+        }
+    }
 }
 
 impl fmt::Debug for Endpoint<'_> {
@@ -384,7 +424,7 @@ async fn chat(
     max_output: Option<u32>,
     timeout: Duration,
 ) -> Result<Value, ErrorCode> {
-    let (suffix, body) = match endpoint.protocol {
+    let (suffix, mut body) = match endpoint.protocol {
         AiProtocol::OpenaiCompatible => {
             let mut messages = Vec::new();
             if let Some(system) = system {
@@ -409,6 +449,12 @@ async fn chat(
             ("/messages", body)
         }
     };
+    apply_sampling(
+        endpoint.protocol,
+        &mut body,
+        endpoint.temperature,
+        endpoint.top_p,
+    );
     let proposed = endpoint
         .thinking
         .and_then(|thinking| thinking.body(endpoint.protocol, &body));
