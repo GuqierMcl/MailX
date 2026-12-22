@@ -18,6 +18,7 @@ const ERROR_EVENT_KEYS = {
   sync_folder_failure: 'syncFolderFailure',
   imap_deletion_failure: 'imapDeletionFailure',
   imap_deletion_given_back: 'imapDeletionGivenBack',
+  folder_operation_failure: 'folderOperationFailure',
   panic: 'panic',
   ui_failure: 'uiFailure',
   verification_code_copy_failure: 'verificationCodeCopyFailure',

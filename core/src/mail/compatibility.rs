@@ -35,6 +35,14 @@ pub(crate) trait ProviderCompatibility: Send + Sync {
     fn uses_overlapping_label_folders(&self) -> bool {
         false
     }
+
+    /// Whether `UID FETCH`, `UID STORE`, `UID EXPUNGE`, `UID COPY`, and
+    /// `UID MOVE` honour comma-separated multi-range UID sets (`1:3,7:9`).
+    /// Endpoints that silently ignore compound sets (`false`) receive one
+    /// contiguous run (`start:end` or single `uid`) per command.
+    fn supports_compound_uid_sets(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) struct StandardCompatibility;

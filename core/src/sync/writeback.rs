@@ -1508,7 +1508,10 @@ mod tests {
             "IMAP4rev1 MOVE UIDPLUS",
             vec![
                 select("\\Deleted \\Seen \\*", 9, "READ-WRITE"),
-                ok("UID MOVE 4,7 \"Trash\""),
+                (
+                    "UID MOVE 4,7 \"Trash\"".into(),
+                    "* 1 EXPUNGE\r\n* 1 EXPUNGE\r\n{tag} OK done\r\n".into(),
+                ),
             ],
         )
         .await;
