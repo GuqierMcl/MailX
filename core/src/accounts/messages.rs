@@ -769,6 +769,98 @@ impl AccountService {
         self.storage.reorder_mail_tags(tag_ids)
     }
 
+    pub fn list_mail_rules(&self) -> Result<Vec<crate::mail::MailRule>, AppError> {
+        self.storage.list_mail_rules()
+    }
+
+    pub fn upsert_mail_rule(
+        &mut self,
+        request: &crate::mail::UpsertMailRuleRequest,
+    ) -> Result<crate::mail::MailRule, AppError> {
+        self.storage.upsert_mail_rule(request)
+    }
+
+    pub fn delete_mail_rule(&mut self, rule_id: &str) -> Result<bool, AppError> {
+        self.storage.delete_mail_rule(rule_id)
+    }
+
+    pub fn reorder_mail_rules(
+        &mut self,
+        rule_ids: &[String],
+    ) -> Result<Vec<crate::mail::MailRule>, AppError> {
+        self.storage.reorder_mail_rules(rule_ids)
+    }
+
+    pub fn preview_mail_rule(
+        &self,
+        request: &crate::mail::RunMailRuleRequest,
+    ) -> Result<crate::mail::MailRulePreview, AppError> {
+        self.storage.preview_mail_rule(request)
+    }
+
+    pub(crate) fn run_mail_rule(
+        &mut self,
+        request: &crate::mail::RunMailRuleRequest,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<
+        (
+            crate::mail::MailRuleRunOutcome,
+            crate::storage::rules::IncomingRuleEffects,
+        ),
+        AppError,
+    > {
+        self.storage.run_mail_rule(request, now)
+    }
+
+    pub(crate) fn apply_incoming_rules_to_uids(
+        &mut self,
+        target: &crate::storage::messages::SyncTarget,
+        uids: &[u32],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> crate::storage::rules::IncomingRuleEffects {
+        match self.storage.apply_incoming_rules_to_uids(target, uids, now) {
+            Ok(effects) => effects,
+            Err(err) => {
+                if let Some(sink) = self.storage.diagnostics.get() {
+                    sink(
+                        crate::diagnostics::DiagnosticEvent::MailRuleExecutionFailure {
+                            code: err.code,
+                        },
+                    );
+                }
+                crate::storage::rules::IncomingRuleEffects::default()
+            }
+        }
+    }
+
+    pub(crate) fn apply_incoming_rules_to_message_ids(
+        &mut self,
+        account_id: &str,
+        message_ids: &[String],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> crate::storage::rules::IncomingRuleEffects {
+        match self
+            .storage
+            .apply_incoming_rules_to_message_ids(account_id, message_ids, now)
+        {
+            Ok(effects) => effects,
+            Err(err) => {
+                if let Some(sink) = self.storage.diagnostics.get() {
+                    sink(
+                        crate::diagnostics::DiagnosticEvent::MailRuleExecutionFailure {
+                            code: err.code,
+                        },
+                    );
+                }
+                crate::storage::rules::IncomingRuleEffects::default()
+            }
+        }
+    }
+
+    pub(crate) fn is_message_in_main_list(&self, message_id: &str) -> bool {
+        self.storage.is_message_in_main_list(message_id)
+    }
+
     pub(crate) fn set_email_tags(
         &mut self,
         request: &crate::mail::SetEmailTagsRequest,

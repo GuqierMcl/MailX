@@ -132,6 +132,7 @@ type EmailListProps = Pick<
   | 'tags'
   | 'onToggleTag'
   | 'onOpenTagPicker'
+  | 'onCreateRule'
 > & {
   swipe?: InboxSwipe
   moving?: MoveMenu
@@ -644,7 +645,7 @@ function useSelectionKeys(
   }, [enabled])
 }
 
-function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, scrollRestore, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, initialScrollTop, scrollRestore, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const highlightTerms = useMemo(() => parseHighlightTerms(search), [search])
   const metrics = DENSITY_METRICS[listDensity]
@@ -748,7 +749,7 @@ function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tag
       viewingContact={contact ? { address: contact.address, senderName: contact.senderName ?? null, subject: contact.subject } : null} onViewContact={onViewContact} onAggregate={onAggregate} onRenameAggregation={onRenameAggregation} onGroupMode={onGroupMode} onSubjectAction={onSubjectAction} isAggregated={isAggregated}
       onSetPriority={onSetPriority} isPriority={isPriority} onBlockSender={onBlockSender} onUnblockSender={onUnblockSender} isBlocked={isBlocked} isOwnSender={isOwnSender}
       getSenderCategory={getSenderCategory} onSetSenderCategory={onSetSenderCategory} onOpenCategory={onOpenCategory} onMarkCategoryRead={onMarkCategoryRead} onArchiveCategory={onArchiveCategory}
-      activeTagId={activeTag?.id ?? null} tags={tags} tagsById={tagsById} onToggleTag={onToggleTag} onOpenTagPicker={onOpenTagPicker}
+      activeTagId={activeTag?.id ?? null} tags={tags} tagsById={tagsById} onToggleTag={onToggleTag} onOpenTagPicker={onOpenTagPicker} onCreateRule={onCreateRule}
       initialScrollTop={initialScrollTop} scrollRestore={scrollRestore} onScrollOffset={onScrollOffset} reveal={reveal}
       historyCoverage={historyCoverage}
       hasDateFilter={hasDateFilter} onDateGroup={onDateGroup}
@@ -876,12 +877,13 @@ type VirtualRowsProps = {
   | 'tags'
   | 'onToggleTag'
   | 'onOpenTagPicker'
+  | 'onCreateRule'
 > & {
   activeTagId?: string | null
   tagsById?: ReadonlyMap<string, MailTag>
 }
 
-function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightTerms, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightTerms, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -1373,6 +1375,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
             tags={menu.email.senderGroup || menu.email.categoryGroup ? undefined : tags}
             onToggleTag={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onToggleTag}
             onOpenTagPicker={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onOpenTagPicker}
+            onCreateRule={sentView || menu.email.senderGroup || menu.email.categoryGroup ? undefined : onCreateRule}
             viewingContact={viewingContact}
             finalFocus={() => {
               // Back to where focus was (the row, after Shift+F10 or the menu key);

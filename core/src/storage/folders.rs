@@ -1630,6 +1630,10 @@ impl Storage {
                     &timestamp,
                 )?;
                 super::search_index::remove_folder(&tx, id)?;
+                tx.execute(
+                    "UPDATE mail_rules SET move_to_folder_id = NULL, move_to_folder_remote_name = NULL WHERE move_to_folder_id = ?1",
+                    [id],
+                )?;
                 tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
             }
 

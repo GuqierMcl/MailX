@@ -100,6 +100,7 @@ export type MailReaderPaneProps = {
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
+  onCreateRule?: (email: EmailSummary) => void
   /** Active account scope for the Context Inspector queries. */
   contextAccountIds?: string[] | null
   contextInspectorOpen?: boolean
@@ -173,6 +174,7 @@ export function MailReaderPane({
   onToggleTag,
   onCreateAndApplyTag,
   onSelectTag,
+  onCreateRule,
   contextAccountIds,
   contextInspectorOpen = false,
   onToggleContextInspector,
@@ -317,6 +319,7 @@ export function MailReaderPane({
               tagBusy={tagBusy}
               onToggleTag={onToggleTag}
               onCreateAndApplyTag={onCreateAndApplyTag}
+              onCreateRule={onCreateRule}
               translation={translation}
               aiSummary={aiSummary}
               actionItems={actionItems ?? undefined}
@@ -397,6 +400,7 @@ export function MailReaderPane({
                 onMailto={onMailto}
                 tags={tags}
                 tagsById={tagsById}
+                onCreateRule={onCreateRule}
                 tagBusy={tagBusy}
                 onToggleTag={onToggleTag}
                 onCreateAndApplyTag={onCreateAndApplyTag}
@@ -468,6 +472,7 @@ export function MailReaderPane({
                 onMailto={onMailto ? (url) => onMailto(url, activeEmail?.summary.accountId ?? opened?.accountId) : undefined}
                 tags={tags}
                 tagsById={tagsById}
+                onCreateRule={onCreateRule}
                 tagBusy={tagBusy}
                 onToggleTag={onToggleTag}
                 onCreateAndApplyTag={onCreateAndApplyTag}

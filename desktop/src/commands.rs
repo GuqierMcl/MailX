@@ -119,6 +119,12 @@ desktop_rpc_commands!(
     tags_update,
     tags_delete,
     tags_reorder,
+    rules_list,
+    rules_upsert,
+    rules_delete,
+    rules_reorder,
+    rules_preview,
+    rules_run,
     avatars_get,
     image_cache_clear,
     // sync

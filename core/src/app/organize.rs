@@ -456,6 +456,83 @@ impl MailxCore {
         Ok(tags)
     }
 
+    pub fn list_mail_rules(&self) -> Result<Vec<crate::mail::MailRule>, AppError> {
+        self.read_accounts()?.list_mail_rules()
+    }
+
+    pub fn upsert_mail_rule(
+        &self,
+        request: &crate::mail::UpsertMailRuleRequest,
+    ) -> Result<crate::mail::MailRule, AppError> {
+        let rule = self.accounts()?.upsert_mail_rule(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::MAIL_RULE,
+            &rule.id,
+            false,
+        );
+        Ok(rule)
+    }
+
+    pub fn delete_mail_rule(&self, rule_id: &str) -> Result<bool, AppError> {
+        let deleted = self.accounts()?.delete_mail_rule(rule_id)?;
+        if deleted {
+            let canonical = uuid::Uuid::parse_str(rule_id)
+                .map(|id| id.hyphenated().to_string())
+                .unwrap_or_else(|_| rule_id.to_owned());
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::MAIL_RULE,
+                &canonical,
+                true,
+            );
+        }
+        Ok(deleted)
+    }
+
+    pub fn reorder_mail_rules(
+        &self,
+        rule_ids: &[String],
+    ) -> Result<Vec<crate::mail::MailRule>, AppError> {
+        let rules = self.accounts()?.reorder_mail_rules(rule_ids)?;
+        for rule in &rules {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::MAIL_RULE,
+                &rule.id,
+                false,
+            );
+        }
+        Ok(rules)
+    }
+
+    pub fn preview_mail_rule(
+        &self,
+        request: &crate::mail::RunMailRuleRequest,
+    ) -> Result<crate::mail::MailRulePreview, AppError> {
+        self.read_accounts()?.preview_mail_rule(request)
+    }
+
+    pub fn run_mail_rule(
+        &self,
+        request: &crate::mail::RunMailRuleRequest,
+    ) -> Result<crate::mail::MailRuleRunOutcome, AppError> {
+        let (outcome, effects) = self
+            .accounts()?
+            .run_mail_rule(request, chrono::Utc::now())?;
+        for account_id in &effects.wake_accounts {
+            if self.is_pop3(account_id) {
+                self.pop3.start(account_id);
+            } else {
+                self.sync.changes_waiting(account_id);
+            }
+        }
+        let kind = if effects.tags_changed {
+            MailStateChangeKind::Tags
+        } else {
+            MailStateChangeKind::Flags
+        };
+        self.emit_mail_state(effects.affected, MailChangeSource::User, kind, None);
+        Ok(outcome)
+    }
+
     pub fn set_email_tags(
         &self,
         request: &crate::mail::SetEmailTagsRequest,

@@ -80,7 +80,7 @@ pub(super) use blocked_sql;
 
 macro_rules! effective_category_sql {
     () => {
-        "COALESCE((SELECT sr.category_override FROM sender_rules sr WHERE sr.address = lower(m.from_address)), m.detected_category)"
+        "COALESCE(m.rule_category, (SELECT sr.category_override FROM sender_rules sr WHERE sr.address = lower(m.from_address)), m.detected_category)"
     };
 }
 pub(super) use effective_category_sql;
@@ -88,7 +88,7 @@ pub(super) use effective_category_sql;
 macro_rules! in_main_list_sql {
     () => {
         concat!(
-            "(COALESCE((SELECT sr.category_override FROM sender_rules sr WHERE sr.address = lower(m.from_address)), m.detected_category) = 'personal'",
+            "(COALESCE(m.rule_category, (SELECT sr.category_override FROM sender_rules sr WHERE sr.address = lower(m.from_address)), m.detected_category) = 'personal'",
             " OR EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND (sr.is_priority = 1 OR sr.show_in_main_list = 1))",
             " OR (m.is_code_candidate = 1 AND m.received_at >= ?)",
             " OR (f.role = 'inbox' AND EXISTS (SELECT 1 FROM message_snoozes s WHERE s.account_id = m.account_id AND s.mailbox_source_id = m.mailbox_source_id AND s.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END AND s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL AND s.reminder_dismissed = 0)))"

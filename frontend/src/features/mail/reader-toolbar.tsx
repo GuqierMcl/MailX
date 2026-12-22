@@ -10,6 +10,7 @@ import {
   Clock01Icon,
   Delete02Icon,
   File01Icon,
+  FilterHorizontalIcon,
   Folder01Icon,
   FolderExportIcon,
   Forward01Icon,
@@ -102,6 +103,7 @@ export type ReaderToolbarProps = {
   tagBusy?: boolean
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
+  onCreateRule?: (email: EmailSummary) => void
   translation?: EmailTranslation
   aiSummary?: EmailSummaryState
   actionItems?: EmailActionItemsState
@@ -208,6 +210,7 @@ export function ReaderToolbar({
   tagBusy = false,
   onToggleTag,
   onCreateAndApplyTag,
+  onCreateRule,
   translation,
   aiSummary,
   actionItems,
@@ -297,7 +300,8 @@ export function ReaderToolbar({
 
   const hasRefetchBody = Boolean(onRefetchBody && summary && !localOnly)
   const hasEditAsNew = Boolean(summary && onRespond)
-  const alwaysShowMoreMenu = hasRefetchBody || (hasEditAsNew && !editAsNewProminent)
+  const hasCreateRule = Boolean(onCreateRule && summary && !localOnly && summary.from.address.trim() !== '')
+  const alwaysShowMoreMenu = hasRefetchBody || hasCreateRule || (hasEditAsNew && !editAsNewProminent)
   const minTier = computeMinVisibleTier(availableWidth, layoutWidths.none, alwaysShowMoreMenu)
   const labelMode: ToolbarLabelMode = minTier === 1 ? pickLabelMode(availableWidth, layoutWidths, alwaysShowMoreMenu) : 'none'
   const showRespondLabels = labelMode === 'respond'
@@ -314,7 +318,7 @@ export function ReaderToolbar({
   const hasOverflow = hasCollapsedTier1 || hasCollapsedTier2 || hasCollapsedTier3 || hasCollapsedTier4
   const showEditAsNewInline = hasEditAsNew && editAsNewProminent && showT3
   const hasEditAsNewInMenu = hasEditAsNew && !showEditAsNewInline
-  const hasMoreMenu = hasOverflow || hasRefetchBody || hasEditAsNewInMenu
+  const hasMoreMenu = hasOverflow || hasRefetchBody || hasEditAsNewInMenu || hasCreateRule
 
   const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
   const snoozeEnabled = Boolean(summary && onSnooze && !localOnly)
@@ -744,6 +748,18 @@ export function ReaderToolbar({
                     <DropdownMenuItem disabled={!summary} onClick={(event) => onRespond('editAsNew', openIntent(event))}>
                       <HugeiconsIcon icon={PencilEdit02Icon} />
                       <span>{t('mail:editAsNew')}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                </>
+              )}
+
+              {hasCreateRule && summary && onCreateRule && (
+                <>
+                  {(hasOverflow || hasRefetchBody || hasEditAsNewInMenu) && <DropdownMenuSeparator />}
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem onClick={() => onCreateRule(summary)}>
+                      <HugeiconsIcon icon={FilterHorizontalIcon} />
+                      <span>{t('mail:createMailRule')}</span>
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
                 </>

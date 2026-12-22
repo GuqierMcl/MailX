@@ -904,6 +904,7 @@
   "unblockSender": "Unblock",
   "markPriority": "Mark as priority",
   "unmarkPriority": "Remove priority",
+  "createMailRule": "Create mail rule…",
   "priorityFilter": "Priority",
   "noPriorityMail": "No mail from priority senders",
   "noPriorityMailHint": "Messages from senders you mark as priority will appear here",

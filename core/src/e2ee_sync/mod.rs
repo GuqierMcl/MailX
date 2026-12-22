@@ -2402,6 +2402,13 @@ impl CloudSyncManager {
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
+                for mail_rule in svc.storage().export_synced_mail_rules()? {
+                    let key = format!("{}:{}", record_kinds::MAIL_RULE, mail_rule.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_mail_rule(&mail_rule.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
             }
 
             // Reconcile all enabled-category tracking rows and clear stale pending rows

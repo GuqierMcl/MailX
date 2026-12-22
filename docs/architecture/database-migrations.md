@@ -326,6 +326,16 @@ frontend/src/features/startup/
 
 `0080_contact_aggregation_subject.sql` 为 `contact_aggregations` 添加非空布尔列 `group_by_subject`，仅接受 0 或 1，默认 0。已有规则保持原有的整发件人聚合模式；主题聚合模式按各规则独立保存。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 收信自动化规则与单封邮件规则分类覆盖
+
+`0081_mail_rules.sql` 做纯 $O(1)$ DDL 结构变更（无历史扫描与回填），为 `messages` 增加可空列 `rule_category TEXT CHECK (rule_category IS NULL OR rule_category IN ('personal', 'notifications', 'newsletters'))`（在聚焦收件箱有效分类计算中优先级高于 `sender_rules.category_override` 与 `detected_category`），并新建三张 `STRICT` 表及对应索引：
+
+- `mail_rules(id, name, enabled, sort_order, account_id, match_mode, conditions_json, skip_inbox, move_to_folder_id, move_to_folder_remote_name, mark_read, mark_starred, mute_notification, move_to_trash, set_category, stop_processing, hit_count, last_hit_at, created_at, updated_at)`：保存收信自动化规则；`account_id` 为 `NULL` 表示跨所有账号，非空时绑定 `accounts(id) ON DELETE CASCADE`；`move_to_folder_id` 外键引用 `folders(id) ON DELETE SET NULL`，并与远端服务器路径 `move_to_folder_remote_name` 配合支持多设备端到端加密同步后惰性解析远端目录；`hit_count` 与 `last_hit_at` 仅统计本机命中情况，不参与同步。
+- `mail_rule_tags(rule_id, tag_id)`（`WITHOUT ROWID`）：规则与本地标签多对多关联表，随规则或标签删除自动级联清理；端到端同步合并同名重复标签时同步迁移关联。
+- `mail_rule_applied(account_id, mailbox_source_id, archive_key, applied_at)`（`WITHOUT ROWID`）：记录已由增量到达钩子评估过的收件箱邮件幂等键（同 `message_archives` / `message_tags`），避免同一封新邮件在重同步、文件夹重拉或用户手动移回收件箱时重复触发自动规则。
+
+迁移不改动已有邮件行与表数据；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

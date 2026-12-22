@@ -36,6 +36,7 @@ type ContactCallbacks =
   | 'tags'
   | 'onToggleTag'
   | 'onOpenTagPicker'
+  | 'onCreateRule'
 
 function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks>> {
   return {
@@ -54,6 +55,17 @@ describe('emailMenuActions', () => {
     expect(kinds(emailMenuActions(email('a'), everything()))).toEqual([
       ['open'], ['reply', 'replyAll', 'forward', 'editAsNew'], ['unread', 'star'], ['archive'], ['delete'],
     ])
+  })
+
+  it('offers create mail rule in the contact group when sender is present and not localOnly', () => {
+    const onCreateRule = vi.fn()
+    const target = email('rule-msg')
+    const groups = emailMenuActions(target, { ...everything(), onCreateRule })
+    const action = groups.flat().find((item) => item.kind === 'createRule')
+    expect(action).toMatchObject({ kind: 'createRule', label: 'mail:createMailRule' })
+    action?.run()
+    expect(onCreateRule).toHaveBeenCalledWith(target)
+    expect(kinds(emailMenuActions(email('local', { localOnly: true }), { ...everything(), onCreateRule })).flat()).not.toContain('createRule')
   })
 
   it('offers moving next to archive, and moving back to the inbox only where it applies', () => {

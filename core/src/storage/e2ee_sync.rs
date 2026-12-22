@@ -195,6 +195,39 @@ pub(crate) struct SyncedSenderRulePayload {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedMailRulePayload {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub sort_order: i32,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    pub match_mode: crate::mail::MailRuleMatchMode,
+    pub conditions: Vec<crate::mail::MailRuleCondition>,
+    #[serde(default)]
+    pub tag_ids: Vec<String>,
+    #[serde(default)]
+    pub skip_inbox: bool,
+    #[serde(default)]
+    pub move_to_folder_remote_name: Option<String>,
+    #[serde(default)]
+    pub mark_read: bool,
+    #[serde(default)]
+    pub mark_starred: bool,
+    #[serde(default)]
+    pub mute_notification: bool,
+    #[serde(default)]
+    pub move_to_trash: bool,
+    #[serde(default)]
+    pub set_category: Option<MailCategory>,
+    #[serde(default)]
+    pub stop_processing: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct SyncedContactGroupPayload {
     pub id: String,
     pub name: String,
@@ -2291,6 +2324,11 @@ impl Storage {
                 "INSERT OR IGNORE INTO message_tags(account_id, mailbox_source_id, archive_key, tag_id, created_at)
                  SELECT account_id, mailbox_source_id, archive_key, ?1, created_at
                  FROM message_tags WHERE tag_id = ?2",
+                params![payload.id, dup_id],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO mail_rule_tags(rule_id, tag_id)
+                 SELECT rule_id, ?1 FROM mail_rule_tags WHERE tag_id = ?2",
                 params![payload.id, dup_id],
             )?;
             tx.execute("DELETE FROM mail_tags WHERE id = ?1", [&dup_id])?;

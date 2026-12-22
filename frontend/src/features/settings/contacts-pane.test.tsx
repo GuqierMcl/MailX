@@ -134,10 +134,12 @@ describe('contacts settings page', () => {
       { name: 'Carol', address: 'carol@example.com' },
     ])
 
-    // Priority tab is selected initially with badge counts on tabs.
-    expect(await screen.findByRole('tab', { name: '优先 (1)' })).toBeInTheDocument()
+    // Incoming rules tab is selected initially; switch to Priority tab to inspect priority senders.
+    expect(await screen.findByRole('tab', { name: '收信规则' })).toHaveAttribute('aria-selected', 'true')
+    const priorityTab = screen.getByRole('tab', { name: '优先 (1)' })
     expect(screen.getByRole('tab', { name: '已屏蔽 (1)' })).toBeInTheDocument()
-    expect(screen.getByText('Alice')).toBeInTheDocument()
+    await userEvent.click(priorityTab)
+    expect(await screen.findByText('Alice')).toBeInTheDocument()
     expect(screen.getByText('vip@example.com')).toBeInTheDocument()
 
     // Clicking "查看此联系人的邮件" forwards contact to opener.
