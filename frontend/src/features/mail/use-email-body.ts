@@ -179,8 +179,7 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
     recordBodyAttempt(attempts, flightKey, Date.now())
     flights.current.add(flightKey)
     const force = detail.data.summary.bodyState === 'failed'
-      && detail.data.bodyFailure !== null
-      && !isRetryableBodyFailure(detail.data.bodyFailure)
+      && detail.data.bodyFailure === 'parse'
     mutate({ email: detail.data, identity, key, flight: flightKey, force })
   }, [attempts, detail.data, identity, pending, flightKey, key, mutate])
   const refetch = useCallback(() => {
@@ -355,8 +354,7 @@ export function useConversationCardBody({
     const controller = new AbortController()
     flightAbort.current = controller
     const force = detail.data.summary.bodyState === 'failed'
-      && detail.data.bodyFailure !== null
-      && !isRetryableBodyFailure(detail.data.bodyFailure)
+      && detail.data.bodyFailure === 'parse'
     mutate({ email: detail.data, identity, key, flight: flightId, priority, signal: controller.signal, force })
   }, [attempts, detail.data, identity, pending, flightId, mutate, key, priority])
 
