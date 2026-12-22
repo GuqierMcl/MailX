@@ -1,17 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { builtPath, parseArguments, sidecarPath } from "./mcp-sidecar.mjs";
 
 test("sidecar names carry the target triple and the Windows extension", () => {
-  expect(sidecarPath("aarch64-apple-darwin", "/b")).toBe("/b/mailx-mcp-aarch64-apple-darwin");
-  expect(sidecarPath("x86_64-pc-windows-msvc", "/b")).toBe("/b/mailx-mcp-x86_64-pc-windows-msvc.exe");
+  const directory = resolve("binaries");
+  expect(sidecarPath("aarch64-apple-darwin", directory)).toBe(join(directory, "mailx-mcp-aarch64-apple-darwin"));
+  expect(sidecarPath("x86_64-pc-windows-msvc", directory)).toBe(join(directory, "mailx-mcp-x86_64-pc-windows-msvc.exe"));
 });
 
 test("the host triple builds without --target, others land under their triple", () => {
-  expect(builtPath("a-linux", "a-linux", true, "/t")).toBe("/t/release/mailx-mcp-bridge");
-  expect(builtPath("b-linux", "a-linux", false, "/t")).toBe("/t/b-linux/debug/mailx-mcp-bridge");
-  expect(builtPath("x-windows-msvc", "a-linux", true, "/t")).toBe("/t/x-windows-msvc/release/mailx-mcp-bridge.exe");
+  const targetDirectory = resolve("target");
+  expect(builtPath("a-linux", "a-linux", true, targetDirectory)).toBe(join(targetDirectory, "release", "mailx-mcp-bridge"));
+  expect(builtPath("b-linux", "a-linux", false, targetDirectory)).toBe(join(targetDirectory, "b-linux", "debug", "mailx-mcp-bridge"));
+  expect(builtPath("x-windows-msvc", "a-linux", true, targetDirectory)).toBe(join(targetDirectory, "x-windows-msvc", "release", "mailx-mcp-bridge.exe"));
 });
 
 test("Tauri's environment picks the profile and target, flags override it", () => {

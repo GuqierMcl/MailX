@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { developmentArgs, developmentBinary, isInformationRequest, validateRunnerEnvironment } from "./tauri.mjs";
 
@@ -13,8 +13,12 @@ test("non-macOS dev arguments pass through without installing a signing runner",
 });
 
 test("both macOS architectures use the signing runner with paths containing spaces", () => {
-  const args = developmentArgs([], "darwin", "/runtime with spaces/bun", "/repo with spaces/tauri.mjs");
-  const config = (target) => `target.${target}-apple-darwin.runner=["/bin/sh","/repo with spaces/macos-dev-runner.sh","/runtime with spaces/bun","/repo with spaces/tauri.mjs"]`;
+  const repoDir = resolve("repo with spaces");
+  const executable = resolve("runtime with spaces", "bun");
+  const runner = join(repoDir, "tauri.mjs");
+  const args = developmentArgs([], "darwin", executable, runner);
+  const runnerCommand = JSON.stringify(["/bin/sh", join(repoDir, "macos-dev-runner.sh"), executable, runner]);
+  const config = (target) => `target.${target}-apple-darwin.runner=${runnerCommand}`;
   expect(args).toEqual(["dev", "--config", '{"build":{"runner":"cargo"}}', "--",
     "--config", config("aarch64"), "--config", config("x86_64")]);
 });
