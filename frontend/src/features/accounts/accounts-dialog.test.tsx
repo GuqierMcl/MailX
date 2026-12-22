@@ -334,6 +334,52 @@ describe('accounts dialog', () => {
     expect(within(stopped.dialog).getAllByRole('button', { name: '修改连接' })).toHaveLength(1)
   })
 
+  it('explains proxy mail-port failures across providers and offers check-connection and route actions', async () => {
+    const account = exampleAccount({
+      emailAddress: 'lin@icloud.com',
+      providerId: 'icloud',
+      imap: { host: 'imap.mail.me.com', port: 993, tls: 'implicit', username: 'lin@icloud.com' },
+      smtp: { host: 'smtp.mail.me.com', port: 587, tls: 'startTls', username: 'lin@icloud.com' },
+      route: {
+        kind: 'custom',
+        proxyKind: 'socks5',
+        host: '127.0.0.1',
+        port: 7897,
+        dns: 'proxy',
+        imageProxyDns: false,
+        authentication: null,
+      },
+    })
+    const sync = exampleSyncState({
+      phase: 'failed',
+      failure: { code: 'proxy', message: '', detail: null, willRetry: true },
+      failureSince: FAILING_SINCE,
+    })
+    const client = testClient([account])
+    const { dialog, view } = renderDialog([account], {}, client, { [account.id]: sync })
+    expect(await within(dialog).findByText(/当前通过 SOCKS5 127\.0\.0\.1:7897 连接邮件服务器 imap\.mail\.me\.com:993/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '检查连接' }))
+    await waitFor(() => expect(client.verifyAccountConnection).toHaveBeenCalledOnce())
+    await userEvent.click(within(dialog).getByRole('button', { name: '修改网络路由' }))
+    expect(await within(dialog).findByRole('button', { name: '保存路由' })).toBeInTheDocument()
+    view.unmount()
+  })
+
+  it('shows certificate guidance and check-connection without route button on certificate failures', async () => {
+    const account = exampleAccount()
+    const sync = exampleSyncState({
+      phase: 'failed',
+      failure: { code: 'certificate', message: '', detail: null, willRetry: false },
+      failureSince: FAILING_SINCE,
+    })
+    const client = testClient([account])
+    const { dialog, view } = renderDialog([account], {}, client, { [account.id]: sync })
+    expect(await within(dialog).findByText(/无法验证 imap\.example\.com:993 的服务器证书/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '检查连接' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: '修改网络路由' })).not.toBeInTheDocument()
+    view.unmount()
+  })
+
   it('lists each account with its address and marks the ones that have a problem', async () => {
     const failing = (willRetry: boolean) => exampleSyncState({ accountId: second.id, phase: 'failed', failure: { code: 'network', message: '', detail: null, willRetry }, failureSince: FAILING_SINCE })
     const { dialog, view } = renderDialog([exampleAccount(), second], {}, testClient([exampleAccount(), second]), { [second.id]: failing(true) })

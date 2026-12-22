@@ -44,7 +44,7 @@ import {
   ViewOffSlashIcon,
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, Folder, FolderOfflineEstimate, FolderOfflineStatus, FolderRole, MailTag, SyncFailure } from '@/generated/accounts'
+import type { Account, AccountSyncState, DefaultNetworkRoute, Folder, FolderOfflineEstimate, FolderOfflineStatus, FolderRole, MailTag, SyncFailure } from '@/generated/accounts'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
   SidebarContent,
@@ -100,6 +100,7 @@ import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
+import { syncFailureHint, syncFailureHintText } from '@/features/accounts/sync-guidance'
 import { formatFullTime } from './format'
 import { useManualSync } from './use-manual-sync'
 import { openIntent } from '@/features/outbox/use-compose'
@@ -321,7 +322,7 @@ export function MailSidebar(props: MailSidebarProps) {
   )
 }
 
-function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false }: MailSidebarProps) {
+function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, defaultNetworkRoute, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false }: MailSidebarProps) {
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { activeMailDrag } = useMailDnd()
@@ -1228,7 +1229,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                       onRefresh={() => onRefresh(account.id)}
                       className={cn(failure && 'right-7')}
                     />
-                    {failure && <SyncFailureAction failure={failure} />}
+                    {failure && <SyncFailureAction failure={failure} account={account} defaultNetworkRoute={defaultNetworkRoute} />}
                   </>
                 )
                 const avatar = <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-[18px] text-[10px]" />
@@ -3010,8 +3011,13 @@ function FolderItem({
   )
 }
 
-function SyncFailureAction({ failure }: { failure: SyncFailure }) {
+function SyncFailureAction({ failure, account, defaultNetworkRoute }: {
+  failure: SyncFailure
+  account: Account
+  defaultNetworkRoute?: DefaultNetworkRoute
+}) {
   useTranslation()
+  const hint = syncFailureHint(failure, account, defaultNetworkRoute)
   return (
     <Tooltip>
       <TooltipTrigger render={<SidebarMenuAction aria-label={t('mail:syncFailure', { reason: errorText(failure) })} className="text-destructive" />}>
@@ -3019,6 +3025,7 @@ function SyncFailureAction({ failure }: { failure: SyncFailure }) {
       </TooltipTrigger>
       <TooltipContent side="right" className="max-w-72">
         <p>{errorText(failure)}</p>
+        {hint && <p className="mt-1 opacity-80">{syncFailureHintText(hint)}</p>}
         {failure.detail && <p className="mt-1 opacity-70">{failure.detail}</p>}
         <p className="mt-1 opacity-70">{failure.willRetry ? t('mail:willRetryAutomatically') : failure.code === 'providerPolicy' ? t('mail:retryAfterProviderPolicy') : failure.code === 'signInRequired' ? t('mail:retryAfterSignIn') : t('mail:retryAfterAccountChange')}</p>
       </TooltipContent>

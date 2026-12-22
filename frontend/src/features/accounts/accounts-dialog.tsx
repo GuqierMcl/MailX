@@ -310,7 +310,24 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
   const [preview, setPreview] = useState<ProfilePreview>(() => ({ displayName: account.displayName, color: account.color, useProviderIcon: account.useProviderIcon }))
   // Set by the user opening or folding the details; otherwise they open on a failed check.
   const [detailsOpen, setDetailsOpen] = useState<boolean | null>(null)
+  const [routeOpen, setRouteOpen] = useState(false)
+  const connectionSection = useRef<HTMLDivElement>(null)
+  const routeSection = useRef<HTMLDivElement>(null)
   const verification = useConnectionVerification(account, client)
+  const isRemoteAccount = account.authentication.kind !== 'local'
+  const checkConnection = () => {
+    setDetailsOpen(null)
+    requestAnimationFrame(() => {
+      connectionSection.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+    })
+    void verification.verify()
+  }
+  const openRouteSettings = () => {
+    setRouteOpen(true)
+    requestAnimationFrame(() => {
+      routeSection.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+    })
+  }
   const issues = accountIssues(account, sync)
   const problem = credentialProblem(account)
   const passed = verificationReport(verification.state) !== null && !verificationFailed(verification.state)
@@ -325,6 +342,11 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
         profile={{ ...preview, displayName: preview.displayName.trim() || account.displayName }}
         sync={sync}
         issues={issues}
+        defaultNetworkRoute={defaultNetworkRoute}
+        disabled={removing}
+        checking={verification.checking}
+        onCheckConnection={isRemoteAccount ? checkConnection : undefined}
+        onOpenRouteSettings={isRemoteAccount ? openRouteSettings : undefined}
       />
       <fieldset disabled={removing} className="contents"><ProfileEditor
         client={client}
@@ -338,42 +360,44 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
         }}
       /></fieldset>
       <fieldset disabled={removing} className="contents"><SenderAddresses client={client} account={account} /></fieldset>
-      <SettingsGroup title={t('accounts:connection')}>
-        <SettingsRow
-          label={t('accounts:connectionMethod')}
-          description={
-            <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
-              <span>{connectionMethod(account)}</span>
-              {problem && <span className="text-destructive">· {problem}</span>}
-              <VerificationSummary state={verification.state} />
-            </span>
-          }
-        >
-          {issues.oauth ? (
-            <SignInAgain
-              client={client}
-              account={account}
-              disabled={removing}
-              required={issues.stoppedForSignIn}
-              onSignedIn={(renewed) => {
-                replace(renewed)
-                onSaved()
-              }}
-            />
-          ) : (
-            <Button variant={needsConnectionFix ? 'default' : 'outline'} size="sm" disabled={removing} onClick={onEditConnection}>
-              {t('accounts:editConnection')}
-            </Button>
-          )}
-        </SettingsRow>
-        <SettingsRow
-          label={t('accounts:connectionCheck')}
-          description={t(passed ? (('ews' in account || isGraphAccount(account)) ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded') : 'accounts:verificationHint')}
-        >
-          <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account || isGraphAccount(account)} onStart={() => setDetailsOpen(null)} />
-        </SettingsRow>
-        <VerificationNotice state={verification.state} />
-      </SettingsGroup>
+      <div ref={connectionSection}>
+        <SettingsGroup title={t('accounts:connection')}>
+          <SettingsRow
+            label={t('accounts:connectionMethod')}
+            description={
+              <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+                <span>{connectionMethod(account)}</span>
+                {problem && <span className="text-destructive">· {problem}</span>}
+                <VerificationSummary state={verification.state} />
+              </span>
+            }
+          >
+            {issues.oauth ? (
+              <SignInAgain
+                client={client}
+                account={account}
+                disabled={removing}
+                required={issues.stoppedForSignIn}
+                onSignedIn={(renewed) => {
+                  replace(renewed)
+                  onSaved()
+                }}
+              />
+            ) : (
+              <Button variant={needsConnectionFix ? 'default' : 'outline'} size="sm" disabled={removing} onClick={onEditConnection}>
+                {t('accounts:editConnection')}
+              </Button>
+            )}
+          </SettingsRow>
+          <SettingsRow
+            label={t('accounts:connectionCheck')}
+            description={t(passed ? (('ews' in account || isGraphAccount(account)) ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded') : 'accounts:verificationHint')}
+          >
+            <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account || isGraphAccount(account)} onStart={() => setDetailsOpen(null)} />
+          </SettingsRow>
+          <VerificationNotice state={verification.state} />
+        </SettingsGroup>
+      </div>
       <ConnectionDetails account={account} defaultNetworkRoute={defaultNetworkRoute} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen}
         onTrustCertificate={client.available && !removing && account.authentication.kind !== 'oauth2' ? async (protocol, sha256) => {
           const saved = await trustSavedCertificate(client, account, protocol, sha256)
@@ -397,18 +421,22 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
           onChanged={onSaved}
         />
       )}
-      {account.authentication.kind !== 'local' && (
-        <AccountRouteDisclosure
-          key={`${account.id}:${account.revision}:${account.routeRevision}`}
-          client={client}
-          account={account}
-          defaultNetworkRoute={defaultNetworkRoute}
-          disabled={removing || !client.available}
-          onSaved={(saved) => {
-            replace(saved)
-            onSaved()
-          }}
-        />
+      {isRemoteAccount && (
+        <div ref={routeSection}>
+          <AccountRouteDisclosure
+            key={`${account.id}:${account.revision}:${account.routeRevision}`}
+            client={client}
+            account={account}
+            defaultNetworkRoute={defaultNetworkRoute}
+            disabled={removing || !client.available}
+            open={routeOpen}
+            onOpenChange={setRouteOpen}
+            onSaved={(saved) => {
+              replace(saved)
+              onSaved()
+            }}
+          />
+        </div>
       )}
       <section className={`${SETTINGS_CARD_CLASS} px-4`}>
         <div className="settings-group-body">
@@ -638,11 +666,13 @@ function AccountProfileMembership({ accountId, profiles }: { accountId: string; 
   )
 }
 
-function AccountRouteDisclosure({ client, account, defaultNetworkRoute, disabled, onSaved }: {
+function AccountRouteDisclosure({ client, account, defaultNetworkRoute, disabled, open, onOpenChange, onSaved }: {
   client: MailxClient
   account: Account
   defaultNetworkRoute?: DefaultNetworkRoute
   disabled: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   onSaved: (account: Account) => void
 }) {
   useTranslation()
@@ -698,6 +728,8 @@ function AccountRouteDisclosure({ client, account, defaultNetworkRoute, disabled
     <SettingsDisclosure
       title={t('accounts:advancedSection')}
       summary={formatAccountRouteSummary(account.route, defaultNetworkRoute)}
+      open={open}
+      onOpenChange={onOpenChange}
     >
       <fieldset disabled={disabled || saving} className="flex flex-col gap-4">
         <RouteFields
