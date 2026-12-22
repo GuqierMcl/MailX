@@ -1,6 +1,6 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, CreateMailTagRequest, Folder, FolderOfflineStatus, FolderRole, MailTag, UpdateMailTagRequest } from '@/generated/accounts'
+import type { Account, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, UpdateMailTagRequest } from '@/generated/accounts'
 import { isMac } from '@/lib/host'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -31,10 +31,14 @@ export type MailSidebarProps = {
   loading: boolean
   /** Latest sync state by account id; missing means no sync has reported yet. */
   syncStates: Record<string, AccountSyncState>
+  /** Application default network route, so sync-failure tooltips resolve inherited routes. */
+  defaultNetworkRoute?: DefaultNetworkRoute
   mailbox: Mailbox
   onSelect: (mailbox: Mailbox) => void
   onOpenAccounts: (accountId?: string) => void
   onOpenSettings: () => void
+  /** Opens the Web-only Account & Security settings pane from the sidebar user menu. */
+  onOpenWebAccount?: () => void
   /** Shift-click passes `{ flip: true }`: this once, the other open mode. */
   onCompose: (intent?: OpenIntent) => void
   /** Unfinished drafts; the entry is always there. */

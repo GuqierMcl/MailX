@@ -55,6 +55,7 @@ export function NetworkRouteTestRows({
   canTest,
   resetKey,
   onTest,
+  note,
 }: {
   buttonId?: string
   buttonLabel?: string
@@ -62,6 +63,7 @@ export function NetworkRouteTestRows({
   canTest: boolean
   resetKey: string
   onTest: () => Promise<NetworkRouteTestResult>
+  note?: ReactNode
 }) {
   useTranslation()
   const runIdRef = useRef(0)
@@ -202,6 +204,7 @@ export function NetworkRouteTestRows({
                 </li>
               ))}
             </ul>
+            {state.result.ok && note && <p className="text-muted-foreground">{note}</p>}
           </div>
         </div>
       )}

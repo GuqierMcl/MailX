@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | **第一阶段（三平台闭环）** | L0 `.ics` 解析、L1 本地规则与正文可点击高亮、L2 内置 AI 提取、阅读区「AI」入口升级、首次引导横幅、顶部合并卡片、统一编辑确认层与本机状态持久化 | **日程**：生成标准 `.ics` (`VEVENT`) 并交由系统默认日历程序打开（打开失败时回退保存 `.ics`）；**待办**：主动作为**复制结构化待办文本**，次动作为导出 `.ics` (`VTODO`)（因 Apple 日历 / 提醒事项与 Outlook 普遍不导入 `VTODO`） |
 | **第二阶段（macOS 原生直写）** | `desktop` 在 macOS 上接入 `objc2-event-kit`（前提：已签名且已公证的安装包，避免未签名构建下 TCC 授权不稳定） | 应用内一键静默直写 Apple 日历（macOS 14+ 优先 `requestWriteOnlyAccessToEvents` 只写权限）与 Apple 提醒事项（需完整提醒权限），支持选择日历 / 清单与权限引导，拒绝或失败时自动回退第一阶段路径 |
-| **后续可选** | 对话岛工具联动、第三方待办 URL Scheme（如 Things / OmniFocus / TickTick）、`.ics` RSVP 应答、「此刻」页聚合 | 独立评估，不阻塞前两阶段 |
+| **后续可选** | 对话岛工具联动、第三方待办 URL Scheme（如 Things / OmniFocus / TickTick）、`.ics` RSVP 应答（「此刻」页「日程与待办」模块已接入有界 L0 `.ics` 与已缓存 L2 结果聚合，复用 `ActionItemDialog`） | 独立评估，不阻塞前两阶段 |
 
 第一阶段不承诺跨设备同步、不修改服务器邮件内容、不引入云端日历 OAuth，也不向邮件正文沙箱 iframe 开放任何脚本或 IPC 权限。
 

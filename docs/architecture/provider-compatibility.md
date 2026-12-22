@@ -122,7 +122,7 @@ EWS 使用共用账号路由、SecretStore、消息缓存和发送队列。协�
 
 IMAP、SMTP 与 POP3 建连时按以下规则选择（`net::with_tls_fallback`）：
 
-1. 先用 rustls。仅当握手因协商失败而终止——服务器回 `handshake_failure`、`insufficient_security`、`protocol_version` 告警，或 rustls 判定对方不兼容（`PeerIncompatible`）——才从建立连接开始用系统 TLS 重试一次，STARTTLS 的明文阶段也重新进行。证书错误、超时、连接中断、代理失败和其他握手错误都不重试。
+1. 先用 rustls。仅当握手因协商失败而终止——服务器回 `handshake_failure`、`insufficient_security`、`protocol_version` 告警，或 rustls 判定对方不兼容（`PeerIncompatible`）——才从建立连接开始用系统 TLS 重试一次，STARTTLS 的明文阶段也重新进行。证书错误、超时、连接中断（握手完成前连接被关闭或重置，报告为连接失败）、代理失败和其他握手错误都不重试。
 2. 结果按端点（小写主机名、端口）记在进程内存中，不持久化。重试成功的端点在本次运行内直接使用系统 TLS，正文连接、IDLE 和重连不再先失败一次；重试失败不记录，下次仍从 rustls 开始。
 3. 用 rustls 成功过的端点在本次运行内不再回退。
 

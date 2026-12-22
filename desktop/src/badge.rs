@@ -14,6 +14,74 @@
 //! put back on a slow timer and whenever the main window comes to the front,
 //! without reading the count again.
 
+/// Ignore progress-only sync events. Always reconcile at the end of a round,
+/// including partial failures, and never delay local actions or new mail.
+#[derive(Default)]
+pub(crate) struct SyncUpdates {
+    accounts: std::sync::Mutex<std::collections::HashMap<String, Revision>>,
+}
+
+struct Revision {
+    generation: u32,
+    sequence: u32,
+    listing: u32,
+    folders: Vec<(String, u32)>,
+}
+
+impl Revision {
+    fn from_sync(sync: &mailx_core::AccountSyncState) -> Self {
+        Self {
+            generation: sync.generation,
+            sequence: sync.sequence,
+            listing: sync.folder_revision,
+            folders: sync
+                .folders
+                .iter()
+                .map(|f| (f.folder_id.clone(), f.data_revision))
+                .collect(),
+        }
+    }
+
+    fn matches(&self, sync: &mailx_core::AccountSyncState) -> bool {
+        self.generation == sync.generation
+            && self.listing == sync.folder_revision
+            && self.folders.len() == sync.folders.len()
+            && self
+                .folders
+                .iter()
+                .zip(&sync.folders)
+                .all(|((id, rev), f)| id == &f.folder_id && *rev == f.data_revision)
+    }
+}
+
+impl SyncUpdates {
+    pub(crate) fn needs_refresh(&self, sync: &mailx_core::AccountSyncState) -> bool {
+        let Ok(mut accounts) = self.accounts.lock() else {
+            return true;
+        };
+        if let Some(previous) = accounts.get_mut(&sync.account_id) {
+            // Reject stale out-of-order deliveries within the same worker generation.
+            if sync.generation == previous.generation && sync.sequence < previous.sequence {
+                return false;
+            }
+            if previous.matches(sync) {
+                previous.sequence = sync.sequence;
+                return sync.phase != mailx_core::SyncPhase::Syncing;
+            }
+            *previous = Revision::from_sync(sync);
+            return true;
+        }
+        accounts.insert(sync.account_id.clone(), Revision::from_sync(sync));
+        true
+    }
+
+    pub(crate) fn retire(&self, account: &str) {
+        if let Ok(mut accounts) = self.accounts.lock() {
+            accounts.remove(account);
+        }
+    }
+}
+
 /// Whether this platform can show a number on the app icon.
 pub(crate) const SUPPORTED: bool = cfg!(any(
     target_os = "macos",
@@ -343,6 +411,59 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::*;
+
+    #[test]
+    fn sync_progress_skips_reads_but_changes_and_round_end_refresh() {
+        use mailx_core::{AccountSyncState, FolderSyncPhase, FolderSyncState, SyncPhase};
+
+        let updates = SyncUpdates::default();
+        let mut sync = AccountSyncState {
+            account_id: "a".into(),
+            mailbox_source_id: None,
+            generation: 1,
+            sequence: 1,
+            folder_revision: 1,
+            folders: vec![FolderSyncState {
+                folder_id: "inbox".into(),
+                phase: FolderSyncPhase::Waiting,
+                last_synced_at: None,
+                failure: None,
+                failure_since: None,
+                data_revision: 0,
+            }],
+            phase: SyncPhase::Syncing,
+            last_synced_at: None,
+            failure: None,
+            failure_since: None,
+        };
+        assert!(updates.needs_refresh(&sync));
+        sync.sequence += 1;
+        sync.folders[0].phase = FolderSyncPhase::Syncing;
+        assert!(!updates.needs_refresh(&sync));
+        // Out-of-order older snapshots in the same generation are ignored.
+        let mut stale = sync.clone();
+        stale.sequence = 1;
+        stale.folders[0].data_revision = 99;
+        assert!(!updates.needs_refresh(&stale));
+        sync.folders[0].data_revision += 1;
+        assert!(updates.needs_refresh(&sync));
+        // A different folder id with the same data_revision still refreshes.
+        sync.sequence += 1;
+        sync.folders[0].folder_id = "inbox-v2".into();
+        assert!(updates.needs_refresh(&sync));
+        sync.folder_revision += 1;
+        assert!(updates.needs_refresh(&sync));
+        // New generation resets sequence to 1 and must still refresh.
+        sync.generation += 1;
+        sync.sequence = 1;
+        assert!(updates.needs_refresh(&sync));
+        updates.retire("a");
+        assert!(updates.needs_refresh(&sync));
+        sync.phase = SyncPhase::Idle;
+        assert!(updates.needs_refresh(&sync));
+        sync.phase = SyncPhase::Failed;
+        assert!(updates.needs_refresh(&sync));
+    }
 
     #[test]
     fn one_break_is_recorded_once_and_a_recovery_rearms_it() {

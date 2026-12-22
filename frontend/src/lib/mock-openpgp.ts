@@ -23,6 +23,7 @@ import type {
 import { MailxClientError } from './mailx-client'
 
 const DAY_MS = 86_400_000
+const IS_TEST_ENV = import.meta.env.MODE === 'test'
 
 function hashText(text: string): string {
   let hash = 0x811c9dc5
@@ -160,7 +161,9 @@ export function createMockOpenPgp(ownAddresses: () => string[]) {
       if (!state().ownAddresses.includes(address)) throw validation('address')
       if (/[<>]/.test(request.name)) throw validation('name')
       // Generating a real key takes a moment; so does the preview.
-      await new Promise((resolve) => setTimeout(resolve, request.algorithm === 'curve25519' ? 300 : 1200))
+      if (!IS_TEST_ENV) {
+        await new Promise((resolve) => setTimeout(resolve, request.algorithm === 'curve25519' ? 300 : 1200))
+      }
       const fingerprint = hashText(`${address}:${request.name}:${Date.now()}`)
       keys.set(fingerprint, {
         ...makeKey(fingerprint, { name: request.name.trim() || null, email: address }, {
@@ -195,7 +198,9 @@ export function createMockOpenPgp(ownAddresses: () => string[]) {
     async lookupOpenPgpKey({ address }: LookupOpenPgpKeyRequest): Promise<OpenPgpLookupResult> {
       const normalized = address.trim().toLowerCase()
       if (!/^[^@\s]+@[^@\s]+$/.test(normalized)) throw validation('address')
-      await new Promise((resolve) => setTimeout(resolve, 400))
+      if (!IS_TEST_ENV) {
+        await new Promise((resolve) => setTimeout(resolve, 400))
+      }
       if (!normalized.endsWith('@example.com')) return { status: 'notFound' }
       const armored = `-----BEGIN PGP PUBLIC KEY BLOCK-----\nComment: <${normalized}>\n\n${btoa(normalized)}\n-----END PGP PUBLIC KEY BLOCK-----\n`
       const { key } = read({ kind: 'armored', text: armored })

@@ -1226,7 +1226,10 @@ mod tests {
             }]
         );
         let (body_state, retention, is_read, _) = message_flags(&fixture, 0);
-        assert_eq!(body_state, "failed");
+        // Skipping an unopened oversize IMAP message in background offline sync
+        // records `offline_failure = 'tooLarge'` while keeping `body_state = 'missing'`
+        // so foreground BODYSTRUCTURE partial reading remains available.
+        assert_eq!(body_state, "missing");
         assert_eq!(retention, "cache");
         assert!(!is_read);
         // A known oversize message never opens a connection, and the queue

@@ -43,3 +43,7 @@ Web 连接支持设备码的邮箱时使用 RFC 8628。在供应商官网完成�
 邮件协议、OIDC 及共享 HTTP 客户端在连接前检查已解析地址。实例管理员可通过 `MAILX_ALLOWED_PRIVATE_HOSTS` 逐一开放受信主机，或通过 `MAILX_ALLOW_PRIVATE_OUTBOUND` 广泛授权私有地址及回环地址。IPv4、IPv6 链路本地地址和已知 EC2 IPv6 元数据地址仍被拦截。自定义出站代理需实例管理员显式允许，并由相应账号或服务设置指定。服务检查代理自身的地址，向代理传递已检查的目标 IP，TLS 仍验证原主机名。远程邮件图片沿用独立的公网资源限制。详见[网络与安全](network-security.md)。
 
 以主机名给出的目标被本地 TUN 代理映射到 fake-IP 网段（`198.18.0.0/15`、`2001:2::/48`）时，托管出站策略接受该地址：认证的仍是原主机名的 TLS 证书，映射本身不能让连接指向未经验证的对端。目标直接写成字面地址时仍拒绝，链路本地与元数据地址不论是否在名单中都不放行。
+
+## 声明式实例品牌标识与 `/custom/*` 静态资源
+
+自托管或衍生部署（参见 `TRADEMARKS.md`）可通过纯声明式环境变量配置实例品牌名称（`MAILX_BRAND_NAME`）、页面标题（`MAILX_APP_TITLE`）、描述（`MAILX_APP_DESCRIPTION`）以及只读静态目录（`MAILX_CUSTOM_STATIC_DIR`，挂载到主站 `/custom/*`）下的浅色 / 深色图标、`apple-touch-icon` 与社交分享预览图。`server/src/web_branding.rs` 在启动期完成路径规范化、图片扩展名校验、拒绝符号链接、白名单文件加载与 8 位 SHA-256 内容指纹（`?v=<hex>`）拼接、`index.html` `<head>` 与 `site.webmanifest` 元数据渲染，并通过 `GET /api/v1/auth/session` 的可选 `branding` 字段驱动初始化页、登录页、OAuth 授权页、引导页、浏览器通知与工作台顶栏左上角品牌标识（Web 工作台默认展示 `MailX`，侧栏折叠为窄轨时自动收起文字）；主站 `/custom/*` 仅按白名单提供已配置的静态图片并强制下发 `Content-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox` 与 `X-Content-Type-Options: nosniff`，服务端从不注入任何 `<script>` 或 `<style>` 标签，隔离的 `body_server` 源也不挂载 `/custom/*`。

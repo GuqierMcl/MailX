@@ -850,6 +850,7 @@ async fn transient_failures_back_off_on_schedule_and_then_succeed() {
     let item = fx.queue(&draft, 0);
 
     let waits = [30u64, 60, 120, 300, 600, 1800, 1800];
+    let mut server_seen = None;
     for (index, expected) in waits.iter().enumerate() {
         let attempts = index as u32 + 1;
         let queued = fx
@@ -867,6 +868,18 @@ async fn transient_failures_back_off_on_schedule_and_then_succeed() {
             "attempt {attempts}"
         );
         assert_eq!(queued.error.as_ref().unwrap().reason, "connect");
+        if index == 0 {
+            // Attempt 1 verified genuine TCP refusal on a dead port. Bring the
+            // listener up now and drop the next 6 connections before TLS so
+            // attempts 2..=7 still report `connect` without paying 6x4s of
+            // Windows loopback TCP refusal timeouts, then attempt 8 succeeds.
+            let mut script = Script::new(Mode::Implicit(fx.tls.server.clone()));
+            script.password = PASSWORD;
+            script.drop_before_greeting =
+                Arc::new(std::sync::atomic::AtomicUsize::new(waits.len() - 1));
+            let (_, seen) = fake_server::start_at(port, script).await;
+            server_seen = Some(seen);
+        }
         // Just before it is due nothing happens.
         fx.clock.advance(Duration::from_secs(expected - 1));
         fx.settle().await;
@@ -875,10 +888,7 @@ async fn transient_failures_back_off_on_schedule_and_then_succeed() {
             fx.clock.advance(Duration::from_secs(1));
         }
     }
-    // The server comes up where connections were refused.
-    let mut script = Script::new(Mode::Implicit(fx.tls.server.clone()));
-    script.password = PASSWORD;
-    let (_, seen) = fake_server::start_at(port, script).await;
+    let seen = server_seen.expect("server started after first refusal");
     fx.clock.advance(Duration::from_secs(1));
     let done = fx.reaches(&item.id, OutboxState::Accepted).await;
     assert_eq!(done.attempts, 8);
@@ -2230,4 +2240,275 @@ async fn superseded_failed_item_stays_hidden_after_reschedule_cancel_and_cannot_
         ErrorCode::Conflict
     );
     assert!(fx.core.get_draft(&draft.id).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepted_reply_and_forward_mark_source_messages_and_queue_writeback() {
+    let fx = fixture();
+    let (port, _) = fx.server(|_| {}).await;
+    let account = fx.account("me@example.test", port);
+
+    // Seed an inbox folder and three received messages directly in SQLite.
+    let folder_id = id();
+    let msg_reply = id();
+    let msg_forward = id();
+    let msg_cancel = id();
+    let now = t0().to_rfc3339();
+    {
+        let db = store_connection(&fx);
+        let source_id: String = db
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [&account.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        db.execute(
+            "INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role, selectable, attributes, unread_count, total_count, synced_at)
+             VALUES (?1, ?2, ?3, 'INBOX', 'INBOX', 'inbox', 1, '[]', 3, 3, ?4)",
+            rusqlite::params![&folder_id, &account.id, &source_id, &now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO folder_sync_cursors(folder_id, uid_validity, window_start, window_capped, backfill_done, history_complete, highest_uid, updated_at)
+             VALUES (?1, 9, '2026-10-01', 0, 1, 1, 10, ?2)",
+            rusqlite::params![&folder_id, &now],
+        )
+        .unwrap();
+        for (uid, mid, header, subject) in [
+            (1_i64, &msg_reply, "orig-reply@example.test", "Please reply"),
+            (
+                2_i64,
+                &msg_forward,
+                "orig-fwd@example.test",
+                "Please forward",
+            ),
+            (
+                3_i64,
+                &msg_cancel,
+                "orig-cancel@example.test",
+                "Will cancel",
+            ),
+        ] {
+            db.execute(
+                "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                    message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
+                    reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, flags,
+                    has_attachment, remote_state, updated_at, body_state, preview_state, preview)
+                 VALUES (?1, ?2, ?3, ?4, 9, ?5, ?6, ?7, 'Alice', 'alice@example.test',
+                    '[{\"name\":null,\"address\":\"me@example.test\"}]', '[]', '[]', ?8, ?8, 128,
+                    1, 0, '[\"\\\\Seen\"]', 0, 'present', ?8, 'missing', 'ready', 'Hello')",
+                rusqlite::params![mid, &account.id, &source_id, &folder_id, uid, header, subject, &now],
+            )
+            .unwrap();
+        }
+    }
+    let raw =
+        b"From: Alice <alice@example.test>\r\nTo: me@example.test\r\nSubject: Hi\r\n\r\nHello\r\n";
+    let blobs = fx.core.accounts().unwrap().body_blobs();
+    let blob = blobs.put(raw).unwrap();
+    for mid in [&msg_reply, &msg_forward, &msg_cancel] {
+        let rendered = crate::mail::render::render(raw, mid).unwrap();
+        let mut service = fx.core.accounts().unwrap();
+        let identity = service.body_identity(mid).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(service.body_commit(&identity, &blob, &rendered).unwrap());
+    }
+
+    // 1. Reply draft accepted -> is_replied = true, MailStateChanged emitted, \Answered queued.
+    let reply_draft = fx
+        .core
+        .create_draft_from_localized(
+            crate::drafts::types::CreateDraftFromRequest {
+                email_id: msg_reply.clone(),
+                kind: crate::drafts::types::DraftKind::Reply,
+                client_mutation_id: id(),
+                sender_address: None,
+                signature: None,
+                template: None,
+                quoted_text: None,
+            },
+            crate::SupportedLocale::En,
+        )
+        .unwrap();
+    let reply_outbox = fx.queue(&reply_draft, 0);
+    fx.reaches(&reply_outbox.id, OutboxState::Accepted).await;
+
+    let replied_summary = fx.core.get_email(&msg_reply).unwrap().summary;
+    assert!(replied_summary.is_replied);
+    assert!(!replied_summary.is_forwarded);
+    assert!(
+        !replied_summary.pending_changes,
+        "pending_changes only tracks read/star so auto-mark-as-read is unaffected"
+    );
+    let reply_flag: (String, i64, String) = store_connection(&fx)
+        .query_row(
+            "SELECT flag, wanted, state FROM flag_changes WHERE message_id = ?1",
+            [&msg_reply],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(reply_flag, ("answered".into(), 1, "pending".into()));
+    assert!(fx.events.lock().unwrap().iter().any(|event| matches!(
+        event,
+        CoreEvent::MailStateChanged(changed)
+            if changed.kind == crate::events::MailStateChangeKind::Flags
+                && changed.email_ids.contains(&msg_reply)
+    )));
+
+    // 2. Forward draft accepted -> is_forwarded = true, $Forwarded queued.
+    let fwd_draft = fx
+        .core
+        .create_draft_from_localized(
+            crate::drafts::types::CreateDraftFromRequest {
+                email_id: msg_forward.clone(),
+                kind: crate::drafts::types::DraftKind::Forward,
+                client_mutation_id: id(),
+                sender_address: None,
+                signature: None,
+                template: None,
+                quoted_text: None,
+            },
+            crate::SupportedLocale::En,
+        )
+        .unwrap();
+    let fwd_draft = fx
+        .core
+        .draft_update(crate::drafts::types::UpdateDraftRequest {
+            id: fwd_draft.id.clone(),
+            expected_revision: fwd_draft.revision,
+            account_id: None,
+            sender_address: None,
+            to: vec![crate::mail::MailAddress {
+                name: None,
+                address: "bob@example.test".into(),
+            }],
+            cc: vec![],
+            bcc: vec![],
+            subject: fwd_draft.subject.clone(),
+            body_html: "<p>FYI</p>".into(),
+        })
+        .unwrap();
+    let fwd_outbox = fx.queue(&fwd_draft, 0);
+    fx.reaches(&fwd_outbox.id, OutboxState::Accepted).await;
+
+    let fwd_summary = fx.core.get_email(&msg_forward).unwrap().summary;
+    assert!(!fwd_summary.is_replied);
+    assert!(fwd_summary.is_forwarded);
+    let fwd_flag: (String, i64, String) = store_connection(&fx)
+        .query_row(
+            "SELECT flag, wanted, state FROM flag_changes WHERE message_id = ?1",
+            [&msg_forward],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(fwd_flag, ("forwarded".into(), 1, "pending".into()));
+
+    // 3. Canceled during Undo Send window -> source stays unmarked, no flag_changes queued.
+    let cancel_draft = fx
+        .core
+        .create_draft_from_localized(
+            crate::drafts::types::CreateDraftFromRequest {
+                email_id: msg_cancel.clone(),
+                kind: crate::drafts::types::DraftKind::Reply,
+                client_mutation_id: id(),
+                sender_address: None,
+                signature: None,
+                template: None,
+                quoted_text: None,
+            },
+            crate::SupportedLocale::En,
+        )
+        .unwrap();
+    let cancel_outbox = fx.queue(&cancel_draft, 30);
+    fx.core.outbox_cancel(&cancel_outbox.id).unwrap();
+    let cancel_summary = fx.core.get_email(&msg_cancel).unwrap().summary;
+    assert!(!cancel_summary.is_replied);
+    let cancel_count: i64 = store_connection(&fx)
+        .query_row(
+            "SELECT COUNT(*) FROM flag_changes WHERE message_id = ?1",
+            [&msg_cancel],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cancel_count, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolving_unknown_reply_as_mark_sent_marks_source_replied() {
+    let fx = fixture();
+    let (port, _) = fx.server(|s| s.drop_after_body = true).await;
+    let account = fx.account("me@example.test", port);
+
+    let folder_id = id();
+    let msg_id = id();
+    let now = t0().to_rfc3339();
+    {
+        let db = store_connection(&fx);
+        let source_id: String = db
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [&account.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        db.execute(
+            "INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role, selectable, attributes, unread_count, total_count, synced_at)
+             VALUES (?1, ?2, ?3, 'INBOX', 'INBOX', 'inbox', 1, '[]', 1, 1, ?4)",
+            rusqlite::params![&folder_id, &account.id, &source_id, &now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
+                reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, flags,
+                has_attachment, remote_state, updated_at, body_state, preview_state, preview)
+             VALUES (?1, ?2, ?3, ?4, 9, 1, 'unknown-orig@example.test', 'Unknown test',
+                'Alice', 'alice@example.test', '[{\"name\":null,\"address\":\"me@example.test\"}]',
+                '[]', '[]', ?5, ?5, 128, 1, 0, '[\"\\\\Seen\"]', 0, 'present', ?5, 'missing', 'ready', 'Hi')",
+            rusqlite::params![&msg_id, &account.id, &source_id, &folder_id, &now],
+        )
+        .unwrap();
+    }
+    let raw = b"From: Alice <alice@example.test>\r\nTo: me@example.test\r\nSubject: Unknown\r\n\r\nHi\r\n";
+    let blobs = fx.core.accounts().unwrap().body_blobs();
+    let blob = blobs.put(raw).unwrap();
+    let rendered = crate::mail::render::render(raw, &msg_id).unwrap();
+    {
+        let mut service = fx.core.accounts().unwrap();
+        let identity = service.body_identity(&msg_id).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(service.body_commit(&identity, &blob, &rendered).unwrap());
+    }
+
+    let reply_draft = fx
+        .core
+        .create_draft_from_localized(
+            crate::drafts::types::CreateDraftFromRequest {
+                email_id: msg_id.clone(),
+                kind: crate::drafts::types::DraftKind::Reply,
+                client_mutation_id: id(),
+                sender_address: None,
+                signature: None,
+                template: None,
+                quoted_text: None,
+            },
+            crate::SupportedLocale::En,
+        )
+        .unwrap();
+    let item = fx.queue(&reply_draft, 0);
+    fx.reaches(&item.id, OutboxState::Unknown).await;
+    assert!(!fx.core.get_email(&msg_id).unwrap().summary.is_replied);
+
+    fx.core
+        .resolve_unknown(
+            Caller::MainWindow,
+            ResolveUnknownRequest {
+                id: item.id.clone(),
+                resolution: UnknownResolution::MarkSent,
+                client_mutation_id: id(),
+            },
+        )
+        .unwrap();
+    assert!(fx.core.get_email(&msg_id).unwrap().summary.is_replied);
 }

@@ -9,7 +9,7 @@ If an account shows a red exclamation mark, open **Accounts** in the sidebar, pi
 
 1. **Expired app password or code**: changing your webmail password on Gmail or iCloud revokes old app passwords. Generate a new one and update it in MailX.
 2. **Client access not enabled**: providers like QQ, 163 and Sina require turning on client access in webmail settings; work mailboxes (Feishu, Lark, Microsoft 365) may require administrator approval.
-3. **Network or proxy issue**: if the account uses a proxy, make sure the proxy is reachable. MailX never falls back to a direct connection when a proxy fails.
+3. **Network or proxy issue**: check your connection mode under **Settings → Network** (follow system proxy by default, stay direct, or custom proxy) and run the connectivity test; if the account uses its own proxy, make sure that proxy is reachable too. MailX never falls back to a direct connection when a proxy fails. If receiving works but sending can't connect, your proxy line or network may block the ports used to send mail (such as `465` and `587`), or your system proxy may not match your proxy app's routing rules—try switching to a line that allows sending, checking the mode under **Settings → Network**, or confirming with your proxy provider or network administrator.
 4. **Server certificate can't be verified**: common with company mail servers whose certificate names another address or is self-signed. Click **View certificate** in the result and, once you're sure, trust it for this account only. See [Add an account](/en/docs/add-account/).
 
 ## Why can't I find very old emails in search?
@@ -63,7 +63,7 @@ Open **Settings → About** for direct links to [GitHub Issues](https://github.c
 - which mail or AI provider you are using;
 - what you did and what happened.
 
-If diagnostic logs are helpful, open **Settings → App → Diagnostic logs** (or use the entry on the **About** page) to see the latest errors, then click **Export diagnostic logs**, choose a location and attach the resulting file to your report. The file is named like `mailx-diagnostics-20261216-211500.jsonl` and contains only diagnostic fields such as time, version, fixed error codes, an anonymous account ID and where an error happened — no passwords, email addresses or message contents. You can also inspect `diagnostics.jsonl` in the `logs/` subfolder of your data directory directly.
+If diagnostic logs are helpful, open **Settings → App → Diagnostic logs** (or use the entry on the **About** page) to see the latest errors, then click **Export diagnostic logs**, choose a location and attach the resulting file to your report. The file is named like `mailx-diagnostics-20261216-211500.jsonl` and contains only diagnostic fields such as time, version, fixed error codes, an anonymous account ID and where an error happened — no passwords, email addresses or message contents. Records older than 30 days are removed automatically. You can also inspect `diagnostics.jsonl` in the `logs/` subfolder of your data directory directly.
 
 :::caution
 Never post passwords, authorization codes, real mail content or personal email addresses in public issues. To report a security vulnerability, use the repository's private security channel.

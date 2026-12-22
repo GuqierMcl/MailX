@@ -270,6 +270,38 @@ export function useSenderRules(client: MailxClient) {
     }
   }, [mutateAsync, ruleOf])
 
+  const unblockSenders = useCallback(async (addresses: readonly string[]) => {
+    const unique = [...new Set(addresses.map(normalizeSenderAddress).filter(Boolean))]
+    const unblocked = new Set<string>()
+    const failed = new Set<string>()
+    let firstError: unknown = null
+    for (const address of unique) {
+      const existing = ruleOf(address)
+      const categoryOverride = existing?.categoryOverride ?? null
+      const showInMainList = Boolean(existing?.showInMainList)
+      try {
+        if (categoryOverride == null && !showInMainList) {
+          await client.setSenderRule(address, false, false)
+        } else {
+          await client.setSenderRule(address, false, false, { categoryOverride, showInMainList })
+        }
+        unblocked.add(address)
+      } catch (error) {
+        failed.add(address)
+        firstError ??= error
+      }
+    }
+    if (unblocked.size > 0) invalidateAll()
+    if (failed.size === 0 && unblocked.size > 0) {
+      toast.success(t('mail:unblockedSendersToast', { count: unblocked.size }))
+    } else if (unblocked.size > 0 && failed.size > 0) {
+      toast.info(t('mail:unblockSendersPartial', { count: unblocked.size, failed: failed.size }))
+    } else if (failed.size > 0) {
+      toast.error(t('mail:unblockSenderFailed'), { description: errorText(firstError) })
+    }
+    return { unblocked, failed }
+  }, [client, invalidateAll, ruleOf])
+
   const refetch = query.refetch
 
   return useMemo(() => ({
@@ -302,6 +334,7 @@ export function useSenderRules(client: MailxClient) {
     resetCategoryRule,
     blockSender,
     unblockSender,
+    unblockSenders,
     setRuleMutation,
   }), [
     blockedRules,
@@ -331,5 +364,6 @@ export function useSenderRules(client: MailxClient) {
     setShowInMainList,
     blockSender,
     unblockSender,
+    unblockSenders,
   ])
 }

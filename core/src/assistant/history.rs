@@ -68,7 +68,20 @@ enum Content {
         finished_reason: Option<FinishedReason>,
         #[serde(default)]
         error: Option<ErrorCode>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        compacted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkpoint: Option<StoredCheckpoint>,
     },
+}
+
+/// Persisted compaction checkpoint covering `messages[..at]`, stored on the
+/// closing `End` row so message-to-row offsets never shift.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredCheckpoint {
+    pub at: u32,
+    pub summary: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -85,11 +98,13 @@ struct Confirmation {
 }
 
 /// How a reply ended, written as its closing row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct End {
     pub state: TurnState,
     pub finished_reason: Option<FinishedReason>,
     pub error: Option<ErrorCode>,
+    pub compacted: bool,
+    pub checkpoint: Option<StoredCheckpoint>,
 }
 
 impl End {
@@ -98,6 +113,8 @@ impl End {
             state: TurnState::Completed,
             finished_reason: Some(reason),
             error: None,
+            compacted: false,
+            checkpoint: None,
         }
     }
 
@@ -106,6 +123,8 @@ impl End {
             state: TurnState::Failed,
             finished_reason: None,
             error: Some(code),
+            compacted: false,
+            checkpoint: None,
         }
     }
 
@@ -114,6 +133,8 @@ impl End {
             state: TurnState::Canceled,
             finished_reason: None,
             error: None,
+            compacted: false,
+            checkpoint: None,
         }
     }
 }
@@ -197,6 +218,8 @@ pub(crate) fn end_row(end: &End, at: &str) -> NewRow {
             state: end.state,
             finished_reason: end.finished_reason,
             error: end.error,
+            compacted: end.compacted,
+            checkpoint: end.checkpoint.clone(),
         },
         at,
     )
@@ -210,6 +233,10 @@ pub(crate) struct Loaded {
     pub rows: u32,
     /// The row of each user message, by its index in `messages`.
     pub user_rows: std::collections::BTreeMap<usize, u32>,
+    /// Latest persisted compaction checkpoint `(message_index, summary)` and
+    /// the storage row index (`seq`) that recorded it.
+    pub checkpoint: Option<(usize, String)>,
+    pub checkpoint_row: Option<u32>,
 }
 
 /// `StorageIncompatible` when a row cannot be read.
@@ -217,6 +244,8 @@ pub(crate) fn load(rows: &[StoredRow]) -> Result<Loaded, AppError> {
     let mut messages = Vec::new();
     let mut stamps = Vec::new();
     let mut user_rows = std::collections::BTreeMap::new();
+    let mut checkpoint = None;
+    let mut checkpoint_row = None;
     for (row, stored) in rows.iter().enumerate() {
         let content: Content = serde_json::from_str(&stored.content)
             .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
@@ -253,7 +282,16 @@ pub(crate) fn load(rows: &[StoredRow]) -> Result<Loaded, AppError> {
                 content,
                 is_error,
             },
-            Content::End { .. } => continue,
+            Content::End { checkpoint: cp, .. } => {
+                if let Some(cp) = cp
+                    && let Ok(at) = usize::try_from(cp.at)
+                    && at <= messages.len()
+                {
+                    checkpoint = Some((at, cp.summary));
+                    checkpoint_row = u32::try_from(row).ok();
+                }
+                continue;
+            }
         };
         messages.push(message);
         stamps.push(stored.created_at.clone());
@@ -263,6 +301,8 @@ pub(crate) fn load(rows: &[StoredRow]) -> Result<Loaded, AppError> {
         stamps,
         rows: u32::try_from(rows.len()).unwrap_or(u32::MAX),
         user_rows,
+        checkpoint,
+        checkpoint_row,
     })
 }
 
@@ -293,6 +333,7 @@ impl Open {
             state: end.state,
             finished_reason: end.finished_reason,
             error: end.error,
+            compacted: end.compacted,
             at: self.at,
         }
     }
@@ -381,12 +422,16 @@ pub(crate) fn turns(rows: &[StoredRow]) -> Vec<ChatTurn> {
                 state,
                 finished_reason,
                 error,
+                compacted,
+                checkpoint,
             } => {
                 let mut reply = open.take().unwrap_or_default();
                 reply.end = Some(End {
                     state,
                     finished_reason,
                     error,
+                    compacted,
+                    checkpoint,
                 });
                 reply.at.clone_from(&stored.created_at);
                 out.push(reply.close());

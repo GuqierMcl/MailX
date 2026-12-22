@@ -1,0 +1,5 @@
+/* Permission prompts macOS shows for MailX (EventKit calendar and reminders access). */
+"NSCalendarsUsageDescription" = "MailX 會將你在郵件中明確確認的行程儲存到 Apple 行事曆。";
+"NSCalendarsWriteOnlyAccessUsageDescription" = "MailX 只會寫入行事曆，用來儲存你在郵件中明確確認的行程，不會讀取你既有的行程。";
+"NSRemindersUsageDescription" = "MailX 會將你在郵件中明確確認的任務儲存到 Apple 提醒事項。";
+"NSRemindersFullAccessUsageDescription" = "MailX 會將你在郵件中明確確認的任務儲存到 Apple 提醒事項。";

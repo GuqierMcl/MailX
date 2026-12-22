@@ -102,6 +102,14 @@ impl AccountService {
         self.storage.body_offline_skip(identity, code)
     }
 
+    pub(crate) fn body_reset_with_offline_skip(
+        &mut self,
+        identity: &BodyIdentity,
+        code: BodyFailureCode,
+    ) -> Result<bool, AppError> {
+        self.storage.body_reset_with_offline_skip(identity, code)
+    }
+
     pub(crate) fn offline_clear_folder(&mut self, folder_id: &str) -> Result<Folder, AppError> {
         self.storage.offline_clear_folder(folder_id)
     }

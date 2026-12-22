@@ -5,8 +5,23 @@ import type { EmailSelection, EmailSummary, SelectedEmail } from '@/generated/ac
 export const SELECTION_LIMIT = 500
 
 /** The fields a batch action needs, from a listed row or from "select all". */
-export function toSelected({ id, accountId, folderId, isRead, isStarred, archived, localOnly, tagIds }: SelectedEmail | EmailSummary): SelectedEmail {
-  return { id, accountId, folderId, isRead, isStarred, archived, localOnly, ...(tagIds ? { tagIds } : {}) }
+export function toSelected(row: SelectedEmail | EmailSummary): SelectedEmail {
+  const { id, accountId, folderId, isRead, isStarred, archived, localOnly, tagIds } = row
+  const rawSender = 'from' in row ? (localOnly ? '' : row.from.address) : (row.senderAddress ?? '')
+  const senderAddress = rawSender.trim()
+  const snoozed = 'snoozedUntil' in row ? Boolean(row.snoozedUntil) : ('snoozed' in row && Boolean(row.snoozed))
+  return {
+    id,
+    accountId,
+    folderId,
+    isRead,
+    isStarred,
+    archived,
+    localOnly,
+    ...(snoozed ? { snoozed: true } : {}),
+    ...(tagIds ? { tagIds } : {}),
+    ...(senderAddress ? { senderAddress } : {}),
+  }
 }
 
 type State = {

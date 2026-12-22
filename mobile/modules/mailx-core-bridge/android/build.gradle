@@ -1,0 +1,57 @@
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
+
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.mailxapp.mobile'
+version = '0.1.0'
+
+abstract class RustlsPlatformVerifierVersion implements ValueSource<String, RustlsPlatformVerifierVersion.Params> {
+  interface Params extends ValueSourceParameters {
+    RegularFileProperty getLockFile()
+  }
+
+  static final String CRATE_NAME = "rustls-platform-verifier-android"
+
+  @Override
+  String obtain() {
+    def lockFile = parameters.lockFile.get().asFile
+    def lines = lockFile.readLines("UTF-8")
+    def idx = lines.findIndexOf { it.trim() == "name = \"${CRATE_NAME}\"" }
+    def version = idx < 0 ? null : lines.drop(idx + 1)
+      .find { it.stripLeading().startsWith("version = ") }
+      ?.find(/"([^"]*)"/) { match, v -> v }
+    if (!version) {
+      throw new GradleException("${CRATE_NAME} not found in ${lockFile}")
+    }
+    return version
+  }
+}
+
+def rustlsPlatformVerifierVersion = providers.of(RustlsPlatformVerifierVersion) { spec ->
+  spec.parameters.lockFile.set(layout.projectDirectory.file("../../../../Cargo.lock"))
+}
+
+repositories {
+  maven {
+    url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/")
+  }
+}
+
+android {
+  namespace "com.mailxapp.mobile.bridge"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+    consumerProguardFiles("consumer-rules.pro")
+  }
+}
+
+dependencies {
+  implementation "org.rustls:rustls-platform-verifier:${rustlsPlatformVerifierVersion.get()}"
+  implementation "androidx.core:core-ktx:1.15.0"
+}

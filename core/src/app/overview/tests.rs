@@ -1273,3 +1273,586 @@ fn priority_unread_and_blocked_exclusion_in_overview() {
             .all(|sender| sender.address != blocked)
     );
 }
+
+#[test]
+fn overview_lists_attach_tags_and_snoozes() {
+    let mut f = setup();
+    let ids = f.put(
+        0,
+        "INBOX",
+        &[Mail {
+            attachment: true,
+            ..mail("tagged-and-woken", 5)
+        }],
+    );
+    let tag = f
+        .service
+        .create_mail_tag(&crate::mail::CreateMailTagRequest {
+            name: "Follow up".into(),
+            color: "#f59e0b".into(),
+        })
+        .unwrap();
+    f.service
+        .set_email_tags(
+            &crate::mail::SetEmailTagsRequest {
+                email_ids: ids.clone(),
+                add_tag_ids: vec![tag.id.clone()],
+                remove_tag_ids: vec![],
+            },
+            false,
+        )
+        .unwrap();
+    let now = Utc::now();
+    let due = stamp(now + Duration::minutes(10));
+    f.service.change_snooze(&ids, Some(&due), false).unwrap();
+    let woken_at = stamp(now + Duration::minutes(11));
+    f.service.wake_due_snoozes(&woken_at).unwrap();
+
+    let overview = f.overview(Some(60));
+    assert_eq!(overview.focused_unread.len(), 1);
+    assert_eq!(overview.focused_unread[0].tag_ids, vec![tag.id.clone()]);
+    assert_eq!(overview.focused_unread[0].snooze_pending, Some(true));
+    assert_eq!(overview.new_mail.latest.len(), 1);
+    assert_eq!(overview.new_mail.latest[0].tag_ids, vec![tag.id.clone()]);
+    assert_eq!(overview.recent_attachments.len(), 1);
+    assert_eq!(overview.recent_attachments[0].email.tag_ids, vec![tag.id]);
+}
+
+#[test]
+fn overview_unread_senders_include_unsubscribe_and_attachments_include_metadata() {
+    let mut f = setup();
+    let ids = f.put(
+        0,
+        "INBOX",
+        &[
+            Mail {
+                attachment: true,
+                ..mail("digest-1", 5)
+            },
+            mail("digest-2", 4),
+            mail("digest-3", 3),
+        ],
+    );
+    for id in &ids {
+        f.db.execute(
+            "UPDATE messages SET from_address = 'news@example.test', from_name = 'Weekly Digest' WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+    }
+    f.db.execute(
+        "UPDATE messages SET list_unsubscribe = '<https://example.test/unsub>, <mailto:unsub@example.test>' WHERE id = ?1",
+        params![ids[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_parts (message_id, part_index, content_id, filename, mime_type, size, is_inline)
+         VALUES (?1, 1, NULL, 'report.pdf', 'application/pdf', 4096, 0)",
+        params![ids[0]],
+    )
+    .unwrap();
+
+    let overview = f.overview(Some(60));
+    assert_eq!(overview.unread_senders.len(), 1);
+    let sender = &overview.unread_senders[0];
+    assert_eq!(sender.address, "news@example.test");
+    assert_eq!(
+        sender.sample_account_id.as_deref(),
+        Some(f.accounts[0].id.as_str())
+    );
+    let unsub = sender.unsubscribe.as_ref().expect("unsubscribe present");
+    assert_eq!(unsub.web_url.as_deref(), Some("https://example.test/unsub"));
+    assert_eq!(
+        unsub.mailto_url.as_deref(),
+        Some("mailto:unsub@example.test")
+    );
+
+    assert_eq!(overview.recent_attachments.len(), 1);
+    let att = &overview.recent_attachments[0];
+    assert_eq!(att.file_names, vec!["report.pdf"]);
+    assert_eq!(att.attachments.len(), 1);
+    assert_eq!(att.attachments[0].id, format!("{}:1", ids[0]));
+    assert_eq!(att.attachments[0].mime_type, "application/pdf");
+    assert_eq!(att.attachments[0].size, 4096);
+}
+
+#[test]
+fn overview_snoozes_tracks_awakened_and_upcoming_counts() {
+    let mut f = setup();
+    let now = Utc::now();
+    f.now = now;
+    let ids = f.put(
+        0,
+        "INBOX",
+        &[
+            mail("woken-mail", 30),
+            mail("due-today-mail", 20),
+            mail("due-later-mail", 10),
+        ],
+    );
+    // 1. Snooze & awaken first mail.
+    let woken_due = stamp(now + Duration::minutes(1));
+    let woken_at = stamp(now + Duration::minutes(2));
+    f.service
+        .change_snooze(&[ids[0].clone()], Some(&woken_due), false)
+        .unwrap();
+    f.service.wake_due_snoozes(&woken_at).unwrap();
+
+    // 2. Snooze second mail for later today (+30m) and third for +3 days.
+    let due_today = stamp(now + Duration::minutes(30));
+    let due_later = stamp(now + Duration::days(3));
+    f.service
+        .change_snooze(&[ids[1].clone()], Some(&due_today), false)
+        .unwrap();
+    f.service
+        .change_snooze(&[ids[2].clone()], Some(&due_later), false)
+        .unwrap();
+
+    let today_start = now - Duration::hours(1);
+    let starts: Vec<String> = (0..14)
+        .map(|i| stamp(today_start - Duration::days(13 - i)))
+        .collect();
+    let overview = overview_at(
+        &f.service,
+        None,
+        Some(&starts),
+        now,
+        &OverviewScope::default(),
+    )
+    .unwrap();
+    let snoozes = overview.snoozes.expect("snoozes present");
+    assert_eq!(snoozes.awakened.len(), 1);
+    assert_eq!(snoozes.awakened[0].id, ids[0]);
+    assert_eq!(snoozes.active_count, 2);
+    assert_eq!(snoozes.due_today_count, 1);
+    assert_eq!(snoozes.next_due_at.as_deref(), Some(due_today.as_str()));
+
+    // Acknowledging the awakened snooze removes it from `awakened`, while upcoming remains.
+    f.service
+        .acknowledge_snooze_by_ids(&[ids[0].clone()])
+        .unwrap();
+    let after = overview_at(
+        &f.service,
+        None,
+        Some(&starts),
+        now,
+        &OverviewScope::default(),
+    )
+    .unwrap();
+    let after_snoozes = after.snoozes.expect("upcoming snoozes still present");
+    assert!(after_snoozes.awakened.is_empty());
+    assert_eq!(after_snoozes.active_count, 2);
+}
+
+#[test]
+fn overview_action_items_merges_ics_and_ai_extractions_and_respects_status() {
+    let mut f = setup();
+    let ids = f.put(
+        0,
+        "INBOX",
+        &[
+            Mail {
+                attachment: true,
+                ..mail("Calendar invite", 20)
+            },
+            mail("AI extracted task", 15),
+        ],
+    );
+    // 1. Store a cached `.eml` with an `.ics` invitation for today on `ids[0]`.
+    let eml = concat!(
+        "From: Alice <alice@example.test>\r\n",
+        "To: work@example.test\r\n",
+        "Subject: Calendar invite\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: text/calendar; charset=utf-8; method=REQUEST\r\n\r\n",
+        "BEGIN:VCALENDAR\r\n",
+        "VERSION:2.0\r\n",
+        "BEGIN:VEVENT\r\n",
+        "UID:evt-today-1@example.test\r\n",
+        "DTSTART:20261114T140000Z\r\n",
+        "DTEND:20261114T150000Z\r\n",
+        "SUMMARY:Design Sync\r\n",
+        "END:VEVENT\r\n",
+        "END:VCALENDAR\r\n"
+    );
+    let raw_sha = crate::storage::bodies::BlobStore::open(f._directory.path())
+        .unwrap()
+        .put(eml.as_bytes())
+        .unwrap()
+        .sha256;
+    f.db.execute(
+        "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text,
+         sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, ?2, ?3, '', '<p>invite</p>', 1, '[]', 0, 0, '2026-11-14T11:40:00.000Z')",
+        params![ids[0], raw_sha, eml.len() as i64],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_parts(message_id, part_index, content_id, filename, mime_type, size, is_inline)
+         VALUES (?1, 1, NULL, 'invite.ics', 'text/calendar', 300, 0)",
+        params![ids[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET body_state = 'ready' WHERE id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+
+    // 2. Store a cached L2 AI extraction on `ids[1]` (one pending task + one cancelled event + one duplicate on ids[0]).
+    let ai_items = serde_json::to_string(&vec![
+        crate::mail::action_items::DetectedActionItem {
+            id: "ai-task-1".into(),
+            kind: crate::mail::action_items::ActionItemKind::Task,
+            source: crate::mail::action_items::ActionItemSource::Ai,
+            title: "Send Q4 slides".into(),
+            start_at: Some("2026-11-15T10:00:00.000Z".into()),
+            end_at: None,
+            all_day: false,
+            location: None,
+            notes: None,
+            rrule: None,
+            url: None,
+            matched_text: None,
+            cancelled: false,
+            status: crate::mail::action_items::ActionItemStatus::Pending,
+        },
+        crate::mail::action_items::DetectedActionItem {
+            id: "ai-cancelled".into(),
+            kind: crate::mail::action_items::ActionItemKind::Event,
+            source: crate::mail::action_items::ActionItemSource::Ai,
+            title: "Cancelled meeting".into(),
+            start_at: Some("2026-11-14T15:00:00.000Z".into()),
+            end_at: None,
+            all_day: false,
+            location: None,
+            notes: None,
+            rrule: None,
+            url: None,
+            matched_text: None,
+            cancelled: true,
+            status: crate::mail::action_items::ActionItemStatus::Pending,
+        },
+    ])
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_action_extractions(message_id, source_sha256, prompt_version, items_json, updated_at)
+         VALUES (?1, 'hash1', 1, ?2, '2026-11-14T11:50:00.000Z')",
+        params![ids[1], ai_items],
+    )
+    .unwrap();
+
+    let starts = day_starts();
+    let overview = overview_at(
+        &f.service,
+        None,
+        Some(&starts),
+        f.now,
+        &OverviewScope::default(),
+    )
+    .unwrap();
+    assert_eq!(overview.action_items.len(), 2);
+    // Today's `.ics` event ranks first ahead of the task.
+    assert_eq!(overview.action_items[0].email.id, ids[0]);
+    assert_eq!(overview.action_items[0].item.title, "Design Sync");
+    assert_eq!(overview.action_items[1].email.id, ids[1]);
+    assert_eq!(overview.action_items[1].item.id, "ai-task-1");
+
+    // Dismissing the task removes it from `overview.action_items`.
+    f.db.execute(
+        "INSERT INTO message_action_states(message_id, item_key, status, updated_at)
+         VALUES (?1, 'ai-task-1', 'dismissed', '2026-11-14T11:55:00.000Z')",
+        [&ids[1]],
+    )
+    .unwrap();
+    let after = overview_at(
+        &f.service,
+        None,
+        Some(&starts),
+        f.now,
+        &OverviewScope::default(),
+    )
+    .unwrap();
+    assert_eq!(after.action_items.len(), 1);
+    assert_eq!(after.action_items[0].email.id, ids[0]);
+}
+
+#[test]
+fn overview_action_items_handles_utc_plus_offsets_all_day_dates_and_l0_cancel_dedup() {
+    let mut f = setup();
+    // `day_starts()` is anchored to Asia/Shanghai (UTC+8) where today is 2026-11-14
+    // (`today_start` = `2026-11-13T16:00:00.000Z`, `today_end` = `2026-11-14T16:00:00.000Z`).
+    let ids = f.put(
+        0,
+        "INBOX",
+        &[
+            Mail {
+                attachment: true,
+                ..mail("Cancelled ICS invite", 20)
+            },
+            mail("Mixed timezone events", 15),
+        ],
+    );
+    // 1. A cancelled L0 `.ics` invite on `ids[0]` at 2026-11-14T09:00:00Z (= 17:00+08:00).
+    let cancelled_eml = concat!(
+        "From: Alice <alice@example.test>\r\n",
+        "To: work@example.test\r\n",
+        "Subject: Cancelled ICS invite\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: text/calendar; charset=utf-8; method=CANCEL\r\n\r\n",
+        "BEGIN:VCALENDAR\r\n",
+        "VERSION:2.0\r\n",
+        "METHOD:CANCEL\r\n",
+        "BEGIN:VEVENT\r\n",
+        "UID:evt-cancel-1@example.test\r\n",
+        "DTSTART:20261114T090000Z\r\n",
+        "DTEND:20261114T100000Z\r\n",
+        "SUMMARY:Cancelled Review\r\n",
+        "END:VEVENT\r\n",
+        "END:VCALENDAR\r\n"
+    );
+    let raw_sha = crate::storage::bodies::BlobStore::open(f._directory.path())
+        .unwrap()
+        .put(cancelled_eml.as_bytes())
+        .unwrap()
+        .sha256;
+    f.db.execute(
+        "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text,
+         sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, ?2, ?3, '', '<p>cancel</p>', 1, '[]', 0, 0, '2026-11-14T11:40:00.000Z')",
+        params![ids[0], raw_sha, cancelled_eml.len() as i64],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_parts(message_id, part_index, content_id, filename, mime_type, size, is_inline)
+         VALUES (?1, 1, NULL, 'cancel.ics', 'text/calendar', 300, 0)",
+        params![ids[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET body_state = 'ready' WHERE id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    // Stale L2 extraction on `ids[0]` at the same instant (`+08:00` offset) must NOT resurrect the cancelled L0 invite.
+    let stale_ai = serde_json::to_string(&vec![crate::mail::action_items::DetectedActionItem {
+        id: "ai-dup-cancelled".into(),
+        kind: crate::mail::action_items::ActionItemKind::Event,
+        source: crate::mail::action_items::ActionItemSource::Ai,
+        title: "Cancelled Review".into(),
+        start_at: Some("2026-11-14T17:00:00+08:00".into()),
+        end_at: None,
+        all_day: false,
+        location: None,
+        notes: None,
+        rrule: None,
+        url: None,
+        matched_text: None,
+        cancelled: false,
+        status: crate::mail::action_items::ActionItemStatus::Pending,
+    }])
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_action_extractions(message_id, source_sha256, prompt_version, items_json, updated_at)
+         VALUES (?1, 'hash-cancel', 1, ?2, '2026-11-14T11:45:00.000Z')",
+        params![ids[0], stale_ai],
+    )
+    .unwrap();
+
+    // 2. Mixed timezone & all-day events on `ids[1]`:
+    //    - Yesterday's all-day (`2026-11-13`) -> must be excluded in UTC+8!
+    //    - Today's all-day (`2026-11-14`) -> must be included as today's event!
+    //    - Western-offset event (`2026-11-13T15:00:00-05:00` = `2026-11-13T20:00:00Z` = 04:00+08:00 today) -> included as today!
+    //    - Beijing evening event (`2026-11-14T17:00:00+08:00` = `2026-11-14T09:00:00Z`) -> included as today, sorted after 20:00Z!
+    let tz_items = serde_json::to_string(&vec![
+        crate::mail::action_items::DetectedActionItem {
+            id: "allday-yesterday".into(),
+            kind: crate::mail::action_items::ActionItemKind::Event,
+            source: crate::mail::action_items::ActionItemSource::Ai,
+            title: "Yesterday Holiday".into(),
+            start_at: Some("2026-11-13".into()),
+            end_at: None,
+            all_day: true,
+            location: None,
+            notes: None,
+            rrule: None,
+            url: None,
+            matched_text: None,
+            cancelled: false,
+            status: crate::mail::action_items::ActionItemStatus::Pending,
+        },
+        crate::mail::action_items::DetectedActionItem {
+            id: "evt-beijing".into(),
+            kind: crate::mail::action_items::ActionItemKind::Event,
+            source: crate::mail::action_items::ActionItemSource::Ai,
+            title: "Beijing 5PM".into(),
+            start_at: Some("2026-11-14T17:00:00+08:00".into()),
+            end_at: None,
+            all_day: false,
+            location: None,
+            notes: None,
+            rrule: None,
+            url: None,
+            matched_text: None,
+            cancelled: false,
+            status: crate::mail::action_items::ActionItemStatus::Pending,
+        },
+        crate::mail::action_items::DetectedActionItem {
+            id: "evt-ny".into(),
+            kind: crate::mail::action_items::ActionItemKind::Event,
+            source: crate::mail::action_items::ActionItemSource::Ai,
+            title: "NY Afternoon".into(),
+            start_at: Some("2026-11-13T15:00:00-05:00".into()),
+            end_at: None,
+            all_day: false,
+            location: None,
+            notes: None,
+            rrule: None,
+            url: None,
+            matched_text: None,
+            cancelled: false,
+            status: crate::mail::action_items::ActionItemStatus::Pending,
+        },
+        crate::mail::action_items::DetectedActionItem {
+            id: "allday-today".into(),
+            kind: crate::mail::action_items::ActionItemKind::Event,
+            source: crate::mail::action_items::ActionItemSource::Ai,
+            title: "Today All Day".into(),
+            start_at: Some("2026-11-14".into()),
+            end_at: None,
+            all_day: true,
+            location: None,
+            notes: None,
+            rrule: None,
+            url: None,
+            matched_text: None,
+            cancelled: false,
+            status: crate::mail::action_items::ActionItemStatus::Pending,
+        },
+    ])
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_action_extractions(message_id, source_sha256, prompt_version, items_json, updated_at)
+         VALUES (?1, 'hash-tz', 1, ?2, '2026-11-14T11:50:00.000Z')",
+        params![ids[1], tz_items],
+    )
+    .unwrap();
+
+    let starts = day_starts();
+    let overview = overview_at(
+        &f.service,
+        None,
+        Some(&starts),
+        f.now,
+        &OverviewScope::default(),
+    )
+    .unwrap();
+    let ids_out: Vec<&str> = overview
+        .action_items
+        .iter()
+        .map(|entry| entry.item.id.as_str())
+        .collect();
+    assert_eq!(ids_out, vec!["allday-today", "evt-ny", "evt-beijing"]);
+}
+
+#[test]
+fn overview_awaiting_replies_filters_and_honors_dismissals_and_drafts() {
+    let mut f = setup();
+    let ids = f.put(
+        0,
+        "INBOX",
+        &[
+            Mail {
+                read: true,
+                ..mail("Need your sign-off", 60)
+            },
+            Mail {
+                read: false,
+                ..mail("Still unread", 50)
+            },
+            Mail {
+                read: true,
+                ..mail("Automated receipt", 40)
+            },
+            Mail {
+                read: true,
+                ..mail("Newsletter", 30)
+            },
+            Mail {
+                read: true,
+                ..mail("Already replied thread", 90)
+            },
+        ],
+    );
+    let to_me = r#"[{"address":"work@example.test","name":"Work"}]"#;
+    for id in &ids {
+        f.db.execute(
+            "UPDATE messages SET to_addresses = ?2 WHERE id = ?1",
+            params![id, to_me],
+        )
+        .unwrap();
+    }
+    // `ids[0]`: valid direct personal read email.
+    f.db.execute(
+        "UPDATE messages SET from_address = 'colleague@example.test', from_name = 'Colleague' WHERE id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    // `ids[2]`: noreply sender -> excluded.
+    f.db.execute(
+        "UPDATE messages SET from_address = 'no-reply@service.test' WHERE id = ?1",
+        [&ids[2]],
+    )
+    .unwrap();
+    // `ids[3]`: has list_unsubscribe -> excluded.
+    f.db.execute(
+        "UPDATE messages SET from_address = 'news@service.test', list_unsubscribe = '<https://service.test/unsub>' WHERE id = ?1",
+        [&ids[3]],
+    )
+    .unwrap();
+    // `ids[4]`: shares conversation_id with a newer Sent reply -> excluded.
+    f.db.execute(
+        "UPDATE messages SET from_address = 'partner@example.test', conversation_id = 'conv-replied' WHERE id = ?1",
+        [&ids[4]],
+    )
+    .unwrap();
+    let sent_ids = f.put(0, "Sent", &[mail("Re: Already replied thread", 30)]);
+    f.db.execute(
+        "UPDATE messages SET from_address = 'work@example.test', conversation_id = 'conv-replied' WHERE id = ?1",
+        [&sent_ids[0]],
+    )
+    .unwrap();
+
+    // Attach a reply draft to `ids[0]` so `draft_id` is populated.
+    let draft_id = Uuid::new_v4().to_string();
+    let mutation_id = Uuid::new_v4().to_string();
+    f.db.execute(
+        "INSERT INTO drafts(id, account_id, kind, source_email_id, revision, to_addresses, cc_addresses, bcc_addresses,
+         subject, body_text, created_at, updated_at, client_mutation_id, create_canonical)
+         VALUES (?1, ?2, 'reply', ?3, 1, '[]', '[]', '[]', 'Re: Need your sign-off', 'On it',
+                 '2026-11-14T11:30:00.000Z', '2026-11-14T11:30:00.000Z', ?4, '{}')",
+        params![draft_id, f.accounts[0].id, ids[0], mutation_id],
+    )
+    .unwrap();
+
+    let overview = f.overview(None);
+    assert_eq!(overview.awaiting_replies.len(), 1);
+    assert_eq!(overview.awaiting_replies[0].email.id, ids[0]);
+    assert_eq!(
+        overview.awaiting_replies[0].draft_id.as_deref(),
+        Some(draft_id.as_str())
+    );
+
+    // Dismissing marks it as "no reply needed", and un-dismissing restores it.
+    let changed = f
+        .service
+        .set_reply_dismissed(&[ids[0].clone()], true)
+        .unwrap();
+    assert_eq!(changed.changed_count, 1);
+    assert!(f.overview(None).awaiting_replies.is_empty());
+
+    f.service
+        .set_reply_dismissed(&[ids[0].clone()], false)
+        .unwrap();
+    assert_eq!(f.overview(None).awaiting_replies.len(), 1);
+}

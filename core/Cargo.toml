@@ -69,6 +69,7 @@ zeroize = { version = "1", features = ["derive"] }
 resvg = { version = "0.48.1", default-features = false }
 schemars = "1"
 whatlang = "0.18.0"
+pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym"] }
 # OpenPGP key handling (pure Rust, no C toolchain); bzip2 is off to avoid a C dependency.
 pgp = { version = "0.21.1", default-features = false }
 # The RNG generation rPGP 0.21 takes for S2K salts.

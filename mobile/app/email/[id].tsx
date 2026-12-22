@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -28,6 +30,7 @@ import { UndoToast } from "@/features/mail/UndoToast";
 import { formatBytes } from "@/lib/date-groups";
 import { formatMobileError } from "@/lib/errors";
 import {
+  bodyOriginPrefixForPlatform,
   MailxApiError,
   mobileClient,
   type PreparedMobileBody,
@@ -56,6 +59,7 @@ export default function EmailReaderScreen() {
   const [bodyBusy, setBodyBusy] = useState(false);
   const [bodyError, setBodyError] = useState<string | null>(null);
   const [attachmentBusyId, setAttachmentBusyId] = useState<string | null>(null);
+  const [moreModalVisible, setMoreModalVisible] = useState(false);
   const [moveModalVisible, setMoveModalVisible] = useState(false);
 
   const activeTokenRef = useRef<string | null>(null);
@@ -123,6 +127,7 @@ export default function EmailReaderScreen() {
         const prep = await mobileClient.emailPrepareBody({
           emailId: activeEmailId,
           loadRemoteImages,
+          originPrefix: bodyOriginPrefixForPlatform(Platform.OS),
           darkMode: mailBodyDark,
         });
         if (cancelled) {
@@ -580,7 +585,7 @@ export default function EmailReaderScreen() {
         )}
       </View>
 
-      {/* Floating Liquid Glass bottom action dock */}
+      {/* Floating Liquid Glass bottom action dock (5 ergonomic actions) */}
       {summary ? (
         <View
           pointerEvents="box-none"
@@ -591,35 +596,40 @@ export default function EmailReaderScreen() {
         >
           <GlassPillGroup spacing={10}>
             <GlassButton
-              onPress={() => void handleToggleFlag("read")}
-              accessibilityLabel={
-                summary.isRead
-                  ? t("mail:actions.markUnread", { defaultValue: "Mark unread" })
-                  : t("mail:actions.markRead", { defaultValue: "Mark read" })
+              disabled={bodyBusy}
+              onPress={() =>
+                router.push({
+                  pathname: "/compose",
+                  params: { mode: "reply", emailId: summary.id },
+                })
               }
+              accessibilityLabel={t("mail:actions.reply", {
+                defaultValue: "Reply",
+              })}
               icon={
                 <Ionicons
-                  name={
-                    summary.isRead ? "mail-unread-outline" : "mail-open-outline"
-                  }
+                  name="arrow-undo-outline"
                   size={20}
-                  color={palette.text}
+                  color={palette.primary}
                 />
               }
             />
             <GlassButton
-              active={summary.isStarred}
-              onPress={() => void handleToggleFlag("starred")}
-              accessibilityLabel={
-                summary.isStarred
-                  ? t("mail:actions.unstar", { defaultValue: "Unstar" })
-                  : t("mail:actions.star", { defaultValue: "Star" })
+              disabled={bodyBusy}
+              onPress={() =>
+                router.push({
+                  pathname: "/compose",
+                  params: { mode: "forward", emailId: summary.id },
+                })
               }
+              accessibilityLabel={t("mail:actions.forward", {
+                defaultValue: "Forward",
+              })}
               icon={
                 <Ionicons
-                  name={summary.isStarred ? "star" : "star-outline"}
+                  name="arrow-redo-outline"
                   size={20}
-                  color={summary.isStarred ? palette.starAmber : palette.text}
+                  color={palette.text}
                 />
               }
             />
@@ -639,19 +649,6 @@ export default function EmailReaderScreen() {
               }
             />
             <GlassButton
-              onPress={() => setMoveModalVisible(true)}
-              accessibilityLabel={t("mail:actions.moveToFolder", {
-                defaultValue: "Move",
-              })}
-              icon={
-                <Ionicons
-                  name="folder-outline"
-                  size={20}
-                  color={palette.moveIndigo}
-                />
-              }
-            />
-            <GlassButton
               destructive
               onPress={() => void handleDelete(false)}
               accessibilityLabel={t("mail:actions.delete", {
@@ -665,11 +662,140 @@ export default function EmailReaderScreen() {
                 />
               }
             />
+            <GlassButton
+              onPress={() => setMoreModalVisible(true)}
+              accessibilityLabel={t("mail:actions.more", {
+                defaultValue: "More actions",
+              })}
+              icon={
+                <Ionicons
+                  name="ellipsis-horizontal"
+                  size={20}
+                  color={palette.text}
+                />
+              }
+            />
           </GlassPillGroup>
         </View>
       ) : null}
 
       <UndoToast bottomOffset={76} />
+
+      {/* Secondary More Actions Sheet (Reply All, Move, Star, Unread) */}
+      <Modal
+        visible={moreModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setMoreModalVisible(false)}
+      >
+        <Pressable
+          style={styles.moreScrim}
+          onPress={() => setMoreModalVisible(false)}
+        >
+          <Pressable
+            style={[
+              styles.moreSheet,
+              {
+                backgroundColor: palette.surface,
+                paddingBottom: Math.max(insets.bottom, 16) + 8,
+              },
+            ]}
+            onPress={() => undefined}
+          >
+            {summary ? (
+              <>
+                <Pressable
+                  disabled={bodyBusy}
+                  onPress={() => {
+                    setMoreModalVisible(false);
+                    router.push({
+                      pathname: "/compose",
+                      params: { mode: "replyAll", emailId: summary.id },
+                    });
+                  }}
+                  style={[styles.moreRow, bodyBusy ? { opacity: 0.45 } : undefined]}
+                >
+                  <Ionicons
+                    name="people-outline"
+                    size={20}
+                    color={palette.primary}
+                  />
+                  <Text style={[styles.moreLabel, { color: palette.text }]}>
+                    {t("mail:actions.replyAll", { defaultValue: "Reply All" })}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    setMoreModalVisible(false);
+                    setMoveModalVisible(true);
+                  }}
+                  style={styles.moreRow}
+                >
+                  <Ionicons
+                    name="folder-outline"
+                    size={20}
+                    color={palette.moveIndigo}
+                  />
+                  <Text style={[styles.moreLabel, { color: palette.text }]}>
+                    {t("mail:actions.moveToFolder", {
+                      defaultValue: "Move to folder",
+                    })}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    setMoreModalVisible(false);
+                    void handleToggleFlag("starred");
+                  }}
+                  style={styles.moreRow}
+                >
+                  <Ionicons
+                    name={summary.isStarred ? "star" : "star-outline"}
+                    size={20}
+                    color={
+                      summary.isStarred ? palette.starAmber : palette.textMuted
+                    }
+                  />
+                  <Text style={[styles.moreLabel, { color: palette.text }]}>
+                    {summary.isStarred
+                      ? t("mail:actions.unstar", { defaultValue: "Unstar" })
+                      : t("mail:actions.star", { defaultValue: "Star" })}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    setMoreModalVisible(false);
+                    void handleToggleFlag("read");
+                  }}
+                  style={styles.moreRow}
+                >
+                  <Ionicons
+                    name={
+                      summary.isRead
+                        ? "mail-unread-outline"
+                        : "mail-open-outline"
+                    }
+                    size={20}
+                    color={palette.textMuted}
+                  />
+                  <Text style={[styles.moreLabel, { color: palette.text }]}>
+                    {summary.isRead
+                      ? t("mail:actions.markUnread", {
+                          defaultValue: "Mark unread",
+                        })
+                      : t("mail:actions.markRead", {
+                          defaultValue: "Mark read",
+                        })}
+                  </Text>
+                </Pressable>
+              </>
+            ) : null}
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       <MoveFolderModal
         visible={moveModalVisible}
@@ -804,5 +930,28 @@ const styles = StyleSheet.create({
     right: 0,
     alignItems: "center",
     zIndex: 40,
+  },
+  moreScrim: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.36)",
+    justifyContent: "flex-end",
+  },
+  moreSheet: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingTop: 12,
+    paddingHorizontal: 14,
+  },
+  moreRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 14,
+    borderRadius: 12,
+  },
+  moreLabel: {
+    fontSize: 15,
+    fontWeight: "600",
   },
 });

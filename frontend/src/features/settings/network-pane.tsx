@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { t } from '@/i18n'
@@ -19,6 +19,7 @@ import type {
   TranslationProxyPasswordState,
 } from '@/generated/accounts'
 import { AI_PROVIDER } from '@/features/mail/translation/languages'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import type { MailxClient } from '@/lib/mailx-client'
 import { aiKeys, e2eeSyncKeys, networkKeys, translationKeys } from '@/lib/query-client'
 import { useAiState } from './ai-queries'
@@ -113,6 +114,8 @@ function DefaultRouteGroup({
   update: ReturnType<typeof useUpdateNetwork>
 }) {
   useTranslation()
+  const webSecurity = useContext(WebInstanceSecurityContext)
+  const customProxyDisallowed = webSecurity !== null && !webSecurity.allowCustomProxies
   const queryClient = useQueryClient()
   const [mode, setMode] = useState<DefaultNetworkRoute['kind']>(route.kind)
   const [proxyKind, setProxyKind] = useState<ProxyKind>(
@@ -157,7 +160,9 @@ function DefaultRouteGroup({
   }
   const modeDescription =
     mode === 'system'
-      ? t('settings:networkModeSystemDesc')
+      ? webSecurity
+        ? t('settings:networkModeSystemDescWeb')
+        : t('settings:networkModeSystemDesc')
       : mode === 'direct'
         ? t('settings:networkModeDirectDesc')
         : t('settings:networkModeCustomDesc')
@@ -207,6 +212,11 @@ function DefaultRouteGroup({
 
   return (
     <SettingsGroup title={t('settings:networkDefaultTitle')}>
+      {customProxyDisallowed && (
+        <p data-settings-notice="" className="py-2 text-xs text-muted-foreground">
+          {t('settings:webCustomProxyDisabledNotice')}
+        </p>
+      )}
       <SettingsRow
         label={t('settings:networkModeLabel')}
         htmlFor="network.defaultMode"
@@ -217,6 +227,7 @@ function DefaultRouteGroup({
           items={modes}
           onValueChange={(value: string | null) => {
             if (value !== 'system' && value !== 'direct' && value !== 'custom') return
+            if (value === 'custom' && customProxyDisallowed) return
             setMode(value)
             commit({ mode: value })
           }}
@@ -226,7 +237,11 @@ function DefaultRouteGroup({
           </SelectTrigger>
           <SelectContent>
             {Object.entries(modes).map(([value, label]) => (
-              <SelectItem key={value} value={value}>
+              <SelectItem
+                key={value}
+                value={value}
+                disabled={value === 'custom' && customProxyDisallowed && route.kind !== 'custom'}
+              >
                 {label}
               </SelectItem>
             ))}
@@ -350,6 +365,7 @@ function DefaultRouteGroup({
               ? 'system'
               : `custom:${proxyKind}:${host.trim()}:${portNumber}:${username.trim()}:${pwVersion}`
           }
+          note={t('settings:networkTestMailNote')}
           onTest={() => {
             if (mode === 'system') {
               return client.testNetworkRoute({ kind: 'system' })

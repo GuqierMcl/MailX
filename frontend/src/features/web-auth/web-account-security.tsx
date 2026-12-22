@@ -1,5 +1,13 @@
 import { useCallback, useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { HugeiconsIcon } from '@hugeicons/react'
+import {
+  AtSignIcon,
+  Logout03Icon,
+  MoreHorizontalIcon,
+  Settings01Icon,
+  Shield01Icon,
+} from '@hugeicons/core-free-icons'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -9,9 +17,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
 import { toast } from '@/components/ui/toast'
-import { WebInstanceSecurityContext } from './web-instance-security-context'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { SettingsGroup, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
+import type { SettingsSection } from '@/features/settings/settings-dialog'
+import { WebInstanceSecurityContext, WebUserSessionContext } from './web-instance-security-context'
 import {
   createMcpOAuthClient,
   createMcpToken,
@@ -524,6 +543,310 @@ export function WebInstanceSecuritySummary({ security }: { security: WebInstance
         ))}
       </dl>
     </section>
+  )
+}
+
+function formatWebProviderLabel(provider: string, oidcProviderName?: string | null): string {
+  return provider === 'oidc' ? (oidcProviderName?.trim() || 'OIDC') : provider.toUpperCase()
+}
+
+function formatWebRoleLabel(role: string, t: (key: 'webRoleAdmin' | 'webRoleMember') => string): string {
+  return role === 'admin' ? t('webRoleAdmin') : t('webRoleMember')
+}
+
+export function WebSidebarUserMenu({
+  variant,
+  onOpenWebAccount,
+  onOpenMailAccounts,
+  onOpenSettings,
+}: {
+  variant: 'sidebar' | 'rail'
+  onOpenWebAccount?: () => void
+  onOpenMailAccounts: () => void
+  onOpenSettings: () => void
+}) {
+  const { t } = useTranslation('settings')
+  const session = useContext(WebUserSessionContext)
+  const [busy, setBusy] = useState(false)
+
+  if (!session) return null
+
+  const { user, oidcProviderName, onLoggedOut } = session
+  const displayName = user.displayName || user.email
+  const initial = displayName.slice(0, 1).toUpperCase()
+  const providerLabel = formatWebProviderLabel(user.provider, oidcProviderName)
+  const roleLabel = formatWebRoleLabel(user.role, t)
+
+  const handleLogout = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await logoutWebSession()
+      onLoggedOut()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('saveFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const menuContent = (
+    <DropdownMenuContent
+      side={variant === 'rail' ? 'right' : 'top'}
+      align={variant === 'rail' ? 'end' : 'start'}
+      className="w-60"
+    >
+      <div className="flex flex-col gap-1 px-2.5 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate text-xs font-medium text-foreground">{displayName}</span>
+          <Badge variant="secondary" className="shrink-0 text-[10px] font-normal">
+            {providerLabel} · {roleLabel}
+          </Badge>
+        </div>
+        <span className="truncate text-[11px] text-muted-foreground select-text">{user.email}</span>
+      </div>
+      <DropdownMenuSeparator />
+      {onOpenWebAccount && (
+        <DropdownMenuItem onClick={onOpenWebAccount}>
+          <HugeiconsIcon icon={Shield01Icon} />
+          <span>{t('webAccountNav')}</span>
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem onClick={onOpenMailAccounts}>
+        <HugeiconsIcon icon={AtSignIcon} />
+        <span>{t('webMenuMailAccounts')}</span>
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={onOpenSettings}>
+        <HugeiconsIcon icon={Settings01Icon} />
+        <span>{t('title')}</span>
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        variant="destructive"
+        disabled={busy}
+        onClick={() => void handleLogout()}
+      >
+        <HugeiconsIcon icon={Logout03Icon} />
+        <span>{t('webSignOut')}</span>
+      </DropdownMenuItem>
+    </DropdownMenuContent>
+  )
+
+  if (variant === 'rail') {
+    return (
+      <div data-slot="web-sidebar-user">
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <DropdownMenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={t('webAccountMenuAria', { name: displayName })}
+                      className="relative inline-flex size-8 items-center justify-center rounded-lg text-sidebar-foreground/75 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sidebar-ring"
+                    />
+                  }
+                />
+              }
+            >
+              <span className="inline-flex size-6 items-center justify-center rounded-full bg-primary/15 text-[11px] font-semibold text-primary">
+                {initial}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="right">
+              {displayName} ({user.email})
+            </TooltipContent>
+          </Tooltip>
+          {menuContent}
+        </DropdownMenu>
+      </div>
+    )
+  }
+
+  return (
+    <SidebarMenuItem data-slot="web-sidebar-user" className="mt-1">
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <SidebarMenuButton
+              size="lg"
+              aria-label={t('webAccountMenuAria', { name: displayName })}
+              className="h-11 gap-2.5 rounded-lg px-2"
+            />
+          }
+        >
+          <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
+            {initial}
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col text-left leading-tight">
+            <span className="truncate text-xs font-medium text-sidebar-foreground">{displayName}</span>
+            <span className="truncate text-[11px] text-muted-foreground">{user.email}</span>
+          </span>
+          <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        </DropdownMenuTrigger>
+        {menuContent}
+      </DropdownMenu>
+    </SidebarMenuItem>
+  )
+}
+
+export function WebAccountPane({ onNavigate }: { onNavigate?: (section: SettingsSection) => void }) {
+  const { t } = useTranslation('settings')
+  const session = useContext(WebUserSessionContext)
+  const security = useContext(WebInstanceSecurityContext)
+  const [totpStatus, setTotpStatus] = useState<TotpStatusResponse | null>(null)
+  const [newCodes, setNewCodes] = useState<string[] | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const totpEnabled = session?.user.totpEnabled ?? false
+  useEffect(() => {
+    if (!totpEnabled) return
+    let active = true
+    void fetchTotpStatus()
+      .then((res) => {
+        if (active) setTotpStatus(res)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [totpEnabled])
+
+  if (!session) return null
+
+  const { user, oidcProviderName, onLoggedOut } = session
+  const displayName = user.displayName || user.email
+  const providerLabel = formatWebProviderLabel(user.provider, oidcProviderName)
+  const roleLabel = formatWebRoleLabel(user.role, t)
+
+  const handleLogout = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await logoutWebSession()
+      onLoggedOut()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('saveFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleRegenerateCodes = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const codes = await regenerateTotpRecoveryCodes()
+      setNewCodes(codes)
+      setTotpStatus({ totpEnabled: true, remainingRecoveryCodes: codes.length })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('saveFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const stateLabel = (enabled: boolean) => t(enabled ? 'webCapabilityEnabled' : 'webCapabilityDisabled')
+  const oauthModeLabel =
+    security?.mcpOAuthMode === 'builtin'
+      ? t('webMcpOAuthBuiltinMode')
+      : security?.mcpOAuthMode === 'external_oidc'
+        ? t('webMcpOAuthExternalMode')
+        : stateLabel(false)
+
+  return (
+    <SettingsPage>
+      <SettingsGroup title={t('webAccountIdentityGroup')}>
+        <SettingsRow
+          label={
+            <span className="flex items-center gap-2">
+              <span>{displayName}</span>
+              <Badge variant="secondary" className="text-[11px] font-normal">
+                {providerLabel} · {roleLabel}
+              </Badge>
+            </span>
+          }
+          description={<span className="select-text">{user.email}</span>}
+        >
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => void handleLogout()}>
+            {t('webSignOut')}
+          </Button>
+        </SettingsRow>
+      </SettingsGroup>
+
+      {user.totpEnabled && (
+        <SettingsGroup title={t('webTotpSectionTitle')}>
+          <SettingsRow
+            label={t('webTotpSectionTitle')}
+            description={
+              totpStatus
+                ? t('webTotpRemainingCodes', { count: totpStatus.remainingRecoveryCodes })
+                : undefined
+            }
+          >
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void handleRegenerateCodes()}
+            >
+              {t('webTotpRegenerate')}
+            </Button>
+          </SettingsRow>
+          {newCodes && (
+            <div className="py-3">
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-muted p-3 font-mono text-xs select-all">
+                {newCodes.map((code) => (
+                  <span key={code}>{code}</span>
+                ))}
+              </div>
+            </div>
+          )}
+        </SettingsGroup>
+      )}
+
+      {security && (
+        <SettingsGroup title={t('webInstanceSecurityTitle')}>
+          <SettingsRow label={t('webRemoteMcpCapability')}>
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-muted-foreground">{stateLabel(security.remoteMcpEnabled)}</span>
+              {security.remoteMcpEnabled && onNavigate && (
+                <Button variant="outline" size="sm" onClick={() => onNavigate('mcp')}>
+                  {t('webManageRemoteMcp')}
+                </Button>
+              )}
+            </div>
+          </SettingsRow>
+          <SettingsRow label={t('webMcpOAuthCapability')}>
+            <span className="text-xs text-muted-foreground">{oauthModeLabel}</span>
+          </SettingsRow>
+          <SettingsRow
+            label={t('webMcpDcrCapability')}
+            description={
+              security.mcpOAuthDcrAllowedHosts?.length
+                ? security.mcpOAuthDcrAllowedHosts.join(', ')
+                : undefined
+            }
+          >
+            <span className="text-xs text-muted-foreground">{stateLabel(security.mcpOAuthDcrEnabled)}</span>
+          </SettingsRow>
+          <SettingsRow
+            label={t('webPrivateOutboundCapability')}
+            description={
+              security.allowedPrivateHosts?.length
+                ? security.allowedPrivateHosts.join(', ')
+                : undefined
+            }
+          >
+            <span className="text-xs text-muted-foreground">{stateLabel(security.allowPrivateOutbound)}</span>
+          </SettingsRow>
+          <SettingsRow label={t('webCustomProxiesCapability')}>
+            <span className="text-xs text-muted-foreground">{stateLabel(security.allowCustomProxies)}</span>
+          </SettingsRow>
+        </SettingsGroup>
+      )}
+    </SettingsPage>
   )
 }
 

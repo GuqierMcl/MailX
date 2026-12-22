@@ -11,6 +11,7 @@
 //! that one stays in `BodyTokenStore`'s unit tests until the fixture grows.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::Body;
@@ -73,6 +74,29 @@ impl Harness {
             .expect("local setup token was written on first open")
             .trim()
             .to_owned()
+    }
+
+    fn with_updater(updater: Arc<mailx_server::updater::Updater>) -> Self {
+        let data = tempfile::tempdir().expect("temp data dir");
+        let data_dir = data.path().to_string_lossy().into_owned();
+        let config = ServerConfig::from_lookup(|key| {
+            let value = match key {
+                "MAILX_DATA_DIR" => data_dir.clone(),
+                "MAILX_MASTER_KEY" => "ab".repeat(32),
+                "MAILX_PUBLIC_ORIGIN" => PUBLIC_ORIGIN.to_owned(),
+                "MAILX_BODY_ORIGIN" => BODY_ORIGIN.to_owned(),
+                _ => return None,
+            };
+            Some(value)
+        })
+        .expect("test configuration is valid");
+        let state = AppState::with_updater(config, updater).expect("app state opens");
+        let app = mailx_server::api::router(Arc::clone(&state));
+        Self {
+            state,
+            app,
+            _data: data,
+        }
     }
 }
 
@@ -830,4 +854,698 @@ async fn static_routes_emit_tiered_cache_control_headers() {
     let health = app.oneshot(get("/api/v1/healthz", None)).await.unwrap();
     assert_eq!(health.status(), StatusCode::OK);
     assert_eq!(cache_control(&health).as_deref(), Some("no-store"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn zero_config_single_port_auto_key_opaque_sandbox_two_step_setup_and_dynamic_origin() {
+    let data = tempfile::tempdir().expect("temp data dir");
+    let data_dir = data.path().to_string_lossy().into_owned();
+
+    // Only MAILX_DATA_DIR is set: no MAILX_MASTER_KEY, no MAILX_PUBLIC_ORIGIN, no MAILX_BODY_ORIGIN.
+    let config =
+        ServerConfig::from_lookup(|key| (key == "MAILX_DATA_DIR").then(|| data_dir.clone()))
+            .expect("zero-config server configuration succeeds");
+    assert!(!config.separate_body_listener);
+    assert!(!config.public_origin_explicit);
+    assert!(config.body_origin.is_empty());
+    assert!(data.path().join("auth").join("master.key").is_file());
+
+    let state = AppState::new(config).expect("app state opens");
+    let app = mailx_server::api::router(Arc::clone(&state));
+
+    // 1. Single-port `/body/*` is mounted on the main router with opaque `sandbox` (no `allow-same-origin`).
+    let body_miss = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/body/{}/{}", Uuid::new_v4(), "0".repeat(64)))
+                .header(header::HOST, "192.168.1.50:8080")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(body_miss.status(), StatusCode::NOT_FOUND);
+    let csp = body_miss
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .expect("CSP is present on single-port body route");
+    assert!(csp.contains("script-src 'none'"), "{csp}");
+    assert!(csp.contains("frame-ancestors 'self'"), "{csp}");
+    assert!(csp.ends_with("; sandbox"), "{csp}");
+    assert!(!csp.contains("allow-same-origin"), "{csp}");
+    assert!(
+        csp.contains("img-src https://192.168.1.50:8080 http://192.168.1.50:8080 data: blob:"),
+        "{csp}"
+    );
+
+    // 2. Two-step anti-lockout admin setup: prepare validates token without deleting it.
+    let setup_token = std::fs::read_to_string(state.setup_token_path())
+        .expect("setup token exists")
+        .trim()
+        .to_owned();
+    let prepare_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/local/setup/prepare")
+                .header(header::HOST, "192.168.1.50:8080")
+                .header(header::ORIGIN, "http://192.168.1.50:8080")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "setupToken": setup_token,
+                        "email": "nas-admin@example.com",
+                        "displayName": "NAS Admin",
+                        "password": "StrongPassword!123",
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prepare_resp.status(), StatusCode::OK);
+    assert!(
+        state.setup_token_path().is_file(),
+        "setup token must remain until TOTP is verified"
+    );
+    let prepare_json = body_json(prepare_resp).await;
+    let prepare_token = prepare_json["data"]["prepareToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let totp_secret = prepare_json["data"]["totpSecret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Wrong 6-digit TOTP code is rejected and keeps setup token intact.
+    let wrong_totp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/local/setup/complete")
+                .header(header::HOST, "192.168.1.50:8080")
+                .header(header::ORIGIN, "http://192.168.1.50:8080")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "prepareToken": prepare_token,
+                        "totpCode": "000000",
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_totp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(error_code(&body_json(wrong_totp).await), "invalid_totp");
+    assert!(state.setup_token_path().is_file());
+
+    // Valid live TOTP code completes setup, consumes setup token, and sets Path=/api cookie.
+    let valid_code = mailx_server::auth::totp::compute_totp_at(
+        &totp_secret,
+        chrono::Utc::now().timestamp().max(0) as u64,
+    )
+    .unwrap();
+    let complete_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/local/setup/complete")
+                .header(header::HOST, "192.168.1.50:8080")
+                .header(header::ORIGIN, "http://192.168.1.50:8080")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "prepareToken": prepare_token,
+                        "totpCode": valid_code,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(complete_resp.status(), StatusCode::OK);
+    let set_cookie = complete_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(set_cookie.contains("Path=/api"), "{set_cookie}");
+    assert!(
+        !set_cookie.contains("Secure"),
+        "LAN HTTP login omits Secure flag: {set_cookie}"
+    );
+    assert!(!state.setup_token_path().exists());
+
+    let cookie = cookie_from(&complete_resp);
+    let complete_json = body_json(complete_resp).await;
+    let csrf = complete_json["data"]["session"]["csrfToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(complete_json["data"]["session"]["bodyOrigin"], "");
+
+    // 3. Zero-config dynamic Origin checks:
+    // - Same-Host HTTPS reverse-proxy / FN Connect origin succeeds.
+    let fn_connect_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/settings")
+                .header(header::HOST, "my-nas.fnid.5ddd.com")
+                .header(header::ORIGIN, "https://my-nas.fnid.5ddd.com")
+                .header(header::COOKIE, format!("mailx_web_session={cookie}"))
+                .header("x-csrf-token", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fn_connect_ok.status(), StatusCode::OK);
+
+    // - Cross-site origin and opaque iframe `Origin: null` are both rejected with 403 csrf_invalid.
+    for bad_origin in ["https://evil.example", "null"] {
+        let rejected = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/v1/settings")
+                    .header(header::HOST, "my-nas.fnid.5ddd.com")
+                    .header(header::ORIGIN, bad_origin)
+                    .header(header::COOKIE, format!("mailx_web_session={cookie}"))
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN, "{bad_origin}");
+        assert_eq!(error_code(&body_json(rejected).await), "csrf_invalid");
+    }
+
+    // - Logout over HTTPS origin marks clear cookies as Secure and clears both /api and legacy /.
+    let logout = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/logout")
+                .header(header::HOST, "my-nas.fnid.5ddd.com")
+                .header(header::ORIGIN, "https://my-nas.fnid.5ddd.com")
+                .header(header::COOKIE, format!("mailx_web_session={cookie}"))
+                .header("x-csrf-token", &csrf)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), StatusCode::OK);
+    let clear_cookies: Vec<&str> = logout
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    assert!(
+        clear_cookies
+            .iter()
+            .any(|c| c.contains("Path=/api") && c.contains("Secure")),
+        "{clear_cookies:?}"
+    );
+    assert!(
+        clear_cookies
+            .iter()
+            .any(|c| c.contains("Path=/;") && c.contains("Secure")),
+        "{clear_cookies:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn declarative_web_branding_serves_fingerprinted_custom_assets_manifest_and_totp_issuer() {
+    for (k, v, has_dir) in [
+        ("MAILX_CUSTOM_ICON_URL", "/assets/logo.png", true),
+        ("MAILX_CUSTOM_ICON_URL", "/custom/../secret.png", true),
+        ("MAILX_CUSTOM_ICON_URL", "/custom/logo.png?x=1", true),
+        ("MAILX_CUSTOM_ICON_URL", "/custom/logo.png", false),
+        ("MAILX_CUSTOM_ICON_URL", "/custom/evil.html", true),
+        ("MAILX_CUSTOM_ICON_URL", "/custom/script.js", true),
+        ("MAILX_BRAND_NAME", "Acme\nInjected", true),
+    ] {
+        let (d, c) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let res = ServerConfig::from_lookup(|key| match key {
+            "MAILX_DATA_DIR" => Some(d.path().to_string_lossy().into_owned()),
+            "MAILX_CUSTOM_STATIC_DIR" if has_dir => Some(c.path().to_string_lossy().into_owned()),
+            _ if key == k => Some(v.to_owned()),
+            _ => None,
+        });
+        assert!(res.is_err(), "{k}={v}");
+    }
+
+    let (data, static_dir, custom_dir) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    std::fs::write(
+        static_dir.path().join("index.html"),
+        "<!doctype html><html><head><link rel=\"icon\" type=\"image/x-icon\" href=\"/favicon.ico\" /><link rel=\"icon\" type=\"image/svg+xml\" sizes=\"any\" href=\"/favicon.svg\" /><link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon.png\" /><link rel=\"mask-icon\" href=\"/safari-pinned-tab.svg\" color=\"#000000\" /><title>MailX</title></head><body><img src=\"/logo.svg\" class=\"boot-splash-logo\" /></body></html>",
+    ).unwrap();
+    std::fs::write(
+        static_dir.path().join("site.webmanifest"),
+        r#"{"name":"MailX","short_name":"MailX","icons":[]}"#,
+    )
+    .unwrap();
+    for (f, b) in [
+        ("icon.webp", b"l".as_slice()),
+        ("dark.webp", b"d".as_slice()),
+        ("touch.png", b"t".as_slice()),
+        ("og.png", b"o".as_slice()),
+        ("unlisted.png", b"x".as_slice()),
+        ("unlisted.svg", b"<svg/>".as_slice()),
+    ] {
+        std::fs::write(custom_dir.path().join(f), b).unwrap();
+    }
+
+    let cfg = ServerConfig::from_lookup(|k| match k {
+        "MAILX_DATA_DIR" => Some(data.path().to_string_lossy().into_owned()),
+        "MAILX_STATIC_DIR" => Some(static_dir.path().to_string_lossy().into_owned()),
+        "MAILX_CUSTOM_STATIC_DIR" => Some(custom_dir.path().to_string_lossy().into_owned()),
+        "MAILX_PUBLIC_ORIGIN" => Some("https://mail.acme.test".to_owned()),
+        "MAILX_BODY_ORIGIN" => Some(BODY_ORIGIN.to_owned()),
+        "MAILX_BRAND_NAME" => Some("Acme Mail".to_owned()),
+        "MAILX_APP_TITLE" => Some("Acme Mail & Co".to_owned()),
+        "MAILX_APP_DESCRIPTION" => Some("Team mail".to_owned()),
+        "MAILX_CUSTOM_ICON_URL" => Some("/custom/icon.webp".to_owned()),
+        "MAILX_CUSTOM_ICON_DARK_URL" => Some("/custom/dark.webp".to_owned()),
+        "MAILX_CUSTOM_APPLE_TOUCH_ICON_URL" => Some("/custom/touch.png".to_owned()),
+        "MAILX_CUSTOM_OG_IMAGE_URL" => Some("/custom/og.png".to_owned()),
+        _ => None,
+    })
+    .unwrap();
+    let state = AppState::new(cfg).unwrap();
+    let app = mailx_server::api::router(Arc::clone(&state));
+    let body_app = mailx_server::body_server::router(Arc::clone(&state.tenants));
+
+    let sess = body_json(
+        app.clone()
+            .oneshot(get("/api/v1/auth/session", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let icon_url = sess["data"]["branding"]["iconUrl"].as_str().unwrap();
+    assert!(icon_url.starts_with("/custom/icon.webp?v="), "{icon_url}");
+
+    let asset = app.clone().oneshot(get(icon_url, None)).await.unwrap();
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert_eq!(
+        asset.headers()[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(asset.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let asset_csp = asset.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(
+        asset_csp.contains("default-src 'none'") && asset_csp.contains("sandbox"),
+        "{asset_csp}"
+    );
+    // Unconfigured files in MAILX_CUSTOM_STATIC_DIR must never be exposed.
+    for unlisted in [
+        "/custom/missing.png",
+        "/custom/unlisted.png",
+        "/custom/unlisted.svg",
+    ] {
+        assert_eq!(
+            app.clone()
+                .oneshot(get(unlisted, None))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND,
+            "{unlisted}"
+        );
+    }
+    assert_eq!(
+        body_app
+            .oneshot(
+                Request::builder()
+                    .uri(icon_url)
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let index = app.clone().oneshot(get("/", None)).await.unwrap();
+    assert_eq!(index.headers()[header::CACHE_CONTROL], "no-cache");
+    let html = String::from_utf8(
+        index
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        html.contains("<title>Acme Mail &amp; Co</title>")
+            && html.contains(icon_url)
+            && html.contains("media=\"(prefers-color-scheme: light)\"")
+            && html.contains("media=\"(prefers-color-scheme: dark)\"")
+            && html.contains("https://mail.acme.test/custom/og.png?v=")
+    );
+    assert!(
+        !html.contains("/favicon.ico")
+            && !html.contains("/favicon.svg")
+            && !html.contains("/safari-pinned-tab.svg"),
+        "{html}"
+    );
+    assert!(!html.contains("<script") && !html.contains("<style"));
+
+    let manifest = body_json(
+        app.clone()
+            .oneshot(get("/site.webmanifest", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(manifest["short_name"], "Acme Mail");
+    assert!(
+        manifest["icons"][0]["src"]
+            .as_str()
+            .unwrap()
+            .starts_with("/custom/touch.png?v=")
+    );
+
+    let tok = std::fs::read_to_string(state.setup_token_path())
+        .unwrap()
+        .trim()
+        .to_owned();
+    let prep = body_json(app.oneshot(
+        Request::builder().method("POST").uri("/api/v1/auth/local/setup/prepare")
+            .header(header::ORIGIN, "https://mail.acme.test").header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"setupToken": tok, "email": "a@acme.test", "displayName": "A", "password": "StrongPassword!123"}).to_string())).unwrap(),
+    ).await.unwrap()).await;
+    assert!(
+        prep["data"]["otpauthUri"]
+            .as_str()
+            .unwrap()
+            .contains("issuer=Acme%20Mail")
+    );
+}
+
+fn manifest_fetch(
+    calls: Arc<AtomicUsize>,
+    version: &'static str,
+    notes: Option<&'static str>,
+    pub_date: Option<&'static str>,
+) -> Arc<mailx_server::updater::ManifestFetch> {
+    let notes = notes.map(str::to_owned);
+    let pub_date = pub_date.map(str::to_owned);
+    Arc::new(move |endpoint| {
+        let notes = notes.clone();
+        let pub_date = pub_date.clone();
+        calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            assert_eq!(endpoint, mailx_core::updater::GITHUB_MANIFEST_URL);
+            Some(mailx_core::updater::Manifest {
+                version: version.to_owned(),
+                notes,
+                pub_date,
+            })
+        })
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn updater_rpc_requires_a_session_and_reports_a_notify_only_snapshot() {
+    let harness = Harness::new();
+
+    for command in ["updater_get_state", "updater_check"] {
+        let anonymous = harness
+            .send(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/rpc/{command}"))
+                    .header(header::ORIGIN, PUBLIC_ORIGIN)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .expect("request builds"),
+            )
+            .await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED, "{command}");
+    }
+
+    let session = setup_admin(&harness).await;
+
+    let without_csrf = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/updater_get_state",
+            &session,
+            None,
+            json!({}),
+        ))
+        .await;
+    assert_eq!(without_csrf.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(&body_json(without_csrf).await), "csrf_invalid");
+
+    let state = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/updater_get_state",
+            &session,
+            Some(&session.csrf),
+            json!({}),
+        ))
+        .await;
+    assert_eq!(state.status(), StatusCode::OK);
+    let payload = body_json(state).await;
+    assert_eq!(payload["ok"], true);
+    assert_eq!(
+        payload["data"],
+        json!({ "canInstall": false, "installOnQuit": false, "phase": "idle" })
+    );
+
+    for command in [
+        "updater_download",
+        "updater_cancel",
+        "updater_restart",
+        "updater_acknowledge_installed",
+    ] {
+        let response = harness
+            .send(write(
+                "POST",
+                &format!("/api/v1/rpc/{command}"),
+                &session,
+                Some(&session.csrf),
+                json!({}),
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{command}");
+        let payload = body_json(response).await;
+        assert_eq!(payload["ok"], false, "{command}");
+        assert_eq!(error_code(&payload), "unsupported", "{command}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn updater_check_announces_a_newer_release_without_installing() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let updater = mailx_server::updater::Updater::with_fetcher(
+        true,
+        "0.9.7",
+        manifest_fetch(
+            Arc::clone(&calls),
+            "0.10.0",
+            Some("- Faster sync"),
+            Some("2026-01-01T00:00:00Z"),
+        ),
+        mailx_core::UpdateSource::Github,
+    );
+    let harness = Harness::with_updater(updater);
+    let session = setup_admin(&harness).await;
+
+    let response = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/updater_check",
+            &session,
+            Some(&session.csrf),
+            json!({}),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_json(response).await;
+    assert_eq!(payload["ok"], true);
+    assert_eq!(
+        payload["data"],
+        json!({
+            "canInstall": false,
+            "installOnQuit": false,
+            "phase": "available",
+            "version": "0.10.0",
+            "current": "0.9.7",
+            "notes": "- Faster sync",
+            "date": 1767225600i64,
+        })
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // The notice is global: a later read returns the same snapshot.
+    let state = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/updater_get_state",
+            &session,
+            Some(&session.csrf),
+            json!({}),
+        ))
+        .await;
+    assert_eq!(body_json(state).await["data"], payload["data"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn updater_check_stays_idle_when_update_checks_are_disabled() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let updater = mailx_server::updater::Updater::with_fetcher(
+        false,
+        "0.9.7",
+        manifest_fetch(Arc::clone(&calls), "0.10.0", None, None),
+        mailx_core::UpdateSource::Github,
+    );
+    let harness = Harness::with_updater(updater);
+    let session = setup_admin(&harness).await;
+
+    let response = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/updater_check",
+            &session,
+            Some(&session.csrf),
+            json!({}),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_json(response).await;
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["phase"], "idle");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn emails_download_attachment_streams_bytes_without_blocking_runtime_panic() {
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    let harness = Harness::new();
+    let session = setup_admin(&harness).await;
+    let runtime = harness
+        .state
+        .tenants
+        .get_or_open(&session.user_id)
+        .await
+        .expect("tenant opens");
+    let eml_dir = tempfile::tempdir().expect("temp eml dir");
+    let eml_path = eml_dir.path().join("sample.eml");
+    std::fs::write(
+        &eml_path,
+        format!(
+            "From: sender@example.test\r\n\
+             To: admin@example.test\r\n\
+             Subject: Streaming attachment\r\n\
+             Message-ID: <stream-att@example.test>\r\n\
+             MIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=mix\r\n\r\n\
+             --mix\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\n\
+             hello\r\n\
+             --mix\r\n\
+             Content-Type: image/png\r\n\
+             Content-Disposition: attachment; filename=\"pixel.png\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n\
+             {PNG_B64}\r\n\
+             --mix--\r\n"
+        ),
+    )
+    .expect("write eml");
+
+    let (email_id, attachment_id) = tokio::task::spawn_blocking(move || {
+        let folder = runtime
+            .core
+            .create_local_folder("Attachments", None)
+            .expect("local folder creates");
+        runtime
+            .core
+            .import_local_messages(&folder.id, &[eml_path])
+            .expect("eml imports");
+        let page = runtime
+            .core
+            .list_emails(&mailx_core::mail::EmailListQuery {
+                folder_id: Some(folder.id),
+                ..mailx_core::mail::EmailListQuery::default()
+            })
+            .expect("list emails");
+        let email_id = page.items[0].id.clone();
+        let detail = runtime.core.get_email(&email_id).expect("email detail");
+        let attachment_id = detail.attachments[0].id.clone();
+        (email_id, attachment_id)
+    })
+    .await
+    .expect("setup succeeds");
+
+    let response = harness
+        .send(get(
+            &format!("/api/v1/emails/{email_id}/attachments/{attachment_id}/download"),
+            Some(&session),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let disposition = response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        disposition.contains("pixel.png"),
+        "expected filename in Content-Disposition, got {disposition}"
+    );
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("streamed body collects")
+        .to_bytes();
+    assert!(body.starts_with(PNG_HEADER));
+    assert_eq!(body.len(), 69);
 }

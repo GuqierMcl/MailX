@@ -78,7 +78,7 @@ export function createMockConversations(deps: MockConversationsDeps) {
             { role: 'user', text: turn.user, at },
             {
               role: 'assistant', text: turn.text, tools: turn.tools ?? [], reasoning: turn.reasoning ?? [],
-              confirmations: turn.confirmations ?? [], state: 'completed', finishedReason: 'stop', error: null, at,
+              confirmations: turn.confirmations ?? [], state: 'completed', finishedReason: 'stop', error: null, compacted: false, at,
             },
           ]
         })
@@ -102,7 +102,7 @@ export function createMockConversations(deps: MockConversationsDeps) {
         id: crypto.randomUUID(), title: title(second), createdAt: ago(60 * 26), updatedAt: ago(60 * 26),
         turns: [
           { role: 'user', text: second, at: ago(60 * 26) },
-          { role: 'assistant', text: zh() ? '已经归档了 2 封推广邮件。' : 'Archived 2 promotional emails.', tools: [archived], reasoning: [], confirmations: [asked], state: 'completed', finishedReason: 'stop', error: null, at: ago(60 * 26) },
+          { role: 'assistant', text: zh() ? '已经归档了 2 封推广邮件。' : 'Archived 2 promotional emails.', tools: [archived], reasoning: [], confirmations: [asked], state: 'completed', finishedReason: 'stop', error: null, compacted: false, at: ago(60 * 26) },
         ],
       },
       {
@@ -117,7 +117,7 @@ export function createMockConversations(deps: MockConversationsDeps) {
               { text: zh() ? '用户想知道这周要处理什么。先搜一下未读和近期的邮件。' : 'The user wants to know what needs attention this week. Search unread and recent mail first.', durationMs: 4200, textOffset: 0, toolsBefore: 0 },
               { text: zh() ? '账单提醒有截止日期，放在最前面。' : 'The billing reminder has a deadline; put it first.', durationMs: 700, textOffset: 0, toolsBefore: 1 },
             ],
-            confirmations: [], state: 'completed', finishedReason: 'stop', error: null, at: ago(60 * 5),
+            confirmations: [], state: 'completed', finishedReason: 'stop', error: null, compacted: false, at: ago(60 * 5),
           },
         ],
       },
@@ -151,7 +151,7 @@ export function createMockConversations(deps: MockConversationsDeps) {
     const reply: ChatTurn = {
       role: 'assistant', text: snapshot.text, tools, reasoning, confirmations,
       state: snapshot.state === 'completed' ? 'completed' : snapshot.state === 'failed' ? 'failed' : 'canceled',
-      finishedReason: snapshot.finishedReason, error: snapshot.error, at,
+      finishedReason: snapshot.finishedReason, error: snapshot.error, compacted: snapshot.compacted, at,
     }
     seed()
     let conversation = store.find((item) => item.id === snapshot.conversationId)

@@ -13,7 +13,7 @@ You can connect AI during the last step of the welcome guide, or anytime later f
 2. For preset cloud providers, just paste your API key (local services need no key) and click **Connect**; expand the customization or advanced section if you need to change the name, base URL, protocol, or add custom HTTP headers.
 3. Pick your **Default model**. In the welcome guide or quick setup dialog you can review the disclosure and optionally enable AI translation in one step, or save first and approve consent when you first use AI. In Settings you can also click **Test** to send one short test message (no mail content is sent).
 
-In the provider list, click **Fetch models** (the refresh icon) anytime to fetch and cache the latest API models, or click **Models** to open the provider's model manager. There you can add custom models, customize display names, context windows, max output tokens, tool calling and reasoning support, and test individual models inline. The model picker opens immediately from cached and preset models without blocking on unresponsive APIs.
+In the provider list, click **Fetch models** (the refresh icon) anytime to fetch and cache the latest API models. Click **Models** to open the provider's model manager — or click the **Parameters** button right next to any selected model under **Models & reasoning** — to add custom models or customize display names, context windows, max output tokens, Temperature, Top P, tool calling, and reasoning support (including for manually typed model IDs), and test individual models inline. The model picker opens immediately from cached and preset models without blocking on unresponsive APIs.
 
 Under **Models & reasoning**, configure separate models and reasoning levels for **Assistant chat**, **Summaries & writing** (email summaries, Now overview, action items, and writing help), and **Translation**. When a model supports turning reasoning off, summaries/writing and translation request **Off** by default while chat follows the provider default. For custom models whose reasoning capabilities aren't advertised automatically, declare them under the provider's **Models** tab. Your provider can adjust the requested level.
 
@@ -26,10 +26,11 @@ Connect a local model service such as **Ollama** or **LM Studio**. No key is req
 With the assistant turned on, you can chat with it to find, organize or draft replies:
 
 - **Where to open it**: type directly in the box at the bottom of **Now**, or click the assistant button at the bottom right of any mail page (`Cmd/Ctrl + J`) to open the side panel.
-- **Quick suggested questions**: hover over the bottom-right assistant button to see three suggested questions tailored to what is on screen (your list, open email, selection or draft). Click one to ask right away — suggestions are built locally and send nothing until you click.
+- **Dynamic suggested questions & `@` mentions**: on **Now** or when hovering the bottom-right assistant button, MailX locally suggests questions tailored to your awaiting replies, upcoming events, unread mail, attachments, or current selection (nothing is sent until you click). Type `@` in the chat box to search and reference local contacts, cached emails, folders or tags inline (accounts excluded from AI are never suggested).
+- **On-demand daily briefing**: click **Expand daily briefing** under the summary line on **Now** to generate a 3–5 bullet briefing with clickable email references on demand (never runs until you click).
 - **What you can ask**: try "Which emails need a reply today?", "Turn these meeting emails into a to-do list", or "Draft a polite decline to Alex". Emails and drafts the assistant mentions appear as cards you can click to open.
 - **Edit and retry**: hover over any chat message to copy it, edit your own message in place, regenerate the last reply, or continue a reply that was stopped.
-- **History**: chats stay on your computer. Click the clock icon to revisit or continue past conversations, or turn off saving and clear history in Settings.
+- **History**: chats stay on your computer. Click the clock icon to revisit or continue past conversations, or turn off saving and clear history in Settings. When a chat grows long or searches many emails, the assistant automatically condenses earlier context so you can keep going smoothly.
 
 :::note[Safety boundaries]
 - Under **Settings → Integrations → AI → Assistant**, choose which mailboxes the assistant is allowed to read, and add custom instructions (such as how to address you) under **Chat & permissions**.

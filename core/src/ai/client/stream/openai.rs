@@ -212,16 +212,8 @@ impl OpenAiDecoder {
 }
 
 fn error_code(value: &Value) -> ErrorCode {
-    let kind = value
-        .get("error")
-        .and_then(|e| e.get("type").or_else(|| e.get("code")))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if kind.contains("rate_limit") {
-        ErrorCode::AiRateLimited
-    } else {
-        ErrorCode::AiUnavailable
-    }
+    crate::ai::client::classify_error_payload(None, value, true, false)
+        .unwrap_or(ErrorCode::AiUnavailable)
 }
 
 impl Decoder for OpenAiDecoder {

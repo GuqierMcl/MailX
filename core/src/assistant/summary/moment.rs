@@ -65,7 +65,7 @@ pub(super) fn weekday_name(weekday: Weekday) -> &'static str {
 
 /// Where the user is in their day, as far as the day starts tell.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Moment {
+pub(in crate::assistant) struct Moment {
     offset: FixedOffset,
     local: DateTime<FixedOffset>,
 }
@@ -76,7 +76,7 @@ impl Moment {
     ///
     /// The offset is the one at the start of today; on the day a clock change
     /// happens, the hours after it are off by that change.
-    pub(super) fn derive(last_day_start: &str, now: &str) -> Option<Self> {
+    pub(in crate::assistant) fn derive(last_day_start: &str, now: &str) -> Option<Self> {
         let start = DateTime::parse_from_rfc3339(last_day_start)
             .ok()?
             .with_timezone(&Utc);
@@ -127,7 +127,7 @@ impl Moment {
 
     /// For the facts. The hour only, not the minute: the line is cached by its
     /// facts, and a time that changed every minute would never hit.
-    pub(super) fn fact(&self) -> String {
+    pub(in crate::assistant) fn fact(&self) -> String {
         format!(
             "Local time: {} {}, around {:02}:00",
             weekday_name(self.weekday()),
@@ -139,7 +139,7 @@ impl Moment {
 
 /// How long ago, coarsely. Under ten minutes is "a few minutes"; then tens of
 /// minutes, hours and days. Coarse on purpose: see [`Moment::fact`].
-pub(super) fn ago(gap: Duration) -> String {
+pub(in crate::assistant) fn ago(gap: Duration) -> String {
     let minutes = gap.num_minutes().max(0);
     if minutes < 10 {
         return "a few minutes ago".into();
@@ -170,7 +170,7 @@ pub(super) fn ago(gap: Duration) -> String {
 
 /// The fact line for what today is: the name in English and, for the
 /// Chinese ones, as written in Chinese.
-pub(super) fn occasion_fact(occasion: Occasion) -> String {
+pub(in crate::assistant) fn occasion_fact(occasion: Occasion) -> String {
     use Occasion::*;
     let holiday = |english: &str, chinese: &str| format!("Today is {english} ({chinese})");
     let term =

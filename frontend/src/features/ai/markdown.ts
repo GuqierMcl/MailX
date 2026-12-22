@@ -7,6 +7,7 @@
  * throws: `closeOpenMarkdown` closes what the end of the text has left open before it is read.
  */
 import { Lexer, Tokenizer, type Links, type Token, type Tokens } from 'marked'
+import { cjkDel, cjkEmStrong } from '@/lib/cjk-markdown'
 
 export type Inline =
   | { type: 'text'; text: string }
@@ -94,10 +95,19 @@ const URL_STOP = /[。，、；：！？）】」』《》（【「『]/
 const URL_TRAILING = /[.,;:!?'"\])}]$/
 
 /**
- * GFM's bare-address rule, with one change: an address ends at CJK punctuation, so
- * `https://a.com/x。下一句` links `https://a.com/x` and keeps `。下一句` as text.
+ * GFM's inline rules with CJK adjustments: bare addresses stop at CJK punctuation so
+ * `https://a.com/x。下一句` links `https://a.com/x` and keeps `。下一句` as text, and
+ * emphasis / strikethrough delimiters follow CommonMark CJK-friendly flanking rules.
  */
 class ReplyTokenizer extends Tokenizer {
+  override emStrong(src: string, maskedSrc: string, prevChar = ''): Tokens.Em | Tokens.Strong | undefined {
+    return cjkEmStrong(this, src, maskedSrc, prevChar)
+  }
+
+  override del(src: string, maskedSrc: string, prevChar = ''): Tokens.Del | undefined {
+    return cjkDel(this, src, maskedSrc, prevChar)
+  }
+
   override url(src: string): Tokens.Link | undefined {
     const token = super.url(src)
     if (!token || token.href.startsWith('mailto:')) return token

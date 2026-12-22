@@ -1,8 +1,10 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { createMockOpenPgp } from './mock-openpgp'
+import { matchNameRange } from './pinyin-match'
 import type {
   AiCatalogProvider,
   AiConnectionState,
+  AiContactSignatureResult,
   AiModel,
   AiState,
   EmailListQuery,
@@ -36,8 +38,17 @@ import type {
   Contact,
   ContactAggregation,
   ContactGroup,
+  ContactInteractionStats,
   ContactSenderPreview,
   ContactSuggestion,
+  CorrespondentAttachment,
+  CorrespondentAttachmentsPage,
+  CsvExportResult,
+  CsvImportResult,
+  EmailContextSnapshot,
+  ExtractedContactProfile,
+  MergeContactsInput,
+  OrganizationPeer,
   SavedContactAggregation,
   UpsertContactGroupInput,
   UpsertContactInput,
@@ -271,7 +282,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           appearance: {
             ...DEFAULT_APPEARANCE,
@@ -533,6 +544,94 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     }
   }
   const templateFiles = (draft: Draft) => draft.attachments.filter((item) => item.fromTemplate && !item.inline).length
+  const activeTemplateRecipients = (draft: Pick<Draft, 'to' | 'cc' | 'bcc' | 'templateRecipients'>) => {
+    const owned = draft.templateRecipients
+    if (!owned) return 0
+    const countRow = (entries: readonly MailAddress[], list: readonly string[]) =>
+      list.filter((addr) => entries.some((entry) => entry.address.trim().toLowerCase() === addr)).length
+    return countRow(draft.to, owned.to) + countRow(draft.cc, owned.cc) + countRow(draft.bcc, owned.bcc)
+  }
+  const hasUserRecipients = (draft: Pick<Draft, 'to' | 'cc' | 'bcc' | 'templateRecipients'>) => {
+    const owned = draft.templateRecipients ?? { to: [], cc: [], bcc: [] }
+    const hasOther = (entries: readonly MailAddress[], list: readonly string[]) =>
+      entries.some((entry) => !list.includes(entry.address.trim().toLowerCase()))
+    return hasOther(draft.to, owned.to) || hasOther(draft.cc, owned.cc) || hasOther(draft.bcc, owned.bcc)
+  }
+  const pruneTemplateRecipients = (draft: Pick<Draft, 'to' | 'cc' | 'bcc' | 'templateRecipients'>) => {
+    const owned = draft.templateRecipients
+    if (!owned) return undefined
+    const keep = (saved: readonly string[], current: readonly MailAddress[]) =>
+      saved.filter((addr) => current.some((entry) => entry.address.trim().toLowerCase() === addr))
+    const next = { to: keep(owned.to, draft.to), cc: keep(owned.cc, draft.cc), bcc: keep(owned.bcc, draft.bcc) }
+    return next.to.length + next.cc.length + next.bcc.length > 0 ? next : undefined
+  }
+  const cleanTemplateRecipients = (to: readonly MailAddress[] = [], cc: readonly MailAddress[] = [], bcc: readonly MailAddress[] = []) => {
+    const seen = new Set<string>()
+    const cleanRow = (entries: readonly MailAddress[], field: string) => entries.flatMap((entry) => {
+      const address = entry.address.trim()
+      if (!isValidAddress(address)) throw new MailxClientError({ code: 'validation', message: '收件人地址无效。', field })
+      const key = address.toLowerCase()
+      if (seen.has(key)) return []
+      seen.add(key)
+      const name = entry.name?.trim() || null
+      return [{ name, address }]
+    })
+    const cleaned = { to: cleanRow(to, 'template.to'), cc: cleanRow(cc, 'template.cc'), bcc: cleanRow(bcc, 'template.bcc') }
+    if (cleaned.to.length + cleaned.cc.length + cleaned.bcc.length > 100) {
+      throw new MailxClientError({ code: 'validation', message: '收件人数量超过上限。', field: 'template.recipients' })
+    }
+    return cleaned
+  }
+  const mergeTemplateRecipients = (
+    kind: DraftKind,
+    initialTo: readonly MailAddress[],
+    initialCc: readonly MailAddress[],
+    initialBcc: readonly MailAddress[],
+    prev: Draft['templateRecipients'],
+    template: Template | null,
+    own: readonly string[] = [],
+  ) => {
+    const owned = prev ?? { to: [], cc: [], bcc: [] }
+    const strip = (entries: readonly MailAddress[], list: readonly string[]) =>
+      entries.filter((entry) => !list.includes(entry.address.trim().toLowerCase()))
+    const to = strip(initialTo, owned.to)
+    const cc = strip(initialCc, owned.cc)
+    const bcc = strip(initialBcc, owned.bcc)
+    const seen = new Set([...to, ...cc, ...bcc].map((entry) => entry.address.trim().toLowerCase()))
+    const added = { to: [] as string[], cc: [] as string[], bcc: [] as string[] }
+    if (template) {
+      const skipOwn = kind !== 'new'
+      const append = (into: MailAddress[], record: string[], source: readonly MailAddress[]) => {
+        for (const entry of source) {
+          if (to.length + cc.length + bcc.length >= 100) break
+          const address = entry.address.trim()
+          if (!isValidAddress(address)) continue
+          if (skipOwn && own.some((addr) => sameAddress(addr, address) || sameAddress(addr, withoutSenderTag(address)))) continue
+          const key = address.toLowerCase()
+          if (seen.has(key)) continue
+          seen.add(key)
+          into.push({ name: entry.name?.trim() || null, address })
+          record.push(key)
+        }
+      }
+      append(to, added.to, template.to)
+      append(cc, added.cc, template.cc)
+      append(bcc, added.bcc, template.bcc)
+    }
+    return {
+      to,
+      cc,
+      bcc,
+      templateRecipients: added.to.length + added.cc.length + added.bcc.length > 0 ? added : undefined,
+    }
+  }
+  const placeTemplateRecipients = (draft: Draft, template: Template | null, own: readonly string[] = []) => {
+    const merged = mergeTemplateRecipients(draft.kind, draft.to, draft.cc, draft.bcc, draft.templateRecipients, template, own)
+    draft.to = merged.to
+    draft.cc = merged.cc
+    draft.bcc = merged.bcc
+    draft.templateRecipients = merged.templateRecipients
+  }
   /** Copies a template's files into a draft, replacing the files the previous template brought. */
   const placeTemplateFiles = (draft: Draft, template: Template | null) => {
     draft.attachments = [
@@ -862,10 +961,29 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
 
   // A simulated send: never contacts anything. The item moves queued -> sending -> accepted on timers.
   outbox.onAccepted = (item) => {
-    if (item.draftId && drafts.delete(item.draftId)) {
-      outbox.dropDead(item.draftId)
-      lockedDrafts.delete(item.draftId)
-      announceDraft({ draftId: item.draftId, accountId: item.accountId, change: 'deleted' })
+    if (item.draftId) {
+      const draft = drafts.get(item.draftId)
+      if (draft?.sourceEmailId && (draft.kind === 'reply' || draft.kind === 'replyAll' || draft.kind === 'forward')) {
+        const source = emails.find((row) => row.summary.id === draft.sourceEmailId)
+        if (source) {
+          if (draft.kind === 'forward') source.summary.isForwarded = true
+          else source.summary.isReplied = true
+          const event: MailStateChanged = {
+            kind: 'flags',
+            source: 'user',
+            accountIds: [source.summary.accountId],
+            emailIds: [source.summary.id],
+            changedCount: 1,
+            undoToken: null,
+          }
+          for (const listener of mailStateListeners) listener(structuredClone(event))
+        }
+      }
+      if (drafts.delete(item.draftId)) {
+        outbox.dropDead(item.draftId)
+        lockedDrafts.delete(item.draftId)
+        announceDraft({ draftId: item.draftId, accountId: item.accountId, change: 'deleted' })
+      }
     }
   }
   const unlock = (item: OutboxItem) => {
@@ -2151,6 +2269,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       })),
     onSyncState: () => () => undefined,
     onResync: () => () => undefined,
+    // The mock has no mail connections to open ahead of time.
+    async warmBodySession() {},
     async requestPreviews(emailIds) {
       const wanted = emails.filter((email) => emailIds.includes(email.summary.id) && email.summary.previewState === 'missing')
       if (!wanted.length) return
@@ -2189,8 +2309,21 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // Group rows stand for several messages and cannot be selected.
       const { individual: items } = matchingEmails(query)
       return {
-        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil, tagIds }) =>
-          ({ id, accountId, folderId, isRead, isStarred, archived, localOnly, ...(snoozedUntil ? { snoozed: true } : {}), ...(tagIds?.length ? { tagIds } : {}) })),
+        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil, tagIds, from }) => {
+          const senderAddress = !localOnly ? from.address.trim() : ''
+          return {
+            id,
+            accountId,
+            folderId,
+            isRead,
+            isStarred,
+            archived,
+            localOnly,
+            ...(snoozedUntil ? { snoozed: true } : {}),
+            ...(tagIds?.length ? { tagIds } : {}),
+            ...(senderAddress ? { senderAddress } : {}),
+          }
+        }),
         truncated: items.length > 500,
       }
     },
@@ -2539,7 +2672,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       const q = options?.query?.trim().toLowerCase() ?? ''
       return [...byAddr.entries()]
-        .filter(([addr, info]) => !q || addr.includes(q) || (info.name?.toLowerCase().includes(q) ?? false))
+        .filter(([addr, info]) => !q || contactMatches(q, addr, info.name))
         .map(([address, info]) => ({
           address,
           name: info.name,
@@ -2608,6 +2741,255 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
       return { status: 'saved' as const, count: list.length }
     },
+    async mergeContacts(request: MergeContactsInput): Promise<Contact> {
+      const target = savedContacts.get(request.targetId)
+      if (!target) throw new MailxClientError({ code: 'notFound', message: '找不到该联系人。', field: null })
+      const allEmails = [...target.emails]
+      const groupSet = new Set(target.groupIds)
+      for (const sid of request.sourceIds) {
+        const src = savedContacts.get(sid)
+        if (!src) continue
+        for (const e of src.emails) {
+          if (!allEmails.some((x) => x.address === e.address)) allEmails.push({ ...e, isPrimary: false })
+        }
+        for (const gid of src.groupIds) groupSet.add(gid)
+        savedContacts.delete(sid)
+        for (const group of savedContactGroups.values()) {
+          group.memberContactIds = group.memberContactIds.filter((id) => id !== sid)
+        }
+      }
+      const primaryAddr = request.primaryAddress?.trim().toLowerCase()
+      const mergedEmails = allEmails.map((e, i) => ({
+        ...e,
+        isPrimary: primaryAddr ? e.address === primaryAddr : i === 0,
+      }))
+      const updated: Contact = {
+        ...target,
+        displayName: request.displayName.trim() || target.displayName,
+        emails: mergedEmails,
+        company: request.company ?? '',
+        title: request.title ?? '',
+        phone: request.phone ?? '',
+        notes: request.notes ?? '',
+        isStarred: request.isStarred ?? false,
+        groupIds: [...groupSet],
+        updatedAt: new Date().toISOString(),
+      }
+      savedContacts.set(updated.id, updated)
+      for (const gid of updated.groupIds) {
+        const group = savedContactGroups.get(gid)
+        if (group && !group.memberContactIds.includes(updated.id)) {
+          group.memberContactIds = [...group.memberContactIds, updated.id]
+        }
+      }
+      return updated
+    },
+    async importContactsCsv(csvText: string): Promise<CsvImportResult> {
+      const lines = csvText.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim().length > 0)
+      if (lines.length <= 1) return { imported: 0, updated: 0, skipped: 0 }
+      let imported = 0
+      let updated = 0
+      let skipped = 0
+      for (const line of lines.slice(1)) {
+        const cols = line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''))
+        const email = cols.find((c) => c.includes('@'))?.toLowerCase()
+        if (!email) {
+          skipped += 1
+          continue
+        }
+        const existing = [...savedContacts.values()].find((c) => c.emails.some((e) => e.address === email))
+        if (existing) {
+          updated += 1
+        } else {
+          await this.upsertContact({
+            displayName: cols[0] && !cols[0].includes('@') ? cols[0] : email.split('@')[0],
+            emails: [{ address: email, label: '', isPrimary: true }],
+            company: cols[3] ?? '',
+            title: cols[4] ?? '',
+            phone: cols[5] ?? '',
+            notes: '',
+            isStarred: false,
+            groupIds: [],
+          })
+          imported += 1
+        }
+      }
+      return { imported, updated, skipped }
+    },
+    async exportContactsCsv(contactIds?: string[]): Promise<CsvExportResult> {
+      const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
+      const rows = list.map((c) => {
+        const primary = c.emails.find((e) => e.isPrimary) ?? c.emails[0]
+        const extra = c.emails.filter((e) => e.address !== primary?.address).map((e) => e.address).join('; ')
+        return [c.displayName, primary?.address ?? '', extra, c.company, c.title, c.phone, '', c.isStarred ? 'true' : '', c.notes]
+          .map((v) => (/[,"\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v))
+          .join(',')
+      })
+      const csvText = `\uFEFFName,Primary Email,Additional Emails,Company,Title,Phone,Groups,Starred,Notes\r\n${rows.join('\r\n')}${rows.length ? '\r\n' : ''}`
+      return { csvText, count: list.length }
+    },
+    async saveContactsCsvFile(contactIds?: string[]) {
+      const list = [...savedContacts.values()].filter((c) => !contactIds || contactIds.includes(c.id))
+      return { status: 'saved' as const, count: list.length }
+    },
+    async listContactStats(accountIds?: string[] | null): Promise<ContactInteractionStats[]> {
+      const scope = accountIds ? new Set(accountIds) : null
+      const map = new Map<string, ContactInteractionStats>()
+      const own = new Set([...accounts.values()].map((a) => a.emailAddress.toLowerCase()))
+      for (const email of emails) {
+        if (scope && !scope.has(email.summary.accountId)) continue
+        const fromAddr = email.summary.from.address.toLowerCase()
+        const isOut = own.has(fromAddr)
+        const targets = isOut ? [...email.to, ...email.cc].map((a) => a.address.toLowerCase()) : [fromAddr]
+        for (const addr of new Set(targets)) {
+          if (!addr || own.has(addr)) continue
+          const cur = map.get(addr) ?? { address: addr, sentCount: 0, receivedCount: 0, lastInteractionAt: '' }
+          if (isOut) cur.sentCount += 1
+          else cur.receivedCount += 1
+          if (email.summary.receivedAt > cur.lastInteractionAt) cur.lastInteractionAt = email.summary.receivedAt
+          map.set(addr, cur)
+        }
+      }
+      return [...map.values()]
+    },
+    async listCorrespondentAttachments(options): Promise<CorrespondentAttachmentsPage> {
+      const wanted = new Set(options.addresses.map((a) => a.trim().toLowerCase()))
+      const scope = options.accountIds ? new Set(options.accountIds) : null
+      const own = new Set([...accounts.values()].map((a) => a.emailAddress.toLowerCase()))
+      const items: CorrespondentAttachment[] = []
+      const limit = options.limit ?? 40
+      for (const email of emails) {
+        if (scope && !scope.has(email.summary.accountId)) continue
+        const participants = [email.summary.from, ...email.to, ...email.cc].map((a) => a.address.toLowerCase())
+        if (!participants.some((addr) => wanted.has(addr))) continue
+        const isOutbound = own.has(email.summary.from.address.toLowerCase())
+        for (const att of email.attachments) {
+          if (att.isInline) continue
+          items.push({
+            emailId: email.summary.id,
+            accountId: email.summary.accountId,
+            attachment: att,
+            subject: email.summary.subject,
+            from: email.summary.from,
+            receivedAt: email.summary.receivedAt,
+            isOutbound,
+          })
+          if (items.length >= limit) break
+        }
+        if (items.length >= limit) break
+      }
+      return { items, uncachedMessageCount: 0 }
+    },
+    async listOrganizationPeers(options): Promise<OrganizationPeer[]> {
+      const excludeAddrs = new Set(options.addresses.map((a) => a.trim().toLowerCase()))
+      const publicDomains = new Set(['gmail.com', 'outlook.com', 'qq.com', '163.com', '126.com', 'icloud.com', 'yahoo.com', 'example.com'])
+      const domains = new Set(
+        options.addresses
+          .map((a) => a.split('@')[1]?.toLowerCase() ?? '')
+          .filter((d) => d && !publicDomains.has(d)),
+      )
+      const companyKey = options.company?.trim().toLowerCase() || ''
+      const peers: OrganizationPeer[] = []
+      for (const c of savedContacts.values()) {
+        if (options.excludeContactId && c.id === options.excludeContactId) continue
+        if (c.emails.some((e) => excludeAddrs.has(e.address))) continue
+        const sameCompany = Boolean(companyKey && c.company.trim().toLowerCase() === companyKey)
+        const sameDomain = c.emails.some((e) => domains.has(e.address.split('@')[1]?.toLowerCase() ?? ''))
+        if (!sameCompany && !sameDomain) continue
+        const primary = c.emails.find((e) => e.isPrimary) ?? c.emails[0]
+        if (!primary) continue
+        peers.push({
+          contactId: c.id,
+          displayName: c.displayName,
+          address: primary.address,
+          company: c.company,
+          title: c.title,
+          isSaved: true,
+        })
+      }
+      return peers.slice(0, options.limit ?? 8)
+    },
+    async getEmailContext(options): Promise<EmailContextSnapshot> {
+      const anchor = emails.find((e) => e.summary.id === options.emailId)
+      if (!anchor) throw new MailxClientError({ code: 'notFound', message: '找不到该邮件。', field: null })
+      const own = new Set([...accounts.values()].map((a) => a.emailAddress.toLowerCase()))
+      const raw: { addr: MailAddress; role: 'from' | 'to' | 'cc' }[] = [
+        { addr: anchor.summary.from, role: 'from' },
+        ...anchor.to.map((addr) => ({ addr, role: 'to' as const })),
+        ...anchor.cc.map((addr) => ({ addr, role: 'cc' as const })),
+      ]
+      const participants: EmailContextSnapshot['participants'] = []
+      const seenKey = new Set<string>()
+      for (const { addr, role } of raw) {
+        const norm = addr.address.trim().toLowerCase()
+        const saved = [...savedContacts.values()].find((c) => c.emails.some((e) => e.address === norm))
+        const key = saved ? `contact:${saved.id}` : `addr:${norm}`
+        if (seenKey.has(key)) continue
+        seenKey.add(key)
+        participants.push({
+          key,
+          contactId: saved?.id ?? null,
+          displayName: saved?.displayName ?? (addr.name?.trim() || norm),
+          primaryAddress: saved ? (saved.emails.find((e) => e.isPrimary) ?? saved.emails[0])?.address ?? norm : norm,
+          addresses: saved ? saved.emails.map((e) => e.address) : [norm],
+          role,
+          isSelf: own.has(norm),
+          isStarred: saved?.isStarred ?? false,
+          isPriority: senderRules.get(norm)?.isPriority ?? false,
+          company: saved?.company ?? '',
+          title: saved?.title ?? '',
+          notes: saved?.notes ?? '',
+        })
+      }
+      const reqFocus = options.focusAddress?.trim().toLowerCase()
+      const focus = (reqFocus ? participants.find((p) => p.addresses.includes(reqFocus)) : null)
+        ?? participants.find((p) => !p.isSelf)
+        ?? participants[0]
+      const focusSet = new Set(focus?.addresses ?? [])
+      const fromCorrespondent: EmailSummary[] = []
+      const toCorrespondent: EmailSummary[] = []
+      const coRecipientEmails: EmailSummary[] = []
+      const nonSelfGroups = participants.filter((p) => !p.isSelf)
+      for (const email of emails) {
+        if (email.summary.id === anchor.summary.id) continue
+        const fromLower = email.summary.from.address.toLowerCase()
+        const recips = [...email.to, ...email.cc].map((a) => a.address.toLowerCase())
+        if (focusSet.has(fromLower)) {
+          if (fromCorrespondent.length < 10) fromCorrespondent.push(email.summary)
+        } else if (recips.some((a) => focusSet.has(a))) {
+          if (toCorrespondent.length < 10) toCorrespondent.push(email.summary)
+        }
+        const allAddrs = new Set([fromLower, ...recips])
+        const hitCount = nonSelfGroups.filter((g) => g.addresses.some((a) => allAddrs.has(a))).length
+        if (hitCount >= 2 && coRecipientEmails.length < 10) coRecipientEmails.push(email.summary)
+      }
+      const sharedAttachments = focus
+        ? (await this.listCorrespondentAttachments({ addresses: focus.addresses, accountIds: options.accountIds, limit: 8 })).items
+        : []
+      const sameOrgPeers = focus
+        ? await this.listOrganizationPeers({ addresses: focus.addresses, company: focus.company || null, accountIds: options.accountIds, excludeContactId: focus.contactId, limit: 8 })
+        : []
+      return {
+        anchorEmailId: anchor.summary.id,
+        focusAddress: focus?.primaryAddress ?? null,
+        focusName: focus?.displayName ?? null,
+        participants,
+        coRecipientEmails,
+        fromCorrespondent,
+        toCorrespondent,
+        sharedAttachments,
+        sameOrgPeers,
+      }
+    },
+    async extractContactSignature(): Promise<ExtractedContactProfile> {
+      return { displayName: null, company: null, title: null, phone: null, sourceEmailId: null, sourceReceivedAt: null }
+    },
+    async extractContactSignatureAi(): Promise<AiContactSignatureResult> {
+      return {
+        needsConsent: false,
+        profile: { displayName: null, company: null, title: null, phone: null, sourceEmailId: null, sourceReceivedAt: null },
+      }
+    },
     async setContactAutoSavePreference(options) {
       return this.updateSettings({
         compose: {
@@ -2634,7 +3016,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (includeGroups) {
         for (const group of savedContactGroups.values()) {
           if (out.length >= cap) break
-          if (!group.memberContactIds.length || !group.name.toLowerCase().includes(q)) continue
+          const nameMatch = matchNameRange(group.name, q)
+          if (!group.memberContactIds.length || !nameMatch) continue
           const members: MailAddress[] = []
           for (const cid of group.memberContactIds) {
             const c = savedContacts.get(cid)
@@ -2642,18 +3025,25 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             if (c && primary) members.push({ name: c.displayName, address: primary.address })
           }
           if (members.length) {
-            out.push({ name: group.name, address: '', groupId: group.id, groupMembers: members, isSaved: true })
+            out.push({ name: group.name, nameMatch, address: '', groupId: group.id, groupMembers: members, isSaved: true })
           }
         }
       }
       for (const c of savedContacts.values()) {
         if (out.length >= cap) break
-        const nameHit = c.displayName.toLowerCase().includes(q) || c.company.toLowerCase().includes(q)
+        const nameMatch = matchNameRange(c.displayName, q)
+        const nameOrCompanyHit = nameMatch !== null || matchNameRange(c.company, q) !== null
         for (const e of c.emails) {
           if (out.length >= cap) break
-          if ((nameHit || e.address.includes(q)) && !seen.has(e.address)) {
+          if ((nameOrCompanyHit || e.address.includes(q)) && !seen.has(e.address)) {
             seen.add(e.address)
-            out.push({ name: c.displayName, address: e.address, contactId: c.id, isSaved: true })
+            out.push({
+              name: c.displayName,
+              ...(nameMatch ? { nameMatch } : {}),
+              address: e.address,
+              contactId: c.id,
+              isSaved: true,
+            })
           }
         }
       }
@@ -3235,6 +3625,17 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         for (const listener of mailStateListeners) listener(event)
       }
     },
+    async setReplyDismissed(emailIds) {
+      const event: MailStateChanged = {
+        accountIds: accounts.map((a) => a.id),
+        emailIds,
+        source: 'user',
+        kind: 'flags',
+        changedCount: emailIds.length,
+        undoToken: null,
+      }
+      for (const listener of mailStateListeners) listener(event)
+    },
     onSnoozeDue(listener) {
       snoozeDueListeners.add(listener)
       return () => { snoozeDueListeners.delete(listener) }
@@ -3562,17 +3963,22 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const hasBody = given.bodyText.trim() !== ''
       const senderAddress = draftSender(accountId, request.senderAddress)
       const template = startingTemplate(accountId, senderAddress, 'new', request.template, hasBody)
-      const values = variableValues(accountId, senderAddress, request.to, null)
+      const merged = mergeTemplateRecipients('new', request.to, request.cc, request.bcc, undefined, template)
+      const values = variableValues(accountId, senderAddress, merged.to, null)
       const unsigned = template ? mockDraftBody(`${mockFillVariables(template.bodyHtml, values)}${hasBody ? given.bodyHtml : ''}`) : given
       const subject = request.subject.trim() || !template ? request.subject : mockFillSubject(template.subject, values)
       const signature = startingSignature(accountId, senderAddress, request.signature)
       const body = signature ? mockDraftBody(replaceSignatureBlock(unsigned.bodyHtml, signature)) : unsigned
       const draft = newDraft({
-        accountId, senderAddress, kind: 'new', origin: 'user', sourceEmailId: null, to: request.to, cc: request.cc, bcc: request.bcc, subject, ...body, inReplyTo: null, references: null,
+        accountId, senderAddress, kind: 'new', origin: 'user', sourceEmailId: null,
+        to: merged.to, cc: merged.cc, bcc: merged.bcc, templateRecipients: merged.templateRecipients,
+        subject, ...body, inReplyTo: null, references: null,
         templateId: template?.id ?? null,
       }, signature)
       placeTemplateFiles(draft, template)
-      draft.untouchedFingerprint = hasBody || request.subject.trim() ? null : untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft))
+      draft.untouchedFingerprint = hasBody || request.subject.trim()
+        ? null
+        : untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft), activeTemplateRecipients(draft))
       draftsByMutation.set(request.clientMutationId, draft.id)
       return clone(draft)
     },
@@ -3620,25 +4026,29 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const to = editAsNew ? [...email.to] : reply ? others(email.replyTo.length ? email.replyTo : [email.summary.from]) : []
       if (reply && (request.kind === 'replyAll' || !to.length)) to.push(...others(email.to))
       const cc = editAsNew ? [...email.cc] : request.kind === 'replyAll' ? others(email.cc) : []
-      const values = variableValues(email.summary.accountId, senderAddress, to, email.summary.id)
+      const merged = mergeTemplateRecipients(request.kind, to, cc, [], undefined, template, excluded)
+      const values = variableValues(email.summary.accountId, senderAddress, merged.to, email.summary.id)
       const intro = template ? mockFillVariables(template.bodyHtml, values) : ''
       const body = mockDraftBody(editAsNew
         ? `${intro}${signature ? replaceSignatureBlock(quoted, signature) : quoted}`
         : (signature ? replaceSignatureBlock(intro, signature) : intro) + quoted)
       const draft = newDraft({
         accountId: email.summary.accountId, senderAddress, kind: request.kind, origin: 'user', sourceEmailId: email.summary.id,
-        to, cc, bcc: [],
+        to: merged.to, cc: merged.cc, bcc: merged.bcc, templateRecipients: merged.templateRecipients,
         subject, ...body, inReplyTo: null, references: null,
         templateId: template?.id ?? null,
       }, signature)
       placeTemplateFiles(draft, template)
-      draft.untouchedFingerprint = editAsNew ? null : untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft))
+      draft.untouchedFingerprint = editAsNew ? null : untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft), activeTemplateRecipients(draft))
       draftsByMutation.set(request.clientMutationId, draft.id)
       return clone(draft)
     },
     async listDrafts(accountId = null) {
       return [...drafts.values()].filter((d) => (!accountId || d.accountId === accountId) && !lockedDrafts.has(d.id))
-        .filter((d) => d.to.length + d.cc.length + d.bcc.length > 0 || d.attachments.some((a) => !a.inline && !a.fromTemplate) || ((d.subject.trim() !== '' || d.bodyText.trim() !== '' || templateFiles(d) > 0) && !(d.kind === 'new' && draftIsUntouched(d.subject, d.bodyHtml, d.untouchedFingerprint, templateFiles(d)))))
+        .filter((d) => hasUserRecipients(d)
+          || d.attachments.some((a) => !a.inline && !a.fromTemplate)
+          || ((d.to.length + d.cc.length + d.bcc.length > 0 || d.subject.trim() !== '' || d.bodyText.trim() !== '' || templateFiles(d) > 0)
+            && !(d.kind === 'new' && draftIsUntouched(d.subject, d.bodyHtml, d.untouchedFingerprint, templateFiles(d), activeTemplateRecipients(d)))))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)).map(summary)
     },
     async getDraft(id) { return clone(requireDraft(id)) },
@@ -3658,10 +4068,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         : requested !== undefined || nextAccount !== draft.accountId
           ? draftSender(nextAccount, requested)
           : draft.senderAddress
-      const untouchedBefore = draftIsUntouched(request.subject, request.bodyHtml, draft.untouchedFingerprint, templateFiles(draft))
+      const prunedRecipients = pruneTemplateRecipients({ to: request.to, cc: request.cc, bcc: request.bcc, templateRecipients: draft.templateRecipients })
+      const activeRecipCount = prunedRecipients ? prunedRecipients.to.length + prunedRecipients.cc.length + prunedRecipients.bcc.length : 0
+      const untouchedBefore = draftIsUntouched(request.subject, request.bodyHtml, draft.untouchedFingerprint, templateFiles(draft), activeRecipCount)
       const bodyHtml = mockFillVariables(request.bodyHtml, variableValues(nextAccount, senderAddress, request.to, draft.sourceEmailId))
-      Object.assign(draft, content, mockDraftBody(bodyHtml), { accountId: nextAccount, senderAddress, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
-      if (untouchedBefore && bodyHtml !== request.bodyHtml) draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft))
+      Object.assign(draft, content, mockDraftBody(bodyHtml), { accountId: nextAccount, senderAddress, templateRecipients: prunedRecipients, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
+      if (untouchedBefore && bodyHtml !== request.bodyHtml) draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft), activeRecipCount)
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'updated' })
       return clone(draft)
     },
@@ -3825,7 +4237,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // produce for that editor mode.
       const editorMode = request.editorMode ?? existing?.editorMode ?? 'visual'
       // A source signature is saved as a fragment; its tables and inline styles are its own profile.
-      const body = mockDraftBody(request.bodyHtml, { sourceSignature: editorMode === 'source' })
+      const body = mockDraftBody(request.bodyHtml, { sourceSignature: editorMode === 'source', allowTables: editorMode === 'source' })
       const images = [
         ...(existing?.images ?? []),
         ...(request.stagedImages ?? []).map((img) => ({
@@ -3925,10 +4337,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const images = [...(existing?.images ?? []), ...(request.stagedImages ?? []).map(({ id, fileName, mediaType, size, contentId }) => ({ id, fileName, mediaType, size, contentId }))]
         .filter((img) => body.bodyHtml.includes(`cid:${img.contentId}`))
       const subject = (request.subject ?? '').trim()
+      const recipients = cleanTemplateRecipients(request.to, request.cc, request.bcc)
       const kept = (existing?.attachments ?? []).filter((file) => !request.keptAttachments || request.keptAttachments.includes(file.id))
       const added = (request.stagedAttachments ?? []).map(({ id: fileId, fileName, mediaType, size }) => ({ id: fileId, fileName, mediaType, size }))
       templates.set(id, {
-        id, name, subject, bodyHtml: body.bodyHtml, bodyText: body.bodyText, images, attachments: [...kept, ...added],
+        id, name, subject, ...recipients, bodyHtml: body.bodyHtml, bodyText: body.bodyText, images, attachments: [...kept, ...added],
         variables: mockTemplateVariables(subject, body.bodyHtml), createdAt: existing?.createdAt ?? nowIso, updatedAt: nowIso,
       })
       emitTemplates()
@@ -3938,14 +4351,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const id = crypto.randomUUID()
       return [{ id, fileName: '周报模板.xlsx', mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 48_213, blobHash: id }]
     },
-    async saveTemplateFromDraft({ draftId, name, includeAttachments }) {
+    async saveTemplateFromDraft({ draftId, name, includeAttachments, includeRecipients }) {
       const draft = requireDraft(draftId)
       if (!name.trim()) throw new MailxClientError({ code: 'validation', message: '请输入模板名称。', field: 'template.name' })
       const id = crypto.randomUUID()
       const nowIso = new Date().toISOString()
       const body = mockDraftBody(mockToTemplate(mockUserRegion(draft.bodyHtml, draft.kind)))
+      const recipients = includeRecipients ? cleanTemplateRecipients(draft.to, draft.cc, draft.bcc) : { to: [], cc: [], bcc: [] }
       templates.set(id, {
-        id, name: name.trim(), subject: draft.kind === 'new' ? draft.subject.trim() : '', bodyHtml: body.bodyHtml, bodyText: body.bodyText, images: [],
+        id, name: name.trim(), subject: draft.kind === 'new' ? draft.subject.trim() : '', ...recipients, bodyHtml: body.bodyHtml, bodyText: body.bodyText, images: [],
         attachments: includeAttachments ? draft.attachments.filter((file) => !file.inline && file.origin !== 'forwarded').map(({ fileName, mediaType, size }) => ({ id: crypto.randomUUID(), fileName, mediaType, size })) : [],
         variables: mockTemplateVariables('', body.bodyHtml), createdAt: nowIso, updatedAt: nowIso,
       })
@@ -3990,7 +4404,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const draft = mutableDraft(draftId, expectedRevision)
       const template = templateId ? templates.get(templateId) ?? null : null
       if (templateId && !template) throw notFound()
-      const untouched = draftIsUntouched(draft.subject, draft.bodyHtml, draft.untouchedFingerprint, templateFiles(draft))
+      const untouched = draftIsUntouched(draft.subject, draft.bodyHtml, draft.untouchedFingerprint, templateFiles(draft), activeTemplateRecipients(draft))
+      const own = draft.kind === 'new'
+        ? []
+        : [
+          ...currentIdentities().filter((identity) => identity.accountId === draft.accountId && !identity.isWildcard).map((identity) => identity.address),
+          ...(draft.senderAddress ? [draft.senderAddress] : []),
+        ]
+      placeTemplateRecipients(draft, template, own)
       const values = variableValues(draft.accountId, draft.senderAddress, draft.to, draft.sourceEmailId)
       // An untouched draft's subject is still the one the app set (the fingerprint covers it), as in the core.
       if (draft.kind === 'new' && (!draft.subject.trim() || (untouched && draft.templateId))) {
@@ -4001,7 +4422,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       draft.bodyText = next.bodyText
       draft.templateId = template?.id ?? null
       placeTemplateFiles(draft, template)
-      draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft))
+      draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft), activeTemplateRecipients(draft))
       return touchDraft(draft)
     },
     async removeAttachment({ draftId, attachmentId, expectedRevision }) {
@@ -4518,7 +4939,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }
@@ -5465,19 +5886,13 @@ function mockActivity(
 }
 
 const NO_REPLY = ['noreply', 'no-reply', 'donotreply', 'do-not-reply', 'mailer-daemon', 'postmaster']
-const CJK = /[\u1100-\u11ff\u2e80-\u2fdf\u3040-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/u
 
 /** The core's matching for `contacts_suggest` (accounts/contacts.rs); `wanted` is lowercased. */
 function contactMatches(wanted: string, address: string, name: string | null): boolean {
   const domain = address.includes('@') ? address.slice(address.lastIndexOf('@') + 1) : null
   if (address.startsWith(wanted) || domain?.startsWith(wanted)) return true
   if (!name) return false
-  const lower = name.toLowerCase()
-  if (CJK.test(lower)) return lower.includes(wanted)
-  for (let at = lower.indexOf(wanted); at >= 0; at = lower.indexOf(wanted, at + 1)) {
-    if (at === 0 || /[\s._-]/u.test(lower[at - 1])) return true
-  }
-  return false
+  return matchNameRange(name, wanted) !== null
 }
 
 /**
@@ -5532,7 +5947,11 @@ function mockContactSuggestions(
       || y.last.localeCompare(x.last)
       || (a < b ? -1 : a > b ? 1 : 0))
     .slice(0, limit)
-    .map(([address, row]) => ({ name: row.name?.value ?? null, address }))
+    .map(([address, row]) => {
+      const name = row.name?.value ?? null
+      const nameMatch = name ? matchNameRange(name, wanted) : null
+      return { name, ...(nameMatch ? { nameMatch } : {}), address }
+    })
 }
 
 /** Browser preview only (`?seed=outbox`): one rich draft plus sends that end failed, unknown and retrying. */

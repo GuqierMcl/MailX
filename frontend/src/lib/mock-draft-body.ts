@@ -1,7 +1,11 @@
-import { isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign, parseMailIndent } from '@/features/composer/mail-body-format'
+import {
+  formatMailColwidth, isMailCellBg, isMailColor, isMailFont, isMailFontSize, isMailHighlight,
+  isMailTextAlign, MAIL_MAX_COLSPAN, MAIL_MAX_ROWSPAN, parseMailColwidth, parseMailIndent, parseMailSpan,
+} from '@/features/composer/mail-body-format'
 
 const BLOCKS = new Set(['P', 'H1', 'H2', 'H3'])
-const ALLOWED = new Set(['P', 'BR', 'HR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'DEL', 'CODE', 'PRE', 'A', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'SPAN', 'MARK', 'IMG'])
+const TABLE_TAGS = new Set(['TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'TD'])
+const ALLOWED = new Set(['P', 'BR', 'HR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'DEL', 'CODE', 'PRE', 'A', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'SPAN', 'MARK', 'IMG', ...TABLE_TAGS])
 const DROP_CONTENT = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'TEMPLATE', 'SVG', 'MATH', 'NOSCRIPT', 'HEAD', 'TITLE'])
 
 /**
@@ -118,7 +122,10 @@ function signatureBlockId(node: Element): string | null {
 }
 
 /** Browser-preview approximation only. Production HTML/text are owned by Rust. */
-export function mockDraftBody(html: string, { sourceSignature = false }: { sourceSignature?: boolean } = {}): { bodyHtml: string; bodyText: string } {
+export function mockDraftBody(
+  html: string,
+  { sourceSignature = false, allowTables = true }: { sourceSignature?: boolean; allowTables?: boolean } = {},
+): { bodyHtml: string; bodyText: string } {
   const template = document.createElement('template')
   template.innerHTML = html
 
@@ -134,6 +141,14 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
   }
   // A source signature is saved as a bare fragment: the whole body is its signature profile.
   if (sourceSignature) for (const element of Array.from(template.content.querySelectorAll('*'))) signatureScopes.add(element)
+
+  // Track non-source signature blocks before pre-order unwrapping removes anonymous `<div data-mailx-signature="">`.
+  const visualSignatureScopes = new Set<Element>()
+  for (const block of Array.from(template.content.querySelectorAll('div[data-mailx-signature]'))) {
+    if (signatureScopes.has(block)) continue
+    visualSignatureScopes.add(block)
+    for (const element of Array.from(block.querySelectorAll('*'))) visualSignatureScopes.add(element)
+  }
 
   for (const node of Array.from(template.content.querySelectorAll('*'))) {
     if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || DROP_CONTENT.has(node.tagName)) {
@@ -177,6 +192,13 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
     const keepsVariable = variable !== null && (recorded === null || value !== null)
     const fallback = keepsVariable ? node.getAttribute('data-fallback') : null
     const filled = node.tagName === 'SPAN' && node.hasAttribute('data-mailx-filled')
+    const inVisualSignature = !allowTables || visualSignatureScopes.has(node)
+    const isTableTag = TABLE_TAGS.has(node.tagName)
+    const isCell = node.tagName === 'TD' || node.tagName === 'TH'
+    const colspan = isCell ? parseMailSpan(node.getAttribute('colspan'), MAIL_MAX_COLSPAN) : 1
+    const rowspan = isCell ? parseMailSpan(node.getAttribute('rowspan'), MAIL_MAX_ROWSPAN) : 1
+    const cellBg = isCell ? node.getAttribute('data-bg') : null
+    const colwidth = isCell ? formatMailColwidth(parseMailColwidth(node.getAttribute('data-colwidth'), colspan)) : null
     for (const attribute of Array.from(node.attributes)) {
       node.removeAttribute(attribute.name)
     }
@@ -196,7 +218,13 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
     if (value !== null) node.setAttribute('data-mailx-value', value)
     if (fallback) node.setAttribute('data-fallback', fallback)
     if (filled) node.setAttribute('data-mailx-filled', '')
-    if ((!ALLOWED.has(node.tagName) && !signature) || (node.tagName === 'SPAN' && !isMailColor(color) && !isMailFont(font) && !isMailFontSize(size) && !keepsVariable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
+    if (!inVisualSignature && isCell) {
+      if (colspan > 1) node.setAttribute('colspan', String(colspan))
+      if (rowspan > 1) node.setAttribute('rowspan', String(rowspan))
+      if (colwidth) node.setAttribute('data-colwidth', colwidth)
+      if (isMailCellBg(cellBg)) node.setAttribute('data-bg', cellBg)
+    }
+    if ((isTableTag && inVisualSignature) || (!ALLOWED.has(node.tagName) && !signature) || (node.tagName === 'SPAN' && !isMailColor(color) && !isMailFont(font) && !isMailFontSize(size) && !keepsVariable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
       node.replaceWith(...node.childNodes)
     }
   }
@@ -219,8 +247,19 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
       return `${parent?.tagName === 'OL' ? `${number}. ` : '- '}${inside.replace(/\n$/, '')}\n`
     }
     // Tables read row by row: cells separated by a space, rows on their own lines.
-    if (node.tagName === 'TD' || node.tagName === 'TH') return inside.trim() ? `${inside.trim()} ` : ''
-    if (node.tagName === 'TR' || node.tagName === 'TABLE') return `${inside.trimEnd()}\n`
+    if (node.tagName === 'TD' || node.tagName === 'TH') {
+      const normalized = inside.replace(/\s+/g, ' ').trim()
+      return normalized ? `${normalized} ` : ''
+    }
+    if (node.tagName === 'TR') {
+      const trimmed = inside.trimEnd()
+      return trimmed ? `${trimmed}\n` : ''
+    }
+    if (node.tagName === 'TABLE') return inside ? `${inside.trimEnd()}\n` : ''
+    if (BLOCKS.has(node.tagName) && node.closest('td, th')) {
+      const trimmed = inside.trim()
+      return trimmed ? `${trimmed} ` : ''
+    }
     return inside + (BLOCKS.has(node.tagName) ? '\n' : '')
   }
   return { bodyHtml: template.innerHTML, bodyText: text(template.content).replace(/\n$/, '') }

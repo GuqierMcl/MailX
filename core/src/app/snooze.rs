@@ -369,4 +369,31 @@ impl MailxCore {
         );
         Ok(())
     }
+
+    /// Marks or clears local "Awaiting reply" dismissals for the given inbox emails.
+    pub fn set_email_reply_dismissed(
+        &self,
+        email_ids: &[String],
+        dismissed: bool,
+    ) -> Result<(), AppError> {
+        let mut seen = std::collections::HashSet::with_capacity(email_ids.len());
+        let unique: Vec<String> = email_ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .cloned()
+            .collect();
+        if unique.is_empty() || unique.len() > crate::mail::MAX_SELECTION as usize {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        let mut service = self.accounts()?;
+        let affected = service.set_reply_dismissed(&unique, dismissed)?;
+        drop(service);
+        self.emit_mail_state(
+            affected,
+            MailChangeSource::User,
+            MailStateChangeKind::Flags,
+            None,
+        );
+        Ok(())
+    }
 }

@@ -15,6 +15,7 @@ import type {
   Account,
   AccountSyncState,
   EmailPage,
+  FolderRole,
   SettingsPatch,
   SettingsSnapshot,
 } from "@mailx/generated/accounts";
@@ -32,13 +33,27 @@ export type MailboxScope =
   | { kind: "unifiedInbox" }
   | { kind: "starred" }
   | { kind: "archived"; accountId?: string }
-  | { kind: "folder"; accountId: string; folderId: string; folderName: string };
+  | { kind: "drafts"; accountId?: string }
+  | { kind: "outbox" }
+  | {
+      kind: "folder";
+      accountId: string;
+      folderId: string;
+      folderName: string;
+      folderRole?: FolderRole;
+    };
 
 export interface UndoToastState {
   id: string;
   message: string;
   undoLabel?: string;
   onUndo?: () => Promise<void>;
+}
+
+export interface ShowToastOptions {
+  undoLabel?: string;
+  onUndo?: () => Promise<void>;
+  durationMs?: number;
 }
 
 interface MailxAppContextValue {
@@ -54,11 +69,8 @@ interface MailxAppContextValue {
   scope: MailboxScope;
   setScope: (scope: MailboxScope) => void;
   undoToast: UndoToastState | null;
-  showToast: (
-    message: string,
-    options?: { undoLabel?: string; onUndo?: () => Promise<void> },
-  ) => void;
-  dismissToast: () => void;
+  showToast: (message: string, options?: ShowToastOptions) => void;
+  dismissToast: (expectedId?: string) => void;
 }
 
 const MailxAppContext = createContext<MailxAppContextValue | null>(null);
@@ -78,19 +90,22 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
   const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const dismissToast = useCallback(() => {
-    if (toastTimerRef.current) {
-      clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
-    }
-    setUndoToast(null);
+  const dismissToast = useCallback((expectedId?: string) => {
+    setUndoToast((prev) => {
+      if (!prev) return null;
+      if (expectedId && prev.id !== expectedId) {
+        return prev;
+      }
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      return null;
+    });
   }, []);
 
   const showToast = useCallback(
-    (
-      message: string,
-      options?: { undoLabel?: string; onUndo?: () => Promise<void> },
-    ) => {
+    (message: string, options?: ShowToastOptions) => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
@@ -101,10 +116,11 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
         undoLabel: options?.undoLabel,
         onUndo: options?.onUndo,
       });
+      const durationMs = Math.max(options?.durationMs ?? 5000, 1500);
       toastTimerRef.current = setTimeout(() => {
         setUndoToast((prev) => (prev?.id === id ? null : prev));
         toastTimerRef.current = null;
-      }, 5000);
+      }, durationMs);
     },
     [],
   );
@@ -185,7 +201,10 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
     const unsubscribe = mobileClient.subscribeEvents((event: CoreEventPayload) => {
       switch (event.type) {
         case "sync": {
-          const state = (event as { state?: AccountSyncState }).state;
+          const state =
+            (event as { data?: AccountSyncState; state?: AccountSyncState })
+              .data ??
+            (event as { state?: AccountSyncState }).state;
           if (state?.accountId) {
             setSyncStateMap((prev) => ({
               ...prev,
@@ -199,9 +218,11 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "previews": {
-          const items = (
-            event as { items?: { emailId: string; preview: string }[] }
-          ).items;
+          const previewPayload = event as {
+            data?: { items?: { emailId: string; preview: string }[] };
+            items?: { emailId: string; preview: string }[];
+          };
+          const items = previewPayload.data?.items ?? previewPayload.items;
           if (items && items.length > 0) {
             const byId = new Map(items.map((item) => [item.emailId, item.preview]));
             queryClient.setQueriesData<{ pages: EmailPage[]; pageParams: unknown[] }>(
@@ -231,7 +252,21 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "mailStateChanged":
-        case "newMail": {
+        case "newMail":
+        case "deletions":
+        case "moves":
+        case "sentCopies": {
+          void queryClient.invalidateQueries({ queryKey: ["emails"] });
+          void queryClient.invalidateQueries({ queryKey: ["folders"] });
+          break;
+        }
+        case "draftChanged": {
+          void queryClient.invalidateQueries({ queryKey: ["drafts"] });
+          break;
+        }
+        case "outbox": {
+          void queryClient.invalidateQueries({ queryKey: ["outbox"] });
+          void queryClient.invalidateQueries({ queryKey: ["drafts"] });
           void queryClient.invalidateQueries({ queryKey: ["emails"] });
           void queryClient.invalidateQueries({ queryKey: ["folders"] });
           break;
@@ -240,6 +275,8 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           void queryClient.invalidateQueries({ queryKey: ["accounts"] });
           void queryClient.invalidateQueries({ queryKey: ["folders"] });
           void queryClient.invalidateQueries({ queryKey: ["emails"] });
+          void queryClient.invalidateQueries({ queryKey: ["drafts"] });
+          void queryClient.invalidateQueries({ queryKey: ["outbox"] });
           setScope({ kind: "unifiedInbox" });
           break;
         }

@@ -11,6 +11,13 @@ const WRAPPER_END = /\s*<\/(draft|text|original_email|instruction)>\s*$/i
 
 /** A line that opens an ordered or bullet list item in Markdown. */
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/
+/** A GFM Markdown table delimiter row (e.g. `| --- | :---: | ---: |`, `| - | - |`, or `- | -`). */
+const TABLE_DELIMITER = /^\s*(?:\|(?:\s*:?-+:?\s*\|)+|\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?)\s*$/
+/** A GFM pipe-table row (contains at least one unescaped pipe). */
+function looksLikeTableRow(line: string): boolean {
+  const trimmed = line.trim()
+  return /(^|[^\\])\|/.test(trimmed)
+}
 
 /** The answer without the section tags a model copied from its input. */
 export function withoutWrapperTags(text: string): string {
@@ -64,14 +71,16 @@ function splitOutsideFences(markdown: string): string[] {
 /**
  * One line break where the answer meant a new paragraph. Models often separate paragraphs with a
  * single newline; Markdown reads that as a soft break inside one paragraph, so a taken draft lost the
- * spacing the preview showed. Lists, quotes and fenced code blocks keep their own lines together.
+ * spacing the preview showed. Lists, quotes, GFM tables and fenced code blocks keep their own lines together.
  */
 export function normalizeParagraphs(markdown: string): string {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
   const out: string[] = []
   let inList = false
+  let inTable = false
   let fence: { char: string; len: number } | null = null
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
     if (fence) {
       out.push(line)
       if (isFenceClose(line, fence)) fence = null
@@ -84,9 +93,22 @@ export function normalizeParagraphs(markdown: string): string {
       out.push(line)
       fence = opened
       inList = false
+      inTable = false
       continue
     }
-    if (!line.trim()) { out.push(''); inList = false; continue }
+    if (!line.trim()) { out.push(''); inList = false; inTable = false; continue }
+    const nextLine = lines[i + 1]
+    const startsTable = !inTable && looksLikeTableRow(line) && nextLine !== undefined && TABLE_DELIMITER.test(nextLine)
+    const continuesTable = inTable && (TABLE_DELIMITER.test(line) || looksLikeTableRow(line))
+    if (startsTable || continuesTable) {
+      const previous = out[out.length - 1]
+      if (startsTable && previous !== undefined && previous !== '') out.push('')
+      out.push(line)
+      inTable = true
+      inList = false
+      continue
+    }
+    inTable = false
     const listItem = LIST_ITEM.test(line)
     const indented = /^\s{2,}/.test(line)
     const continuation: boolean = inList && indented
@@ -214,6 +236,12 @@ function htmlText(html: string): string {
     for (const child of Array.from(node.childNodes)) {
       if (child instanceof HTMLElement && child.tagName === 'HR') {
         lines.push('---')
+      } else if (child instanceof HTMLElement && child.tagName === 'TR') {
+        const cells = Array.from(child.children)
+          .filter((el) => el.tagName === 'TD' || el.tagName === 'TH')
+          .map((cell) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+        if (cells.length > 0) lines.push(cells.join(' '))
       } else if (child instanceof HTMLElement && ['P', 'LI', 'H1', 'H2', 'H3', 'PRE'].includes(child.tagName)) {
         const text = child.textContent ?? ''
         // A list item's own paragraph is read once.
@@ -237,6 +265,7 @@ export function emptyBlock(doc: ProseMirrorNode, position: number): DocRange | n
   const resolved = doc.resolve(Math.min(position, doc.content.size))
   if (resolved.depth < 1) return null
   const block = resolved.node(1)
+  if (block.type.name !== 'paragraph') return null
   return block.textContent.trim() || block.childCount > 1 ? null : { from: resolved.before(1), to: resolved.after(1) }
 }
 

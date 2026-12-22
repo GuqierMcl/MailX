@@ -23,6 +23,7 @@ import type { RespondKind } from './email-menu-actions'
 import { distinctReplyTo, formatFullTime, formatListTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
 import { ReceivedAs } from './received-as'
+import { ResponseMarker } from './response-marker'
 import { SenderAvatar } from './sender-avatar'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { ReaderTagChips } from './tag-badge'
@@ -137,6 +138,8 @@ export function MessageCardHeader({
   attachmentsOverride,
   saveOneAttachment,
   hideAttachmentButton = false,
+  compactResponse = false,
+  onViewConversation,
   trailingActions,
 }: {
   summary: EmailSummary
@@ -161,6 +164,8 @@ export function MessageCardHeader({
   attachmentsOverride?: AttachmentSummary[]
   saveOneAttachment?: SaveOneAttachment
   hideAttachmentButton?: boolean
+  compactResponse?: boolean
+  onViewConversation?: () => void
   trailingActions?: ReactNode
 }) {
   useTranslation()
@@ -274,6 +279,14 @@ export function MessageCardHeader({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {compactResponse && !localOnly && (summary.isReplied || summary.isForwarded) && (
+            <ResponseMarker
+              isReplied={summary.isReplied}
+              isForwarded={summary.isForwarded}
+              size="reader"
+              className="mr-0.5"
+            />
+          )}
           {showInlineStar && summary.isStarred && !localOnly && (
             <HugeiconsIcon icon={StarIcon} fill="currentColor" aria-hidden="true" className="mr-0.5 size-3.5 shrink-0 text-amber-500" />
           )}
@@ -299,6 +312,43 @@ export function MessageCardHeader({
           {trailingActions}
         </div>
       </div>
+
+      {!localOnly && !compactResponse && (summary.isReplied || summary.isForwarded) && (
+        <div
+          data-slot="reader-response-status"
+          className="flex flex-wrap items-center gap-1.5 px-4 pb-1.5 pl-[58px] text-xs text-muted-foreground"
+        >
+          <HugeiconsIcon
+            icon={summary.isReplied ? MailReply01Icon : Forward01Icon}
+            aria-hidden="true"
+            className={cn(
+              'size-3.5 shrink-0',
+              summary.isReplied
+                ? 'text-violet-600/80 dark:text-violet-400/80'
+                : 'text-orange-600/80 dark:text-orange-400/80',
+            )}
+          />
+          <span>
+            {summary.isReplied && summary.isForwarded
+              ? t('mail:readerRepliedAndForwarded')
+              : summary.isReplied
+                ? t('mail:readerReplied')
+                : t('mail:readerForwarded')}
+          </span>
+          {onViewConversation && (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation()
+                onViewConversation()
+              }}
+              className="cursor-pointer text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:underline focus-visible:underline focus-visible:outline-none dark:text-blue-400 dark:decoration-blue-400/70"
+            >
+              {t('mail:readerViewConversation')}
+            </button>
+          )}
+        </div>
+      )}
 
       {showCardTags && (
         <div className="px-4 pb-1 pl-[58px] empty:hidden">

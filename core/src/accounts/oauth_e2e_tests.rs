@@ -6,7 +6,7 @@ use crate::{
         CheckedIdentity, IdentityVerifier, MailEndpointPolicy, MailLoginPolicy, MailProtocolPolicy,
         OAuthError, ProviderRegistration, TokenManager, TokenSet, credential::ProtocolCredential,
     },
-    net::NetRoute,
+    net::{NetRoute, test_support::loopback_listener},
     secrets::{SecretStore, test_support::MemorySecrets},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -163,8 +163,8 @@ async fn protocol_servers(
     tokio::task::JoinHandle<()>,
     tokio::task::JoinHandle<()>,
 ) {
-    let imap = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let smtp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let imap = loopback_listener().await;
+    let smtp = loopback_listener().await;
     let ip = imap.local_addr().unwrap().port();
     let sp = smtp.local_addr().unwrap().port();
     let itls = tls.clone();
@@ -777,7 +777,7 @@ async fn rejecting_smtp(
     attempts: Vec<&'static str>,
     accepted: Option<&'static str>,
 ) -> (u16, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = loopback_listener().await;
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
         for token in attempts {
@@ -908,7 +908,7 @@ async fn smtp_rejection_of_a_refreshed_token_is_reported_without_looping() {
 async fn imap_rejection_of_a_locally_fresh_token_refreshes_once_and_retries() {
     let tls = crate::net::test_support::TestTls::for_names(&["localhost"]);
     let (token_port, refresh) = refresh_server("replacement-access").await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = loopback_listener().await;
     let imap = listener.local_addr().unwrap().port();
     let server_tls = tls.server.clone();
     let server = tokio::spawn(async move {
@@ -1059,7 +1059,7 @@ fn policy_manager(token_port: u16) -> Arc<TokenManager> {
 #[tokio::test]
 async fn smtp_policy_rejection_neither_refreshes_nor_marks_the_grant_for_reauthorization() {
     let tls = crate::net::test_support::TestTls::for_names(&["localhost"]);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = loopback_listener().await;
     let smtp = listener.local_addr().unwrap().port();
     let server_tls = tls.server.clone();
     let server = tokio::spawn(async move {
@@ -1137,7 +1137,7 @@ async fn smtp_policy_rejection_neither_refreshes_nor_marks_the_grant_for_reautho
 #[tokio::test]
 async fn imap_policy_rejection_is_a_provider_policy_error_without_refresh() {
     let tls = crate::net::test_support::TestTls::for_names(&["localhost"]);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = loopback_listener().await;
     let imap = listener.local_addr().unwrap().port();
     let server_tls = tls.server.clone();
     let server = tokio::spawn(async move {
@@ -1190,7 +1190,7 @@ async fn imap_policy_rejection_is_a_provider_policy_error_without_refresh() {
 async fn imap_persistent_rejection_returns_oauth_rejected_and_keeps_grant_valid() {
     let tls = crate::net::test_support::TestTls::for_names(&["localhost"]);
     let (token_port, refresh) = refresh_server("replacement-access").await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = loopback_listener().await;
     let imap = listener.local_addr().unwrap().port();
     let server_tls = tls.server.clone();
     let server = tokio::spawn(async move {
@@ -1297,7 +1297,7 @@ async fn imap_invalid_grant_refresh_returns_signin_required_and_marks_reauthoriz
             .unwrap();
     });
 
-    let imap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let imap_listener = loopback_listener().await;
     let imap = imap_listener.local_addr().unwrap().port();
     let server_tls = tls.server.clone();
     let imap_server = tokio::spawn(async move {

@@ -1,10 +1,11 @@
-import { act, render, screen } from '@/test/render'
+import { act, render, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { EmailDetail, Folder } from '@/generated/accounts'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { EmailView } from './email-view'
+import { DEFAULT_MAIL_SETTINGS } from './mail-defaults'
 import { i18n } from '@/i18n'
 
 function setup() {
@@ -154,6 +155,46 @@ describe('local-only sent copy', () => {
     await userEvent.click(screen.getByRole('button', { name: '从本机移除' }))
     await userEvent.click(await screen.findByRole('button', { name: '移除' }))
     expect(onRemoveLocal).toHaveBeenCalledWith(expect.objectContaining({ id: 'local-sent:1' }))
+  })
+})
+
+describe('bottom quick reply bar', () => {
+  function detail(): EmailDetail {
+    return {
+      summary: {
+        senderGroup: null,
+        id: 'quick-mail', accountId: 'a', folderId: 'inbox', subject: 'Quick reply',
+        from: { name: null, address: 'lin@example.com' }, receivedAt: '2026-10-28T00:00:00Z',
+        isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null,
+        to: { addresses: [{ name: null, address: 'you@example.com' }], total: 2 }, localOnly: false, archived: false,
+        hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', preview: '',
+      },
+      to: [{ name: null, address: 'you@example.com' }, { name: null, address: 'boss@example.com' }], cc: [], replyTo: [], attachments: [],
+      body: { kind: 'text', text: 'hi' } as never, receivedAs: null, bodyFailure: null,
+    }
+  }
+
+  it('shows by default and disappears once the setting is turned off', async () => {
+    const client = testClient([exampleAccount()])
+    const view = () => (
+      <TooltipProvider>
+        <EmailView client={client} email={detail()} providerId={null} loading={false} error={null} downloading={false}
+          onDownload={vi.fn()} onFlag={vi.fn()} onClose={vi.fn()} onRespond={vi.fn()} />
+      </TooltipProvider>
+    )
+
+    const first = render(view())
+    await waitFor(() => expect(client.getSettings).toHaveBeenCalled())
+    expect(await screen.findByRole('button', { name: '回复此邮件' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '全部回复此邮件' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '转发此邮件' })).toBeInTheDocument()
+    first.unmount()
+
+    await client.updateSettings({ mail: { ...DEFAULT_MAIL_SETTINGS, quickReplyBar: false } })
+    render(view())
+    await waitFor(() => expect(client.getSettings).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('button', { name: '回复此邮件' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '全部回复此邮件' })).not.toBeInTheDocument()
   })
 })
 

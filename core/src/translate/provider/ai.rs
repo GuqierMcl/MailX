@@ -167,6 +167,7 @@ pub(crate) fn map_error(code: ErrorCode) -> ErrorCode {
         ErrorCode::AiTimeout => ErrorCode::TranslationTimeout,
         ErrorCode::AiUnavailable => ErrorCode::TranslationUnavailable,
         ErrorCode::AiInvalidResponse => ErrorCode::TranslationInvalidResponse,
+        ErrorCode::AiContextTooLong => ErrorCode::TranslationTooLarge,
         // The interface already words these two for the AI settings.
         other => other,
     }
@@ -186,6 +187,8 @@ pub(super) async fn translate(
         base_url: &target.binding.base_url,
         key: Some(target.key.expose_secret()),
         extra_headers: &extra_headers,
+        temperature: target.temperature,
+        top_p: target.top_p,
         route: &target.route,
     };
     let reply = client::complete(

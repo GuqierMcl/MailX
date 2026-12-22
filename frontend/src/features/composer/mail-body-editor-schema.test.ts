@@ -298,6 +298,35 @@ describe('source signature atom', () => {
   })
 })
 
+describe('table clipboard paste normalization', () => {
+  it('preserves pasted data tables with colspan/rowspan/header/alignment while unwrapping layout tables and stripping style attributes', () => {
+    const editor = engine()
+    editor.view.pasteHTML(
+      concatHtml(
+        '<table role="presentation"><tr><td><p>外层营销壳</p>',
+        '<table border="0"><caption>对账单</caption><thead><tr><td align="center">项目</td><td style="text-align:right">金额</td></tr></thead>',
+        '<tbody><tr><td><span style="font-weight:700;color:red">云服务</span></td><td colspan="2" style="background-color:#eff6ff;text-align:right">¥200</td></tr></tbody></table>',
+        '</td></tr></table>',
+      ),
+      new Event('paste') as ClipboardEvent,
+    )
+    const html = editor.getHTML()
+    expect(html).toContain('<p>外层营销壳</p>')
+    expect(html).toContain('<p><strong>对账单</strong></p>')
+    expect(html).toContain('<table><tbody>')
+    expect(html).toContain('<th><p data-align="center">项目</p></th>')
+    expect(html).toContain('<th><p data-align="right">金额</p></th>')
+    expect(html).toContain('<td><p><strong>云服务</strong></p></td>')
+    expect(html).toContain('<td colspan="2" data-bg="blue"><p data-align="right">¥200</p></td>')
+    expect(html).not.toContain('style=')
+    expect(html).not.toContain('role=')
+  })
+})
+
+function concatHtml(...parts: string[]) {
+  return parts.join('')
+}
+
 describe('source signature images', () => {
   beforeEach(() => {
     URL.createObjectURL = vi.fn(() => 'blob:signature-logo') as unknown as typeof URL.createObjectURL

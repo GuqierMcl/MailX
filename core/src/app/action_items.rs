@@ -56,7 +56,9 @@ impl MailxCore {
         email_id: String,
     ) -> Result<(String, Option<String>), AppError> {
         let core = self.clone();
-        tokio::task::spawn_blocking(move || core.accounts()?.email_l1_context(&email_id))
+        // Served on every body document request: a read-only snapshot keeps
+        // opening a message from waiting behind a synchronization write.
+        tokio::task::spawn_blocking(move || core.read_accounts()?.email_l1_context(&email_id))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))?
     }

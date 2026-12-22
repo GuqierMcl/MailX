@@ -268,6 +268,18 @@ async fn contacts_search_tool_finds_saved_contacts_by_notes_company_and_group() 
     );
     assert_eq!(by_notes["contacts"][0]["groupNames"], json!(["Finance"]));
 
+    for query in ["zz", "zhangzong", "hdcg"] {
+        let by_pinyin = f
+            .call(&mcp(), "contacts_search", json!({"query": query}))
+            .unwrap();
+        assert_eq!(
+            by_pinyin["contacts"].as_array().unwrap().len(),
+            1,
+            "{query}"
+        );
+        assert_eq!(by_pinyin["contacts"][0]["id"], contact.id, "{query}");
+    }
+
     let by_phone = f
         .call(&mcp(), "contacts_search", json!({"query": "13800009999"}))
         .unwrap();

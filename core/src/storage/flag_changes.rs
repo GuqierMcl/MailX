@@ -19,6 +19,8 @@ use crate::{AppError, ErrorCode};
 pub(crate) enum Flag {
     Seen,
     Flagged,
+    Answered,
+    Forwarded,
 }
 
 impl Flag {
@@ -26,6 +28,8 @@ impl Flag {
         match self {
             Self::Seen => "seen",
             Self::Flagged => "flagged",
+            Self::Answered => "answered",
+            Self::Forwarded => "forwarded",
         }
     }
 
@@ -33,6 +37,8 @@ impl Flag {
         match value {
             "seen" => Some(Self::Seen),
             "flagged" => Some(Self::Flagged),
+            "answered" => Some(Self::Answered),
+            "forwarded" => Some(Self::Forwarded),
             _ => None,
         }
     }
@@ -42,6 +48,8 @@ impl Flag {
         match self {
             Self::Seen => "\\Seen",
             Self::Flagged => "\\Flagged",
+            Self::Answered => "\\Answered",
+            Self::Forwarded => "$Forwarded",
         }
     }
 }
@@ -119,6 +127,8 @@ fn apply_flag_in_tx(
     let update_sql = match flag {
         Flag::Seen => "UPDATE messages SET is_read = ?2, updated_at = ?3 WHERE id = ?1",
         Flag::Flagged => "UPDATE messages SET is_flagged = ?2, updated_at = ?3 WHERE id = ?1",
+        Flag::Answered => "UPDATE messages SET is_replied = ?2, updated_at = ?3 WHERE id = ?1",
+        Flag::Forwarded => "UPDATE messages SET is_forwarded = ?2, updated_at = ?3 WHERE id = ?1",
     };
     tx.prepare_cached(update_sql)?
         .execute(params![message_id, wanted, timestamp])?;
@@ -215,6 +225,26 @@ fn propagate_overlapping_label_flag_in_tx(
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag = 'flagged' AND c.state = 'local')"
             }
+            Flag::Answered => {
+                "SELECT m.id,
+                        COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                 FROM messages m
+                 WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                   AND m.message_id_header = ?3 AND m.id <> ?4
+                   AND m.remote_state = 'present' AND m.is_replied <> ?5
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag = 'answered' AND c.state = 'local')"
+            }
+            Flag::Forwarded => {
+                "SELECT m.id,
+                        COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                 FROM messages m
+                 WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                   AND m.message_id_header = ?3 AND m.id <> ?4
+                   AND m.remote_state = 'present' AND m.is_forwarded <> ?5
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag = 'forwarded' AND c.state = 'local')"
+            }
         };
         let mut stmt = tx.prepare_cached(query)?;
         stmt.query_map(
@@ -247,6 +277,8 @@ fn propagate_overlapping_label_flag_in_tx(
     let update_sql = match flag {
         Flag::Seen => "UPDATE messages SET is_read = ?2, updated_at = ?3 WHERE id = ?1",
         Flag::Flagged => "UPDATE messages SET is_flagged = ?2, updated_at = ?3 WHERE id = ?1",
+        Flag::Answered => "UPDATE messages SET is_replied = ?2, updated_at = ?3 WHERE id = ?1",
+        Flag::Forwarded => "UPDATE messages SET is_forwarded = ?2, updated_at = ?3 WHERE id = ?1",
     };
     let mut update_stmt = tx.prepare_cached(update_sql)?;
     let mut count_stmt = if flag == Flag::Seen {
@@ -283,6 +315,8 @@ pub(super) fn mark_unread_message_in_tx(
         account_id,
         cur_read,
         _cur_flagged,
+        _cur_replied,
+        _cur_forwarded,
         folder_can_flag,
         folder_origin,
         sync_link_state,
@@ -323,7 +357,7 @@ pub(super) fn mark_unread_message_in_tx(
     Ok(Some((account_id, change)))
 }
 
-const VISIBLE_FLAG_TARGET_SQL: &str = "SELECT m.account_id, m.is_read, m.is_flagged, f.can_flag, f.origin, m.sync_link_state,
+const VISIBLE_FLAG_TARGET_SQL: &str = "SELECT m.account_id, m.is_read, m.is_flagged, m.is_replied, m.is_forwarded, f.can_flag, f.origin, m.sync_link_state,
         COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
  FROM messages m
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
@@ -332,7 +366,17 @@ const VISIBLE_FLAG_TARGET_SQL: &str = "SELECT m.account_id, m.is_read, m.is_flag
  WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
-type VisibleFlagTargetRow = (String, bool, bool, Option<bool>, String, String, String);
+type VisibleFlagTargetRow = (
+    String,
+    bool,
+    bool,
+    bool,
+    bool,
+    Option<bool>,
+    String,
+    String,
+    String,
+);
 
 fn lookup_flag_target(
     tx: &Transaction<'_>,
@@ -348,10 +392,152 @@ fn lookup_flag_target(
             row.get(4)?,
             row.get(5)?,
             row.get(6)?,
+            row.get(7)?,
+            row.get(8)?,
         ))
     })
     .optional()
     .map_err(AppError::from)
+}
+
+/// Marks the source message (and any sibling copies sharing its Message-ID in
+/// the same account) as replied or forwarded when an outbox send is accepted,
+/// queueing server write-back when the backend supports it.
+pub(super) fn record_accepted_draft_response(
+    tx: &rusqlite::Connection,
+    account_id: &str,
+    draft_id: &str,
+    timestamp: &str,
+) -> Result<(Vec<String>, bool), AppError> {
+    let draft: Option<(String, Option<String>, Option<String>)> = tx
+        .query_row(
+            "SELECT kind, source_email_id, in_reply_to FROM drafts WHERE id = ?1 AND account_id = ?2",
+            params![draft_id, account_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((kind, source_email_id, in_reply_to)) = draft else {
+        return Ok((Vec::new(), false));
+    };
+    let flag = match kind.as_str() {
+        "reply" | "replyAll" => Flag::Answered,
+        "forward" => Flag::Forwarded,
+        _ => return Ok((Vec::new(), false)),
+    };
+    let source_id = source_email_id.filter(|value| !value.is_empty());
+    let mailbox_source_id: Option<String> = tx
+        .query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(mailbox_source_id) = mailbox_source_id else {
+        return Ok((Vec::new(), false));
+    };
+    let mut target_header: Option<String> = if let Some(ref id) = source_id {
+        tx.query_row(
+            "SELECT message_id_header FROM messages WHERE id = ?1 AND account_id = ?2",
+            params![id, account_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .filter(|value| !value.is_empty())
+    } else {
+        None
+    };
+    if target_header.is_none() && flag == Flag::Answered {
+        target_header = in_reply_to
+            .as_deref()
+            .map(|value| value.trim().trim_start_matches('<').trim_end_matches('>'))
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+    }
+    if source_id.is_none() && target_header.is_none() {
+        return Ok((Vec::new(), false));
+    }
+
+    let targets: Vec<(String, bool, bool)> = {
+        let mut stmt = tx.prepare(
+            "SELECT m.id,
+                    CASE WHEN ?5 = 'answered' THEN m.is_replied ELSE m.is_forwarded END,
+                    (m.remote_state = 'present'
+                     AND f.origin = 'remote'
+                     AND f.selectable = 1
+                     AND m.sync_link_state = 'linked'
+                     AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id))
+             FROM messages m
+             JOIN folders f ON f.id = m.folder_id
+               AND f.account_id = m.account_id
+               AND f.mailbox_source_id = m.mailbox_source_id
+             WHERE m.account_id = ?1
+               AND ((?3 IS NOT NULL AND m.id = ?3)
+                    OR (?4 IS NOT NULL AND m.mailbox_source_id = ?2 AND m.message_id_header = ?4))
+             ORDER BY (?3 IS NOT NULL AND m.id = ?3) DESC, m.id ASC",
+        )?;
+        stmt.query_map(
+            params![
+                account_id,
+                mailbox_source_id,
+                source_id.as_deref(),
+                target_header.as_deref(),
+                flag.name(),
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    if targets.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+
+    let supports_writeback = match Storage::account_backend_in(tx, account_id) {
+        Ok(profile) => profile.capabilities.supports_flag_writeback,
+        Err(error) if error.code == ErrorCode::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    let overlapping = supports_writeback
+        && super::folders::account_uses_overlapping_label_folders(tx, account_id)?;
+
+    let update_sql = match flag {
+        Flag::Answered => "UPDATE messages SET is_replied = 1, updated_at = ?2 WHERE id = ?1",
+        Flag::Forwarded => "UPDATE messages SET is_forwarded = 1, updated_at = ?2 WHERE id = ?1",
+        Flag::Seen | Flag::Flagged => unreachable!(),
+    };
+    let mut update_stmt = tx.prepare_cached(update_sql)?;
+    let mut queue_stmt = tx.prepare_cached(
+        "INSERT INTO flag_changes (message_id, flag, wanted, state, attempts, created_at, updated_at)
+         VALUES (?1, ?2, 1, 'pending', 0, ?3, ?3)
+         ON CONFLICT (message_id, flag) DO UPDATE SET
+            wanted = 1,
+            state = CASE WHEN flag_changes.state = 'local' THEN 'local' ELSE 'pending' END,
+            attempts = 0,
+            updated_at = excluded.updated_at",
+    )?;
+
+    let mut marked_ids = Vec::new();
+    let mut queued_any = false;
+    let mut queued_one = false;
+    for (id, already_set, eligible) in targets {
+        if !already_set {
+            update_stmt.execute(params![&id, timestamp])?;
+            marked_ids.push(id.clone());
+        }
+        if supports_writeback && eligible && (!overlapping || !queued_one) {
+            queue_stmt.execute(params![&id, flag.name(), timestamp])?;
+            let state: String = tx.query_row(
+                "SELECT state FROM flag_changes WHERE message_id = ?1 AND flag = ?2",
+                params![&id, flag.name()],
+                |row| row.get(0),
+            )?;
+            if state == "pending" {
+                queued_any = true;
+            }
+            queued_one = true;
+        }
+    }
+    Ok((marked_ids, queued_any))
 }
 
 impl Storage {
@@ -373,6 +559,8 @@ impl Storage {
             account_id,
             cur_read,
             cur_flagged,
+            cur_replied,
+            cur_forwarded,
             folder_can_flag,
             folder_origin,
             sync_link_state,
@@ -384,6 +572,8 @@ impl Storage {
         let current = match flag {
             Flag::Seen => cur_read,
             Flag::Flagged => cur_flagged,
+            Flag::Answered => cur_replied,
+            Flag::Forwarded => cur_forwarded,
         };
         if current == wanted {
             return Ok(LocalChange::Unchanged);
@@ -461,6 +651,8 @@ impl Storage {
                 account_id,
                 cur_read,
                 cur_flagged,
+                _cur_replied,
+                _cur_forwarded,
                 folder_can_flag,
                 folder_origin,
                 sync_link_state,
@@ -1020,5 +1212,30 @@ impl Storage {
             [folder_id],
         )?;
         Ok(())
+    }
+
+    /// Transitions specific pending flag changes to `local` (kept on this
+    /// device only) without altering folder-wide star support.
+    pub(crate) fn mark_changes_local(
+        &mut self,
+        changes: &[PendingChange],
+    ) -> Result<usize, AppError> {
+        if changes.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.db.transaction()?;
+        let timestamp = now();
+        let mut moved = 0usize;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE flag_changes SET state = 'local', updated_at = ?3
+                 WHERE message_id = ?1 AND flag = ?2 AND state = 'pending'",
+            )?;
+            for change in changes {
+                moved += stmt.execute(params![change.message_id, change.flag.name(), timestamp])?;
+            }
+        }
+        tx.commit()?;
+        Ok(moved)
     }
 }

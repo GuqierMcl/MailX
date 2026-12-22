@@ -37,6 +37,8 @@ export type AssistantRun = {
   conversationId: string | null
   /** False once the host says the model cannot call tools. Absent means yes. */
   toolsAvailable: boolean
+  /** True once earlier conversation context was automatically condensed during this run. */
+  compacted: boolean
   /** Starting, running or waiting for a confirmation. */
   active: boolean
   /**
@@ -50,12 +52,12 @@ export type AssistantRun = {
 
 type View = {
   runId: string | null; state: AssistantRunState; text: string; error: ErrorCode | null; finishedReason: FinishedReason | null; finishedAt: Date | null
-  tools: RunTool[]; reasoning: RunThought[]; confirms: RunConfirm[]; pending: PendingConfirmation | null; conversationId: string | null; toolsAvailable: boolean
+  tools: RunTool[]; reasoning: RunThought[]; confirms: RunConfirm[]; pending: PendingConfirmation | null; conversationId: string | null; toolsAvailable: boolean; compacted: boolean
 }
 
 const IDLE: View = {
   runId: null, state: 'idle', text: '', error: null, finishedReason: null, finishedAt: null,
-  tools: [], reasoning: [], confirms: [], pending: null, conversationId: null, toolsAvailable: true,
+  tools: [], reasoning: [], confirms: [], pending: null, conversationId: null, toolsAvailable: true, compacted: false,
 }
 const ENDED: ReadonlySet<AssistantRunState> = new Set(['completed', 'failed', 'canceled', 'awaitingConsent'])
 /** Events seen before `assistantStart` answered are kept briefly, so none is lost to the race. */
@@ -154,7 +156,7 @@ export function useAssistantRun(client: MailxClient, options: { resume?: string;
     update({
       runId: snapshot.runId, state: snapshot.state, text: snapshot.text, error: snapshot.error, finishedReason: snapshot.finishedReason, finishedAt,
       tools, reasoning: ENDED.has(snapshot.state) ? closeThoughts(reasoning) : reasoning, confirms, pending: snapshot.pending, conversationId: snapshot.conversationId ?? live.current.conversationId,
-      toolsAvailable: snapshot.toolsAvailable,
+      toolsAvailable: snapshot.toolsAvailable, compacted: Boolean(snapshot.compacted),
     }, true)
   }, [update])
 
@@ -204,6 +206,7 @@ export function useAssistantRun(client: MailxClient, options: { resume?: string;
         update({ pending, confirms }, true)
         break
       }
+      case 'compacted': update({ compacted: true }, true); break
       case 'finished': update({ finishedReason: kind.reason }, true); break
       case 'failed': update({ error: kind.code }, true); break
       default: break

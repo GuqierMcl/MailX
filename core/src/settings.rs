@@ -49,6 +49,10 @@ pub const ASSISTANT_WIDTH_MIN: u32 = 320;
 pub const ASSISTANT_WIDTH_MAX: u32 = 560;
 const ASSISTANT_WIDTH_DEFAULT: u32 = 380;
 
+pub const CONTACTS_LIST_WIDTH_MIN: u32 = 260;
+pub const CONTACTS_LIST_WIDTH_MAX: u32 = 800;
+const CONTACTS_LIST_WIDTH_DEFAULT: u32 = 320;
+
 pub const INTERFACE_FONT_SIZE_MIN: u32 = 14;
 pub const INTERFACE_FONT_SIZE_MAX: u32 = 20;
 pub const INTERFACE_FONT_SIZE_DEFAULT: u32 = 16;
@@ -772,6 +776,10 @@ pub struct LayoutSettings {
     pub reading_mode: ReadingMode,
     /// Width of the assistant's own island beside the mail, `320..=560`.
     pub assistant_width: u32,
+    /// Width of the contacts list pane beside the contact detail pane, `260..=800`.
+    pub contacts_list_width: u32,
+    /// Whether the reader's email context & participants inspector is open.
+    pub context_inspector_open: bool,
     /// Display order only; unknown account ids are ignored by the UI.
     #[serde(deserialize_with = "deserialize_account_order")]
     pub account_order: Vec<String>,
@@ -786,6 +794,8 @@ impl Default for LayoutSettings {
             reader_collapsed: false,
             reading_mode: ReadingMode::default(),
             assistant_width: ASSISTANT_WIDTH_DEFAULT,
+            contacts_list_width: CONTACTS_LIST_WIDTH_DEFAULT,
+            context_inspector_open: false,
             account_order: Vec::new(),
         }
     }
@@ -841,6 +851,10 @@ pub struct LayoutSettingsPatch {
     pub reading_mode: Option<ReadingMode>,
     #[ts(optional)]
     pub assistant_width: Option<u32>,
+    #[ts(optional)]
+    pub contacts_list_width: Option<u32>,
+    #[ts(optional)]
+    pub context_inspector_open: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_order_patch")]
     #[ts(optional)]
     pub account_order: Option<Vec<String>>,
@@ -855,6 +869,12 @@ impl LayoutSettingsPatch {
             reader_collapsed: self.reader_collapsed.unwrap_or(current.reader_collapsed),
             reading_mode: self.reading_mode.unwrap_or(current.reading_mode),
             assistant_width: self.assistant_width.unwrap_or(current.assistant_width),
+            contacts_list_width: self
+                .contacts_list_width
+                .unwrap_or(current.contacts_list_width),
+            context_inspector_open: self
+                .context_inspector_open
+                .unwrap_or(current.context_inspector_open),
             account_order: self
                 .account_order
                 .unwrap_or_else(|| current.account_order.clone()),
@@ -871,6 +891,8 @@ impl From<LayoutSettings> for LayoutSettingsPatch {
             reader_collapsed: Some(settings.reader_collapsed),
             reading_mode: Some(settings.reading_mode),
             assistant_width: Some(settings.assistant_width),
+            contacts_list_width: Some(settings.contacts_list_width),
+            context_inspector_open: Some(settings.context_inspector_open),
             account_order: Some(settings.account_order),
         }
     }
@@ -1477,6 +1499,8 @@ pub enum ComposeOpenMode {
     /// A composer window of its own.
     #[default]
     Window,
+    /// A draggable, minimizable floating card inside the main window.
+    Floating,
     /// In the main window's reading pane.
     Inline,
     /// Any other stored or submitted value, kept only until validation:
@@ -1494,6 +1518,7 @@ impl<'de> Deserialize<'de> for ComposeOpenMode {
         // `compose.openMode` and a hand-edited file loses only this field.
         Ok(match serde_json::Value::deserialize(deserializer)? {
             serde_json::Value::String(value) if value == "window" => Self::Window,
+            serde_json::Value::String(value) if value == "floating" => Self::Floating,
             serde_json::Value::String(value) if value == "inline" => Self::Inline,
             _ => Self::Invalid,
         })
@@ -1761,6 +1786,8 @@ pub struct MailSettings {
     pub sync_window: SyncWindow,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
+    /// Show the reply / reply all / forward strip at the bottom of a message card in the reader.
+    pub quick_reply_bar: bool,
     /// Action for a left swipe on a message in the mail list. Defaults to archive.
     pub swipe_left: SwipeAction,
     /// Action for a right swipe on a message in the mail list. Defaults to toggling read status.
@@ -1786,6 +1813,7 @@ impl Default for MailSettings {
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             detect_action_items: true,
+            quick_reply_bar: true,
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
@@ -1972,6 +2000,11 @@ impl AppSettings {
         if !(ASSISTANT_WIDTH_MIN..=ASSISTANT_WIDTH_MAX).contains(&self.layout.assistant_width) {
             return Err(AppError::validation("layout.assistantWidth"));
         }
+        if !(CONTACTS_LIST_WIDTH_MIN..=CONTACTS_LIST_WIDTH_MAX)
+            .contains(&self.layout.contacts_list_width)
+        {
+            return Err(AppError::validation("layout.contactsListWidth"));
+        }
         let layout = LayoutSettings {
             account_order: self
                 .layout
@@ -2124,6 +2157,11 @@ impl AppSettings {
                     .layout
                     .assistant_width
                     .clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX),
+                contacts_list_width: self
+                    .layout
+                    .contacts_list_width
+                    .clamp(CONTACTS_LIST_WIDTH_MIN, CONTACTS_LIST_WIDTH_MAX),
+                context_inspector_open: self.layout.context_inspector_open,
                 account_order: self.layout.normalized_order().unwrap_or_default(),
             },
             appearance: AppearanceSettings {

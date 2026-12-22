@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { ArrowDown01Icon, Delete02Icon, Edit02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, Delete02Icon, Edit02Icon, RefreshIcon, SlidersHorizontalIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
@@ -21,6 +21,7 @@ import { aiKeys, settingsKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { AiProviderIcon } from './ai-provider-icon'
 import { AiProviderDialog, type AiProviderDialogTab } from './ai-provider-dialog'
+import { AiModelParamsDialog } from './ai-provider-models'
 import { ThinkingControl } from './thinking-settings'
 import { AssistantGroup } from './assistant-group'
 import { formatTokens } from './ai-models'
@@ -208,6 +209,7 @@ export function AiPane({ client, assistantChat = false, onNavigate }: {
       <ModelsAndThinkingGroup
         client={client}
         ai={ai}
+        onState={publish}
         onPickDefault={(model) => attempt('model', client.aiSetDefaultModel(model))}
         onPickTranslation={(model) => attempt('model', client.aiSetTranslationModel(model))}
         saveFailure={failure?.area === 'model' ? failure.text : null}
@@ -285,12 +287,14 @@ type TestState = { kind: 'idle' } | { kind: 'running' } | { kind: 'works'; secon
 function ModelsAndThinkingGroup({
   client,
   ai,
+  onState,
   onPickDefault,
   onPickTranslation,
   saveFailure,
 }: {
   client: MailxClient
   ai: AiState
+  onState: (state: AiState) => void
   onPickDefault: (model: NonNullable<AiState['defaultModel']>) => Promise<unknown>
   onPickTranslation: (model: AiModelRef | null) => Promise<unknown>
   saveFailure: string | null
@@ -298,9 +302,14 @@ function ModelsAndThinkingGroup({
   useTranslation()
   const settings = useSettings(client)
   const updateAssistant = useUpdateAssistant(client)
+  const [editingParams, setEditingParams] = useState<{ connectionId: string; model: AiModelRef } | null>(null)
   const assistant = settings.data?.settings.assistant
   const connected = ai.connections.length > 0
   const assistantOff = assistant ? !assistant.enabled : false
+  const editingConnection = editingParams
+    ? ai.connections.find((entry) => entry.id === editingParams.connectionId) ?? null
+    : null
+  const openModelParams = (connectionId: string, model: AiModelRef) => setEditingParams({ connectionId, model })
 
   const followDefault = ai.defaultModel
     ? t('settings:assistantModelFollow', { name: ai.defaultModel.name })
@@ -317,7 +326,7 @@ function ModelsAndThinkingGroup({
 
   return (
     <SettingsGroup title={t('settings:aiModelsAndThinking')}>
-      <DefaultModelRow client={client} ai={ai} onPick={onPickDefault} />
+      <DefaultModelRow client={client} ai={ai} onPick={onPickDefault} onEditParams={openModelParams} />
 
       {connected && (
         <div className="flex flex-col gap-3 rounded-xl bg-muted/25 p-3">
@@ -340,6 +349,7 @@ function ModelsAndThinkingGroup({
             fallbackTitle={(assistant?.model ?? ai.defaultModel)?.modelId}
             disabled={assistantOff || !connected}
             onPick={(model) => updateAssistant.mutate({ model })}
+            onEditParams={openModelParams}
           />
 
           <ModuleModelThinkingRow
@@ -356,6 +366,7 @@ function ModelsAndThinkingGroup({
             fallbackTitle={(assistant?.summaryModel ?? chatBase)?.modelId}
             disabled={assistantOff || !connected}
             onPick={(summaryModel) => updateAssistant.mutate({ summaryModel: summaryModel ?? undefined })}
+            onEditParams={openModelParams}
           />
 
           <ModuleModelThinkingRow
@@ -372,26 +383,41 @@ function ModelsAndThinkingGroup({
             fallbackTitle={(ai.translationModel ?? ai.defaultModel)?.modelId}
             disabled={!connected}
             onPick={(model) => void onPickTranslation(model)}
+            onEditParams={openModelParams}
           />
         </div>
       )}
 
       <SettingsSaveError update={updateAssistant} fields={['model', 'summaryModel']} />
       {saveFailure && <ErrorNotice message={t('settings:saveFailedTitle')} detail={saveFailure} />}
+      {editingParams && editingConnection && (
+        <AiModelParamsDialog
+          client={client}
+          connection={editingConnection}
+          modelRef={editingParams.model}
+          onState={onState}
+          onClose={() => setEditingParams(null)}
+        />
+      )}
     </SettingsGroup>
   )
 }
 
-function DefaultModelRow({ client, ai, onPick }: {
+function DefaultModelRow({ client, ai, onPick, onEditParams }: {
   client: MailxClient
   ai: AiState
   onPick: (model: NonNullable<AiState['defaultModel']>) => Promise<unknown>
+  onEditParams: (connectionId: string, model: AiModelRef) => void
 }) {
   useTranslation()
   const [open, setOpen] = useState(false)
   const [test, setTest] = useState<TestState>({ kind: 'idle' })
   const current = ai.defaultModel
   const currentConnection = ai.connections.find((connection) => connection.id === current?.connectionId)
+  const samplingHints = [
+    current?.temperature !== undefined ? t('settings:aiTemperatureHint', { value: current.temperature }) : null,
+    current?.topP !== undefined ? t('settings:aiTopPHint', { value: current.topP }) : null,
+  ].filter((entry): entry is string => entry !== null)
   const run = () => {
     if (!current) return
     setTest({ kind: 'running' })
@@ -408,7 +434,7 @@ function DefaultModelRow({ client, ai, onPick }: {
       description={none ? t('settings:aiModelNeedsProvider') : t('settings:aiDefaultModelDescription')}
     >
       <div className="flex flex-col items-end gap-1.5">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger
               render={
@@ -448,10 +474,24 @@ function DefaultModelRow({ client, ai, onPick }: {
               />
             </PopoverContent>
           </Popover>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            disabled={!current || !currentConnection}
+            aria-label={current ? t('settings:aiEditModelParamsNamed', { name: current.name }) : t('settings:aiEditModelTitle')}
+            title={t('settings:aiEditModelTitle')}
+            onClick={() => { if (current && currentConnection) onEditParams(currentConnection.id, current) }}
+          >
+            <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} className="size-3.5" aria-hidden="true" />
+          </Button>
           <Button variant="outline" size="sm" disabled={!current || !currentConnection || test.kind === 'running'} onClick={run}>
             {test.kind === 'running' ? t('settings:aiTestRunning') : t('settings:aiTest')}
           </Button>
         </div>
+        {samplingHints.length > 0 && (
+          <span className="text-[11px] text-muted-foreground tabular-nums">{samplingHints.join(' · ')}</span>
+        )}
         {test.kind === 'works' && <span role="status" className="text-xs text-muted-foreground">{t('settings:aiTestWorks', { seconds: test.seconds })}</span>}
         {test.kind === 'failed' && <span role="alert" className="max-w-72 text-right text-xs text-destructive">{test.reason}</span>}
       </div>
@@ -473,6 +513,7 @@ function ModuleModelThinkingRow({
   fallbackTitle,
   disabled,
   onPick,
+  onEditParams,
 }: {
   id: string
   thinkingId: string
@@ -487,8 +528,14 @@ function ModuleModelThinkingRow({
   fallbackTitle?: string
   disabled: boolean
   onPick: (model: AiModelRef | null) => void
+  onEditParams: (connectionId: string, model: AiModelRef) => void
 }) {
   const [open, setOpen] = useState(false)
+  const chosenConnection = chosen ? ai.connections.find((entry) => entry.id === chosen.connectionId) ?? null : null
+  const samplingHints = [
+    chosen?.temperature !== undefined ? t('settings:aiTemperatureHint', { value: chosen.temperature }) : null,
+    chosen?.topP !== undefined ? t('settings:aiTopPHint', { value: chosen.topP }) : null,
+  ].filter((entry): entry is string => entry !== null)
   const choose = (model: AiModelRef | null) => {
     setOpen(false)
     onPick(model)
@@ -499,48 +546,73 @@ function ModuleModelThinkingRow({
         <label htmlFor={id} className="block text-sm font-medium">{label}</label>
         <p className="text-xs text-muted-foreground">{description}</p>
       </div>
-      <div className="flex flex-wrap items-start justify-end gap-2">
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger
-            render={
-              <Button
-                id={id}
-                role="combobox"
-                aria-label={label}
-                aria-expanded={open}
-                variant="outline"
-                className="w-48 justify-between font-normal"
-                disabled={disabled}
-              />
-            }
-          >
-            <span className="truncate" title={fallbackTitle}>
-              {chosen ? chosen.name : fallbackLabel}
-            </span>
-            <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
-          </PopoverTrigger>
-          <PopoverContent align="end" className="max-h-(--available-height) w-80 max-w-(--available-width) gap-0 overflow-hidden p-0">
-            <ModelList
-              client={client}
-              connections={ai.connections}
-              selectedModelId={chosen?.modelId ?? null}
-              onPick={choose}
-              leading={
-                <CommandGroup>
-                  <CommandItem value="follow-default" onSelect={() => choose(null)}>{fallbackLabel}</CommandItem>
-                </CommandGroup>
+      <div className="flex flex-col items-end gap-1">
+        <div className="flex flex-wrap items-start justify-end gap-1.5">
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger
+              render={
+                <Button
+                  id={id}
+                  role="combobox"
+                  aria-label={label}
+                  aria-expanded={open}
+                  variant="outline"
+                  className="w-48 justify-between font-normal"
+                  disabled={disabled}
+                />
               }
-            />
-          </PopoverContent>
-        </Popover>
-        <ThinkingControl
-          id={thinkingId}
-          ariaLabel={thinkingLabel}
-          purpose={purpose}
-          ai={ai}
-          client={client}
-          disabled={disabled}
-        />
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate" title={fallbackTitle}>
+                  {chosen ? chosen.name : fallbackLabel}
+                </span>
+                {chosen?.contextLength != null && (
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    {formatTokens(chosen.contextLength)}
+                  </span>
+                )}
+              </span>
+              <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
+            </PopoverTrigger>
+            <PopoverContent align="end" className="max-h-(--available-height) w-80 max-w-(--available-width) gap-0 overflow-hidden p-0">
+              <ModelList
+                client={client}
+                connections={ai.connections}
+                selectedModelId={chosen?.modelId ?? null}
+                onPick={choose}
+                leading={
+                  <CommandGroup>
+                    <CommandItem value="follow-default" onSelect={() => choose(null)}>{fallbackLabel}</CommandItem>
+                  </CommandGroup>
+                }
+              />
+            </PopoverContent>
+          </Popover>
+          {chosen && chosenConnection && (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              disabled={disabled}
+              aria-label={t('settings:aiEditModelParamsNamed', { name: `${label} · ${chosen.name}` })}
+              title={t('settings:aiEditModelTitle')}
+              onClick={() => onEditParams(chosenConnection.id, chosen)}
+            >
+              <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+          <ThinkingControl
+            id={thinkingId}
+            ariaLabel={thinkingLabel}
+            purpose={purpose}
+            ai={ai}
+            client={client}
+            disabled={disabled}
+          />
+        </div>
+        {samplingHints.length > 0 && (
+          <span className="text-[11px] text-muted-foreground tabular-nums">{samplingHints.join(' · ')}</span>
+        )}
       </div>
     </div>
   )

@@ -132,8 +132,12 @@ pub fn bind_resources_with_prefix(
     allowed_prefix: &str,
     resolve: impl FnMut(ResourceBinding<'_>) -> Option<String>,
 ) -> String {
+    let prefix_is_relative = allowed_prefix.starts_with('/');
     let prefix = http_resource_url(allowed_prefix.trim_end_matches('/'));
     bind(sanitized_html, false, resolve, |value, binding| {
+        if value.starts_with('/') != prefix_is_relative {
+            return false;
+        }
         let Some((prefix, url)) = prefix.as_ref().zip(http_resource_url(value)) else {
             return false;
         };
@@ -346,6 +350,23 @@ fn valid_desktop_binding(value: &str, binding: ResourceBinding<'_>) -> bool {
 }
 
 fn http_resource_url(value: &str) -> Option<Url> {
+    if let Some(rel_path) = value.strip_prefix('/') {
+        if rel_path.is_empty()
+            || rel_path.starts_with('/')
+            || value.contains('\\')
+            || value
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            return None;
+        }
+        let synthetic = format!("http://mailx-relative.invalid/{rel_path}");
+        let url = Url::parse(&synthetic).ok()?;
+        return (url.query().is_none()
+            && url.fragment().is_none()
+            && url.path().strip_prefix('/') == Some(rel_path))
+        .then_some(url);
+    }
     let (_, rest) = value.split_once("://")?;
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     if authority.is_empty()

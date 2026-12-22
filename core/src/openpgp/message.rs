@@ -19,7 +19,11 @@ use crate::secrets::SecretValue;
 use crate::{AppError, ErrorCode};
 
 /// Largest plaintext a message may decrypt to; also bounds decompression.
-pub(crate) const MAX_DECRYPTED_BYTES: usize = crate::mail::render::MAX_MESSAGE_BYTES;
+///
+/// This is a safety budget of its own: widening the whole-message bound
+/// (`render::MAX_MESSAGE_BYTES`) must never widen the decompression-bomb guard
+/// of an untrusted encrypted payload.
+pub(crate) const MAX_DECRYPTED_BYTES: usize = 100 * 1024 * 1024;
 /// Nested compression layers followed before giving up.
 const MAX_COMPRESSION_LAYERS: usize = 4;
 

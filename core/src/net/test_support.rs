@@ -1,7 +1,9 @@
 //! In-process fakes for network tests: SOCKS5 and HTTP CONNECT proxies that
 //! forward to a local upstream, and a throwaway TLS identity. Everything
-//! listens on 127.0.0.1; nothing here talks to a real server.
+//! listens on loopback; nothing here talks to a real server.
 
+use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -13,6 +15,64 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::{NetRoute, ProxyRoute};
 use crate::accounts::types::ProxyKind;
+
+/// A test server's listening socket for clients that dial the name
+/// `localhost` (the name the test certificates are issued for). It accepts on
+/// 127.0.0.1 and, where the host has IPv6 loopback, on [::1] with the same
+/// port.
+///
+/// Windows resolves `localhost` to ::1 first, and a refused connection there
+/// costs about two seconds before the client moves on to 127.0.0.1; a server
+/// on both addresses answers the first attempt. Without IPv6 loopback the
+/// listener is IPv4-only, which is what a client there reaches anyway.
+pub(crate) struct LoopbackListener {
+    v4: TcpListener,
+    v6: Option<TcpListener>,
+}
+
+impl LoopbackListener {
+    /// Listens on `port` of both loopback addresses; 0 picks a port free on
+    /// both. A given port must not be taken on [::1] by someone else, or a
+    /// client would reach the wrong server.
+    pub(crate) async fn bind(port: u16) -> io::Result<Self> {
+        for _ in 0..16 {
+            let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+            let chosen = v4.local_addr()?.port();
+            match TcpListener::bind((Ipv6Addr::LOCALHOST, chosen)).await {
+                Ok(v6) => return Ok(Self { v4, v6: Some(v6) }),
+                // Taken on [::1] only: draw another port.
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse && port == 0 => {}
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => return Err(error),
+                // No IPv6 loopback on this host.
+                Err(_) => return Ok(Self { v4, v6: None }),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "no port free on both loopback addresses",
+        ))
+    }
+
+    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.v4.local_addr()
+    }
+
+    /// The next connection on either address.
+    pub(crate) async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+        match &self.v6 {
+            Some(v6) => tokio::select! {
+                accepted = self.v4.accept() => accepted,
+                accepted = v6.accept() => accepted,
+            },
+            None => self.v4.accept().await,
+        }
+    }
+}
+
+/// A listener on a fresh port of both loopback addresses.
+pub(crate) async fn loopback_listener() -> LoopbackListener {
+    LoopbackListener::bind(0).await.unwrap()
+}
 
 /// A SOCKS5 proxy (no auth) that records each requested target host and forwards to `upstream`.
 pub(crate) async fn fake_socks5(upstream: u16) -> (u16, Arc<Mutex<Vec<String>>>) {
@@ -115,10 +175,10 @@ pub(crate) fn proxy_route(kind: ProxyKind, port: u16) -> NetRoute {
     }
 }
 
-/// A local port nothing listens on.
+/// A local port nothing listens on, on either loopback address, so a test
+/// can later bring a `LoopbackListener` up on it.
 pub(crate) async fn dead_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap().port()
+    loopback_listener().await.local_addr().unwrap().port()
 }
 
 /// A self-signed identity for `names`. The client config trusts exactly that

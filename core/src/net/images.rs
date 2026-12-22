@@ -11,7 +11,7 @@ use crate::{
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
-use hyper::{Request, Version, header};
+use hyper::{HeaderMap, Request, Version, header};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::{
     net::IpAddr,
@@ -27,6 +27,76 @@ static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 // not free a slot while a decoder is still consuming CPU and memory.
 static DECODERS: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));
+
+/// Fixed allowlist of normalized response media types for image diagnostics.
+/// Arbitrary `Content-Type` header text is never logged, because a server can
+/// put private data in that header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum RemoteImageContentType {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    #[serde(rename = "image/gif")]
+    Gif,
+    #[serde(rename = "image/webp")]
+    Webp,
+    #[serde(rename = "image/avif")]
+    Avif,
+    #[serde(rename = "image/heic")]
+    Heic,
+    #[serde(rename = "image/heif")]
+    Heif,
+    #[serde(rename = "image/jxl")]
+    Jxl,
+    #[serde(rename = "image/svg+xml")]
+    Svg,
+    #[serde(rename = "image/bmp")]
+    Bmp,
+    #[serde(rename = "image/tiff")]
+    Tiff,
+    #[serde(rename = "image/x-icon")]
+    Icon,
+    #[serde(rename = "application/octet-stream")]
+    OctetStream,
+    #[serde(rename = "text/html")]
+    Html,
+    #[serde(rename = "text/plain")]
+    PlainText,
+    #[serde(rename = "application/json")]
+    Json,
+    #[serde(rename = "application/xml")]
+    Xml,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+/// An image fetch failure plus the fixed response media type, when an HTTP
+/// response had been received. This type stays internal; callers that surface
+/// the error to the interface continue to use [`ImageFetchError`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ImageFetchFailure {
+    pub(crate) code: ImageFetchError,
+    pub(crate) content_type: Option<RemoteImageContentType>,
+}
+
+impl ImageFetchFailure {
+    const fn with_content_type(
+        code: ImageFetchError,
+        content_type: Option<RemoteImageContentType>,
+    ) -> Self {
+        Self { code, content_type }
+    }
+}
+
+impl From<ImageFetchError> for ImageFetchFailure {
+    fn from(code: ImageFetchError) -> Self {
+        Self {
+            code,
+            content_type: None,
+        }
+    }
+}
 
 /// Fixed diagnostics for the trusted host; never contains URLs or peer text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
@@ -132,11 +202,20 @@ fn https_upgrade(url: &Url) -> Option<Url> {
 }
 
 pub(crate) async fn fetch(route: &NetRoute, value: String) -> Result<InlineImage, ImageFetchError> {
+    fetch_detailed(route, value)
+        .await
+        .map_err(|failure| failure.code)
+}
+
+pub(crate) async fn fetch_detailed(
+    route: &NetRoute,
+    value: String,
+) -> Result<InlineImage, ImageFetchFailure> {
     tokio::time::timeout(Duration::from_secs(30), async {
         let _permit = DOWNLOADS
             .acquire()
             .await
-            .map_err(|_| ImageFetchError::Cancelled)?;
+            .map_err(|_| ImageFetchFailure::from(ImageFetchError::Cancelled))?;
         let url = checked_url(&value)?;
         // Tried first because plain HTTP cannot be used behind a Fake-IP (TUN)
         // proxy, where the destination can only be authenticated through TLS,
@@ -144,13 +223,13 @@ pub(crate) async fn fetch(route: &NetRoute, value: String) -> Result<InlineImage
         if let Some(secure) = https_upgrade(&url) {
             let upgraded = tokio::time::timeout(UPGRADE_ATTEMPT, follow(route, secure))
                 .await
-                .unwrap_or(Err(ImageFetchError::Timeout));
+                .unwrap_or(Err(ImageFetchFailure::from(ImageFetchError::Timeout)));
             match upgraded {
                 Ok(image) => return Ok(image),
                 // Do not retry over plain HTTP if the custom proxy explicitly
                 // blocks remote image DNS resolution.
-                Err(ImageFetchError::ProxyPolicyRequired) => {
-                    return Err(ImageFetchError::ProxyPolicyRequired);
+                Err(failure) if failure.code == ImageFetchError::ProxyPolicyRequired => {
+                    return Err(failure);
                 }
                 Err(_) => {}
             }
@@ -158,10 +237,10 @@ pub(crate) async fn fetch(route: &NetRoute, value: String) -> Result<InlineImage
         follow(route, url).await
     })
     .await
-    .map_err(|_| ImageFetchError::Timeout)?
+    .map_err(|_| ImageFetchFailure::from(ImageFetchError::Timeout))?
 }
 
-async fn follow(route: &NetRoute, mut url: Url) -> Result<InlineImage, ImageFetchError> {
+async fn follow(route: &NetRoute, mut url: Url) -> Result<InlineImage, ImageFetchFailure> {
     for redirects in 0..=3 {
         let checked = target(route, &url).await?;
         let stream = connect_target(route, &url, checked).await?;
@@ -173,10 +252,44 @@ async fn follow(route: &NetRoute, mut url: Url) -> Result<InlineImage, ImageFetc
         match exchange(stream, &url, version).await? {
             ImageReply::Image(image) => return Ok(image),
             ImageReply::Redirect(next) if redirects < 3 => url = next,
-            _ => return Err(ImageFetchError::TargetBlocked),
+            _ => return Err(ImageFetchError::TargetBlocked.into()),
         }
     }
-    Err(ImageFetchError::TargetBlocked)
+    Err(ImageFetchError::TargetBlocked.into())
+}
+
+fn response_content_type(headers: &HeaderMap) -> Option<RemoteImageContentType> {
+    let value = headers.get(header::CONTENT_TYPE)?;
+    let Ok(value) = value.to_str() else {
+        return Some(RemoteImageContentType::Unknown);
+    };
+    let mime = value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let content_type = match mime.as_str() {
+        "image/png" | "image/apng" | "image/x-png" => RemoteImageContentType::Png,
+        "image/jpeg" | "image/jpg" | "image/pjpeg" => RemoteImageContentType::Jpeg,
+        "image/gif" => RemoteImageContentType::Gif,
+        "image/webp" => RemoteImageContentType::Webp,
+        "image/avif" => RemoteImageContentType::Avif,
+        "image/heic" | "image/heic-sequence" => RemoteImageContentType::Heic,
+        "image/heif" | "image/heif-sequence" => RemoteImageContentType::Heif,
+        "image/jxl" => RemoteImageContentType::Jxl,
+        "image/svg+xml" => RemoteImageContentType::Svg,
+        "image/bmp" | "image/x-ms-bmp" => RemoteImageContentType::Bmp,
+        "image/tiff" => RemoteImageContentType::Tiff,
+        "image/x-icon" | "image/vnd.microsoft.icon" => RemoteImageContentType::Icon,
+        "application/octet-stream" => RemoteImageContentType::OctetStream,
+        "text/html" | "application/xhtml+xml" => RemoteImageContentType::Html,
+        "text/plain" => RemoteImageContentType::PlainText,
+        "application/json" => RemoteImageContentType::Json,
+        "application/xml" | "text/xml" => RemoteImageContentType::Xml,
+        _ => RemoteImageContentType::Unknown,
+    };
+    Some(content_type)
 }
 
 fn status_error(status: u16) -> ImageFetchError {
@@ -216,7 +329,7 @@ async fn exchange(
     stream: super::BoxedStream,
     url: &Url,
     version: Version,
-) -> Result<ImageReply, ImageFetchError> {
+) -> Result<ImageReply, ImageFetchFailure> {
     let request = Request::builder()
         .method("GET")
         .version(version)
@@ -274,20 +387,31 @@ async fn exchange(
                 .as_str(),
         )?;
         if url.scheme() == "https" && next.scheme() != "https" {
-            return Err(ImageFetchError::TargetBlocked);
+            return Err(ImageFetchError::TargetBlocked.into());
         }
         return Ok(ImageReply::Redirect(next));
     }
+    let content_type = response_content_type(response.headers());
     if response.status() != 200 {
-        return Err(status_error(response.status().as_u16()));
+        return Err(ImageFetchFailure::with_content_type(
+            status_error(response.status().as_u16()),
+            content_type,
+        ));
     }
     let mut encoding_headers = response.headers().get_all(header::CONTENT_ENCODING).iter();
     let content_encoding = match (encoding_headers.next(), encoding_headers.next()) {
         (None, _) => String::new(),
-        (Some(_), Some(_)) => return Err(ImageFetchError::UnsupportedType),
+        (Some(_), Some(_)) => {
+            return Err(ImageFetchFailure::with_content_type(
+                ImageFetchError::UnsupportedType,
+                content_type,
+            ));
+        }
         (Some(value), None) => value
             .to_str()
-            .map_err(|_| ImageFetchError::UnsupportedType)?
+            .map_err(|_| {
+                ImageFetchFailure::with_content_type(ImageFetchError::UnsupportedType, content_type)
+            })?
             .trim()
             .to_ascii_lowercase(),
     };
@@ -295,7 +419,10 @@ async fn exchange(
         content_encoding.as_str(),
         "" | "identity" | "gzip" | "x-gzip" | "deflate"
     ) {
-        return Err(ImageFetchError::UnsupportedType);
+        return Err(ImageFetchFailure::with_content_type(
+            ImageFetchError::UnsupportedType,
+            content_type,
+        ));
     }
     if response
         .headers()
@@ -307,23 +434,23 @@ async fn exchange(
                 .is_none_or(|n| n > MAX_BYTES)
         })
     {
-        return Err(ImageFetchError::TooLarge);
+        return Err(ImageFetchFailure::with_content_type(
+            ImageFetchError::TooLarge,
+            content_type,
+        ));
     }
-    let mime = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
     let mut body = response.into_body();
     let mut bytes = Vec::new();
     while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|_| ImageFetchError::Connect)?;
+        let frame = frame.map_err(|_| {
+            ImageFetchFailure::with_content_type(ImageFetchError::Connect, content_type)
+        })?;
         if let Ok(data) = frame.into_data() {
             if bytes.len().saturating_add(data.len()) > MAX_BYTES {
-                return Err(ImageFetchError::TooLarge);
+                return Err(ImageFetchFailure::with_content_type(
+                    ImageFetchError::TooLarge,
+                    content_type,
+                ));
             }
             bytes.extend_from_slice(&data);
         }
@@ -334,9 +461,10 @@ async fn exchange(
 
     let image = decode_on_worker(DECODERS.clone(), move || {
         let payload = decompress_body(&bytes, &content_encoding)?;
-        decode_image(&payload, &mime)
+        decode_image(&payload, "")
     })
-    .await?;
+    .await
+    .map_err(|code| ImageFetchFailure::with_content_type(code, content_type))?;
     Ok(ImageReply::Image(image))
 }
 
@@ -533,7 +661,7 @@ mod tests {
     async fn synthetic_response(
         headers: &str,
         bytes: &[u8],
-    ) -> (Result<ImageReply, ImageFetchError>, String) {
+    ) -> (Result<ImageReply, ImageFetchFailure>, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (client, mut server) = tokio::io::duplex(65536);
         let reply = [headers.as_bytes(), bytes].concat();
@@ -613,8 +741,18 @@ mod tests {
         }
         // A recognized magic number still requires complete decoding. MIME is
         // advisory; active content never becomes an image merely by its label.
-        assert!(decode_image(&png[..png.len() - 1], "image/jpeg").is_err());
-        assert!(decode_image(b"<html>not an image</html>", "image/png").is_err());
+        assert_eq!(
+            decode_image(&png[..png.len() - 1], "image/jpeg").err(),
+            Some(ImageFetchError::InvalidImage)
+        );
+        assert_eq!(
+            decode_image(b"<html>not an image</html>", "image/png").err(),
+            Some(ImageFetchError::InvalidImage)
+        );
+        assert_eq!(
+            decode_image(b"", "image/png").err(),
+            Some(ImageFetchError::InvalidImage)
+        );
         assert!(decode_image(b"<svg xmlns='http://www.w3.org/2000/svg'/>", "image/jpeg").is_err());
         for declared in ["text/html", "application/octet-stream", "", "image/svg+xml"] {
             assert_eq!(decode_image(&png, declared).unwrap().mime_type, "image/png");
@@ -816,7 +954,67 @@ mod tests {
             &bomb,
         )
         .await;
-        assert!(matches!(result, Err(ImageFetchError::TooLarge)));
+        assert_eq!(result.err().unwrap().code, ImageFetchError::TooLarge);
+    }
+
+    #[test]
+    fn response_content_type_is_mapped_to_a_fixed_diagnostics_allowlist() {
+        let parse = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, value.parse().unwrap());
+            response_content_type(&headers)
+        };
+        assert_eq!(
+            parse("image/webp; charset=binary"),
+            Some(RemoteImageContentType::Webp)
+        );
+        assert_eq!(parse("image/heic"), Some(RemoteImageContentType::Heic));
+        assert_eq!(
+            parse("text/html; charset=utf-8"),
+            Some(RemoteImageContentType::Html)
+        );
+        assert_eq!(
+            parse("application/octet-stream"),
+            Some(RemoteImageContentType::OctetStream)
+        );
+        assert_eq!(
+            parse("private-user-value"),
+            Some(RemoteImageContentType::Unknown)
+        );
+        // Arbitrary header text is never serialized into diagnostics.
+        let unknown = parse("private@example.com").unwrap();
+        assert_eq!(serde_json::to_string(&unknown).unwrap(), "\"unknown\"");
+        assert_eq!(response_content_type(&HeaderMap::new()), None);
+    }
+
+    #[tokio::test]
+    async fn image_failures_keep_only_whitelisted_response_content_types() {
+        // The server responded with an empty HTML document, which is invalid
+        // image data rather than an unsupported image format.
+        let (result, _) = synthetic_response(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 0\r\n\r\n",
+            b"",
+        )
+        .await;
+        let failure = result.err().unwrap();
+        assert_eq!(failure.code, ImageFetchError::InvalidImage);
+        assert_eq!(failure.content_type, Some(RemoteImageContentType::Html));
+
+        let heic = [
+            0, 0, 0, 24, b'f', b't', b'y', b'p', b'h', b'e', b'i', b'c', 0, 0, 0, 0, b'm', b'i',
+            b'f', b'1', b'h', b'e', b'i', b'c',
+        ];
+        let (result, _) = synthetic_response(
+            &format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/heic; profile=private\r\nContent-Length: {}\r\n\r\n",
+                heic.len()
+            ),
+            &heic,
+        )
+        .await;
+        let failure = result.err().unwrap();
+        assert_eq!(failure.code, ImageFetchError::UnsupportedType);
+        assert_eq!(failure.content_type, Some(RemoteImageContentType::Heic));
     }
 
     #[test]

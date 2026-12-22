@@ -1,11 +1,14 @@
 //! Runtime configuration and fail-closed validation for `mailx-server`.
 
 use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use url::Url;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::env_loader::collect_process_env;
@@ -170,10 +173,14 @@ pub struct ServerConfig {
     pub bind_addr: SocketAddr,
     pub body_bind_addr: SocketAddr,
     pub public_origin: String,
+    pub public_origin_explicit: bool,
+    pub allowed_public_origins: Vec<String>,
     pub body_origin: String,
+    pub separate_body_listener: bool,
     pub cookie_secure: bool,
     pub data_dir: PathBuf,
     pub static_dir: Option<PathBuf>,
+    pub web_branding: crate::web_branding::WebBrandingConfig,
     pub master_key: Zeroizing<[u8; 32]>,
     pub auth_mode: AuthMode,
     pub oidc: Option<OidcConfig>,
@@ -186,7 +193,114 @@ pub struct ServerConfig {
     pub allow_private_outbound: bool,
     pub allowed_private_hosts: Vec<String>,
     pub allow_custom_proxies: bool,
+    pub update_check_enabled: bool,
     pub trusted_proxies: Vec<IpNet>,
+}
+
+const PERSISTED_MASTER_KEY_FILE: &str = "master.key";
+
+fn persisted_master_key_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("auth").join(PERSISTED_MASTER_KEY_FILE)
+}
+
+fn write_master_key_atomic(path: &Path, hex_key: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "missing parent directory for vault key".to_owned())?;
+    let tmp = parent.join(format!(".master.key.tmp.{}", Uuid::new_v4()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(hex_key.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        // Atomic no-clobber publish via hard_link so concurrent startups on a fresh
+        // data_dir never overwrite an already-published master key.
+        match fs::hard_link(&tmp, path) {
+            Ok(()) => Ok(()),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                let mut direct = OpenOptions::new();
+                direct.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    direct.mode(0o600);
+                }
+                let mut f = direct.open(path)?;
+                f.write_all(hex_key.as_bytes())?;
+                f.write_all(b"\n")?;
+                f.sync_all()?;
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    })();
+    let _ = fs::remove_file(&tmp);
+    if let Err(err) = write_res {
+        return Err(format!(
+            "failed to persist vault key '{}': {err}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn load_or_create_master_key(data_dir: &Path) -> Result<(Zeroizing<[u8; 32]>, bool), String> {
+    let auth_dir = data_dir.join("auth");
+    fs::create_dir_all(&auth_dir).map_err(|e| {
+        format!(
+            "failed to create auth directory '{}': {e}",
+            auth_dir.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&auth_dir, fs::Permissions::from_mode(0o700));
+    }
+    let key_path = persisted_master_key_path(data_dir);
+    if key_path.exists() {
+        let raw = Zeroizing::new(fs::read_to_string(&key_path).map_err(|e| {
+            format!(
+                "failed to read persisted vault key '{}': {e}",
+                key_path.display()
+            )
+        })?);
+        let key = parse_key_32(&raw)
+            .map_err(|e| format!("invalid persisted vault key '{}': {e}", key_path.display()))?;
+        return Ok((key, false));
+    }
+    let mut bytes = Zeroizing::new([0_u8; 32]);
+    getrandom::fill(&mut *bytes).map_err(|e| format!("vault key RNG failure: {e}"))?;
+    let hex_key = Zeroizing::new(hex::encode(*bytes));
+    if let Err(err) = write_master_key_atomic(&key_path, &hex_key) {
+        if key_path.is_file() {
+            let raw = Zeroizing::new(fs::read_to_string(&key_path).map_err(|e| {
+                format!(
+                    "failed to read persisted vault key '{}': {e}",
+                    key_path.display()
+                )
+            })?);
+            let key = parse_key_32(&raw).map_err(|e| {
+                format!("invalid persisted vault key '{}': {e}", key_path.display())
+            })?;
+            return Ok((key, false));
+        }
+        return Err(err);
+    }
+    Ok((bytes, true))
 }
 
 fn parse_key_32(raw: &str) -> Result<Zeroizing<[u8; 32]>, String> {
@@ -267,6 +381,47 @@ impl ServerConfig {
         parse_key_32(raw).ok()
     }
 
+    /// Resolves the vault master key for CLI maintenance commands:
+    /// explicit `MAILX_MASTER_KEY(_FILE)` wins; otherwise reads `<data_dir>/auth/master.key`
+    /// when present (failing closed if the file exists but is malformed).
+    pub fn resolve_brand_issuer_for_cli() -> Result<String, String> {
+        let map = collect_process_env()?;
+        match map
+            .get("MAILX_BRAND_NAME")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => crate::web_branding::validate_plain_text(raw, "MAILX_BRAND_NAME", 128),
+            None => Ok("MailX".to_owned()),
+        }
+    }
+
+    pub fn resolve_master_key_for_cli(
+        data_dir: &Path,
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
+        let map = collect_process_env()?;
+        if let Some(raw) = map
+            .get("MAILX_MASTER_KEY")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
+            return parse_key_32(raw).map(Some);
+        }
+        let key_path = persisted_master_key_path(data_dir);
+        if key_path.exists() {
+            let raw = Zeroizing::new(fs::read_to_string(&key_path).map_err(|e| {
+                format!(
+                    "failed to read persisted vault key '{}': {e}",
+                    key_path.display()
+                )
+            })?);
+            return parse_key_32(&raw)
+                .map(Some)
+                .map_err(|e| format!("invalid persisted vault key '{}': {e}", key_path.display()));
+        }
+        Ok(None)
+    }
+
     pub fn from_lookup<F>(get: F) -> Result<Self, String>
     where
         F: Fn(&str) -> Option<String>,
@@ -278,34 +433,68 @@ impl ServerConfig {
         };
 
         let bind_addr = parse_bind_addr(&get_trimmed, "MAILX_BIND", 8080)?;
+        let raw_body_bind = get_trimmed("MAILX_BODY_BIND");
         let body_bind_addr = parse_bind_addr(&get_trimmed, "MAILX_BODY_BIND", 8081)?;
 
         let lo = std::net::Ipv4Addr::LOCALHOST;
-        let public_origin = normalize_origin(
-            &get_trimmed("MAILX_PUBLIC_ORIGIN")
-                .unwrap_or_else(|| format!("http://{lo}:{}", bind_addr.port())),
-            "MAILX_PUBLIC_ORIGIN",
-        )?;
+        let raw_public_origin = get_trimmed("MAILX_PUBLIC_ORIGIN");
+        let raw_public_origins = get_trimmed("MAILX_PUBLIC_ORIGINS");
+        let public_origin_explicit = raw_public_origin.is_some() || raw_public_origins.is_some();
 
-        let body_origin = normalize_origin(
-            &get_trimmed("MAILX_BODY_ORIGIN")
-                .unwrap_or_else(|| format!("http://{lo}:{}", body_bind_addr.port())),
-            "MAILX_BODY_ORIGIN",
-        )?;
-
-        if public_origin == body_origin {
-            return Err("MAILX_BODY_ORIGIN must differ from MAILX_PUBLIC_ORIGIN".to_owned());
+        let mut allowed_public_origins = Vec::new();
+        if let Some(raw) = raw_public_origin.as_deref() {
+            allowed_public_origins.push(normalize_origin(raw, "MAILX_PUBLIC_ORIGIN")?);
         }
+        if let Some(raw_list) = raw_public_origins.as_deref() {
+            for item in raw_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let normalized = normalize_origin(item, "MAILX_PUBLIC_ORIGINS")?;
+                if !allowed_public_origins.contains(&normalized) {
+                    allowed_public_origins.push(normalized);
+                }
+            }
+        }
+        let public_origin = allowed_public_origins
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("http://{lo}:{}", bind_addr.port()));
+
+        let raw_body_origin = get_trimmed("MAILX_BODY_ORIGIN");
+        let separate_body_listener = raw_body_origin.is_some() || raw_body_bind.is_some();
+        let body_origin = if separate_body_listener {
+            let origin = normalize_origin(
+                &raw_body_origin
+                    .unwrap_or_else(|| format!("http://{lo}:{}", body_bind_addr.port())),
+                "MAILX_BODY_ORIGIN",
+            )?;
+            if origin == public_origin || allowed_public_origins.contains(&origin) {
+                return Err("MAILX_BODY_ORIGIN must differ from MAILX_PUBLIC_ORIGIN".to_owned());
+            }
+            origin
+        } else {
+            String::new()
+        };
 
         let cookie_secure = public_origin.starts_with("https://");
         let data_dir: PathBuf = get_trimmed("MAILX_DATA_DIR")
             .unwrap_or_else(|| "data".to_owned())
             .into();
         let static_dir: Option<PathBuf> = get_trimmed("MAILX_STATIC_DIR").map(Into::into);
+        let web_branding = crate::web_branding::WebBrandingConfig::from_lookup(&get_trimmed)?;
 
-        let raw_master = get_trimmed("MAILX_MASTER_KEY")
-            .ok_or_else(|| "missing 32-byte vault key".to_owned())?;
-        let master_key = parse_key_32(&raw_master)?;
+        let master_key = match get_trimmed("MAILX_MASTER_KEY") {
+            Some(raw_master) => parse_key_32(&raw_master)?,
+            None => {
+                let (key, generated) = load_or_create_master_key(&data_dir)?;
+                if generated {
+                    let key_path = persisted_master_key_path(&data_dir);
+                    eprintln!(
+                        "[mailx-server] Generated persistent 32-byte vault key at {}. Back up this file alongside your data volume.",
+                        key_path.display()
+                    );
+                }
+                key
+            }
+        };
 
         let max_active_users = match get_trimmed("MAILX_MAX_ACTIVE_USERS") {
             Some(raw) => {
@@ -375,6 +564,12 @@ impl ServerConfig {
         let allowed_private_hosts =
             parse_host_list(get_trimmed(allowed_hosts_key).as_deref(), allowed_hosts_key)?;
         let allow_custom_proxies = enabled("MAILX_ALLOW_CUSTOM_PROXIES")?;
+        // Update checks are on by default; only an explicit false-like value
+        // turns every outbound check (automatic and manual) off.
+        let update_check_enabled = match get_trimmed("MAILX_UPDATE_CHECK") {
+            Some(raw) => parse_bool(&raw, "MAILX_UPDATE_CHECK")?,
+            None => true,
+        };
 
         let trusted_proxies =
             parse_trusted_proxies(get_trimmed("MAILX_TRUSTED_PROXIES").as_deref())?;
@@ -386,10 +581,14 @@ impl ServerConfig {
             bind_addr,
             body_bind_addr,
             public_origin,
+            public_origin_explicit,
+            allowed_public_origins,
             body_origin,
+            separate_body_listener,
             cookie_secure,
             data_dir,
             static_dir,
+            web_branding,
             master_key,
             auth_mode,
             oidc: auth_mode.allows_oidc().then_some(oidc).flatten(),
@@ -402,6 +601,7 @@ impl ServerConfig {
             allow_private_outbound,
             allowed_private_hosts,
             allow_custom_proxies,
+            update_check_enabled,
             trusted_proxies,
         })
     }
@@ -562,12 +762,70 @@ mod tests {
         let cfg2 =
             ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| b64.clone())).unwrap();
         assert_eq!(*cfg2.master_key, [9_u8; 32]);
+        assert!(!cfg2.separate_body_listener);
+        assert!(cfg2.body_origin.is_empty());
+        assert!(!cfg2.public_origin_explicit);
 
-        assert!(ServerConfig::from_lookup(|_| None).is_err());
         assert!(
             ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| "short".to_owned()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn auto_generates_persisted_master_key_when_unset_and_fails_closed_on_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_string_lossy().into_owned();
+        let first =
+            ServerConfig::from_lookup(|k| (k == "MAILX_DATA_DIR").then(|| data_dir.clone()))
+                .unwrap();
+        assert!(!first.separate_body_listener);
+        assert!(first.body_origin.is_empty());
+        let key_file = dir.path().join("auth").join("master.key");
+        assert!(key_file.is_file());
+
+        let second =
+            ServerConfig::from_lookup(|k| (k == "MAILX_DATA_DIR").then(|| data_dir.clone()))
+                .unwrap();
+        assert_eq!(*first.master_key, *second.master_key);
+
+        fs::write(&key_file, "corrupted-key\n").unwrap();
+        let err = ServerConfig::from_lookup(|k| (k == "MAILX_DATA_DIR").then(|| data_dir.clone()))
+            .unwrap_err();
+        assert!(err.contains("invalid persisted vault key"), "{err}");
+    }
+
+    #[test]
+    fn explicit_public_origins_and_separate_body_origin_validate_cleanly() {
+        let cfg = ServerConfig::from_lookup(|k| match k {
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            "MAILX_PUBLIC_ORIGIN" => Some("https://mail.example.com".to_owned()),
+            "MAILX_PUBLIC_ORIGINS" => {
+                Some("https://nas.fnid.5ddd.com, http://192.168.1.50:8080".to_owned())
+            }
+            "MAILX_BODY_ORIGIN" => Some("https://mail-body.example.net".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert!(cfg.public_origin_explicit);
+        assert!(cfg.separate_body_listener);
+        assert_eq!(
+            cfg.allowed_public_origins,
+            vec![
+                "https://mail.example.com",
+                "https://nas.fnid.5ddd.com",
+                "http://192.168.1.50:8080",
+            ]
+        );
+
+        let same_err = ServerConfig::from_lookup(|k| match k {
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            "MAILX_PUBLIC_ORIGIN" => Some("https://mail.example.com".to_owned()),
+            "MAILX_BODY_ORIGIN" => Some("https://mail.example.com".to_owned()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(same_err.contains("must differ"), "{same_err}");
     }
 
     #[test]
@@ -660,6 +918,40 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn update_checks_default_on_and_can_be_turned_off() {
+        let defaults =
+            ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| "ab".repeat(32)))
+                .unwrap();
+        assert!(defaults.update_check_enabled);
+
+        for raw in ["off", "false", "0", "no"] {
+            let cfg = ServerConfig::from_lookup(|k| match k {
+                "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+                "MAILX_UPDATE_CHECK" => Some(raw.to_owned()),
+                _ => None,
+            })
+            .unwrap();
+            assert!(!cfg.update_check_enabled, "{raw}");
+        }
+        for raw in ["on", "true", "1", "yes"] {
+            let cfg = ServerConfig::from_lookup(|k| match k {
+                "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+                "MAILX_UPDATE_CHECK" => Some(raw.to_owned()),
+                _ => None,
+            })
+            .unwrap();
+            assert!(cfg.update_check_enabled, "{raw}");
+        }
+        let err = ServerConfig::from_lookup(|k| match k {
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            "MAILX_UPDATE_CHECK" => Some("sometimes".to_owned()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(err.contains("MAILX_UPDATE_CHECK"), "{err}");
     }
 
     #[test]

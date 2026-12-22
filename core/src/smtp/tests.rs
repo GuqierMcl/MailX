@@ -654,6 +654,7 @@ async fn a_built_message_survives_the_session_and_parses_back() {
         origin: DraftOrigin::User,
         template_id: None,
         untouched_fingerprint: None,
+        template_recipients: Default::default(),
         source_email_id: None,
         to: vec![MailAddress {
             name: Some("李四".into()),
@@ -1029,6 +1030,49 @@ async fn incompatible_tls_retries_once_on_the_platform_stack_along_the_same_rout
                 .all(|target| target.contains("smtp.example.test")),
             "{targets:?}"
         );
+    }
+}
+
+/// An upstream that accepts each connection, reads the ClientHello and closes,
+/// like a proxy whose exit refuses the mail port after accepting the tunnel.
+async fn closes_after_client_hello() -> (u16, Arc<Mutex<usize>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(Mutex::new(0));
+    let count = connections.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            *count.lock().unwrap() += 1;
+            let mut hello = [0_u8; 512];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut hello).await;
+        }
+    });
+    (port, connections)
+}
+
+#[tokio::test]
+async fn a_connection_closed_during_the_tls_handshake_is_a_transient_connection_failure() {
+    let tls = TestTls::for_names(&["smtp.example.test"]);
+    for proxied in [false, true] {
+        let (upstream, connections) = closes_after_client_hello().await;
+        let mut run = Run::new(upstream, TlsMode::Implicit);
+        if proxied {
+            let (proxy, _) = fake_socks5(upstream).await;
+            run.route = proxy_route(ProxyKind::Socks5, proxy);
+            run.login.host = "smtp.example.test".into();
+            run.login.port = 3465;
+        }
+        run.tls = tls_for(&tls);
+        let seen = Seen::default();
+        let outcome = run.go(hook(&seen)).await;
+        assert_eq!(
+            reason_of(&outcome),
+            (true, FailureReason::Connect),
+            "{proxied}"
+        );
+        // Not a negotiation failure: no retry on the platform stack.
+        assert_eq!(*connections.lock().unwrap(), 1, "{proxied}");
+        assert!(!saw(&seen, "HOOK"));
     }
 }
 

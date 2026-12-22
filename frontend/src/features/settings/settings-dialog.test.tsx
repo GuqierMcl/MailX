@@ -149,7 +149,7 @@ describe('settings dialog', () => {
     const { client } = renderDialog(testClient(), { section: 'compose' })
     const group = await screen.findByRole('radiogroup', { name: '写信打开方式' })
     expect(within(group).getByRole('radio', { name: '新窗口' })).toBeChecked()
-    await userEvent.click(within(group).getByRole('radio', { name: '主窗口内' }))
+    await userEvent.click(within(group).getByRole('radio', { name: '阅读区内' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'inline', autoSaveContacts: false, autoSaveContactsPromptDismissed: false } }))
   })
 

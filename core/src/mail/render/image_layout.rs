@@ -20,6 +20,11 @@ pub enum RemoteImageRole {
 pub(crate) struct RemoteImageSlot {
     pub(crate) url: String,
     pub(crate) role: RemoteImageRole,
+    /// Inline CSS hides this tiny image (typically a 1×1 tracking pixel). It
+    /// is still indexed so the bound document stays aligned, but it is not
+    /// fetched or reported. Larger hidden images can be revealed by responsive
+    /// stylesheets and keep the normal fetch path.
+    pub(crate) hidden_tracking: bool,
 }
 
 /// Retain the cascade among the few useful inline declarations. The CSS parser
@@ -90,6 +95,11 @@ impl ImageHints {
             || self.width.is_some_and(|w| w <= 2.0)
             || self.height.is_some_and(|h| h <= 2.0)
             || matches!((self.width, self.height), (Some(w), Some(h)) if w <= 8.0 && h <= 8.0)
+    }
+
+    fn hidden_tracking(&self) -> bool {
+        self.hidden
+            && (self.width.is_some_and(|w| w <= 2.0) || self.height.is_some_and(|h| h <= 2.0))
     }
 
     fn role(&self, sole_image_in_sparse_body: bool) -> RemoteImageRole {
@@ -207,6 +217,7 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
         .map(|(url, hints)| RemoteImageSlot {
             url,
             role: hints.role(sole),
+            hidden_tracking: hints.hidden_tracking(),
         })
         .collect()
 }

@@ -508,14 +508,859 @@ async fn restart_settles_waiters_and_old_completion_cannot_replace_new_body() {
     new_server.await.unwrap();
 }
 
+/// A message above the whole-message bound is still readable on IMAP: the
+/// reader asks for `BODYSTRUCTURE`, keeps the text parts and defers the large
+/// attachment as a stub instead of downloading (and refusing) the whole MIME.
 #[tokio::test]
-async fn known_oversize_is_persisted_without_opening_any_connection() {
-    let mut fixture = fixture(&[Some(MAX_MESSAGE_BYTES as u32 + 1)]);
-    let result = finished(fetch(&fixture, 0)).await.unwrap();
-    assert_eq!(result.summary.body_state, BodyState::Failed);
-    assert_eq!(result.body_failure, Some(BodyFailureCode::TooLarge));
-    assert!(result.body.is_none());
+async fn oversize_message_is_read_through_a_body_structure_partial_plan() {
+    // Above the 100 MiB bound on its own: the full MIME can never be downloaded.
+    const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+    const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <oversize@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+    let structure = format!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 13 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+    );
+    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
+    let mut fixture = fixture(&[Some(oversize)]);
+    let job = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            assert!(line.contains(verb), "expected {verb}, got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(
+            line.contains("(UID BODYSTRUCTURE)"),
+            "expected a BODYSTRUCTURE query, got {line}"
+        );
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        server
+            .get_mut()
+            .write_all(
+                format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 1)\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let line = read_command(&mut server).await.unwrap();
+        assert!(
+            line.contains("(UID BODY.PEEK[HEADER] BODY.PEEK[1])"),
+            "only the header and the text part may be fetched, got {line}"
+        );
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply =
+            format!("* 1 FETCH (UID 1 BODY[HEADER] {{{}}}\r\n", HEADER.len()).into_bytes();
+        reply.extend_from_slice(HEADER);
+        reply.extend_from_slice(
+            format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+        );
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+
+    let session = imap::test_body_session(
+        Box::new(client),
+        &ImapLogin {
+            host: "imap.example.test".into(),
+            port: 993,
+            tls: crate::accounts::types::TlsMode::Implicit,
+            username: "fixture".into(),
+            credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+                "synthetic-password".into(),
+            )),
+            trusted_certificate: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let detail = finished(job).await.unwrap();
+    peer.await.unwrap();
+
+    assert_eq!(detail.summary.body_state, BodyState::Ready);
+    assert_eq!(detail.body_failure, None);
+    assert_eq!(
+        detail.body.as_ref().and_then(|body| body.text.as_deref()),
+        Some("synthetic body")
+    );
+    let attachment = detail
+        .attachments
+        .iter()
+        .find(|attachment| attachment.filename == "big.pdf")
+        .expect("deferred attachment is still listed");
+    assert_eq!(attachment.size, ATTACHMENT_OCTETS * 3 / 4);
+    let service = fixture.service.lock().unwrap();
+    let identity = service.body_identity(&fixture.messages[0]).unwrap();
+    assert!(service.body_is_partial(&identity).unwrap());
+}
+
+/// The deferred attachment of an oversize message is read on demand through
+/// its own MIME section: the whole message is never downloaded.
+#[tokio::test]
+async fn deferred_attachment_reads_only_its_mime_section() {
+    const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+    const ENCODED: &[u8] = b"UERGIGRhdGE="; // base64("PDF data")
+    const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <oversize@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+    let structure = format!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 14 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+    );
+    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
+    let mut fixture = fixture(&[Some(oversize)]);
+
+    // 1. Opening the message caches a partial body that defers the attachment.
+    let job = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            assert!(line.contains(verb), "expected {verb}, got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(line.contains("(UID BODYSTRUCTURE)"), "got {line}");
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        server
+            .get_mut()
+            .write_all(
+                format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 1)\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let line = read_command(&mut server).await.unwrap();
+        assert!(
+            line.contains("(UID BODY.PEEK[HEADER] BODY.PEEK[1])"),
+            "got {line}"
+        );
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply =
+            format!("* 1 FETCH (UID 1 BODY[HEADER] {{{}}}\r\n", HEADER.len()).into_bytes();
+        reply.extend_from_slice(HEADER);
+        reply.extend_from_slice(
+            format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+        );
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let detail = finished(job).await.unwrap();
+    peer.await.unwrap();
+    let attachment = detail
+        .attachments
+        .iter()
+        .find(|attachment| attachment.filename == "big.pdf")
+        .expect("deferred attachment is listed");
+    let part_index =
+        crate::app::attachment_part_index(&fixture.messages[0], &attachment.id).unwrap() as usize;
+
+    // 2. Asking for the attachment fetches only section 2 on its own.
+    let manager = fixture.manager.clone();
+    let email_id = fixture.messages[0].clone();
+    let read = tokio::spawn(async move {
+        manager
+            .fetch_deferred_attachment(email_id, part_index)
+            .await
+    });
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            assert!(line.contains(verb), "expected {verb}, got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(
+            line.contains("(UID BODY.PEEK[2])"),
+            "only the attachment section may be fetched, got {line}"
+        );
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply = format!("* 1 FETCH (UID 1 BODY[2] {{{}}}\r\n", ENCODED.len()).into_bytes();
+        reply.extend_from_slice(ENCODED);
+        reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let decoded = timeout(Duration::from_secs(3), read)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    peer.await.unwrap();
+
+    assert_eq!(decoded, b"PDF data");
+
+    // A complete download cannot succeed above the bound: export and backup
+    // treat the message as a permanent skip and keep the readable partial body.
+    let outcome = timeout(
+        Duration::from_secs(3),
+        fixture
+            .manager
+            .fetch_full_outcome(fixture.messages[0].clone()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        outcome,
+        FullBodyFetchOutcome::PermanentFailure(BodyFailureCode::TooLarge)
+    );
+    {
+        let service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        assert!(service.body_is_partial(&identity).unwrap());
+        assert_eq!(
+            service
+                .get_email(&fixture.messages[0])
+                .unwrap()
+                .summary
+                .body_state,
+            BodyState::Ready
+        );
+    }
+
+    // 3. Streaming decodes the payload as the section arrives.
+    let manager = fixture.manager.clone();
+    let email_id = fixture.messages[0].clone();
+    let stream = tokio::spawn(async move {
+        let mut received = Vec::new();
+        let streamed = manager
+            .stream_deferred_attachment(email_id, part_index, &mut received)
+            .await?;
+        Ok::<_, AppError>((streamed, received))
+    });
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            assert!(line.contains(verb), "expected {verb}, got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(line.contains("(UID BODY.PEEK[2])"), "got {line}");
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply = format!("* 1 FETCH (UID 1 BODY[2] {{{}}}\r\n", ENCODED.len()).into_bytes();
+        reply.extend_from_slice(ENCODED);
+        reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let (streamed, received) = timeout(Duration::from_secs(3), stream)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    peer.await.unwrap();
+    assert!(streamed);
+    assert_eq!(received, b"PDF data");
+}
+
+/// A streaming deferred-attachment download may retry transient connect errors
+/// before any bytes reach the sink, but once any decoded bytes have been
+/// emitted it must abort immediately instead of re-fetching from byte 0 and
+/// appending duplicate bytes.
+#[tokio::test]
+async fn stream_deferred_attachment_does_not_retry_after_emitting_bytes_but_retries_connect_errors()
+{
+    const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+    const ENCODED: &[u8] = b"UERGIGRhdGE="; // base64("PDF data")
+    const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <stream-retry@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+    let structure = format!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 14 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+    );
+    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
+    let mut fixture = fixture(&[Some(oversize)]);
+
+    // Seed partial cached body first.
+    let job = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            assert!(line.contains(verb), "expected {verb}, got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(line.contains("(UID BODYSTRUCTURE)"), "got {line}");
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        server
+            .get_mut()
+            .write_all(
+                format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 1)\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let line = read_command(&mut server).await.unwrap();
+        assert!(
+            line.contains("(UID BODY.PEEK[HEADER] BODY.PEEK[1])"),
+            "got {line}"
+        );
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply =
+            format!("* 1 FETCH (UID 1 BODY[HEADER] {{{}}}\r\n", HEADER.len()).into_bytes();
+        reply.extend_from_slice(HEADER);
+        reply.extend_from_slice(
+            format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+        );
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let detail = finished(job).await.unwrap();
+    peer.await.unwrap();
+    let attachment = detail
+        .attachments
+        .iter()
+        .find(|a| a.filename == "big.pdf")
+        .unwrap();
+    let part_index =
+        crate::app::attachment_part_index(&fixture.messages[0], &attachment.id).unwrap() as usize;
+
+    // 1. Pre-emission connect failure retries and succeeds cleanly.
+    let manager = fixture.manager.clone();
+    let email_id = fixture.messages[0].clone();
+    let retry_ok = tokio::spawn(async move {
+        let mut received = Vec::new();
+        let streamed = manager
+            .stream_deferred_attachment(email_id, part_index, &mut received)
+            .await?;
+        Ok::<_, AppError>((streamed, received))
+    });
+    assert!(
+        connection(&mut fixture)
+            .await
+            .send(Err(ImapError::Timeout))
+            .is_ok()
+    );
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (_verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply = format!("* 1 FETCH (UID 1 BODY[2] {{{}}}\r\n", ENCODED.len()).into_bytes();
+        reply.extend_from_slice(ENCODED);
+        reply.extend_from_slice(format!(")\r\n{tag} OK\r\n").as_bytes());
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let (streamed, received) = timeout(Duration::from_secs(3), retry_ok)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    peer.await.unwrap();
+    assert!(streamed);
+    assert_eq!(received, b"PDF data");
+
+    // 2. Mid-literal EOF after first decoded bytes reach the sink must NOT retry.
+    let emitted = Arc::new(Mutex::new(Vec::new()));
+    let emitted_sink = emitted.clone();
+    struct RecordingSink(Arc<Mutex<Vec<u8>>>);
+    impl crate::app::AttachmentSink for RecordingSink {
+        fn on_chunk<'a>(
+            &'a mut self,
+            chunk: &'a [u8],
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'a>>
+        {
+            self.0.lock().unwrap().extend_from_slice(chunk);
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+    let manager = fixture.manager.clone();
+    let email_id = fixture.messages[0].clone();
+    let mid_drop = tokio::spawn(async move {
+        let mut sink = RecordingSink(emitted_sink);
+        manager
+            .stream_deferred_attachment(email_id, part_index, &mut sink)
+            .await
+    });
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (_verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(line.contains("(UID BODY.PEEK[2])"), "got {line}");
+        // Declare 12 bytes, send only the first 4 ("UERG" -> "PDF"), then drop socket.
+        server
+            .get_mut()
+            .write_all(b"* 1 FETCH (UID 1 BODY[2] {12}\r\nUERG")
+            .await
+            .unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let err = timeout(Duration::from_secs(3), mid_drop)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    peer.await.unwrap();
+    assert_eq!(err.code, ErrorCode::BodyFetchFailed);
+    // Only the initial chunk arrived; no second retry connection was requested.
+    assert_eq!(*emitted.lock().unwrap(), b"PDF");
     assert!(fixture.connections.try_recv().is_err());
+}
+
+/// An oversize IMAP message that cannot produce a BODYSTRUCTURE partial plan
+/// (for example a single oversize text body or encrypted payload) fails with
+/// terminal `tooLarge` without sending `BODY.PEEK[]` and never retries on reopen.
+#[tokio::test]
+async fn unpartializable_oversize_imap_message_fails_terminally_without_retrying() {
+    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
+    let mut fixture = fixture(&[Some(oversize)]);
+    let job = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (_verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(line.contains("(UID BODYSTRUCTURE)"), "got {line}");
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        // Single oversize text leaf: no deferrable attachment, cannot be partially planned.
+        server
+            .get_mut()
+            .write_all(
+                format!(
+                    "* 1 FETCH (BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" {oversize} 1000 NIL NIL NIL) UID 1)\r\n{tag} OK\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        // Full BODY.PEEK[] must NOT be sent; client closes/drops after local size check.
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let detail = finished(job).await.unwrap();
+    peer.await.unwrap();
+    assert_eq!(detail.summary.body_state, BodyState::Failed);
+    assert_eq!(detail.body_failure, Some(BodyFailureCode::TooLarge));
+
+    // Re-opening must not enter a retry loop or open another connection.
+    let second = finished(fetch(&fixture, 0)).await.unwrap();
+    assert_eq!(second.summary.body_state, BodyState::Failed);
+    assert_eq!(second.body_failure, Some(BodyFailureCode::TooLarge));
+    assert!(fixture.connections.try_recv().is_err());
+}
+
+/// Background full/offline fetches on an unopened oversize IMAP message must
+/// skip full download without poisoning `body_state = 'failed'`, so opening
+/// the message later still reads it via its BODYSTRUCTURE partial plan.
+#[tokio::test]
+async fn full_or_offline_fetch_skips_unopened_oversize_imap_message_without_blocking_partial_read()
+{
+    const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+    const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <offline-oversize@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+    let structure = format!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 14 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+    );
+    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
+    let mut fixture = fixture(&[Some(oversize)]);
+
+    // 1. Full fetch (e.g., folder export) on an unopened oversize IMAP message skips without
+    // opening a connection and keeps `body_state = 'missing'`.
+    let full = timeout(
+        Duration::from_secs(3),
+        fixture
+            .manager
+            .fetch_full_outcome(fixture.messages[0].clone()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        full,
+        FullBodyFetchOutcome::PermanentFailure(BodyFailureCode::TooLarge)
+    );
+    assert!(fixture.connections.try_recv().is_err());
+    assert_eq!(
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .get_email(&fixture.messages[0])
+            .unwrap()
+            .summary
+            .body_state,
+        BodyState::Missing
+    );
+
+    // 2. Enabling keep_offline and running offline download marks `offline_failure = 'tooLarge'`
+    // while keeping `body_state = 'missing'` and skipping on subsequent offline candidate queries.
+    {
+        let mut service = fixture.service.lock().unwrap();
+        service
+            .set_folder_preferences(&crate::mail::FolderPreferencePatch {
+                folder_id: fixture.target.folder_id.clone(),
+                keep_offline: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let offline = timeout(
+        Duration::from_secs(3),
+        fixture
+            .manager
+            .fetch_with_mode(fixture.messages[0].clone(), ReadMode::Offline { pin: true }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(offline.summary.body_state, BodyState::Missing);
+    assert_eq!(offline.body_failure, None);
+    assert!(fixture.connections.try_recv().is_err());
+    {
+        let service = fixture.service.lock().unwrap();
+        let spec = service
+            .offline_folder_spec(&fixture.target.folder_id)
+            .unwrap()
+            .unwrap();
+        assert!(
+            service
+                .offline_pending_candidates_scoped(&spec, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    // 3. Foreground opening afterwards still succeeds via BODYSTRUCTURE partial plan, and
+    // preserves `offline_failure = 'tooLarge'` so the offline worker stays quiet.
+    let job = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (_verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        server
+            .get_mut()
+            .write_all(
+                format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 1)\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let line = read_command(&mut server).await.unwrap();
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply =
+            format!("* 1 FETCH (UID 1 BODY[HEADER] {{{}}}\r\n", HEADER.len()).into_bytes();
+        reply.extend_from_slice(HEADER);
+        reply.extend_from_slice(
+            format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+        );
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let detail = finished(job).await.unwrap();
+    peer.await.unwrap();
+    assert_eq!(detail.summary.body_state, BodyState::Ready);
+    assert_eq!(
+        detail.body.as_ref().and_then(|b| b.text.as_deref()),
+        Some("synthetic body")
+    );
+    {
+        let service = fixture.service.lock().unwrap();
+        let spec = service
+            .offline_folder_spec(&fixture.target.folder_id)
+            .unwrap()
+            .unwrap();
+        assert!(
+            service
+                .offline_pending_candidates_scoped(&spec, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+/// When a foreground open joins an in-flight `Full` flight on an unopened
+/// oversize IMAP message, `register` must mark it `joined` so `fetch_with_mode`
+/// loops once and launches its BODYSTRUCTURE partial read instead of returning `Missing`.
+#[tokio::test]
+async fn foreground_joining_inflight_full_flight_on_unopened_oversize_imap_retries_partial_read() {
+    const ATTACHMENT_OCTETS: u64 = 150 * 1024 * 1024;
+    const HEADER: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <join-oversize@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n";
+    let structure = format!(
+        "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 14 1 NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"big.pdf\") NIL NIL \"BASE64\" {ATTACHMENT_OCTETS} NIL (\"ATTACHMENT\" (\"FILENAME\" \"big.pdf\")) NIL)\"MIXED\" (\"BOUNDARY\" \"outer\") NIL NIL)"
+    );
+    let oversize = u32::try_from(MAX_MESSAGE_BYTES + 1).unwrap();
+    let mut fixture = fixture(&[Some(oversize)]);
+
+    // Hold the account gate so the `Full` flight stays registered in `flights.messages`
+    // until our foreground `fetch` joins it.
+    let gate = fixture
+        .manager
+        .shared
+        .flights
+        .lock()
+        .unwrap()
+        .account_gate(&fixture.account.id);
+    let permit = gate.acquire_owned().await.unwrap();
+
+    let full_manager = fixture.manager.clone();
+    let full_id = fixture.messages[0].clone();
+    let full_job = tokio::spawn(async move { full_manager.fetch_full_outcome(full_id).await });
+
+    // Wait until the `Full` flight is registered in `flights.messages`.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if fixture
+            .manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .messages
+            .contains_key(&fixture.messages[0])
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "full flight did not register");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    // Start foreground open while `Full` is in-flight; it joins the `Full` flight.
+    let fg_job = fetch(&fixture, 0);
+    // Let foreground subscribe to the in-flight `Full` channel before releasing the gate.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    drop(permit);
+
+    assert_eq!(
+        timeout(Duration::from_secs(3), full_job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        FullBodyFetchOutcome::PermanentFailure(BodyFailureCode::TooLarge)
+    );
+
+    // Foreground must loop on `PreservedFailure(TooLarge)` and launch BODYSTRUCTURE partial read.
+    let request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (_verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        server
+            .get_mut()
+            .write_all(
+                format!("* 1 FETCH (BODYSTRUCTURE {structure} UID 1)\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .await
+            .unwrap();
+        let line = read_command(&mut server).await.unwrap();
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        let mut reply =
+            format!("* 1 FETCH (UID 1 BODY[HEADER] {{{}}}\r\n", HEADER.len()).into_bytes();
+        reply.extend_from_slice(HEADER);
+        reply.extend_from_slice(
+            format!(" BODY[1] {{14}}\r\nsynthetic body)\r\n{tag} OK\r\n").as_bytes(),
+        );
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let session = imap::test_body_session(Box::new(client), &fixture_login())
+        .await
+        .unwrap();
+    assert!(request.send(Ok(session)).is_ok());
+    let detail = finished(fg_job).await.unwrap();
+    peer.await.unwrap();
+    assert_eq!(detail.summary.body_state, BodyState::Ready);
+    assert_eq!(
+        detail.body.as_ref().and_then(|b| b.text.as_deref()),
+        Some("synthetic body")
+    );
+}
+
+fn fixture_login() -> ImapLogin {
+    ImapLogin {
+        host: "imap.example.test".into(),
+        port: 993,
+        tls: crate::accounts::types::TlsMode::Implicit,
+        username: "fixture".into(),
+        credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+            "synthetic-password".into(),
+        )),
+        trusted_certificate: None,
+    }
 }
 
 #[tokio::test]
@@ -1277,7 +2122,14 @@ async fn reusable_session(
             let Some((tag, value)) = command.trim_end().split_once(' ') else {
                 break;
             };
-            if value == "EXAMINE \"INBOX\"" {
+            if value == "NOOP" {
+                events.send("NOOP".into()).unwrap();
+                server
+                    .get_mut()
+                    .write_all(format!("{tag} OK\r\n").as_bytes())
+                    .await
+                    .unwrap();
+            } else if value == "EXAMINE \"INBOX\"" {
                 events.send("EXAMINE".into()).unwrap();
                 server
                     .get_mut()
@@ -1837,22 +2689,46 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     .unwrap();
     assert!(req.send(Ok(sess)).is_ok());
     peer.await.unwrap();
-    // Wait briefly for message 0 to commit, then stop prefetch so message 1 stays uncached.
-    for _ in 0..40 {
-        if service
+    // Wait for message 0 to commit, then stop offline window downloads so message 1 stays uncached.
+    timeout(Duration::from_secs(5), async {
+        while service
             .lock()
             .unwrap()
             .get_email(&messages[0])
             .unwrap()
             .summary
             .body_state
-            == BodyState::Ready
+            != BodyState::Ready
         {
-            break;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await
+    .expect("offline window download of message 0 must commit");
     manager.set_offline_window(OfflineWindow::Off, 2).unwrap();
+    // Wait for any aborted offline flight and the account's offline worker to finish
+    // tearing down (releasing the per-account semaphore permit and dropping any stale
+    // connection receiver) before starting the foreground fetch.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let settled = {
+                let flights = manager.shared.flights.lock().unwrap();
+                flights.offline_workers.is_empty()
+                    && flights.messages.is_empty()
+                    && flights
+                        .accounts
+                        .get(&account.id)
+                        .is_none_or(|sem| sem.available_permits() == 1)
+            };
+            if settled {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("aborted offline work must settle after disabling offline window");
+    while connections.try_recv().is_ok() {}
     manager.shared.flights.lock().unwrap().idle_sessions.clear();
     assert!(
         recorded.lock().unwrap().is_empty(),
@@ -1863,16 +2739,6 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     let fg_manager = manager.clone();
     let msg1 = messages[1].clone();
     let full = tokio::spawn(async move { fg_manager.fetch_full(msg1).await });
-    // Skip any stale connection request whose receiver was cancelled when prefetch stopped.
-    let req2 = loop {
-        let req = timeout(Duration::from_secs(5), connections.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        if !req.is_closed() {
-            break req;
-        }
-    };
     let (client2, server2) = tokio::io::duplex(8 * 1024);
     let peer2 = tokio::spawn(async move {
         let mut server = BufReader::new(server2);
@@ -1928,7 +2794,18 @@ async fn body_download_progress_emits_for_large_foreground_and_is_silent_for_pre
     )
     .await
     .unwrap();
-    assert!(req2.send(Ok(sess2)).is_ok());
+    // Deliver the session atomically so any stale closed sender is skipped without losing `sess2`.
+    let mut pending = Ok(sess2);
+    loop {
+        let req = timeout(Duration::from_secs(5), connections.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match req.send(pending) {
+            Ok(()) => break,
+            Err(returned) => pending = returned,
+        }
+    }
     finished(full).await.unwrap();
     peer2.await.unwrap();
 
@@ -2065,6 +2942,7 @@ async fn neighbor_prefetch_does_not_connect_when_no_matching_warm_session_is_ope
                 account_revision: fixture.account.revision,
                 selected: Some(("Archive".into(), 7)),
                 last_used: Instant::now(),
+                last_alive: Instant::now(),
                 session,
             },
         );
@@ -2113,6 +2991,7 @@ async fn neighbor_prefetch_warm_session_loss_resets_without_failure_diagnostic()
                 account_revision: fixture.account.revision,
                 selected: Some(("INBOX".into(), 7)),
                 last_used: Instant::now(),
+                last_alive: Instant::now(),
                 session,
             },
         );
@@ -2183,6 +3062,7 @@ async fn neighbor_prefetch_warm_session_loss_resets_without_failure_diagnostic()
                 account_revision: fixture.account.revision,
                 selected: Some(("INBOX".into(), 7)),
                 last_used: Instant::now(),
+                last_alive: Instant::now(),
                 session: session2,
             },
         );
@@ -2202,4 +3082,322 @@ async fn neighbor_prefetch_warm_session_loss_resets_without_failure_diagnostic()
 
     server.abort();
     server2.abort();
+}
+
+fn set_timing(fixture: &Fixture, timing: SessionTiming) {
+    fixture.manager.shared.flights.lock().unwrap().timing = timing;
+}
+
+fn parked(fixture: &Fixture) -> (bool, bool) {
+    let flights = fixture.manager.shared.flights.lock().unwrap();
+    (
+        flights.idle_sessions.contains_key(&fixture.account.id),
+        flights.session_tasks.contains_key(&fixture.account.id),
+    )
+}
+
+fn reused_downloads(fixture: &Fixture) -> Vec<(u32, bool)> {
+    fixture
+        .diagnostics
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            crate::diagnostics::DiagnosticEvent::BodyFetch {
+                attempts,
+                session_reused,
+                ..
+            } => Some((*attempts, *session_reused)),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn next_besides_noop(observed: &mut mpsc::UnboundedReceiver<String>) -> String {
+    loop {
+        let event = timeout(Duration::from_secs(3), observed.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if event != "NOOP" {
+            return event;
+        }
+    }
+}
+
+async fn begin_warm_for(fixture: &Fixture, index: usize) {
+    let shared = fixture.manager.shared.clone();
+    let runtime = fixture.manager.runtime.clone();
+    let id = fixture.messages[index].clone();
+    tokio::task::spawn_blocking(move || begin_warm(&shared, &runtime, &id))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_parked_session_answers_keepalive_noop_and_stays_reusable() {
+    let mut fixture = fixture(&[None, None]);
+    set_timing(
+        &fixture,
+        SessionTiming {
+            keepalive: Duration::from_millis(20),
+            ..SessionTiming::default()
+        },
+    );
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 1"));
+    // Several keep-alive rounds pass while the connection is parked.
+    for _ in 0..2 {
+        let noop = timeout(Duration::from_secs(3), observed.recv()).await;
+        assert_eq!(noop.unwrap().as_deref(), Some("NOOP"));
+    }
+    assert_eq!(parked(&fixture), (true, true));
+
+    let second = fetch(&fixture, 1);
+    assert_ready(&finished(second).await.unwrap());
+    assert_eq!(next_besides_noop(&mut observed).await, "FETCH 2");
+    assert!(fixture.connections.try_recv().is_err());
+    assert_eq!(reused_downloads(&fixture), [(1, false), (1, true)]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_parked_session_that_fails_keepalive_is_closed() {
+    let mut fixture = fixture(&[None, None]);
+    set_timing(
+        &fixture,
+        SessionTiming {
+            keepalive: Duration::from_millis(20),
+            ..SessionTiming::default()
+        },
+    );
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    // This peer goes away after serving its one message.
+    let (peer, release, server) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(peer)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(first).await.unwrap());
+    server.await.unwrap();
+    wait_until(|| parked(&fixture) == (false, false)).await;
+
+    let second = fetch(&fixture, 1);
+    let request = connection(&mut fixture).await;
+    let (peer, release, server) = session(2, 7, RAW).await;
+    assert!(request.send(Ok(peer)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(second).await.unwrap());
+    server.await.unwrap();
+    // The dead connection was found before it was needed: no wasted attempt.
+    assert_eq!(reused_downloads(&fixture), [(1, false), (1, false)]);
+}
+
+#[tokio::test]
+async fn a_parked_session_closes_once_its_idle_lifetime_ends() {
+    let mut fixture = fixture(&[None]);
+    set_timing(
+        &fixture,
+        SessionTiming {
+            idle_ttl: Duration::from_millis(50),
+            ..SessionTiming::default()
+        },
+    );
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (events, _observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    wait_until(|| parked(&fixture) == (false, false)).await;
+    // Dropping the connection closes it, which ends the peer's command loop.
+    timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_long_quiet_session_is_probed_before_reuse() {
+    let mut fixture = fixture(&[None, None]);
+    set_timing(
+        &fixture,
+        SessionTiming {
+            probe_after: Duration::ZERO,
+            ..SessionTiming::default()
+        },
+    );
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 1"));
+
+    let second = fetch(&fixture, 1);
+    assert_ready(&finished(second).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("NOOP"));
+    assert_eq!(observed.recv().await.as_deref(), Some("FETCH 2"));
+    assert!(fixture.connections.try_recv().is_err());
+    assert_eq!(reused_downloads(&fixture), [(1, false), (1, true)]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_failed_reuse_probe_reconnects_without_spending_an_attempt() {
+    let mut fixture = fixture(&[None, None]);
+    set_timing(
+        &fixture,
+        SessionTiming {
+            probe_after: Duration::ZERO,
+            ..SessionTiming::default()
+        },
+    );
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (peer, release, server) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(peer)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(first).await.unwrap());
+    server.await.unwrap();
+
+    let second = fetch(&fixture, 1);
+    let request = connection(&mut fixture).await;
+    let (peer, release, server) = session(2, 7, RAW).await;
+    assert!(request.send(Ok(peer)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(second).await.unwrap());
+    server.await.unwrap();
+    assert_eq!(reused_downloads(&fixture), [(1, false), (1, false)]);
+}
+
+#[tokio::test]
+async fn warming_parks_an_examined_session_that_the_next_download_reuses() {
+    let mut fixture = fixture(&[None, None]);
+    fixture.manager.warm_session(fixture.messages[0].clone());
+    let request = connection(&mut fixture).await;
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    wait_until(|| {
+        fixture
+            .manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .idle_sessions
+            .get(&fixture.account.id)
+            .is_some_and(|idle| idle.selected == Some(("INBOX".into(), 7)))
+    })
+    .await;
+    // Warming never downloads or changes a message.
+    assert_eq!(state(&fixture, 0), BodyState::Missing);
+
+    let first = fetch(&fixture, 0);
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(next_besides_noop(&mut observed).await, "FETCH 1");
+    assert!(fixture.connections.try_recv().is_err());
+    assert_eq!(reused_downloads(&fixture), [(1, true)]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_download_during_warm_up_waits_for_and_reuses_that_connection() {
+    let mut fixture = fixture(&[None, None]);
+    begin_warm_for(&fixture, 0).await;
+    let request = connection(&mut fixture).await;
+    // The warm-up holds the account's download gate while it connects.
+    let first = fetch(&fixture, 1);
+    assert!(
+        timeout(Duration::from_millis(50), fixture.connections.recv())
+            .await
+            .is_err()
+    );
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    assert_eq!(observed.recv().await.as_deref(), Some("EXAMINE"));
+    assert_eq!(next_besides_noop(&mut observed).await, "FETCH 2");
+    assert!(fixture.connections.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn warming_is_skipped_when_nothing_needs_a_connection() {
+    let mut fixture = fixture(&[None, None]);
+    // A parked connection already exists after a download.
+    let first = fetch(&fixture, 0);
+    let request = connection(&mut fixture).await;
+    let (events, _observed) = mpsc::unbounded_channel();
+    let (session, server) = reusable_session(events).await;
+    assert!(request.send(Ok(session)).is_ok());
+    assert_ready(&finished(first).await.unwrap());
+    let task = |fixture: &Fixture| {
+        fixture
+            .manager
+            .shared
+            .flights
+            .lock()
+            .unwrap()
+            .session_tasks
+            .get(&fixture.account.id)
+            .map(|(id, _)| *id)
+    };
+    let keeper = task(&fixture);
+    assert!(keeper.is_some());
+    begin_warm_for(&fixture, 1).await;
+    assert_eq!(task(&fixture), keeper);
+    server.abort();
+
+    // Without a connection, a cached message with no missing neighbour is not
+    // worth one either.
+    {
+        let mut service = fixture.service.lock().unwrap();
+        fixture
+            .manager
+            .restart(&fixture.account.id, &mut service)
+            .unwrap();
+        let identity = service.body_identity(&fixture.messages[1]).unwrap();
+        let blob = service.body_blobs().put(RAW).unwrap();
+        let rendered = crate::mail::render::render(RAW, &identity.message_id).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, false, false)
+                .unwrap()
+        );
+    }
+    assert_eq!(parked(&fixture), (false, false));
+    begin_warm_for(&fixture, 1).await;
+    assert_eq!(parked(&fixture), (false, false));
+    assert!(fixture.connections.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn restart_cancels_a_warm_up_and_nothing_is_parked_afterwards() {
+    let mut fixture = fixture(&[None]);
+    begin_warm_for(&fixture, 0).await;
+    let mut request = connection(&mut fixture).await;
+    {
+        let mut service = fixture.service.lock().unwrap();
+        fixture
+            .manager
+            .restart(&fixture.account.id, &mut service)
+            .unwrap();
+    }
+    timeout(Duration::from_secs(3), request.closed())
+        .await
+        .unwrap();
+    assert_eq!(parked(&fixture), (false, false));
 }

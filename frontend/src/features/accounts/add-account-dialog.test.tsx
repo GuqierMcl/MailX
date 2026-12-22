@@ -909,6 +909,31 @@ describe('add account wizard', () => {
       expect(onCreated).not.toHaveBeenCalled()
     })
 
+    it.each([
+      ['oauthMailboxTls', /浏览器授权已完成，但与邮件服务器建立安全连接失败/],
+      ['oauthMailboxProxy', /浏览器授权已完成，但无法通过所设代理连接邮件服务器/],
+    ] as const)('separates post-auth mail server failure %s and opens advanced route settings', async (code, text) => {
+      const client = testClient()
+      client.finishOAuthAccount.mockRejectedValue(new MailxClientError({ code, message: '', field: null }))
+      const { dialog, onCreated } = renderDialog(client)
+      await userEvent.click(await toSignInStep(dialog, MICROSOFT_PERSONAL_PROVIDER))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(text)
+      expect(dialog.querySelector('details')?.open).toBe(true)
+      expect(onCreated).not.toHaveBeenCalled()
+    })
+
+    it('cancels the live OAuth session when confirmOAuthMailbox fails with a mailbox connection error', async () => {
+      const client = testClient()
+      client.finishOAuthAccount.mockResolvedValue({ kind: 'needsMailbox', suggestion: 'alias@outlook.com' })
+      client.confirmOAuthMailbox.mockRejectedValueOnce(new MailxClientError({ code: 'oauthMailboxTls', message: '', field: null }))
+      const { dialog } = renderDialog(client)
+      await userEvent.click(await toSignInStep(dialog, MICROSOFT_PERSONAL_PROVIDER))
+      await userEvent.click(await within(dialog).findByRole('button', { name: '下一步' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(/浏览器授权已完成，但与邮件服务器建立安全连接失败/)
+      expect(client.cancelOAuthAccount).toHaveBeenCalledWith(SESSION)
+      expect(dialog.querySelector('details')?.open).toBe(true)
+    })
+
     it('ends the signed-in session when going back from the naming step, and signing in again starts a new one', async () => {
       const client = testClient()
       client.finishOAuthAccount.mockResolvedValue({ kind: 'verified', emailAddress: 'lin@outlook.com' })

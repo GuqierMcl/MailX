@@ -1,3 +1,4 @@
+import { actionsModule } from './actions'
 import { activityModule } from './activity'
 import { attachmentsModule } from './attachments'
 import { attentionModule } from './attention'
@@ -6,6 +7,9 @@ import { cleanupModule } from './cleanup'
 import { codesModule } from './codes'
 import { draftsModule } from './drafts'
 import { inboxModule } from './inbox'
+import { repliesModule } from './replies'
+import { scheduleModule } from './schedule'
+import { weeklyModule } from './weekly'
 import type { NowModule, NowModuleId } from './types'
 
 /**
@@ -17,10 +21,14 @@ export const NOW_MODULES: readonly NowModule[] = [
   attentionModule,
   codesModule,
   draftsModule,
+  actionsModule,
+  repliesModule,
   awayModule,
   inboxModule,
+  scheduleModule,
   cleanupModule,
   activityModule,
+  weeklyModule,
   attachmentsModule,
 ]
 

@@ -33,7 +33,7 @@ function mail(id = 'mail-1', changes: { text?: string; from?: string; accountId?
 }
 
 const snapshot = (over: Partial<RunSnapshot> = {}): RunSnapshot => ({
-  runId: 'r1', kind: 'emailSummary', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: false, error: null, finishedReason: null, completedAt: null, seq: 1, conversationId: null, pending: null, ...over,
+  runId: 'r1', kind: 'emailSummary', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: false, compacted: false, error: null, finishedReason: null, completedAt: null, seq: 1, conversationId: null, pending: null, ...over,
 })
 const event = (seq: number, kind: AssistantEventKind, runId = 'r1'): AssistantEvent => ({ runId, seq, kind })
 
@@ -178,6 +178,16 @@ describe('email summary', () => {
     }))
     await user.click(within(card()!).getByRole('button', { name: '关闭摘要' }))
     await waitFor(() => expect(card()).not.toBeInTheDocument())
+  })
+
+  it('offers opening AI settings when summary fails with a key or context-limit error', async () => {
+    const user = userEvent.setup()
+    await setup({ start: [new MailxClientError({ code: 'aiKeyRejected', message: '', field: null })] })
+    await user.click(await button())
+    await user.click(await screen.findByRole('button', { name: '生成摘要' }))
+    await waitFor(() => expect(within(card()!).getByRole('alert')).toHaveTextContent('密钥无效或没有权限'))
+    expect(within(card()!).getByRole('button', { name: '打开 AI 设置' })).toBeInTheDocument()
+    expect(within(card()!).queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
   })
 
   it('opening another email stops the summary still being written', async () => {

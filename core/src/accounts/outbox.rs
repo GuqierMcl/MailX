@@ -721,7 +721,7 @@ impl AccountService {
                         .is_none_or(|not_before| not_before <= now)
                     && uses_account_server(&identities, &overrides, &item.sender_email_address)
             })
-            .map(|item| Changed { item, draft: None })
+            .map(|item| Changed::plain(item, None))
             .collect())
     }
 
@@ -759,7 +759,7 @@ impl AccountService {
             .list_outbox(Some(account_id), false)?
             .into_iter()
             .filter(|item| resumed_ids.contains(&item.id))
-            .map(|item| Changed { item, draft: None })
+            .map(|item| Changed::plain(item, None))
             .collect())
     }
 

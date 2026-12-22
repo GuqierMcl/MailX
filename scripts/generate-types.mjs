@@ -31,7 +31,7 @@ if (!generated.startsWith("// Generated from Rust") || generated.includes("\r"))
   process.exit(1);
 }
 
-const startupGenerated = `// Generated from Rust by \`cargo run -p mailx-core --example export_types\`. Do not edit.\n\nexport type { StartupStatus } from './accounts'\n`;
+const startupGenerated = `// Generated from Rust by \`cargo run -p mailx-core --example export_types\`. Do not edit.\n\nexport type { StartupMigrationStatus, StartupStatus } from './accounts'\n`;
 
 if (check) {
   if (!existsSync(target) || readFileSync(target, "utf8") !== generated ||

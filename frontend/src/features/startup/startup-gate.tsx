@@ -6,7 +6,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import { ErrorNotice } from '@/components/error-notice'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import type { StartupStatus } from '@/generated/startup'
+import type { StartupMigrationStatus, StartupStatus } from '@/generated/startup'
+import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { loadMailTree } from '@/features/mail/mail-tree'
@@ -112,7 +113,11 @@ export function StartupGate({ client, children }: { client: MailxClient; childre
   if (status?.state === 'failed') {
     return <StartupFailureScreen status={status} retrying={retrying} onRetry={() => { void retryStartup() }} />
   }
-  return <StartupLoadingScreen />
+  return (
+    <StartupLoadingScreen
+      migration={status?.state === 'initializing' ? status.migration : undefined}
+    />
+  )
 }
 
 function StartupShell({ children }: { children: React.ReactNode }) {
@@ -123,11 +128,19 @@ function StartupShell({ children }: { children: React.ReactNode }) {
   )
 }
 
-function StartupLoadingScreen() {
+const UPGRADE_HINT_DELAY_MS = 3000
+
+function StartupLoadingScreen({ migration }: { migration?: StartupMigrationStatus }) {
   useTranslation()
+  const showUpgradeHint = useDelayedFlag(migration != null, UPGRADE_HINT_DELAY_MS)
+  const total = migration ? Math.max(1, migration.toVersion - migration.fromVersion) : 1
+  const current = migration
+    ? Math.min(total, Math.max(1, migration.currentVersion - migration.fromVersion))
+    : 1
+
   return (
     <div
-      className="flex h-full w-full select-none items-center justify-center pb-10"
+      className="flex h-full w-full select-none flex-col items-center justify-center pb-10"
       role="status"
       aria-label={t('common:initializingData')}
     >
@@ -145,6 +158,16 @@ function StartupLoadingScreen() {
           className="startup-logo-breathe relative size-[72px] drop-shadow-md"
         />
       </div>
+      {showUpgradeHint && migration && (
+        <div className="mt-6 flex max-w-xs flex-col items-center gap-1 text-center">
+          <p className="text-sm font-medium text-foreground/85">
+            {t('common:upgradingLocalData', { current, total })}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {t('common:upgradingLocalDataHint')}
+          </p>
+        </div>
+      )}
     </div>
   )
 }

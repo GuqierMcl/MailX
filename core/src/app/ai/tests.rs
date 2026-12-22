@@ -79,6 +79,8 @@ fn model_ref(connection_id: &str) -> AiModelRef {
         output_length: None,
         reasoning: Default::default(),
         tool_call: None,
+        temperature: None,
+        top_p: None,
     }
 }
 
@@ -516,6 +518,8 @@ async fn selecting_a_listed_model_uses_the_providers_window_for_chat() {
             output_length: model.output_length,
             reasoning: Default::default(),
             tool_call: model.tool_call,
+            temperature: model.temperature,
+            top_p: model.top_p,
         };
         f.service.set_default_model(Some(selected)).await.unwrap();
         let target = f.service.assistant_target().await.unwrap();
@@ -1200,6 +1204,8 @@ async fn local_cache_custom_models_and_active_ref_sync_work_without_network() {
                 output_length: Some(16_384),
                 tool_call: Some(true),
                 thinking: Some(crate::ai::AiThinkingOverride::Toggle),
+                temperature: crate::ai::SamplingFloat::new(0.6),
+                top_p: crate::ai::SamplingFloat::new(0.9),
             },
         })
         .await
@@ -1218,6 +1224,11 @@ async fn local_cache_custom_models_and_active_ref_sync_work_without_network() {
     assert_eq!(local[0].id, "ep-20260501");
     assert_eq!(local[0].name, "DeepSeek Ark");
     assert_eq!(local[0].context_length, Some(131_072));
+    assert_eq!(
+        local[0].temperature.map(crate::ai::SamplingFloat::get),
+        Some(0.6)
+    );
+    assert_eq!(local[0].top_p.map(crate::ai::SamplingFloat::get), Some(0.9));
     assert_eq!(local[0].source, AiModelSource::Custom);
     assert!(local[0].reasoning.is_some());
 
@@ -1229,6 +1240,8 @@ async fn local_cache_custom_models_and_active_ref_sync_work_without_network() {
         context_length: Some(131_072),
         output_length: Some(16_384),
         tool_call: Some(true),
+        temperature: local[0].temperature,
+        top_p: local[0].top_p,
         reasoning: local[0].reasoning.clone(),
     };
     f.service.set_default_model(Some(chosen)).await.unwrap();
@@ -1243,6 +1256,8 @@ async fn local_cache_custom_models_and_active_ref_sync_work_without_network() {
                 output_length: Some(32_768),
                 tool_call: Some(false),
                 thinking: Some(crate::ai::AiThinkingOverride::Toggle),
+                temperature: crate::ai::SamplingFloat::new(0.4),
+                top_p: crate::ai::SamplingFloat::new(0.8),
             },
         })
         .await
@@ -1252,16 +1267,34 @@ async fn local_cache_custom_models_and_active_ref_sync_work_without_network() {
     assert_eq!(synced.context_length, Some(262_144));
     assert_eq!(synced.output_length, Some(32_768));
     assert_eq!(synced.tool_call, Some(false));
+    assert_eq!(
+        synced.temperature.map(crate::ai::SamplingFloat::get),
+        Some(0.4)
+    );
+    assert_eq!(synced.top_p.map(crate::ai::SamplingFloat::get), Some(0.8));
 
     // Summary target defaults thinking to None (off) when toggle is declared, while chat follows Default.
     let summary_target = f.service.summary_target().await.unwrap();
     assert_eq!(summary_target.context_length, Some(262_144));
+    assert_eq!(summary_target.temperature, Some(0.4));
+    assert_eq!(summary_target.top_p, Some(0.8));
     assert!(summary_target.thinking.is_some());
     let chat_target = f.service.assistant_target().await.unwrap();
+    assert_eq!(chat_target.temperature, Some(0.4));
+    assert_eq!(chat_target.top_p, Some(0.8));
     assert!(chat_target.thinking.is_none());
 
     // Removing the custom model clears the override and re-syncs cleanly.
     let after_remove = f.service.remove_model(&id, "ep-20260501").await.unwrap();
     assert!(after_remove.connections[0].connection.models.is_empty());
-    assert_eq!(after_remove.default_model.unwrap().name, "ep-20260501");
+    let reset = after_remove.default_model.unwrap();
+    assert_eq!(reset.name, "ep-20260501");
+    assert_eq!(reset.temperature, None);
+    assert_eq!(reset.top_p, None);
+    let chat_after_remove = f.service.assistant_target().await.unwrap();
+    assert_eq!(chat_after_remove.temperature, None);
+    assert_eq!(chat_after_remove.top_p, None);
+    let summary_after_remove = f.service.summary_target().await.unwrap();
+    assert_eq!(summary_after_remove.temperature, None);
+    assert_eq!(summary_after_remove.top_p, None);
 }

@@ -157,10 +157,13 @@ fn main() {
             let settings_handle = app.handle().clone();
             let notification_accounts = Arc::new(notifications::AccountNotifications::default());
             notifications::setup(app.handle(), notification_accounts.clone());
+            let badge_sync = badge::SyncUpdates::default();
             let events: mailx_core::Events =
                 Arc::new(move |event: &mailx_core::CoreEvent| match event {
                     mailx_core::CoreEvent::Sync(sync_state) => {
-                        badge::refresh(&handle);
+                        if badge_sync.needs_refresh(sync_state) {
+                            badge::refresh(&handle);
+                        }
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             event.wire_name(),
@@ -244,6 +247,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::AccountRemoved(removed) => {
                         badge::refresh(&handle);
+                        badge_sync.retire(&removed.account_id);
                         notification_accounts.retire(&removed.account_id);
                         notifications::retire_codes(&handle, &removed.account_id);
                         notifications::retire_open_targets(&handle, &removed.account_id);
@@ -470,6 +474,7 @@ fn main() {
             verification_codes::emails_copy_verification_code,
             verification_codes::emails_undo_verification_code_delete,
             commands::emails_request_previews,
+            commands::emails_warm_body_session,
             commands::emails_prepare_body,
             commands::emails_image_status,
             commands::emails_retry_images,
@@ -516,6 +521,16 @@ fn main() {
             commands::contacts_import_vcard,
             commands::contacts_export_vcard,
             commands::contacts_save_vcard_file,
+            commands::contacts_merge,
+            commands::contacts_import_csv,
+            commands::contacts_export_csv,
+            commands::contacts_save_csv_file,
+            commands::contacts_list_stats,
+            commands::contacts_list_attachments,
+            commands::contacts_list_org_peers,
+            commands::contacts_email_context,
+            commands::contacts_extract_signature,
+            commands::contacts_ai_extract_signature,
             commands::contacts_set_auto_save_preference,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,
@@ -529,6 +544,7 @@ fn main() {
             commands::emails_unsnooze,
             commands::emails_undo_snooze,
             commands::emails_acknowledge_snooze,
+            commands::emails_set_reply_dismissed,
             commands::attachments_save,
             commands::attachments_reveal,
             commands::attachments_open,
