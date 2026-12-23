@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { copyInstalled, dataBase, DEV_DIR_NAME, parseArguments, profiles } from "./dev-isolated.mjs";
 
 const directories = [];
@@ -17,18 +17,24 @@ function temporary() {
 }
 
 test("uses each platform's application data location", () => {
-  expect(dataBase("darwin", {}, "/Users/a")).toBe("/Users/a/Library/Application Support");
+  const home = resolve("home", "a");
+  const xdgDataHome = resolve("xdg-data");
+  const linuxDefault = join(home, ".local", "share");
+  expect(dataBase("darwin", {}, home)).toBe(join(home, "Library", "Application Support"));
   expect(dataBase("win32", { APPDATA: "C:\\Users\\a\\AppData\\Roaming" }, "C:\\Users\\a")).toBe("C:\\Users\\a\\AppData\\Roaming");
-  expect(dataBase("linux", {}, "/home/a")).toBe("/home/a/.local/share");
-  expect(dataBase("linux", { XDG_DATA_HOME: "/data" }, "/home/a")).toBe("/data");
-  expect(dataBase("linux", { XDG_DATA_HOME: "relative" }, "/home/a")).toBe("/home/a/.local/share");
+  expect(dataBase("linux", {}, home)).toBe(linuxDefault);
+  expect(dataBase("linux", { XDG_DATA_HOME: xdgDataHome }, home)).toBe(xdgDataHome);
+  expect(dataBase("linux", { XDG_DATA_HOME: "relative" }, home)).toBe(linuxDefault);
 });
 
 test("puts the dev profile next to the installed data unless MAILX_DATA_DIR says otherwise", () => {
-  expect(profiles("/base", {})).toEqual({ installed: "/base/MailX", dev: `/base/${DEV_DIR_NAME}` });
-  expect(profiles("/base", { MAILX_DATA_DIR: "/elsewhere/p" }).dev).toBe("/elsewhere/p");
-  expect(() => profiles("/base", { MAILX_DATA_DIR: "relative" })).toThrow("absolute");
-  expect(() => profiles("/base", { MAILX_DATA_DIR: "/base/MailX/" })).toThrow("must not be the installed");
+  const base = resolve("base");
+  const installed = join(base, "MailX");
+  const override = resolve("elsewhere", "p");
+  expect(profiles(base, {})).toEqual({ installed, dev: join(base, DEV_DIR_NAME) });
+  expect(profiles(base, { MAILX_DATA_DIR: override }).dev).toBe(override);
+  expect(() => profiles(base, { MAILX_DATA_DIR: "relative" })).toThrow("absolute");
+  expect(() => profiles(base, { MAILX_DATA_DIR: `${installed}${sep}` })).toThrow("must not be the installed");
 });
 
 test("keeps its own flags and passes the rest to tauri dev", () => {
