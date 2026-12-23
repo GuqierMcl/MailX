@@ -3,11 +3,13 @@
    within 300ms; delayed parts finish within 450ms. Hidden helper parts are
    opacity="0" in the SVG, so an icon at rest keeps its Hugeicons silhouette. */
 
-.sidebar-nav-icon {
-  width: 1rem;
-  height: 1rem;
-  --mx-ease-out: cubic-bezier(.23, 1, .32, 1);
-  --mx-ease-io: cubic-bezier(.77, 0, .175, 1);
+@layer components {
+  .sidebar-nav-icon {
+    width: 1rem;
+    height: 1rem;
+    --mx-ease-out: cubic-bezier(.23, 1, .32, 1);
+    --mx-ease-io: cubic-bezier(.77, 0, .175, 1);
+  }
 }
 
 .sidebar-nav-icon.nav-play * {
@@ -223,6 +225,7 @@
   animation: mailx-nav-spam-octagon 300ms var(--mx-ease-out) both;
 }
 .sidebar-nav-icon.nav-play .si-spam-stem {
+  transform-origin: 50% 50%;
   animation: mailx-nav-spam-stem 260ms var(--mx-ease-out) both;
 }
 .sidebar-nav-icon.nav-play .si-spam-dot {

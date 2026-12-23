@@ -179,7 +179,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
   const choose = (next: Mailbox) => () => onSelect(next)
 
   return (
-    <div ref={motionRoot} data-mail-drag={activeMailDrag ? '' : undefined} data-slot="mail-rail" className="flex h-full min-h-0 flex-col items-center gap-1 py-2">
+    <div ref={motionRoot} data-sidebar-drag={Boolean(activeMailDrag) || undefined} data-slot="mail-rail" className="flex h-full min-h-0 flex-col items-center gap-1 py-2">
       <RailItem icon={PencilEdit02Icon} label={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })} onClick={(event) => onCompose(openIntent(event))} />
       <div className="mt-3 flex flex-col items-center gap-1">
         <RailItem icon={SunriseIcon} label={t('mail:nowView')} active={mailbox.kind === 'now'} onClick={choose({ kind: 'now' })} />

@@ -332,7 +332,9 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { activeMailDrag } = useMailDnd()
-  const motionRoot = useSidebarMotion(reducedMotion || Boolean(activeMailDrag))
+  const [sortingFolders, setSortingFolders] = useState(false)
+  const dragging = Boolean(activeMailDrag) || sortingFolders
+  const motionRoot = useSidebarMotion(reducedMotion || dragging)
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
   if (profileScopeKey !== undefined && profileScopeKey !== prevScopeKey) {
@@ -643,6 +645,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     onDragStart: ({ operation: { source } }) => {
       clearExpandTimer()
       const data = source?.data as PinnedDragData | SiblingDragData | undefined
+      setSortingFolders(data?.kind === 'pinned-folder' || data?.kind === 'sibling-folder')
       if (data?.kind === 'pinned-folder') {
         pinnedStartIds.current = pinnedFolders.map((folder) => folder.id)
         pinnedPreviewRef.current = pinnedFolders
@@ -710,6 +713,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       }
     },
     onDragEnd: (event) => {
+      setSortingFolders(false)
       clearExpandTimer()
       const sourceData = event.operation.source?.data as PinnedDragData | SiblingDragData | undefined
       if (sourceData?.kind === 'pinned-folder') {
@@ -1000,7 +1004,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   }
 
   return (
-    <div ref={motionRoot} data-mail-drag={activeMailDrag ? '' : undefined} data-slot="mail-sidebar" className="flex h-full min-h-0 flex-col">
+    <div ref={motionRoot} data-sidebar-drag={dragging || undefined} data-slot="mail-sidebar" className="flex h-full min-h-0 flex-col">
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
@@ -2409,6 +2413,7 @@ function PinnedFolderItem({
   const button = (
     <SidebarMenuButton
       data-nav-target=""
+      data-nav-sortable={sortable || undefined}
       ref={buttonRef}
       isActive={folder.id === selectedId}
       title={tooltip}
@@ -2613,6 +2618,7 @@ function FolderItem({
   const { activeMailDrag, canDropOnFolder } = useMailDnd()
   const draggedAt = useRef(0)
   const sortType = siblingDragType(siblingGroupKey)
+  const sortable = siblingSortable && Boolean(siblingGroupKey) && !mutedHidden
   const { ref: sortableRef, handleRef, isDragging } = useSortable<SiblingDragData>({
     id: `sibling:${folder.id}`,
     index,
@@ -2626,7 +2632,7 @@ function FolderItem({
       parentId: siblingParentId,
       groupKey: siblingGroupKey,
     },
-    disabled: !siblingSortable || !siblingGroupKey || mutedHidden,
+    disabled: !sortable,
     transition: reducedMotion ? null : undefined,
     plugins: controlledSorting,
   })
@@ -2682,6 +2688,7 @@ function FolderItem({
   const button = (
     <SidebarMenuButton
       data-nav-target=""
+      data-nav-sortable={sortable || undefined}
       ref={buttonRef}
       isActive={folder.id === selectedId}
       title={tooltip}
@@ -2970,6 +2977,7 @@ function FolderItem({
             render={(
               <SidebarMenuButton
                 ref={buttonRef}
+                data-nav-muted=""
                 title={tooltip}
                 onClickCapture={(event) => {
                   if (isDragging || Date.now() - draggedAt.current < 250) {

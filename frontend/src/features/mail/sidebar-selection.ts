@@ -45,6 +45,8 @@ function glide(root: HTMLElement, from: DOMRect, source: HTMLElement, destinatio
   plate.style.height = to.height + 'px'
   root.append(plate)
   root.setAttribute('data-gliding', '')
+  source.setAttribute('data-glide-endpoint', '')
+  destination.setAttribute('data-glide-endpoint', '')
   const frames: Keyframe[] = []
   const positions: number[] = []
   const arriving: Keyframe[] = []
@@ -90,12 +92,15 @@ function glide(root: HTMLElement, from: DOMRect, source: HTMLElement, destinatio
       slide.cancel()
       colors.forEach(a => a.cancel())
       plate.remove()
+      source.removeAttribute('data-glide-endpoint')
+      destination.removeAttribute('data-glide-endpoint')
       root.removeAttribute('data-gliding')
     },
   }
 }
 
 export function attachSelection(root: HTMLElement, signal: AbortSignal) {
+  const rail = root.closest('[data-slot="nav-rail"]')
   let selected = root.querySelector<HTMLElement>(ACTIVE)
   let pressed: HTMLElement | null = null
   let flight: ReturnType<typeof glide> | undefined
@@ -105,23 +110,30 @@ export function attachSelection(root: HTMLElement, signal: AbortSignal) {
     flight?.cancel()
     flight = undefined
   }
+  function reset() {
+    cancelAnimationFrame(releaseFrame)
+    pressed = null
+    stop()
+  }
   function travel(to: HTMLElement | null) {
     if (flight?.destination === to) return
     const source = flight?.plate ?? selected
-    if (!to || !source || source === to || !visible(to) || !visible(source)) return stop()
+    if (!to || !source || source === to || rail?.hasAttribute('data-resizing') || !visible(to) || !visible(source)) return stop()
     const from = source.getBoundingClientRect()
     const speed = flight?.velocity() ?? 0
     const departure = flight?.destination ?? source
     stop()
     if (!from.height || !to.offsetHeight || !to.offsetWidth) return
-    flight = glide(root, from, departure, to, speed)
-    flight.slide.onfinish = () => {
-      if (!pressed) stop()
+    const current = glide(root, from, departure, to, speed)
+    flight = current
+    current.slide.onfinish = () => {
+      if (flight === current && !pressed) stop()
     }
   }
   function sync() {
-    const preferred = pressed ?? flight?.destination ?? selected
-    const next = preferred?.isConnected && preferred.matches(ACTIVE) ? preferred : root.querySelector<HTMLElement>(ACTIVE)
+    if ((pressed && !root.contains(pressed)) || (flight && !root.contains(flight.destination))) reset()
+    const next = [pressed, flight?.destination, selected].find(row => row && root.contains(row) && row.matches(ACTIVE))
+      ?? root.querySelector<HTMLElement>(ACTIVE)
     if (selected !== next) {
       travel(next)
       selected = next
@@ -134,8 +146,17 @@ export function attachSelection(root: HTMLElement, signal: AbortSignal) {
     const row = event.target.closest<HTMLElement>(TARGET)
     if (!row) return
     cancelAnimationFrame(releaseFrame)
+    // Pinned folders may also be active in the account tree. Clicking a
+    // second copy changes the preferred anchor, not the actual selection.
+    if (row.matches(ACTIVE)) {
+      reset()
+      selected = row
+      return
+    }
     pressed = row
-    travel(row)
+    // A sortable press may start a drag. Only glide on a committed selection.
+    if (row.hasAttribute('data-nav-sortable')) stop()
+    else travel(row)
   }, { signal })
   function release() {
     if (!pressed) return
@@ -152,17 +173,20 @@ export function attachSelection(root: HTMLElement, signal: AbortSignal) {
     if (pressed) releaseFrame = requestAnimationFrame(release)
   }, { signal })
   window.addEventListener('blur', release, { signal })
-  const observer = new MutationObserver(sync)
-  observer.observe(root, { subtree: true, attributes: true, attributeFilter: ['data-active'] })
+  const observer = new MutationObserver(records => {
+    if (records.some(record => record.target === rail)) reset()
+    sync()
+  })
+  observer.observe(root, { subtree: true, childList: true, attributeFilter: ['data-active'] })
+  if (rail) observer.observe(rail, { attributeFilter: ['data-resizing', 'style'] })
   // The native selection always wins if the coordinate space changes.
-  root.addEventListener('scroll', stop, { capture: true, signal })
+  root.addEventListener('scroll', reset, { capture: true, signal })
   root.addEventListener('transitionstart', e => {
-    if (e.propertyName === 'height' && (e.target as Element).matches('[data-slot="collapsible-content"]')) stop()
+    if (e.propertyName === 'height' && (e.target as Element).matches('[data-slot="collapsible-content"]')) reset()
   }, { signal })
-  window.addEventListener('resize', stop, { signal })
+  window.addEventListener('resize', reset, { signal })
   signal.addEventListener('abort', () => {
-    cancelAnimationFrame(releaseFrame)
     observer.disconnect()
-    stop()
+    reset()
   })
 }
