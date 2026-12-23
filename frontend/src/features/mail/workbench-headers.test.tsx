@@ -1263,6 +1263,27 @@ describe('folding the reader away', () => {
     await waitFor(() => expect(toggle()).toHaveAttribute('aria-label', '收起邮件内容'))
   })
 
+  it('lets both panels glide to their new widths instead of snapping, and only while folding', async () => {
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    const group = () => document.querySelector('[data-slot="resizable-panel-group"]')
+    const readerSurface = () => document.querySelector('[data-slot="workbench-reader"] > div')
+    expect(group()?.className).not.toContain('transition-[flex-grow]')
+    expect(readerSurface()?.className).not.toContain('overflow-hidden!')
+
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    // While folding, the reader clips its held-width content instead of reflowing it.
+    expect(readerSurface()?.className).toContain('overflow-hidden!')
+    // The transition comes off once the panels arrive, so dragging the handle stays direct.
+    await waitFor(() => expect(group()?.className).not.toContain('transition-[flex-grow]'))
+    expect(readerSurface()?.className).not.toContain('overflow-hidden!')
+
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+  })
+
   it('opens the reader again when a message is clicked, and keeps it folded otherwise', async () => {
     const one = email('one')
     const { client } = setup([one])

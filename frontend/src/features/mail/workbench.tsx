@@ -14,7 +14,7 @@ import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/r
 import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
-import { usePanelRef } from 'react-resizable-panels'
+import { usePanelRef, type PanelImperativeHandle } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { cachedAppearance } from '@/lib/appearance'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
@@ -159,6 +159,8 @@ import { ASSISTANT_DEFAULT, CONTACTS_LIST_DEFAULT, clampAssistantWidth, clampCon
 
 const EMPTY_SEARCH: MailSearchQuery = { text: '', date: null }
 const TREE_RELOAD_DELAY_MS = 250
+/** Same beat as `.nav-rail`'s fold (260ms, cubic-bezier(0.23, 1, 0.32, 1)), which the reader matches. */
+const READER_FOLD_MS = 260
 const PAGE_SIZE = 100
 /** The core's limit on kept ids (`MAX_KEEP_IDS`); the oldest drop out first. */
 const MAX_KEPT = 500
@@ -244,6 +246,16 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [settings, setSettings] = useState<SettingsTarget | null>(null)
   const listPanel = usePanelRef()
   const readerPanel = usePanelRef()
+  // Folding the reader glides like the sidebar rail: the transition lives on
+  // the panels only while a programmatic fold or unfold is under way, so a
+  // drag of the handle still tracks the pointer. Across that fold the reader's
+  // content keeps its open width, so the moving boundary wipes it away instead
+  // of reflowing it every frame.
+  const [readerFold, setReaderFold] = useState<{ direction: 'collapse' | 'expand'; contentWidth: number } | null>(null)
+  const readerFoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const syncedReaderPanel = useRef<PanelImperativeHandle | null>(null)
+  const readerGroup = useRef<HTMLDivElement>(null)
+  const readerOpenShare = useRef(0)
   const listElement = useRef<HTMLDivElement>(null)
   const backButton = useRef<HTMLButtonElement>(null)
   const lastSingleMessage = useRef<string | null>(null)
@@ -430,9 +442,35 @@ export function Workbench({ client }: { client: MailxClient }) {
   useLayoutEffect(() => {
     const reader = readerPanel.current
     if (!layoutReady || !reader || nowPage || singlePane) return
-    if (readerCollapsed && !reader.isCollapsed()) reader.collapse()
-    else if (!readerCollapsed && reader.isCollapsed()) reader.expand()
-  }, [layoutReady, readerCollapsed, readerPanel, nowPage, singlePane])
+    const collapse = readerCollapsed && !reader.isCollapsed()
+    const expand = !readerCollapsed && reader.isCollapsed()
+    // A panel that is already on screen glides to its new width; one that just
+    // mounted (first paint, back from the Now page) takes the layout at once.
+    const glide = syncedReaderPanel.current === reader && !reducedMotion
+    syncedReaderPanel.current = reader
+    if (!collapse && !expand) return
+    // The share the reader opens back to; a window resize while it is folded
+    // only changes the pixels that share works out to, never the share itself.
+    if (collapse) readerOpenShare.current = reader.getSize().asPercentage
+    if (glide) {
+      const share = readerOpenShare.current
+      const groupWidth = readerGroup.current?.clientWidth ?? 0
+      setReaderFold({
+        direction: collapse ? 'collapse' : 'expand',
+        contentWidth: share > 0 && groupWidth > 0 ? Math.round(share / 100 * groupWidth) : 0,
+      })
+      if (readerFoldTimer.current !== null) clearTimeout(readerFoldTimer.current)
+      readerFoldTimer.current = setTimeout(() => {
+        readerFoldTimer.current = null
+        setReaderFold(null)
+      }, READER_FOLD_MS + 40)
+    }
+    if (collapse) reader.collapse()
+    else reader.expand()
+  }, [layoutReady, readerCollapsed, readerPanel, nowPage, singlePane, reducedMotion])
+  useEffect(() => () => {
+    if (readerFoldTimer.current !== null) clearTimeout(readerFoldTimer.current)
+  }, [])
   // Each change is handed over as it happens; the debounce keeps only the last. Comparing
   // with the saved value here would let an earlier queued value win after a quick toggle back.
   useEffect(() => {
@@ -3259,8 +3297,12 @@ export function Workbench({ client }: { client: MailxClient }) {
         <ResizablePanelGroup
           orientation="horizontal"
           disabled={singlePane}
+          elementRef={readerGroup}
           className={cn(
             'min-h-0',
+            // The panels share one flex row, so easing their grow ratio folds the
+            // reader away on the sidebar rail's own 260ms curve.
+            readerFold && '[&>[data-panel]]:transition-[flex-grow] [&>[data-panel]]:duration-[260ms] [&>[data-panel]]:ease-[cubic-bezier(0.23,1,0.32,1)]',
             // Both panels keep their layout and scroll containers in single-pane mode.
             singlePane && 'grid! grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] [&>[data-panel]]:col-start-1 [&>[data-panel]]:row-start-1 [&>[aria-hidden=true]]:invisible',
           )}
@@ -3580,16 +3622,30 @@ export function Workbench({ client }: { client: MailxClient }) {
             minSize={READER_MIN}
             collapsible
             collapsedSize={0}
-            className="isolate bg-background [contain:layout_paint]"
-            onResize={() => {
+            className={cn('isolate bg-background [contain:layout_paint]', readerFold && 'flex justify-end overflow-hidden!')}
+            onResize={(size) => {
               if (singlePane) return
               const collapsed = readerPanel.current?.isCollapsed() ?? false
               if (collapsed !== readerCollapsed) setReaderCollapsed(collapsed)
+              // Keep the share the reader opens back to current while it is open.
+              if (!collapsed && readerFold === null) readerOpenShare.current = size.asPercentage
             }}
             // Folded away, the reader is out of reach for Tab and screen readers too.
             inert={readerHidden}
             aria-hidden={(singlePane && readerHidden) || undefined}
           >
+            <div
+              // Held at its open width while folding, anchored to the window edge
+              // so the boundary wipes the reader in or out like the sidebar
+              // instead of reflowing it every frame.
+              className={cn(
+                'h-full',
+                readerFold?.contentWidth && readerFold.contentWidth > 0 && 'shrink-0',
+                readerFold?.direction === 'expand' && readerFold.contentWidth > 0 &&
+                  'animate-in fade-in-0 slide-in-from-right-1 duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
+              )}
+              style={readerFold && readerFold.contentWidth > 0 ? { width: readerFold.contentWidth } : undefined}
+            >
             {inlineShown ? (
               <InlineComposerPane client={client} accounts={displayAccounts} inline={inline} onAskAi={assistant.usable ? openAssistant : undefined} />
             ) : activeMailbox.kind === 'drafts' ? (
@@ -3733,6 +3789,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             />
             )}</ReaderAddons>
             )}
+            </div>
           </ResizablePanel>
         </ResizablePanelGroup>
         )}
