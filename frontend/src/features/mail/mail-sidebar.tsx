@@ -106,6 +106,8 @@ import { useManualSync } from './use-manual-sync'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
 import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-menu'
+import { SidebarIcon } from './sidebar-icon'
+import { useSidebarMotion } from './sidebar-motion'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
 import type { MarkScopeReadRequest } from './use-mark-scope-read'
 import { LocalFolderDialog } from './local-folder-dialog'
@@ -330,6 +332,9 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { activeMailDrag } = useMailDnd()
+  const [sortingFolders, setSortingFolders] = useState(false)
+  const dragging = Boolean(activeMailDrag) || sortingFolders
+  const motionRoot = useSidebarMotion(reducedMotion || dragging)
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
   if (profileScopeKey !== undefined && profileScopeKey !== prevScopeKey) {
@@ -640,6 +645,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     onDragStart: ({ operation: { source } }) => {
       clearExpandTimer()
       const data = source?.data as PinnedDragData | SiblingDragData | undefined
+      setSortingFolders(data?.kind === 'pinned-folder' || data?.kind === 'sibling-folder')
       if (data?.kind === 'pinned-folder') {
         pinnedStartIds.current = pinnedFolders.map((folder) => folder.id)
         pinnedPreviewRef.current = pinnedFolders
@@ -707,6 +713,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       }
     },
     onDragEnd: (event) => {
+      setSortingFolders(false)
       clearExpandTimer()
       const sourceData = event.operation.source?.data as PinnedDragData | SiblingDragData | undefined
       if (sourceData?.kind === 'pinned-folder') {
@@ -997,25 +1004,25 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   }
 
   return (
-    <div data-slot="mail-sidebar" className="flex h-full min-h-0 flex-col">
+    <div ref={motionRoot} data-sidebar-drag={dragging || undefined} data-slot="mail-sidebar" className="flex h-full min-h-0 flex-col">
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton onClick={(event) => onCompose(openIntent(event))} className="font-medium" title={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })}>
-              <HugeiconsIcon icon={PencilEdit02Icon} />
+              <SidebarIcon icon={PencilEdit02Icon} />
               <span>{t('mail:compose')}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
           {/* No count: the page itself is the summary. */}
           <SidebarMenuItem>
-            <SidebarMenuButton isActive={mailbox.kind === 'now'} onClick={() => onSelect({ kind: 'now' })}>
-              <HugeiconsIcon icon={SunriseIcon} />
+            <SidebarMenuButton data-nav-target="" isActive={mailbox.kind === 'now'} onClick={() => onSelect({ kind: 'now' })}>
+              <SidebarIcon icon={SunriseIcon} />
               <span>{t('mail:nowView')}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>
-            <SidebarMenuButton isActive={mailbox.kind === 'contacts'} onClick={() => onSelect({ kind: 'contacts' })}>
-              <HugeiconsIcon icon={UserMultiple02Icon} />
+            <SidebarMenuButton data-nav-target="" isActive={mailbox.kind === 'contacts'} onClick={() => onSelect({ kind: 'contacts' })}>
+              <SidebarIcon icon={UserMultiple02Icon} />
               <span>{t('mail:contactsView')}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -1093,11 +1100,11 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
               )}
               <Collapsible open={moreOpen} onOpenChange={(next) => setOpen('more', next)} render={<SidebarMenuItem />}>
                 <MoreAutoExpandTrigger open={moreOpen} activeMailDrag={Boolean(activeMailDrag)} />
-                <CollapsibleContent>
+                <SidebarPanel>
                   <SidebarMenuSub>
                     {moreRows.map(([key, row]) => <Fragment key={key}>{row()}</Fragment>)}
                   </SidebarMenuSub>
-                </CollapsibleContent>
+                </SidebarPanel>
               </Collapsible>
             </SidebarMenu>
           </SidebarGroupContent>
@@ -1319,7 +1326,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                       </AccountContextMenu>
                       {status}
                     </AccountAutoExpandHeader>
-                    <CollapsibleContent>
+                    <SidebarPanel>
                       <SidebarMenuSub>
                         {tree.map((node, index) => (
                           <Fragment key={node.folder.id}>
@@ -1357,10 +1364,11 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                                 {((node.folder.snoozedCount ?? 0) > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) && (
                                   <SidebarMenuItem>
                                     <SidebarMenuButton
+                                      data-nav-target=""
                                       isActive={mailbox.kind === 'snoozed' && mailbox.accountId === account.id}
                                       onClick={() => onSelect({ kind: 'snoozed', accountId: account.id })}
                                     >
-                                      <HugeiconsIcon icon={Clock01Icon} />
+                                      <SidebarIcon icon={Clock01Icon} />
                                       <span>{t('mail:snoozedView')}</span>
                                     </SidebarMenuButton>
                                     {(node.folder.snoozedCount ?? 0) > 0 && (
@@ -1395,7 +1403,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                           />
                         )}
                       </SidebarMenuSub>
-                    </CollapsibleContent>
+                    </SidebarPanel>
                   </Collapsible>
                 )
               })}
@@ -1413,7 +1421,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                 const localHeaderTrigger = (
                   <CollapsibleTrigger render={<SidebarMenuButton className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium" title={t('mail:localFoldersHint')} />}>
                     <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
-                    <HugeiconsIcon icon={Folder01Icon} />
+                    <SidebarIcon icon={Folder01Icon} />
                     <span>{t('mail:localFolders')}</span>
                   </CollapsibleTrigger>
                 )
@@ -1462,7 +1470,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                         </SidebarMenuAction>
                       )}
                     </AccountAutoExpandHeader>
-                    <CollapsibleContent>
+                    <SidebarPanel>
                       <SidebarMenuSub>
                         {tree.map((node, index) => (
                           <FolderItem
@@ -1508,7 +1516,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                           />
                         )}
                       </SidebarMenuSub>
-                    </CollapsibleContent>
+                    </SidebarPanel>
                   </Collapsible>
                 )
               })}
@@ -1520,14 +1528,14 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton onClick={() => onOpenAccounts()}>
-              <HugeiconsIcon icon={AtSignIcon} />
+              <SidebarIcon icon={AtSignIcon} />
               <span>{t('mail:accounts')}</span>
             </SidebarMenuButton>
             {hasSyncFailure && <SidebarMenuBadge aria-label={t('mail:someAccountsSyncFailed')} className="text-destructive">!</SidebarMenuBadge>}
           </SidebarMenuItem>
           <SidebarMenuItem>
             <SidebarMenuButton onClick={onOpenSettings}>
-              <HugeiconsIcon icon={Settings01Icon} />
+              <SidebarIcon icon={Settings01Icon} />
               <span>{t('mail:settings')}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -1803,6 +1811,15 @@ type AccountChild = {
   dropTarget?: SidebarDropTarget
 }
 
+/** The closing list can still be visible, but is no longer interactive. */
+function SidebarPanel({ children }: { children: React.ReactNode }) {
+  return (
+    <CollapsibleContent render={(props, state) => <div {...props} inert={!state.open} aria-hidden={!state.open || undefined} />}>
+      {children}
+    </CollapsibleContent>
+  )
+}
+
 function MoreAutoExpandTrigger({ open, activeMailDrag }: { open: boolean; activeMailDrag: boolean }) {
   useTranslation()
   const { ref } = useDroppable<AutoExpandDropData>({
@@ -1813,7 +1830,7 @@ function MoreAutoExpandTrigger({ open, activeMailDrag }: { open: boolean; active
   })
   return (
     <CollapsibleTrigger render={<SidebarMenuButton ref={ref} />}>
-      <HugeiconsIcon icon={MoreHorizontalIcon} />
+      <SidebarIcon icon={MoreHorizontalIcon} />
       <span className="flex-1">{t('mail:more')}</span>
       <HugeiconsIcon icon={ArrowRight01Icon} className={cn('transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
     </CollapsibleTrigger>
@@ -1850,6 +1867,7 @@ function SidebarTagItem({
   const tooltip = `${tag.name} · ${t('mail:tagTotalCount', { count: tag.totalCount })}`
   const rowButton = (
     <SidebarMenuButton
+      data-nav-target=""
       ref={dropRef}
       isActive={active}
       title={tooltip}
@@ -1975,6 +1993,7 @@ function AccountArchivedItem({
         } : undefined}
       >
         <SidebarMenuButton
+          data-nav-target=""
           ref={dropRef}
           isActive={active}
           onClick={onSelect}
@@ -1982,7 +2001,7 @@ function AccountArchivedItem({
           data-drop-invalid={dropOutcome === null ? 'true' : undefined}
           className={sidebarDropClasses(dropOutcome)}
         >
-          <HugeiconsIcon icon={Archive03Icon} />
+          <SidebarIcon icon={Archive03Icon} />
           <span>{t('mail:archivedFolder')}</span>
         </SidebarMenuButton>
       </FolderContextMenu>
@@ -2011,6 +2030,7 @@ function TopAccountChildItem({
     : undefined
   const childButton = (
     <SidebarMenuButton
+      data-nav-target=""
       ref={child.dropTarget ? dropRef : undefined}
       isActive={child.active}
       title={child.title ?? child.account.emailAddress}
@@ -2086,6 +2106,7 @@ function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: w
   const open = expandable && wanted
   const rowButton = (
     <SidebarMenuButton
+      data-nav-target=""
       ref={dropTarget ? dropRef : undefined}
       isActive={active}
       title={title}
@@ -2097,7 +2118,7 @@ function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: w
         sidebarDropClasses(dropOutcome),
       )}
     >
-      <HugeiconsIcon icon={icon} />
+      <SidebarIcon icon={icon} />
       <span>{label}</span>
     </SidebarMenuButton>
   )
@@ -2111,7 +2132,7 @@ function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: w
       {(badge != null || expandable) && (
         <div
           className={cn(
-            'pointer-events-none absolute top-1.5 right-1 flex h-5 items-center text-xs font-medium tabular-nums text-sidebar-foreground select-none group-data-[collapsible=icon]:hidden',
+            'sidebar-row-tools pointer-events-none absolute top-1.5 right-1 flex h-5 items-center text-xs font-medium tabular-nums text-sidebar-foreground select-none group-data-[collapsible=icon]:hidden',
             // A selected row keeps light text when hovered too, like `SidebarMenuBadge`.
             'peer-hover/menu-button:text-sidebar-accent-foreground peer-data-active/menu-button:text-primary-foreground peer-data-active/menu-button:peer-hover/menu-button:text-primary-foreground',
             open ? '[--show:1]' : '[--show:0] peer-hover/menu-button:[--show:1] hover:[--show:1] focus-within:[--show:1]',
@@ -2138,13 +2159,13 @@ function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: w
         </div>
       )}
       {expandable && (
-        <CollapsibleContent>
+        <SidebarPanel>
           <SidebarMenuSub>
             {accounts.map((child) => (
               <TopAccountChildItem key={child.account.id} child={child} onSelectChild={onSelectChild} />
             ))}
           </SidebarMenuSub>
-        </CollapsibleContent>
+        </SidebarPanel>
       )}
     </Collapsible>
   )
@@ -2391,6 +2412,8 @@ function PinnedFolderItem({
   ) : undefined
   const button = (
     <SidebarMenuButton
+      data-nav-target=""
+      data-nav-sortable={sortable || undefined}
       ref={buttonRef}
       isActive={folder.id === selectedId}
       title={tooltip}
@@ -2406,7 +2429,7 @@ function PinnedFolderItem({
         sidebarDropClasses(dropOutcome),
       )}
     >
-      <HugeiconsIcon icon={ROLE_ICONS[folder.role]} />
+      <SidebarIcon icon={ROLE_ICONS[folder.role]} />
       <span className="min-w-0 flex-1 truncate">{displayName}</span>
       <FolderOfflineRowIndicator status={offlineStatus} />
       {folder.syncPaused && (
@@ -2595,6 +2618,7 @@ function FolderItem({
   const { activeMailDrag, canDropOnFolder } = useMailDnd()
   const draggedAt = useRef(0)
   const sortType = siblingDragType(siblingGroupKey)
+  const sortable = siblingSortable && Boolean(siblingGroupKey) && !mutedHidden
   const { ref: sortableRef, handleRef, isDragging } = useSortable<SiblingDragData>({
     id: `sibling:${folder.id}`,
     index,
@@ -2608,7 +2632,7 @@ function FolderItem({
       parentId: siblingParentId,
       groupKey: siblingGroupKey,
     },
-    disabled: !siblingSortable || !siblingGroupKey || mutedHidden,
+    disabled: !sortable,
     transition: reducedMotion ? null : undefined,
     plugins: controlledSorting,
   })
@@ -2648,7 +2672,7 @@ function FolderItem({
   ].filter(Boolean).join(' · ') || undefined
   const label = (
     <>
-      <HugeiconsIcon icon={ROLE_ICONS[folder.role]} />
+      <SidebarIcon icon={ROLE_ICONS[folder.role]} />
       <span className="min-w-0 flex-1 truncate">{folderLabel(folder)}</span>
       <FolderOfflineRowIndicator status={offlineStatus} />
       {folder.syncPaused && (
@@ -2663,6 +2687,8 @@ function FolderItem({
   const dropClasses = sidebarDropClasses(dropOutcome)
   const button = (
     <SidebarMenuButton
+      data-nav-target=""
+      data-nav-sortable={sortable || undefined}
       ref={buttonRef}
       isActive={folder.id === selectedId}
       title={tooltip}
@@ -2951,6 +2977,7 @@ function FolderItem({
             render={(
               <SidebarMenuButton
                 ref={buttonRef}
+                data-nav-muted=""
                 title={tooltip}
                 onClickCapture={(event) => {
                   if (isDragging || Date.now() - draggedAt.current < 250) {
@@ -2976,9 +3003,9 @@ function FolderItem({
       {hasChildren && (
         <>
           <CollapsibleTrigger render={<SidebarMenuAction aria-label={t('mail:toggleFolder', { action: open ? t('mail:collapse') : t('mail:expand'), folder: folderLabel(folder) })} />}>
-            <HugeiconsIcon icon={ArrowRight01Icon} className={cn('transition-transform', open && 'rotate-90')} />
+            <HugeiconsIcon icon={ArrowRight01Icon} className={cn('transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
           </CollapsibleTrigger>
-          <CollapsibleContent>
+          <SidebarPanel>
             <SidebarMenuSub>
               {children.map((child, childIndex) => (
                 <FolderItem
@@ -3008,7 +3035,7 @@ function FolderItem({
                 />
               ))}
             </SidebarMenuSub>
-          </CollapsibleContent>
+          </SidebarPanel>
         </>
       )}
     </Collapsible>

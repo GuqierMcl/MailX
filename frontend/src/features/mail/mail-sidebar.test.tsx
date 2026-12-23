@@ -68,6 +68,30 @@ describe('mail sidebar', () => {
     expect(await nav.findByRole('button', { name: '垃圾邮件' })).toBeInTheDocument()
   })
 
+  it('makes a closing sidebar panel inert immediately and restores it on a quick reopen', async () => {
+    const nav = await renderSidebar()
+    const more = nav.getByRole('button', { name: '更多' })
+    fireEvent.click(more)
+    const junk = nav.getByRole('button', { name: '垃圾邮件' })
+    const panel = junk.closest<HTMLElement>('[data-slot="collapsible-content"]')!
+    expect(panel).not.toHaveAttribute('inert')
+    expect(panel).not.toHaveAttribute('aria-hidden')
+
+    // jsdom has no layout or sidebar CSS. Give Base UI a measurable exit transition.
+    panel.style.transitionDuration = '240ms'
+    Object.defineProperty(panel, 'scrollHeight', { value: 120 })
+    fireEvent.click(more)
+    expect(junk).toBeInTheDocument()
+    expect(panel).toHaveAttribute('inert')
+    expect(panel).toHaveAttribute('aria-hidden', 'true')
+    expect(nav.queryByRole('button', { name: '垃圾邮件' })).not.toBeInTheDocument()
+
+    fireEvent.click(more)
+    expect(nav.getByRole('button', { name: '垃圾邮件' })).toBe(junk)
+    expect(panel).not.toHaveAttribute('inert')
+    expect(panel).not.toHaveAttribute('aria-hidden')
+  })
+
   it('lists each account under a top row and opens that account folder', async () => {
     const nav = await renderSidebar()
     const inbox = topRow(nav, '收件箱')

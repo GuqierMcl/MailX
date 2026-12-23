@@ -941,7 +941,7 @@ describe('mail and folder pointer drag-and-drop', () => {
     expect(onDragStart).not.toHaveBeenCalled()
   })
 
-  it('activates sortable drag from a PinnedFolderItem button label', async () => {
+  it.each(['pinned', 'sibling'])('suspends sidebar motion while sorting a %s folder by its label', async kind => {
     const onDragStart = vi.fn()
     const inbox = makeFolder({ id: 'f-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox' })
     const pinA = makeFolder({ id: 'f-pin-a', accountId: imapAccount.id, name: 'Projects', pinnedPosition: 0 })
@@ -982,16 +982,26 @@ describe('mail and folder pointer drag-and-drop', () => {
       </TooltipProvider>,
     )
 
-    const pinnedGroup = document.querySelector('[data-slot="sidebar-pinned-group"]') as HTMLElement
-    const pinLabel = within(pinnedGroup).getByText('Projects')
+    const sidebar = document.querySelector<HTMLElement>('[data-slot="mail-sidebar"]')!
+    const account = within(sidebar).getByRole('button', { name: imapAccount.displayName })
+    if (kind === 'sibling') fireEvent.click(account)
+    const group = kind === 'sibling' ? account.closest('li')! : sidebar.querySelector<HTMLElement>('[data-slot="sidebar-pinned-group"]')!
+    const label = within(group).getByText('Projects')
+    expect(label.closest('button')).toHaveAttribute('data-nav-sortable')
+    expect(sidebar).toHaveAttribute('data-sidebar-motion')
     act(() => {
-      dispatchPointer(pinLabel, 'pointerdown', 60, 80)
+      dispatchPointer(label, 'pointerdown', 60, 80)
       dispatchPointer(document, 'pointermove', 60, 110)
     })
     await waitFor(() => expect(onDragStart).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(sidebar).toHaveAttribute('data-sidebar-drag'))
+    expect(sidebar).not.toHaveAttribute('data-sidebar-motion')
+    expect(sidebar).not.toHaveAttribute('data-gliding')
     act(() => {
       dispatchPointer(document, 'pointerup', 60, 110)
     })
+    await waitFor(() => expect(sidebar).toHaveAttribute('data-sidebar-motion'))
+    expect(sidebar).not.toHaveAttribute('data-sidebar-drag')
   })
 
   it('temporarily expands only eligible accounts during an active mail drag and restores without persisting', () => {
