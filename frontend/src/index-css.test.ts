@@ -57,3 +57,17 @@ describe('text selection policy', () => {
     expect(baseLayer).toMatch(/\[role='alert'\],\s*code,\s*pre \{\s*-webkit-user-select: text;\s*user-select: text;\}/)
   })
 })
+
+describe('mail row swipe surface', () => {
+  // A 3D transform kept on every idle row gave each visible row a GPU layer of its own.
+  it('leaves idle rows untransformed', () => {
+    const idle = css.match(/\.mail-row\[data-swipe-id\] > \.mail-row-surface \{[^}]*\}/)?.[0] ?? ''
+    expect(idle).toContain('background: var(--row-backing)')
+    expect(idle).not.toContain('transform')
+  })
+
+  it('moves the surface while a swipe tracks, settles back or shows its action', () => {
+    expect(css).toMatch(/\.mail-row\[data-swipe-id\]:is\(\[data-swiping\], \[data-swipe-side\]\) > \.mail-row-surface \{\s*transform: translate3d\(var\(--swipe-offset, 0px\), 0, 0\);\s*\}/)
+    expect(css).toMatch(/\.mail-row\[data-swipe-side\]:not\(\[data-swiping\]\) > \.mail-row-surface \{\s*transition: transform 140ms ease-out;\s*\}/)
+  })
+})
