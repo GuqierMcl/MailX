@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { mailEditorOptions, shouldPreferHtmlPaste } from './mail-body-editor-schema'
 import { formatMailColwidth, parseMailColwidth } from './mail-body-format'
+import editorCss from './mail-body-editor.css?raw'
 import MailBodyEditor from './mail-body-editor'
 import { RichFragmentEditor } from '@/features/settings/rich-fragment-editor'
 import { testClient, exampleAccount } from '@/features/accounts/test-fixtures'
@@ -283,5 +284,111 @@ describe('table toolbar, context menu, and template integration', () => {
     expect(latestHtml).toContain('<strong>项目</strong>')
     expect(latestHtml).toContain('data-align="right"')
     expect(latestHtml).not.toContain('style=')
+  })
+
+  it('isolates composer table styles and context menu from HTML source signatures while keeping editor and AI preview tables styled', async () => {
+    const sheet = new CSSStyleSheet()
+    sheet.replaceSync(editorCss)
+    const matchedDeclarations = (element: Element) => {
+      const style = new Map<string, string>()
+      for (const rule of Array.from(sheet.cssRules)) {
+        if (!(rule instanceof CSSStyleRule) || !element.matches(rule.selectorText)) continue
+        for (const name of Array.from(rule.style)) style.set(name, rule.style.getPropertyValue(name).trim())
+      }
+      return style
+    }
+
+    const sigId = '11111111-1111-4111-8111-111111111111'
+    const value = [
+      '<table><tbody><tr><th><p>项目</p></th><td><p>100</p></td></tr></tbody></table>',
+      `<div data-mailx-signature="${sigId}" data-mailx-signature-mode="source">`,
+      '<div>',
+      '<table border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border-spacing:0"><tbody><tr>',
+      '<td style="border-left:3px solid #0085D0;padding:2px 0 2px 14px;vertical-align:top">',
+      '<table border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border-spacing:0"><tbody>',
+      '<tr><td style="padding:0 0 4px 0;font-weight:700">张三 | 示例部门</td></tr>',
+      '<tr><td style="padding:7px 0 0 0;border-top:1px solid #E2E8F0">',
+      '<table border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border-spacing:0"><tbody>',
+      '<tr><td style="padding:0 10px 0 0;white-space:nowrap">电话</td><td>13800000000</td></tr>',
+      '<tr><td><img src="cid:icon@mailx.test" width="16" height="16" alt="icon"></td><td>user@example.com</td></tr>',
+      '</tbody></table>',
+      '</td></tr></tbody></table>',
+      '</td></tr></tbody></table>',
+      '</div></div>',
+    ].join('')
+
+    let latestHtml = value
+    render(
+      <div>
+        <MailBodyEditor value={value} onChange={(html) => { latestHtml = html }} />
+        <div className="mail-body-content mail-ai-preview">
+          <table>
+            <tbody>
+              <tr>
+                <th>AI列</th>
+                <td data-bg="blue">AI值</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>,
+    )
+
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const bodyTable = body.querySelector('.mail-table-wrapper table')!
+    const bodyTh = body.querySelector('.mail-table-wrapper th')!
+    const bodyTd = body.querySelector('.mail-table-wrapper td')!
+    expect(matchedDeclarations(bodyTable).get('width')).toBe('100%')
+    expect(matchedDeclarations(bodyTable).get('table-layout')).toBe('fixed')
+    expect(matchedDeclarations(bodyTable).get('border-collapse')).toBe('collapse')
+    expect(matchedDeclarations(bodyTd).get('border')).toBe('1px solid var(--border)')
+    expect(matchedDeclarations(bodyTd).get('padding')).toBe('6px 10px')
+    expect(matchedDeclarations(bodyTd).get('min-width')).toBe('48px')
+    expect(matchedDeclarations(bodyTh).get('font-weight')).toBe('600')
+
+    // Bare tables inside `.mail-ai-preview` (no `.mail-table-wrapper`) remain styled.
+    const aiPreview = document.querySelector('.mail-ai-preview')!
+    const aiTable = aiPreview.querySelector('table')!
+    const aiTd = aiPreview.querySelector('td')!
+    expect(matchedDeclarations(aiTable).get('width')).toBe('100%')
+    expect(matchedDeclarations(aiTable).get('table-layout')).toBe('fixed')
+    expect(matchedDeclarations(aiTd).get('border')).toBe('1px solid var(--border)')
+    expect(matchedDeclarations(aiTd).get('background')).toBe('var(--mail-cell-bg-blue)')
+
+    // Source signature layout tables (outer & deeply nested) must never inherit composer data-table styles.
+    const sigRoot = body.querySelector<HTMLElement>('[data-mailx-signature-mode="source"]')!
+    expect(matchedDeclarations(sigRoot).get('white-space')).toBe('normal')
+    const sigTables = Array.from(sigRoot.querySelectorAll('table'))
+    expect(sigTables).toHaveLength(3)
+    for (const sigTable of sigTables) {
+      const decl = matchedDeclarations(sigTable)
+      expect(decl.get('width')).toBeUndefined()
+      expect(decl.get('table-layout')).toBeUndefined()
+      expect(decl.get('border-collapse')).toBe('separate')
+      // Author's inline CSSOM style from reapplyInlineStyles still wins.
+      expect(sigTable.style.borderCollapse).toBe('collapse')
+    }
+    const sigCells = Array.from(sigRoot.querySelectorAll('td'))
+    expect(sigCells.length).toBeGreaterThanOrEqual(7)
+    for (const sigCell of sigCells) {
+      const decl = matchedDeclarations(sigCell)
+      expect(decl.get('border')).toBeUndefined()
+      expect(decl.get('padding')).toBeUndefined()
+      expect(decl.get('min-width')).toBeUndefined()
+      expect(decl.get('white-space')).toBeUndefined()
+    }
+    const phoneLabelCell = sigCells.find((cell) => cell.textContent === '电话')!
+    const phoneValueCell = sigCells.find((cell) => cell.textContent === '13800000000')!
+    expect(phoneLabelCell.style.whiteSpace).toBe('nowrap')
+    expect(phoneValueCell.style.border).toBe('')
+    const sigImg = sigRoot.querySelector('img')!
+    expect(matchedDeclarations(sigImg).get('display')).toBe('inline')
+
+    // Right-clicking a cell inside the HTML source signature must not open the table editing menu or affect the body table.
+    const ctxEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 40 })
+    phoneValueCell.dispatchEvent(ctxEvent)
+    expect(ctxEvent.defaultPrevented).toBe(false)
+    expect(screen.queryByRole('menuitem', { name: '删除表格' })).toBeNull()
+    expect(latestHtml).toContain('<th><p>项目</p></th>')
   })
 })
