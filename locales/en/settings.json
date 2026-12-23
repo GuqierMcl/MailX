@@ -127,6 +127,7 @@
       "syncFolderFailure": "Folder sync failed",
       "imapDeletionFailure": "Message deletion sync failed",
       "imapDeletionGivenBack": "Message deletion reverted",
+      "folderOperationFailure": "Folder operation failed",
       "panic": "Internal error",
       "uiFailure": "Interface area failed to render",
       "verificationCodeCopyFailure": "Verification code copy failed",

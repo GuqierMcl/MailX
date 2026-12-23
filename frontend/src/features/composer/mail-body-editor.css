@@ -161,6 +161,21 @@
 @media (prefers-reduced-motion: reduce) {
   .mail-body-content [data-mailx-signature]::before { transition: none; }
 }
+/* Match core's outgoing `<div style="white-space:normal">` wrapper for HTML-source
+   signatures and restore HTML defaults overridden by Tailwind's base layer; inline
+   `element.style` from `reapplyInlineStyles` still wins whenever the author set one. */
+.mail-body-content [data-mailx-signature-mode="source"] {
+  white-space: normal;
+}
+.mail-body-content [data-mailx-signature-mode="source"] table {
+  border-collapse: separate;
+}
+.mail-body-content [data-mailx-signature-mode="source"] img {
+  display: inline;
+  vertical-align: baseline;
+  max-width: 100%;
+  height: auto;
+}
 /*
  * ProseMirror puts this zero-size image after an inline atom (a variable chip, an inline picture) that ends a line,
  * so the caret can sit behind it. Tailwind's base `img { display: block }` turned it into a line of its own: the
@@ -470,21 +485,22 @@
 }
 
 /* Composer & template data tables (sending.md section 14/15). All colors follow theme tokens;
-   column widths are updated via CSSOM by TableView, never through inline style attributes. */
+   column widths are updated via CSSOM by TableView, never through inline style attributes.
+   `:where(:not([data-mailx-signature] *))` keeps layout tables inside HTML-source signatures
+   untouched while still styling bare `<table>` markup in `.mail-ai-preview` and dev previews. */
 .mail-body-content .mail-table-wrapper {
   overflow-x: auto;
   margin: 8px 0;
   padding: 2px 0;
 }
-.mail-body-content table {
+.mail-body-content table:where(:not([data-mailx-signature] *)) {
   border-collapse: collapse;
   table-layout: fixed;
   width: 100%;
   margin: 0;
   white-space: normal;
 }
-.mail-body-content th,
-.mail-body-content td {
+.mail-body-content :is(th, td):where(:not([data-mailx-signature] *)) {
   position: relative;
   min-width: 48px;
   border: 1px solid var(--border);
@@ -494,28 +510,22 @@
   white-space: pre-wrap;
   overflow-wrap: break-word;
 }
-.mail-body-content th {
+.mail-body-content th:where(:not([data-mailx-signature] *)) {
   background: color-mix(in oklab, var(--muted) 65%, transparent);
   font-weight: 600;
   text-align: left;
 }
-.mail-body-content td[data-bg="gray"],
-.mail-body-content th[data-bg="gray"],
+.mail-body-content :is(td, th)[data-bg="gray"]:where(:not([data-mailx-signature] *)),
 .mail-color-swatch[data-swatch-cell-bg="gray"] { background: var(--mail-cell-bg-gray); }
-.mail-body-content td[data-bg="blue"],
-.mail-body-content th[data-bg="blue"],
+.mail-body-content :is(td, th)[data-bg="blue"]:where(:not([data-mailx-signature] *)),
 .mail-color-swatch[data-swatch-cell-bg="blue"] { background: var(--mail-cell-bg-blue); }
-.mail-body-content td[data-bg="green"],
-.mail-body-content th[data-bg="green"],
+.mail-body-content :is(td, th)[data-bg="green"]:where(:not([data-mailx-signature] *)),
 .mail-color-swatch[data-swatch-cell-bg="green"] { background: var(--mail-cell-bg-green); }
-.mail-body-content td[data-bg="yellow"],
-.mail-body-content th[data-bg="yellow"],
+.mail-body-content :is(td, th)[data-bg="yellow"]:where(:not([data-mailx-signature] *)),
 .mail-color-swatch[data-swatch-cell-bg="yellow"] { background: var(--mail-cell-bg-yellow); }
-.mail-body-content td[data-bg="red"],
-.mail-body-content th[data-bg="red"],
+.mail-body-content :is(td, th)[data-bg="red"]:where(:not([data-mailx-signature] *)),
 .mail-color-swatch[data-swatch-cell-bg="red"] { background: var(--mail-cell-bg-red); }
-.mail-body-content td[data-bg="purple"],
-.mail-body-content th[data-bg="purple"],
+.mail-body-content :is(td, th)[data-bg="purple"]:where(:not([data-mailx-signature] *)),
 .mail-color-swatch[data-swatch-cell-bg="purple"] { background: var(--mail-cell-bg-purple); }
 .mail-body-content .selectedCell::after {
   content: '';

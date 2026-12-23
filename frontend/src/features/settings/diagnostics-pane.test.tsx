@@ -160,4 +160,19 @@ describe('diagnostic logs settings page', () => {
     expect(await within(dialog).findByText('诊断事件 6 条 · 报错 3 条')).toBeInTheDocument()
     expect(client.getDiagnosticsOverview).toHaveBeenCalledTimes(2)
   })
+
+  it('renders folder operation failures with their allowlisted detail', async () => {
+    const client = testClient()
+    client.getDiagnosticsOverview.mockResolvedValue({
+      ...overview,
+      errorCount: 1,
+      recentErrors: [
+        { timestamp: '2026-12-22T10:00:00.000Z', event: 'folder_operation_failure', detail: 'empty · protocol · UID EXPUNGE' },
+      ],
+    })
+    const { dialog } = renderPane(client)
+
+    expect(await within(dialog).findByText('文件夹操作失败')).toBeInTheDocument()
+    expect(within(dialog).getByText('empty · protocol · UID EXPUNGE')).toBeInTheDocument()
+  })
 })

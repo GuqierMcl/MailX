@@ -234,7 +234,7 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 
 - 在打包版本中用临时 `MAILX_DATA_DIR` 启动，分别触发受控的邮件核心启动失败与同步失败，再恢复服务。检查该目录下 `logs/diagnostics.jsonl` 的启动事件、错误码、同步重试和恢复顺序，确认重启后仍可读取之前的日志。
 - 远程图片加载失败（在邮件里放一张 HEIC/HEIF 等不支持的图片格式，界面出现「N 张图片未能加载 · 暂不支持此图片格式」）后，日志出现 `remote_image_failure` 事件，带固定原因码（如 `unsupportedType`）、图片角色（`decorative` / `content` / `important`）与允许列表中的响应 `Content-Type`（如 `image/heic`；未知值只记 `unknown`），不含图片 URL、原始响应头、发件人或邮件文字；同一 URL 的重复位置只记第一条，切换邮件导致的取消不记录；诊断日志页的最近报错显示「图片加载失败」、原因码与白名单类型。另用返回 `200`、`Content-Type: text/html` 的空响应验证其归类为 `invalidImage` 而不是 `unsupportedType`；用 `display:none` 的 1×1 追踪像素验证不会发起远程请求、不会显示失败，也不会产生该事件。
-- 在脚本化 IMAP 会话中分别模拟明确的空目录、省略 SEARCH 数据以及 FETCH 漏回标志。检查日志只记录命令类别、协议状态和有限计数，能区分已确认的空目录（`empty_from_selection`）、省略 SEARCH 数据的无匹配（`empty_without_data`）、缺失数据与重试结果。把合成地址、目录名、UID、凭据、邮件文本和服务器原文作为检测样本，确认它们不出现在日志中。
+- 在脚本化 IMAP 会话中分别模拟明确的空目录、省略 SEARCH 数据、FETCH 漏回标志以及文件夹操作失败（`folder_operation_failure`）。检查日志只记录命令类别、操作类别（`create` / `rename` / `delete` / `empty`）、协议状态和有限计数，能区分已确认的空目录（`empty_from_selection`）、省略 SEARCH 数据的无匹配（`empty_without_data`）、缺失数据与重试结果，并在诊断日志页的最近报错中只展示白名单内的操作名、错误码与命令动词。把合成地址、目录名、UID、凭据、邮件文本和服务器原文作为检测样本，确认它们不出现在日志中。
 - 持锁 panic 后仍可使用：自动测试 `accounts::lock_tests` 覆盖持有服务锁时 panic 且事务未结束的情况，之后的调用应正常返回、事务已回滚。新增对服务锁的访问须经 `lock_service`，不直接调用 `lock()`。
 - 附加功能出错不影响阅读：在开发构建中让日期与待办识别、引用折叠或日历邀请解析抛出 panic，打开邮件后正文、信头和附件照常显示，只少了对应功能；让摘要、日程与待办条或验证码条在渲染时抛错，或让翻译、摘要、验证码的数据钩子抛错，确认只有该部分消失，邮件列表和正文不受影响。检查日志里分别有 `panic`（只有源码位置，不含消息和邮件文字）和 `ui_failure`（只有区域名）事件。
 - 用临时目录触发轮转，检查当前文件和最多四个历史文件各不超过 1 MiB，最旧文件按顺序淘汰。写入超过 30 天与最近 30 天内的合成记录，重新打开日志并等到下一次自动清理周期，确认仅旧记录被删除、恰好 30 天的边界记录保留、空归档被移除且后续归档编号连续。模拟目录或文件不可写，确认邮件功能仍可使用。
@@ -254,6 +254,11 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 - Windows / macOS / Linux 打包版本分别验证：main 与多个已打开写信窗口同步切换、关闭重开与重启恢复、系统语言映射、核心启动失败时的语言、默认窗口标题与权限边界。
 - 写信中切换语言：保留未保存输入、编辑器内容与选区，不改变草稿 revision、dirty、发送确认步骤和撤销发送剩余时间；新建回复 / 转发使用新语言，已有引用头保持原样。
 - 原生通知按当前语言生成测试通知与合成新邮件 / 发送结果；关闭预览后不出现主题和发件人；已有通知不因切换被重发。实际显示、声音、点击见第 9 节。
+
+### 图片灯箱手势
+
+- 在 macOS、Windows、Linux 打包版本中打开邮件内图片灯箱，分别用鼠标滚轮、Ctrl+滚轮（或触控板双指捏合）与触屏双指捏合检查：缩放围绕指针或双指中心进行，夹紧在 50%–400%，不触发整个页面缩放或弹窗外滚动；Windows 与 Linux 的鼠标滚轮按系统行 / 页步进也应能缩放。
+- 放大到 200% 以上后按住拖动可查看图片四角并在边界处夹紧，右下角缩略图实时标出当前可见区域且拖动缩略图可定位其他位置；双指捏合后抬起一指可继续单指拖动；切换图片、按 `0` 或点击重置按钮回到 100% 居中并隐藏缩略图，双击在 100% 与 200% 之间切换。
 
 ### 设置导航
 
@@ -572,11 +577,11 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 ### 文件夹管理、特殊文件夹映射与清空废纸篓 / 垃圾邮件
 
-自动化测试覆盖：RFC 3501 modified UTF-7 编码与往返（含中文、字面 `&`、表情代理对）、IMAP 协议层 `hierarchy_delimiter` / `CREATE` / `[ALREADYEXISTS]` / `RENAME` / `SELECT` / `UID SEARCH ALL` / `UNSELECT`（及无 `UNSELECT` 时回退 `EXAMINE "INBOX"`）/ `DELETE` / `uid_chunks`、EWS SOAP `CreateFolder` / `UpdateFolder` / `DeleteFolder`（`MoveToDeletedItems` 与 `HardDelete`）/ `EmptyFolder` / `MoveItem`（含 `ews_assign` 保留本地 `messages.id` 与正文缓存）/ `ErrorFolderExists` / `ErrorDeleteDistinguishedFolder`、Microsoft Graph `POST /me/mailFolders` / `childFolders` / `PATCH` / `DELETE` / `$batch` 抢救移入废纸篓与分批清空（含 `429`/`503` 重试与逐条回退）、Gmail 兼容层（`[Gmail]` 命名空间保护与删除标签不要求先移入废纸篓）、本机与远端子树就地重命名（保留 `folders.id` 并改写子节点 `remote_name`）、本机文件夹删除策略（移入废纸篓 / 永久删除）与离线清空本机废纸篓、账号特殊文件夹角色手动映射（迁移 `0071`、`detected_role` 回填、覆盖提升与原自动识别降级、跨同步持久、远端删目录级联回退、离线重置与非法目标拒绝）、MCP `mailx_mail_folder_create` 授权范围（含 Microsoft Graph 且不暴露删除/清空）、桌面四处命令白名单一致性以及前端右键菜单（含 `\Noselect` 容器、`[Gmail]` 保护与「设为特殊文件夹」子菜单）、账号设置「特殊文件夹」折叠区、删除策略对话框、清空废纸篓/垃圾邮件入口与“移动到”内建新文件夹。真机检查：
+自动化测试覆盖：RFC 3501 modified UTF-7 编码与往返（含中文、字面 `&`、表情代理对）、IMAP 协议层 `hierarchy_delimiter` / `CREATE` / `[ALREADYEXISTS]` / `RENAME` / `SELECT` / `UID SEARCH ALL` / `UNSELECT`（及无 `UNSELECT` 时回退 `EXAMINE "INBOX"`；清空废纸篓会话结束即 `LOGOUT` 时不再发送多余退选命令）/ `DELETE` / `uid_chunks` / `contiguous_uid_runs`、`UID EXPUNGE` 返回非正序号（`* -1 EXPUNGE`）时的帧边界归一化与按单 UID 补清、复合（逗号分隔）UID 集合被服务端静默忽略时的连续段拆分与自适应降级（含 `imap.qq.com` 直接走连续段、未登记端点按需自适应以及正文预览分批无逗号发送）、文件夹操作失败写入脱敏 `folder_operation_failure` 诊断事件、EWS SOAP `CreateFolder` / `UpdateFolder` / `DeleteFolder`（`MoveToDeletedItems` 与 `HardDelete`）/ `EmptyFolder` / `MoveItem`（含 `ews_assign` 保留本地 `messages.id` 与正文缓存）/ `ErrorFolderExists` / `ErrorDeleteDistinguishedFolder`、Microsoft Graph `POST /me/mailFolders` / `childFolders` / `PATCH` / `DELETE` / `$batch` 抢救移入废纸篓与分批清空（含 `429`/`503` 重试与逐条回退）、Gmail 兼容层（`[Gmail]` 命名空间保护与删除标签不要求先移入废纸篓）、本机与远端子树就地重命名（保留 `folders.id` 并改写子节点 `remote_name`）、本机文件夹删除策略（移入废纸篓 / 永久删除）与离线清空本机废纸篓、账号特殊文件夹角色手动映射（迁移 `0071`、`detected_role` 回填、覆盖提升与原自动识别降级、跨同步持久、远端删目录级联回退、离线重置与非法目标拒绝）、MCP `mailx_mail_folder_create` 授权范围（含 Microsoft Graph 且不暴露删除/清空）、桌面四处命令白名单一致性以及前端右键菜单（含 `\Noselect` 容器、`[Gmail]` 保护与「设为特殊文件夹」子菜单）、账号设置「特殊文件夹」折叠区、删除策略对话框、清空废纸篓/垃圾邮件入口与“移动到”内建新文件夹。真机检查：
 
 - 标准 IMAP（如 QQ、网易 163、iCloud、Dovecot / Fastmail）、带 `INBOX.` 个人前缀的 IMAP（如 Cyrus / Courier）、Gmail、Exchange EWS 与 Microsoft 365 / Outlook（Graph）账号：创建含中文与 `&` 名称的顶层与嵌套文件夹，验证网页版同步显示且就地重命名后本机已缓存正文、标签与翻译无需重下。
 - 删除含超过 30 天未缓存历史邮件的普通 IMAP / Microsoft Graph 文件夹（选“先移到已删除”）：在网页版核对全部历史邮件均移入废纸篓、无丢失；Gmail 删除用户标签时确认邮件保留在“所有邮件”中，且 `[Gmail]` 节点不提供新建/重命名/删除。
-- 清空废纸篓 / 垃圾邮件：在支持 `UIDPLUS` 的 IMAP、Exchange EWS、Microsoft Graph、本机文件夹与 POP3 本机废纸篓中分别验证永久清空，在无 `UIDPLUS` 的 IMAP 服务器上确认安全拒绝而不发送裸 `EXPUNGE` 或 `CLOSE`。
+- 清空废纸篓 / 垃圾邮件：在支持 `UIDPLUS` 的 IMAP（重点含 QQ / Foxmail 废纸篓存在非连续 UID 间隙的场景）、Exchange EWS、Microsoft Graph、本机文件夹与 POP3 本机废纸篓中分别验证永久清空，确认网页端邮件彻底清除且无协议报错；在无 `UIDPLUS` 的 IMAP 服务器上确认安全拒绝而不发送裸 `EXPUNGE` 或 `CLOSE`。
 - 特殊文件夹映射：在未声明 `SPECIAL-USE` 或使用中文目录名（如「已发送」「垃圾箱」）的自建/国内 IMAP 服务器上，通过 **账号设置 → 特殊文件夹** 或侧栏右键 **设为特殊文件夹** 分别指定并恢复自动识别，确认离线也可生效、重同步后不丢失，且清空废纸篓 / 移动 / 删除行为跟随新映射。
 - 离线状态下本机文件夹新建、嵌套子文件夹、重命名、删除、清空废纸篓以及账号特殊文件夹映射修改均可完成，远端服务器结构变更操作给出明确网络错误提示而不损坏本机缓存。
 - 侧栏文件夹偏好、暂停后台同步与拖拽整理：自动化测试覆盖迁移 `0072_folder_preferences.sql` 与级联清理、置顶 / 取消置顶与简称校验、邮箱分组切换下的槽位保序重排、隐藏父目录不提升子目录且不产生折叠态“幽灵未读”、暂停后台同步跳过常规轮询与回填并在打开目录时经 `request_folder` 触发按需同步（IMAP / EWS / Graph）、本地同级排序与重置、命令面板置顶别名跳转，以及邮件拖放校验（同账号移动、远端拖入本地文件夹安全复制保留原件、跨在线账号禁放）。真机检查：在桌面端三平台分别验证拖拽单封与多选邮件到侧栏 / 置顶 / 本地文件夹、悬停自动展开折叠账号 / 父目录、置顶与同级文件夹拖拽排序、断网状态下修改侧栏偏好及对冷门目录暂停后台同步后点开按需刷新。

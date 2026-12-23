@@ -21,6 +21,11 @@
 
 同步对每个文件夹先读 `STATUS`；服务器以完整 `NO`/`BAD` 拒绝该命令时，改为直接打开文件夹（`EXAMINE`）读取计数与未读 UID，只有打开也失败才判定该文件夹同步失败。部分服务商只拒绝 `STATUS` 而允许打开文件夹，另一些企业邮箱（如阿里企业邮箱、遵循 RFC 4314 ACL 的服务端）会在 `LIST` 中返回未标 `\Noselect` 的层级容器或仅可见不可读目录，对 `STATUS` 与 `EXAMINE` 均返回完整 `NO`/`BAD`。对非 `INBOX` 目录的这类拒绝，通用主流程将失败隔离到该目录自身的 `FolderSyncState`（`folderUnavailable`）并在当前 `LIST` 周期内冷却跳过，直到下次目录刷新或手动同步再重探，不拖累账号整体同步状态与轮询节奏；这同样是通用 IMAP 容错，不建立服务商专属模块。协议类与目录拒绝类的文件夹失败会在诊断日志中记录客户端构建的命令动词与文件夹别名，不记录文件夹名称或服务商原文。
 
+针对部分 IMAP 服务端在 `UID EXPUNGE` 与复合（逗号分隔）UID 集合上的非标准实现，核心协议层还提供两项与品牌无关的通用容错：
+
+- **非正数 `* -<n> EXPUNGE` 响应容错**：部分服务端在 `UID EXPUNGE` / `UID MOVE` 范围跨过缺失 UID 时会返回带负序号的未加标签响应（如 `* -1 EXPUNGE`）。接收层在正文门控连接以及认证后的普通命令流（分块、感知 literal 边界、不触碰 literal 字节）上持续按行边界严格匹配 `^\* -[0-9]{1,20} EXPUNGE *?\r\n$`（ASCII 大小写不敏感）并归一化为 `* 0 EXPUNGE\r\n`（RFC 3501 合法序号恒为 `>= 1`，零不会与有效序号冲突）；若多 UID 范围触发了非正序号或跨空洞提前中止，会话会核对 `UIDVALIDITY` 与剩余 UID 并按单 UID 补清，确保不中断连接也不误删新代际邮件。
+- **复合 UID 集合拆分为无间隔连续段及自适应降级**：若服务商声明 `supports_compound_uid_sets() = false`，会话在 `UID STORE`、`UID EXPUNGE`、`UID FETCH`（含头部、标志与正文预览）、`UID MOVE`、`UID COPY` 与 `UID SEARCH UID` 中直接按最大无间隔连续段（单 UID 或 `start:end`，不含逗号）发送；对未登记端点默认继续发送 RFC 复合集合（零额外 RTT），当 `UID EXPUNGE` / `UID MOVE` 仅部分生效或未生效（例如服务端忽略或截断逗号后段）且无逗号分段的 `UID SEARCH UID` 证实剩余 UID 仍在、`UID COPY` 返回的 `COPYUID` 少于请求数且补拷命中、或复合 `UID STORE` / `UID FETCH`（头部拉取及 `Retry` 阶段标志重试）漏回结果时，在当前会话内自动切换为连续段模式并补做缺失段（正文预览按 `supports_compound_uid_sets() = false` 直接分批发送）。文件夹结构变更与清空失败统一记录 `folder_operation_failure` 诊断事件，仅含操作类别、协议后端、固定错误码与客户端构建的命令动词，不含目录名或服务器原文。
+
 ## 2. 共同约束
 
 - 协议连接始终通过账号路由，兼容规则不能绕过代理、TLS、凭证管理或宿主授予的账号范围；自定义代理失败仍不得回退直连。
@@ -51,6 +56,7 @@ SMTP 接受发送后保留本机快照，IMAP 同步到服务器副本后再对�
 | `folder_delete_preserves_messages` | 标识该服务商删除 IMAP 文件夹是否仅移除标签而保留原邮件（默认 `false`；Gmail 为 `true`） |
 | `is_protected_namespace_folder` | 标识服务商托管命名空间容器（如 `[Gmail]` / `[Google Mail]` 及其子路径），禁止在其下建子目录、重命名或删除 |
 | `uses_overlapping_label_folders` | 标识该 IMAP 端点的多个文件夹映射自同一底层邮件库（同一封邮件以标签投影到多个目录，`\Seen` / `\Flagged` 与移入废纸篓跨标签共享；默认 `false`，Gmail 为 `true`） |
+| `supports_compound_uid_sets` | 标识该 IMAP 端点能否正确处理逗号分隔的复合 UID 集合（默认 `true`；`imap.qq.com` 为 `false`，会话直接按无间隔连续段发送；未登记的同内核端点仍由核心自适应降级兜底） |
 | 会话线索（`In-Reply-To`、`References`） | 不是服务商扩展点：这两个标准头部属于所有端点的基础头部集合，由 `parse_header` 解析后随头部入库，供会话归并使用（`storage/conversations.rs`）。引入时两种策略的 `policy_key` 都升到 v2（`default:v2`、`qq:v2`），已缓存邮件因此按下文补抓一次；归并只在同一账号内进行，不依据服务商品牌分支 |
 
 策略根据实际 IMAP 连接端点选择。未知端点采用标准默认实现，不请求服务商扩展头部，也不启用其他服务商的规则；不能只凭账号邮箱后缀、UI 的 `providerId` 或用户选择的图标启动兼容行为。
@@ -63,7 +69,7 @@ Gmail 模块位于 `core/src/providers/gmail.rs`，仅对实际 IMAP 主机名�
 
 QQ 模块位于 `core/src/providers/qq.rs`，仅对实际 IMAP 主机名精确等于 `imap.qq.com` 的账号启用，比较不区分 ASCII 大小写。后缀相似的其他主机不匹配。
 
-该模块额外读取 `X-OQ-MSGID`，要求头部只出现一次，且值为带尖括号的单个 ASCII dot-atom `Message-ID`（与 MailX 生成格式一致）；折行、注释和带引号的旧式语法不参与匹配。重复字段、多个标识、缺失或畸形值都不作为关联证据。服务器原生 `Message-ID` 保持原值并优先匹配；QQ 保存的原始标识仅作为补充证据，不覆盖服务器邮件身份。
+该模块额外读取 `X-OQ-MSGID`，要求头部只出现一次，且值为带尖括号的单个 ASCII dot-atom `Message-ID`（与 MailX 生成格式一致）；折行、注释和带引号的旧式语法不参与匹配。重复字段、多个标识、缺失或畸形值都不作为关联证据。服务器原生 `Message-ID` 保持原值并优先匹配；QQ 保存的原始标识仅作为补充证据，不覆盖服务器邮件身份。同时通过 `supports_compound_uid_sets() = false` 提示 IMAP 会话在 `imap.qq.com` 上直接将非连续 UID 拆分为无间隔连续段发送（避免先发送逗号集合再触发自适应降级）；使用同内核但主机名不同的端点（如 `imap.foxmail.com`、腾讯企业邮及自定义域名）不扩大模块匹配范围，由第 1 节的通用 `* -<n> EXPUNGE` 容错与复合 UID 集合自适应降级自动恢复。
 
 补充标识匹配还要求服务器邮件的 `from_address` 与 outbox 中冻结的 SMTP 信封发件地址一致。如果服务器原生 `Message-ID` 已对应同账号的任何 outbox 行，就不再用补充标识去匹配另一行；不能让一封服务器邮件的扩展头部覆盖其已有的原生关联。
 

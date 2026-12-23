@@ -15,7 +15,12 @@ async fn scripted_sized(
     response: Vec<u8>,
 ) -> Result<Vec<(u32, PartialFetch)>, ImapError> {
     let (mut client, server) = tokio::io::duplex(64 * 1024);
-    let expected = command(uids);
+    let set = uids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let expected = command(TAG, &set);
     let server = tokio::spawn(async move {
         let mut server = BufReader::new(server);
         let mut line = String::new();
@@ -23,7 +28,7 @@ async fn scripted_sized(
         assert_eq!(line, expected);
         let _ = server.get_mut().write_all(&response).await;
     });
-    let result = fetch(&mut client, uids, limits(sizes)).await;
+    let result = fetch(&mut client, uids, limits(sizes), false).await;
     drop(client);
     server.await.unwrap();
     result
@@ -57,7 +62,7 @@ fn done(reply: &str) -> Vec<u8> {
 #[test]
 fn command_is_a_single_peek_partial_fetch() {
     assert_eq!(
-        command(&[3, 7, 12]),
+        command(TAG, "3,7,12"),
         "MAILXPREV UID FETCH 3,7,12 (UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] BODY.PEEK[TEXT]<0.16384>)\r\n"
     );
 }
@@ -333,4 +338,79 @@ async fn a_declaration_beyond_the_batch_budget_is_rejected_before_reading() {
         scripted_fetch(&[5], response).await,
         Err(ImapError::TooLarge)
     ));
+}
+
+#[tokio::test]
+async fn compound_broken_splits_previews_into_comma_free_contiguous_runs() {
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let expected0 = command("MAILXPREV0", "3");
+    let expected1 = command("MAILXPREV1", "7:8");
+    let server = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        let mut line = String::new();
+        server.read_line(&mut line).await.unwrap();
+        assert_eq!(line, expected0);
+        let mut reply0 = message(3, b"Content-Type: text/plain\r\n\r\n", b"three");
+        reply0.extend_from_slice(b"MAILXPREV0 OK done\r\n");
+        server.get_mut().write_all(&reply0).await.unwrap();
+
+        line.clear();
+        server.read_line(&mut line).await.unwrap();
+        assert_eq!(line, expected1);
+        let mut reply1 = message(7, b"\r\n", b"seven");
+        reply1.extend(message(8, b"\r\n", b"eight"));
+        reply1.extend_from_slice(b"MAILXPREV1 OK done\r\n");
+        server.get_mut().write_all(&reply1).await.unwrap();
+    });
+    let fetched = fetch(&mut client, &[8, 3, 7], limits(&[None, None, None]), true)
+        .await
+        .unwrap();
+    drop(client);
+    server.await.unwrap();
+    assert_eq!(
+        fetched,
+        [
+            (
+                3,
+                PartialFetch::Data {
+                    header: b"Content-Type: text/plain\r\n\r\n".to_vec(),
+                    text: b"three".to_vec(),
+                }
+            ),
+            (
+                7,
+                PartialFetch::Data {
+                    header: b"\r\n".to_vec(),
+                    text: b"seven".to_vec(),
+                }
+            ),
+            (
+                8,
+                PartialFetch::Data {
+                    header: b"\r\n".to_vec(),
+                    text: b"eight".to_vec(),
+                }
+            ),
+        ]
+    );
+
+    // Even a single contiguous multi-UID run must use range syntax (`3:4`) without commas.
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let expected = command("MAILXPREV0", "3:4");
+    let server = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        let mut line = String::new();
+        server.read_line(&mut line).await.unwrap();
+        assert_eq!(line, expected);
+        let mut reply = message(3, b"\r\n", b"a");
+        reply.extend(message(4, b"\r\n", b"b"));
+        reply.extend_from_slice(b"MAILXPREV0 OK done\r\n");
+        server.get_mut().write_all(&reply).await.unwrap();
+    });
+    let fetched = fetch(&mut client, &[3, 4], limits(&[None, None]), true)
+        .await
+        .unwrap();
+    drop(client);
+    server.await.unwrap();
+    assert_eq!(fetched.len(), 2);
 }

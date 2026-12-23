@@ -602,6 +602,48 @@ fn deletion_diagnostic_events_surface_only_allowlisted_details() {
     );
 }
 
+#[test]
+fn folder_operation_failures_surface_only_allowlisted_operation_and_command() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let events = [
+        serde_json::json!({
+            "event": "folder_operation_failure",
+            "timestamp": "2026-12-22T10:00:00.000Z",
+            "backend": "imap",
+            "operation": "empty",
+            "code": "protocol",
+            "command": "UID EXPUNGE"
+        }),
+        serde_json::json!({
+            "event": "folder_operation_failure",
+            "timestamp": "2026-12-22T10:00:01.000Z",
+            "backend": "imap",
+            "operation": "evil_op",
+            "code": "folderRejected",
+            "command": "DELETE \"SecretFolder\""
+        }),
+    ];
+    let lines = events
+        .iter()
+        .map(|event| event.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(logs.join("diagnostics.jsonl"), format!("{lines}\n")).unwrap();
+
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(summary.error_count, 2);
+    assert_eq!(
+        summary.recent_errors[0].detail.as_deref(),
+        Some("folderRejected")
+    );
+    assert_eq!(
+        summary.recent_errors[1].detail.as_deref(),
+        Some("empty · protocol · UID EXPUNGE")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn reading_logs_rejects_a_symlinked_log_directory() {

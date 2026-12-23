@@ -172,6 +172,16 @@ pub enum OAuthDiagnosticStage {
     ReauthorizeFinish,
 }
 
+/// User-initiated remote folder management operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderOperation {
+    Create,
+    Rename,
+    Delete,
+    Empty,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum DiagnosticEvent {
@@ -299,6 +309,16 @@ pub enum DiagnosticEvent {
         messages: usize,
         move_advertised: bool,
         uidplus_advertised: bool,
+    },
+    /// A user-initiated remote folder operation failed. Records only the fixed
+    /// backend, operation, error code, and optional client-built IMAP command
+    /// verb — never folder names, UIDs, or server text.
+    FolderOperationFailure {
+        backend: DiagnosticBackend,
+        operation: FolderOperation,
+        code: crate::ErrorCode,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
     },
     /// A panic anywhere in the process, including ones an add-on caught and
     /// recovered from. Only the source location: the message can quote mail.
@@ -641,6 +661,22 @@ mod tests {
             serde_json::json!({
                 "event": "mail_rule_execution_failure",
                 "code": "storageIncompatible",
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::FolderOperationFailure {
+                backend: DiagnosticBackend::Imap,
+                operation: FolderOperation::Empty,
+                code: crate::ErrorCode::Protocol,
+                command: Some("UID EXPUNGE".into()),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "folder_operation_failure",
+                "backend": "imap",
+                "operation": "empty",
+                "code": "protocol",
+                "command": "UID EXPUNGE",
             })
         );
     }
