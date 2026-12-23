@@ -21,7 +21,7 @@ mod openpgp;
 mod openpgp_send;
 pub(crate) mod outbox;
 mod read_pool;
-pub(crate) use read_pool::{DEFAULT_READ_POOL_SIZE, ReadServiceGuard, ReadServicePool};
+pub(crate) use read_pool::{ReadServiceGuard, ReadServicePool};
 pub(crate) mod received_as;
 mod removal;
 pub(crate) mod sent_copies;
@@ -148,9 +148,15 @@ impl AccountService {
         Ok(service)
     }
 
-    pub(crate) fn open_read_only_sibling(path: &Path, primary: &Self) -> Result<Self, AppError> {
+    pub(crate) fn open_read_only_sibling_with_tuning(
+        path: &Path,
+        primary: &Self,
+        tuning: crate::storage::StorageTuning,
+    ) -> Result<Self, AppError> {
         Ok(Self {
-            storage: primary.storage.open_read_only_sibling(path)?,
+            storage: primary
+                .storage
+                .open_read_only_sibling_with_tuning(path, tuning)?,
             diagnostics: primary.diagnostics.clone(),
             secrets: primary.secrets.clone(),
             default_route: primary.default_route.clone(),

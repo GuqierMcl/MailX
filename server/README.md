@@ -50,7 +50,7 @@ MailX 的自托管多用户宿主：同一进程为浏览器工作台提供 HTTP
 - 正文请求经短期正文令牌（绑定邮件与租户）进入对应运行时，不使用会话 Cookie，并下发严格 CSP 与 `nosniff`。
 - 远程 MCP 请求经实例令牌或 OAuth Bearer 解析出用户和授权范围，拒绝会话 Cookie。
 
-租户按需打开，同一用户的并发首次访问只初始化一次；活跃运行时数量受 `MAILX_MAX_ACTIVE_USERS` 限制，空闲超过 `MAILX_IDLE_EVICT_SECS` 会被回收。收到 `SIGTERM` / `SIGINT` 后停止接收新连接、排空两个监听器，再依次关闭租户运行时。
+租户按需打开，同一用户的并发首次访问只初始化一次，每个租户默认采用有界多租户 SQLite 只读快照预设（2 个只读连接、每连接 4 MiB 页缓存与 64 MiB mmap）并在空闲满 300 秒后主动释放闲置页缓存；活跃运行时数量受 `MAILX_MAX_ACTIVE_USERS` 限制，空闲超过 `MAILX_IDLE_EVICT_SECS` 会被回收。收到 `SIGTERM` / `SIGINT` 后停止接收新连接、排空两个监听器，再依次关闭租户运行时。
 
 实例级状态（限流器、MCP 会话、正文令牌、SSE 广播）都在进程内存中，因此当前只支持单实例部署；跨节点与共享存储的重新评估条件见 [ADR 0006](../docs/adr/0006-server-multi-client-backend.md)。
 

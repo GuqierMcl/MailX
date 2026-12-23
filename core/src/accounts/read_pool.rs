@@ -14,11 +14,6 @@ use std::sync::{Condvar, Mutex};
 use super::AccountService;
 use crate::AppError;
 
-/// Default number of read-only WAL snapshot connections per [`crate::MailxCore`].
-/// Four slots cover concurrent list/search, folder/badge, detail, and overview
-/// queries without multiplying file-descriptor pressure.
-pub(crate) const DEFAULT_READ_POOL_SIZE: usize = 4;
-
 #[cfg(debug_assertions)]
 std::thread_local! {
     static ACTIVE_POOLS: std::cell::RefCell<Vec<usize>> =
@@ -31,20 +26,45 @@ pub(crate) struct ReadServicePool {
 }
 
 impl ReadServicePool {
-    pub(crate) fn open(
+    pub(crate) fn open_with_tuning(
         path: &Path,
         primary: &AccountService,
-        size: usize,
+        tuning: crate::storage::StorageTuning,
     ) -> Result<Self, AppError> {
-        let capacity = size.max(1);
+        let capacity = tuning.read_pool_size.max(1);
         let mut slots = Vec::with_capacity(capacity);
         for _ in 0..capacity {
-            slots.push(AccountService::open_read_only_sibling(path, primary)?);
+            slots.push(AccountService::open_read_only_sibling_with_tuning(
+                path, primary, tuning,
+            )?);
         }
         Ok(Self {
             slots: Mutex::new(slots),
             available: Condvar::new(),
         })
+    }
+
+    /// Asks currently idle reader connections to release free SQLite page-cache
+    /// memory without blocking any active read query.
+    pub(crate) fn shrink_idle_memory(&self) {
+        let guard = self.slots.lock().unwrap_or_else(|poisoned| {
+            self.slots.clear_poison();
+            poisoned.into_inner()
+        });
+        for service in guard.iter() {
+            service.storage().shrink_memory();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle_len(&self) -> usize {
+        self.slots
+            .lock()
+            .unwrap_or_else(|poisoned| {
+                self.slots.clear_poison();
+                poisoned.into_inner()
+            })
+            .len()
     }
 
     pub(crate) fn checkout(&self) -> Result<ReadServiceGuard<'_>, AppError> {
