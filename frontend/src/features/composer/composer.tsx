@@ -2,10 +2,10 @@ import { errorText } from '@/i18n/errors'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
-import { DragDropProvider } from '@dnd-kit/react'
+import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
 import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import type { Account, AttachmentPolicy, OpenPgpSendOptions, SenderIdentity } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
@@ -28,6 +28,8 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { FailureBoundary } from '@/components/failure-boundary'
+import { IconButton } from '@/components/icon-button'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { canSend } from '@/features/accounts/account-status'
@@ -35,8 +37,15 @@ import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from '@/components/ui/toast'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { mergeRecipients, type Recipient } from './address-parse'
+import {
+  ComposerContactsSidebar,
+  SidebarContactDragPreview,
+  useComposerContactsOpen,
+  type SidebarContactDragData,
+} from './composer-contacts-sidebar'
 import { RecipientField, type RecipientDragData, type RecipientDropData, type RecipientFieldHandle, type RecipientRow } from './recipient-field'
 import { RowToggle } from './row-toggle'
 import { SendButton, type SendButtonHandle } from './send-button'
@@ -146,6 +155,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const { fields } = editor
   const [showCc, setShowCc] = useState(false)
   const [showBcc, setShowBcc] = useState(false)
+  const [targetRow, setTargetRow] = useState<RecipientRow>('to')
+  const [contactsOpen, setContactsOpen, toggleContacts] = useComposerContactsOpen()
+  const [activeSidebarDrag, setActiveSidebarDrag] = useState<SidebarContactDragData | null>(null)
+  const [composerWidth, setComposerWidth] = useState(0)
   const [error, setError] = useState<ComposerProblem | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -176,8 +189,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   }, [fields, onSubjectChange])
 
   // A saved draft with Cc or Bcc recipients opens with those rows visible.
-  const ccVisible = showCc || (fields?.cc.length ?? 0) > 0
-  const bccVisible = showBcc || (fields?.bcc.length ?? 0) > 0
+  // While the contacts sidebar targets Cc or Bcc, keep that row steadily visible.
+  const ccVisible = showCc || (fields?.cc.length ?? 0) > 0 || (contactsOpen && targetRow === 'cc')
+  const bccVisible = showBcc || (fields?.bcc.length ?? 0) > 0 || (contactsOpen && targetRow === 'bcc')
   const toRef = useRef<RecipientFieldHandle>(null)
   const ccRef = useRef<RecipientFieldHandle>(null)
   const bccRef = useRef<RecipientFieldHandle>(null)
@@ -202,6 +216,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
 
   // Focus a row once it is rendered and no longer inert (after opening it or expanding the header).
   const focusRow = useCallback((row: RecipientRow) => {
+    setTargetRow(row)
     if (row === 'cc') setShowCc(true)
     if (row === 'bcc') setShowBcc(true)
     leaveBody()
@@ -217,6 +232,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   // An emptied Cc or Bcc row folds away once focus leaves it.
   const rowFocus = useCallback((row: RecipientRow, focused: boolean) => {
     if (focused) {
+      setTargetRow(row)
       leaveBody()
       if (row === 'cc') setShowCc(true)
       if (row === 'bcc') setShowBcc(true)
@@ -227,6 +243,75 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     if (row === 'cc') setShowCc(false)
     if (row === 'bcc') setShowBcc(false)
   }, [leaveBody, editor])
+
+  const handleTargetRowChange = useCallback((nextRow: RecipientRow) => {
+    setTargetRow(nextRow)
+    leaveBody()
+    const latest = editor.latest()
+    if (nextRow !== 'cc' && (latest?.cc.length ?? 0) === 0 && !rowRefs.cc.current?.hasFocus()) {
+      setShowCc(false)
+    }
+    if (nextRow !== 'bcc' && (latest?.bcc.length ?? 0) === 0 && !rowRefs.bcc.current?.hasFocus()) {
+      setShowBcc(false)
+    }
+  }, [editor, leaveBody, rowRefs])
+
+  const flushRecipientRows = useCallback((): Record<RecipientRow, Recipient[]> | null => {
+    rowRefs.to.current?.flush()
+    rowRefs.cc.current?.flush()
+    rowRefs.bcc.current?.flush()
+    const latest = editor.latest()
+    if (!latest) return null
+    return { to: latest.to, cc: latest.cc, bcc: latest.bcc }
+  }, [editor, rowRefs])
+
+  const applySidebarSingleRecipient = useCallback((person: Recipient, toRow: RecipientRow, allowToggleOff: boolean) => {
+    if (editor.readOnly || !person.valid) return
+    const key = person.address.trim().toLowerCase()
+    if (!key) return
+    const rows = flushRecipientRows()
+    if (!rows) return
+    const alreadyInTarget = rows[toRow].some((item) => item.address.trim().toLowerCase() === key)
+    if (allowToggleOff && alreadyInTarget) {
+      editor.update({ [toRow]: rows[toRow].filter((item) => item.address.trim().toLowerCase() !== key) })
+      return
+    }
+    const patch: Partial<Record<RecipientRow, Recipient[]>> = {}
+    for (const row of ['to', 'cc', 'bcc'] as const) {
+      if (row === toRow) continue
+      const filtered = rows[row].filter((item) => item.address.trim().toLowerCase() !== key)
+      if (filtered.length !== rows[row].length) {
+        patch[row] = filtered
+        if (filtered.length === 0 && !rowRefs[row].current?.hasFocus()) {
+          if (row === 'cc') setShowCc(false)
+          if (row === 'bcc') setShowBcc(false)
+        }
+      }
+    }
+    if (alreadyInTarget && Object.keys(patch).length === 0) return
+    patch[toRow] = mergeRecipients(rows[toRow], [person])
+    editor.update(patch)
+    if (toRow === 'cc') setShowCc(true)
+    if (toRow === 'bcc') setShowBcc(true)
+    setTargetRow(toRow)
+  }, [editor, flushRecipientRows, rowRefs])
+
+  const applySidebarGroupRecipients = useCallback((members: Recipient[], toRow: RecipientRow) => {
+    if (editor.readOnly || members.length === 0) return
+    const rows = flushRecipientRows()
+    if (!rows) return
+    const existing = new Set([
+      ...rows.to,
+      ...rows.cc,
+      ...rows.bcc,
+    ].map((item) => item.address.trim().toLowerCase()))
+    const fresh = members.filter((member) => member.valid && !existing.has(member.address.trim().toLowerCase()))
+    if (fresh.length === 0) return
+    editor.update({ [toRow]: mergeRecipients(rows[toRow], fresh) })
+    if (toRow === 'cc') setShowCc(true)
+    if (toRow === 'bcc') setShowBcc(true)
+    setTargetRow(toRow)
+  }, [editor, flushRecipientRows])
 
   // Dragging a chip or its menu: the address leaves one row for another, once.
   const moveRecipient = useCallback((from: RecipientRow, index: number, to: RecipientRow) => {
@@ -295,6 +380,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   }, [applySignature, runAttachment])
 
   const identities = useIdentities(client).data
+  const ownAddresses = useMemo(() => new Set([
+    ...accounts.map((row) => row.emailAddress.trim().toLowerCase()),
+    ...(identities ?? []).map((identity) => identity.address.trim().toLowerCase()),
+  ].filter(Boolean)), [accounts, identities])
   const [pendingWildcard, setPendingWildcard] = useState<SenderIdentity | null>(null)
   const wildcard = pendingWildcard && identities?.find((row) => row.isWildcard && row.id === pendingWildcard.id
     && row.accountId === pendingWildcard.accountId && row.address === pendingWildcard.address && (!row.hidden || pendingWildcard.hidden))
@@ -403,8 +492,41 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const attach = () => runAttachment(addAttachments)
   useAppMenuCommands({ attach: { run: attach, enabled: canAttach } })
 
+  const closeContactsSidebar = useCallback(() => {
+    setContactsOpen(false)
+    const latest = editor.latest()
+    if ((latest?.cc.length ?? 0) === 0 && !rowRefs.cc.current?.hasFocus()) {
+      setShowCc(false)
+      if (targetRow === 'cc') setTargetRow('to')
+    }
+    if ((latest?.bcc.length ?? 0) === 0 && !rowRefs.bcc.current?.hasFocus()) {
+      setShowBcc(false)
+      if (targetRow === 'bcc') setTargetRow('to')
+    }
+  }, [editor, rowRefs, setContactsOpen, targetRow])
+
+  const handleToggleContacts = useCallback(() => {
+    if (contactsOpen) closeContactsSidebar()
+    else toggleContacts()
+  }, [closeContactsSidebar, contactsOpen, toggleContacts])
+
   // Files dragged from the OS (sending.md section 16.9): the host keeps the paths, the page says where they go.
   const regionRef = useRef<HTMLElement>(null)
+  const composerReady = Boolean(fields) && !editor.gone && !editor.problem
+  useLayoutEffect(() => {
+    if (!composerReady) return
+    const node = regionRef.current
+    if (!node) return
+    const update = () => setComposerWidth(Math.floor(node.clientWidth))
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? node.clientWidth
+      setComposerWidth(Math.floor(width))
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [composerReady])
   const dropFiles = useCallback((drop: FileDrop | { dropId: string; folders: number; placement: null }) => {
     if (drop.folders > 0) toast.info(t('composer:notice.foldersSkipped', { count: drop.folders }))
     if (!drop.placement) return
@@ -610,10 +732,6 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const problemText = error ? ('key' in error ? t(error.key) : errorText(error.cause)) : null
   const recipients = [...fields.to, ...fields.cc, ...fields.bcc]
   const composePrefs = settingsQuery.data?.settings.compose
-  const ownAddresses = new Set([
-    ...accounts.map((row) => row.emailAddress.trim().toLowerCase()),
-    ...(identities ?? []).map((identity) => identity.address.trim().toLowerCase()),
-  ].filter(Boolean))
   const hasNewRecipient = recipients.some((recipient) => {
     const address = recipient.address.trim().toLowerCase()
     return recipient.valid && address !== '' && !ownAddresses.has(address) && !isNoReplyAddress(address) && !contactDirectory.nameFor(address)
@@ -632,8 +750,21 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     })
   }
   // Settings -> Sending -> Writing; on unless the user turned the fold off.
+  // Keep recipient rows open while the contacts sidebar is open or a contact is being dragged.
   const collapseHeader = composePrefs?.collapseHeader ?? true
-  const collapsed = collapseHeader && body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
+  const collapsed = collapseHeader && !contactsOpen && !activeSidebarDrag && body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
+  const contactsMode: 'docked' | 'overlay' = composerWidth === 0 || composerWidth >= 680 ? 'docked' : 'overlay'
+  const rowByAddress = new Map<string, RecipientRow>()
+  for (const item of fields.to) rowByAddress.set(item.address.trim().toLowerCase(), 'to')
+  for (const item of fields.cc) {
+    const key = item.address.trim().toLowerCase()
+    if (!rowByAddress.has(key)) rowByAddress.set(key, 'cc')
+  }
+  for (const item of fields.bcc) {
+    const key = item.address.trim().toLowerCase()
+    if (!rowByAddress.has(key)) rowByAddress.set(key, 'bcc')
+  }
+  const report = reportFailureTo(client)
   const senderIdentity = resolveSenderIdentity(identities ?? [], fields.accountId, fields.senderAddress)
   const autoBcc = senderIdentity?.bcc ?? []
   const reminder = reminderAt === reminderKey && !error && !hasInvalid
@@ -658,27 +789,43 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     />
   )
   return (
-    <section ref={regionRef} aria-label={t('composer:field.compose')} data-slot="composer" className="relative flex min-h-0 flex-1 flex-col"
+    <section ref={regionRef} aria-label={t('composer:field.compose')} data-slot="composer" className="relative flex min-h-0 flex-1 flex-row overflow-hidden"
       onPointerDownCapture={acted} onKeyDownCapture={(event) => { acted(); onShortcut(event) }}>
+      <DragDropProvider
+        sensors={[PointerSensor.configure({ activationConstraints: dragActivation })]}
+        plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility).map((plugin) => plugin === Feedback ? Feedback.configure({ dropAnimation: null }) : plugin)}
+        onDragStart={({ operation: { source } }) => {
+          const data = source?.data as RecipientDragData | SidebarContactDragData | undefined
+          if (data && 'kind' in data && data.kind === 'sidebar-recipients') {
+            setActiveSidebarDrag(data)
+          }
+        }}
+        onDragEnd={(event) => {
+          setActiveSidebarDrag(null)
+          const source = event.operation.source?.data as RecipientDragData | SidebarContactDragData | undefined
+          const target = event.operation.target?.data as RecipientDropData | undefined
+          if (event.canceled || !source || !target) return
+          if ('kind' in source) {
+            if (source.kind === 'sidebar-recipients') {
+              if (source.isGroup) applySidebarGroupRecipients(source.recipients, target.row)
+              else if (source.recipients[0]) applySidebarSingleRecipient(source.recipients[0], target.row, false)
+            }
+            return
+          }
+          moveRecipient(source.row, source.index, target.row)
+        }}
+      >
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-col gap-0.5 px-3 pt-3">
         {readOnly && (
           <Alert className="mb-2" role="status">
             <AlertDescription>{t('composer:draft.lockedDescription')}</AlertDescription>
           </Alert>
         )}
-        <div className="relative" style={headerActions ? { '--composer-actions': `${actionsWidth}px` } as React.CSSProperties : undefined}>
+        <div className="relative" style={{ '--composer-actions': `${actionsWidth}px` } as React.CSSProperties}>
           {/* Sender and recipients fold into one summary line while the user writes the body (sending.md section 17.2). */}
           <div className={cn(grid, collapsed ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]')} data-slot="composer-header-rows" data-collapsed={collapsed || undefined}>
             <div className="flex min-h-0 flex-col gap-0.5 overflow-hidden" inert={collapsed}>
-              <DragDropProvider
-                sensors={[PointerSensor.configure({ activationConstraints: dragActivation })]}
-                plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility).map((plugin) => plugin === Feedback ? Feedback.configure({ dropAnimation: null }) : plugin)}
-                onDragEnd={(event) => {
-                  const source = event.operation.source?.data as RecipientDragData | undefined
-                  const target = event.operation.target?.data as RecipientDropData | undefined
-                  if (!event.canceled && source && target) moveRecipient(source.row, source.index, target.row)
-                }}
-              >
                 <div className="relative flex items-center gap-2 rounded-lg py-1 pl-2 pr-[calc(var(--composer-actions,0px)+0.5rem)]">
                   {account?.color && (
                     <AccountBar color={account.color} className="pointer-events-none absolute top-1/2 left-0 h-4 w-[3px] -translate-y-1/2" />
@@ -711,7 +858,6 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                 })}
                 {ccVisible && recipientRow('cc', t('composer:field.cc'))}
                 {bccVisible && recipientRow('bcc', t('composer:field.bcc'))}
-              </DragDropProvider>
             </div>
           </div>
           <div className={cn(grid, collapsed ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]')}>
@@ -737,9 +883,17 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
               </button>
             </div>
           </div>
-          {headerActions && (
-            <div ref={measureActions} data-slot="composer-header-actions" className="absolute top-0.5 right-0 flex items-center gap-0.5">{headerActions}</div>
-          )}
+          <div ref={measureActions} data-slot="composer-header-actions" className="absolute top-0.5 right-0 flex items-center gap-0.5">
+            <IconButton
+              label={t('composer:contacts.toggle')}
+              aria-pressed={contactsOpen}
+              className={contactsOpen ? 'bg-accent text-accent-foreground' : undefined}
+              onClick={handleToggleContacts}
+            >
+              <HugeiconsIcon icon={UserMultiple02Icon} />
+            </IconButton>
+            {headerActions}
+          </div>
         </div>
         <div className="flex items-center gap-2 rounded-lg px-2 py-1 transition-colors focus-within:bg-muted/50 hover:bg-muted/30 motion-reduce:transition-none">
           <label htmlFor="composer-subject" className="w-14 shrink-0 text-xs leading-6 text-muted-foreground">{t('composer:field.subject')}</label>
@@ -939,6 +1093,47 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           controlRef={sendRef}
         />
       </div>
+      </div>
+      {contactsOpen && (
+        <FailureBoundary area="contactCard" onFailure={report} resetKey={draftId}>
+          <ComposerContactsSidebar
+            client={client}
+            mode={contactsMode}
+            hiddenWhileDragging={activeSidebarDrag !== null}
+            readOnly={readOnly}
+            targetRow={targetRow}
+            onTargetRowChange={handleTargetRowChange}
+            rowByAddress={rowByAddress}
+            ownAddresses={ownAddresses}
+            onToggleRecipient={(person) => applySidebarSingleRecipient(person, targetRow, true)}
+            onAddGroup={(members) => applySidebarGroupRecipients(members, targetRow)}
+            onClose={closeContactsSidebar}
+          />
+        </FailureBoundary>
+      )}
+      <DragOverlay dropAnimation={null}>
+        {(source) => {
+          const data = source?.data as RecipientDragData | SidebarContactDragData | undefined
+          if (!data) return null
+          if ('kind' in data) {
+            return data.kind === 'sidebar-recipients' ? <SidebarContactDragPreview data={data} /> : null
+          }
+          const chip = fields[data.row]?.[data.index]
+          if (!chip) return null
+          return (
+            <span
+              data-slot="recipient-chip-drag-preview"
+              className={cn(
+                'pointer-events-none inline-flex h-5 max-w-60 items-center truncate rounded-md px-2 text-xs shadow-md select-none',
+                chip.valid ? 'bg-secondary text-secondary-foreground' : 'bg-destructive/10 text-destructive ring-1 ring-destructive/60 ring-inset',
+              )}
+            >
+              {chip.valid ? chip.name || chip.address : chip.address}
+            </span>
+          )
+        }}
+      </DragOverlay>
+      </DragDropProvider>
       <FileDropOverlay preview={dropPreview} />
       <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
         <AlertDialogContent>

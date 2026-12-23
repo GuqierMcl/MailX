@@ -622,5 +622,31 @@
     "blocked": "Some recipients have no public key. Turn encryption off or add their keys.",
     "statusFailed": "Couldn't check this message's OpenPGP keys. Try sending again.",
     "noSenderKey": "The sending address has no usable personal key. Turn encryption and signing off, or choose a key in Settings › End-to-End Encryption."
+  },
+  "contacts": {
+    "toggle": "Contacts sidebar",
+    "title": "Contacts",
+    "close": "Close contacts sidebar",
+    "searchPlaceholder": "Search name or email",
+    "clearSearch": "Clear search",
+    "targetLabel": "Add to",
+    "tabAll": "People",
+    "tabGroups": "Groups",
+    "sectionSaved": "Saved",
+    "sectionCollected": "Recent",
+    "groupMembers_one": "{{count}} member",
+    "groupMembers_other": "{{count}} members",
+    "expandGroup": "Expand group {{name}}",
+    "collapseGroup": "Collapse group {{name}}",
+    "addGroup": "Add group {{name}} to {{row}}",
+    "empty": "No contacts yet",
+    "emptySearch": "No matching contacts",
+    "emptyGroups": "No contact groups",
+    "loadFailed": "Unable to load contacts",
+    "badgeTo": "To",
+    "badgeCc": "Cc",
+    "badgeBcc": "Bcc",
+    "dragGroupCount_one": "{{name}} ({{count}})",
+    "dragGroupCount_other": "{{name}} ({{count}})"
   }
 }

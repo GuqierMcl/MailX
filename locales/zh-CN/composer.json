@@ -594,5 +594,29 @@
     "blocked": "有收件人没有公钥。请关闭加密或添加他们的公钥。",
     "statusFailed": "无法检查这封邮件的 OpenPGP 密钥，请重新发送。",
     "noSenderKey": "发件地址没有可用的个人密钥。请关闭加密和签名，或在 设置 › 端到端加密 中选择密钥。"
+  },
+  "contacts": {
+    "toggle": "联系人侧栏",
+    "title": "联系人",
+    "close": "关闭联系人侧栏",
+    "searchPlaceholder": "搜索姓名、拼音或邮箱",
+    "clearSearch": "清空搜索",
+    "targetLabel": "填入",
+    "tabAll": "联系人",
+    "tabGroups": "分组",
+    "sectionSaved": "已保存",
+    "sectionCollected": "往来联系人",
+    "groupMembers_other": "{{count}} 人",
+    "expandGroup": "展开分组 {{name}}",
+    "collapseGroup": "收起分组 {{name}}",
+    "addGroup": "添加分组 {{name}} 到{{row}}",
+    "empty": "暂无联系人",
+    "emptySearch": "没有匹配的联系人",
+    "emptyGroups": "暂无联系人分组",
+    "loadFailed": "无法加载联系人",
+    "badgeTo": "收件",
+    "badgeCc": "抄送",
+    "badgeBcc": "密送",
+    "dragGroupCount_other": "{{name}}（{{count}} 人）"
   }
 }
