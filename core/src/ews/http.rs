@@ -20,6 +20,14 @@ use crate::secrets::SecretValue;
 use crate::smtp::DataStarted;
 
 pub(super) const MAX_RESPONSE: usize = 48 * 1024 * 1024;
+/// Maximum buffered bytes for a single SOAP envelope on a `GetStreamingEvents`
+/// HTTP/1.1 chunked stream before aborting with `EwsError::TooLarge`.
+const STREAM_MAX_ENVELOPE: usize = 1024 * 1024;
+/// Maximum silence allowed on an open `GetStreamingEvents` stream before
+/// treating the connection as dead (Exchange sends heartbeats every ~45 s).
+pub(crate) const STREAM_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+const MAX_AFFINITY_COOKIES: usize = 16;
+const MAX_AFFINITY_COOKIE_BYTES: usize = 4096;
 const REQUEST_BUDGET: Duration = Duration::from_secs(30);
 /// Delivery allows server processing time plus upload at a slow uplink.
 const DELIVERY_BASE: Duration = Duration::from_secs(120);
@@ -41,6 +49,7 @@ pub(super) struct Connection {
     authority: String,
     path: String,
     authorization_scheme: &'static str,
+    cookies: Vec<(String, String)>,
 }
 
 impl Drop for Connection {
@@ -104,6 +113,7 @@ impl Connection {
             authority: endpoint.url[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
             path: endpoint.url.path().to_owned(),
             authorization_scheme: "NTLM",
+            cookies: Vec::new(),
         })
     }
 
@@ -338,7 +348,7 @@ impl Connection {
         limit: usize,
     ) -> Result<Reply, EwsError> {
         let request = self.request(action, body, token)?;
-        tokio::time::timeout(REQUEST_BUDGET, async {
+        let reply = tokio::time::timeout(REQUEST_BUDGET, async {
             self.sender.ready().await.map_err(|_| EwsError::Protocol)?;
             let response = self
                 .sender
@@ -348,7 +358,89 @@ impl Connection {
             collect(response, limit).await
         })
         .await
-        .map_err(|_| EwsError::Timeout)?
+        .map_err(|_| EwsError::Timeout)??;
+        self.capture_cookies(&reply.headers);
+        Ok(reply)
+    }
+
+    /// Sends a long-lived `GetStreamingEvents` POST and returns a bounded
+    /// chunked-SOAP envelope reader. Preserves the authenticated connection
+    /// and CAS affinity cookies (`Set-Cookie` -> `Cookie`).
+    pub(super) async fn open_stream(
+        &mut self,
+        action: &str,
+        body: String,
+    ) -> Result<EwsEventStream, EwsError> {
+        let request = self.request(action, body, None)?;
+        let response = tokio::time::timeout(REQUEST_BUDGET, async {
+            self.sender.ready().await.map_err(|_| EwsError::Protocol)?;
+            self.sender
+                .send_request(request)
+                .await
+                .map_err(|_| EwsError::Protocol)
+        })
+        .await
+        .map_err(|_| EwsError::Timeout)??;
+        let code = response.status().as_u16();
+        self.capture_cookies(response.headers());
+        status(code)?;
+        Ok(EwsEventStream {
+            body: response.into_body(),
+            buffer: Vec::new(),
+            eof: false,
+            max_envelope: STREAM_MAX_ENVELOPE,
+        })
+    }
+
+    fn capture_cookies(&mut self, headers: &HeaderMap) {
+        for raw in headers.get_all(header::SET_COOKIE) {
+            let Ok(text) = raw.to_str() else {
+                continue;
+            };
+            let pair = text.split(';').next().unwrap_or("").trim();
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let name = name.trim();
+            let value = value.trim();
+            if name.is_empty()
+                || name.len() > 256
+                || value.len() > 2048
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                || value
+                    .bytes()
+                    .any(|b| b < 0x20 || b == 0x7f || matches!(b, b';' | b',' | b'\r' | b'\n'))
+            {
+                continue;
+            }
+            if let Some(existing) = self
+                .cookies
+                .iter_mut()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            {
+                if value.is_empty() {
+                    existing.1.clear();
+                } else {
+                    existing.1 = value.to_owned();
+                }
+            } else if !value.is_empty() && self.cookies.len() < MAX_AFFINITY_COOKIES {
+                self.cookies.push((name.to_owned(), value.to_owned()));
+            }
+            self.cookies.retain(|(_, v)| !v.is_empty());
+            // Keep total Cookie header strictly bounded.
+            while self.cookie_header_len() > MAX_AFFINITY_COOKIE_BYTES && !self.cookies.is_empty() {
+                self.cookies.pop();
+            }
+        }
+    }
+
+    fn cookie_header_len(&self) -> usize {
+        self.cookies
+            .iter()
+            .map(|(k, v)| k.len() + 1 + v.len() + 2)
+            .sum()
     }
 
     fn request(
@@ -365,6 +457,18 @@ impl Connection {
         if action != "Autodiscover" {
             request = request.header("SOAPAction", format!("\"{}/{action}\"", soap::MESSAGES));
         }
+        if !self.cookies.is_empty() {
+            let joined = self
+                .cookies
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if let Ok(mut value) = hyper::header::HeaderValue::from_str(&joined) {
+                value.set_sensitive(true);
+                request = request.header(header::COOKIE, value);
+            }
+        }
         if let Some(token) = token {
             let mut authorization = hyper::header::HeaderValue::from_str(&format!(
                 "{} {}",
@@ -379,6 +483,122 @@ impl Connection {
             .body(Full::new(Bytes::from(body)))
             .map_err(|_| EwsError::Protocol)
     }
+}
+
+/// Bounded streaming SOAP envelope reader for EWS `GetStreamingEvents`.
+pub(crate) struct EwsEventStream {
+    body: hyper::body::Incoming,
+    buffer: Vec<u8>,
+    eof: bool,
+    max_envelope: usize,
+}
+
+impl EwsEventStream {
+    /// Reads and parses the next SOAP envelope from the chunked HTTP/1.1 body.
+    /// Returns `Ok(None)` when the server cleanly ends the HTTP body with no
+    /// trailing partial envelope, `Err(EwsError::Timeout)` when no complete
+    /// envelope arrives within `heartbeat_timeout`, and `Err(EwsError::TooLarge)`
+    /// if buffered bytes exceed 1 MiB.
+    pub(crate) async fn next_envelope(
+        &mut self,
+        heartbeat_timeout: Duration,
+    ) -> Result<Option<soap::StreamingEnvelope>, EwsError> {
+        let deadline = tokio::time::Instant::now() + heartbeat_timeout;
+        loop {
+            if let Some(end) = find_envelope_end(&self.buffer) {
+                let raw: Vec<u8> = self.buffer.drain(..end).collect();
+                return soap::parse_streaming_envelope(&raw).map(Some);
+            }
+            if self.eof {
+                let leftover = self
+                    .buffer
+                    .iter()
+                    .copied()
+                    .filter(|b| !b.is_ascii_whitespace())
+                    .count();
+                return if leftover == 0 {
+                    Ok(None)
+                } else {
+                    Err(EwsError::Protocol)
+                };
+            }
+            let frame = tokio::time::timeout_at(deadline, self.body.frame())
+                .await
+                .map_err(|_| EwsError::Timeout)?;
+            match frame {
+                None => self.eof = true,
+                Some(Err(_)) => return Err(EwsError::Protocol),
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data() {
+                        if data.len() > self.max_envelope.saturating_sub(self.buffer.len()) {
+                            return Err(EwsError::TooLarge);
+                        }
+                        self.buffer.extend_from_slice(&data);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drains the trailing zero-length HTTP/1.1 chunk after a `Closed` envelope
+    /// so the underlying authenticated connection can immediately issue the
+    /// next `GetStreamingEvents` request without re-authenticating.
+    pub(crate) async fn finish_eof(mut self) -> bool {
+        if self.eof {
+            return true;
+        }
+        let Ok(result) = tokio::time::timeout(Duration::from_secs(1), async {
+            while let Some(frame) = self.body.frame().await {
+                let Ok(frame) = frame else {
+                    return false;
+                };
+                if let Ok(data) = frame.into_data()
+                    && data.iter().any(|b| !b.is_ascii_whitespace())
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .await
+        else {
+            return false;
+        };
+        result
+    }
+}
+
+/// Finds the byte offset immediately after the first `</Envelope>` or
+/// `</prefix:Envelope>` closing tag (case-insensitive ASCII).
+fn find_envelope_end(buf: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i + 11 <= buf.len() {
+        if buf[i] == b'<' && buf[i + 1] == b'/' {
+            let mut pos = i + 2;
+            let start = pos;
+            while pos < buf.len()
+                && (buf[pos].is_ascii_alphanumeric()
+                    || matches!(buf[pos], b'_' | b'-' | b'.' | b':'))
+            {
+                pos += 1;
+            }
+            let name = &buf[start..pos];
+            let local = match name.iter().rposition(|&b| b == b':') {
+                Some(colon) => &name[colon + 1..],
+                None => name,
+            };
+            if local.eq_ignore_ascii_case(b"envelope") {
+                while pos < buf.len() && buf[pos].is_ascii_whitespace() {
+                    pos += 1;
+                }
+                if pos < buf.len() && buf[pos] == b'>' {
+                    return Some(pos + 1);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 fn ntlm_step(
