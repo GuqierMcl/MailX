@@ -196,6 +196,7 @@ fn main() {
         WeekStartsOn,
         ThreadOrder,
         ThreadExpand,
+        SidebarMotion,
         AppearanceSettings,
         SystemFont,
         RemoteImagePolicy,

@@ -1,6 +1,6 @@
 import { syncWindowTheme } from '@/features/window-chrome/window-host'
 import { os, type HostOs } from '@/lib/host'
-import type { AppIcon, AppearanceSettings, AttachmentPosition, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThreadExpand, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+import type { AppIcon, AppearanceSettings, AttachmentPosition, ListDensity, MailboxLabel, MailTheme, PreviewLines, SidebarMotion, ThemeMode, ThreadExpand, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 
 export const INTERFACE_FONT_SIZE_MIN = 14
 export const INTERFACE_FONT_SIZE_MAX = 20
@@ -30,6 +30,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   threadExpand: 'all',
   groupByDate: true,
   weekStartsOn: 'monday',
+  sidebarMotion: 'full',
 }
 
 /** Used only when the user leaves the interface font empty. Keep in sync with `index.css`. */
@@ -227,6 +228,7 @@ const THREAD_ORDERS: readonly string[] = ['oldestFirst', 'newestFirst'] satisfie
 const THREAD_EXPANDS: readonly string[] = ['all', 'unreadAndLatest'] satisfies ThreadExpand[]
 const PREVIEW_LINES: readonly string[] = ['none', 'one', 'two', 'three'] satisfies PreviewLines[]
 const WEEK_STARTS: readonly string[] = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] satisfies WeekStartsOn[]
+const SIDEBAR_MOTIONS: readonly string[] = ['full', 'selection', 'off'] satisfies SidebarMotion[]
 
 function cachedFontSize(raw: unknown, min: number, max: number, fallback: number): number {
   return typeof raw === 'number' && Number.isInteger(raw) && raw >= min && raw <= max ? raw : fallback
@@ -268,6 +270,7 @@ export function cachedAppearance(): AppearanceSettings {
         threadExpand: THREAD_EXPANDS.includes(cached.threadExpand as string) ? (cached.threadExpand as ThreadExpand) : DEFAULT_APPEARANCE.threadExpand,
         groupByDate: typeof cached.groupByDate === 'boolean' ? cached.groupByDate : DEFAULT_APPEARANCE.groupByDate,
         weekStartsOn: WEEK_STARTS.includes(cached.weekStartsOn as string) ? (cached.weekStartsOn as WeekStartsOn) : DEFAULT_APPEARANCE.weekStartsOn,
+        sidebarMotion: SIDEBAR_MOTIONS.includes(cached.sidebarMotion as string) ? (cached.sidebarMotion as SidebarMotion) : DEFAULT_APPEARANCE.sidebarMotion,
       }
     }
   } catch {

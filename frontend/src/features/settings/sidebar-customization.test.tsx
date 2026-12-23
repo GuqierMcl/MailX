@@ -1,8 +1,11 @@
 import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { createMockClient } from '@/lib/mock-client'
 import { AppearancePane } from './appearance-pane'
+
+afterEach(() => vi.unstubAllGlobals())
 
 async function renderAppearance(client = createMockClient()) {
   render(<AppearancePane client={client} />)
@@ -113,5 +116,33 @@ describe('AppearancePane sidebar customization', () => {
       },
     }))
     await waitFor(() => expect(within(root).getByRole('button', { name: '恢复默认' })).toBeDisabled())
+  })
+
+  it('switches sidebar interactive motion across full, selection only, and off and notes system Reduce Motion', async () => {
+    const client = createMockClient()
+    const spy = vi.spyOn(client, 'updateSettings')
+    const { root } = await renderAppearance(client)
+
+    const motionGroup = within(root).getByRole('radiogroup', { name: '动态效果' })
+    expect(within(motionGroup).getByRole('radio', { name: '全部' })).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.click(within(motionGroup).getByRole('radio', { name: '仅滑动选中' }))
+    await waitFor(() => expect(spy).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, sidebarMotion: 'selection' },
+    }))
+
+    await userEvent.click(within(motionGroup).getByRole('radio', { name: '关闭' }))
+    await waitFor(() => expect(spy).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, sidebarMotion: 'off' },
+    }))
+
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }))
+    render(<AppearancePane client={createMockClient()} />)
+    expect(await screen.findByText('当前系统已开启“减少动态效果”，侧边栏动画已自动停用。')).toBeInTheDocument()
   })
 })

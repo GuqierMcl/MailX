@@ -1244,6 +1244,8 @@ export type ThreadOrder = "oldestFirst" | "newestFirst";
 
 export type ThreadExpand = "all" | "unreadAndLatest";
 
+export type SidebarMotion = "full" | "selection" | "off";
+
 export type AppearanceSettings = { theme: ThemeMode, appIcon: AppIcon,
 /**
  * `""` or a lowercase `#rrggbb` color.
@@ -1284,7 +1286,11 @@ threadOrder: ThreadOrder,
 /**
  * Which messages open expanded by default when entering a conversation.
  */
-threadExpand: ThreadExpand, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
+threadExpand: ThreadExpand, groupByDate: boolean, weekStartsOn: WeekStartsOn,
+/**
+ * Interactive motion level for the sidebar and folded icon rail.
+ */
+sidebarMotion: SidebarMotion, };
 
 export type SystemFont = { family: string, label: string, };
 

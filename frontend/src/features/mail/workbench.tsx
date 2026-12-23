@@ -398,8 +398,10 @@ export function Workbench({ client }: { client: MailxClient }) {
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
   const [cachedThreadExpand] = useState(() => cachedAppearance().threadExpand)
+  const [cachedSidebarMotion] = useState(() => cachedAppearance().sidebarMotion)
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const threadExpand = settingsQuery.data?.settings.appearance.threadExpand ?? cachedThreadExpand
+  const sidebarMotion = settingsQuery.data?.settings.appearance.sidebarMotion ?? cachedSidebarMotion
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
   const autoMarkAsRead: boolean | null = settingsQuery.isPending
@@ -2918,6 +2920,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     sidebar: settingsQuery.data?.settings.layout.sidebar,
     onUpdateSidebar: (sidebar: SidebarSettings) => updateLayout.mutate({ sidebar }),
     onCustomizeSidebar: () => setSettings({ section: 'appearance', appearanceSection: 'sidebar' }),
+    sidebarMotion,
   }
 
   return (
