@@ -95,6 +95,9 @@ export function CertificateDialog({ host, details, open, onOpenChange, onTrust, 
           <AlertDialogTitle>{t(severe ? 'accounts:certificateSeriousTitle' : 'accounts:certificateTitle')}</AlertDialogTitle>
           <AlertDialogDescription render={<div />} className="space-y-2">
             <p className={severe ? 'font-medium text-destructive' : undefined}>{problemText(details, host)}</p>
+            {!severe && details.problem === 'nameMismatch' && details.names.length > 0 && !details.selfSigned && (
+              <p>{t('accounts:certificateNameMismatchHostedHint')}</p>
+            )}
             <p>{t(severe ? 'accounts:certificateSeriousHint' : 'accounts:certificateTrustHint')}</p>
           </AlertDialogDescription>
         </AlertDialogHeader>

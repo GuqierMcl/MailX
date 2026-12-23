@@ -175,7 +175,10 @@ async fn connect(host: &str, port: u16) -> (Result<String, ProbeError>, TlsStack
             *used.lock().unwrap() = stack;
             probe(host, port, stack)
         },
-        |error| matches!(error, ProbeError::Net(error) if error.is_tls_incompatible()),
+        |error| match error {
+            ProbeError::Net(error) => error.tls_fallback_step(),
+            ProbeError::Reply(_) => None,
+        },
     )
     .await;
     (result, used.into_inner().unwrap())

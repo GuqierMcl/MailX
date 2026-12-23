@@ -79,6 +79,7 @@ describe('a refused server certificate', () => {
     await userEvent.click(await screen.findByRole('button', { name: '查看证书' }))
     const dialog = await screen.findByRole('alertdialog', { name: '服务器证书无法验证' })
     expect(within(dialog).getByText('这张证书不是签发给 imap.corp.example.com 的。')).toBeInTheDocument()
+    expect(within(dialog).getByText('若这是第三方托管的企业邮箱，也可以把服务器地址改为下方“适用地址”匹配的服务商主机名。')).toBeInTheDocument()
     expect(within(dialog).getByText('*.example.com, example.com')).toBeInTheDocument()
     expect(within(dialog).getByText(/^AB:AB:AB/)).toBeInTheDocument()
     expect(imapOf(client, 0).trustedCertificate).toBeUndefined()
@@ -102,6 +103,8 @@ describe('a refused server certificate', () => {
     await userEvent.click(await screen.findByRole('button', { name: '查看证书' }))
     const dialog = await screen.findByRole('alertdialog', { name: '这张证书有严重问题' })
     expect(within(dialog).getByText('这张证书已被签发机构吊销。')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/适用地址/)).toBeInTheDocument()
+    expect(within(dialog).queryByText(/第三方托管的企业邮箱/)).not.toBeInTheDocument()
     const trust = within(dialog).getByRole('button', { name: '信任此证书' })
     expect(trust).toBeDisabled()
     await userEvent.click(within(dialog).getByRole('checkbox'))
@@ -109,6 +112,33 @@ describe('a refused server certificate', () => {
     await userEvent.click(trust)
     await waitFor(() => expect(verify).toHaveBeenCalledTimes(2))
     expect(imapOf(client, 1).trustedCertificate).toBe(sha256)
+  })
+
+  it('omits the hosted-mailbox hint when a name-mismatched certificate is self-signed or lists no names', async () => {
+    for (const variant of [
+      { ...certificate, selfSigned: true },
+      { ...certificate, names: [] },
+    ]) {
+      const client = testClient()
+      vi.mocked(client.verifyDraftConnection).mockResolvedValueOnce({
+        verificationId,
+        imap: { status: 'failed', stage: 'tls', code: 'certificate', certificate: variant },
+        smtp: verified,
+      })
+      const view = render(<AddAccountDialog client={client} accounts={[]} onClose={vi.fn()} onCreated={vi.fn()} open />)
+      await userEvent.click(screen.getByRole('radio', { name: GENERIC_PROVIDER.name }))
+      await userEvent.click(screen.getByRole('button', { name: '下一步' }))
+      fireEvent.change(screen.getByLabelText('邮箱地址'), { target: { value: 'lin@corp.example.com' } })
+      fireEvent.change(screen.getByLabelText('IMAP 主机'), { target: { value: 'imap.corp.example.com' } })
+      fireEvent.change(screen.getByLabelText('SMTP 主机'), { target: { value: 'smtp.corp.example.com' } })
+      fireEvent.change(screen.getByLabelText('收发密码'), { target: { value: 'synthetic-password' } })
+      await userEvent.click(screen.getByRole('button', { name: '测试登录' }))
+      await userEvent.click(await screen.findByRole('button', { name: '查看证书' }))
+      const dialog = await screen.findByRole('alertdialog', { name: '服务器证书无法验证' })
+      expect(within(dialog).getByText('这张证书不是签发给 imap.corp.example.com 的。')).toBeInTheDocument()
+      expect(within(dialog).queryByText(/第三方托管的企业邮箱/)).not.toBeInTheDocument()
+      view.unmount()
+    }
   })
 
   it('stops being trusted when the server address, port or security changes', () => {

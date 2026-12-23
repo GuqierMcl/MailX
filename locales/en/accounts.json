@@ -101,6 +101,7 @@
   "viewCertificate": "View certificate",
   "certificateTitle": "The server certificate can't be verified",
   "certificateNameMismatch": "This certificate was not issued for {{host}}.",
+  "certificateNameMismatchHostedHint": "If this is a hosted organization mailbox, you can also change the server address to a provider hostname matching \"Valid for\" below.",
   "certificateExpired": "This certificate has expired.",
   "certificateNotYetValid": "This certificate is not valid yet.",
   "certificateUntrustedIssuer": "This certificate was not issued by an authority your system trusts. It may be self-signed.",

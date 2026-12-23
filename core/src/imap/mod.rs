@@ -572,7 +572,10 @@ async fn connect_client_with_tls(
         &login.host,
         login.port,
         |stack| connect_client_on(route, login, guard, tls, stack),
-        |error| matches!(error, ImapError::Net(error) if error.is_tls_incompatible()),
+        |error| match error {
+            ImapError::Net(error) => error.tls_fallback_step(),
+            _ => None,
+        },
     )
     .await
 }

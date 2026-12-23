@@ -101,6 +101,7 @@
   "viewCertificate": "查看证书",
   "certificateTitle": "服务器证书无法验证",
   "certificateNameMismatch": "这张证书不是签发给 {{host}} 的。",
+  "certificateNameMismatchHostedHint": "若这是第三方托管的企业邮箱，也可以把服务器地址改为下方“适用地址”匹配的服务商主机名。",
   "certificateExpired": "这张证书已过期。",
   "certificateNotYetValid": "这张证书还没到生效时间。",
   "certificateUntrustedIssuer": "这张证书不是系统信任的机构签发的，可能是自签名证书。",
