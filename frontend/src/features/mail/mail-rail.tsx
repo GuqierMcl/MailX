@@ -41,6 +41,9 @@ import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
 import { FolderContextMenu } from './folder-context-menu'
+import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
+import { SidebarIcon } from './sidebar-icon'
+import { useSidebarMotion } from './sidebar-motion'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
 import { useDroppable } from '@dnd-kit/react'
 import { MAIL_DRAG_TYPE, useMailDnd, type SidebarDropData, type SidebarDropTarget } from './folder-dnd'
@@ -86,7 +89,7 @@ const railButton = (active: boolean) => cn(railBase, active ? railChosen : railI
  * One rail icon with its name in a tooltip. The accessible name carries the
  * count or dot the icon shows, since neither is read out on its own.
  */
-function RailItem({ icon, label, name, active = false, onClick, mark, dropId, dropTarget }: {
+function RailItem({ icon, label, name, active, onClick, mark, dropId, dropTarget }: {
   icon: IconSvgElement
   label: string
   /** Accessible name, when it says more than `label` (e.g. the unread count). */
@@ -114,12 +117,14 @@ function RailItem({ icon, label, name, active = false, onClick, mark, dropId, dr
             ref={dropTarget ? dropRef : undefined}
             type="button"
             aria-label={name ?? label}
+            data-rail-item=""
+            data-nav-target={active === undefined ? undefined : ''}
             data-active={active || undefined}
             data-drop-valid={dropOutcome ? 'true' : undefined}
             data-drop-invalid={dropOutcome === null ? 'true' : undefined}
             aria-current={active ? 'page' : undefined}
             className={cn(
-              railButton(active),
+              railButton(Boolean(active)),
               dropOutcome && 'bg-sidebar-accent text-sidebar-accent-foreground ring-2 ring-primary/60',
               dropOutcome === null && 'cursor-not-allowed opacity-45',
             )}
@@ -127,7 +132,7 @@ function RailItem({ icon, label, name, active = false, onClick, mark, dropId, dr
           />
         )}
       >
-        <HugeiconsIcon icon={icon} />
+        <SidebarIcon icon={icon} />
         {mark}
       </TooltipTrigger>
       <TooltipContent side="right">{name ?? label}</TooltipContent>
@@ -150,6 +155,9 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  */
 export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [] }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
+  const { activeMailDrag } = useMailDnd()
+  const reducedMotion = usePrefersReducedMotion()
+  const motionRoot = useSidebarMotion(reducedMotion || Boolean(activeMailDrag))
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
   if (profileScopeKey !== undefined && profileScopeKey !== prevScopeKey) {
@@ -171,7 +179,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
   const choose = (next: Mailbox) => () => onSelect(next)
 
   return (
-    <div data-slot="mail-rail" className="flex h-full min-h-0 flex-col items-center gap-1 py-2">
+    <div ref={motionRoot} data-mail-drag={activeMailDrag ? '' : undefined} data-slot="mail-rail" className="flex h-full min-h-0 flex-col items-center gap-1 py-2">
       <RailItem icon={PencilEdit02Icon} label={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })} onClick={(event) => onCompose(openIntent(event))} />
       <div className="mt-3 flex flex-col items-center gap-1">
         <RailItem icon={SunriseIcon} label={t('mail:nowView')} active={mailbox.kind === 'now'} onClick={choose({ kind: 'now' })} />
@@ -246,9 +254,9 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger
-              render={<DropdownMenuTrigger render={<button type="button" aria-label={t('mail:more')} data-active={moreActive || undefined} className={railButton(moreActive)} />} />}
+              render={<DropdownMenuTrigger render={<button type="button" data-rail-item="" aria-label={t('mail:more')} data-active={moreActive || undefined} className={railButton(moreActive)} />} />}
             >
-              <HugeiconsIcon icon={MoreHorizontalIcon} />
+              <SidebarIcon icon={MoreHorizontalIcon} />
             </TooltipTrigger>
             <TooltipContent side="right">{t('mail:more')}</TooltipContent>
           </Tooltip>
@@ -265,9 +273,9 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
           <DropdownMenu>
             <Tooltip>
               <TooltipTrigger
-                render={<DropdownMenuTrigger render={<button type="button" aria-label={t('mail:tagsGroup')} data-active={tagsActive || undefined} className={railButton(tagsActive)} />} />}
+                render={<DropdownMenuTrigger render={<button type="button" data-rail-item="" aria-label={t('mail:tagsGroup')} data-active={tagsActive || undefined} className={railButton(tagsActive)} />} />}
               >
-                <HugeiconsIcon icon={Tag01Icon} />
+                <SidebarIcon icon={Tag01Icon} />
                 {tagsUnread > 0 && <RailDot />}
               </TooltipTrigger>
               <TooltipContent side="right">{t('mail:tagsGroup')}</TooltipContent>

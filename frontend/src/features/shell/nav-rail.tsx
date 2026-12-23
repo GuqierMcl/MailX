@@ -1,11 +1,12 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useRef, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { SidebarLeft01Icon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { NAV_DEFAULT, NAV_MAX, NAV_MIN, NAV_RAIL, NAV_SNAP, clampNavWidth } from './nav-width'
+import './nav-rail.css'
 
 /** Where the sidebar is headed: its full width, and whether it is folded to the rail. */
 export type NavSize = { width: number; folded: boolean }
@@ -35,6 +36,12 @@ type NavRailProps = {
 export function NavRail({ folded, label, width, resizing, onResizeStart, onResize, onResizeEnd, children, rail, className }: NavRailProps) {
   useTranslation()
   const drag = useRef<{ x: number; from: number; last: NavSize } | null>(null)
+  const [previousFolded, setPreviousFolded] = useState(folded)
+  const [animatePanel, setAnimatePanel] = useState(false)
+  if (previousFolded !== folded) {
+    setPreviousFolded(folded)
+    setAnimatePanel(!resizing)
+  }
 
   const start = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
@@ -80,15 +87,18 @@ export function NavRail({ folded, label, width, resizing, onResizeStart, onResiz
       aria-label={label}
       data-slot="nav-rail"
       data-state={folded ? 'collapsed' : 'expanded'}
+      data-resizing={resizing || undefined}
       style={{ width: (folded ? NAV_RAIL : width) + 8 }}
-      className={cn(
-        'relative shrink-0 text-sidebar-foreground transition-[width] duration-200 ease-linear motion-reduce:transition-none',
-        resizing && 'transition-none',
-        className,
-      )}
+      className={cn('nav-rail relative shrink-0 overflow-hidden text-sidebar-foreground', className)}
     >
       {/* When folded, span the 8px right gutter too so rail icons sit optically centered between the window edge and the island (the 8px handle still stays clear of the 32px buttons). */}
-      <div style={{ width: folded ? NAV_RAIL + 8 : width }} className="flex h-full flex-col overflow-hidden">
+      <div
+        key={folded ? 'rail' : 'sidebar'}
+        data-slot="nav-rail-panel"
+        data-enter={animatePanel ? (folded ? 'rail' : 'sidebar') : undefined}
+        style={{ width: folded ? NAV_RAIL + 8 : width }}
+        className="nav-rail-panel flex h-full flex-col overflow-hidden"
+      >
         {folded ? rail : children}
       </div>
       <div

@@ -1,0 +1,87 @@
+/* Keep the moving selection behind real buttons, outside the scrolling
+   content's fade mask. It is removed when the real selection takes over. */
+:is([data-slot="mail-sidebar"], [data-slot="mail-rail"]) {
+  position: relative;
+  isolation: isolate;
+}
+
+.sidebar-glide {
+  position: absolute;
+  pointer-events: none;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  transform-origin: top left;
+  border-radius: calc(var(--radius-sm) + 2px);
+  background: var(--primary);
+}
+
+[data-gliding] [data-nav-target]:not([data-drop-valid]),
+[data-gliding] [data-nav-target] ~ :is([data-sidebar="menu-badge"], [data-sidebar="menu-action"], .sidebar-row-tools) {
+  background-color: transparent;
+  color: var(--sidebar-foreground);
+}
+
+/* Light only the ink under the pointer. Counters, status dots and provider
+   logos retain their own colours. Keep native hover on coarse pointers. */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :is([data-slot="mail-sidebar"], [data-slot="mail-rail"]):not([data-mail-drag]) :is([data-sidebar="menu-button"], [data-rail-item]):not([data-active], [data-drop-valid], [data-drop-invalid], [data-popup-open]) {
+    color: color-mix(in oklab, var(--sidebar-foreground) 78%, var(--sidebar));
+    transition: background-color 160ms ease-out;
+  }
+
+  [data-lit]:not([data-active]) {
+    --lamp-strength: 0%;
+    --lamp-x: 0px;
+    --lamp-icon: 0%;
+    --lamp-rest: color-mix(in oklab, var(--sidebar-foreground) 78%, var(--sidebar));
+    --lamp-hot: color-mix(in oklab, var(--sidebar-foreground) var(--lamp-strength), var(--lamp-rest));
+    --lamp-far: color-mix(in oklab, var(--lamp-hot) 15%, var(--lamp-rest));
+  }
+
+  [data-slot="mail-sidebar"] [data-lit]:not([data-active]) > :is([data-nav-icon] + span, .sidebar-account-name) {
+    background: radial-gradient(36px 400px at var(--lamp-x) 50%, var(--lamp-hot) 12%,
+      color-mix(in oklab, var(--lamp-hot) 45%, var(--lamp-far)) 45%, var(--lamp-far) 100%);
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+  }
+
+  [data-lit]:not([data-active]) > [data-nav-icon] {
+    color: color-mix(in oklab, var(--lamp-hot) var(--lamp-icon), var(--lamp-far));
+  }
+}
+
+/* Base UI measures the natural height and removes the panel after exit.
+   Only the direct rows of the unfolding group are staggered. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot="mail-sidebar"]:not([data-mail-drag]) [data-slot="collapsible-content"] {
+    --fold-ease: cubic-bezier(.32, .72, 0, 1);
+    height: var(--collapsible-panel-height);
+    overflow: clip;
+    transition: height 300ms var(--fold-ease), opacity 300ms var(--fold-ease);
+
+    &[data-starting-style], &[data-ending-style] {
+      height: 0;
+      opacity: 0;
+    }
+    &[data-ending-style] { transition-duration: 240ms; }
+
+    & > [data-sidebar="menu-sub"] > li {
+      transition: opacity 260ms var(--fold-ease), translate 260ms var(--fold-ease);
+      transition-delay: 40ms;
+      &:nth-child(2) { transition-delay: 60ms; }
+      &:nth-child(3) { transition-delay: 80ms; }
+      &:nth-child(4) { transition-delay: 100ms; }
+      &:nth-child(5) { transition-delay: 120ms; }
+      &:nth-child(n+6) { transition-delay: 140ms; }
+      @supports (transition-delay: calc(sibling-index() * 1ms)) {
+        &:nth-child(n) { transition-delay: calc(20ms + min(13, sibling-index()) * 20ms); }
+      }
+    }
+    &[data-starting-style] > [data-sidebar="menu-sub"] > li {
+      opacity: 0;
+      translate: 0 -6px;
+    }
+  }
+}
