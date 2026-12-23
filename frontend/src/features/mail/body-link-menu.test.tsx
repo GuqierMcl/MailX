@@ -70,38 +70,6 @@ describe('body link menu resilience and host script behavior', () => {
     errorSpy.mockRestore()
   })
 
-  it('posts the selected markup with the context menu so a rich copy keeps styled rules', () => {
-    const script = loadLinkMenuScript()
-    const posted: { msg: Record<string, unknown>; target: string }[] = []
-    const iframe = document.createElement('iframe')
-    document.body.appendChild(iframe)
-    try {
-      const win = iframe.contentWindow as (Window & typeof globalThis) | null
-      const doc = iframe.contentDocument
-      if (!win || !doc) throw new Error('iframe window/document unavailable')
-      Object.defineProperty(win, 'parent', {
-        configurable: true,
-        value: { postMessage(msg: Record<string, unknown>, target: string) { posted.push({ msg, target }) } },
-      })
-      win.eval(script)
-      doc.body.innerHTML = '<div id="sig"><p>张三 产品经理</p><hr color="#b5c4df" size="1" align="left" style="height:1px;width:210px;background-color:rgb(181, 196, 223)"></div>'
-      const range = doc.createRange()
-      range.selectNodeContents(doc.getElementById('sig')!)
-      const selection = win.getSelection()!
-      selection.removeAllRanges()
-      selection.addRange(range)
-
-      doc.getElementById('sig')!.dispatchEvent(new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }))
-
-      expect(posted).toHaveLength(1)
-      const message = posted[0].msg
-      expect(message.selection).toContain('张三 产品经理')
-      expect(message.selectionHtml).toContain('<hr color="#b5c4df" size="1" align="left"')
-    } finally {
-      iframe.remove()
-    }
-  })
-
   it('intercepts contextmenu across the body, handles composite link/image/data/blocked hits, select-all, and resists DOM clobbering', () => {
     const script = loadLinkMenuScript()
     const posted: { msg: Record<string, unknown>; target: string }[] = []

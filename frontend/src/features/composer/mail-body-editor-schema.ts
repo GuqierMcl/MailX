@@ -1,5 +1,5 @@
 import { t } from '@/i18n'
-import { canInsertNode, generateHTML, isNodeSelection, mergeAttributes, Node, type CommandProps, type EditorOptions } from '@tiptap/core'
+import { canInsertNode, generateHTML, isNodeSelection, mergeAttributes, nodeInputRule, Node, type CommandProps, type EditorOptions } from '@tiptap/core'
 import HardBreak from '@tiptap/extension-hard-break'
 import Link from '@tiptap/extension-link'
 import { Markdown } from '@tiptap/markdown'
@@ -98,6 +98,9 @@ const MailHorizontalRule = Node.create({
   },
   parseMarkdown: (_token, helpers) => helpers.createNode('horizontalRule'),
   renderMarkdown: () => '---',
+  addInputRules() {
+    return [nodeInputRule({ find: /^(?:---|—-|___\s|\*\*\*\s)$/, type: this.type })]
+  },
   addNodeView() {
     const editor = this.editor
     return ({ node, getPos }) => {
@@ -376,22 +379,29 @@ function cssDeclaration(style: string | null, property: string): string | null {
 function clipboardRule(element: Element) {
   const style = element.getAttribute('style') ?? ''
   const borderTop = cssDeclaration(style, 'border-top')
-  const shorthandColor = borderTop ? /(#[0-9a-f]{3,6}|rgba?\([^)]*\))/i.exec(borderTop)?.[1] : null
-  const shorthandPixels = borderTop ? /(\d+(?:\.\d+)?)px/i.exec(borderTop)?.[1] : null
-  const color = normalizeMailRuleColor(
-    cssDeclaration(style, 'border-top-color')
-    ?? cssDeclaration(style, 'border-color')
-    ?? cssDeclaration(style, 'background-color')
-    ?? shorthandColor
-    ?? element.getAttribute('color'),
-  )
-  const width = normalizeMailRuleWidth(cssDeclaration(style, 'width') ?? element.getAttribute('width'))
-  const height = normalizeMailRuleHeight(
-    cssDeclaration(style, 'height')
-    ?? (shorthandPixels ? `${shorthandPixels}px` : null)
-    ?? element.getAttribute('size'),
-  )
-  const align = element.getAttribute('align')?.trim().toLowerCase() ?? ''
+  const shorthandColor = borderTop ? /(#[0-9a-f]{3,6}|rgba?\([^)]*\))/i.exec(borderTop)?.[1] ?? null : null
+  const shorthandPixels = borderTop ? /(\d+(?:\.\d+)?)px/i.exec(borderTop)?.[1] ?? null : null
+  const color = normalizeMailRuleColor(element.getAttribute('data-rule-color'))
+    ?? normalizeMailRuleColor(cssDeclaration(style, 'border-top-color'))
+    ?? normalizeMailRuleColor(cssDeclaration(style, 'border-color'))
+    ?? normalizeMailRuleColor(cssDeclaration(style, 'background-color'))
+    ?? normalizeMailRuleColor(shorthandColor)
+    ?? normalizeMailRuleColor(element.getAttribute('color'))
+  const width = normalizeMailRuleWidth(element.getAttribute('data-rule-width'))
+    ?? normalizeMailRuleWidth(cssDeclaration(style, 'width'))
+    ?? normalizeMailRuleWidth(element.getAttribute('width'))
+  const height = normalizeMailRuleHeight(element.getAttribute('data-rule-height'))
+    ?? normalizeMailRuleHeight(cssDeclaration(style, 'height'))
+    ?? normalizeMailRuleHeight(shorthandPixels ? `${shorthandPixels}px` : null)
+    ?? normalizeMailRuleHeight(cssDeclaration(style, 'border-top-width'))
+    ?? normalizeMailRuleHeight(element.getAttribute('size'))
+  const marginParts = cssDeclaration(style, 'margin')?.split(/\s+/).filter(Boolean) ?? []
+  const marginAlign = marginParts.length === 2 && marginParts[1].toLowerCase() === 'auto'
+    ? 'center'
+    : marginParts.length === 4 && marginParts[3].toLowerCase() === 'auto'
+      ? 'right'
+      : null
+  const align = (element.getAttribute('data-align') ?? element.getAttribute('align') ?? marginAlign ?? '').trim().toLowerCase()
   return { color, width, height, align: isMailTextAlign(align) ? align : null }
 }
 

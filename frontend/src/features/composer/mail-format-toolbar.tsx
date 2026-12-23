@@ -107,9 +107,9 @@ const dividerColors = [
   { name: 'lightBlue', hex: '#b5c4df', get label() { return t('composer:color.lightBlue') } },
   { name: 'gray', hex: '#6b7280', get label() { return t('composer:color.gray') } },
   { name: 'red', hex: '#dc2626', get label() { return t('composer:color.red') } },
-  { name: 'orange', hex: '#c2410c', get label() { return t('composer:color.orange') } },
-  { name: 'yellow', hex: '#a16207', get label() { return t('composer:color.yellow') } },
-  { name: 'green', hex: '#15803d', get label() { return t('composer:color.green') } },
+  { name: 'orange', hex: '#ea580c', get label() { return t('composer:color.orange') } },
+  { name: 'yellow', hex: '#ca8a04', get label() { return t('composer:color.yellow') } },
+  { name: 'green', hex: '#16a34a', get label() { return t('composer:color.green') } },
   { name: 'blue', hex: '#2563eb', get label() { return t('composer:color.blue') } },
   { name: 'purple', hex: '#9333ea', get label() { return t('composer:color.purple') } },
   { name: 'pink', hex: '#db2777', get label() { return t('composer:color.pink') } },
@@ -190,8 +190,12 @@ export function MailFormatToolbar({
   const [formatPopup, setFormatPopup] = useState<FormatPopup | null>(null)
   const [tablePopup, setTablePopup] = useState<TablePopup | null>(null)
   const [rulePopup, setRulePopup] = useState(false)
-  const [ruleLength, setRuleLength] = useState<'full' | 'short'>('short')
+  const [ruleWidth, setRuleWidth] = useState<string | null>('210px')
+  const [ruleHeight, setRuleHeight] = useState<string | null>('1px')
+  const [ruleAlign, setRuleAlign] = useState<'center' | 'right' | null>(null)
   const [ruleColor, setRuleColor] = useState<string | null>('#b5c4df')
+  const ruleLengthLabelId = useId()
+  const ruleColorLabelId = useId()
   const [fontSearch, setFontSearch] = useState('')
   const [loadedFonts, setLoadedFonts] = useState<{ client: MailxClient; fonts: SystemFont[] } | null>(null)
   const toolbarEl = useRef<HTMLDivElement>(null)
@@ -315,7 +319,9 @@ export function MailFormatToolbar({
     setTablePopup(null)
     if (!rulePopup && editor.isActive('horizontalRule')) {
       const attrs = editor.getAttributes('horizontalRule')
-      setRuleLength(attrs.width === '210px' ? 'short' : 'full')
+      setRuleWidth(attrs.width ?? null)
+      setRuleHeight(attrs.height ?? null)
+      setRuleAlign(attrs.align ?? null)
       setRuleColor(attrs.color ?? null)
     }
     setRulePopup(!rulePopup)
@@ -323,31 +329,39 @@ export function MailFormatToolbar({
 
   function applyRule() {
     if (!editor?.isEditable) return
-    const length = dividerLengths.find((item) => item.name === ruleLength) ?? dividerLengths[1]
-    const attrs = { width: length.width, height: length.height, color: ruleColor }
+    const attrs = { width: ruleWidth, height: ruleHeight, color: ruleColor, align: ruleAlign }
     if (editor.isActive('horizontalRule')) editor.chain().focus().updateAttributes('horizontalRule', attrs).run()
     else editor.chain().focus().insertMailDivider(attrs).run()
     closePopup()
   }
 
-  /** Arrow-key navigation in the divider dialog follows the selection, so the focused option is the chosen one. */
+  /** Arrow keys move inside the focused radio group and follow the selection, so focus matches the choice. */
   function ruleDialogKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (event.target instanceof HTMLElement && event.target.tagName === 'INPUT') {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopup() }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        event.nativeEvent.stopPropagation()
+        closePopup()
+      }
       return
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      const buttons = popupButtons(event.currentTarget)
-      const index = buttons.findIndex((button) => button === document.activeElement)
-      if (index >= 0) {
-        const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1
-        const next = buttons[(index + step + buttons.length) % buttons.length]
-        event.preventDefault()
-        event.stopPropagation()
-        next.focus()
-        if (next.getAttribute('role') === 'radio') next.click()
+      const current = document.activeElement
+      const group = current instanceof HTMLElement ? current.closest<HTMLElement>('[role="radiogroup"]') : null
+      if (group) {
+        const buttons = popupButtons(group)
+        const index = buttons.findIndex((button) => button === current)
+        if (index >= 0) {
+          const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1
+          const next = buttons[(index + step + buttons.length) % buttons.length]
+          event.preventDefault()
+          event.stopPropagation()
+          next.focus()
+          next.click()
+        }
+        return
       }
-      return
     }
     menuKeyDown(event)
   }
@@ -926,22 +940,27 @@ export function MailFormatToolbar({
         <div ref={popup} role="dialog" aria-label={t('composer:toolbar.horizontalRule')}
           className="mail-editor-popup mail-choice-popup mail-rule-menu"
           onKeyDownCapture={ruleDialogKeyDown}>
-          <div className="mail-rule-group-label" id="mail-rule-length-label">{t('composer:toolbar.dividerLength')}</div>
-          <div role="radiogroup" aria-labelledby="mail-rule-length-label">
+          <div className="mail-rule-group-label" id={ruleLengthLabelId}>{t('composer:toolbar.dividerLength')}</div>
+          <div role="radiogroup" aria-labelledby={ruleLengthLabelId}>
             {dividerLengths.map((length) => {
-              const checked = ruleLength === length.name
+              const checked = length.width === null ? ruleWidth === null : ruleWidth === length.width
               return (
                 <IconButton key={length.name} label={length.label} tip={length.label} role="radio" aria-checked={checked}
                   className="mail-choice-button" size="sm" onMouseDown={(event) => event.preventDefault()}
-                  onClick={(event) => { event.currentTarget.focus(); setRuleLength(length.name) }}>
+                  onClick={(event) => {
+                    event.currentTarget.focus()
+                    setRuleWidth(length.width)
+                    setRuleHeight(length.height)
+                    setRuleAlign(null)
+                  }}>
                   <span>{length.label}</span>
                   {checked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
                 </IconButton>
               )
             })}
           </div>
-          <div className="mail-rule-group-label" id="mail-rule-color-label">{t('composer:toolbar.dividerColor')}</div>
-          <div className="mail-palette-menu mail-rule-colors" role="radiogroup" aria-labelledby="mail-rule-color-label">
+          <div className="mail-rule-group-label" id={ruleColorLabelId}>{t('composer:toolbar.dividerColor')}</div>
+          <div className="mail-palette-menu mail-rule-colors" role="radiogroup" aria-labelledby={ruleColorLabelId}>
             {dividerColors.map((choice) => {
               const checked = ruleColor === choice.hex
               return (

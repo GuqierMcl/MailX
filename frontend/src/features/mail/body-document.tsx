@@ -32,7 +32,6 @@ import { ImageFailures } from './image-failures'
 import { ImageDetailsSlot } from './image-status'
 import { ImageLightbox, type LightboxImageItem } from './image-lightbox'
 import { BodyContextMenu } from './body-context-menu'
-import { copySelectionHtml } from './rich-copy'
 import type { ActiveBodyContextMenu } from './body-context-menu-context'
 import {
   AUTOSIZE_TIMEOUT_MS,
@@ -650,7 +649,6 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
       x: (rect?.left ?? 0) + localX,
       y: (rect?.top ?? 0) + localY,
       selection: payload.selection,
-      selectionHtml: payload.selectionHtml ?? '',
       link: payload.link ? { kind: payload.link.kind, linkKind: payload.link.kind === 'link' ? 'web' : undefined, index: payload.link.index } : null,
       image: payload.image,
       blockedRemoteIndex: payload.blockedRemoteIndex,
@@ -1061,14 +1059,9 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
     : undefined
 
   const copyMenuSelection = () => {
-    const menu = visibleContextMenu
-    const text = menu?.selection ?? ''
+    const text = visibleContextMenu?.selection ?? ''
     dismissContextMenu()
     if (!text) return
-    // The selection's sanitized markup travels with the menu payload; the browser's own
-    // copy command then fills both clipboard flavours, so pasting keeps formatting such
-    // as a signature's styled rule instead of flattening it to plain text.
-    if (menu?.selectionHtml && copySelectionHtml(menu.selectionHtml)) return
     if (client.copyText) {
       void client.copyText(text).catch(() => {
         toast.error(t('mail:copySelectedTextFailed'))

@@ -604,7 +604,8 @@ describe('MailBodyEditor', () => {
     expect(body.querySelector('hr')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: '应用' }))
     expect(body.querySelector('hr')).not.toBeNull()
-    expect(body.querySelector('hr')?.getAttribute('data-rule-width')).toBeNull()
+    expect(body.querySelector<HTMLHRElement>('hr')?.style.width).toBe('')
+    expect(editor.getHTML()).not.toContain('data-rule-width')
 
     // Tab outside a list never traps keyboard navigation; inside a list it nests and Shift+Tab lifts.
     // On an unindented plain paragraph, Increase indent is enabled (for block indent) while Decrease indent stays disabled.

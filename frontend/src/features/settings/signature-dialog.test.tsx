@@ -158,6 +158,20 @@ describe('signature dialog dividers', () => {
     expect(savedHtml).toContain('data-rule-width="210px"')
     expect(savedHtml).toContain('data-rule-height="1px"')
   })
+
+  it('closes only the divider dialog on Escape while the colour input is focused', async () => {
+    const client = testClient([])
+    render(<SignatureDialog client={client} editing={signature} onClose={() => undefined} />)
+    const body = await screen.findByRole('textbox', { name: '内容' })
+
+    await userEvent.click(body)
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    const input = await screen.findByLabelText('自定义颜色')
+    input.focus()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: '分隔线' })).toBeNull()
+    expect(screen.getByRole('textbox', { name: '内容' })).toBeInTheDocument()
+  })
 })
 
 describe('signature dialog editor mode', () => {

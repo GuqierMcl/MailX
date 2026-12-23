@@ -404,4 +404,43 @@ describe('styled horizontal rules', () => {
     const editor = engine('<hr data-rule-color="red;position:fixed" data-rule-width="9000px" data-rule-height="99px" data-align="left">')
     expect(editor.getHTML()).toBe('<hr>')
   })
+
+  it('keeps a styled divider when it is copied and pasted inside the editor', () => {
+    const editor = engine('<p>before</p><hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px"><p>after</p>')
+    const copied = editor.getHTML()
+    editor.commands.setContent('<p></p>')
+    editor.view.pasteHTML(copied, new Event('paste') as ClipboardEvent)
+    expect(editor.getHTML()).toContain('<hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px">')
+  })
+
+  it('reads alignment from the margin shorthand of a copied rule', () => {
+    const editor = engine()
+    editor.view.pasteHTML(
+      '<hr style="border:none;border-top:1px solid #b5c4df;width:50%;margin:12px auto">',
+      new Event('paste') as ClipboardEvent,
+    )
+    expect(editor.getHTML()).toBe('<hr data-rule-color="#b5c4df" data-rule-width="50%" data-rule-height="1px" data-align="center">')
+  })
+
+  it('falls back past invalid style values and ignores transparent colours', () => {
+    const editor = engine()
+    editor.view.pasteHTML(
+      '<hr style="height:0;border-top:2px solid rgb(181, 196, 223);width:auto;border-color:transparent;background-color:#123456">',
+      new Event('paste') as ClipboardEvent,
+    )
+    expect(editor.getHTML()).toBe('<hr data-rule-color="#123456" data-rule-height="2px">')
+    editor.commands.setContent('<p></p>')
+    editor.view.pasteHTML(
+      '<hr style="border-top-color:rgba(0, 0, 0, 0);background-color:rgb(1, 2, 3);height:1.5px">',
+      new Event('paste') as ClipboardEvent,
+    )
+    expect(editor.getHTML()).toContain('<hr data-rule-color="#010203" data-rule-height="2px">')
+  })
+
+  it('inserts a horizontal rule when typing --- in a paragraph', () => {
+    const editor = engine('<p></p>')
+    editor.commands.setTextSelection(1)
+    typeText(editor, '---')
+    expect(editor.getHTML()).toContain('<hr>')
+  })
 })
