@@ -710,6 +710,70 @@ describe('synced inbox headers', () => {
     expect(screen.getByRole('heading', { name: unread.subject })).toBeInTheDocument()
   })
 
+  it('keeps the unread list cache through auto-read and clears it when leaving the view', async () => {
+    const unread = email('auto-read', { bodyState: 'ready' })
+    const other = email('still-unread', { bodyState: 'ready' })
+    const { client } = setup([unread, other])
+    const folder = { ...inbox, unreadCount: 2, totalCount: 2 }
+    const refreshed = deferred<EmailPage>()
+    const cache = createQueryClient()
+    let confirmWriteBack: (written: FlagWriteBack) => void = () => undefined
+    client.onFlagWriteBack.mockImplementation((listener) => { confirmWriteBack = listener; return () => undefined })
+    client.listFolders.mockResolvedValue([folder])
+    client.setFlag.mockImplementation(async () => {
+      client.listFolders.mockResolvedValue([{ ...folder, unreadCount: 1 }])
+      client.listEmails.mockImplementation(() => refreshed.promise)
+      client.onMailStateChanged.mock.calls[0][0]({
+        accountIds: [account.id], emailIds: [unread.id], source: 'user', kind: 'flags', changedCount: 1, undoToken: null,
+      })
+      return 'queued'
+    })
+    render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    const list = screen.getByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(list).not.toHaveAttribute('aria-busy'))
+    const [unreadQuery] = cache.getQueryCache().findAll({ queryKey: mailKeys.emailLists(), type: 'active' })
+
+    await userEvent.click(screen.getByText(unread.subject))
+    await waitFor(() => expect(cache.getQueryData<{ folders: Folder[] }>(mailKeys.tree())?.folders[0].unreadCount).toBe(1))
+    act(() => confirmWriteBack({ accountId: account.id, sent: 1, localOnlyStars: 0 }))
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ unread: true, keepIds: [unread.id] })))
+    expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBe(unreadQuery)
+    expect(screen.getByRole('list', { name: '邮件列表' })).toBe(list)
+    expect(list).not.toHaveAttribute('aria-busy')
+
+    await act(async () => refreshed.resolve(page([{ ...unread, isRead: true }, other])))
+    await userEvent.click(screen.getByRole('tab', { name: '全部' }))
+    expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBeUndefined()
+  })
+
+  it.each(['folder tree', 'mail list'] as const)('keeps loaded inbox rows when the background %s refresh fails', async (source) => {
+    const unread = email('auto-read', { bodyState: 'ready' })
+    const other = email('already-read', { isRead: true, bodyState: 'ready' })
+    const { client } = setup([unread, other])
+    const cache = createQueryClient()
+    render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    const [listQuery] = cache.getQueryCache().findAll({ queryKey: mailKeys.emailLists(), type: 'active' })
+    const failure = new MailxClientError({ code: 'internal', message: 'Temporary refresh error', field: null })
+    if (source === 'folder tree') client.listFolders.mockRejectedValue(failure)
+    else client.listEmails.mockRejectedValue(failure)
+    client.setFlag.mockImplementation(async () => {
+      client.onMailStateChanged.mock.calls[0][0]({
+        accountIds: [account.id], emailIds: [unread.id], source: 'user', kind: 'flags', changedCount: 1, undoToken: null,
+      })
+      return 'queued'
+    })
+
+    await userEvent.click(screen.getByText(unread.subject))
+    const failedKey = source === 'folder tree' ? mailKeys.tree() : listQuery.queryKey
+    await waitFor(() => expect(cache.getQueryState(failedKey)?.status).toBe('error'))
+    expect(screen.getByRole('list', { name: '邮件列表' })).toBe(list)
+    expect(within(list).getByText(other.subject)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: unread.subject })).toBeInTheDocument()
+  })
+
   it('waits for settings and keeps an opened unread message unread when auto-mark-as-read is off', async () => {
     const unread = email('unread-keep', { isRead: false })
     const { client } = setup([unread])
