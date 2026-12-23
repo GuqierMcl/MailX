@@ -122,6 +122,57 @@ const NEWSLETTER_SUBJECT_TERMS: &[&str] = &[
     "新闻通讯",
 ];
 
+/// Sending subdomains that bulk mail infrastructure uses instead of the
+/// organization's own mailbox domain (`message.example.com`, `news.example.com`).
+/// Only labels in front of the registrable domain are matched, so a mailbox at
+/// `news.example` or `message.com` is unaffected.
+const NEWSLETTER_SUBDOMAINS: &[&str] = &[
+    "bulk",
+    "campaign",
+    "campaigns",
+    "digest",
+    "edm",
+    "mailing",
+    "marketing",
+    "news",
+    "newsletter",
+    "newsletters",
+    "promo",
+    "promotions",
+];
+
+const NOTIFICATION_SUBDOMAINS: &[&str] = &[
+    "alert",
+    "alerts",
+    "auto",
+    "automated",
+    "bill",
+    "bills",
+    "billing",
+    "bounce",
+    "bounces",
+    "ebill",
+    "epaper",
+    "estatement",
+    "invoice",
+    "invoices",
+    "mailer",
+    "mailout",
+    "message",
+    "messages",
+    "mta",
+    "notice",
+    "notices",
+    "notification",
+    "notifications",
+    "notify",
+    "receipt",
+    "receipts",
+    "sender",
+    "statement",
+    "statements",
+];
+
 const NOTIFICATION_LOCAL_TOKENS: &[&str] = &[
     "noreply",
     "donotreply",
@@ -192,6 +243,22 @@ fn is_newsletter_domain(domain: &str) -> bool {
         })
 }
 
+/// A label in front of the registrable domain names a bulk sending host
+/// (`message.example.com`, `notify.example.co.uk`) rather than a mailbox.
+fn has_bulk_sender_subdomain(domain: &str, tokens: &[&str]) -> bool {
+    let labels: Vec<&str> = domain
+        .split('.')
+        .filter(|label| !label.is_empty())
+        .collect();
+    labels
+        .iter()
+        .take(labels.len().saturating_sub(2))
+        .any(|label| {
+            // `e-bill` and `ebill` name the same kind of sending host.
+            tokens.contains(label) || tokens.contains(&label.replace('-', "").as_str())
+        })
+}
+
 fn non_empty_header(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
@@ -254,6 +321,7 @@ pub(crate) fn classify_message(input: ClassificationInput<'_>) -> (MailCategory,
     let has_explicit_newsletter_signal = has_local_token(&local, NEWSLETTER_LOCAL_TOKENS)
         || local.contains("newsletter")
         || is_newsletter_domain(&domain)
+        || has_bulk_sender_subdomain(&domain, NEWSLETTER_SUBDOMAINS)
         || has_newsletter_subject
         || from_name_lower
             .as_deref()
@@ -268,7 +336,8 @@ pub(crate) fn classify_message(input: ClassificationInput<'_>) -> (MailCategory,
             || is_auto_response_suppress_notification(
                 input.auto_response_suppress,
                 input.in_reply_to_present,
-            ))
+            )
+            || has_bulk_sender_subdomain(&domain, NOTIFICATION_SUBDOMAINS))
     {
         let is_code_candidate = crate::mail::verification_code::is_candidate_subject(input.subject);
         return (MailCategory::Notifications, is_code_candidate);
@@ -343,6 +412,52 @@ mod tests {
                 ..Default::default()
             });
             assert_eq!(cat, MailCategory::Notifications, "{from}");
+        }
+    }
+
+    #[test]
+    fn bulk_sending_subdomains_classify_without_any_header_signal() {
+        // A dedicated bulk/notification sending host is an automated sender even
+        // when the local part, subject and headers carry no other signal.
+        for (from, expected) in [
+            ("contact@message.example.com", MailCategory::Notifications),
+            ("service@notify.example.com", MailCategory::Notifications),
+            ("alerts@alerts.example.co.uk", MailCategory::Notifications),
+            ("hello@mailer.example.com", MailCategory::Notifications),
+            ("post@bounce.example.com", MailCategory::Notifications),
+            ("service@ebill.example.com.cn", MailCategory::Notifications),
+            ("service@e-bill.example.com", MailCategory::Notifications),
+            ("billing@statement.example.com", MailCategory::Notifications),
+            ("notice@bill.example.com", MailCategory::Notifications),
+            ("editor@news.example.com", MailCategory::Newsletters),
+            ("editor@marketing.example.com", MailCategory::Newsletters),
+            ("editor@edm.example.com", MailCategory::Newsletters),
+            ("noreply@news.example.com", MailCategory::Newsletters),
+        ] {
+            let (category, is_code) = classify_message(ClassificationInput {
+                from_address: from,
+                subject: "Monthly statement notice",
+                ..Default::default()
+            });
+            assert_eq!(category, expected, "{from}");
+            assert!(!is_code, "{from}");
+        }
+
+        // The mailbox domain itself, a label that only ends with a token and a
+        // plain mailbox domain all stay Personal.
+        for from in [
+            "alice@example.com",
+            "alice@news.example",
+            "alice@message.com",
+            "partner@submessages.example.com",
+            "alice@ebill.example",
+        ] {
+            let (category, _) = classify_message(ClassificationInput {
+                from_address: from,
+                subject: "Monthly statement notice",
+                ..Default::default()
+            });
+            assert_eq!(category, MailCategory::Personal, "{from}");
         }
     }
 

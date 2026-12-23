@@ -340,6 +340,10 @@ frontend/src/features/startup/
 
 `0082_preview_version.sql` 做纯 $O(1)$ DDL 结构变更（无历史扫描与回填），为 `messages` 增加 `preview_version INTEGER NOT NULL DEFAULT 0`。新写入或重抓成功的预览（`preview_commit`、`body_commit` 及带正文的新建/更新行）写入 `1`；升级前既有 IMAP 邮件保持 `0`，仅在列表分页、验证码来源读取或预览队列命中 `body_state != 'ready'` 且疑似未解码原始 Base64 的旧缓存时触发一次惰性隐藏与重抓自愈，随后升至 `1` 不再重复请求（同时避免误伤 Microsoft Graph / EWS 或显式 `7bit` 含字面 Base64 的正文）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 批量发送子域分类的后台重算
+
+`0083_category_backfill.sql` 新建单行 `STRICT` 状态表 `category_backfill_state(id, done, cursor)` 并写入初始行，不改动 `messages`，也不做阻塞启动的回填。收件分类规则新增「批量发送子域」判定（仅匹配注册域之前的标签，如 `message.example.com`、`notify.example.com`、`news.example.com`）后，`StartupReady` 后的后台任务用 `messages` 已保存的发件地址按当前发件人规则（本地部分与批量发送子域）分批重算，经 `cursor` 断点续跑、完成后把 `done` 置 1。重算只在行仍为 `personal` 且新规则判定为 `notifications` / `newsletters` 时升级，从不降级既有分类，也不重算主题与信头特征（它们到达时已判定，且 `List-Id`、`Precedence`、`Auto-Submitted` 等从未持久化）。`0084_category_backfill_rerun.sql` 只把 `category_backfill_state` 重置为 `done = 0`、`cursor = ''`：发件人规则补充账单类批量子域（`ebill.`、`bill.`、`statement.`、`invoice.`、`receipt.` 等，`e-bill` 与 `ebill` 同等）后，后台任务在下次启动时按发件地址把已缓存邮件再重算一遍，只升级仍为 `personal` 的行；迁移本身不扫描 `messages`。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

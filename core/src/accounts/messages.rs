@@ -76,11 +76,45 @@ pub(crate) fn spawn_rethread_backfill(
     task.abort_handle()
 }
 
+/// Re-derives stored inbox categories with the current sender rules, in short
+/// batches with the service lock released in between. Errors are non-fatal:
+/// the pass resumes from its stored cursor at the next start.
+pub(crate) fn spawn_category_backfill(
+    service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    runtime: &tokio::runtime::Handle,
+) -> tokio::task::AbortHandle {
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+    let weak = std::sync::Arc::downgrade(service);
+    let task = runtime.spawn(async move {
+        loop {
+            let Some(service) = weak.upgrade() else {
+                return;
+            };
+            let step = tokio::task::spawn_blocking(move || {
+                let mut service = super::lock_service(&service);
+                service.category_backfill_step()
+            })
+            .await;
+            match step {
+                Ok(Ok(true)) => return,
+                Ok(Ok(false)) => tokio::time::sleep(PAUSE).await,
+                _ => return,
+            }
+        }
+    });
+    task.abort_handle()
+}
+
 const RETHREAD_BATCH: usize = 200;
 
 impl AccountService {
     pub(crate) fn rethread_step(&mut self, limit: usize) -> Result<usize, AppError> {
         self.storage.rethread_step(limit)
+    }
+
+    pub(crate) fn category_backfill_step(&mut self) -> Result<bool, AppError> {
+        self.storage
+            .category_backfill_step(crate::storage::category_backfill::BATCH)
     }
 
     pub(crate) fn search_index_backfill_step(&mut self) -> Result<bool, AppError> {

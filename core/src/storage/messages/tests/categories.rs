@@ -558,3 +558,96 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
     assert!(!rule.show_in_main_list);
     assert_eq!(rule.detected_category, MailCategory::Newsletters);
 }
+
+#[test]
+fn category_backfill_reclassifies_bulk_sender_subdomains_once() {
+    let mut f = setup();
+    put(
+        &mut f,
+        &[
+            rec(
+                1,
+                Some("服务号"),
+                "contact@message.example.com",
+                "Monthly statement notice",
+                "2026-10-18T12:00:00.000Z",
+                false,
+                MailCategory::Personal,
+                false,
+            ),
+            rec(
+                2,
+                Some("编辑"),
+                "editor@news.example.com",
+                "第 3 期",
+                "2026-10-18T11:00:00.000Z",
+                false,
+                MailCategory::Personal,
+                false,
+            ),
+            rec(
+                3,
+                Some("Alice"),
+                "alice@example.com",
+                "Lunch tomorrow?",
+                "2026-10-18T10:00:00.000Z",
+                false,
+                MailCategory::Personal,
+                false,
+            ),
+            rec(
+                4,
+                Some("GitHub"),
+                "notifications@github.com",
+                "PR #101 merged",
+                "2026-10-18T09:00:00.000Z",
+                false,
+                MailCategory::Notifications,
+                false,
+            ),
+            rec(
+                5,
+                Some("Weekly"),
+                "alice@example.com",
+                "Weekly notes",
+                "2026-10-18T08:00:00.000Z",
+                true,
+                MailCategory::Newsletters,
+                false,
+            ),
+        ],
+    );
+    let category = |uid: u32| -> String {
+        f.db.query_row(
+            "SELECT detected_category FROM messages WHERE uid = ?1",
+            [uid],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(category(1), "personal");
+    assert_eq!(category(2), "personal");
+
+    // One batch leaves the pass open; the next call finds no rows left.
+    assert!(!f.service.category_backfill_step().unwrap());
+    assert!(f.service.category_backfill_step().unwrap());
+    assert_eq!(category(1), "notifications");
+    assert_eq!(category(2), "newsletters");
+    assert_eq!(category(3), "personal");
+    assert_eq!(category(4), "notifications");
+    // A stored classification is never downgraded because the header
+    // signature that produced it was not persisted.
+    assert_eq!(category(5), "newsletters");
+
+    let (done, cursor): (i64, String) =
+        f.db.query_row(
+            "SELECT done, cursor FROM category_backfill_state WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(done, 1);
+    assert!(!cursor.is_empty());
+    // A finished pass is a no-op for later calls.
+    assert!(f.service.category_backfill_step().unwrap());
+}
