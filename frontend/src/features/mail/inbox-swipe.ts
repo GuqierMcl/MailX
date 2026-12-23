@@ -79,6 +79,49 @@ function swipeTravel(distance: number) {
   return FOLLOW_DISTANCE - FOLLOW_START + (distance - FOLLOW_DISTANCE) * INPUT_GAIN
 }
 
+// Somewhat longer than the 140ms release transition in index.css, whose end
+// normally finishes the settle first.
+const SETTLE_FALLBACK_MS = 250
+
+/** Rows sliding home after a release, each with what stops its cleanup. */
+const settling = new WeakMap<HTMLElement, () => void>()
+
+function stopSettling(row: HTMLElement) {
+  settling.get(row)?.()
+}
+
+/**
+ * A released row slides home over its action hint, so it keeps its side until
+ * the surface is back. Then the side and label go too: the row drops its
+ * transform, and with it the GPU layer and the hidden dividers beside it.
+ * Kept outside the hook, so a row swiped again can stop its cleanup even after
+ * the hook was set up anew (an open context menu pauses swiping).
+ */
+function settle(row: HTMLElement) {
+  stopSettling(row)
+  if (!row.hasAttribute('data-swipe-side')) return
+  const surface = row.querySelector<HTMLElement>('.mail-row-surface')
+  const listening = new AbortController()
+  let fallback = 0
+  const stop = () => {
+    listening.abort()
+    window.clearTimeout(fallback)
+    settling.delete(row)
+  }
+  const done = () => {
+    stop()
+    row.removeAttribute('data-swipe-side')
+    row.removeAttribute('data-swipe-label')
+  }
+  surface?.addEventListener('transitionend', (event) => {
+    if (event.target === surface && event.propertyName === 'transform') done()
+  }, { signal: listening.signal })
+  // Reduced motion, a row that never moved and a row the list has dropped send
+  // no transitionend.
+  fallback = window.setTimeout(done, SETTLE_FALLBACK_MS)
+  settling.set(row, stop)
+}
+
 export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enabled: boolean,
   resolve: (id: string, side: Side) => Action | undefined) {
   const lookup = useEffectEvent(resolve)
@@ -110,6 +153,7 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
         row.removeAttribute('data-swiping')
         row.removeAttribute('data-swipe-armed')
         row.style.removeProperty('--swipe-offset')
+        settle(row)
       }
       row = null
       axis = null
@@ -196,6 +240,7 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
         row.removeAttribute('data-swiping')
         row.removeAttribute('data-swipe-armed')
         row.style.removeProperty('--swipe-offset')
+        settle(row)
         return
       }
       const side = dx > 0 ? 'left' : 'right'
@@ -217,6 +262,8 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
       // sliding far beyond the action it already shows.
       const offset = travel <= COMMIT_DISTANCE ? travel
         : COMMIT_DISTANCE + 52 * (1 - Math.exp(-(travel - COMMIT_DISTANCE) / 52))
+      // A row swiped again before it is home keeps the side it was about to drop.
+      stopSettling(row)
       row.dataset.swiping = ''
       row.dataset.swipeSide = side
       row.dataset.swipeLabel = label
