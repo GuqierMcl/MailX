@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
@@ -23,6 +23,13 @@ import type { MailAddress, MailCategory } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { Button } from '@/components/ui/button'
 import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu'
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -46,6 +53,7 @@ import {
 } from '@/features/settings/settings-queries'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
+import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
@@ -180,15 +188,50 @@ export function AddressChip({
 }) {
   useTranslation()
   const [open, setOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [initialEdit, setInitialEdit] = useState<'create' | 'rename' | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const contactDirectory = useContactDirectory()
   const trimmedAddress = address.address.trim()
 
   if (!trimmedAddress) {
     return <PlainAddress address={address} label={label} className={className} />
   }
 
+  const trimmedLower = trimmedAddress.toLowerCase()
+  const resolvedDirectoryContact = contactDirectory.resolve(trimmedLower)
   const name = address.name?.trim()
-  const hasDistinctName = Boolean(name && name.toLowerCase() !== trimmedAddress.toLowerCase())
+  const hasDistinctName = Boolean(name && name.toLowerCase() !== trimmedLower)
+  const copyDisplayName = resolvedDirectoryContact?.contact.displayName.trim() || name || ''
+  const hasCopyDisplayName = Boolean(copyDisplayName && copyDisplayName.toLowerCase() !== trimmedLower)
   const title = hasDistinctName ? formattedAddress(address) : trimmedAddress
+  const draftRecipient = sanitizeDraftRecipient(address)
+  const canCompose = Boolean(actions?.onComposeTo && draftRecipient)
+  const viewingAddr = typeof actions?.viewingContact === 'string'
+    ? actions.viewingContact.trim().toLowerCase()
+    : actions?.viewingContact?.address.trim().toLowerCase() ?? null
+  const viewingSender = typeof actions?.viewingContact === 'object' && actions.viewingContact !== null
+    ? (actions.viewingContact.senderName?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null)
+    : null
+  const currentSenderKey = (originalName?.trim() || name)?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null
+  const sameViewedContact = viewingAddr !== null
+    && trimmedLower === viewingAddr
+    && (viewingSender === null || viewingSender === currentSenderKey)
+  const canViewContact = Boolean(actions?.onViewContact && !sameViewedContact)
+  const canSearch = Boolean(actions?.onSearchAddress)
+
+  const copyText = (text: string, successMessage: string) => {
+    const clipboard = globalThis.navigator?.clipboard
+    if (!clipboard?.writeText) {
+      toast.error(t('mail:copyEmailAddressFailed'))
+      return
+    }
+    void clipboard.writeText(text).then(
+      () => { toast.success(successMessage) },
+      () => { toast.error(t('mail:copyEmailAddressFailed')) },
+    )
+  }
+
   const wrapClass = 'break-words [overflow-wrap:anywhere]'
   const triggerContent = variant === 'sender'
     ? label !== undefined
@@ -232,47 +275,165 @@ export function AddressChip({
         : <span className={wrapClass}>{trimmedAddress}</span>
 
   return (
-    <Popover
-      open={open}
+    <ContextMenu
+      open={menuOpen}
       onOpenChange={(next) => {
-        setOpen(next)
-        if (next) onOpen?.()
+        setMenuOpen(next)
+        if (next) {
+          setOpen(false)
+          setInitialEdit(null)
+          onOpen?.()
+        }
       }}
     >
-      <PopoverTrigger
-        aria-label={title || trimmedAddress}
-        title={title || undefined}
-        className={cn(
-          // Compensate `max-w` for `px-1.5 -mx-1.5` (0.75rem total) so border-box sizing
-          // does not shrink the sender name by 12px when the wrapper fits max-content width.
-          variant === 'sender'
-            ? 'group/address inline-flex max-w-[calc(100%+0.75rem)] min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
-            : 'inline cursor-pointer rounded px-1 py-0.5 -mx-1 -my-0.5 text-left text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:bg-blue-500/8 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12 data-popup-open:underline dark:text-blue-400 dark:decoration-blue-400/70',
-          className,
-        )}
-      >
-        {triggerContent}
-      </PopoverTrigger>
-      <PopoverContent
-        align={align}
-        aria-label={t('mail:addressCardLabel', { address: trimmedAddress })}
-        className="w-72 gap-2 p-2.5"
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') event.stopPropagation()
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next)
+          setInitialEdit(null)
+          if (next) {
+            setMenuOpen(false)
+            onOpen?.()
+          }
         }}
       >
-        {open && (
-          <AddressPopoverBody
-            client={client}
-            accountId={accountId}
-            address={address}
-            originalName={originalName}
-            actions={actions}
-            onClose={() => setOpen(false)}
-          />
+        <ContextMenuTrigger
+          render={(
+            <PopoverTrigger
+              ref={triggerRef}
+              aria-label={title || trimmedAddress}
+              title={title || undefined}
+              className={cn(
+                // Compensate `max-w` for `px-1.5 -mx-1.5` (0.75rem total) so border-box sizing
+                // does not shrink the sender name by 12px when the wrapper fits max-content width.
+                variant === 'sender'
+                  ? 'group/address inline-flex max-w-[calc(100%+0.75rem)] min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
+                  : 'inline cursor-pointer rounded px-1 py-0.5 -mx-1 -my-0.5 text-left text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:bg-blue-500/8 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12 data-popup-open:underline dark:text-blue-400 dark:decoration-blue-400/70',
+                className,
+              )}
+            />
+          )}
+          onContextMenu={(event) => {
+            if (triggerRef.current) anchorContextMenuAt(event, triggerRef.current)
+          }}
+        >
+          {triggerContent}
+        </ContextMenuTrigger>
+        <PopoverContent
+          align={align}
+          aria-label={t('mail:addressCardLabel', { address: trimmedAddress })}
+          className="w-72 gap-2 p-2.5"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') event.stopPropagation()
+          }}
+        >
+          {open && (
+            <AddressPopoverBody
+              client={client}
+              accountId={accountId}
+              address={address}
+              originalName={originalName}
+              actions={actions}
+              initialEdit={initialEdit}
+              onClose={() => {
+                setInitialEdit(null)
+                setOpen(false)
+              }}
+            />
+          )}
+        </PopoverContent>
+      </Popover>
+      <ContextMenuContent
+        aria-label={t('mail:addressMenuLabel', { address: trimmedAddress })}
+        className="w-52"
+      >
+        <ContextMenuItem onClick={() => copyText(trimmedAddress, t('mail:emailAddressCopied'))}>
+          <HugeiconsIcon icon={Copy01Icon} />
+          <span>{t('mail:copyEmailAddress')}</span>
+        </ContextMenuItem>
+        {hasCopyDisplayName && (
+          <ContextMenuItem onClick={() => copyText(`${copyDisplayName} <${trimmedAddress}>`, t('mail:nameAndAddressCopied'))}>
+            <HugeiconsIcon icon={Copy01Icon} />
+            <span>{t('mail:copyNameAndAddress')}</span>
+          </ContextMenuItem>
         )}
-      </PopoverContent>
-    </Popover>
+        <ContextMenuSeparator />
+        {resolvedDirectoryContact ? (
+          <>
+            <ContextMenuItem
+              onClick={() => {
+                setMenuOpen(false)
+                setInitialEdit('rename')
+                setOpen(true)
+              }}
+            >
+              <HugeiconsIcon icon={PencilEdit02Icon} />
+              <span>{t('mail:addressCardEditName')}</span>
+            </ContextMenuItem>
+            {actions?.onOpenContact && (
+              <ContextMenuItem
+                onClick={() => {
+                  setMenuOpen(false)
+                  actions.onOpenContact?.(resolvedDirectoryContact.contact.id, true)
+                }}
+              >
+                <HugeiconsIcon icon={UserIcon} />
+                <span>{t('mail:addressCardEditContact')}</span>
+              </ContextMenuItem>
+            )}
+          </>
+        ) : (
+          <ContextMenuItem
+            onClick={() => {
+              setMenuOpen(false)
+              setInitialEdit('create')
+              setOpen(true)
+            }}
+          >
+            <HugeiconsIcon icon={UserIcon} />
+            <span>{t('mail:addressCardSaveContact')}</span>
+          </ContextMenuItem>
+        )}
+        {(canCompose || canViewContact || canSearch) && (
+          <>
+            <ContextMenuSeparator />
+            {canCompose && draftRecipient && (
+              <ContextMenuItem
+                onClick={(event) => {
+                  setMenuOpen(false)
+                  actions?.onComposeTo?.(draftRecipient, openIntent(event), accountId)
+                }}
+              >
+                <HugeiconsIcon icon={PencilEdit02Icon} />
+                <span>{t('mail:addressCardCompose')}</span>
+              </ContextMenuItem>
+            )}
+            {canViewContact && (
+              <ContextMenuItem
+                onClick={() => {
+                  setMenuOpen(false)
+                  actions?.onViewContact?.({ ...address, name: originalName?.trim() || address.name })
+                }}
+              >
+                <HugeiconsIcon icon={UserSearch01Icon} />
+                <span>{t('mail:viewContactMail')}</span>
+              </ContextMenuItem>
+            )}
+            {canSearch && (
+              <ContextMenuItem
+                onClick={() => {
+                  setMenuOpen(false)
+                  actions?.onSearchAddress?.(trimmedAddress)
+                }}
+              >
+                <HugeiconsIcon icon={Search01Icon} />
+                <span>{t('mail:addressCardSearchMail')}</span>
+              </ContextMenuItem>
+            )}
+          </>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }
 
@@ -282,6 +443,7 @@ function AddressPopoverBody({
   address,
   originalName,
   actions,
+  initialEdit = null,
   onClose,
 }: {
   client: MailxClient
@@ -289,13 +451,22 @@ function AddressPopoverBody({
   address: MailAddress
   originalName?: string | null
   actions?: AddressActions
+  initialEdit?: 'create' | 'rename' | null
   onClose: () => void
 }) {
   useTranslation()
   const queryClient = useQueryClient()
+  const contactDirectory = useContactDirectory()
+  const canonical = address.address.trim()
+  const canonicalLower = canonical.toLowerCase()
   const [copied, setCopied] = useState(false)
-  const [editingContact, setEditingContact] = useState<'create' | 'rename' | null>(null)
-  const [contactNameDraft, setContactNameDraft] = useState('')
+  const directoryMatch = contactDirectory.resolve(canonicalLower)
+  const [editingContact, setEditingContact] = useState<'create' | 'rename' | null>(() => initialEdit)
+  const [contactNameDraft, setContactNameDraft] = useState(() => {
+    if (initialEdit === 'rename') return directoryMatch?.contact.displayName ?? address.name?.trim() ?? ''
+    if (initialEdit === 'create') return originalName?.trim() || address.name?.trim() || canonicalLower.split('@')[0] || canonicalLower
+    return ''
+  })
   const [savingContact, setSavingContact] = useState(false)
   const settings = useSettings(client)
   const updateNotifications = useUpdateNotifications(client)
@@ -305,14 +476,12 @@ function AddressPopoverBody({
     queryKey: contactKeys.list(),
     queryFn: () => client.listContacts(),
   })
-  const canonical = address.address.trim()
-  const canonicalLower = canonical.toLowerCase()
   const resolvedContact = (() => {
     for (const contact of contactsQuery.data ?? []) {
       const email = contact.emails.find((entry) => normalizeContactAddress(entry.address) === canonicalLower)
       if (email) return { contact, email }
     }
-    return null
+    return directoryMatch
   })()
   const [signatureDismissed, setSignatureDismissed] = useState(false)
   const needsSignatureEnrich = Boolean(
@@ -725,8 +894,25 @@ function AddressPopoverBody({
         </div>
       )}
 
-      {(canCompose || canViewContact || canSearch) && (
+      {(canCompose || canViewContact || canSearch || (headingName && headingName.toLowerCase() !== canonicalLower)) && (
         <div className="flex flex-col gap-0.5">
+          {headingName && headingName.toLowerCase() !== canonicalLower && (
+            <ActionRow
+              icon={Copy01Icon}
+              label={t('mail:copyNameAndAddress')}
+              onClick={() => {
+                const clipboard = globalThis.navigator?.clipboard
+                if (!clipboard?.writeText) {
+                  toast.error(t('mail:copyEmailAddressFailed'))
+                  return
+                }
+                void clipboard.writeText(`${headingName} <${canonical}>`).then(
+                  () => { toast.success(t('mail:nameAndAddressCopied')) },
+                  () => { toast.error(t('mail:copyEmailAddressFailed')) },
+                )
+              }}
+            />
+          )}
           {canCompose && draftRecipient && (
             <ActionRow
               icon={PencilEdit02Icon}

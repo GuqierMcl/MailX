@@ -26,6 +26,7 @@ import {
   RefreshIcon,
   SortByDown02Icon,
   SortByUp02Icon,
+  SourceCodeIcon,
   StarIcon,
   StarOffIcon,
   Sun02Icon,
@@ -116,6 +117,8 @@ export type ReaderToolbarProps = {
   /** Re-fetches the remote message body from the server (IMAP / EWS only). */
   onRefetchBody?: () => void
   refetchingBody?: boolean
+  /** Opens the offline RFC 5322 headers & delivery-source inspector dialog. */
+  onViewHeaders?: () => void
   /** Pinned right-hand slot rendered immediately before the Close button (e.g., Single / Thread Tabs). */
   pinnedRight?: ReactNode
   /** Optional toggle for the reader's Context Inspector side panel (#379). */
@@ -218,6 +221,7 @@ export function ReaderToolbar({
   lightPreview,
   onRefetchBody,
   refetchingBody = false,
+  onViewHeaders,
   pinnedRight,
   contextInspector,
   report,
@@ -299,9 +303,10 @@ export function ReaderToolbar({
   }, [i18n, language, localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
 
   const hasRefetchBody = Boolean(onRefetchBody && summary && !localOnly)
+  const hasViewHeaders = Boolean(onViewHeaders && summary)
   const hasEditAsNew = Boolean(summary && onRespond)
   const hasCreateRule = Boolean(onCreateRule && summary && !localOnly && summary.from.address.trim() !== '')
-  const alwaysShowMoreMenu = hasRefetchBody || hasCreateRule || (hasEditAsNew && !editAsNewProminent)
+  const alwaysShowMoreMenu = hasRefetchBody || hasViewHeaders || hasCreateRule || (hasEditAsNew && !editAsNewProminent)
   const minTier = computeMinVisibleTier(availableWidth, layoutWidths.none, alwaysShowMoreMenu)
   const labelMode: ToolbarLabelMode = minTier === 1 ? pickLabelMode(availableWidth, layoutWidths, alwaysShowMoreMenu) : 'none'
   const showRespondLabels = labelMode === 'respond'
@@ -318,7 +323,7 @@ export function ReaderToolbar({
   const hasOverflow = hasCollapsedTier1 || hasCollapsedTier2 || hasCollapsedTier3 || hasCollapsedTier4
   const showEditAsNewInline = hasEditAsNew && editAsNewProminent && showT3
   const hasEditAsNewInMenu = hasEditAsNew && !showEditAsNewInline
-  const hasMoreMenu = hasOverflow || hasRefetchBody || hasEditAsNewInMenu || hasCreateRule
+  const hasMoreMenu = hasOverflow || hasRefetchBody || hasViewHeaders || hasEditAsNewInMenu || hasCreateRule
 
   const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
   const snoozeEnabled = Boolean(summary && onSnooze && !localOnly)
@@ -729,21 +734,29 @@ export function ReaderToolbar({
                 </DropdownMenuGroup>
               )}
 
-              {hasRefetchBody && onRefetchBody && (
+              {(hasRefetchBody || hasViewHeaders) && (
                 <>
                   {hasOverflow && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>
-                    <DropdownMenuItem disabled={refetchingBody} onClick={onRefetchBody}>
-                      <HugeiconsIcon icon={RefreshIcon} />
-                      <span>{t(refetchingBody ? 'mail:refetchingBody' : 'mail:refetchBody')}</span>
-                    </DropdownMenuItem>
+                    {hasRefetchBody && onRefetchBody && (
+                      <DropdownMenuItem disabled={refetchingBody} onClick={onRefetchBody}>
+                        <HugeiconsIcon icon={RefreshIcon} />
+                        <span>{t(refetchingBody ? 'mail:refetchingBody' : 'mail:refetchBody')}</span>
+                      </DropdownMenuItem>
+                    )}
+                    {hasViewHeaders && onViewHeaders && (
+                      <DropdownMenuItem onClick={onViewHeaders}>
+                        <HugeiconsIcon icon={SourceCodeIcon} />
+                        <span>{t('mail:viewHeadersAction')}</span>
+                      </DropdownMenuItem>
+                    )}
                   </DropdownMenuGroup>
                 </>
               )}
 
               {hasEditAsNewInMenu && (
                 <>
-                  {(hasOverflow || hasRefetchBody) && <DropdownMenuSeparator />}
+                  {(hasOverflow || hasRefetchBody || hasViewHeaders) && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>
                     <DropdownMenuItem disabled={!summary} onClick={(event) => onRespond('editAsNew', openIntent(event))}>
                       <HugeiconsIcon icon={PencilEdit02Icon} />
@@ -755,7 +768,7 @@ export function ReaderToolbar({
 
               {hasCreateRule && summary && onCreateRule && (
                 <>
-                  {(hasOverflow || hasRefetchBody || hasEditAsNewInMenu) && <DropdownMenuSeparator />}
+                  {(hasOverflow || hasRefetchBody || hasViewHeaders || hasEditAsNewInMenu) && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>
                     <DropdownMenuItem onClick={() => onCreateRule(summary)}>
                       <HugeiconsIcon icon={FilterHorizontalIcon} />

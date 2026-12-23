@@ -55,6 +55,7 @@ import type {
   VcardExportResult,
   VcardImportResult,
   EmailDetail,
+  EmailHeaderInsights,
   EmailPreviews,
   EmailSummary,
   EmailUnsubscribe,
@@ -3170,6 +3171,82 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         .map((row) => structuredClone(summaryWithRules(row.summary)))
         .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id))
       return { messages, possiblyIncomplete: false }
+    },
+    async getEmailHeaderInsights(emailId): Promise<EmailHeaderInsights> {
+      const email = emails.find((row) => row.summary.id === emailId)
+      if (!email) throw notFound()
+      if (email.summary.bodyState !== 'ready') {
+        return {
+          available: false,
+          senderDate: null,
+          auth: { authservId: null, spf: null, dkim: null, dmarc: null },
+          origin: { kind: 'unavailable', clientIp: null, clientIpHeader: null, relayProvider: null, relayHost: null },
+          hops: [],
+          hopsTruncated: false,
+          messageId: null,
+          returnPath: null,
+          userAgent: null,
+          rawHeaders: '',
+          rawHeadersTruncated: false,
+        }
+      }
+      const fromDomain = email.summary.from.address.split('@')[1]?.toLowerCase() ?? 'example.com'
+      const recipient = email.to[0]?.address ?? 'me@example.com'
+      const receivedIso = email.summary.receivedAt
+      const parsedDate = new Date(receivedIso)
+      const localDate = Number.isNaN(parsedDate.getTime())
+        ? '2026-12-23 18:15:00'
+        : new Date(parsedDate.getTime() + 8 * 3600_000).toISOString().replace('T', ' ').slice(0, 19)
+      const relayHost = `mail-relay.${fromDomain}`
+      const rawHeaders = [
+        `Authentication-Results: mx.mailx.example; spf=pass smtp.mailfrom=${email.summary.from.address}; dkim=pass header.d=${fromDomain}; dmarc=pass header.from=${fromDomain}`,
+        `Received: from ${relayHost} (${relayHost} [209.85.220.41]) by mx.mailx.example with ESMTPS; ${parsedDate.toUTCString()}`,
+        `Date: ${parsedDate.toUTCString()}`,
+        `From: ${email.summary.from.name ? `${email.summary.from.name} <${email.summary.from.address}>` : email.summary.from.address}`,
+        `To: ${recipient}`,
+        `Subject: ${email.summary.subject}`,
+        `Message-ID: <${email.summary.id}@${fromDomain}>`,
+        `Return-Path: <${email.summary.from.address}>`,
+      ].join('\n')
+      return {
+        available: true,
+        senderDate: {
+          sentAtUtc: receivedIso,
+          senderLocalTime: localDate,
+          utcOffsetMinutes: 480,
+          utcOffsetLabel: 'UTC+08:00',
+          localZoneKnown: true,
+        },
+        auth: {
+          authservId: 'mx.mailx.example',
+          spf: { status: 'pass', detail: email.summary.from.address },
+          dkim: { status: 'pass', detail: fromDomain },
+          dmarc: { status: 'pass', detail: fromDomain },
+        },
+        origin: {
+          kind: 'providerRelay',
+          clientIp: null,
+          clientIpHeader: null,
+          relayProvider: fromDomain.includes('gmail') ? 'Google Mail' : null,
+          relayHost,
+        },
+        hops: [
+          {
+            hop: 1,
+            fromHost: relayHost,
+            byHost: 'mx.mailx.example',
+            withProtocol: 'ESMTPS',
+            ip: '209.85.220.41',
+            timestampUtc: receivedIso,
+          },
+        ],
+        hopsTruncated: false,
+        messageId: `<${email.summary.id}@${fromDomain}>`,
+        returnPath: `<${email.summary.from.address}>`,
+        userAgent: null,
+        rawHeaders,
+        rawHeadersTruncated: false,
+      }
     },
     async fetchBody(emailId) {
       const email = emails.find((row) => row.summary.id === emailId)

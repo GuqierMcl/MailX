@@ -33,6 +33,7 @@ import { ContextInspector, type ContextAnchor } from './context-inspector'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
 import { isSentLikeEmail } from './edit-as-new'
 import { ActionItemsSource, EmailView, RemoveLocalCopyDialog } from './email-view'
+import { MessageHeadersDialog } from './message-headers-dialog'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
 import type { EmailSummaryState } from './summary/use-email-summary'
 import type { EmailTranslation } from './translation/use-email-translation'
@@ -206,6 +207,7 @@ export function MailReaderPane({
   const { dark: bodyDark } = useBodyEnvironment(client)
   const [threadControls, setThreadControls] = useState<ReaderToolbarThreadControls | null>(null)
   const [confirmRemoveLocal, setConfirmRemoveLocal] = useState<EmailSummary | null>(null)
+  const [headersTarget, setHeadersTarget] = useState<EmailSummary | null>(null)
   const [forceLightIds, setForceLightIds] = useState<ReadonlySet<string>>(() => new Set())
   const [wasThreaded, setWasThreaded] = useState(threaded)
   if (!opened && wasThreaded) {
@@ -327,6 +329,7 @@ export function MailReaderPane({
               lightPreview={lightPreview}
               onRefetchBody={canRefetchActive ? activeBody.onRefetch : undefined}
               refetchingBody={activeBody.refetching}
+              onViewHeaders={activeSummary ? () => setHeadersTarget(activeSummary) : undefined}
               pinnedRight={pinnedRight}
               contextInspector={onToggleContextInspector ? { open: contextInspectorOpen, onToggle: onToggleContextInspector } : undefined}
               report={report}
@@ -405,6 +408,7 @@ export function MailReaderPane({
                 onToggleTag={onToggleTag}
                 onCreateAndApplyTag={onCreateAndApplyTag}
                 onSelectTag={onSelectTag}
+                onInspectHeaders={setHeadersTarget}
               />
             )}</AddonValue>
           </FailureBoundary>
@@ -477,6 +481,7 @@ export function MailReaderPane({
                 onToggleTag={onToggleTag}
                 onCreateAndApplyTag={onCreateAndApplyTag}
                 onSelectTag={onSelectTag}
+                onInspectHeaders={setHeadersTarget}
                 onViewConversation={threaded && threadPage && threadPage.messages.length > 1
                   ? () => onThreadModeChange('thread')
                   : undefined}
@@ -532,6 +537,19 @@ export function MailReaderPane({
           }}
         />
       )}
+      <MessageHeadersDialog
+        open={headersTarget !== null}
+        onOpenChange={(next) => { if (!next) setHeadersTarget(null) }}
+        client={client}
+        summary={headersTarget
+          ? (activeSummary?.id === headersTarget.id
+              ? activeSummary
+              : threadPage?.messages.find((item) => item.id === headersTarget.id) ?? headersTarget)
+          : null}
+        bodyReloadVersion={headersTarget?.id === activeSummary?.id ? activeBody.reloadVersion : 0}
+        downloading={headersTarget?.id === activeSummary?.id ? activeBody.downloading : false}
+        onDownload={headersTarget?.id === activeSummary?.id ? activeBody.onDownload : undefined}
+      />
     </div>
   )
 }

@@ -1113,6 +1113,46 @@ body: EmailBody | null, bodyFailure: BodyFailureCode | null, attachments: Array<
  */
 unsubscribe?: EmailUnsubscribe, };
 
+export type AuthMechanismStatus = "pass" | "fail" | "softfail" | "neutral" | "none" | "temperror" | "permerror" | "policy";
+
+export type AuthCheckResult = { status: AuthMechanismStatus, detail: string | null, };
+
+export type MailAuthSummary = { authservId: string | null, spf: AuthCheckResult | null, dkim: AuthCheckResult | null, dmarc: AuthCheckResult | null, };
+
+export type SenderDateInfo = {
+/**
+ * RFC 3339 UTC timestamp parsed from the `Date` header.
+ */
+sentAtUtc: string,
+/**
+ * Wall-clock local date-time (`YYYY-MM-DD HH:MM:SS`) in the sender's offset.
+ */
+senderLocalTime: string,
+/**
+ * Fixed UTC offset in minutes (e.g., `+480` for `UTC+08:00`, `-480` for `UTC-08:00`).
+ */
+utcOffsetMinutes: number,
+/**
+ * Human-readable offset label (e.g., `UTC+08:00`, `UTC-05:00`).
+ */
+utcOffsetLabel: string,
+/**
+ * False when the `Date` header uses `-0000` (RFC 5322 §3.3) or omits a zone.
+ */
+localZoneKnown: boolean, };
+
+export type OriginSourceKind = "clientIp" | "providerRelay" | "unavailable";
+
+export type EmailOriginInsight = { kind: OriginSourceKind, clientIp: string | null, clientIpHeader: string | null, relayProvider: string | null, relayHost: string | null, };
+
+export type DeliveryHop = {
+/**
+ * 1-based chronological hop index (1 = earliest hop, N = final delivery).
+ */
+hop: number, fromHost: string | null, byHost: string | null, withProtocol: string | null, ip: string | null, timestampUtc: string | null, };
+
+export type EmailHeaderInsights = { available: boolean, senderDate: SenderDateInfo | null, auth: MailAuthSummary, origin: EmailOriginInsight, hops: Array<DeliveryHop>, hopsTruncated: boolean, messageId: string | null, returnPath: string | null, userAgent: string | null, rawHeaders: string, rawHeadersTruncated: boolean, };
+
 export type VerificationCodeState = "unchecked" | "ready" | "notFound" | "ambiguous" | "unavailable";
 
 export type VerificationCodeStatus = { emailId: string, state: VerificationCodeState, code: string | null, recognitionId: string | null, };

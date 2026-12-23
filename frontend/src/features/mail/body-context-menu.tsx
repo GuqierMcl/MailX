@@ -29,6 +29,7 @@ import {
   QuoteDownIcon,
   RefreshIcon,
   Search01Icon,
+  SourceCodeIcon,
   SquareArrowUpRightIcon,
   StarIcon,
   Sun02Icon,
@@ -368,6 +369,17 @@ export function BodyContextMenu({
           >
             <HugeiconsIcon icon={RefreshIcon} />
             {t(actions.refetchingBody ? 'mail:refetchingBody' : 'mail:refetchBody')}
+          </DropdownMenuItem>,
+        )
+      }
+      if (actions?.onViewHeaders) {
+        utilGroup.push(
+          <DropdownMenuItem
+            key="view-headers"
+            onClick={() => runAndClose(() => actions.onViewHeaders?.())}
+          >
+            <HugeiconsIcon icon={SourceCodeIcon} />
+            {t('mail:viewHeadersAction')}
           </DropdownMenuItem>,
         )
       }

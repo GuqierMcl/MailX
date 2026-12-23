@@ -69,6 +69,7 @@ import type {
   EmailContextSnapshot,
   EmailDeletion,
   EmailDetail,
+  EmailHeaderInsights,
   EmailListQuery,
   EmailMove,
   EmailPage,
@@ -424,6 +425,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     getMailOverview: (query: MailOverviewQuery) => call<MailOverview>('emails_overview', { query }),
     getEmail: (emailId: string) => call<EmailDetail>('emails_get', { emailId }),
     getConversation: (emailId: string) => call<ConversationPage>('emails_get_conversation', { emailId }),
+    getEmailHeaderInsights: (emailId: string) =>
+      call<EmailHeaderInsights>('emails_header_insights', { emailId }),
     fetchBody: (emailId: string, options?: { force?: boolean }) =>
       call<EmailDetail>('emails_fetch_body', options?.force ? { emailId, force: true } : { emailId }),
     requestPreviews: (emailIds: string[]) => call<void>('emails_request_previews', { emailIds }),

@@ -31,6 +31,7 @@ export type BodyMenuActions = {
   lightPreview?: { active: boolean; onToggle: () => void }
   onRefetchBody?: () => void
   refetchingBody?: boolean
+  onViewHeaders?: () => void
   onSearchSelection?: (query: string) => void
   onAskAiSelection?: (selection: string) => void
 }

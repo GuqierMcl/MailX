@@ -256,6 +256,27 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(await screen.findByRole('menuitem', { name: '再次编辑' })).toBeInTheDocument()
   })
 
+  it('exposes view headers & source inside the more menu when onViewHeaders is provided', async () => {
+    const user = userEvent.setup()
+    const onViewHeaders = vi.fn()
+    render(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          onViewHeaders={onViewHeaders}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    const headersItem = await screen.findByRole('menuitem', { name: '查看邮件头与来源' })
+    await user.click(headersItem)
+    expect(onViewHeaders).toHaveBeenCalledTimes(1)
+  })
+
   it('offers Edit as New inline for sent-like mail and inside the more menu for other mail', async () => {
     const user = userEvent.setup()
     const onRespond = vi.fn()

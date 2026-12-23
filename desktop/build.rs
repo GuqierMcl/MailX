@@ -95,6 +95,7 @@ fn main() {
             "emails_overview",
             "emails_get",
             "emails_get_conversation",
+            "emails_header_insights",
             "emails_fetch_body",
             "emails_verification_code_status",
             "emails_copy_verification_code",

@@ -93,6 +93,7 @@ desktop_rpc_commands!(
     emails_overview,
     emails_get,
     emails_get_conversation,
+    emails_header_insights,
     emails_fetch_body,
     emails_request_previews,
     emails_warm_body_session,

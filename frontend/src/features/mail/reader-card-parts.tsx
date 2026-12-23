@@ -28,6 +28,11 @@ import { SenderAvatar } from './sender-avatar'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { ReaderTagChips } from './tag-badge'
 import { UnsubscribeButton } from './unsubscribe-button'
+import {
+  formatDeliveryOriginSummary,
+  formatSenderTimeShort,
+  useEmailHeaderInsights,
+} from './use-email-header-insights'
 
 /** Names shown before the collapsed recipient line abbreviates the rest. */
 const COLLAPSED_RECIPIENT_LIMIT = 5
@@ -140,6 +145,8 @@ export function MessageCardHeader({
   hideAttachmentButton = false,
   compactResponse = false,
   onViewConversation,
+  bodyReloadVersion = 0,
+  onViewHeaders,
   trailingActions,
 }: {
   summary: EmailSummary
@@ -166,6 +173,8 @@ export function MessageCardHeader({
   hideAttachmentButton?: boolean
   compactResponse?: boolean
   onViewConversation?: () => void
+  bodyReloadVersion?: number
+  onViewHeaders?: () => void
   trailingActions?: ReactNode
 }) {
   useTranslation()
@@ -435,11 +444,95 @@ export function MessageCardHeader({
                   </dd>
                 </>
               )}
+              <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+                <ExpandedHeaderInsights
+                  client={client}
+                  summary={summary}
+                  bodyReloadVersion={bodyReloadVersion}
+                  onViewHeaders={onViewHeaders}
+                />
+              </FailureBoundary>
             </dl>
           </FailureBoundary>
         </div>
       )}
 
+    </>
+  )
+}
+
+function ExpandedHeaderInsights({
+  client,
+  summary,
+  bodyReloadVersion,
+  onViewHeaders,
+}: {
+  client: MailxClient
+  summary: EmailSummary
+  bodyReloadVersion: number
+  onViewHeaders?: () => void
+}) {
+  useTranslation()
+  const query = useEmailHeaderInsights(
+    client,
+    summary.id,
+    summary.bodyState,
+    bodyReloadVersion,
+    summary.bodyState === 'ready',
+  )
+  const insights = query.data?.available ? query.data : null
+  const senderTime = insights?.senderDate?.localZoneKnown ? formatSenderTimeShort(insights.senderDate) : null
+  const deliverySummary = insights ? formatDeliveryOriginSummary(insights.origin) : null
+
+  return (
+    <>
+      {senderTime && insights?.senderDate && (
+        <>
+          <dt className="shrink-0">{t('mail:senderTimeDetailLabel')}</dt>
+          <dd
+            className="min-w-0 text-foreground/80 tabular-nums select-text"
+            title={`${insights.senderDate.senderLocalTime} (${insights.senderDate.utcOffsetLabel})`}
+          >
+            {senderTime}
+          </dd>
+        </>
+      )}
+      {deliverySummary ? (
+        <>
+          <dt className="shrink-0">{t('mail:deliverySourceDetailLabel')}</dt>
+          <dd className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-foreground/80">
+            <span className="min-w-0 break-words select-text">{deliverySummary}</span>
+            {onViewHeaders && (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onViewHeaders()
+                }}
+                className="shrink-0 cursor-pointer text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:underline focus-visible:underline focus-visible:outline-none dark:text-blue-400 dark:decoration-blue-400/70"
+              >
+                {t('mail:viewHeadersShort')}
+              </button>
+            )}
+          </dd>
+        </>
+      ) : onViewHeaders && (!summary.localOnly || summary.bodyState === 'ready') ? (
+        <>
+          <dt className="sr-only">{t('mail:deliverySourceDetailLabel')}</dt>
+          <dd className="col-start-2 min-w-0">
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation()
+                onViewHeaders()
+              }}
+              className="cursor-pointer text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:underline focus-visible:underline focus-visible:outline-none dark:text-blue-400 dark:decoration-blue-400/70"
+            >
+              {t('mail:viewHeadersAction')}
+            </button>
+          </dd>
+        </>
+      ) : null}
     </>
   )
 }
