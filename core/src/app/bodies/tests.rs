@@ -778,6 +778,75 @@ async fn tiny_declared_remote_images_do_not_fetch_or_report_failures() {
 }
 
 #[tokio::test]
+async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure() {
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+    use crate::events::EventSink;
+
+    struct RecordingEvents(std::sync::Arc<std::sync::Mutex<Vec<DiagnosticEvent>>>);
+    impl EventSink for RecordingEvents {
+        fn emit(&self, _: &crate::events::CoreEvent) {}
+        fn diagnostics(&self) -> Option<DiagnosticSink> {
+            let recorded = std::sync::Arc::clone(&self.0);
+            Some(std::sync::Arc::new(move |event| {
+                recorded.lock().unwrap().push(event);
+            }))
+        }
+    }
+
+    let directory = TempDir::new().unwrap();
+    let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = "https://images.example.invalid/shared";
+    let raw = format!(
+        "Content-Type: text/html\r\n\r\n\
+         <img width=\"1\" height=\"1\" src=\"{url}\">\
+         <img width=\"610\" height=\"348\" src=\"{url}\">"
+    );
+    let (core, ids) = MailxCore::body_test_fixture_with_events(
+        directory.path(),
+        tokio::runtime::Handle::current(),
+        &[raw.as_bytes()],
+        std::sync::Arc::new(RecordingEvents(std::sync::Arc::clone(&recorded))),
+    )
+    .unwrap();
+    let binding = core.body_document(ids[0].clone()).await.unwrap().binding;
+    binding.remote_images.lock().unwrap().failures.insert(
+        url.to_owned(),
+        ImageFetchFailure {
+            code: ImageFetchError::UnsupportedType,
+            content_type: None,
+        },
+    );
+    // The tracking pixel keeps its slot but is never requested and never
+    // recorded, so the visible copy owns its own group.
+    let pixel = core
+        .body_remote_image_detailed(binding.clone(), 0)
+        .await
+        .unwrap();
+    assert_eq!(pixel.bytes, HIDDEN_REMOTE_PIXEL_PNG);
+    assert!(matches!(
+        core.body_remote_image_detailed(binding.clone(), 1).await,
+        Err(ImageFetchError::UnsupportedType)
+    ));
+    let status = core.body_image_status(binding.clone()).await.unwrap();
+    assert_eq!(status.len(), 1);
+    assert_eq!((status[0].index, status[0].group), (1, 1));
+    let events = recorded.lock().unwrap();
+    let failures: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(event, DiagnosticEvent::RemoteImageFailure { .. }))
+        .collect();
+    assert_eq!(failures.len(), 1);
+    assert!(matches!(
+        failures[0],
+        DiagnosticEvent::RemoteImageFailure {
+            code: ImageFetchError::UnsupportedType,
+            role: RemoteImageRole::Important,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
 async fn remote_cache_does_not_cross_account_source_or_route_revisions() {
     let raw = b"Content-Type: text/html\r\n\r\n<img src=\"https://127.0.0.1/pixel\">";
     let (_directory, core, ids, db) = fixture(&[raw]);

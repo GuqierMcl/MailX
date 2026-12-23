@@ -19,6 +19,15 @@ const ACTION_SLOT: &str = "data-mailx-action";
 const REMOTE_SLOT: &str = "data-mailx-remote";
 const DATA_SLOT: &str = "data-mailx-data";
 const BODY_MARK: &str = "data-mailx-body";
+/// Table elements whose legacy `background` attribute browsers still render.
+/// Inline elements are deliberately excluded: translation may clone or drop
+/// them, which would duplicate or skip a remote slot and shift every later
+/// image index.
+const LEGACY_BACKGROUND_TAGS: &[&str] = &["table", "thead", "tbody", "tfoot", "tr", "td", "th"];
+
+fn legacy_background_tag(tag: &str) -> bool {
+    LEGACY_BACKGROUND_TAGS.contains(&tag)
+}
 
 pub(crate) struct Sanitized {
     pub html: String,
@@ -197,11 +206,12 @@ fn bind(
             // with the same rule, so both sides agree on every index.
             let remote_attr = if element.name() == "img" {
                 element.attr(REMOTE_SLOT).is_some().then_some("src")
+            } else if legacy_background_tag(element.name())
+                && element.attr(BG_REMOTE_SLOT).is_some()
+            {
+                Some("background")
             } else {
-                element
-                    .attr(BG_REMOTE_SLOT)
-                    .is_some()
-                    .then_some("background")
+                None
             };
             let mut blocked_remote = None;
             if let Some(attr) = remote_attr {
@@ -616,8 +626,10 @@ pub fn remote_images(html: &str) -> Vec<String> {
 pub(super) fn remote_slot_url(element: &scraper::node::Element) -> Option<String> {
     let slot = if element.name() == "img" {
         REMOTE_SLOT
-    } else {
+    } else if legacy_background_tag(element.name()) {
         BG_REMOTE_SLOT
+    } else {
+        return None;
     };
     element.attr(slot).and_then(remote_url)
 }
@@ -1087,7 +1099,7 @@ pub(crate) fn sanitize(value: &str) -> Sanitized {
                         // ignore `background` on images, so those stay
                         // blocked-only.
                         if attr == "background"
-                            && tag != "img"
+                            && legacy_background_tag(&tag)
                             && blocked < MAX_REMOTE_IMAGES as u32
                             && let Some(url) = remote_url(&value)
                         {
@@ -1190,14 +1202,19 @@ pub(crate) fn sanitize(value: &str) -> Sanitized {
             BG_REL_SLOT,
             BG_CID_SLOT,
             BG_PART_SLOT,
-            BG_REMOTE_SLOT,
         ])
         .add_generic_attribute_prefixes(&["aria-"])
         .add_tag_attributes("font", &["color", "size", "face"])
         .add_tag_attributes("ol", &["type", "reversed"])
         .add_tag_attributes("ul", &["type"])
         .add_tag_attributes("li", &["type", "value"])
-        .add_tag_attributes("table", &["frame", "rules"])
+        .add_tag_attributes("table", &["frame", "rules", BG_REMOTE_SLOT])
+        .add_tag_attributes("thead", &[BG_REMOTE_SLOT])
+        .add_tag_attributes("tbody", &[BG_REMOTE_SLOT])
+        .add_tag_attributes("tfoot", &[BG_REMOTE_SLOT])
+        .add_tag_attributes("tr", &[BG_REMOTE_SLOT])
+        .add_tag_attributes("td", &[BG_REMOTE_SLOT])
+        .add_tag_attributes("th", &[BG_REMOTE_SLOT])
         .add_tag_attributes("hr", &["color", "noshade"])
         .add_tag_attributes("br", &["clear"])
         .add_tag_attributes("img", &[CID_SLOT, DATA_SLOT, REMOTE_SLOT])

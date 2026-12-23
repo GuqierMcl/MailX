@@ -999,16 +999,184 @@ fn cached_image_layout_matches_protocol_slots_and_classifies_visible_content() {
 }
 
 #[test]
-fn tiny_hidden_remote_images_are_marked_as_tracking_pixels() {
+fn tiny_declared_remote_images_are_tracking_pixels_regardless_of_visibility() {
     for markup in [
+        r#"<img src="https://example.com/pixel" width="1" height="1">"#,
         r#"<img src="https://example.com/pixel" width="1" height="1" style="display:none">"#,
         r#"<img src="https://example.com/pixel" width="0" height="0">"#,
+        r#"<img src="https://example.com/pixel" width="0" height="240">"#,
+        r#"<img src="https://example.com/pixel" width="1" height="1" style="width:1PX;height:1PX">"#,
+        r#"<img src="https://example.com/pixel" width="1">"#,
+        r#"<img src="https://example.com/pixel" height="1">"#,
+        r#"<img src="https://example.com/pixel" width="1" height="1" style="width:auto;height:auto">"#,
+        r#"<div style="display:none"><img src="https://example.com/pixel" width="1" height="240"></div>"#,
     ] {
-        let hidden_pixel = html::sanitize(markup).html;
-        let slots = remote_image_slots(&hidden_pixel);
-        assert_eq!(slots.len(), 1);
+        let slots = remote_image_slots(&html::sanitize(markup).html);
+        assert_eq!(slots.len(), 1, "{markup}");
         assert!(slots[0].hidden_tracking, "{markup}");
     }
+}
+
+#[test]
+fn thin_and_responsive_images_are_never_treated_as_tracking_pixels() {
+    for markup in [
+        r#"<img src="https://example.com/rule" width="600" height="1">"#,
+        r#"<img src="https://example.com/rule" width="600" height="2">"#,
+        r#"<img src="https://example.com/rule" width="100%" height="2">"#,
+        r#"<img src="https://example.com/bar" width="1" height="120">"#,
+        r#"<img src="https://example.com/bar" width="1" height="200">"#,
+        r#"<img src="https://example.com/banner" width="1" height="240" style="width:100%;height:240px">"#,
+        r#"<img src="https://example.com/banner" width="1" height="1" style="width:100%">"#,
+        r#"<img src="https://example.com/banner" width="1" height="240" style="width:20rem">"#,
+    ] {
+        let slots = remote_image_slots(&html::sanitize(markup).html);
+        assert_eq!(slots.len(), 1, "{markup}");
+        assert!(!slots[0].hidden_tracking, "{markup}");
+    }
+}
+
+#[test]
+fn legacy_background_slots_are_limited_to_table_elements() {
+    let rendered = rendered_html(concat!(
+        r#"<span background="https://cdn.example/inline.png">span</span>"#,
+        r#"<div background="https://cdn.example/div.png">block</div>"#,
+        r#"<img background="https://cdn.example/ignored.png" src="https://cdn.example/photo.png" width="300" height="200">"#,
+        r#"<table><tr><td background="https://cdn.example/cell.png">cell</td></tr></table>"#,
+        r#"<table><tr background="https://cdn.example/row.png"><td>row</td></tr></table>"#,
+        r#"<table background="https://cdn.example/hero.png"><tr><td>hero</td></tr></table>"#,
+    ));
+    let html = rendered.sanitized_html.unwrap();
+    // Every remote reference is counted, but only table elements and `<img src>`
+    // become slots: inline `background` would shift indices when a translation
+    // clones or drops the element.
+    assert_eq!(rendered.remote_images_blocked, 7);
+    assert_eq!(
+        remote_images(&html),
+        [
+            "https://cdn.example/photo.png",
+            "https://cdn.example/cell.png",
+            "https://cdn.example/row.png",
+            "https://cdn.example/hero.png",
+        ],
+        "{html}"
+    );
+    assert!(
+        !html.contains(r#"data-mailx-bg-remote="https://cdn.example/inline.png""#),
+        "{html}"
+    );
+    assert!(
+        !html.contains(r#"data-mailx-bg-remote="https://cdn.example/ignored.png""#),
+        "{html}"
+    );
+
+    let bound = bind_resources(&html, |binding| match binding {
+        ResourceBinding::Remote { index } => Some(format!(
+            "mailx-body://localhost/remote/owner/{index}?token=opaque"
+        )),
+        _ => None,
+    });
+    assert!(
+        bound.contains(r#"src="mailx-body://localhost/remote/owner/0?token=opaque""#),
+        "{bound}"
+    );
+    assert!(
+        bound.contains(r#"<td background="mailx-body://localhost/remote/owner/1?token=opaque""#),
+        "{bound}"
+    );
+    assert!(
+        bound.contains(r#"<tr background="mailx-body://localhost/remote/owner/2?token=opaque""#),
+        "{bound}"
+    );
+    assert!(
+        bound.contains(r#"<table background="mailx-body://localhost/remote/owner/3?token=opaque""#),
+        "{bound}"
+    );
+}
+
+#[test]
+fn forged_or_non_http_legacy_background_slots_never_become_remote_images() {
+    let rendered = rendered_html(concat!(
+        r#"<table data-mailx-bg-remote="https://evil.invalid/forged"></table>"#,
+        r#"<table><tr><td data-mailx-bg-remote="https://evil.invalid/forged-cell">x</td></tr></table>"#,
+        r#"<span data-mailx-bg-remote="https://evil.invalid/forged-inline">x</span>"#,
+        r#"<table background="javascript:alert(1)"></table>"#,
+        r#"<table background="data:image/png;base64,AAAA"></table>"#,
+        r#"<table background=" https://cdn.example/ok.png "></table>"#,
+    ));
+    let html = rendered.sanitized_html.unwrap();
+    assert_eq!(
+        remote_images(&html),
+        ["https://cdn.example/ok.png"],
+        "{html}"
+    );
+    assert!(!html.contains("evil.invalid"), "{html}");
+    assert!(!html.contains("javascript:"), "{html}");
+    assert!(!html.contains("data:image"), "{html}");
+    let blocked = bind_resources(&html, |_| None);
+    assert!(!blocked.contains("background="), "{blocked}");
+    assert!(!blocked.contains("data-mailx-"), "{blocked}");
+}
+
+#[test]
+fn remote_background_slots_stop_at_the_remote_image_limit() {
+    let mut body = String::from("<p>Promotional message with readable text.</p>");
+    for index in 0..40 {
+        body.push_str(&format!(
+            r#"<table background="https://cdn.example/bg-{index}.png"><tr><td><img src="https://cdn.example/img-{index}.png" width="600" height="200"></td></tr></table>"#
+        ));
+    }
+    let rendered = rendered_html(&body);
+    let html = rendered.sanitized_html.unwrap();
+    assert_eq!(rendered.remote_images_blocked, 80);
+    let urls = remote_images(&html);
+    assert_eq!(urls.len(), html::MAX_REMOTE_IMAGES);
+    let slots = remote_image_slots(&html);
+    assert_eq!(
+        slots
+            .iter()
+            .map(|slot| slot.url.as_str())
+            .collect::<Vec<_>>(),
+        urls
+    );
+    let bound = bind_resources(&html, |binding| match binding {
+        ResourceBinding::Remote { index } => Some(format!(
+            "mailx-body://localhost/remote/owner/{index}?token=opaque"
+        )),
+        _ => None,
+    });
+    let last = html::MAX_REMOTE_IMAGES - 1;
+    assert_eq!(
+        bound.matches("/remote/owner/").count(),
+        html::MAX_REMOTE_IMAGES,
+        "{bound}"
+    );
+    assert!(
+        bound.contains(&format!(
+            r#"src="mailx-body://localhost/remote/owner/{last}?token=opaque""#
+        )),
+        "{bound}"
+    );
+    assert!(
+        bound.contains(r#"background="mailx-body://localhost/remote/owner/30?token=opaque""#),
+        "{bound}"
+    );
+    assert!(
+        !bound.contains(&format!("/remote/owner/{}?", last + 1)),
+        "{bound}"
+    );
+}
+
+#[test]
+fn hidden_legacy_backgrounds_are_decorative_but_still_bind() {
+    let html = html::sanitize(
+        r#"<p>Promotional message with readable text.</p><table style="display:none" background="https://cdn.example/hidden.png"><tr><td>x</td></tr></table>"#,
+    )
+    .html;
+    let slots = remote_image_slots(&html);
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots[0].role, RemoteImageRole::Decorative);
+    assert!(!slots[0].hidden_tracking);
+    assert_eq!(remote_images(&html), ["https://cdn.example/hidden.png"]);
 }
 
 #[test]
