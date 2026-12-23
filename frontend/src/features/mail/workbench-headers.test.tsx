@@ -2,15 +2,16 @@ import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { describe, expect, it } from 'vitest'
-import type { AccountSyncState, EmailDetail, EmailPage, EmailSummary, FlagWriteBack, Folder } from '@/generated/accounts'
+import { describe, expect, it, vi } from 'vitest'
+import type { AccountSyncState, DraftSummary, EmailDetail, EmailPage, EmailSummary, FlagWriteBack, Folder, MailProfile, OutboxItem } from '@/generated/accounts'
 import { exampleAccount, exampleEwsAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { MailxClientError } from '@/lib/mailx-client'
-import { createQueryClient, identityKeys, mailKeys } from '@/lib/query-client'
+import { Toaster, toast } from '@/components/ui/toast'
+import { createQueryClient, composeKeys, identityKeys, mailKeys } from '@/lib/query-client'
 import { searchFor } from '@/test/search'
 import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
@@ -46,8 +47,12 @@ function page(items: EmailSummary[] = [], nextCursor: string | null = null, head
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((complete) => { resolve = complete })
-  return { promise, resolve }
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((complete, fail) => {
+    resolve = complete
+    reject = fail
+  })
+  return { promise, resolve, reject }
 }
 
 function setup(items: EmailSummary[] = []) {
@@ -748,30 +753,362 @@ describe('synced inbox headers', () => {
     expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBeUndefined()
   })
 
+  it.each(['folder tree', 'mail list'] as const)('shows loadMailFailed when the initial %s load fails', async (source) => {
+    const { client } = setup([email('never-seen')])
+    const failure = new MailxClientError({ code: 'storageUnavailable', message: 'db locked', field: null })
+    if (source === 'folder tree') client.listFolders.mockRejectedValue(failure)
+    else client.listEmails.mockRejectedValue(failure)
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+
+    const emptyTitle = await screen.findByText('无法加载邮件')
+    const empty = emptyTitle.closest('[data-slot="empty"]')
+    expect(empty).not.toBeNull()
+    expect(within(empty as HTMLElement).getByText('无法读写本地数据，请检查可用空间与访问权限。')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: '邮件列表' })).not.toBeInTheDocument()
+    expect(screen.queryByText('还没有邮箱账号')).not.toBeInTheDocument()
+    expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(0)
+    expect(client.reportUiFailure).not.toHaveBeenCalled()
+  })
+
+  it('shows loadMailFailed without leftover inbox rows when an uncached folder fails after placeholderData', async () => {
+    const inboxMsg = email('inbox-only', { isRead: true, bodyState: 'ready' })
+    const sentPending = deferred<EmailPage>()
+    const { client } = setup([inboxMsg])
+    const baseSettings = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...baseSettings,
+      settings: { ...baseSettings.settings, mail: { ...baseSettings.settings.mail, inboxView: 'simple' } },
+    })
+    client.listEmails.mockImplementation((query) => query.folderRole === 'sent'
+      ? sentPending.promise
+      : Promise.resolve(page([inboxMsg])))
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    await screen.findByRole('list', { name: '邮件列表' })
+
+    await userEvent.click(screen.getByRole('button', { name: '已发送' }))
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(list).toHaveAttribute('aria-busy', 'true'))
+    expect(within(list).getByText(inboxMsg.subject)).toBeInTheDocument()
+
+    await act(async () => sentPending.reject(new MailxClientError({ code: 'internal', message: 'sent read error', field: null })))
+    const emptyTitle = await screen.findByText('无法加载邮件')
+    const empty = emptyTitle.closest('[data-slot="empty"]')
+    expect(empty).not.toBeNull()
+    expect(within(empty as HTMLElement).getByText('操作未完成，请重试。')).toBeInTheDocument()
+    expect(screen.queryByText(inboxMsg.subject)).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: '邮件列表' })).not.toBeInTheDocument()
+    expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(0)
+    expect(client.reportUiFailure).not.toHaveBeenCalled()
+  })
+
   it.each(['folder tree', 'mail list'] as const)('keeps loaded inbox rows when the background %s refresh fails', async (source) => {
     const unread = email('auto-read', { bodyState: 'ready' })
     const other = email('already-read', { isRead: true, bodyState: 'ready' })
     const { client } = setup([unread, other])
     const cache = createQueryClient()
+    const toastSpy = vi.spyOn(toast, 'error')
+    try {
+      render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}<Toaster /></QueryClientProvider>)
+      const list = await screen.findByRole('list', { name: '邮件列表' })
+      const [listQuery] = cache.getQueryCache().findAll({ queryKey: mailKeys.emailLists(), type: 'active' })
+      const failure = new MailxClientError({ code: 'internal', message: 'Temporary refresh error', field: null })
+      if (source === 'folder tree') client.listFolders.mockRejectedValue(failure)
+      else client.listEmails.mockRejectedValue(failure)
+      client.setFlag.mockImplementation(async () => {
+        client.onMailStateChanged.mock.calls[0][0]({
+          accountIds: [account.id], emailIds: [unread.id], source: 'user', kind: 'flags', changedCount: 1, undoToken: null,
+        })
+        return 'queued'
+      })
+
+      await userEvent.click(screen.getByText(unread.subject))
+      const failedKey = source === 'folder tree' ? mailKeys.tree() : listQuery.queryKey
+      await waitFor(() => expect(cache.getQueryState(failedKey)?.status).toBe('error'))
+      expect(screen.getByRole('list', { name: '邮件列表' })).toBe(list)
+      expect(within(list).getByText(other.subject)).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: unread.subject })).toBeInTheDocument()
+      expect(document.querySelector('[data-slot="empty"]')).toBeNull()
+
+      await waitFor(() => expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(1))
+      const errorToast = () => document.querySelector<HTMLElement>('[data-slot="toast"]')!
+      expect(errorToast()).toHaveTextContent('无法加载邮件')
+      expect(errorToast()).toHaveTextContent('操作未完成，请重试。')
+      expect(within(errorToast()).getByRole('button', { name: '重试', hidden: true })).toBeInTheDocument()
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+      expect(client.reportUiFailure).toHaveBeenCalledTimes(1)
+      expect(client.reportUiFailure).toHaveBeenCalledWith('app')
+
+      // Unrelated re-render (opening an already-read message) must not repeat the toast or diagnostic log.
+      await userEvent.click(within(list).getByText(other.subject))
+      await screen.findByRole('heading', { name: other.subject })
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+      expect(client.reportUiFailure).toHaveBeenCalledTimes(1)
+
+      // Retrying while still failing replaces the toast and logs the new error occurrence once.
+      const callsBeforeRetry = source === 'folder tree' ? client.listFolders.mock.calls.length : client.listEmails.mock.calls.length
+      await userEvent.click(within(errorToast()).getByRole('button', { name: '重试', hidden: true }))
+      await waitFor(() => {
+        const callsNow = source === 'folder tree' ? client.listFolders.mock.calls.length : client.listEmails.mock.calls.length
+        expect(callsNow).toBeGreaterThan(callsBeforeRetry)
+        expect(client.reportUiFailure).toHaveBeenCalledTimes(2)
+      })
+      await waitFor(() => expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(1))
+      expect(toastSpy).toHaveBeenCalledTimes(2)
+
+      // Once the backend recovers, retrying closes the toast and keeps loaded rows visible.
+      if (source === 'folder tree') client.listFolders.mockResolvedValue([inbox, { ...inbox, id: 'sent', name: 'Sent', role: 'sent' }])
+      else client.listEmails.mockResolvedValue(page([{ ...unread, isRead: true }, other]))
+      await userEvent.click(within(errorToast()).getByRole('button', { name: '重试', hidden: true }))
+      await waitFor(() => expect(cache.getQueryState(failedKey)?.status).toBe('success'))
+      await waitFor(() => expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(0))
+      expect(screen.getByRole('list', { name: '邮件列表' })).toBe(list)
+      expect(within(list).getByText(other.subject)).toBeInTheDocument()
+    } finally {
+      toastSpy.mockRestore()
+    }
+  })
+
+  it.each(['drafts', 'outbox'] as const)('keeps loaded %s rows on background refresh failure and shows a deduplicated retry toast', async (kind) => {
+    const { client } = setup()
+    const cache = createQueryClient()
+    const draftItem: DraftSummary = {
+      id: 'draft-1', accountId: account.id, senderAddress: null, kind: 'new', sourceEmailId: null,
+      to: [{ name: 'Alice', address: 'alice@example.com' }], subject: '保留草稿', preview: '草稿内容',
+      revision: 1, origin: 'user', updatedAt: '2026-12-01T08:00:00Z',
+    }
+    const outboxItem: OutboxItem = {
+      id: 'outbox-1', draftId: 'draft-1', accountId: account.id, senderEmailAddress: account.emailAddress,
+      messageId: '<msg-1@example.com>', subject: '保留待发', recipients: ['bob@example.com'], recipientCount: 1,
+      state: 'failed', notBefore: '2026-12-01T08:00:00Z', scheduledAt: null, dataStartedAt: null,
+      attempts: 1, nextAttemptAt: null, firstQueuedAt: '2026-12-01T08:00:00Z', error: null, acceptedAt: null,
+      serverReply: null, serverCopyMessageId: null, copyStatus: 'notNeeded', copyError: null,
+      resolution: null, supersededBy: null, createdAt: '2026-12-01T08:00:00Z', updatedAt: '2026-12-01T08:00:00Z',
+    }
+    if (kind === 'drafts') client.listDrafts.mockResolvedValue([draftItem])
+    else client.listOutbox.mockResolvedValue([outboxItem])
+    const toastSpy = vi.spyOn(toast, 'error')
+    try {
+      render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}<Toaster /></QueryClientProvider>)
+      await screen.findByText('这里还没有邮件')
+      await userEvent.click(await screen.findByRole('button', { name: kind === 'drafts' ? '草稿' : '发件箱' }))
+      const rowSubject = kind === 'drafts' ? draftItem.subject : outboxItem.subject
+      const listName = kind === 'drafts' ? '草稿列表' : '发件箱列表'
+      const list = await screen.findByRole('list', { name: listName })
+      expect(within(list).getByText(rowSubject)).toBeInTheDocument()
+
+      const failure = new MailxClientError({ code: 'internal', message: 'Temporary compose error', field: null })
+      const key = kind === 'drafts' ? composeKeys.drafts() : composeKeys.outbox()
+      if (kind === 'drafts') client.listDrafts.mockRejectedValue(failure)
+      else client.listOutbox.mockRejectedValue(failure)
+      await act(async () => { await cache.invalidateQueries({ queryKey: key }) })
+      await waitFor(() => expect(cache.getQueryState(key)?.status).toBe('error'))
+
+      expect(screen.getByRole('list', { name: listName })).toBe(list)
+      expect(within(list).getByText(rowSubject)).toBeInTheDocument()
+      expect(list.closest('[data-slot="workbench-list"]')?.querySelector('[data-slot="empty"]')).toBeNull()
+      await waitFor(() => expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(1))
+      const errorToast = () => document.querySelector<HTMLElement>('[data-slot="toast"]')!
+      expect(errorToast()).toHaveTextContent(kind === 'drafts' ? '无法加载草稿' : '无法加载发件箱')
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+      expect(client.reportUiFailure).toHaveBeenCalledTimes(1)
+      expect(client.reportUiFailure).toHaveBeenCalledWith('app')
+
+      // Selecting the row triggers a re-render without repeating the toast.
+      await userEvent.click(within(list).getByText(rowSubject))
+      expect(toastSpy).toHaveBeenCalledTimes(1)
+      expect(client.reportUiFailure).toHaveBeenCalledTimes(1)
+
+      if (kind === 'drafts') client.listDrafts.mockResolvedValue([draftItem])
+      else client.listOutbox.mockResolvedValue([outboxItem])
+      await userEvent.click(within(errorToast()).getByRole('button', { name: '重试', hidden: true }))
+      await waitFor(() => expect(cache.getQueryState(key)?.status).toBe('success'))
+      await waitFor(() => expect(document.querySelectorAll('[data-slot="toast"]')).toHaveLength(0))
+      expect(within(screen.getByRole('list', { name: listName })).getByText(rowSubject)).toBeInTheDocument()
+    } finally {
+      toastSpy.mockRestore()
+    }
+  })
+
+  it.each(['folder', 'account', 'profile'] as const)('clears the unread list cache when leaving via %s switch', async (exit) => {
+    const second = exampleAccount({ id: 'account-2', displayName: '备用邮箱', emailAddress: 'second@example.com' })
+    const secondInbox: Folder = { ...inbox, id: 'inbox-2', accountId: second.id, unreadCount: 1, totalCount: 1 }
+    const unread = email('leave-unread', { bodyState: 'ready' })
+    const other = email('leave-other', { bodyState: 'ready' })
+    const workProfile: MailProfile = { id: 'work', name: 'Work', color: '#1d4ed8', accountIds: [account.id], defaultSenderAccountId: account.id }
+    const homeProfile: MailProfile = { id: 'home', name: 'Home', color: '#0d9488', accountIds: [second.id], defaultSenderAccountId: second.id }
+    const client = testClient([account, second])
+    const allFolders: Folder[] = [{ ...inbox, unreadCount: 2, totalCount: 2 }, { ...inbox, id: 'sent', name: 'Sent', role: 'sent' }, secondInbox]
+    client.listFolders.mockImplementation(async (accountId) => allFolders.filter((folder) => folder.accountId === accountId))
+    client.listSyncStates.mockResolvedValue([
+      exampleSyncState({ folders: [exampleFolderSyncState('inbox'), exampleFolderSyncState('sent')] }),
+      exampleSyncState({ accountId: second.id, folders: [exampleFolderSyncState(secondInbox.id)] }),
+    ])
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.folderId === secondInbox.id || (query.accountIds?.includes(second.id) && !query.accountIds.includes(account.id))) {
+        return page([email('second-msg', { accountId: second.id, folderId: secondInbox.id })])
+      }
+      if (query.folderRole === 'sent') return page([])
+      return page([unread, other])
+    })
+    client.getEmail.mockImplementation(async (id) => detail(id === other.id ? other : unread))
+    if (exit === 'profile') {
+      await client.updateSettings({ profiles: { profiles: [workProfile, homeProfile], activeProfileId: workProfile.id } })
+    }
+    const cache = createQueryClient()
     render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
-    const list = await screen.findByRole('list', { name: '邮件列表' })
-    const [listQuery] = cache.getQueryCache().findAll({ queryKey: mailKeys.emailLists(), type: 'active' })
-    const failure = new MailxClientError({ code: 'internal', message: 'Temporary refresh error', field: null })
-    if (source === 'folder tree') client.listFolders.mockRejectedValue(failure)
-    else client.listEmails.mockRejectedValue(failure)
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    const list = screen.getByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(list).not.toHaveAttribute('aria-busy'))
+    const [unreadQuery] = cache.getQueryCache().findAll({ queryKey: mailKeys.emailLists(), type: 'active' })
+
+    await userEvent.click(within(list).getByText(unread.subject))
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith(unread.id, 'read', true))
+    expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBe(unreadQuery)
+
+    if (exit === 'folder') {
+      await userEvent.click(screen.getByRole('button', { name: '已发送' }))
+      await screen.findByRole('heading', { name: '已发送' })
+    } else if (exit === 'account') {
+      await expandAccount(second.displayName)
+      const secondTree = within(screen.getByRole('button', { name: second.displayName }).closest('li')!)
+      await userEvent.click(secondTree.getByRole('button', { name: '收件箱' }))
+      await screen.findByText('邮件 second-msg')
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '切换邮箱分组，当前为Work' }))
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Home' }))
+      await screen.findByRole('button', { name: '切换邮箱分组，当前为Home' })
+    }
+    await waitFor(() => expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBeUndefined())
+  })
+
+  it('ignores an in-flight unread refresh that resolves after leaving the unread view', async () => {
+    const unread = email('auto-read', { bodyState: 'ready' })
+    const other = email('still-unread', { bodyState: 'ready' })
+    const { client } = setup([unread, other])
+    const cache = createQueryClient()
+    let confirmWriteBack: (written: FlagWriteBack) => void = () => undefined
+    client.onFlagWriteBack.mockImplementation((listener) => { confirmWriteBack = listener; return () => undefined })
+    const staleRefresh = deferred<EmailPage>()
+    client.listEmails.mockImplementation((query) => {
+      if (query.unread) return Promise.resolve(page([other]))
+      return Promise.resolve(page([unread, other]))
+    })
+
+    render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    const list = screen.getByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(list).not.toHaveAttribute('aria-busy'))
+
+    // Case 1: leave to Sent while refresh is in flight; resolving later must not recreate the cache entry.
+    client.listEmails.mockImplementation((query) => {
+      if (query.unread && query.keepIds?.length) return staleRefresh.promise
+      if (query.folderRole === 'sent') return Promise.resolve(page([]))
+      return Promise.resolve(page([unread, other]))
+    })
+    const [unreadQuery] = cache.getQueryCache().findAll({ queryKey: mailKeys.emailLists(), type: 'active' })
+    await userEvent.click(within(list).getByText(other.subject))
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith(other.id, 'read', true))
+    act(() => confirmWriteBack({ accountId: account.id, sent: 1, localOnlyStars: 0 }))
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ unread: true, keepIds: [other.id] })))
+
+    await userEvent.click(screen.getByRole('button', { name: '已发送' }))
+    await screen.findByRole('heading', { name: '已发送' })
+    expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBeUndefined()
+    await act(async () => staleRefresh.resolve(page([{ ...other, isRead: true }])))
+    expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBeUndefined()
+
+    // Case 2: re-enter Unread before an in-flight refresh settles; the stale payload must not overwrite fresh results.
+    const lateRefresh = deferred<EmailPage>()
+    client.listEmails.mockImplementation((query) => {
+      if (query.unread && query.keepIds?.length) return lateRefresh.promise
+      if (query.folderRole === 'sent') return Promise.resolve(page([]))
+      if (query.unread) return Promise.resolve(page([unread, other]))
+      return Promise.resolve(page([unread, other]))
+    })
+    await userEvent.click(screen.getByRole('button', { name: '收件箱' }))
+    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    const freshUnreadList = await screen.findByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(freshUnreadList).not.toHaveAttribute('aria-busy'))
+    await userEvent.click(within(freshUnreadList).getByText(unread.subject))
+    await waitFor(() => expect(client.setFlag).toHaveBeenLastCalledWith(unread.id, 'read', true))
+    act(() => confirmWriteBack({ accountId: account.id, sent: 1, localOnlyStars: 0 }))
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ unread: true, keepIds: [unread.id] })))
+
+    await userEvent.click(screen.getByRole('button', { name: '已发送' }))
+    await screen.findByRole('heading', { name: '已发送' })
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.folderRole === 'sent') return page([])
+      if (query.unread) return page([other])
+      return page([unread, other])
+    })
+    await userEvent.click(screen.getByRole('button', { name: '收件箱' }))
+    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    const reenteredList = await screen.findByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(reenteredList).not.toHaveAttribute('aria-busy'))
+    expect(within(reenteredList).getByText(other.subject)).toBeInTheDocument()
+    expect(within(reenteredList).queryByText(unread.subject)).not.toBeInTheDocument()
+
+    await act(async () => lateRefresh.resolve(page([{ ...unread, isRead: true }, other])))
+    expect(within(reenteredList).getByText(other.subject)).toBeInTheDocument()
+    expect(within(reenteredList).queryByText(unread.subject)).not.toBeInTheDocument()
+  })
+
+  it('keeps all loaded pages in the unread list after auto-mark-as-read', async () => {
+    const u1 = email('u1', { bodyState: 'ready' })
+    const u2 = email('u2', { bodyState: 'ready' })
+    const u3 = email('u3', { bodyState: 'ready' })
+    const u4 = email('u4', { bodyState: 'ready' })
+    const { client } = setup([u1, u2, u3, u4])
+    const folder = { ...inbox, unreadCount: 4, totalCount: 4 }
+    let read = false
+    let confirmWriteBack: (written: FlagWriteBack) => void = () => undefined
+    client.onFlagWriteBack.mockImplementation((listener) => { confirmWriteBack = listener; return () => undefined })
+    client.listFolders.mockResolvedValue([folder])
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.unread) {
+        if (query.cursor === 'page-2') return page([{ ...u3, isRead: read }, u4])
+        return page([u1, u2], 'page-2')
+      }
+      return page([u1, u2, u3, u4])
+    })
     client.setFlag.mockImplementation(async () => {
+      read = true
+      client.listFolders.mockResolvedValue([{ ...folder, unreadCount: 3 }])
       client.onMailStateChanged.mock.calls[0][0]({
-        accountIds: [account.id], emailIds: [unread.id], source: 'user', kind: 'flags', changedCount: 1, undoToken: null,
+        accountIds: [account.id], emailIds: [u3.id], source: 'user', kind: 'flags', changedCount: 1, undoToken: null,
       })
       return 'queued'
     })
+    const cache = createQueryClient()
+    render(<QueryClientProvider client={cache}>{withTitleBar(<Workbench client={client} />)}</QueryClientProvider>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('tab', { name: '未读' }))
+    const list = screen.getByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(4))
+    const [unreadQuery] = cache.getQueryCache().findAll({ queryKey: mailKeys.emailLists(), type: 'active' })
 
-    await userEvent.click(screen.getByText(unread.subject))
-    const failedKey = source === 'folder tree' ? mailKeys.tree() : listQuery.queryKey
-    await waitFor(() => expect(cache.getQueryState(failedKey)?.status).toBe('error'))
-    expect(screen.getByRole('list', { name: '邮件列表' })).toBe(list)
-    expect(within(list).getByText(other.subject)).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: unread.subject })).toBeInTheDocument()
+    client.listEmails.mockClear()
+    await userEvent.click(within(list).getByText(u3.subject))
+    await waitFor(() => expect(cache.getQueryData<{ folders: Folder[] }>(mailKeys.tree())?.folders[0].unreadCount).toBe(3))
+    act(() => confirmWriteBack({ accountId: account.id, sent: 1, localOnlyStars: 0 }))
+
+    await waitFor(() => {
+      const cursors = client.listEmails.mock.calls
+        .filter(([query]) => query.unread && query.keepIds?.includes(u3.id))
+        .map(([query]) => query.cursor)
+      expect(cursors.slice(0, 2)).toEqual([null, 'page-2'])
+    })
+    expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBe(unreadQuery)
+    expect(within(list).getAllByRole('listitem')).toHaveLength(4)
+    const u3Row = within(list).getAllByRole('listitem')[2]
+    expect(u3Row).toHaveAttribute('aria-current', 'true')
+    expect(within(u3Row).queryByLabelText('未读')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: u3.subject })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('tab', { name: '全部' }))
+    expect(cache.getQueryCache().get(unreadQuery.queryHash)).toBeUndefined()
   })
 
   it('waits for settings and keeps an opened unread message unread when auto-mark-as-read is off', async () => {

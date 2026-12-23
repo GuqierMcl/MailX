@@ -165,7 +165,60 @@ const MAX_KEPT = 500
 /** Where the window starts unless the settings say the Now page; see `startupApplied`. */
 const INITIAL_MAILBOX: Mailbox = { kind: 'unified', role: 'inbox' }
 const NO_IDS: string[] = []
+const NO_FOLDERS: Folder[] = []
 const NO_PROFILES: MailProfile[] = []
+
+function useRefetchErrorNotice(
+  client: MailxClient,
+  active: boolean,
+  query: {
+    isRefetchError: boolean
+    error: unknown
+    errorUpdatedAt: number
+    errorUpdateCount: number
+    refetch: () => Promise<unknown>
+  },
+  titleKey: 'composer:list.draftsFailed' | 'composer:list.outboxFailed',
+) {
+  const { isRefetchError, error, errorUpdatedAt, errorUpdateCount, refetch } = query
+  const token = active && isRefetchError ? `${errorUpdatedAt}:${errorUpdateCount}` : null
+  const reportedToken = useRef<string | null>(null)
+  const toastId = useRef<string | null>(null)
+  const retryRef = useRef<() => void>(() => undefined)
+
+  useEffect(() => {
+    retryRef.current = () => { void refetch() }
+  }, [refetch])
+
+  const notify = useEffectEvent(() => {
+    reportFailureTo(client)('app')
+    if (toastId.current) toast.close(toastId.current)
+    toastId.current = toast.error(t(titleKey), {
+      description: errorText(error),
+      action: { label: t('mail:retry'), onClick: () => retryRef.current() },
+    })
+  })
+
+  useEffect(() => {
+    if (!token) {
+      if (toastId.current) {
+        toast.close(toastId.current)
+        toastId.current = null
+      }
+      return
+    }
+    if (reportedToken.current === token) return
+    reportedToken.current = token
+    notify()
+  }, [token])
+
+  useEffect(() => () => {
+    if (toastId.current) {
+      toast.close(toastId.current)
+      toastId.current = null
+    }
+  }, [])
+}
 /** Mail in these folders never shows up under a contact. */
 const CONTACT_EXCLUDED_ROLES: FolderRole[] = ['junk', 'trash']
 
@@ -570,10 +623,12 @@ export function Workbench({ client }: { client: MailxClient }) {
   useEffect(() => () => clearTimeout(treeReloadTimer.current), [])
 
   const listedRevisions = useRef(new Map<string, string>())
+  const reportedListRefetch = useRef(new Map<string, string>())
   useEffect(() => client.onAccountRemoved((report) => {
     removedAccounts.current.add(report.accountId)
     navigationHistory.pruneAccount(report.accountId)
     listedRevisions.current.clear()
+    reportedListRefetch.current.clear()
     clearTimeout(treeReloadTimer.current)
     const nextSync = { ...syncSnapshots.current }
     delete nextSync[report.accountId]
@@ -669,13 +724,17 @@ export function Workbench({ client }: { client: MailxClient }) {
   const selectedAccountId = mailboxAccountId(activeMailbox)
   // Derive visibility, refresh targets and query scope from the same eligible folders.
   const serverFolders = useMemo(() => {
-    if (!archivedView) return []
+    if (!archivedView) return NO_FOLDERS
     const remoteIds = profileAccounts.filter((account) => account.authentication.kind !== 'local').map(({ id }) => id)
     const allowed = new Set(narrowAccountIds(remoteIds, selectedAccountId))
-    return profileFolders.filter((folder) => allowed.has(folder.accountId) && folder.origin === 'remote'
+    const eligible = profileFolders.filter((folder) => allowed.has(folder.accountId) && folder.origin === 'remote'
       && folder.selectable && folder.role === 'archive')
+    return eligible.length > 0 ? eligible : NO_FOLDERS
   }, [archivedView, profileAccounts, profileFolders, selectedAccountId])
-  const serverAccountIds = useMemo(() => [...new Set(serverFolders.map((folder) => folder.accountId))].sort(), [serverFolders])
+  const serverAccountIds = useMemo(
+    () => (serverFolders.length === 0 ? NO_IDS : [...new Set(serverFolders.map((folder) => folder.accountId))].sort()),
+    [serverFolders],
+  )
   const serverArchive = activeMailbox.kind === 'archived' && activeMailbox.source === 'server'
   if (serverArchive && tree.isSuccess && serverFolders.length === 0) {
     setMailbox({ kind: 'archived', accountId: activeMailbox.accountId })
@@ -898,12 +957,16 @@ export function Workbench({ client }: { client: MailxClient }) {
   const hasKept = keptIds.length > 0
   useEffect(() => {
     if (!hasKept) return
-    // Discard the kept rows when leaving the view. Folder count updates can
-    // rebuild the query key array without changing the active query's hash.
-    return () => queryClient.removeQueries({
-      queryKey: mailKeys.emailLists(),
-      predicate: (query) => query.queryHash === viewKey,
-    })
+    // Discard the kept rows (and any in-flight refresh carrying them) when leaving the view.
+    // Folder count updates can rebuild the query key array without changing the active query's hash.
+    return () => {
+      const target = {
+        queryKey: mailKeys.emailLists(),
+        predicate: (query: { queryHash: string }) => query.queryHash === viewKey,
+      }
+      void queryClient.cancelQueries(target, { silent: true })
+      queryClient.removeQueries(target)
+    }
   }, [hasKept, viewKey, queryClient])
   const selectQuery = useMemo(() => (keptIds.length > 0 ? { ...listQuery, keepIds: keptIds } : listQuery), [listQuery, keptIds])
 
@@ -943,6 +1006,56 @@ export function Workbench({ client }: { client: MailxClient }) {
       void queryClient.invalidateQueries({ queryKey: listKey, exact: true })
     }
   }, [queryClient, listKey, viewKey, scopeRevision, mailView, treeLoading])
+
+  // Background refresh failures keep already-loaded rows visible; report each
+  // distinct error occurrence once with a non-blocking retry toast and log.
+  const treeRefetchToken = tree.isRefetchError ? `${tree.errorUpdatedAt}:${tree.errorUpdateCount}` : null
+  const listRefetchActive = mailView && list.isRefetchError && !list.isFetchNextPageError && !list.isFetchPreviousPageError
+  const listRefetchToken = listRefetchActive ? `${list.errorUpdatedAt}:${list.errorUpdateCount}` : null
+  const mailRefetchToastId = useRef<string | null>(null)
+  const reportedTreeRefetch = useRef<string | null>(null)
+  const retryMailRefetchRef = useRef<() => void>(() => undefined)
+  const treeRefetch = tree.refetch
+  const listRefetch = list.refetch
+  const treeIsRefetchError = tree.isRefetchError
+  useEffect(() => {
+    retryMailRefetchRef.current = () => {
+      if (treeIsRefetchError) void treeRefetch()
+      if (listRefetchActive) void listRefetch()
+    }
+  }, [treeIsRefetchError, listRefetchActive, treeRefetch, listRefetch])
+  const notifyMailRefetchError = useEffectEvent((preferList: boolean) => {
+    reportFailureTo(client)('app')
+    if (mailRefetchToastId.current) toast.close(mailRefetchToastId.current)
+    const cause = preferList ? list.error : tree.error
+    mailRefetchToastId.current = toast.error(t('mail:loadMailFailed'), {
+      description: errorText(cause),
+      action: { label: t('mail:retry'), onClick: () => retryMailRefetchRef.current() },
+    })
+  })
+  useEffect(() => {
+    if (!treeRefetchToken && !listRefetchToken) {
+      if (mailRefetchToastId.current) {
+        toast.close(mailRefetchToastId.current)
+        mailRefetchToastId.current = null
+      }
+      return
+    }
+    const treeIsNew = Boolean(treeRefetchToken && reportedTreeRefetch.current !== treeRefetchToken)
+    const listIsNew = Boolean(listRefetchToken && reportedListRefetch.current.get(viewKey) !== listRefetchToken)
+    if (!treeIsNew && !listIsNew) return
+    if (treeIsNew && treeRefetchToken) reportedTreeRefetch.current = treeRefetchToken
+    if (listIsNew && listRefetchToken) reportedListRefetch.current.set(viewKey, listRefetchToken)
+    notifyMailRefetchError(listIsNew)
+  }, [treeRefetchToken, listRefetchToken, viewKey])
+  useEffect(() => () => {
+    if (mailRefetchToastId.current) {
+      toast.close(mailRefetchToastId.current)
+      mailRefetchToastId.current = null
+    }
+  }, [])
+  useRefetchErrorNotice(client, activeMailbox.kind === 'drafts', drafts, 'composer:list.draftsFailed')
+  useRefetchErrorNotice(client, activeMailbox.kind === 'outbox', outbox, 'composer:list.outboxFailed')
 
   const pages = list.data?.pages
   const emails = useMemo(
@@ -3172,7 +3285,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 selection={draftSelection}
                 drafts={listedDrafts}
                 loading={drafts.isPending}
-                error={drafts.isError ? errorText(drafts.error) : null}
+                error={drafts.isLoadingError ? errorText(drafts.error) : null}
                 accounts={!selectedAccountId && profileAccounts.length > 1 ? profileAccounts : null}
                 scopeAccount={headerScopeAccount}
                 scopeName={headerScopeName}
@@ -3188,7 +3301,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 selection={outboxSelection}
                 items={listedOutbox}
                 loading={outbox.isPending}
-                error={outbox.isError ? errorText(outbox.error) : null}
+                error={outbox.isLoadingError ? errorText(outbox.error) : null}
                 accounts={!selectedAccountId && profileAccounts.length > 1 ? profileAccounts : null}
                 scopeAccount={headerScopeAccount}
                 scopeName={headerScopeName}
@@ -3352,7 +3465,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onOpenTagPicker={(email) => setTagPickerIds([email.id])}
               emails={emails}
               accounts={showAccountBadges ? accounts : null}
-              loading={treeLoading || list.isPending}
+              loading={treeLoading || (!listLoadError && list.isPending)}
               syncStatus={folderSyncStatus(scopedFolders, currentSyncStates, pages?.at(-1)?.coverage.windowCapped ?? false)}
               localFolderRole={localFolderRole}
               emptyProfile={(globalSearchActive ? profileAccountIds : workspaceAccountIds)?.length === 0}
