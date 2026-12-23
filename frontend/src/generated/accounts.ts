@@ -1319,6 +1319,24 @@ trustedImageDomains?: Array<string>, };
 
 export type ReadingMode = "split" | "single";
 
+export type SidebarSettings = {
+/**
+ * Item ids fixed in the non-scrolling top header (below Compose).
+ */
+header: Array<string>,
+/**
+ * Item ids in the primary scrolling list.
+ */
+main: Array<string>,
+/**
+ * Item ids tucked inside the collapsible "More" section.
+ */
+more: Array<string>,
+/**
+ * Item ids hidden from the sidebar and folded rail.
+ */
+hidden: Array<string>, };
+
 export type LayoutSettings = {
 /**
  * Width of the navigation sidebar, `220..=420`.
@@ -1359,9 +1377,13 @@ contextInspectorOpen: boolean,
 /**
  * Display order only; unknown account ids are ignored by the UI.
  */
-accountOrder: Array<string>, };
+accountOrder: Array<string>,
+/**
+ * User placement and ordering of top-level sidebar views.
+ */
+sidebar: SidebarSettings, };
 
-export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, contactsListWidth?: number, contextInspectorOpen?: boolean, accountOrder?: Array<string>, };
+export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, contactsListWidth?: number, contextInspectorOpen?: boolean, accountOrder?: Array<string>, sidebar?: SidebarSettings, };
 
 export type AttachmentDisplay = "full" | "compact" | "hover";
 

@@ -204,6 +204,7 @@ fn main() {
         RemoteImageStatus,
         SecuritySettings,
         ReadingMode,
+        SidebarSettings,
         LayoutSettings,
         LayoutSettingsPatch,
         AttachmentDisplay,
