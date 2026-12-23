@@ -49,6 +49,39 @@ describe('settings dialog navigation', () => {
 })
 
 describe('MCP settings page', () => {
+  it('leaves preview off on cancel and does not enable mailbox MCP on errors', async () => {
+    const status = vi.fn(async (enabled?: boolean): Promise<McpStatus> => {
+      if (enabled) throw new Error('preview start failed')
+      return { state: 'off' }
+    })
+    const client = Object.assign(testClient(), { mcpPreviewStatus: status, getMcpPreviewConfig: vi.fn() })
+    renderMcp(client)
+    const control = await screen.findByRole('switch', { name: '本次运行允许助手预览' })
+    await waitFor(() => expect(control).toBeEnabled())
+    await userEvent.click(control)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '取消' }))
+    expect(status).not.toHaveBeenCalledWith(true)
+    expect(control).not.toBeChecked()
+    await userEvent.click(control)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '开启' }))
+    await waitFor(() => expect(status).toHaveBeenCalledWith(true))
+    await waitFor(() => expect(control).toBeEnabled())
+    expect(control).not.toBeChecked()
+    expect(client.setMcpEnabled).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '复制助手专用配置' })).not.toBeInTheDocument()
+  })
+
+  it('refetches labels immediately on remount even with a cached off state', async () => {
+    const status = vi.fn<() => Promise<McpStatus>>()
+      .mockResolvedValueOnce({ state: 'off' })
+      .mockResolvedValue({ state: 'running', clients: [{ label: 'Preview tester' }] })
+    const { dialog } = renderMcp(Object.assign(testClient(), { mcpPreviewStatus: status, getMcpPreviewConfig: vi.fn() }))
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(1))
+    await userEvent.click(within(dialog).getByRole('button', { name: '通用' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'MCP' }))
+    expect(await screen.findByText('Preview tester')).toBeInTheDocument()
+  })
+
   it('enables previews only after confirmation and copies the separate endpoint', async () => {
     let on = false
     const status = vi.fn(async (enabled?: boolean): Promise<McpStatus> => {

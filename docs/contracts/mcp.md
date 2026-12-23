@@ -19,6 +19,9 @@ MCP 服务实现驻留在核心所在进程：桌面版由桌面核心托管，�
 - 沿用本机 bridge 和握手，使用独立端点、令牌及 `--discovery <data>/assistant-preview/mcp-discovery.json`。客户端应校验 `serverInfo.name = mailx-assistant` 和唯一工具 `mailx_assistant_preview`。禁止回退到默认邮箱端点。
 - 输入示例为 `{"task":"reply","text":"Could you confirm availability?"}`。只接受 `summary` 或 `reply` 与非空文本（至多 20,000 个字符），拒绝多余参数。成功时 `structuredContent` 仅含 `text`。结果视为不可信文本，不代表已保存或发送。
 - 每次重新检查助手开关和对话模型授权。只提交固定任务指令及调用方文字，不加载邮箱、个人指令或历史，不提供工具。拒绝推理之外无正文、工具调用、截断、输出超过 32 KiB 等结果。每次请求最多要求 2,048 个输出 token，限时 90 秒，所有客户端共享一个并发名额。
+- 保留对话模型绑定，预览请求单独移除思考配置，不向 Anthropic 追加思考预算。正文按 Unicode 标量计数，转义后封装在 `<email>` 中。上限约束客户端请求，不能保证第三方服务商一定遵循或停止计费。
+- 客户端取消、断连、关闭预览或超时时，丢弃本机请求并释放并发名额。业务错误仅在错误文本中返回 JSON `{"code":"assistantBusy","message":"…"}`，不附带输出字段。沿用核心稳定错误码，包括 `assistantDisabled`、`assistantBusy`、`aiRateLimited`、`aiQuotaExceeded`、`aiProxy`、`aiNetwork`、`aiTimeout`、`aiInvalidResponse`。客户端根据 code 处理，不解析提示语。参数错误仍走 JSON-RPC。每次调用只记录单行审计，含固定工具名、连接标识、净化并限长的客户端名称和请求标识、资源数及结果。不记录输入、输出、模型或服务商报文。
+- 两个端点共用同一 bridge 可执行文件，包括 AppImage 解包后复制到稳定目录的版本。离线时请检查相应开关，预览只需助手开关。
 - 令牌区分端点，无法隔离同一系统用户下的恶意应用。开启即允许本机应用重复调用已授权服务商，可能计费。关闭可拒绝后续请求，已交给服务商的内容无法收回。调用失败不要自动重试。
 
 ### 邮箱服务启用与生命周期

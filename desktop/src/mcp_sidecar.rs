@@ -153,6 +153,7 @@ fn set_executable(_path: &Path) -> std::io::Result<()> {
 pub(crate) fn client_config(
     exe: &Path,
     data_dir: &Path,
+    discovery_dir: &Path,
     appimage: bool,
 ) -> Result<McpClientConfig, AppError> {
     // Clients spawn these paths as they are, and many cannot handle a `\\?\` prefix.
@@ -164,7 +165,7 @@ pub(crate) fn client_config(
             .ok_or_else(|| AppError::new(ErrorCode::Internal))
     };
     let command = text(dunce::simplified(&bridge))?;
-    let discovery = text(dunce::simplified(&discovery_path(data_dir)))?;
+    let discovery = text(dunce::simplified(&discovery_path(discovery_dir)))?;
     let display = |path: &str| match std::env::home_dir() {
         Some(home) => home
             .to_str()
@@ -183,10 +184,18 @@ pub(crate) fn client_config(
 
 /// [`client_config`] for the running process.
 pub(crate) fn current_client_config(data_dir: &Path) -> Result<McpClientConfig, AppError> {
+    config_for_discovery(data_dir, data_dir)
+}
+
+/// The bridge belongs to the application, not the individual endpoint.
+pub(crate) fn config_for_discovery(
+    data_dir: &Path,
+    discovery_dir: &Path,
+) -> Result<McpClientConfig, AppError> {
     let exe = std::env::current_exe().map_err(|_| AppError::new(ErrorCode::Internal))?;
     let exe = dunce::canonicalize(exe).map_err(|_| AppError::new(ErrorCode::Internal))?;
     let appimage = std::env::var_os("APPIMAGE").is_some_and(|value| !value.is_empty());
-    client_config(&exe, data_dir, appimage)
+    client_config(&exe, data_dir, discovery_dir, appimage)
 }
 
 #[cfg(test)]
@@ -225,6 +234,20 @@ mod tests {
     }
 
     #[test]
+    fn appimage_endpoints_share_one_bridge_but_not_discovery() {
+        let (_dir, exe) = app_dir_with_bridge(b"v1");
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path();
+        let preview = data.join("assistant-preview");
+        let a = client_config(&exe, data, data, true).unwrap();
+        let b = client_config(&exe, data, &preview, true).unwrap();
+        assert_eq!(a.command, b.command);
+        assert_ne!(a.args, b.args);
+        assert_eq!(b.args[1], discovery_path(&preview).to_str().unwrap());
+        assert!(!preview.join("mcp").exists());
+    }
+
+    #[test]
     fn appimage_copies_the_bridge_to_a_stable_place() {
         let (_dir, exe) = app_dir_with_bridge(b"v1");
         let data = tempfile::tempdir().unwrap();
@@ -257,7 +280,7 @@ mod tests {
     fn client_config_always_names_the_discovery_file() {
         let (dir, exe) = app_dir_with_bridge(b"bridge");
         let data = tempfile::tempdir().unwrap();
-        let config = client_config(&exe, data.path(), false).unwrap();
+        let config = client_config(&exe, data.path(), data.path(), false).unwrap();
         assert_eq!(
             config.command,
             dir.path().join(BRIDGE_FILE).to_str().unwrap()
@@ -272,13 +295,24 @@ mod tests {
     }
 
     #[test]
-    fn client_config_displays_the_same_paths_when_outside_home() {
-        // Temp directories sit outside the home directory, so nothing is shortened.
+    fn client_config_shortens_only_display_paths_inside_home() {
+        // Windows commonly puts temporary folders under the current user's home.
+        let display = |value: &str| {
+            let path = Path::new(value);
+            std::env::home_dir()
+                .and_then(|home| path.strip_prefix(home).ok())
+                .map_or_else(|| path.to_owned(), |relative| Path::new("~").join(relative))
+        };
         let (_dir, exe) = app_dir_with_bridge(b"bridge");
         let data = tempfile::tempdir().unwrap();
-        let config = client_config(&exe, data.path(), false).unwrap();
-        assert_eq!(config.display.command, config.command);
-        assert_eq!(config.display.discovery, config.args[1]);
+        let config = client_config(&exe, data.path(), data.path(), false).unwrap();
+        assert_eq!(Path::new(&config.display.command), display(&config.command));
+        assert_eq!(
+            Path::new(&config.display.discovery),
+            display(&config.args[1])
+        );
+        assert!(Path::new(&config.command).is_absolute());
+        assert!(Path::new(&config.args[1]).is_absolute());
     }
 
     #[test]
@@ -347,7 +381,7 @@ mod tests {
         let exe = dunce::canonicalize(exe).unwrap();
         let data_dir = std::fs::canonicalize(data.path()).unwrap();
         assert!(data_dir.to_str().unwrap().starts_with(r"\\?\"));
-        let config = client_config(&exe, &data_dir, false).unwrap();
+        let config = client_config(&exe, &data_dir, &data_dir, false).unwrap();
         for text in [&config.command, &config.args[1], &config.display.command] {
             assert!(!text.starts_with(r"\\?\"), "{text}");
         }

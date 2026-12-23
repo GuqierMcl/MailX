@@ -127,8 +127,13 @@ impl ServerHandler for MailxMcp {
         self.ensure_enabled()?;
         let tools = match &*self.backend {
             Backend::Preview(preview) => {
-                self.resolve_client_name(&context);
-                return preview.call(request).await;
+                let client = self.resolve_client_name(&context);
+                let audit = crate::audit::StderrAudit.preview(
+                    &self.connection_id,
+                    client.as_deref(),
+                    &format!("{:?}", context.id),
+                );
+                return preview.call(request, context.ct.cancelled(), audit).await;
             }
             Backend::Mail(tools) => Arc::clone(tools),
         };

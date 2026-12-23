@@ -33,8 +33,8 @@ const DEGRADED_WAIT: Duration = Duration::from_secs(30);
 /// How long replies may still drain after stdin reaches EOF.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const MAX_ACK_BYTES: usize = 256;
-const HINT: &str = "MailX 未运行，或未启用本地 MCP。请先启动 MailX，并在设置中开启 MCP。 / \
-MailX is not running or local MCP is turned off. Start MailX and enable MCP in Settings.";
+const HINT: &str = "请启动 MailX，检查「设置 → MCP」中对应的开关。助手文本预览只需启用助手预览，请勿为此开启邮箱 MCP。 / \
+Start MailX and check the matching switch in Settings → MCP. For assistant text preview, enable only Assistant preview. Leave mailbox MCP off.";
 
 /// File name MailX writes in its data directory.
 const DISCOVERY_FILE_NAME: &str = "mcp-discovery.json";

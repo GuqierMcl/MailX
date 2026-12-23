@@ -45,9 +45,49 @@ pub(crate) fn format_record(record: &ToolCallRecord) -> String {
     )
 }
 
+/// No user-supplied arguments or provider messages enter this record.
+/// Dropping an in-flight request (including task teardown) records cancellation.
+pub(crate) struct PreviewAudit {
+    prefix: String,
+    pub(crate) outcome: String,
+}
+
+impl StderrAudit {
+    pub(crate) fn preview(
+        &self,
+        connection: &str,
+        client: Option<&str>,
+        request: &str,
+    ) -> PreviewAudit {
+        PreviewAudit {
+            prefix: format!(
+                "[mailx-mcp] tool=assistant_preview principal=localMcp:{} client={:?} request={:?} resources=0",
+                sanitize_label(connection, 64),
+                sanitize_label(client.unwrap_or("-"), 64),
+                sanitize_label(request, 96)
+            ),
+            outcome: "cancelled".into(),
+        }
+    }
+}
+
+impl Drop for PreviewAudit {
+    fn drop(&mut self) {
+        eprintln!("{} outcome={}", self.prefix, self.outcome);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_log_is_bounded_and_single_line() {
+        let record = StderrAudit.preview("conn", Some("untrusted\nname"), &"x\r\n".repeat(1000));
+        assert!(!record.prefix.contains(['\r', '\n']));
+        assert!(record.prefix.len() < 320);
+        assert_eq!(record.outcome, "cancelled");
+    }
 
     #[test]
     fn labels_lose_control_characters_and_length() {

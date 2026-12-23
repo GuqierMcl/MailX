@@ -11,6 +11,21 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }))
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(isTauri).mockReturnValue(true) })
 
 describe('desktop client boundary', () => {
+  it('uses only the isolated commands for preview status, switching and configuration', async () => {
+    vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'request' })
+    const client = createDesktopClient()
+    await client.mcpPreviewStatus!()
+    await client.mcpPreviewStatus!(true)
+    await client.mcpPreviewStatus!(false)
+    await client.getMcpPreviewConfig!()
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ['mcp_preview_status', {}],
+      ['mcp_preview_status', { enabled: true }],
+      ['mcp_preview_status', { enabled: false }],
+      ['mcp_preview_config', undefined],
+    ])
+  })
+
   it('forwards MCP adapter IDs and explicit replacement without accepting file paths', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'request' })
     const client = createDesktopClient()

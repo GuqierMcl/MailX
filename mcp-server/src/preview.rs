@@ -2,7 +2,7 @@
 use std::{pin::Pin, sync::Arc, time::Duration};
 
 use mailx_core::{
-    AppError,
+    AppError, ErrorCode,
     assistant::{MAX_MESSAGE_CHARS, PreviewTask},
 };
 use rmcp::{
@@ -63,7 +63,10 @@ impl Preview {
     pub(crate) async fn call(
         &self,
         request: CallToolRequestParams,
+        cancelled: impl Future<Output = ()> + Send,
+        mut audit: crate::audit::PreviewAudit,
     ) -> Result<CallToolResponse, McpError> {
+        audit.outcome = "invalidParams".into();
         if request.name != NAME {
             return Err(McpError::invalid_params("unknown assistant tool", None));
         }
@@ -74,20 +77,121 @@ impl Preview {
         if input.text.trim().is_empty() || input.text.chars().count() > MAX_MESSAGE_CHARS {
             return Err(invalid());
         }
-        let failure = |message: &str| {
-            CallToolResult::error(vec![ContentBlock::text(message.to_owned())]).into()
-        };
         let Ok(_guard) = self.active.try_lock() else {
-            return Ok(failure("assistant busy"));
+            audit.outcome = "assistantBusy".into();
+            return Ok(failure(ErrorCode::AssistantBusy));
         };
-        match tokio::time::timeout(Duration::from_secs(90), (self.run)(input.task, input.text))
+        audit.outcome = "cancelled".into();
+        let result = tokio::select! {
+            biased;
+            _ = cancelled => return Err(McpError::internal_error("request cancelled", None)),
+            _ = tokio::time::sleep(Duration::from_secs(90)) => Err(ErrorCode::AiTimeout),
+            result = async { (self.run)(input.task,input.text).await } => result.map_err(|error| error.code),
+        };
+        match result {
+            Ok(text) => {
+                audit.outcome = "ok".into();
+                Ok(CallToolResult::structured(json!({"text":text})).into())
+            }
+            Err(code) => {
+                audit.outcome = format!("error:{code:?}");
+                Ok(failure(code))
+            }
+        }
+    }
+}
+
+fn failure(code: ErrorCode) -> CallToolResponse {
+    // Rebuild from the stable code, never forward free-form fields.
+    let message = match code {
+        ErrorCode::AssistantDisabled => {
+            "Check the MailX assistant and consent for its chat model.".to_owned()
+        }
+        _ => AppError::new(code).message,
+    };
+    let payload = json!({"code":code,"message":message});
+    CallToolResult::error(vec![ContentBlock::text(payload.to_string())]).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input() -> CallToolRequestParams {
+        CallToolRequestParams::new(NAME).with_arguments(
+            json!({"task":"summary","text":"sensitive"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+    }
+
+    fn audit() -> crate::audit::PreviewAudit {
+        crate::audit::StderrAudit.preview("session", None, "1")
+    }
+
+    fn error(result: CallToolResponse) -> Value {
+        let CallToolResponse::Complete(body) = result else {
+            panic!("expected result")
+        };
+        let v = serde_json::to_value(body).unwrap();
+        assert_eq!(v["isError"], true);
+        assert!(v.get("structuredContent").is_none());
+        serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timeout_busy_and_cancellation_release_the_slot() {
+        let preview = Preview::new(|_, _| std::future::pending());
+        let start = tokio::time::Instant::now();
+        let first = preview.call(input(), std::future::pending(), audit());
+        tokio::pin!(first);
+        tokio::select! {
+            biased;
+            _ = &mut first => panic!("pending model completed"),
+            () = std::future::ready(()) => {}
+        }
+        let busy = preview
+            .call(input(), std::future::pending(), audit())
             .await
-        {
-            Ok(Ok(text)) => Ok(CallToolResult::structured(json!({"text":text})).into()),
-            Ok(Err(_)) => Ok(failure(
-                "preview unavailable; check the assistant and model consent in MailX",
-            )),
-            Err(_) => Ok(failure("preview timed out")),
+            .unwrap();
+        assert_eq!(error(busy)["code"], "assistantBusy");
+        assert_eq!(error(first.await.unwrap())["code"], "aiTimeout");
+        assert_eq!(start.elapsed(), Duration::from_secs(90));
+        assert!(
+            preview
+                .call(input(), std::future::ready(()), audit())
+                .await
+                .is_err()
+        );
+        assert!(preview.active.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn provider_errors_only_expose_stable_codes_and_local_messages() {
+        for code in [
+            ErrorCode::AiProxy,
+            ErrorCode::AiRateLimited,
+            ErrorCode::AiQuotaExceeded,
+            ErrorCode::AiNetwork,
+            ErrorCode::AiTimeout,
+            ErrorCode::AiInvalidResponse,
+        ] {
+            let preview = Preview::new(move |_, text| async move {
+                let mut err = AppError::new(code);
+                err.message = text;
+                Err(err)
+            });
+            let reply = error(
+                preview
+                    .call(input(), std::future::pending(), audit())
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(
+                reply,
+                json!({"code":code,"message":AppError::new(code).message})
+            );
         }
     }
 }

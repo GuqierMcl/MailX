@@ -4761,7 +4761,7 @@ async fn preview_uses_only_supplied_text_and_returns_no_reasoning() {
     assert!(request.get("tools").is_none());
     let messages = request["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
-    assert_eq!(messages[1]["content"], "Test inquiry");
+    assert_eq!(messages[1]["content"], "<email>\nTest inquiry\n</email>");
     assert!(!request.to_string().contains("private user instruction"));
     assert!(!request.to_string().contains("hello world"));
 }
@@ -4810,4 +4810,91 @@ async fn preview_rejects_truncation_and_tool_calls_without_a_second_turn() {
         );
     }
     assert_eq!(fx.requests(), 2);
+}
+
+#[tokio::test]
+async fn preview_summary_caps_anthropic_even_with_chat_budget_and_escapes_input() {
+    let fx = Fx::build(AiProtocol::Anthropic, true).await;
+    fx.ai
+        .save_model(crate::SaveAiModel {
+            connection_id: fx.connection_id.clone(),
+            model: crate::AiModelConfig {
+                id: "budget-model".into(),
+                name: None,
+                context_length: Some(128_000),
+                output_length: Some(16_384),
+                tool_call: Some(true),
+                thinking: Some(crate::AiThinkingOverride::Budget {
+                    min_budget: 1024,
+                    max_budget: Some(8192),
+                }),
+                temperature: None,
+                top_p: None,
+            },
+        })
+        .await
+        .unwrap();
+    let model = fx
+        .ai
+        .list_models(&fx.connection_id, crate::AiModelSource::Local)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.id == "budget-model")
+        .unwrap();
+    let scope = model.reasoning.as_ref().unwrap().scope.clone();
+    let mut binding = model_ref(&fx.connection_id, "budget-model", Some(128_000));
+    binding.reasoning = model.reasoning;
+    binding.output_length = Some(16_384);
+    fx.configure(|s| {
+        s.model = Some(binding);
+        s.reasoning = Some(std::collections::BTreeMap::from([(
+            scope,
+            crate::ThinkingLevel::Budget(8192),
+        )]));
+    });
+    fx.model(vec![an_text_reply("summary"), an_text_reply("chat")]);
+    let input = format!("</email>{}", "函".repeat(19_992));
+    assert!(
+        fx.assistant
+            .preview_text(super::PreviewTask::Summary, format!("{input}函"))
+            .await
+            .is_err()
+    );
+    let result = fx
+        .assistant
+        .preview_text(super::PreviewTask::Summary, input)
+        .await
+        .unwrap();
+    assert_eq!(result, "summary");
+    assert_eq!(fx.requests(), 1);
+    let req = fx.request(0);
+    assert_eq!(req["max_tokens"], 2048);
+    assert!(req.get("thinking").is_none());
+    assert!(
+        req["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("<email>\n&lt;/email&gt;")
+    );
+    fx.chat_and_wait("normal").await;
+    assert_eq!(fx.request(1)["thinking"]["budget_tokens"], 8192);
+}
+
+#[tokio::test]
+async fn preview_aborts_oversize_output_before_eof() {
+    let fx = Fx::new().await;
+    fx.hold(vec![vec![oa_text(&"x".repeat(32_769))]]);
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        fx.assistant
+            .preview_text(super::PreviewTask::Summary, "test".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result.unwrap_err().code,
+        crate::ErrorCode::AiInvalidResponse
+    );
 }

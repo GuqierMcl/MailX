@@ -58,6 +58,8 @@ export const FORBIDDEN_DESKTOP_ONLY_RPC_COMMANDS = new Set([
   "mcp_agent_setup",
   "mcp_agent_remove",
   "mcp_diagnose",
+  "mcp_preview_status",
+  "mcp_preview_config",
   "notifications_test",
   "notifications_preview_sound",
   "settings_pick_download_directory",

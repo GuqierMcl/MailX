@@ -297,15 +297,59 @@ pub(crate) fn shutdown(app: &tauri::AppHandle) {
 
 /// An independent, session-only grant. It cannot start or modify the mail endpoint.
 #[derive(Default)]
-pub(crate) struct PreviewServer(tokio::sync::Mutex<Option<McpHandle>>);
+pub(crate) struct PreviewServer(tokio::sync::Mutex<PreviewState>);
+
+#[derive(Default)]
+struct PreviewState {
+    handle: Option<McpHandle>,
+    failure: Option<McpFailureCode>,
+}
 
 const PREVIEW_DIR: &str = "assistant-preview";
 
-impl PreviewServer {
-    async fn stop(&self) {
-        if let Some(handle) = self.0.lock().await.take() {
+impl PreviewState {
+    fn status(&self) -> McpStatus {
+        self.handle
+            .as_ref()
+            .map(McpHandle::status)
+            .or_else(|| self.failure.map(|code| McpStatus::Failed { code }))
+            .unwrap_or_default()
+    }
+
+    async fn stop(&mut self) {
+        self.failure = None;
+        if let Some(handle) = self.handle.take() {
             handle.stop().await;
         }
+    }
+
+    async fn update(
+        &mut self,
+        enabled: Option<bool>,
+        start: impl Future<
+            Output = Result<Result<McpHandle, mailx_mcp_server::McpStartError>, AppError>,
+        >,
+    ) -> Result<McpStatus, AppError> {
+        let Some(enabled) = enabled else {
+            return Ok(self.status());
+        };
+        if enabled && matches!(self.status(), McpStatus::Running { .. }) {
+            return Ok(self.status());
+        }
+        self.stop().await;
+        if enabled {
+            match start.await? {
+                Ok(handle) => self.handle = Some(handle),
+                Err(error) => self.failure = Some(error.code),
+            }
+        }
+        Ok(self.status())
+    }
+}
+
+impl PreviewServer {
+    async fn stop(&self) {
+        self.0.lock().await.stop().await;
     }
 
     async fn update(
@@ -314,37 +358,24 @@ impl PreviewServer {
         state: &DesktopState,
         enabled: Option<bool>,
     ) -> Result<McpStatus, AppError> {
-        let mut slot = self.0.lock().await;
-        let status = slot.as_ref().map(McpHandle::status).unwrap_or_default();
-        let Some(enabled) = enabled else {
-            return Ok(status);
-        };
-        if enabled && matches!(status, McpStatus::Running { .. }) {
-            return Ok(status);
-        }
-        if let Some(handle) = slot.take() {
-            handle.stop().await;
-        }
-        if !enabled {
-            return Ok(McpStatus::Off);
-        }
-        let assistant = state.assistant(app)?;
-        let directory = state.data_dir()?.join(PREVIEW_DIR);
-        std::fs::create_dir_all(&directory)
-            .map_err(|_| AppError::new(mailx_core::ErrorCode::Internal))?;
-        match McpServer::start_preview(directory, move |task, text| {
-            let assistant = assistant.clone();
-            async move { assistant.preview_text(task, text).await }
-        })
-        .await
-        {
-            Ok(handle) => {
-                let status = handle.status();
-                *slot = Some(handle);
-                Ok(status)
-            }
-            Err(error) => Ok(McpStatus::Failed { code: error.code }),
-        }
+        self.0
+            .lock()
+            .await
+            .update(enabled, async {
+                let assistant = state.assistant(app)?;
+                let directory = state.data_dir()?.join(PREVIEW_DIR);
+                if std::fs::create_dir_all(&directory).is_err() {
+                    return Ok(Err(mailx_mcp_server::McpStartError {
+                        code: McpFailureCode::EndpointCreateFailed,
+                    }));
+                }
+                Ok(McpServer::start_preview(directory, move |task, text| {
+                    let assistant = assistant.clone();
+                    async move { assistant.preview_text(task, text).await }
+                })
+                .await)
+            })
+            .await
     }
 }
 
@@ -379,7 +410,8 @@ pub(crate) async fn mcp_preview_config(
     let args =
         authorize(&window, "mcp_preview_config").and_then(|_| parse::<EmptyArgs>(request.body()));
     Ok(respond(args.and_then(|_| {
-        crate::mcp_sidecar::current_client_config(&state.data_dir()?.join(PREVIEW_DIR))
+        let root = state.data_dir()?;
+        crate::mcp_sidecar::config_for_discovery(&root, &root.join(PREVIEW_DIR))
     })))
 }
 
@@ -484,6 +516,51 @@ async fn set_allow_trash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_lifecycle_preserves_failure_retries_then_revokes() {
+        let root = tempfile::tempdir().unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let preview = PreviewServer::default();
+                let mut state = preview.0.lock().await;
+                let start = || async {
+                    Ok(
+                        McpServer::start_preview(root.path().to_owned(), |_, text| async {
+                            Ok(text)
+                        })
+                        .await,
+                    )
+                };
+                assert_eq!(state.update(None, start()).await.unwrap(), McpStatus::Off);
+                let error = McpFailureCode::EndpointCreateFailed;
+                state
+                    .update(Some(true), async {
+                        Ok(Err(mailx_mcp_server::McpStartError { code: error }))
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    state.update(None, start()).await.unwrap(),
+                    McpStatus::Failed { code: error }
+                );
+                assert!(matches!(
+                    state.update(Some(true), start()).await.unwrap(),
+                    McpStatus::Running { .. }
+                ));
+                let path = mailx_mcp_server::discovery_path(root.path());
+                let initial = std::fs::read(&path).unwrap();
+                state.update(Some(true), start()).await.unwrap();
+                assert_eq!(std::fs::read(&path).unwrap(), initial);
+                drop(state);
+                preview.stop().await;
+                assert_eq!(preview.0.lock().await.status(), McpStatus::Off);
+                assert!(!path.exists());
+            });
+    }
 
     #[test]
     fn plan_starts_only_when_wanted_ready_and_not_running() {

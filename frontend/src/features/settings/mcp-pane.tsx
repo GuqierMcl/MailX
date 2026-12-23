@@ -200,7 +200,7 @@ function AssistantPreview({ status, config }: {
   const queryClient = useQueryClient()
   const queryKey = ['mcp', 'assistantPreview']
   const current = useQuery({
-    queryKey, queryFn: () => status(), retry: false,
+    queryKey, queryFn: () => status(), retry: false, refetchOnMount: 'always',
     refetchInterval: (query) => query.state.data?.state === 'running' ? 5000 : false,
   })
   const toggle = useMutation({
@@ -209,6 +209,7 @@ function AssistantPreview({ status, config }: {
     onSuccess: (result) => queryClient.setQueryData(queryKey, result),
     onError: () => queryClient.invalidateQueries({ queryKey }),
   })
+  const clients = current.data?.state === 'running' ? mcpClientGroups(current.data.clients) : []
   const running = current.data?.state === 'running'
   const copy = async () => {
     try {
@@ -227,6 +228,10 @@ function AssistantPreview({ status, config }: {
     {current.data && <SettingsRow label={t('mcpPreviewStatus')}>
       <span role="status" aria-label={t('mcpPreviewStatus')} className="text-sm text-muted-foreground">{mcpStatusText(current.data, running)}</span>
     </SettingsRow>}
+    {clients.length > 0 && <ul data-settings-notice="" aria-label={t('mcpClientsConnected')} className="space-y-0.5 text-xs text-muted-foreground">
+      {clients.map((name) => <li key={name}>{name}</li>)}
+    </ul>}
+    {clients.length > 0 && <p data-settings-notice="" className="text-xs text-muted-foreground">{t('mcpClientLabelsHint')}</p>}
     {running && <div><Button variant="outline" size="sm" onClick={() => void copy()}>{t('mcpPreviewCopy')}</Button></div>}
     <AlertDialog open={confirming} onOpenChange={setConfirming}>
       <AlertDialogContent>

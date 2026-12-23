@@ -224,7 +224,11 @@ pub(super) async fn preview_turn(
     let target = &ready.target;
     let origin = origin(target);
     let headers = target.exposed_headers();
-    let endpoint = assistant_endpoint(target, &headers);
+    // Keep the consented chat model but never add a reasoning budget to this turn.
+    let endpoint = Endpoint {
+        thinking: None,
+        ..assistant_endpoint(target, &headers)
+    };
     let messages = [ChatMessage::User(text)];
     let request = ChatRequest {
         model: &target.model_id,
@@ -236,8 +240,9 @@ pub(super) async fn preview_turn(
     };
     let mut output = String::new();
     let mut finished = false;
-    let mut invalid = false;
-    stream_chat(
+    let invalid = tokio::sync::Notify::new();
+    let mut rejected = false;
+    let stream = stream_chat(
         &endpoint,
         &request,
         CHAT_STREAM_LIMITS,
@@ -245,14 +250,22 @@ pub(super) async fn preview_turn(
             StreamEvent::Text(delta) if output.len() + delta.len() <= 32_768 => {
                 output.push_str(&delta)
             }
-            StreamEvent::Text(_) | StreamEvent::ToolCall(_) => invalid = true,
+            StreamEvent::Text(_) | StreamEvent::ToolCall(_) => {
+                rejected = true;
+                invalid.notify_one();
+            }
             StreamEvent::Finished { reason, .. } => finished = reason == FinishReason::Stop,
             StreamEvent::Reasoning(_) | StreamEvent::ReasoningEcho(_) => {}
         },
-    )
-    .await
-    .map_err(crate::AppError::new)?;
-    if invalid || !finished || output.trim().is_empty() {
+    );
+    // Interrupt a stalled body immediately. A single poll can also contain
+    // both an invalid delta and the final event, so check the flag again.
+    tokio::select! {
+        biased;
+        _ = invalid.notified() => return Err(crate::AppError::new(ErrorCode::AiInvalidResponse)),
+        result = stream => result.map_err(crate::AppError::new)?,
+    }
+    if rejected || !finished || output.trim().is_empty() {
         return Err(crate::AppError::new(ErrorCode::AiInvalidResponse));
     }
     Ok(output.trim().to_owned())

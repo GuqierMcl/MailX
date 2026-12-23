@@ -1089,10 +1089,10 @@ export interface MailxClient {
   setMcpEnabled(enabled: boolean): Promise<McpStatus>
   /** Persists `mcp.allowTrash`, updates any running server, and returns the resulting status. */
   setMcpAllowTrash(allowTrash: boolean): Promise<McpStatus>
-  /** Command and arguments for a client's `mcpServers` entry; `--discovery` is always among them. */
   /** Desktop-only, session-scoped assistant endpoint. Omit enabled to read the status. */
   mcpPreviewStatus?(enabled?: boolean): Promise<McpStatus>
   getMcpPreviewConfig?(): Promise<McpClientConfig>
+  /** Command and arguments for a client's `mcpServers` entry; `--discovery` is always among them. */
   getMcpClientConfig(): Promise<McpClientConfig>
   /** Lists host-owned client adapters and their configuration state, not live connections. */
   getMcpAgents(): Promise<McpAgent[]>
