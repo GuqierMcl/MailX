@@ -29,7 +29,7 @@ import {
 import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import type { SidebarSettings } from '@/generated/accounts'
+import type { SidebarMotion, SidebarSettings } from '@/generated/accounts'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { cn } from '@/lib/utils'
 import {
@@ -48,7 +48,7 @@ import {
   type SidebarItemId,
   type SidebarZone,
 } from '@/features/mail/sidebar-layout'
-import { SettingsGroup, SettingsRow } from './settings-layout'
+import { SettingsGroup, SettingsRow, SettingsSegmentedControl } from './settings-layout'
 
 const controlledSorting: NonNullable<Parameters<typeof useSortable>[0]['plugins']> =
   (defaults) => defaults.filter((plugin) => plugin !== OptimisticSortingPlugin)
@@ -125,12 +125,16 @@ function resolveTargetZone(layout: ResolvedSidebarLayout, targetId: string): Sid
 
 export function SidebarCustomization({
   sidebar,
+  sidebarMotion,
   onChange,
+  onMotionChange,
   saveError,
   sectionRef,
 }: {
   sidebar: SidebarSettings
+  sidebarMotion: SidebarMotion
   onChange: (sidebar: SidebarSettings) => void
+  onMotionChange: (motion: SidebarMotion) => void
   saveError?: ReactNode
   sectionRef?: Ref<HTMLDivElement>
 }) {
@@ -184,12 +188,29 @@ export function SidebarCustomization({
     },
   }), [])
 
+  const motionOptions: { value: SidebarMotion; label: string }[] = [
+    { value: 'full', label: t('settings:sidebarMotionFull') },
+    { value: 'selection', label: t('settings:sidebarMotionSelection') },
+    { value: 'off', label: t('settings:sidebarMotionOff') },
+  ]
+
   return (
     <div ref={sectionRef} data-slot="sidebar-customization">
       <SettingsGroup
         title={t('settings:sidebarTitle')}
         description={t('settings:sidebarDescription')}
       >
+        <SettingsRow
+          label={t('settings:sidebarMotionLabel')}
+          description={reducedMotion ? t('settings:sidebarMotionReducedBySystem') : t('settings:sidebarMotionHint')}
+        >
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:sidebarMotionLabel')}
+            value={sidebarMotion}
+            options={motionOptions}
+            onChange={onMotionChange}
+          />
+        </SettingsRow>
         <SettingsRow
           label={t('settings:sidebarArrangementLabel')}
           description={t('settings:sidebarArrangementHint')}

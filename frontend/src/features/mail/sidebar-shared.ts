@@ -1,6 +1,6 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, SidebarSettings, UpdateMailTagRequest } from '@/generated/accounts'
+import type { Account, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, SidebarMotion, SidebarSettings, UpdateMailTagRequest } from '@/generated/accounts'
 import { isMac } from '@/lib/host'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -76,4 +76,6 @@ export type MailSidebarProps = {
   onUpdateSidebar?: (sidebar: SidebarSettings) => void
   /** Opens Settings directly to the Sidebar customization section in Appearance. */
   onCustomizeSidebar?: () => void
+  /** Interactive sidebar motion level (`appearance.sidebarMotion`). */
+  sidebarMotion?: SidebarMotion
 }

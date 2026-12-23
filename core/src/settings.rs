@@ -102,6 +102,37 @@ impl<'de> Deserialize<'de> for AppIcon {
     }
 }
 
+/// Interactive motion level for the navigation sidebar and folded icon rail.
+/// Expand/collapse disclosure transitions stay active unless the OS requests
+/// reduced motion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarMotion {
+    /// Hover icon gestures, cursor lighting, and sliding selection highlight.
+    #[default]
+    Full,
+    /// Sliding selection highlight only; no hover icon gestures or cursor lighting.
+    Selection,
+    /// Neither hover gestures nor sliding selection (expand/collapse transitions remain).
+    Off,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for SidebarMotion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "full" => Self::Full,
+            serde_json::Value::String(value) if value == "selection" => Self::Selection,
+            serde_json::Value::String(value) if value == "off" => Self::Off,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AttachmentDisplay {
@@ -280,6 +311,8 @@ pub struct AppearanceSettings {
     pub thread_expand: ThreadExpand,
     pub group_by_date: bool,
     pub week_starts_on: WeekStartsOn,
+    /// Interactive motion level for the sidebar and folded icon rail.
+    pub sidebar_motion: SidebarMotion,
 }
 
 impl Default for AppearanceSettings {
@@ -304,6 +337,7 @@ impl Default for AppearanceSettings {
             thread_expand: ThreadExpand::default(),
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
+            sidebar_motion: SidebarMotion::default(),
         }
     }
 }
@@ -2050,6 +2084,9 @@ impl AppSettings {
         if appearance.thread_expand == ThreadExpand::Invalid {
             return Err(AppError::validation("appearance.threadExpand"));
         }
+        if appearance.sidebar_motion == SidebarMotion::Invalid {
+            return Err(AppError::validation("appearance.sidebarMotion"));
+        }
         if !(NAV_WIDTH_MIN..=NAV_WIDTH_MAX).contains(&self.layout.nav_width) {
             return Err(AppError::validation("layout.navWidth"));
         }
@@ -2257,6 +2294,10 @@ impl AppSettings {
                 thread_expand: match appearance.thread_expand {
                     ThreadExpand::Invalid => ThreadExpand::default(),
                     expand => expand,
+                },
+                sidebar_motion: match appearance.sidebar_motion {
+                    SidebarMotion::Invalid => SidebarMotion::default(),
+                    motion => motion,
                 },
                 ..appearance
             },

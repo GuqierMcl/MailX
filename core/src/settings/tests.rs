@@ -843,7 +843,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "threadOrder": "oldestFirst",
                     "threadExpand": "all",
                     "groupByDate": true,
-                    "weekStartsOn": "monday"
+                    "weekStartsOn": "monday",
+                    "sidebarMotion": "full"
                 },
                 "security": { "remoteImages": "ask", "senderAvatars": false, "trustedImageSenders": [], "trustedImageDomains": [] },
                 "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "contactsListWidth": 320, "contextInspectorOpen": false, "accountOrder": [], "sidebar": { "header": [], "main": [], "more": [], "hidden": [] } },
@@ -4840,4 +4841,70 @@ fn app_icon_defaults_persists_validates_and_sanitizes() {
     assert!(!sanitized.recovered);
     assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
     assert_eq!(sanitized.settings.appearance.app_icon, AppIcon::Dark);
+}
+
+#[test]
+fn sidebar_motion_defaults_persists_validates_and_sanitizes() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let legacy = store.get().unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(
+        legacy.settings.appearance.sidebar_motion,
+        SidebarMotion::Full
+    );
+
+    for (mode, wire) in [
+        (SidebarMotion::Selection, "\"sidebarMotion\": \"selection\""),
+        (SidebarMotion::Off, "\"sidebarMotion\": \"off\""),
+    ] {
+        let updated = store
+            .patch(SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    sidebar_motion: mode,
+                    ..AppearanceSettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        assert_eq!(updated.settings.appearance.sidebar_motion, mode);
+        assert!(file_text(&directory, SETTINGS_FILE_NAME).contains(wire));
+        assert_eq!(
+            SettingsStore::open(directory.path())
+                .unwrap()
+                .get()
+                .unwrap()
+                .settings
+                .appearance
+                .sidebar_motion,
+            mode
+        );
+    }
+
+    let invalid_patch: SettingsPatch =
+        serde_json::from_str(r#"{"appearance":{"sidebarMotion":"bouncy"}}"#).unwrap();
+    let err = store.patch(invalid_patch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("appearance.sidebarMotion"));
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","sidebarMotion":"bouncy"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        sanitized.settings.appearance.sidebar_motion,
+        SidebarMotion::Full
+    );
 }
