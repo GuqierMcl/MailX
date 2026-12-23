@@ -47,6 +47,8 @@ Read and star state on a POP3 mailbox stays on this computer and is not written 
 
 MailX can let other AI tools on this computer read and handle your mail. This is off by default. Once on, connected tools can access all accounts, manage drafts, add and export attachments, and send mail directly without asking for each message; they may pass mail content to their own AI provider. Moving received mail to Trash is also off by default and requires a separate confirmation dialog; even when enabled, connected tools can only move messages outside Trash into each account’s Trash folder and can never empty Trash or permanently delete mail. You can turn off either permission in Settings at any time (turning off MCP also clears the Trash permission so re-enabling requires confirming again).
 
+The separate desktop **Assistant text preview** switch lets apps running as your OS user send supplied text to your approved assistant model. Repeated calls may incur charges. The preview endpoint cannot read mail, save drafts or send. It remains active in the background until switched off or MailX quits. Turn off both switches to stop both services. Requests already submitted to the provider cannot be recalled.
+
 ## When you self-host MailX Server
 
 The instance stores each user's mail, drafts, attachments and settings on its own disk. It encrypts mailbox credentials in the user's vault. The administrator controls the host, backups and master key. Browser sign-in can use a local password and TOTP or an identity provider configured by the administrator. Mailbox device authorization connects to the mailbox provider.

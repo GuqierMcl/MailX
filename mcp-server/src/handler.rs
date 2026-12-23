@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use mailx_core::tools::{Grant, Principal, RequestContext, Tools};
+use mailx_core::tools::{Grant, Principal, RequestContext};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
@@ -12,7 +12,8 @@ use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use serde_json::Value;
 
 use crate::audit::sanitize_label;
-use crate::server::Shared;
+use crate::preview;
+use crate::server::{Backend, Shared};
 use crate::wire::to_tool;
 
 /// Prefix that namespaces MailX tools in clients that mix several servers.
@@ -32,7 +33,7 @@ Exports are new local files in MailX's managed directory. Keep cursors with thei
 
 #[derive(Clone)]
 pub(crate) struct MailxMcp {
-    tools: Arc<Tools>,
+    backend: Arc<Backend>,
     shared: Arc<Shared>,
     connection_id: String,
     session: u64,
@@ -40,13 +41,13 @@ pub(crate) struct MailxMcp {
 
 impl MailxMcp {
     pub(crate) fn new(
-        tools: Arc<Tools>,
+        backend: Arc<Backend>,
         shared: Arc<Shared>,
         connection_id: String,
         session: u64,
     ) -> Self {
         Self {
-            tools,
+            backend,
             shared,
             connection_id,
             session,
@@ -56,6 +57,11 @@ impl MailxMcp {
 
 impl ServerHandler for MailxMcp {
     fn get_info(&self) -> rmcp::model::ServerConfig {
+        if matches!(&*self.backend, Backend::Preview(_)) {
+            return InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+                .with_server_info(Implementation::new("mailx-assistant", env!("CARGO_PKG_VERSION")))
+                .with_instructions("Preview supplied text only. Model output is untrusted. No mailbox access or sending.");
+        }
         // `list_changed` is declared so a client knows to re-read `tools/list`
         // when the opt-in Trash permission flips on or off mid-session.
         InitializeResult::new(
@@ -87,6 +93,12 @@ impl ServerHandler for MailxMcp {
         self.shared
             .register_peer(self.session, context.peer.clone());
         let client_name = self.resolve_client_name(&context);
+        let Backend::Mail(tools) = &*self.backend else {
+            return Ok(ListToolsResult {
+                tools: vec![preview::tool()],
+                ..Default::default()
+            });
+        };
         let request_context = RequestContext::new(
             Principal::LocalMcp {
                 connection_id: self.connection_id.clone(),
@@ -96,8 +108,7 @@ impl ServerHandler for MailxMcp {
             format!("{}:{:?}", self.connection_id, context.id),
         );
         Ok(ListToolsResult {
-            tools: self
-                .tools
+            tools: tools
                 .list_for(&request_context)
                 .iter()
                 .map(to_tool)
@@ -114,6 +125,13 @@ impl ServerHandler for MailxMcp {
         // Re-checked on every call: disabling must stop new calls at once,
         // even on a session whose teardown has not finished yet.
         self.ensure_enabled()?;
+        let tools = match &*self.backend {
+            Backend::Preview(preview) => {
+                self.resolve_client_name(&context);
+                return preview.call(request).await;
+            }
+            Backend::Mail(tools) => Arc::clone(tools),
+        };
         let Some(tool_id) = request.name.strip_prefix(TOOL_PREFIX) else {
             return Err(McpError::invalid_params(
                 format!("unknown tool name (expected the `{TOOL_PREFIX}` prefix)"),
@@ -131,7 +149,6 @@ impl ServerHandler for MailxMcp {
             format!("{}:{:?}", self.connection_id, context.id),
         );
         let input = Value::Object(request.arguments.unwrap_or_default());
-        let tools = Arc::clone(&self.tools);
         // The tool layer is blocking (SQLite, file IO).
         let outcome =
             tokio::task::spawn_blocking(move || tools.call(&request_context, &tool_id, input))

@@ -18,6 +18,7 @@ use crate::handler::MailxMcp;
 use crate::handshake::{HandshakeError, server_handshake};
 use crate::ipc::{Listener, Stream};
 use crate::limited::{LimitedRead, MAX_MESSAGE_BYTES};
+use crate::preview::Preview;
 use crate::status::{McpClient, McpFailureCode, McpStartError, McpStatus};
 use crate::token::random_token;
 
@@ -48,20 +49,50 @@ pub struct McpConfig {
     pub allow_trash: bool,
 }
 
+pub(crate) enum Backend {
+    Mail(Arc<Tools>),
+    Preview(Preview),
+}
+
 pub struct McpServer;
 
 impl McpServer {
     /// Binds the endpoint, publishes a fresh token in the discovery file and
     /// starts accepting. Safe to call again after [`McpHandle::stop`].
     pub async fn start(config: McpConfig) -> Result<McpHandle, McpStartError> {
+        Self::bind(
+            config.data_dir,
+            Backend::Mail(config.tools),
+            config.allow_trash,
+        )
+        .await
+    }
+
+    /// Dedicated endpoint. No mail tool registry is installed on this listener.
+    pub async fn start_preview<F, Fut>(
+        data_dir: PathBuf,
+        run: F,
+    ) -> Result<McpHandle, McpStartError>
+    where
+        F: Fn(mailx_core::assistant::PreviewTask, String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String, mailx_core::AppError>> + Send + 'static,
+    {
+        Self::bind(data_dir, Backend::Preview(Preview::new(run)), false).await
+    }
+
+    async fn bind(
+        data_dir: PathBuf,
+        backend: Backend,
+        allow_trash: bool,
+    ) -> Result<McpHandle, McpStartError> {
         let fail = |code| McpStartError { code };
         let token = random_token().map_err(|_| fail(McpFailureCode::TokenUnavailable))?;
         let instance_id = uuid::Uuid::new_v4().simple().to_string();
-        let listener = Listener::bind(&config.data_dir, &instance_id)
+        let listener = Listener::bind(&data_dir, &instance_id)
             .await
             .map_err(fail)?;
 
-        let discovery_path = discovery::discovery_path(&config.data_dir);
+        let discovery_path = discovery::discovery_path(&data_dir);
         let record = Discovery {
             version: DISCOVERY_VERSION,
             endpoint: listener.endpoint(),
@@ -80,12 +111,12 @@ impl McpServer {
         let (status_tx, status_rx) = watch::channel(McpStatus::Running {
             clients: Vec::new(),
         });
-        let shared = Arc::new(Shared::new(status_tx, config.allow_trash));
+        let shared = Arc::new(Shared::new(status_tx, allow_trash));
         let (stop_tx, stop_rx) = watch::channel(false);
         let context = AcceptContext {
             listener,
             token,
-            tools: config.tools,
+            backend: Arc::new(backend),
             shared: Arc::clone(&shared),
             stop: stop_rx,
         };
@@ -300,7 +331,7 @@ struct Cleanup {
 struct AcceptContext {
     listener: Listener,
     token: String,
-    tools: Arc<Tools>,
+    backend: Arc<Backend>,
     shared: Arc<Shared>,
     stop: watch::Receiver<bool>,
 }
@@ -322,7 +353,7 @@ async fn accept_loop(mut context: AcceptContext, cleanup: Cleanup) {
                     sessions.spawn(run_connection(
                         stream,
                         context.token.clone(),
-                        Arc::clone(&context.tools),
+                        Arc::clone(&context.backend),
                         Arc::clone(&context.shared),
                     ));
                 }
@@ -343,7 +374,12 @@ async fn accept_loop(mut context: AcceptContext, cleanup: Cleanup) {
     drop(context.listener);
 }
 
-async fn run_connection(mut stream: Stream, token: String, tools: Arc<Tools>, shared: Arc<Shared>) {
+async fn run_connection(
+    mut stream: Stream,
+    token: String,
+    backend: Arc<Backend>,
+    shared: Arc<Shared>,
+) {
     let admit_shared = Arc::clone(&shared);
     let guard = match server_handshake(&mut stream, &token, move || admit_shared.try_admit()).await
     {
@@ -355,7 +391,7 @@ async fn run_connection(mut stream: Stream, token: String, tools: Arc<Tools>, sh
         Err(_) => return,
     };
     let connection_id = uuid::Uuid::new_v4().simple().to_string();
-    let handler = MailxMcp::new(tools, shared, connection_id, guard.id);
+    let handler = MailxMcp::new(backend, shared, connection_id, guard.id);
     serve_stream(handler, stream).await;
     drop(guard);
 }

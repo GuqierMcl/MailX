@@ -166,6 +166,7 @@ Build the server from this repository to use MailX in a browser. MailX Server su
 | Translation | Your chosen translation service (subject & body text only) | Sent only after you agree; saved translations stay local |
 | End-to-end encrypted config sync & backup | Your chosen storage backend (WebDAV / S3 / GitHub Gist / Gitee / Gitea / GitLab / CNB) or local `.mailxbak` file | Off by default; encrypted on-device before upload; mail bodies, drafts, and OAuth tokens never sync; non-OAuth passwords & API keys are opt-in (off by default); optional desktop GitHub CLI (`gh`) reuse without storing tokens; dedicated proxy never falls back to direct |
 | AI assistant & summaries | Your configured model provider (or local Ollama) | Sent only after first-time consent; attachments & image contents are never sent |
+| Desktop assistant previews | Approved assistant model provider | Separate session-only opt-in for text supplied by local clients. Model charges may apply. No mailbox access. |
 | Local MCP server | Connected local MCP clients | Off by default; disabling revokes access; Trash permission is also off by default (requires a confirmation dialog to enable; moves to Trash only, never empties Trash or permanently deletes mail, and resets when MCP turns off) |
 
 - **Mail you send carries its own images.** Pictures inserted into the body travel inside the message; displaying them does not require downloading from an external image server.

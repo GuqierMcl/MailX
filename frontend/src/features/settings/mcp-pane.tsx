@@ -1,6 +1,6 @@
 import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -128,6 +128,8 @@ export function McpPane({ client }: { client: MailxClient }) {
       </div>
     ) : (
       <>
+        {client.mcpPreviewStatus && client.getMcpPreviewConfig && <AssistantPreview
+          status={client.mcpPreviewStatus} config={client.getMcpPreviewConfig} />}
         <McpAgentSetup client={client} />
         <SettingsGroup title={t('mcpClients')} description={t('mcpClientsHint')}>
           <div>
@@ -187,4 +189,56 @@ export function McpPane({ client }: { client: MailxClient }) {
       </AlertDialogContent>
     </AlertDialog>
   </SettingsPage>
+}
+
+function AssistantPreview({ status, config }: {
+  status: NonNullable<MailxClient['mcpPreviewStatus']>
+  config: NonNullable<MailxClient['getMcpPreviewConfig']>
+}) {
+  const { t } = useTranslation('settings')
+  const [confirming, setConfirming] = useState(false)
+  const queryClient = useQueryClient()
+  const queryKey = ['mcp', 'assistantPreview']
+  const current = useQuery({
+    queryKey, queryFn: () => status(), retry: false,
+    refetchInterval: (query) => query.state.data?.state === 'running' ? 5000 : false,
+  })
+  const toggle = useMutation({
+    mutationFn: (enabled: boolean) => status(enabled),
+    onMutate: () => queryClient.cancelQueries({ queryKey }),
+    onSuccess: (result) => queryClient.setQueryData(queryKey, result),
+    onError: () => queryClient.invalidateQueries({ queryKey }),
+  })
+  const running = current.data?.state === 'running'
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(mcpClientSnippet(await config(), 'mailx-assistant'))
+      toast.success(t('mcpCopied'))
+    } catch (cause) {
+      toast.error(t('mcpCopyFailed'), { description: errorText(cause) })
+    }
+  }
+  return <SettingsGroup title={t('mcpPreviewTitle')} description={t('mcpPreviewHint')}>
+    <SettingsRow label={t('mcpPreviewEnable')} htmlFor="mcp.preview">
+      <Switch id="mcp.preview" checked={running} disabled={current.isPending || toggle.isPending}
+        onCheckedChange={(next) => { if (next) setConfirming(true); else toggle.mutate(false) }} />
+    </SettingsRow>
+    {(current.error || toggle.error) && <McpFeedback tone="error">{errorText(current.error ?? toggle.error)}</McpFeedback>}
+    {current.data && <SettingsRow label={t('mcpPreviewStatus')}>
+      <span role="status" aria-label={t('mcpPreviewStatus')} className="text-sm text-muted-foreground">{mcpStatusText(current.data, running)}</span>
+    </SettingsRow>}
+    {running && <div><Button variant="outline" size="sm" onClick={() => void copy()}>{t('mcpPreviewCopy')}</Button></div>}
+    <AlertDialog open={confirming} onOpenChange={setConfirming}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('mcpPreviewConfirm')}</AlertDialogTitle>
+          <AlertDialogDescription>{t('mcpPreviewCost')}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('mcpConfirmCancel')}</AlertDialogCancel>
+          <AlertDialogAction onClick={() => { setConfirming(false); toggle.mutate(true) }}>{t('mcpConfirmEnable')}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  </SettingsGroup>
 }

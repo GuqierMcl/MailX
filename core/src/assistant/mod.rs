@@ -28,6 +28,8 @@ mod conversations;
 mod email_summary;
 mod history;
 mod policy;
+mod preview;
+pub use preview::PreviewTask;
 mod prompt;
 mod runs;
 mod summary;

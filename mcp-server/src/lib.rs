@@ -17,6 +17,7 @@ mod handler;
 mod handshake;
 mod ipc;
 mod limited;
+mod preview;
 mod server;
 mod status;
 mod token;

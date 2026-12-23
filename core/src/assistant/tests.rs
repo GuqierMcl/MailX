@@ -4739,3 +4739,75 @@ async fn mid_stream_context_length_error_after_output_does_not_retry_or_duplicat
     assert!(!done.compacted);
     assert_eq!(fx.requests(), reqs_before + 1);
 }
+
+#[tokio::test]
+async fn preview_uses_only_supplied_text_and_returns_no_reasoning() {
+    let fx = Fx::new().await;
+    fx.configure(|settings| settings.instructions = "private user instruction".into());
+    fx.model(vec![vec![
+        oa_think("hidden"),
+        oa_text("Preview"),
+        oa_finish("stop"),
+        done(),
+    ]]);
+    let output = fx
+        .assistant
+        .preview_text(super::PreviewTask::Reply, "Test inquiry".into())
+        .await
+        .unwrap();
+    assert_eq!(output, "Preview");
+    assert_eq!(fx.requests(), 1);
+    let request = fx.request(0);
+    assert!(request.get("tools").is_none());
+    let messages = request["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["content"], "Test inquiry");
+    assert!(!request.to_string().contains("private user instruction"));
+    assert!(!request.to_string().contains("hello world"));
+}
+
+#[tokio::test]
+async fn preview_rechecks_consent_and_rejects_invalid_input_before_network() {
+    let fx = Fx::new().await;
+    for text in ["  ".into(), "a".repeat(super::MAX_MESSAGE_CHARS + 1)] {
+        assert!(
+            fx.assistant
+                .preview_text(super::PreviewTask::Summary, text)
+                .await
+                .is_err()
+        );
+    }
+    fx.assistant.revoke_consent().unwrap();
+    assert!(
+        fx.assistant
+            .preview_text(super::PreviewTask::Summary, "test".into())
+            .await
+            .is_err()
+    );
+    fx.configure(|s| s.enabled = false);
+    assert!(
+        fx.assistant
+            .preview_text(super::PreviewTask::Reply, "test".into())
+            .await
+            .is_err()
+    );
+    assert_eq!(fx.requests(), 0);
+}
+
+#[tokio::test]
+async fn preview_rejects_truncation_and_tool_calls_without_a_second_turn() {
+    let fx = Fx::new().await;
+    fx.model(vec![
+        vec![oa_text("partial"), oa_finish("length"), done()],
+        calls(&[("id", "mail_send", json!({}))]),
+    ]);
+    for _ in 0..2 {
+        assert!(
+            fx.assistant
+                .preview_text(super::PreviewTask::Reply, "test".into())
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(fx.requests(), 2);
+}

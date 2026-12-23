@@ -31,3 +31,9 @@ They **cannot delete mail by default, and can never delete or empty any folder**
 - **Connection indicator**: while enabled, an MCP icon appears in the top-right title bar, with a green dot whenever a tool is connected.
 - **Turn off anytime**: toggle MCP off under **Settings → MCP** to stop access immediately. Any message already queued in the Outbox must be canceled there.
 - **Exported attachments**: files exported by an external tool stay on your computer until you remove them.
+
+## Assistant previews without mailbox access
+
+To generate a summary or a reply from text supplied by an app, leave the mail server off. Configure and approve your assistant model in MailX first. In **Settings → MCP → Assistant text preview**, enable **Allow previews for this session**, confirm, then choose **Copy assistant-only configuration**. Use that configuration in your client. The title bar indicator and automatic setup described above apply to the mail server. Check the preview status in Settings.
+
+The separate desktop **Assistant text preview** switch lets apps running as your OS user send supplied text to your approved assistant model. Repeated calls may incur charges. The preview endpoint cannot read mail, save drafts or send. It remains active in the background until switched off or MailX quits. Turn off both switches to stop both services. Requests already submitted to the provider cannot be recalled.

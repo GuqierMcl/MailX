@@ -277,6 +277,7 @@ impl McpManager {
 pub(crate) fn setup(app: &tauri::AppHandle, state: &DesktopState) {
     let manager = McpManager::new();
     app.manage(manager.clone());
+    app.manage(PreviewServer::default());
     let hook_app = app.clone();
     state.add_ready_hook(move || {
         let manager = hook_app.state::<McpManager>().inner().clone();
@@ -286,9 +287,100 @@ pub(crate) fn setup(app: &tauri::AppHandle, state: &DesktopState) {
 }
 
 pub(crate) fn shutdown(app: &tauri::AppHandle) {
+    if let Some(preview) = app.try_state::<PreviewServer>() {
+        tauri::async_runtime::block_on(preview.stop());
+    }
     if let Some(manager) = app.try_state::<McpManager>() {
         manager.shutdown(app);
     }
+}
+
+/// An independent, session-only grant. It cannot start or modify the mail endpoint.
+#[derive(Default)]
+pub(crate) struct PreviewServer(tokio::sync::Mutex<Option<McpHandle>>);
+
+const PREVIEW_DIR: &str = "assistant-preview";
+
+impl PreviewServer {
+    async fn stop(&self) {
+        if let Some(handle) = self.0.lock().await.take() {
+            handle.stop().await;
+        }
+    }
+
+    async fn update(
+        &self,
+        app: &tauri::AppHandle,
+        state: &DesktopState,
+        enabled: Option<bool>,
+    ) -> Result<McpStatus, AppError> {
+        let mut slot = self.0.lock().await;
+        let status = slot.as_ref().map(McpHandle::status).unwrap_or_default();
+        let Some(enabled) = enabled else {
+            return Ok(status);
+        };
+        if enabled && matches!(status, McpStatus::Running { .. }) {
+            return Ok(status);
+        }
+        if let Some(handle) = slot.take() {
+            handle.stop().await;
+        }
+        if !enabled {
+            return Ok(McpStatus::Off);
+        }
+        let assistant = state.assistant(app)?;
+        let directory = state.data_dir()?.join(PREVIEW_DIR);
+        std::fs::create_dir_all(&directory)
+            .map_err(|_| AppError::new(mailx_core::ErrorCode::Internal))?;
+        match McpServer::start_preview(directory, move |task, text| {
+            let assistant = assistant.clone();
+            async move { assistant.preview_text(task, text).await }
+        })
+        .await
+        {
+            Ok(handle) => {
+                let status = handle.status();
+                *slot = Some(handle);
+                Ok(status)
+            }
+            Err(error) => Ok(McpStatus::Failed { code: error.code }),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewArgs {
+    enabled: Option<bool>,
+}
+
+#[tauri::command]
+pub(crate) async fn mcp_preview_status(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    preview: State<'_, PreviewServer>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<McpStatus>, ()> {
+    let args =
+        authorize(&window, "mcp_preview_status").and_then(|_| parse::<PreviewArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => preview.update(&app, &state, args.enabled).await,
+        Err(error) => Err(error),
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn mcp_preview_config(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<McpClientConfig>, ()> {
+    let args =
+        authorize(&window, "mcp_preview_config").and_then(|_| parse::<EmptyArgs>(request.body()));
+    Ok(respond(args.and_then(|_| {
+        crate::mcp_sidecar::current_client_config(&state.data_dir()?.join(PREVIEW_DIR))
+    })))
 }
 
 #[derive(Deserialize)]

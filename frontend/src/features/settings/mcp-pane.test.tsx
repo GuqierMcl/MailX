@@ -49,6 +49,52 @@ describe('settings dialog navigation', () => {
 })
 
 describe('MCP settings page', () => {
+  it('enables previews only after confirmation and copies the separate endpoint', async () => {
+    let on = false
+    const status = vi.fn(async (enabled?: boolean): Promise<McpStatus> => {
+      on = enabled ?? on
+      return on ? { state: 'running', clients: [] } : { state: 'off' }
+    })
+    const client = Object.assign(testClient(), {
+      mcpPreviewStatus: status,
+      getMcpPreviewConfig: async () => ({ command: 'mailx-mcp', args: ['--discovery', '/assistant-preview/mcp-discovery.json'], display: { command: '', discovery: '' } }),
+    })
+    const user = userEvent.setup()
+    const write = vi.spyOn(navigator.clipboard, 'writeText')
+    renderMcp(client)
+    const control = await screen.findByRole('switch', { name: '本次运行允许助手预览' })
+    await waitFor(() => expect(control).toBeEnabled())
+    await user.click(control)
+    const confirm = await screen.findByRole('alertdialog')
+    expect(status).not.toHaveBeenCalledWith(true)
+    await user.click(within(confirm).getByRole('button', { name: '开启' }))
+    await waitFor(() => expect(control).toBeChecked())
+    await user.click(await screen.findByRole('button', { name: '复制助手专用配置' }))
+    expect(JSON.parse(write.mock.calls[0][0]).mcpServers).toEqual({
+      'mailx-assistant': { command: 'mailx-mcp', args: ['--discovery', '/assistant-preview/mcp-discovery.json'] },
+    })
+    await user.click(control)
+    await waitFor(() => expect(control).not.toBeChecked())
+    expect(client.setMcpEnabled).not.toHaveBeenCalled()
+  })
+
+  it('keeps a failed preview start visible even when there is no running server', async () => {
+    const client = Object.assign(testClient(), {
+      mcpPreviewStatus: async (enabled?: boolean): Promise<McpStatus> => enabled
+        ? { state: 'failed', code: 'endpointCreateFailed' } : { state: 'off' },
+      getMcpPreviewConfig: vi.fn(),
+    })
+    renderMcp(client)
+    const control = await screen.findByRole('switch', { name: '本次运行允许助手预览' })
+    await waitFor(() => expect(control).toBeEnabled())
+    await userEvent.click(control)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '开启' }))
+    await waitFor(() => expect(control).toBeEnabled())
+    expect(control).not.toBeChecked()
+    expect(screen.getByRole('status', { name: '助手预览状态' })).toHaveTextContent(/失败/)
+    expect(screen.queryByRole('button', { name: '复制助手专用配置' })).not.toBeInTheDocument()
+  })
+
   it('lists all requested agents and keeps manual setup explicit', async () => {
     const { client } = renderMcp()
     for (const name of ['Claude Code', 'Codex', 'Cursor', 'OpenCode', 'Hermes', 'Trae', 'Kimi Code', 'ZCode', 'DeepSeek Harness']) {

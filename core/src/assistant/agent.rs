@@ -199,6 +199,65 @@ struct TurnFailure {
     emitted: bool,
 }
 
+fn assistant_endpoint<'a>(
+    target: &'a crate::ai::AiModelTarget,
+    extra_headers: &'a [(String, String)],
+) -> Endpoint<'a> {
+    Endpoint {
+        thinking: target.thinking.as_ref(),
+        protocol: target.protocol,
+        base_url: &target.binding.base_url,
+        key: Some(target.key.expose_secret()),
+        extra_headers,
+        temperature: target.temperature,
+        top_p: target.top_p,
+        route: &target.route,
+    }
+}
+
+pub(super) async fn preview_turn(
+    ready: &Ready,
+    system: &str,
+    text: String,
+) -> Result<String, crate::AppError> {
+    const OUTPUT_CAP: u32 = 2048;
+    let target = &ready.target;
+    let origin = origin(target);
+    let headers = target.exposed_headers();
+    let endpoint = assistant_endpoint(target, &headers);
+    let messages = [ChatMessage::User(text)];
+    let request = ChatRequest {
+        model: &target.model_id,
+        system: Some(system),
+        messages: &messages,
+        tools: &[],
+        max_output: Some(target.output_length.unwrap_or(OUTPUT_CAP).min(OUTPUT_CAP)),
+        origin: &origin,
+    };
+    let mut output = String::new();
+    let mut finished = false;
+    let mut invalid = false;
+    stream_chat(
+        &endpoint,
+        &request,
+        CHAT_STREAM_LIMITS,
+        |event| match event {
+            StreamEvent::Text(delta) if output.len() + delta.len() <= 32_768 => {
+                output.push_str(&delta)
+            }
+            StreamEvent::Text(_) | StreamEvent::ToolCall(_) => invalid = true,
+            StreamEvent::Finished { reason, .. } => finished = reason == FinishReason::Stop,
+            StreamEvent::Reasoning(_) | StreamEvent::ReasoningEcho(_) => {}
+        },
+    )
+    .await
+    .map_err(crate::AppError::new)?;
+    if invalid || !finished || output.trim().is_empty() {
+        return Err(crate::AppError::new(ErrorCode::AiInvalidResponse));
+    }
+    Ok(output.trim().to_owned())
+}
+
 /// One streaming request. Text and thinking go to the run as they arrive;
 /// what the model said before a failure stays in the run's snapshot.
 /// `max_output` `None` sends no cap on OpenAI-compatible servers.
@@ -214,16 +273,7 @@ async fn model_turn(
     let target = &ready.target;
     let origin = origin(target);
     let extra_headers = target.exposed_headers();
-    let endpoint = Endpoint {
-        thinking: target.thinking.as_ref(),
-        protocol: target.protocol,
-        base_url: &target.binding.base_url,
-        key: Some(target.key.expose_secret()),
-        extra_headers: &extra_headers,
-        temperature: target.temperature,
-        top_p: target.top_p,
-        route: &target.route,
-    };
+    let endpoint = assistant_endpoint(target, &extra_headers);
     let request = ChatRequest {
         model: &target.model_id,
         system: Some(system),

@@ -719,6 +719,8 @@ fn main() {
             updater::updater_download,
             updater::updater_cancel,
             updater::updater_restart,
+            mcp::mcp_preview_status,
+            mcp::mcp_preview_config,
             mcp::mcp_get_status,
             mcp::mcp_set_enabled,
             mcp::mcp_set_allow_trash,
