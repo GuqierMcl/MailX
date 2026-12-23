@@ -499,3 +499,107 @@ describe('expandable top-level views and scope subtitles', () => {
     expect(await screen.findByText(/当前通过 SOCKS5 127\.0\.0\.1:7897 连接邮件服务器 imap\.mail\.me\.com:993/)).toBeInTheDocument()
   })
 })
+
+describe('customizable sidebar layout', () => {
+  it('places Compose, Now, and Inbox in the fixed header and Contacts at the bottom of the main list by default', async () => {
+    const nav = await renderSidebar()
+    const navEl = screen.getByRole('navigation', { name: '邮箱导航' })
+    const header = navEl.querySelector('[data-sidebar="header"]') as HTMLElement
+    const content = navEl.querySelector('[data-sidebar="content"]') as HTMLElement
+
+    expect(within(header).getByRole('button', { name: '写邮件' })).toBeInTheDocument()
+    expect(within(header).getByRole('button', { name: '此刻' })).toBeInTheDocument()
+    expect(within(header).getByRole('button', { name: '收件箱' })).toBeInTheDocument()
+    expect(within(header).queryByRole('button', { name: '联系人' })).not.toBeInTheDocument()
+
+    expect(within(content).getByRole('button', { name: '联系人' })).toBeInTheDocument()
+    const contentButtons = within(content).getAllByRole('button').map((el) => el.textContent?.trim() ?? '')
+    expect(contentButtons.indexOf('联系人')).toBeGreaterThan(contentButtons.indexOf('已发送'))
+    expect(contentButtons.indexOf('联系人')).toBeLessThan(contentButtons.indexOf('更多'))
+    // Quick smoke assertion on nav helper.
+    expect(nav.getByRole('button', { name: '收件箱' })).toBeInTheDocument()
+  })
+
+  it('applies custom header, main, more, and hidden zones and hides More when empty', async () => {
+    const client = createMockClient()
+    await client.updateSettings({
+      layout: {
+        sidebar: {
+          header: ['inbox', 'junk'],
+          main: ['unread', 'starred', 'sent', 'archived', 'trash'],
+          more: [],
+          hidden: ['now', 'contacts', 'drafts'],
+        },
+      },
+    })
+    const nav = await renderSidebar(client)
+    const navEl = screen.getByRole('navigation', { name: '邮箱导航' })
+    const header = navEl.querySelector('[data-sidebar="header"]') as HTMLElement
+
+    expect(within(header).getByRole('button', { name: '收件箱' })).toBeInTheDocument()
+    expect(within(header).getByRole('button', { name: '垃圾邮件' })).toBeInTheDocument()
+    expect(nav.queryByRole('button', { name: '此刻' })).not.toBeInTheDocument()
+    expect(nav.queryByRole('button', { name: '联系人' })).not.toBeInTheDocument()
+    expect(nav.queryByRole('button', { name: '草稿' })).not.toBeInTheDocument()
+    // More collapses away completely when no items remain under it.
+    expect(nav.queryByRole('button', { name: '更多' })).not.toBeInTheDocument()
+  })
+
+  it('dynamically reveals More when selecting a view tucked into More via command palette', async () => {
+    const client = createMockClient()
+    await client.updateSettings({
+      layout: {
+        sidebar: {
+          header: ['now', 'inbox'],
+          main: ['unread', 'starred', 'sent'],
+          more: ['drafts', 'contacts', 'archived', 'junk', 'trash'],
+          hidden: [],
+        },
+      },
+    })
+    const nav = await renderSidebar(client)
+    expect(nav.queryByRole('button', { name: '草稿' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
+    await userEvent.click(await screen.findByRole('option', { name: '草稿' }))
+    expect(await nav.findByRole('button', { name: '草稿' })).toBeInTheDocument()
+  })
+
+  it('falls back to Inbox at startup when startupView is Now but Now is hidden', async () => {
+    const client = createMockClient()
+    const current = (await client.getSettings()).settings
+    await client.updateSettings({
+      general: { ...current.general, startupView: 'now' },
+      layout: {
+        sidebar: {
+          header: ['inbox'],
+          main: ['unread', 'starred', 'drafts', 'sent', 'contacts'],
+          more: ['archived', 'junk', 'trash'],
+          hidden: ['now'],
+        },
+      },
+    })
+    const nav = await renderSidebar(client)
+    expect(nav.queryByRole('button', { name: '此刻' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '收件箱' })).toBeInTheDocument()
+  })
+
+  it('lets the user move items and jump to Appearance customization from the sidebar context menu', async () => {
+    const client = createMockClient()
+    const nav = await renderSidebar(client)
+
+    fireEvent.contextMenu(nav.getByRole('button', { name: '草稿' }))
+    const positionTrigger = await screen.findByRole('menuitem', { name: '显示位置' })
+    await userEvent.hover(positionTrigger)
+    await userEvent.click(await screen.findByRole('menuitem', { name: '更多' }))
+
+    await waitFor(() => expect(nav.queryByRole('button', { name: '草稿' })).not.toBeInTheDocument())
+    await userEvent.click(nav.getByRole('button', { name: '更多' }))
+    expect(nav.getByRole('button', { name: '草稿' })).toBeInTheDocument()
+
+    fireEvent.contextMenu(nav.getByRole('button', { name: '收件箱' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '自定义侧边栏…' }))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(await screen.findByText('导航项布局')).toBeInTheDocument()
+  })
+})

@@ -46,7 +46,7 @@ import { cn } from '@/lib/utils'
 /** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
 export type SettingsSection = 'webAccount' | 'general' | 'network' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'diagnostics' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'offlineStorage' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
 /** Where the dialog opens. */
-export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill }
+export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill; appearanceSection?: 'sidebar' }
 
 
 
@@ -102,6 +102,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
   ]
   const [section, setSection] = useState<SettingsSection>('general')
   const [contactsTabRequest, setContactsTabRequest] = useState<{ tab: ContactsTab; nonce: number; ruleDraft?: MailRulePrefill } | undefined>(undefined)
+  const [appearanceFocusRequest, setAppearanceFocusRequest] = useState<{ section: 'sidebar'; nonce: number } | undefined>(undefined)
 
   // Reset the view whenever the dialog is opened with a new target.
   const [openedFor, setOpenedFor] = useState<SettingsTarget | null>(null)
@@ -118,11 +119,17 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
             }
           : undefined
       ))
+      setAppearanceFocusRequest((prev) => (
+        target.appearanceSection
+          ? { section: target.appearanceSection, nonce: (prev?.nonce ?? 0) + 1 }
+          : undefined
+      ))
     }
   }
   const selectSection = (next: SettingsSection) => {
     setSection(next)
     setContactsTabRequest(undefined)
+    setAppearanceFocusRequest(undefined)
   }
 
   const sectionName = section === 'about'
@@ -201,7 +208,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               {section === 'webAccount' && webSession && <WebAccountPane onNavigate={selectSection} />}
               {section === 'general' && <GeneralPane client={client} />}
               {section === 'network' && <NetworkPane client={client} onNavigate={selectSection} onOpenAccounts={onOpenAccounts} />}
-              {section === 'appearance' && <AppearancePane client={client} />}
+              {section === 'appearance' && <AppearancePane client={client} focusRequest={appearanceFocusRequest} />}
               {section === 'now' && <NowPane client={client} />}
               {section === 'shortcuts' && <ShortcutsPane client={client} />}
               {section === 'notifications' && (

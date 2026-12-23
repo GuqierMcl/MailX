@@ -808,6 +808,14 @@
     "offlineDownloadNow": "立即下载离线正文",
     "offlineClear": "清除本文件夹离线缓存"
   },
+  "sidebarMenu": {
+    "position": "显示位置",
+    "zoneHeader": "顶部固定",
+    "zoneMain": "主列表",
+    "zoneMore": "更多",
+    "zoneHidden": "隐藏",
+    "customize": "自定义侧边栏…"
+  },
   "folderRoleAssigned": "已将「{{folder}}」设为{{role}}",
   "folderRoleReset": "已恢复「{{folder}}」的自动识别",
   "folderRoleUpdateFailed": "无法更新特殊文件夹映射",

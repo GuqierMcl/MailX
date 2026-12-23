@@ -34,6 +34,7 @@ export const DEFAULT_LAYOUT: LayoutSettings = {
   contactsListWidth: CONTACTS_LIST_DEFAULT,
   contextInspectorOpen: false,
   accountOrder: [],
+  sidebar: { header: [], main: [], more: [], hidden: [] },
 }
 
 export function clampListWidth(width: number) {

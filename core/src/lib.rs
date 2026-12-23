@@ -188,9 +188,9 @@ pub use settings::{
     NotificationScope, NotificationSettings, NotificationSound, NowArrangement, NowSettings,
     OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
     RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
-    SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadExpand,
-    ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle, TranslationProviderId,
-    TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
+    SettingsSnapshot, SettingsStore, SidebarSettings, StartupView, SwipeAction, SyncWindow,
+    ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
+    TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
 pub use storage::MigrationProgress;

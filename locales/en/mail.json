@@ -859,6 +859,14 @@
     "offlineDownloadNow": "Download offline bodies now",
     "offlineClear": "Clear this folder's offline cache"
   },
+  "sidebarMenu": {
+    "position": "Position",
+    "zoneHeader": "Fixed at top",
+    "zoneMain": "Main list",
+    "zoneMore": "More",
+    "zoneHidden": "Hidden",
+    "customize": "Customize sidebar…"
+  },
   "folderRoleAssigned": "Assigned “{{folder}}” as {{role}}",
   "folderRoleReset": "Reset “{{folder}}” to automatic detection",
   "folderRoleUpdateFailed": "Could not update special folder mapping",

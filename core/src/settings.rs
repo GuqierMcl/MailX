@@ -21,6 +21,7 @@ use uuid::Uuid;
 mod assistant;
 mod now;
 mod profiles;
+mod sidebar;
 pub use assistant::{
     ActionItemSettings, AssistantMode, AssistantSendMode, AssistantSettings, EmailSummarySettings,
     MAX_INSTRUCTIONS_CHARS, MAX_SUMMARY_SENDERS, SummaryLanguage, SummaryStyle,
@@ -30,6 +31,8 @@ use assistant::{canonical_address, repair_assistant};
 use now::repair_now;
 pub use now::{NowArrangement, NowSettings};
 pub use profiles::{MailProfile, ProfilesSettings, ProfilesSettingsPatch};
+pub use sidebar::SidebarSettings;
+use sidebar::repair_sidebar;
 
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
 const BACKUP_FILE_NAME: &str = "settings.json.bak";
@@ -811,6 +814,8 @@ pub struct LayoutSettings {
     /// Display order only; unknown account ids are ignored by the UI.
     #[serde(deserialize_with = "deserialize_account_order")]
     pub account_order: Vec<String>,
+    /// User placement and ordering of top-level sidebar views.
+    pub sidebar: SidebarSettings,
 }
 
 impl Default for LayoutSettings {
@@ -825,6 +830,7 @@ impl Default for LayoutSettings {
             contacts_list_width: CONTACTS_LIST_WIDTH_DEFAULT,
             context_inspector_open: false,
             account_order: Vec::new(),
+            sidebar: SidebarSettings::default(),
         }
     }
 }
@@ -886,6 +892,8 @@ pub struct LayoutSettingsPatch {
     #[serde(default, deserialize_with = "deserialize_order_patch")]
     #[ts(optional)]
     pub account_order: Option<Vec<String>>,
+    #[ts(optional)]
+    pub sidebar: Option<SidebarSettings>,
 }
 
 impl LayoutSettingsPatch {
@@ -906,6 +914,7 @@ impl LayoutSettingsPatch {
             account_order: self
                 .account_order
                 .unwrap_or_else(|| current.account_order.clone()),
+            sidebar: self.sidebar.unwrap_or_else(|| current.sidebar.clone()),
         }
     }
 }
@@ -922,6 +931,7 @@ impl From<LayoutSettings> for LayoutSettingsPatch {
             contacts_list_width: Some(settings.contacts_list_width),
             context_inspector_open: Some(settings.context_inspector_open),
             account_order: Some(settings.account_order),
+            sidebar: Some(settings.sidebar),
         }
     }
 }
@@ -2062,6 +2072,7 @@ impl AppSettings {
                 .layout
                 .normalized_order()
                 .ok_or_else(|| AppError::validation("layout.accountOrder"))?,
+            sidebar: self.layout.sidebar.normalized(),
             ..self.layout
         };
         let scope = self.notifications.scope;
@@ -2216,6 +2227,7 @@ impl AppSettings {
                     .clamp(CONTACTS_LIST_WIDTH_MIN, CONTACTS_LIST_WIDTH_MAX),
                 context_inspector_open: self.layout.context_inspector_open,
                 account_order: self.layout.normalized_order().unwrap_or_default(),
+                sidebar: self.layout.sidebar.normalized(),
             },
             appearance: AppearanceSettings {
                 accent_color: normalize_accent_color(&appearance.accent_color)
@@ -3046,6 +3058,16 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 repair_badge(badge);
             } else {
                 settings.remove("badge");
+            }
+        }
+        if let Some(layout) = settings.get_mut("layout")
+            && let Some(layout) = layout.as_object_mut()
+            && let Some(sidebar) = layout.get_mut("sidebar")
+        {
+            if sidebar.is_object() {
+                repair_sidebar(sidebar);
+            } else {
+                layout.remove("sidebar");
             }
         }
         if let Some(now) = settings.get_mut("now") {

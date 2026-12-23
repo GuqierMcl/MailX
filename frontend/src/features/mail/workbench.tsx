@@ -11,7 +11,7 @@ import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { File01Icon, Mail01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem } from '@/generated/accounts'
+import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem, SidebarSettings } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
 import { usePanelRef } from 'react-resizable-panels'
@@ -46,7 +46,7 @@ import { MailProfileDialog } from '@/features/accounts/mail-profile-dialog'
 import { AddAccountDialog } from '@/features/accounts/add-account-dialog'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
-import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateMailSettings, useUpdateProfiles } from '@/features/settings/settings-queries'
+import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateLayout, useUpdateMailSettings, useUpdateProfiles } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
 import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
 import { isMac, onDesktopShell, supports } from '@/lib/host'
@@ -55,6 +55,7 @@ import { ProfileSwitcher } from './profile-switcher'
 import { profileSender, narrowAccountIds } from './profile-scope'
 import { MailRail } from './mail-rail'
 import { MailSidebar } from './mail-sidebar'
+import { resolveSidebarLayout } from './sidebar-layout'
 import { ReaderToggle } from './reader-toggle'
 import { RefreshAllButton } from './refresh-all-button'
 import { SyncTasksButton } from './sync-tasks-button'
@@ -370,13 +371,23 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }, [saveProfiles])
   const updateAppearance = useUpdateAppearance(client)
+  const updateLayout = useUpdateLayout(client)
   const updateMailSettings = useUpdateMailSettings(client)
+  const resolvedSidebar = useMemo(
+    () => resolveSidebarLayout(settingsQuery.data?.settings.layout.sidebar),
+    [settingsQuery.data?.settings.layout.sidebar],
+  )
   // The startup view applies once, when the settings first arrive, and never over a
   // view the user already picked (any pick is a new object) or a message already opened.
   const [startupApplied, setStartupApplied] = useState(false)
   if (!startupApplied && settingsQuery.data) {
     setStartupApplied(true)
-    if (settingsQuery.data.settings.general.startupView === 'now' && mailbox === INITIAL_MAILBOX && !openedState) setMailbox({ kind: 'now' })
+    if (
+      settingsQuery.data.settings.general.startupView === 'now'
+      && !resolvedSidebar.hidden.includes('now')
+      && mailbox === INITIAL_MAILBOX
+      && !openedState
+    ) setMailbox({ kind: 'now' })
   }
   const senderAvatars = settingsQuery.data?.settings.security.senderAvatars ?? false
   const navWidth = settingsQuery.data?.settings.layout.navWidth ?? NAV_DEFAULT
@@ -2478,7 +2489,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     clearPendingWebPostSetupOnboarding()
     markOnboardingCompleted(webUserId)
     navigationHistory.reset()
-    if (onboarding?.mode === 'firstRun' && settingsQuery.data?.settings.general.startupView !== 'inbox') {
+    if (
+      onboarding?.mode === 'firstRun'
+      && settingsQuery.data?.settings.general.startupView !== 'inbox'
+      && !resolvedSidebar.hidden.includes('now')
+    ) {
       setMailbox({ kind: 'now' })
     }
     if (reducedMotion) {
@@ -2499,7 +2514,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         setNavEntrance(false)
       }, 460)
     }, 420)
-  }, [navigationHistory, onboarding?.mode, reducedMotion, settingsQuery.data?.settings.general.startupView, webUserId])
+  }, [navigationHistory, onboarding?.mode, reducedMotion, resolvedSidebar.hidden, settingsQuery.data?.settings.general.startupView, webUserId])
 
   const resetProfileView = (next: Mailbox) => {
     navigationHistory.reset()
@@ -2900,6 +2915,9 @@ export function Workbench({ client }: { client: MailxClient }) {
     onDeleteTag: mailTags.deleteTag,
     offlineStatuses,
     globalOfflineActive: (settingsQuery.data?.settings.mail.offlineWindow ?? 'off') !== 'off',
+    sidebar: settingsQuery.data?.settings.layout.sidebar,
+    onUpdateSidebar: (sidebar: SidebarSettings) => updateLayout.mutate({ sidebar }),
+    onCustomizeSidebar: () => setSettings({ section: 'appearance', appearanceSection: 'sidebar' }),
   }
 
   return (
