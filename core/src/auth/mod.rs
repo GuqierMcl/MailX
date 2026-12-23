@@ -180,6 +180,15 @@ pub(crate) struct ProviderRegistration {
     /// `login_hint`, so the provider can preselect the account.
     #[serde(default)]
     pub login_hint: bool,
+    /// Whether the token endpoint requires `client_secret` on code exchange and
+    /// refresh (e.g. Google Cloud Desktop app clients). The secret itself is
+    /// never persisted in `ProviderRegistration`; it lives only in `SecretStore`.
+    #[serde(default)]
+    pub requires_client_secret: bool,
+    /// Whether to omit `scope` on default-target `grant_type=refresh_token`
+    /// requests (recommended by Google OAuth 2.0 so granted scopes are inherited).
+    #[serde(default)]
+    pub omit_refresh_scope: bool,
 }
 /// Validates a registered provider endpoint (no credentials, query, or fragment).
 fn validate_registered_endpoint(endpoint: &Url) -> Result<(), OAuthError> {
@@ -685,6 +694,7 @@ pub(crate) struct GrantBinding {
 /// Consumed on every callback attempt, including malformed or mismatched state.
 pub(crate) struct OAuthSession {
     provider: ProviderRegistration,
+    client_secret: Option<SecretValue>,
     redirect: Url,
     redirect_uri: String,
     nonce: Option<String>,
@@ -692,16 +702,48 @@ pub(crate) struct OAuthSession {
     verifier: SecretValue,
     deadline: Instant,
 }
+fn validate_session_client_secret(
+    provider: &ProviderRegistration,
+    client_secret: &Option<SecretValue>,
+) -> Result<(), OAuthError> {
+    match (provider.requires_client_secret, client_secret) {
+        (true, Some(secret)) => {
+            let value = secret.expose_secret();
+            if value.is_empty()
+                || value.len() > 4096
+                || value.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(OAuthError::InvalidRegistration);
+            }
+            Ok(())
+        }
+        (false, None) => Ok(()),
+        _ => Err(OAuthError::InvalidRegistration),
+    }
+}
 impl OAuthSession {
     /// `redirect_uri` is the exact text from the loopback listener. `login_hint`
     /// is the validated account address; it is sent only when the registration
     /// opts in.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Public-client convenience wrapper used by tests")
+    )]
     pub(crate) fn begin(
         provider: ProviderRegistration,
         redirect_uri: &str,
         login_hint: Option<&str>,
     ) -> Result<(Self, Url), OAuthError> {
+        Self::begin_with_secret(provider, None, redirect_uri, login_hint)
+    }
+    pub(crate) fn begin_with_secret(
+        provider: ProviderRegistration,
+        client_secret: Option<SecretValue>,
+        redirect_uri: &str,
+        login_hint: Option<&str>,
+    ) -> Result<(Self, Url), OAuthError> {
         provider.validate()?;
+        validate_session_client_secret(&provider, &client_secret)?;
         let redirect = Url::parse(redirect_uri).map_err(|_| OAuthError::InvalidRegistration)?;
         if redirect.scheme() != "http"
             || redirect.host_str() != Some("127.0.0.1")
@@ -755,6 +797,7 @@ impl OAuthSession {
         Ok((
             Self {
                 provider,
+                client_secret,
                 redirect,
                 redirect_uri: redirect_uri.to_owned(),
                 nonce,
@@ -806,6 +849,9 @@ impl OAuthSession {
             if let Some(resource) = &self.provider.resource {
                 form.append_pair("resource", resource);
             }
+            if let Some(secret) = &self.client_secret {
+                form.append_pair("client_secret", secret.expose_secret());
+            }
             form.extend_pairs([
                 ("grant_type", "authorization_code"),
                 ("client_id", &self.provider.client_id),
@@ -815,7 +861,7 @@ impl OAuthSession {
             ])
             .finish()
         };
-        let exchange = transport::exchange(
+        let mut exchange = transport::exchange(
             route,
             &self.provider.token_endpoint,
             body,
@@ -823,6 +869,7 @@ impl OAuthSession {
             &self.provider.scopes,
         )
         .await?;
+        exchange.tokens.client_secret = self.client_secret;
         finalize_exchange(
             self.provider,
             exchange,
@@ -915,6 +962,9 @@ impl DeviceCodeSession {
         route: &NetRoute,
     ) -> Result<(Self, DeviceAuthorizationPrompt), OAuthError> {
         provider.validate()?;
+        if provider.requires_client_secret {
+            return Err(OAuthError::UnsupportedProvider);
+        }
         let endpoint = provider
             .device_authorization_endpoint
             .as_ref()
@@ -1006,6 +1056,9 @@ pub(crate) struct TokenSet {
     pub expires_at: u64,
     pub target: Option<TokenTarget>,
     pub scopes: Vec<String>,
+    /// Optional OAuth client secret stored alongside the grant in `SecretStore`
+    /// for providers whose desktop clients require it on token refresh.
+    pub client_secret: Option<SecretValue>,
 }
 impl std::fmt::Debug for TokenSet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1014,7 +1067,8 @@ impl std::fmt::Debug for TokenSet {
 }
 impl TokenSet {
     /// What is kept in the credential store: the refresh token, the granted
-    /// scopes and the target they were issued for. Access tokens stay in
+    /// scopes, the target they were issued for, and (when required by the
+    /// provider) the user-supplied client secret. Access tokens stay in
     /// memory. Some providers issue access tokens of well over a thousand
     /// characters, and Windows Credential Manager holds at most 2560 bytes per
     /// item (about 1280 characters, stored as UTF-16), so keeping both would
@@ -1024,13 +1078,29 @@ impl TokenSet {
     /// fail (the Windows adapter returns an error rather than truncating); the
     /// token manager reports that as [`OAuthError::Storage`].
     pub(crate) fn encode_secret(&self) -> Result<SecretValue, OAuthError> {
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "refresh_token".into(),
+            serde_json::to_value(self.refresh_token.as_ref().map(SecretValue::expose_secret))
+                .map_err(|_| OAuthError::Storage)?,
+        );
+        obj.insert(
+            "scopes".into(),
+            serde_json::to_value(&self.scopes).map_err(|_| OAuthError::Storage)?,
+        );
+        obj.insert(
+            "target".into(),
+            serde_json::to_value(&self.target).map_err(|_| OAuthError::Storage)?,
+        );
+        if let Some(secret) = &self.client_secret {
+            obj.insert(
+                "client_secret".into(),
+                serde_json::Value::String(secret.expose_secret().to_owned()),
+            );
+        }
         Ok(SecretValue::new(
-            serde_json::to_string(&serde_json::json!({
-                "refresh_token": self.refresh_token.as_ref().map(SecretValue::expose_secret),
-                "scopes": self.scopes,
-                "target": self.target,
-            }))
-            .map_err(|_| OAuthError::Storage)?,
+            serde_json::to_string(&serde_json::Value::Object(obj))
+                .map_err(|_| OAuthError::Storage)?,
         ))
     }
     /// Restores a stored grant. The access token is empty and already expired,
@@ -1046,6 +1116,8 @@ impl TokenSet {
             scopes: Vec<String>,
             #[serde(default)]
             target: Option<TokenTarget>,
+            #[serde(default)]
+            client_secret: Option<SecretValue>,
         }
         let value: Stored =
             serde_json::from_str(value.expose_secret()).map_err(|_| OAuthError::Storage)?;
@@ -1056,12 +1128,22 @@ impl TokenSet {
         }) {
             return Err(OAuthError::Storage);
         }
+        if value.client_secret.as_ref().is_some_and(|s| {
+            s.expose_secret().is_empty()
+                || s.expose_secret().len() > 4096
+                || s.expose_secret()
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control())
+        }) {
+            return Err(OAuthError::Storage);
+        }
         Ok(Self {
             access_token: SecretValue::new(String::new()),
             refresh_token: value.refresh_token,
             expires_at: 0,
             scopes: value.scopes,
             target: value.target,
+            client_secret: value.client_secret,
         })
     }
 }
@@ -1160,7 +1242,9 @@ impl TokenManager {
                 .map_err(|_| OAuthError::Storage)?
                 .insert(target.clone(), tokens.clone());
         }
-        if tokens.refresh_token.is_none() {
+        if tokens.refresh_token.is_none()
+            || (self.registration.requires_client_secret && tokens.client_secret.is_none())
+        {
             self.reauthorization
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -1479,31 +1563,41 @@ impl TokenManager {
         {
             return Ok(tokens.access_token.clone());
         }
-        let refresh = match guard.as_ref().and_then(|t| t.refresh_token.clone()) {
-            Some(value) => value,
-            None => {
-                let store = self.store.clone();
-                let key = self.key.clone();
-                let stored = tokio::task::spawn_blocking(move || store.get(&key))
-                    .await
-                    .map_err(|_| OAuthError::Storage)?
-                    .map_err(|_| OAuthError::Storage)?
-                    .ok_or(OAuthError::ReauthenticationRequired)?;
-                let tokens = TokenSet::decode_secret(&stored)?;
-                let refresh = tokens
-                    .refresh_token
-                    .clone()
-                    .ok_or(OAuthError::ReauthenticationRequired)?;
-                *guard = Some(tokens);
-                refresh
-            }
-        };
+        if guard.is_none() {
+            let store = self.store.clone();
+            let key = self.key.clone();
+            let stored = tokio::task::spawn_blocking(move || store.get(&key))
+                .await
+                .map_err(|_| OAuthError::Storage)?
+                .map_err(|_| OAuthError::Storage)?
+                .ok_or(OAuthError::ReauthenticationRequired)?;
+            let tokens = TokenSet::decode_secret(&stored)?;
+            *guard = Some(tokens);
+        }
+        let refresh = guard
+            .as_ref()
+            .and_then(|t| t.refresh_token.clone())
+            .ok_or(OAuthError::ReauthenticationRequired)?;
+        let client_secret = guard.as_ref().and_then(|t| t.client_secret.clone());
+        if self.registration.requires_client_secret && client_secret.is_none() {
+            self.reauthorization
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(OAuthError::ReauthenticationRequired);
+        }
         let body = {
             let mut form = url::form_urlencoded::Serializer::new(String::new());
             if let Some(resource) = &target.resource {
                 form.append_pair("resource", resource);
             }
-            form.append_pair("scope", &target.scopes.join(" "));
+            if !self.registration.omit_refresh_scope || target != self.registration.default_target()
+            {
+                form.append_pair("scope", &target.scopes.join(" "));
+            }
+            if self.registration.requires_client_secret
+                && let Some(secret) = &client_secret
+            {
+                form.append_pair("client_secret", secret.expose_secret());
+            }
             form.extend_pairs([
                 ("grant_type", "refresh_token"),
                 ("client_id", &self.registration.client_id),
@@ -1511,7 +1605,7 @@ impl TokenManager {
             ])
             .finish()
         };
-        let tokens = match transport::exchange(
+        let mut tokens = match transport::exchange(
             route,
             &self.registration.token_endpoint,
             body,
@@ -1537,6 +1631,7 @@ impl TokenManager {
             }
             Err(error) => return Err(error),
         };
+        tokens.client_secret = client_secret;
         // Keep an unpublished rotated token in memory if the keychain is
         // temporarily unavailable. A retry persists this exact rotation before
         // requesting another refresh or returning its access token.

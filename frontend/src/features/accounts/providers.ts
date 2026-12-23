@@ -1,4 +1,5 @@
 import { t } from '@/i18n'
+import { supports } from '@/lib/host/capabilities'
 import type { IconSvgElement } from '@hugeicons/react'
 import { Mail01Icon } from '@hugeicons/core-free-icons'
 import qqmailLogo from '@/assets/providers/qqmail.png'
@@ -66,6 +67,16 @@ export type SignInSetup = {
 }
 
 /**
+ * Optional desktop-only browser sign-in backed by a user-supplied OAuth client
+ * (currently Gmail Desktop app credentials from Google Cloud Console).
+ */
+export type CustomOAuthSetup = {
+  signIn: SignInSetup
+  clientIdPlaceholder: string
+  clientSecretPlaceholder: string
+}
+
+/**
  * A mail provider MailX knows how to add, and how to label afterwards. The
  * add-account list, the account manager and the connection dialog all read
  * this list; presets and setup guidance stay with the provider's entry.
@@ -96,6 +107,8 @@ export type MailProvider = {
   setup?: ProviderSetup
   /** Present for providers that sign in in the browser instead of with a password. */
   signIn?: SignInSetup
+  /** Present for providers that also offer desktop-only BYO OAuth browser sign-in. */
+  customOAuth?: CustomOAuthSetup
   /** The explicit self-hosted Exchange or POP3 path; independent from browser OAuth. */
   connectionKind?: 'ews' | 'pop3'
 }
@@ -289,7 +302,9 @@ export const GMAIL_PROVIDER: MailProvider = {
   id: 'gmail',
   get name() { return t('accounts:gmailProviderName') },
   domain: 'gmail.com / Google Workspace',
-  get description() { return t('accounts:gmailProviderDescription') },
+  get description() {
+    return t(supports('customOAuthClient') ? 'accounts:gmailProviderDescription' : 'accounts:gmailProviderDescriptionAppPassword')
+  },
   searchAliases: ['Gmail', 'Google', 'googlemail.com', 'Google Workspace', 'Workspace', '谷歌', '谷歌邮箱'],
   logo: gmailLogo,
   icon: Mail01Icon,
@@ -308,6 +323,19 @@ export const GMAIL_PROVIDER: MailProvider = {
       emailRequired: t('accounts:gmailEmailRequired'),
       credentialHint: t('accounts:gmailAppPasswordHint'),
       authenticationHelp: t('accounts:gmailAuthenticationHelp'),
+    }
+  },
+  get customOAuth(): CustomOAuthSetup {
+    return {
+      signIn: {
+        title: t('accounts:gmailOAuthSignInTitle'),
+        description: t('accounts:gmailOAuthSignInDescription'),
+        emailHint: t('accounts:gmailOAuthEmailHint'),
+        emailPlaceholder: 'you@gmail.com',
+        help: t('accounts:gmailOAuthHelp'),
+      },
+      clientIdPlaceholder: t('accounts:oauthClientIdPlaceholder'),
+      clientSecretPlaceholder: t('accounts:oauthClientSecretPlaceholder'),
     }
   },
 }

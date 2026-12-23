@@ -321,6 +321,9 @@ impl AccountService {
                     self.secrets.get(&profile.secret_ref)?.is_some();
             }
             AccountAuthenticationSummary::OAuth2(auth) => {
+                let needs_client_secret = crate::providers::oauth::is_custom_client_provider(
+                    &auth.configuration.provider_id,
+                );
                 for summary in [&mut auth.imap, &mut auth.smtp] {
                     let profile = snapshot
                         .profiles
@@ -328,11 +331,16 @@ impl AccountService {
                         .find(|p| p.id == summary.id)
                         .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
                     let stored = self.secrets.get(&profile.secret_ref)?;
-                    summary.credential_configured = stored.is_some();
-                    let revoked = stored
+                    let decoded = stored
                         .as_ref()
-                        .and_then(|value| crate::auth::TokenSet::decode_secret(value).ok())
-                        .is_none_or(|tokens| tokens.refresh_token.is_none());
+                        .and_then(|value| crate::auth::TokenSet::decode_secret(value).ok());
+                    let has_client_secret = !needs_client_secret
+                        || decoded
+                            .as_ref()
+                            .is_some_and(|tokens| tokens.client_secret.is_some());
+                    summary.credential_configured = stored.is_some() && has_client_secret;
+                    let revoked = decoded.is_none_or(|tokens| tokens.refresh_token.is_none())
+                        || !has_client_secret;
                     let manager_revoked = self
                         .oauth_managers
                         .lock()

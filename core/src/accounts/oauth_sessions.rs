@@ -131,6 +131,10 @@ impl Default for SessionCoordinator {
 }
 impl SessionCoordinator {
     /// A new account: the address is learned from the sign-in.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Public-client convenience wrapper used by tests")
+    )]
     pub(crate) async fn begin(
         &self,
         registration: ProviderRegistration,
@@ -138,9 +142,22 @@ impl SessionCoordinator {
         route: NetRoute,
         route_input: RouteInput,
     ) -> Result<OAuthAuthorizationStart, OAuthError> {
+        self.begin_with_secret(registration, verifier, None, route, route_input)
+            .await
+    }
+    /// A new account with optional provider-required client secret.
+    pub(crate) async fn begin_with_secret(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        client_secret: Option<crate::secrets::SecretValue>,
+        route: NetRoute,
+        route_input: RouteInput,
+    ) -> Result<OAuthAuthorizationStart, OAuthError> {
         self.begin_target(
             registration,
             verifier,
+            client_secret,
             route,
             Kind::Create { route: route_input },
             None,
@@ -188,6 +205,10 @@ impl SessionCoordinator {
         .await
     }
     /// An existing account: its address is known and the only one accepted.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Public-client convenience wrapper used by tests")
+    )]
     pub(crate) async fn begin_reauthorization(
         &self,
         registration: ProviderRegistration,
@@ -197,10 +218,34 @@ impl SessionCoordinator {
         account_id: String,
         expected_revision: u32,
     ) -> Result<OAuthAuthorizationStart, OAuthError> {
+        self.begin_reauthorization_with_secret(
+            registration,
+            verifier,
+            None,
+            route,
+            request,
+            account_id,
+            expected_revision,
+        )
+        .await
+    }
+    /// An existing account with optional provider-required client secret.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) async fn begin_reauthorization_with_secret(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        client_secret: Option<crate::secrets::SecretValue>,
+        route: NetRoute,
+        request: CreateAccountRequest,
+        account_id: String,
+        expected_revision: u32,
+    ) -> Result<OAuthAuthorizationStart, OAuthError> {
         let mailbox = self.prepare_reauthorization_mailbox(&registration, request)?;
         self.begin_target(
             registration,
             verifier,
+            client_secret,
             route,
             Kind::Reauthorize {
                 account_id,
@@ -280,6 +325,7 @@ impl SessionCoordinator {
         &self,
         registration: ProviderRegistration,
         verifier: Arc<dyn IdentityVerifier>,
+        client_secret: Option<crate::secrets::SecretValue>,
         route: NetRoute,
         kind: Kind,
         known_mailbox: Option<String>,
@@ -287,8 +333,9 @@ impl SessionCoordinator {
         let permit = self.reserve_slot()?;
         let callback = LoopbackCallback::bind(&registration.redirect_path).await?;
         // A known address is also the sign-in hint; a new account has none yet.
-        let (session, url) = OAuthSession::begin(
+        let (session, url) = OAuthSession::begin_with_secret(
             registration,
+            client_secret,
             callback.redirect_uri(),
             known_mailbox.as_deref(),
         )?;

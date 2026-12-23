@@ -42,6 +42,10 @@ export type AccountDraft = {
   smtpPassword: SecretDraft
   /** The receiving password of a POP3 account. */
   pop3Password: SecretDraft
+  /** Optional user-supplied Desktop OAuth client ID (Gmail BYO OAuth). */
+  oauthClientId: string
+  /** Transient user-supplied Desktop OAuth client secret; cleared by `clearSecrets`. */
+  oauthClientSecret: string
   routeKind: ConnectionInput['route']['kind']
   proxyKind: ProxyKind
   proxyHost: string
@@ -90,6 +94,8 @@ export function initialDraft(account: Account | null, provider?: MailProvider): 
     imapPassword: secret(password?.imap.passwordConfigured),
     smtpPassword: secret(pop3Auth ? pop3Auth.smtp?.credentialConfigured : password?.smtp.passwordConfigured),
     pop3Password: secret(pop3Auth?.pop3.credentialConfigured),
+    oauthClientId: account?.authentication.kind === 'oauth2' ? (account.authentication.configuration.customClientId ?? '') : '',
+    oauthClientSecret: '',
     routeKind: account?.route.kind ?? 'inherit',
     proxyKind: proxy?.proxyKind ?? 'socks5',
     proxyHost: proxy?.host ?? '',
@@ -174,6 +180,7 @@ export function clearSecrets(draft: AccountDraft): AccountDraft {
     imapPassword: { ...draft.imapPassword, value: '' },
     smtpPassword: { ...draft.smtpPassword, value: '' },
     proxyPassword: { ...draft.proxyPassword, value: '' },
+    oauthClientSecret: '',
   }
 }
 

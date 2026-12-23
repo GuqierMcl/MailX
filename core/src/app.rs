@@ -65,8 +65,8 @@ mod snooze;
 mod translation;
 pub use oauth::{
     BeginOAuthAccount, BeginOAuthReauthorization, ConfirmOAuthMailbox, CreateOAuthAccount,
-    OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
-    OAuthSignInResult,
+    OAuthBrowserAuthorization, OAuthClientCredentialsInput, OAuthDeviceAuthorization,
+    OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
 };
 mod verification;
 mod verification_codes;

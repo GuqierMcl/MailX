@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Account } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
 import { toast } from '@/components/ui/toast'
+import * as capabilitiesModule from '@/lib/host/capabilities'
 import { exampleAccount, testClient } from './test-fixtures'
 import { SignInAgain } from './sign-in-again'
 
@@ -93,5 +94,147 @@ describe('sign in again', () => {
     expect(screen.getByRole('button', { name: '打开微软验证页' })).toBeInTheDocument()
     resolveFinish(oauthAccount('connected'))
     await waitFor(() => expect(onSignedIn).toHaveBeenCalledOnce())
+  })
+
+  it('reuses stored client secret on 1-click Gmail re-sign-in and supports rotating client credentials', async () => {
+    const endpoint = { id: 'gmail-oauth', generation: 1, credentialConfigured: true, trust: 'trusted' as const }
+    const gmailAccount = exampleAccount({
+      providerId: 'gmail',
+      revision: 3,
+      authentication: {
+        kind: 'oauth2',
+        configuration: {
+          providerId: 'gmail',
+          issuer: 'https://accounts.google.com',
+          clientRegistrationId: 'gmail-custom-v1-abc',
+          customClientId: 'fixture-old.apps.googleusercontent.com',
+          authorizationSubject: 'google-sub-1',
+          targetMailboxResource: 'alice@gmail.com',
+        },
+        state: 'needsReauthorization',
+        imap: endpoint,
+        smtp: endpoint,
+      },
+    })
+    const client = testClient()
+    const onSignedIn = vi.fn()
+    render(<SignInAgain client={client} account={gmailAccount} onSignedIn={onSignedIn} />)
+
+    // 1-click sign-in reuses stored secret without passing customClient.
+    await userEvent.click(screen.getByRole('button', { name: '重新登录' }))
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalledOnce())
+    expect(client.reauthorizeOAuthAccount).toHaveBeenCalledWith({
+      providerId: 'gmail',
+      accountId: gmailAccount.id,
+      expectedRevision: 3,
+    })
+
+    // Clicking "Change client" opens the dialog pre-filled with customClientId and submits replacement credentials.
+    await userEvent.click(screen.getByRole('button', { name: '更换客户端' }))
+    const idInput = await screen.findByLabelText('客户端 ID（Client ID）')
+    expect(idInput).toHaveValue('fixture-old.apps.googleusercontent.com')
+    await userEvent.clear(idInput)
+    await userEvent.type(idInput, 'fixture-new.apps.googleusercontent.com')
+    await userEvent.type(screen.getByLabelText('客户端密钥（Client Secret）'), 'synthetic-rotated')
+    await userEvent.click(screen.getByRole('button', { name: '前往浏览器重新登录' }))
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalledTimes(2))
+    expect(client.reauthorizeOAuthAccount).toHaveBeenLastCalledWith({
+      providerId: 'gmail',
+      accountId: gmailAccount.id,
+      expectedRevision: 3,
+      customClient: {
+        clientId: 'fixture-new.apps.googleusercontent.com',
+        clientSecret: 'synthetic-rotated',
+      },
+    })
+  })
+
+  it('opens the credentials dialog directly when a synced Gmail OAuth account has no stored secret, and disables on web host', async () => {
+    const endpoint = { id: 'gmail-oauth', generation: 1, credentialConfigured: false, trust: 'trusted' as const }
+    const syncedGmail = exampleAccount({
+      providerId: 'gmail',
+      revision: 2,
+      authentication: {
+        kind: 'oauth2',
+        configuration: {
+          providerId: 'gmail',
+          issuer: 'https://accounts.google.com',
+          clientRegistrationId: 'gmail-custom-v1-abc',
+          customClientId: 'fixture-synced.apps.googleusercontent.com',
+          authorizationSubject: 'google-sub-1',
+          targetMailboxResource: 'alice@gmail.com',
+        },
+        state: 'needsReauthorization',
+        imap: endpoint,
+        smtp: endpoint,
+      },
+    })
+    const client = testClient()
+    const { rerender } = render(<SignInAgain client={client} account={syncedGmail} onSignedIn={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: '更换客户端' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '重新登录' }))
+    expect(await screen.findByLabelText('客户端 ID（Client ID）')).toHaveValue('fixture-synced.apps.googleusercontent.com')
+    expect(client.reauthorizeOAuthAccount).not.toHaveBeenCalled()
+
+    const spy = vi.spyOn(capabilitiesModule, 'supports').mockImplementation((cap) => cap !== 'customOAuthClient')
+    try {
+      rerender(<SignInAgain client={client} account={syncedGmail} onSignedIn={vi.fn()} />)
+      expect(screen.getByRole('button', { name: '仅支持在桌面端重新登录' })).toBeDisabled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('clears clientSecret on Cancel, falls back to dialog on secretMissing, and shows Gmail-specific errors', async () => {
+    const endpoint = { id: 'gmail-oauth', generation: 1, credentialConfigured: true, trust: 'trusted' as const }
+    const gmailAccount = exampleAccount({
+      providerId: 'gmail',
+      revision: 3,
+      authentication: {
+        kind: 'oauth2',
+        configuration: {
+          providerId: 'gmail',
+          issuer: 'https://accounts.google.com',
+          clientRegistrationId: 'gmail-custom-v1-abc',
+          customClientId: 'fixture-keep.apps.googleusercontent.com',
+          authorizationSubject: 'google-sub-1',
+          targetMailboxResource: 'alice@gmail.com',
+        },
+        state: 'needsReauthorization',
+        imap: endpoint,
+        smtp: endpoint,
+      },
+    })
+    const client = testClient()
+    render(<SignInAgain client={client} account={gmailAccount} onSignedIn={vi.fn()} />)
+
+    // Typing a secret and clicking Cancel clears clientSecret before the dialog reopens.
+    await userEvent.click(screen.getByRole('button', { name: '更换客户端' }))
+    const secretInput = await screen.findByLabelText('客户端密钥（Client Secret）')
+    await userEvent.type(secretInput, 'synthetic-ephemeral-secret')
+    expect(secretInput).toHaveValue('synthetic-ephemeral-secret')
+    await userEvent.click(screen.getByRole('button', { name: '取消' }))
+    await userEvent.click(screen.getByRole('button', { name: '更换客户端' }))
+    expect(await screen.findByLabelText('客户端密钥（Client Secret）')).toHaveValue('')
+    await userEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    // If 1-click reauthorize hits secretMissing, fall back to opening the credentials dialog.
+    client.reauthorizeOAuthAccount.mockRejectedValueOnce(new MailxClientError({ code: 'secretMissing', message: '', field: null }))
+    await userEvent.click(screen.getByRole('button', { name: '重新登录' }))
+    expect(await screen.findByLabelText('客户端 ID（Client ID）')).toHaveValue('fixture-keep.apps.googleusercontent.com')
+    await userEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    // Gmail-specific error messages replace Microsoft wording.
+    client.finishOAuthReauthorization.mockRejectedValueOnce(new MailxClientError({ code: 'oauthMailboxRefused', message: '', field: null }))
+    await userEvent.click(screen.getByRole('button', { name: '重新登录' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('重新登录没有成功', {
+      description: expect.stringMatching(/无法用这个 Google 账号打开 Gmail 邮箱/),
+    }))
+
+    client.finishOAuthReauthorization.mockRejectedValueOnce(new MailxClientError({ code: 'oauthInvalidResponse', message: '', field: null }))
+    await userEvent.click(screen.getByRole('button', { name: '重新登录' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('重新登录没有成功', {
+      description: expect.stringMatching(/桌面应用（Desktop app）/),
+    }))
   })
 })

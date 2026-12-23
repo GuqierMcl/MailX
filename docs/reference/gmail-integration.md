@@ -1,14 +1,14 @@
 # Gmail 接入评估
 
-状态：**应用专用密码预设已有实现；OAuth 登录未开放**。本文记录 Gmail 的三种接入方式、当前选择与后续条件。实现与验证证据见[验证指引](../development/validation.md#gmail-app-password)，用户说明见[添加账号指南](../guides/zh-CN/README.md#gmail)。
+状态：**应用专用密码预设与桌面端自建 Google OAuth 客户端登录已有实现；官方内置 OAuth 应用未开放**。本文记录 Gmail 的三种接入方式、当前选择与后续条件。实现与验证证据见[验证指引](../development/validation.md#gmail-app-password)，用户说明见[添加账号指南](../guides/zh-CN/add-account.md)。
 
 ## 1. 三种登录方式
 
 | 方式 | 客户端 ID | 用户操作 | MailX 状态 |
 | --- | --- | --- | --- |
-| 应用专用密码 | 不需要 | 开启两步验证，在 Google 账号生成 16 位密码，填入 MailX | 已实现，复用现有密码账号模型 |
-| 用户自建 OAuth 应用 | 用户自己的 Google Cloud 客户端 | 创建项目、配置同意页、创建桌面客户端，填入客户端 ID 后在浏览器登录 | 未实现 |
-| MailX 官方 OAuth 应用 | MailX 内置客户端 | 在浏览器选择账号并允许 | 未实现，需 Google 审核 |
+| 应用专用密码 | 不需要 | 开启两步验证，在 Google 账号生成 16 位密码，填入 MailX | 已实现，复用现有密码账号模型（桌面端与 Web 端均可用） |
+| 用户自建 OAuth 应用 | 用户自己的 Google Cloud 桌面客户端 | 创建项目、配置同意页、创建「桌面应用（Desktop app）」客户端，填入 Client ID 与 Client Secret（或导入 `client_secret.json`）后在浏览器登录 | 桌面端已实现（每账号独立凭据，复用 IMAP/SMTP XOAUTH2） |
+| MailX 官方 OAuth 应用 | MailX 内置客户端 | 在浏览器选择账号并允许 | 未实现，需 Google 审核与年度 CASA 评估 |
 
 后两种共用同一套 OAuth 流程，只是客户端凭据来源不同。应用专用密码与 OAuth 无关，不需要 Google Cloud 项目或审核。
 
@@ -50,6 +50,6 @@ Gmail 以标签模拟文件夹，同一封邮件可出现在多个 IMAP 文件�
 
 - IMAP / SMTP 的 XOAUTH2 需要 `https://mail.google.com/` scope（[Gmail XOAUTH2 说明](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol)），属于受限 scope。面向公众的官方应用需通过 Google 验证并接受年度安全评估（[OAuth 应用验证](https://support.google.com/cloud/answer/13464321)）。
 - 个人使用（少于 100 个用户）、开发测试状态和组织内部应用可不经验证（[无需验证的情形](https://support.google.com/cloud/answer/13464323)）；未验证应用会显示未验证提示并受 100 用户上限约束。对外部用户处于测试状态的项目，refresh token 7 天过期（[Google OAuth 2.0 说明](https://developers.google.com/identity/protocols/oauth2)）。
-- 桌面应用支持 `127.0.0.1` 任意端口回调，必须使用 PKCE，`client_secret` 在文档中标为可选（[桌面应用 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)）。
+- 桌面应用（`Desktop app` / `installed`）支持 `127.0.0.1` 任意端口回调，必须使用 PKCE；尽管 Google 将桌面应用视作公开客户端，其 token 端点（`https://oauth2.googleapis.com/token`）在授权码换取与刷新时**实际强制要求携带 `client_secret`**，且授权请求需带 `access_type=offline` 与 `prompt=consent select_account` 才能稳定返回 `refresh_token`。Google 的 Device Code Flow（`TVs and Limited-Input Devices`）明确封禁 `https://mail.google.com/`，因此自托管 Web 宿主暂不开放 Gmail 自建 OAuth。
 
-通用 OAuth 基础按授权码 + PKCE、loopback 回调、刷新协调与 XOAUTH2 设计。在此之上接入 Gmail 还需：拆分“服务商策略”（代码固定的端点、邮件服务器、scope、身份校验）与“客户端凭据”（官方内置 / 用户提供）；token 请求支持可选 `client_secret`；允许经核验同一主体与邮箱的重新授权更换客户端，使自建应用账号可迁移到官方应用而保留本地数据；实现 Gmail 身份校验适配器。refresh token 绑定客户端，迁移时用户需重新登录一次。
+桌面端自建 Gmail OAuth 已基于通用 OAuth 基础落地：拆分固定服务商策略（`core/src/providers/gmail.rs` 锁死授权 / token / IMAP / SMTP 端点、scope 与 `GmailOAuthVerifier`）与每账号独立的客户端凭据（`client_secret` 仅存入该账号的 `SecretStore` 载荷，不入库、不跨账号共享、不同步）；支持在同 `(issuer, subject, mailbox)` 下重授权更换客户端，方便轮换项目或未来平滑迁移至官方内置应用。真实 Google 账号与各租户策略组合仍需按[验证指引](../development/validation.md#gmail-app-password)手测留证。

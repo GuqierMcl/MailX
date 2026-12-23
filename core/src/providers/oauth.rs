@@ -1,8 +1,8 @@
 //! The reviewed OAuth provider list. Provider-specific registrations and
 //! identity verifiers are added here and nowhere else; `crate::auth` only
 //! defines the neutral flow and the [`OAuthProvider`] trait.
-use super::microsoft;
-use crate::auth::{OAuthError, OAuthProvider};
+use super::{gmail, microsoft};
+use crate::auth::{OAuthError, OAuthProvider, ProviderRegistration};
 
 /// Active reviewed entries used for new sign-ins. Entries are identified by
 /// `registration().id`, which must be unique even when several entries share
@@ -42,6 +42,7 @@ pub(crate) fn lookup_registration(
 
 /// Look up any built-in registration (active or legacy) by its unique
 /// `registration_id`.
+#[cfg(test)]
 pub(crate) fn lookup_by_registration_id(
     registration_id: &str,
 ) -> Result<&'static dyn OAuthProvider, OAuthError> {
@@ -49,6 +50,31 @@ pub(crate) fn lookup_by_registration_id(
         .into_iter()
         .find(|provider| provider.registration().registration_id == registration_id)
         .ok_or(OAuthError::UnsupportedProvider)
+}
+
+/// Whether `provider_id` uses a fixed reviewed provider policy parameterized by
+/// user-supplied Desktop OAuth client credentials (currently Gmail only).
+pub(crate) fn is_custom_client_provider(provider_id: &str) -> bool {
+    provider_id == gmail::PROVIDER_ID
+}
+
+/// Reconstructs the reviewed policy registration for an existing OAuth binding
+/// (either a built-in active/legacy entry or a Gmail custom-client entry).
+pub(crate) fn reconstruct_trusted_registration(
+    provider_id: &str,
+    registration_id: &str,
+    client_id: &str,
+) -> Result<ProviderRegistration, OAuthError> {
+    if provider_id == gmail::PROVIDER_ID {
+        let reg = gmail::custom_registration(client_id)?;
+        return (reg.registration_id == registration_id)
+            .then_some(reg)
+            .ok_or(OAuthError::InvalidRegistration);
+    }
+    let reg = lookup_registration(provider_id, registration_id)?.registration();
+    (reg.client_id == client_id)
+        .then(|| reg.clone())
+        .ok_or(OAuthError::InvalidRegistration)
 }
 
 fn lookup_in<'a>(

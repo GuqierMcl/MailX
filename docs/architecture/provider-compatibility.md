@@ -89,7 +89,7 @@ QQ 模块位于 `core/src/providers/qq.rs`，仅对实际 IMAP 主机名精确�
 
 ## 4. OAuth 身份与授权策略边界
 
-`core/src/auth/` 提供与品牌无关的授权码 / PKCE、一次性 loopback 会话、按账号路由的 token HTTP、grant 刷新协调、按 resource / scopes 隔离的 access token 缓存及 XOAUTH2。生产 OAuth 服务商列表目前只有 Microsoft 的两个条目（见 4.1）；通用实现及本地受控测试不代表任何实际邮箱服务商已通过真实账号验证。
+`core/src/auth/` 提供与品牌无关的授权码 / PKCE、一次性 loopback 会话、按账号路由的 token HTTP（含可选 `client_secret` 与默认目标省略 `scope`）、grant 刷新协调、按 resource / scopes 隔离的 access token 缓存及 XOAUTH2。内置静态 OAuth 服务商列表包含 Microsoft 的两个条目（见 4.1），桌面端另支持受固定策略约束的 Gmail 自建 Desktop OAuth 客户端（见 4.2）；通用实现及本地受控测试不代表任何实际邮箱服务商已通过真实账号验证。
 
 边界划分：`core/src/auth/` 只放与服务商无关的流程、数据类型和 `OAuthProvider` trait（注册项、身份验证器、可选的拒绝分类钩子）；服务商的客户端 ID、端点、主机、scope 与租户规则只写在 `core/src/providers/`，由 `providers/oauth.rs` 的列表和唯一查找函数提供。同步、发信和存储主流程不出现品牌分支。同一客户端 ID 可有多个注册项（端点不同），以注册项标识区分。
 
@@ -107,6 +107,15 @@ Microsoft 的全部知识（客户端 ID、端点、主机、声明、错误码�
 - **管理员关闭 SMTP AUTH（仅旧版 IMAP/SMTP）。** 仅 SMTP `535` 且增强状态 `5.7.139` 归为“管理员已关闭此协议”。
 - **Windows 凭据大小。** Microsoft refresh token 常超过 1000 个字符，Windows 由桌面端与服务商无关的分条目包装存放，见[凭据库](secret-vault.md#7-oauth-凭证的大小限制)。
 - **自动化验证与实测边界。** Graph 协议客户端、OAuth 自动归类、旧版兼容、增量同步、写回与大附件分片上传均有本地回环 Mock 自动化测试覆盖；真实微软个人/组织租户各组合的实测情况见[验证指引](../development/validation.md)和[接入评估](../reference/microsoft-integration.md)。
+
+### 4.2 Gmail（`core/src/providers/gmail.rs`）
+
+Gmail OAuth 仅参数化用户按账号独立提供的 Google Cloud 桌面应用凭据（`client_id` + `client_secret`），服务商固定策略与身份校验全部集中于 `core/src/providers/gmail.rs`，经 `providers/oauth.rs` 的 `is_custom_client_provider` 与 `reconstruct_trusted_registration` 暴露；不开放任意自定义 OAuth 端点或邮件服务器，也不向 MCP 或 Web 端 Device Flow 开放。
+
+- **固定端点与协议。** 授权端点锁死为 `https://accounts.google.com/o/oauth2/v2/auth`，token 端点锁死为 `https://oauth2.googleapis.com/token`，`device_authorization_endpoint` 为 `None`（Google Device Flow 禁止 `https://mail.google.com/`）；邮件端点锁死为 `imap.gmail.com:993` 与 `smtp.gmail.com:465`（均隐式 TLS、`MailLoginPolicy::Mailbox`），复用既有 IMAP/SMTP XOAUTH2 与 `GmailCompatibility`。
+- **作用域与授权参数。** 请求 `openid email https://mail.google.com/`；授权请求固定附带 `access_type=offline` 与 `prompt=consent select_account`（确保二次登录与重授权均下发 `refresh_token`），支持 `login_hint`；默认目标的 `grant_type=refresh_token` 省略 `scope` 并携带 `client_secret`。
+- **客户端凭据隔离与轮换。** 校验 `client_id` 须以 `.apps.googleusercontent.com` 结尾并生成确定性 `gmail-custom-v1-<sha256前16位>` 注册 ID；`client_secret` 仅随该账号的 `TokenSet` 保存在 `SecretStore`（不写入 SQLite `oauth_client_registrations`、诊断日志、读取 DTO 或 E2EE 同步），遇到 `invalid_grant` 时仅清空 `refresh_token` 而保留 `client_secret`，支持同机一键重授权；重授权在 `(provider_id, issuer, subject, mailbox)` 完全一致时允许更换 `(client_id, client_secret)`。
+- **身份验证与 E2EE 恢复。** `GmailOAuthVerifier` 解析 OIDC `id_token`，同时接受 `https://accounts.google.com` 与 `accounts.google.com` 并统一归一化为 `https://accounts.google.com`，以 Google 全局 `sub` 为稳定主体、`email` 为候选邮箱，并经 `imap::prove_mailbox_access` 向 `imap.gmail.com:993` 求证。跨设备 E2EE 同步通过 `reconstruct_trusted_registration` 按固定策略与 `binding.client_id` 还原注册项，设备 B 自动呈现 `needsReauthorization` 与预填的 `customClientId`（`credentialConfigured = false`），由用户补填或导入客户端密钥后重新授权。
 
 ## 5. 自建 Exchange 与 EWS
 

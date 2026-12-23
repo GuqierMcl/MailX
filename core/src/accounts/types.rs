@@ -342,6 +342,11 @@ pub struct OAuth2Configuration {
     pub provider_id: String,
     pub issuer: String,
     pub client_registration_id: String,
+    /// Non-secret OAuth client ID for providers that use a user-supplied client
+    /// (currently Gmail BYO OAuth). Never contains a client secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_client_id: Option<String>,
     pub authorization_subject: Option<String>,
     pub target_mailbox_resource: Option<String>,
 }
@@ -857,6 +862,7 @@ mod authentication_contract_tests {
                 provider_id: "reviewed-provider".into(),
                 issuer: "https://issuer.example".into(),
                 client_registration_id: "registration".into(),
+                custom_client_id: None,
                 authorization_subject: Some("subject".into()),
                 target_mailbox_resource: None,
             },

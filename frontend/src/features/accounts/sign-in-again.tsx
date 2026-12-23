@@ -3,9 +3,15 @@ import { t } from '@/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Account } from '@/generated/accounts'
+import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Field, FieldError, FieldLabel, FieldSet } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
-import { clientFailure, type MailxClient, type OAuthDeviceCodePrompt } from '@/lib/mailx-client'
+import { supports } from '@/lib/host/capabilities'
+import { clientFailure, type ClientFailure, type MailxClient, type OAuthDeviceCodePrompt } from '@/lib/mailx-client'
+import { isValidGoogleClientId, isValidGoogleClientSecret, MAX_GOOGLE_CLIENT_JSON_BYTES, parseGoogleOAuthClientJson } from './google-oauth-client-json'
 import { signInNeeded } from './sign-in-state'
 
 type SignInAgainProps = {
@@ -42,6 +48,12 @@ export function SignInAgain({ client, account, disabled = false, required = fals
   const [waiting, setWaiting] = useState(false)
   const [deviceCode, setDeviceCode] = useState<OAuthDeviceCodePrompt | null>(null)
   const [copiedCode, setCopiedCode] = useState(false)
+  const [clientDialogOpen, setClientDialogOpen] = useState(false)
+  const [clientId, setClientId] = useState('')
+  const [clientSecret, setClientSecret] = useState('')
+  const [dialogError, setDialogError] = useState<ClientFailure | null>(null)
+  const [jsonError, setJsonError] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const session = useRef<{ id: string | null; canceled: boolean } | null>(null)
   const alive = useRef(true)
   const waitingToast = useRef<string | null>(null)
@@ -66,8 +78,57 @@ export function SignInAgain({ client, account, disabled = false, required = fals
 
   if (account.authentication.kind !== 'oauth2' || account.providerId === null) return null
   const providerId = account.providerId
+  const isCustomOAuth = providerId === 'gmail'
+  const desktopSupported = !isCustomOAuth || supports('customOAuthClient')
+  const hasStoredClientSecret = account.authentication.imap.credentialConfigured
+  const savedCustomClientId = account.authentication.configuration.customClientId ?? ''
+  const errorContext = { providerId }
 
-  async function start() {
+  function openClientDialog() {
+    setClientId(savedCustomClientId)
+    setClientSecret('')
+    setDialogError(null)
+    setJsonError(null)
+    setClientDialogOpen(true)
+  }
+
+  function closeClientDialog() {
+    setClientDialogOpen(false)
+    setClientSecret('')
+    setDialogError(null)
+    setJsonError(null)
+  }
+
+  function applyClientJson(raw: string) {
+    const parsed = parseGoogleOAuthClientJson(raw)
+    if (parsed.ok) {
+      setClientId(parsed.clientId)
+      setClientSecret(parsed.clientSecret)
+      setDialogError(null)
+      setJsonError(null)
+      toast.success(t('accounts:oauthClientJsonImported'))
+      return
+    }
+    setDialogError(null)
+    setJsonError(t(parsed.reason === 'webClient' ? 'accounts:oauthClientJsonWebUnsupported' : 'accounts:oauthClientJsonInvalid'))
+  }
+
+  async function handleFileSelected(file: File | undefined) {
+    if (!file) return
+    if (file.size > MAX_GOOGLE_CLIENT_JSON_BYTES) {
+      setDialogError(null)
+      setJsonError(t('accounts:oauthClientJsonInvalid'))
+      return
+    }
+    try {
+      const text = await file.text()
+      if (alive.current) applyClientJson(text)
+    } catch {
+      if (alive.current) setJsonError(t('accounts:oauthClientJsonInvalid'))
+    }
+  }
+
+  async function start(customClient?: { clientId: string; clientSecret: string }) {
     if (waiting) return
     const mine = { id: null as string | null, canceled: false }
     session.current = mine
@@ -77,7 +138,12 @@ export function SignInAgain({ client, account, disabled = false, required = fals
     const toastId = toast.info(t('accounts:signInWaitingTitle'), { description: t('accounts:signInWaitingDescription'), timeout: 0 })
     waitingToast.current = toastId
     try {
-      const handle = await client.reauthorizeOAuthAccount({ providerId, accountId: account.id, expectedRevision: account.revision })
+      const handle = await client.reauthorizeOAuthAccount({
+        providerId,
+        accountId: account.id,
+        expectedRevision: account.revision,
+        ...(customClient ? { customClient } : {}),
+      })
       mine.id = handle.sessionId
       if (mine.canceled) await client.cancelOAuthAccount(handle.sessionId).catch(() => undefined)
       if (!mine.canceled && alive.current && handle.deviceCode) {
@@ -89,7 +155,14 @@ export function SignInAgain({ client, account, disabled = false, required = fals
         toast.success(t('accounts:signedInAgain'))
       }
     } catch (cause) {
-      if (alive.current && !mine.canceled) toast.error(t('accounts:signInAgainFailed'), { description: errorText(clientFailure(cause)) })
+      if (alive.current && !mine.canceled) {
+        const failure = clientFailure(cause)
+        if (isCustomOAuth && !customClient && failure.code === 'secretMissing') {
+          openClientDialog()
+        } else {
+          toast.error(t('accounts:signInAgainFailed'), { description: errorText(failure, errorContext) })
+        }
+      }
     } finally {
       if (session.current === mine) session.current = null
       toast.close(toastId)
@@ -99,6 +172,24 @@ export function SignInAgain({ client, account, disabled = false, required = fals
         setWaiting(false)
       }
     }
+  }
+
+  function submitCustomClient() {
+    const trimmedId = clientId.trim()
+    const trimmedSecret = clientSecret.trim()
+    setJsonError(null)
+    if (!isValidGoogleClientId(trimmedId)) {
+      setDialogError({ code: 'validation', field: 'customClient.clientId', message: '' })
+      return
+    }
+    if (!isValidGoogleClientSecret(trimmedSecret)) {
+      setDialogError({ code: 'validation', field: 'customClient.clientSecret', message: '' })
+      return
+    }
+    setDialogError(null)
+    setClientSecret('')
+    setClientDialogOpen(false)
+    void start({ clientId: trimmedId, clientSecret: trimmedSecret })
   }
 
   function cancel() {
@@ -142,9 +233,134 @@ export function SignInAgain({ client, account, disabled = false, required = fals
     )
   }
 
-  return waiting
-    ? <Button variant="outline" size="sm" onClick={cancel}>{t('accounts:cancelSignIn')}</Button>
-    : <Button variant={needed ? 'default' : 'outline'} size="sm" disabled={disabled || !client.available} onClick={() => void start()}>
-      {t('accounts:signInAgain')}
-    </Button>
+  if (waiting) {
+    return <Button variant="outline" size="sm" onClick={cancel}>{t('accounts:cancelSignIn')}</Button>
+  }
+
+  if (!desktopSupported) {
+    return (
+      <Button variant="outline" size="sm" disabled title={t('accounts:oauthCustomDesktopOnly')}>
+        {t('accounts:oauthCustomDesktopOnly')}
+      </Button>
+    )
+  }
+
+  const idInvalid = dialogError?.field === 'customClient.clientId'
+  const secretInvalid = dialogError?.field === 'customClient.clientSecret'
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {isCustomOAuth && hasStoredClientSecret && (
+          <Button variant="outline" size="sm" disabled={disabled || !client.available} onClick={openClientDialog}>
+            {t('accounts:oauthChangeClient')}
+          </Button>
+        )}
+        <Button
+          variant={needed ? 'default' : 'outline'}
+          size="sm"
+          disabled={disabled || !client.available}
+          onClick={() => {
+            if (isCustomOAuth && !hasStoredClientSecret) openClientDialog()
+            else void start()
+          }}
+        >
+          {t('accounts:signInAgain')}
+        </Button>
+      </div>
+      {isCustomOAuth && (
+        <Dialog open={clientDialogOpen} onOpenChange={(open) => {
+          if (open) setClientDialogOpen(true)
+          else closeClientDialog()
+        }}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>{t('accounts:oauthChangeClientTitle')}</DialogTitle>
+              <DialogDescription>{t('accounts:oauthChangeClientDescription')}</DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-4 py-1">
+              <div className="flex justify-end">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="sr-only"
+                  aria-label={t('accounts:oauthImportClientJson')}
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0]
+                    event.currentTarget.value = ''
+                    void handleFileSelected(file)
+                  }}
+                />
+                <Button type="button" variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
+                  {t('accounts:oauthImportClientJson')}
+                </Button>
+              </div>
+              <FieldSet className="gap-4">
+                <Field data-invalid={idInvalid}>
+                  <FieldLabel htmlFor="reauth-custom-client-id" className="text-sm leading-snug font-medium">
+                    {t('accounts:oauthClientIdLabel')}
+                  </FieldLabel>
+                  <Input
+                    id="reauth-custom-client-id"
+                    value={clientId}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      if (value.trim().startsWith('{')) {
+                        applyClientJson(value)
+                      } else {
+                        setClientId(value)
+                        setDialogError(null)
+                        setJsonError(null)
+                      }
+                    }}
+                    placeholder={t('accounts:oauthClientIdPlaceholder')}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    aria-invalid={idInvalid}
+                    aria-describedby={idInvalid ? 'reauth-custom-client-id-error' : undefined}
+                    className="h-8"
+                  />
+                  {idInvalid && <FieldError id="reauth-custom-client-id-error">{errorText(dialogError, errorContext)}</FieldError>}
+                </Field>
+                <Field data-invalid={secretInvalid}>
+                  <FieldLabel htmlFor="reauth-custom-client-secret" className="text-sm leading-snug font-medium">
+                    {t('accounts:oauthClientSecretLabel')}
+                  </FieldLabel>
+                  <Input
+                    id="reauth-custom-client-secret"
+                    type="password"
+                    value={clientSecret}
+                    onChange={(event) => {
+                      setClientSecret(event.target.value)
+                      setDialogError(null)
+                      setJsonError(null)
+                    }}
+                    placeholder={t('accounts:oauthClientSecretPlaceholder')}
+                    autoComplete="new-password"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    aria-invalid={secretInvalid}
+                    aria-describedby={secretInvalid ? 'reauth-custom-client-secret-error' : undefined}
+                    className="h-8"
+                  />
+                  {secretInvalid && <FieldError id="reauth-custom-client-secret-error">{errorText(dialogError, errorContext)}</FieldError>}
+                </Field>
+              </FieldSet>
+              {jsonError && <ErrorNotice message={jsonError} />}
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={closeClientDialog}>
+                {t('accounts:cancelSignIn')}
+              </Button>
+              <Button type="button" onClick={submitCustomClient}>
+                {t('accounts:oauthChangeClientSubmit')}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
+  )
 }

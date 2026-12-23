@@ -39,13 +39,26 @@ Click **Sign in in browser**, finish signing in on Microsoft's page, then return
 <details>
 <summary><strong>Gmail</strong></summary>
 
-Both personal `@gmail.com` / `@googlemail.com` addresses and custom-domain work or school mailboxes hosted on Google Workspace (when your administrator allows third-party mail clients and app passwords) can use the **Gmail** entry:
+Both personal `@gmail.com` / `@googlemail.com` addresses and custom-domain work or school mailboxes hosted on Google Workspace can use the **Gmail** entry. On desktop, you can choose between two sign-in methods at the top of the setup step:
+
+**Option 1: App password (fastest; works on both desktop and self-hosted web)**
 
 1. Turn on [2-Step Verification](https://support.google.com/accounts/answer/185839) for your Google Account.
 2. Create a 16-character password on Google's [App passwords](https://support.google.com/accounts/answer/185833) page.
 3. Choose **Gmail** in MailX, enter your full email address and paste that password (without spaces). If the outgoing connection cannot connect on the default port `465`, open **Advanced settings** and switch the outgoing port to `587` with its matching security option.
 
-Changing your Google Account password turns off existing app passwords; generate a new one and update it in MailX. Note: accounts that use only security keys, Advanced Protection, or work/school policies that disable app passwords cannot create app passwords and cannot be added yet.
+Changing your Google Account password turns off existing app passwords; generate a new one and update it in MailX.
+
+**Option 2: Browser sign-in with your own Google Cloud OAuth client (desktop app only)**
+
+If you use Advanced Protection, security-key-only 2-Step Verification, or a work/school account whose organization disables app passwords, switch to **Browser sign-in (Custom OAuth)** in the desktop app:
+
+1. Open Google Cloud Console, create or select a project, and configure the **OAuth consent screen**: choose **Internal** for a Google Workspace organization account, or **External** for a personal `@gmail.com` account.
+2. Personal External projects start in **Testing** status, where Google expires sign-ins every 7 days. Click **Publish App** on the OAuth consent screen to keep sign-in active (no Google verification review is needed for personal use — click **Advanced → Go to app** once during your first sign-in).
+3. Under **Credentials → Create credentials → OAuth client ID**, select Application type **Desktop app** (not Web application).
+4. Download the JSON file and click **Import client_secret.json** in MailX (or paste the Client ID and Client Secret directly), then click **Sign in in browser** to finish.
+
+Later, you can click **Sign in again** in account settings without re-entering your client credentials, or click **Change client** to switch to a different Google Cloud client while keeping your local mail, archives, and rules. Your client secret stays in this computer's password store and is never uploaded by settings sync.
 
 </details>
 

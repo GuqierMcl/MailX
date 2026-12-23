@@ -25,6 +25,7 @@ export type Capability =
   | 'nativeMcpAgentSetup'
   | 'githubCliAuth'
   | 'diagnosticLogs'
+  | 'customOAuthClient'
 
 export type CapabilityState = 'full' | 'partial' | 'none'
 
@@ -53,6 +54,7 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   nativeMcpAgentSetup: 'full',
   githubCliAuth: 'full',
   diagnosticLogs: 'full',
+  customOAuthClient: 'full',
 }
 
 /** A browser has no shell to talk to; only what a page can do itself remains. */
@@ -77,6 +79,7 @@ const BROWSER: Record<Capability, CapabilityState> = {
   nativeMcpAgentSetup: 'none',
   githubCliAuth: 'none',
   diagnosticLogs: 'none',
+  customOAuthClient: 'none',
 }
 
 /**

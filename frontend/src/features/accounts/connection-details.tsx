@@ -59,6 +59,9 @@ export function ConnectionDetails({ account, defaultNetworkRoute, verification, 
         )}
         {'imap' in account || 'ews' in account || 'pop3' in account || isGraphAccount(account) ? <>
           <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
+          {account.authentication.kind === 'oauth2' && account.authentication.configuration.customClientId && (
+            <DetailRow label={t('accounts:oauthClientIdLabel')} value={account.authentication.configuration.customClientId} />
+          )}
           <DetailRow label={t('accounts:networkRoute')} value={formatAccountRouteSummary(account.route, defaultNetworkRoute)} />
         </> : null}
       </div>

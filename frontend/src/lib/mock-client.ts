@@ -1629,15 +1629,32 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       folders.push(...buildFolders(account.id, emails, dataset.customFolders))
       return structuredClone(account)
     },
-    async beginOAuthAccount({ providerId, route }) {
+    async beginOAuthAccount({ providerId, route, customClient }) {
       if (!OAUTH_PROVIDER_IDS.includes(providerId)) throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+      if (providerId === 'gmail') {
+        const clientId = customClient?.clientId.trim() ?? ''
+        const clientSecret = customClient?.clientSecret.trim() ?? ''
+        if (!clientId || !/\.apps\.googleusercontent\.com$/i.test(clientId)) {
+          throw new MailxClientError({ code: 'validation', message: '', field: 'customClient.clientId' })
+        }
+        if (!clientSecret) {
+          throw new MailxClientError({ code: 'validation', message: '', field: 'customClient.clientSecret' })
+        }
+        return oauthSessions.begin({ kind: 'create', providerId, route, customClientId: clientId, hint: mockSignInAddress(providerId), mailbox: null, attempts: 0 })
+      }
+      if (customClient) throw new MailxClientError({ code: 'validation', message: '', field: 'customClient' })
       return oauthSessions.begin({ kind: 'create', providerId, route, hint: mockSignInAddress(providerId), mailbox: null, attempts: 0 })
     },
-    async reauthorizeOAuthAccount({ providerId, accountId, expectedRevision }) {
+    async reauthorizeOAuthAccount({ providerId, accountId, expectedRevision, customClient }) {
       const account = accounts.find((row) => row.id === accountId)
       if (!account) throw notFound()
       if (account.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '', field: null })
-      return oauthSessions.begin({ kind: 'reauthorize', providerId, accountId })
+      return oauthSessions.begin({
+        kind: 'reauthorize',
+        providerId,
+        accountId,
+        customClientId: customClient?.clientId.trim(),
+      })
     },
     async finishOAuthAccount(sessionId) {
       const session = await oauthSessions.wait(sessionId, 'create')
@@ -1680,7 +1697,21 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (index < 0) throw notFound()
       const current = accounts[index]
       if (current.authentication.kind !== 'oauth2') throw new MailxClientError({ code: 'unsupported', message: '', field: null })
-      accounts[index] = { ...current, revision: current.revision + 1, authentication: { ...current.authentication, state: 'connected' }, updatedAt: new Date().toISOString() }
+      accounts[index] = {
+        ...current,
+        revision: current.revision + 1,
+        authentication: {
+          ...current.authentication,
+          configuration: {
+            ...current.authentication.configuration,
+            ...(session.customClientId ? { customClientId: session.customClientId } : {}),
+          },
+          state: 'connected',
+          imap: { ...current.authentication.imap, credentialConfigured: true },
+          smtp: { ...current.authentication.smtp, credentialConfigured: true },
+        },
+        updatedAt: new Date().toISOString(),
+      }
       oauthSessions.cancel(sessionId)
       return structuredClone(accounts[index])
     },
@@ -5339,7 +5370,7 @@ const missing = { code: 'notFound', message: '内容不存在。', field: null }
 const WORK = '11111111-1111-4111-8111-111111111111'
 const PERSONAL = '22222222-2222-4222-8222-222222222222'
 
-const OAUTH_PROVIDER_IDS = ['microsoft-personal', 'microsoft-work']
+const OAUTH_PROVIDER_IDS = ['microsoft-personal', 'microsoft-work', 'gmail']
 /** How long the mock "browser sign-in" takes before it comes back. */
 const OAUTH_DELAY_MS = IS_TEST_ENV ? 15 : 600
 /** Typed mailbox addresses a mock session accepts trying, as in the host. */
@@ -5355,20 +5386,21 @@ const MOCK_MAILBOX_ATTEMPTS = 5
  */
 function mockSignInAddress(providerId: string): string {
   const preset = typeof localStorage === 'undefined' ? null : localStorage.getItem('mailx.mock.oauthAddress')
-  return (preset?.trim() || (providerId === 'microsoft-personal' ? 'lin@outlook.com' : 'lin@contoso.com')).toLowerCase()
+  return (preset?.trim() || (providerId === 'gmail' ? 'lin@gmail.com' : providerId === 'microsoft-personal' ? 'lin@outlook.com' : 'lin@contoso.com')).toLowerCase()
 }
 
 type CreateSession = {
   kind: 'create'
   providerId: string
   route: RouteInput
+  customClientId?: string
   /** What the sign-in names; tried first. */
   hint: string
   /** The address the mock mail server accepted, once there is one. */
   mailbox: string | null
   attempts: number
 }
-type OAuthSession = CreateSession | { kind: 'reauthorize'; providerId: string; accountId: string }
+type OAuthSession = CreateSession | { kind: 'reauthorize'; providerId: string; accountId: string; customClientId?: string }
 
 /**
  * Stands in for the host's sign-in sessions. Waiting for the browser takes a
@@ -5415,6 +5447,30 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
   const address = session.mailbox ?? ''
   const { providerId } = session
   const placeholder = { issuer: '', clientRegistrationId: '', authorizationSubject: null, targetMailboxResource: null }
+  if (providerId === 'gmail') {
+    return {
+      ...accountFromConfig(id, 1, {
+        ...profile, syncWindow: profile.syncWindow ?? null, emailAddress: address, providerId, route: session.route,
+        imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: address },
+        smtp: { host: 'smtp.gmail.com', port: 465, tls: 'implicit', username: address },
+        authentication: { kind: 'oauth2', configuration: { providerId, ...placeholder } },
+      }),
+      authentication: {
+        kind: 'oauth2',
+        configuration: {
+          providerId,
+          issuer: 'https://accounts.google.com',
+          clientRegistrationId: 'gmail-custom-v1-mock',
+          ...(session.customClientId ? { customClientId: session.customClientId } : {}),
+          authorizationSubject: '109876543210987654321',
+          targetMailboxResource: address,
+        },
+        state: 'connected',
+        imap: endpoint('imap'),
+        smtp: endpoint('smtp'),
+      },
+    }
+  }
   return {
     ...accountFromConfig(id, 1, {
       ...profile, syncWindow: profile.syncWindow ?? null, emailAddress: address, providerId, route: session.route,

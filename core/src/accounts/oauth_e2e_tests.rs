@@ -308,6 +308,8 @@ async fn lifecycle(rotating: bool) {
         redirect_path: "/callback".into(),
         extra_authorize_params: vec![],
         login_hint: false,
+        requires_client_secret: false,
+        omit_refresh_scope: false,
     };
     let coordinator = oauth_sessions::SessionCoordinator::default();
     let start = coordinator
@@ -433,6 +435,8 @@ fn pending_fixture(port: u16) -> ProviderRegistration {
         redirect_path: "/callback".into(),
         extra_authorize_params: vec![],
         login_hint: false,
+        requires_client_secret: false,
+        omit_refresh_scope: false,
     }
 }
 #[tokio::test]
@@ -748,6 +752,8 @@ fn revoked_manager(token_port: u16, imap: u16, smtp: u16) -> Arc<TokenManager> {
         redirect_path: "/callback".into(),
         extra_authorize_params: vec![],
         login_hint: false,
+        requires_client_secret: false,
+        omit_refresh_scope: false,
     };
     let mut manager = TokenManager::new(
         registration,
@@ -766,6 +772,7 @@ fn revoked_manager(token_port: u16, imap: u16, smtp: u16) -> Arc<TokenManager> {
             expires_at: now + 3600,
             target: Some(crate::auth::TokenTarget::new(None, vec!["mail".into()])),
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     Arc::new(manager)
@@ -1036,6 +1043,8 @@ fn policy_manager(token_port: u16) -> Arc<TokenManager> {
         redirect_path: "/callback".into(),
         extra_authorize_params: vec![],
         login_hint: false,
+        requires_client_secret: false,
+        omit_refresh_scope: false,
     };
     let provider: &'static PolicyProvider = Box::leak(Box::new(PolicyProvider { registration }));
     let mut manager = TokenManager::new(
@@ -1052,6 +1061,7 @@ fn policy_manager(token_port: u16) -> Arc<TokenManager> {
             expires_at: u64::MAX / 2,
             target: Some(crate::auth::TokenTarget::new(None, vec!["mail".into()])),
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     Arc::new(manager)
@@ -1373,6 +1383,8 @@ async fn session_coordinator_device_poll_preserves_pending_session_until_granted
         redirect_path: "/callback".into(),
         extra_authorize_params: vec![],
         login_hint: false,
+        requires_client_secret: false,
+        omit_refresh_scope: false,
     };
 
     let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
@@ -1496,4 +1508,244 @@ async fn session_coordinator_device_poll_preserves_pending_session_until_granted
         ))
     );
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn gmail_custom_oauth_stores_secret_only_in_secret_store_rotates_client_and_syncs_e2ee() {
+    use crate::accounts::types::{AccountAuthenticationSummary, OAuthAuthenticationState};
+    use crate::auth::{GrantBinding, TokenSet, VerifiedAuthorization};
+    use crate::providers::gmail;
+    use crate::secrets::{SecretStore, SecretValue};
+
+    let client_a = "fixture-client-a.apps.googleusercontent.com";
+    let secret_a = "synthetic-secret-alpha-never-in-sqlite";
+    let client_b = "fixture-client-b.apps.googleusercontent.com";
+    let secret_b = "synthetic-secret-beta-never-in-sqlite";
+
+    let reg_a = gmail::custom_registration(client_a).unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+
+    let request = crate::accounts::oauth::create_request(
+        &reg_a,
+        "alice@gmail.com",
+        crate::accounts::types::RouteInput::Inherit,
+        uuid::Uuid::new_v4().to_string(),
+        crate::accounts::types::AccountProfileInput {
+            display_name: "Personal Gmail".into(),
+            color: None,
+            sender_name: None,
+            use_provider_icon: true,
+            sync_window: None,
+        },
+    );
+    let auth_a = VerifiedAuthorization {
+        binding: GrantBinding {
+            provider_id: reg_a.id.clone(),
+            issuer: gmail::CANONICAL_ISSUER.into(),
+            client_registration_id: reg_a.registration_id.clone(),
+            client_id: reg_a.client_id.clone(),
+            subject: "109876543210987654321".into(),
+            mailbox: "alice@gmail.com".into(),
+            grant_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: reg_a.scopes.clone(),
+        },
+        tokens: TokenSet {
+            access_token: SecretValue::new("gmail-access-a".into()),
+            refresh_token: Some(SecretValue::new("gmail-refresh-a".into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: reg_a.scopes.clone(),
+            client_secret: Some(SecretValue::new(secret_a.into())),
+        },
+    };
+    let account = service
+        .create_oauth(request, auth_a, reg_a.clone())
+        .unwrap();
+
+    // 1. Account DTO exposes customClientId (non-secret) and NEVER client_secret.
+    let account_json = serde_json::to_string(&account).unwrap();
+    assert!(!account_json.contains(secret_a), "{account_json}");
+    let AccountAuthenticationSummary::OAuth2(ref auth_summary) = account.authentication else {
+        panic!("expected oauth2 summary");
+    };
+    assert_eq!(
+        auth_summary.configuration.custom_client_id.as_deref(),
+        Some(client_a)
+    );
+    assert_eq!(auth_summary.state, OAuthAuthenticationState::Connected);
+    assert!(auth_summary.imap.credential_configured);
+
+    // 2. SQLite oauth_client_registrations NEVER contains client_secret.
+    let reg_json: String = service
+        .storage
+        .db
+        .query_row(
+            "SELECT configuration_json FROM oauth_client_registrations WHERE id=?1",
+            [&reg_a.registration_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!reg_json.contains(secret_a), "{reg_json}");
+
+    // 3. Clearing refresh_token while keeping client_secret marks NeedsReauthorization
+    //    yet keeps credential_configured=true and prepare_oauth_reauthorization returns client_secret.
+    let secret_ref = service.storage.load(&account.id).unwrap().profiles[0]
+        .secret_ref
+        .clone();
+    secrets
+        .set(
+            &secret_ref,
+            &TokenSet {
+                access_token: SecretValue::new(String::new()),
+                refresh_token: None,
+                expires_at: 0,
+                target: None,
+                scopes: reg_a.scopes.clone(),
+                client_secret: Some(SecretValue::new(secret_a.into())),
+            }
+            .encode_secret()
+            .unwrap(),
+        )
+        .unwrap();
+    let expired = service.get(&account.id).unwrap();
+    let AccountAuthenticationSummary::OAuth2(ref expired_auth) = expired.authentication else {
+        panic!("expected oauth2 summary");
+    };
+    assert_eq!(
+        expired_auth.state,
+        OAuthAuthenticationState::NeedsReauthorization
+    );
+    assert!(expired_auth.imap.credential_configured);
+    assert!(!service.oauth_grant_usable(&account.id));
+    let (_, _, binding_a, stored_secret) = service
+        .prepare_oauth_reauthorization(&account.id, account.revision)
+        .unwrap();
+    assert_eq!(binding_a.client_id, client_a);
+    assert_eq!(
+        stored_secret.as_ref().map(SecretValue::expose_secret),
+        Some(secret_a)
+    );
+
+    // 4. Reauthorization with a different Google subject is rejected even when rotating client.
+    let reg_b = gmail::custom_registration(client_b).unwrap();
+    let wrong_sub = VerifiedAuthorization {
+        binding: GrantBinding {
+            provider_id: reg_b.id.clone(),
+            issuer: gmail::CANONICAL_ISSUER.into(),
+            client_registration_id: reg_b.registration_id.clone(),
+            client_id: reg_b.client_id.clone(),
+            subject: "different-google-sub".into(),
+            mailbox: "alice@gmail.com".into(),
+            grant_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: reg_b.scopes.clone(),
+        },
+        tokens: TokenSet {
+            access_token: SecretValue::new("gmail-access-b".into()),
+            refresh_token: Some(SecretValue::new("gmail-refresh-b".into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: reg_b.scopes.clone(),
+            client_secret: Some(SecretValue::new(secret_b.into())),
+        },
+    };
+    assert!(
+        service
+            .reauthorize_oauth(&account.id, account.revision, wrong_sub, reg_b.clone())
+            .is_err()
+    );
+
+    // 5. Reauthorization with the SAME Google subject + mailbox rotates (client_id, client_secret).
+    let rotated_auth = VerifiedAuthorization {
+        binding: GrantBinding {
+            provider_id: reg_b.id.clone(),
+            issuer: gmail::CANONICAL_ISSUER.into(),
+            client_registration_id: reg_b.registration_id.clone(),
+            client_id: reg_b.client_id.clone(),
+            subject: "109876543210987654321".into(),
+            mailbox: "alice@gmail.com".into(),
+            grant_id: uuid::Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: reg_b.scopes.clone(),
+        },
+        tokens: TokenSet {
+            access_token: SecretValue::new("gmail-access-b".into()),
+            refresh_token: Some(SecretValue::new("gmail-refresh-b".into())),
+            expires_at: u64::MAX / 2,
+            target: None,
+            scopes: reg_b.scopes.clone(),
+            client_secret: Some(SecretValue::new(secret_b.into())),
+        },
+    };
+    let rotated = service
+        .reauthorize_oauth(&account.id, account.revision, rotated_auth, reg_b.clone())
+        .unwrap();
+    let AccountAuthenticationSummary::OAuth2(ref rotated_summary) = rotated.authentication else {
+        panic!("expected oauth2 summary");
+    };
+    assert_eq!(
+        rotated_summary.configuration.custom_client_id.as_deref(),
+        Some(client_b)
+    );
+    assert_eq!(rotated_summary.state, OAuthAuthenticationState::Connected);
+    assert!(service.oauth_grant_usable(&account.id));
+
+    // 6. E2EE sync restoration on a second device seeds oauth_client_registrations without
+    //    copying secrets, leaving credential_configured=false and customClientId populated.
+    let (synced_payload, _) = service
+        .storage
+        .export_synced_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|(p, _)| p.id == account.id)
+        .unwrap();
+    let dir_b = tempfile::TempDir::new().unwrap();
+    let secrets_b = Arc::new(MemorySecrets::default());
+    let mut service_b = AccountService::open(dir_b.path(), secrets_b).unwrap();
+    service_b
+        .storage
+        .apply_synced_account(&synced_payload, "2026-12-23T00:00:00Z")
+        .unwrap();
+    let synced_account = service_b.get(&account.id).unwrap();
+    let AccountAuthenticationSummary::OAuth2(ref synced_auth) = synced_account.authentication
+    else {
+        panic!("expected oauth2 summary on device B");
+    };
+    assert_eq!(
+        synced_auth.configuration.custom_client_id.as_deref(),
+        Some(client_b)
+    );
+    assert_eq!(
+        synced_auth.state,
+        OAuthAuthenticationState::NeedsReauthorization
+    );
+    assert!(!synced_auth.imap.credential_configured);
+
+    // 7. Tampering with SQLite oauth_client_registrations (token_endpoint) is rejected
+    //    when opening the account on restart (CredentialUntrusted).
+    let mut tampered_reg = reg_b.clone();
+    tampered_reg.token_endpoint = url::Url::parse("https://evil.example/token").unwrap();
+    service
+        .storage
+        .db
+        .execute(
+            "UPDATE oauth_client_registrations SET configuration_json=?1 WHERE id=?2",
+            rusqlite::params![
+                serde_json::to_string(&tampered_reg).unwrap(),
+                reg_b.registration_id
+            ],
+        )
+        .unwrap();
+    drop(service);
+    let reopened = AccountService::open(dir.path(), secrets).unwrap();
+    assert!(matches!(
+        reopened.sync_plan(&account.id),
+        Err(crate::accounts::sync_plan::PlanError::CredentialUntrusted)
+    ));
 }

@@ -39,13 +39,26 @@ MailX 不需要你注册新账号，直接把已有的邮箱加进来就能用�
 <details>
 <summary><strong>Gmail</strong></summary>
 
-个人 `@gmail.com` / `@googlemail.com` 邮箱，以及由 Google Workspace 托管的企业或学校自定义域名邮箱（需管理员允许第三方邮件客户端并开放应用专用密码），都可以选择 **Gmail**：
+个人 `@gmail.com` / `@googlemail.com` 邮箱，以及由 Google Workspace 托管的企业或学校自定义域名邮箱，都可以选择 **Gmail**。桌面端提供两种登录方式，可在添加步骤顶部切换：
+
+**方式一：应用专用密码（操作最快，桌面端与自托管网页版均支持）**
 
 1. 为你的 Google 账号开启[两步验证](https://support.google.com/accounts/answer/185839)。
 2. 在 Google 账号的[应用专用密码](https://support.google.com/accounts/answer/185833)页面生成一串 16 位密码。
 3. 在 MailX 中选择 **Gmail**，填入完整邮箱地址和这串密码（粘贴时去掉中间的空格）。如果发信连接在默认端口 `465` 上无法建立，可展开 **高级设置** 将发信端口改为 `587` 并切换对应的加密方式。
 
-如果之后修改了 Google 账号密码，旧的应用专用密码会失效，重新生成一份并更新即可。注：部分仅使用安全密钥、开启高级保护，或组织策略未开放应用专用密码的公司/学校 Google 账号无法创建应用专用密码，暂不支持添加。
+如果之后修改了 Google 账号密码，旧的应用专用密码会失效，重新生成一份并更新即可。
+
+**方式二：浏览器登录（自建 Google OAuth 客户端，仅桌面端）**
+
+如果你的账号开启了高级保护、两步验证仅使用安全密钥，或组织管理员禁用了应用专用密码，可在桌面端切换为 **浏览器登录（自建 OAuth）**：
+
+1. 打开 Google Cloud Console，新建或选择一个项目，配置 **OAuth 同意屏幕**：Google Workspace 组织账号选 **Internal（内部）**；个人 `@gmail.com` 账号选 **External（外部）**。
+2. 个人账号的 External 项目默认处于 **Testing（测试）** 状态，Google 会在 7 天后让登录过期；在 OAuth 同意屏幕点击 **Publish App（发布应用）**（个人自用无需提交 Google 审核，首次登录时点击“高级 → 继续前往”即可）可保持长期有效。
+3. 在 **凭据 → 创建凭据 → OAuth 客户端 ID** 中，应用类型选择 **桌面应用（Desktop app）**（不要选“Web 应用”）。
+4. 下载 JSON 文件并在 MailX 中点击 **导入 client_secret.json**（或手动粘贴 Client ID 与 Client Secret），然后点击 **在浏览器中登录** 完成授权。
+
+之后在账号详情里可以直接一键 **重新登录**，也可以点 **更换客户端** 换用新的 Google Cloud 客户端凭据；只要登录同一个 Google 账号，本地邮件、归档和规则都会保留。客户端密钥只保存在这台电脑的系统密码库中，不会随配置同步上传。
 
 </details>
 

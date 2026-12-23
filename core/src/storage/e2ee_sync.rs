@@ -1315,21 +1315,25 @@ impl Storage {
                          VALUES (?1,?2,'oauth2',1,1,?3,?4,?5)",
                         params![imap_pid, payload.id, imap_sref, encode(&trust)?, oauth_json],
                     )?;
-                        // Seed built-in OAuth client registration so synced OAuth
-                        // accounts never fail with StorageUnavailable before re-sign-in.
-                        if let Ok(policy) = crate::providers::oauth::lookup_registration(
-                            &oauth.provider_id,
-                            &oauth.client_registration_id,
-                        ) {
+                        // Seed trusted OAuth client registration (built-in or reconstructed
+                        // Gmail BYO policy) so synced OAuth accounts never fail with
+                        // StorageUnavailable before re-sign-in.
+                        if let Ok(registration) =
+                            crate::providers::oauth::reconstruct_trusted_registration(
+                                &oauth.provider_id,
+                                &oauth.client_registration_id,
+                                &oauth.client_id,
+                            )
+                        {
                             tx.execute(
                             "INSERT INTO oauth_client_registrations(id,provider_id,configuration_json)
                              VALUES (?1,?2,?3)
                              ON CONFLICT(id) DO UPDATE SET configuration_json=excluded.configuration_json
                              WHERE provider_id=excluded.provider_id",
                             params![
-                                policy.registration().registration_id,
-                                policy.registration().id,
-                                encode(policy.registration())?
+                                registration.registration_id,
+                                registration.id,
+                                encode(&registration)?
                             ],
                         )?;
                         }

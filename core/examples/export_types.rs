@@ -29,6 +29,7 @@ fn main() {
         AuthenticationMode,
         PasswordAuthenticationInput,
         OAuth2Configuration,
+        OAuthClientCredentialsInput,
         BeginOAuthAccount,
         BeginOAuthReauthorization,
         OAuthSessionRequest,
