@@ -11,6 +11,7 @@ const CID_SLOT: &str = "data-mailx-cid";
 const PART_SLOT: &str = "data-mailx-part";
 const BG_CID_SLOT: &str = "data-mailx-bg-cid";
 const BG_PART_SLOT: &str = "data-mailx-bg-part";
+const BG_REMOTE_SLOT: &str = "data-mailx-bg-remote";
 const REL_SLOT: &str = "data-mailx-rel";
 const BG_REL_SLOT: &str = "data-mailx-bg-rel";
 const LINK_SLOT: &str = "data-mailx-link";
@@ -191,22 +192,31 @@ fn bind(
             let Node::Element(element) = node.value() else {
                 continue;
             };
-            let remote = element.name() == "img" && element.attr(REMOTE_SLOT).is_some();
-            if remote {
+            // `<img src>` and legacy `background` attributes (tables and
+            // cells) carry remote slots. `remote_slot_url` enumerates them
+            // with the same rule, so both sides agree on every index.
+            let remote_attr = if element.name() == "img" {
+                element.attr(REMOTE_SLOT).is_some().then_some("src")
+            } else {
+                element
+                    .attr(BG_REMOTE_SLOT)
+                    .is_some()
+                    .then_some("background")
+            };
+            let mut blocked_remote = None;
+            if let Some(attr) = remote_attr {
                 let current_index = remote_index;
                 let resolved = resolve(ResourceBinding::Remote {
                     index: current_index,
                 });
                 remote_index += 1;
                 if let Some(url) = resolved {
-                    set_attr(element, "src", &url);
-                    None
-                } else {
-                    Some(current_index)
+                    set_attr(element, attr, &url);
+                } else if attr == "src" {
+                    blocked_remote = Some(current_index);
                 }
-            } else {
-                None
             }
+            blocked_remote
         };
         if let Some(current_index) = blocked_remote {
             super::blocked_image::replace_unresolved_remote_img(
@@ -604,10 +614,12 @@ pub fn remote_images(html: &str) -> Vec<String> {
 }
 
 pub(super) fn remote_slot_url(element: &scraper::node::Element) -> Option<String> {
-    (element.name() == "img")
-        .then(|| element.attr(REMOTE_SLOT))
-        .flatten()
-        .and_then(remote_url)
+    let slot = if element.name() == "img" {
+        REMOTE_SLOT
+    } else {
+        BG_REMOTE_SLOT
+    };
+    element.attr(slot).and_then(remote_url)
 }
 
 pub(super) fn is_remote(value: &str) -> bool {
@@ -1069,6 +1081,18 @@ pub(crate) fn sanitize(value: &str) -> Sanitized {
                 "srcset" => blocked = blocked.saturating_add(srcset_remote_count(&value)),
                 "background" | "poster" => {
                     if is_remote(&value) {
+                        // Legacy layout backgrounds (`<table background=...>`)
+                        // follow the same policy as `<img src>`: an inert
+                        // remote slot that only the host can bind. Browsers
+                        // ignore `background` on images, so those stay
+                        // blocked-only.
+                        if attr == "background"
+                            && tag != "img"
+                            && blocked < MAX_REMOTE_IMAGES as u32
+                            && let Some(url) = remote_url(&value)
+                        {
+                            set_attr(element, BG_REMOTE_SLOT, &url);
+                        }
                         blocked = blocked.saturating_add(1);
                     } else if attr == "background" {
                         if let Some(cid) = cid_reference(&value) {
@@ -1166,6 +1190,7 @@ pub(crate) fn sanitize(value: &str) -> Sanitized {
             BG_REL_SLOT,
             BG_CID_SLOT,
             BG_PART_SLOT,
+            BG_REMOTE_SLOT,
         ])
         .add_generic_attribute_prefixes(&["aria-"])
         .add_tag_attributes("font", &["color", "size", "face"])

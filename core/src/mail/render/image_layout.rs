@@ -195,6 +195,22 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
                         } else if has_local_source(element) && !hints.decorative() {
                             other_visible_image = true;
                         }
+                    } else if candidates.len() < MAX_REMOTE_IMAGES
+                        && let Some(url) = remote_slot_url(element)
+                    {
+                        // A legacy layout background (`<table background=...>`)
+                        // declares no image size of its own, so it is ordinary
+                        // content unless its element is hidden.
+                        candidates.push((
+                            url,
+                            ImageHints {
+                                width: None,
+                                height: None,
+                                has_alt: false,
+                                qr_label: false,
+                                hidden: visible.hidden(),
+                            },
+                        ));
                     }
                 }
                 _ => {}
