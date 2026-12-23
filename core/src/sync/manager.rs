@@ -695,8 +695,10 @@ type Watcher = (JoinHandle<()>, Arc<IdleControl>);
 const WATCHER_GRACE: Duration = Duration::from_secs(5);
 
 /// The machine slept: every connection is probably dead and the polls it
-/// interrupted are overdue. Reconnect IDLE at once and run a sync round.
+/// interrupted are overdue. Reconnect IDLE at once and run a sync round for
+/// accounts that are not configured for Manual sync.
 fn wake_after_sleep(
+    shared: &Shared,
     watchers: &Mutex<HashMap<String, Watcher>>,
     wakers: &Mutex<HashMap<String, Arc<SyncWake>>>,
 ) {
@@ -705,8 +707,17 @@ fn wake_after_sleep(
             control.reconnect.notify_one();
         }
     }
-    if let Ok(wakers) = wakers.lock() {
-        for wake in wakers.values() {
+    let candidates: Vec<(String, Arc<SyncWake>)> = wakers
+        .lock()
+        .map(|wakers| {
+            wakers
+                .iter()
+                .map(|(id, wake)| (id.clone(), wake.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (account_id, wake) in candidates {
+        if !shared.effective_sync_interval(&account_id).is_manual() {
             wake.notify_reconcile_all();
         }
     }
@@ -749,12 +760,13 @@ impl SyncManager {
     /// Starts the one ticker that notices the machine sleeping. Separate from
     /// `new` so the clocks stay injectable and tests do not run a ticker.
     pub(crate) fn watch_for_sleep(&self) {
+        let shared = self.shared.clone();
         let watchers = self.watchers.clone();
         let wakers = self.wakers.clone();
         let ticker = self.runtime.spawn(idle::sleep_ticker(
             SystemTime::now,
             Instant::now,
-            move || wake_after_sleep(&watchers, &wakers),
+            move || wake_after_sleep(&shared, &watchers, &wakers),
         ));
         if let Ok(mut slot) = self.sleep_watch.lock()
             && let Some(old) = slot.replace(ticker)
@@ -1133,6 +1145,17 @@ impl SyncManager {
                     .collect()
             })
             .unwrap_or_default();
+        let running_ids: HashSet<String> = self
+            .workers
+            .lock()
+            .map(|workers| {
+                workers
+                    .iter()
+                    .filter(|(_, handle)| !handle.is_finished())
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         for (account_id, token) in targets {
             let effective = self.shared.effective_sync_interval(&account_id);
             let was_manual = self
@@ -1141,7 +1164,17 @@ impl SyncManager {
                 .ok()
                 .and_then(|mut map| map.insert(account_id.clone(), effective))
                 .is_some_and(SyncInterval::is_manual);
-            if was_manual
+            let hard_blocked = self.shared.states.lock().is_ok_and(|states| {
+                states.get(&account_id).is_some_and(|state| {
+                    state
+                        .failure
+                        .as_ref()
+                        .is_some_and(|failure| !failure.will_retry)
+                })
+            });
+            let worker_alive = running_ids.contains(&account_id) && !hard_blocked;
+            if worker_alive
+                && was_manual
                 && !effective.is_manual()
                 && let Some(wake) = self
                     .wakers
@@ -1173,7 +1206,7 @@ impl SyncManager {
                     self.stop_watcher(watcher);
                 }
                 let _ = health.send(IdleHealth::Disabled);
-            } else {
+            } else if worker_alive {
                 let has_watcher = self
                     .watchers
                     .lock()
@@ -1253,13 +1286,20 @@ impl SyncManager {
                     .collect()
             })
             .unwrap_or_default();
-        if let Ok(wakers) = self.wakers.lock() {
-            for (account_id, wake) in wakers.iter() {
-                if running_ids.contains(account_id)
-                    && !self.shared.effective_sync_interval(account_id).is_manual()
-                {
-                    wake.notify_network_online();
-                }
+        let wake_candidates: Vec<(String, Arc<SyncWake>)> = self
+            .wakers
+            .lock()
+            .map(|wakers| {
+                wakers
+                    .iter()
+                    .filter(|(account_id, _)| running_ids.contains(account_id.as_str()))
+                    .map(|(account_id, wake)| (account_id.clone(), wake.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (account_id, wake) in wake_candidates {
+            if !self.shared.effective_sync_interval(&account_id).is_manual() {
+                wake.notify_network_online();
             }
         }
     }
@@ -1730,6 +1770,12 @@ async fn run(
         for folder_id in &requested_folders {
             memory.remove(folder_id);
         }
+        // Keep a focused on-demand / paused folder included in target resolution
+        // across subsequent fast rounds without invalidating its STATUS cache.
+        let mut active_requested_folders = requested_folders;
+        if let Some(focused) = shared.focused_folder(&token.account_id) {
+            active_requested_folders.insert(focused);
+        }
         let mut is_full_sweep = last_full_sweep.is_none()
             || reconcile.all
             || folders_due(last_folder_refresh)
@@ -1757,10 +1803,7 @@ async fn run(
                 }
                 Err(_) => HashSet::new(),
             };
-            ids.extend(requested_folders.iter().cloned());
-            if let Some(focused) = shared.focused_folder(&token.account_id) {
-                ids.insert(focused);
-            }
+            ids.extend(active_requested_folders.iter().cloned());
             if ids.is_empty() {
                 is_full_sweep = true;
                 None
@@ -1802,7 +1845,7 @@ async fn run(
                 &mut memory,
                 reconcile,
                 fast_folder_ids.as_ref(),
-                &requested_folders,
+                &active_requested_folders,
                 diagnostics.as_ref(),
             )
             .await,
@@ -3799,6 +3842,112 @@ mod tests {
         tokio::time::advance(Duration::from_secs(4)).await;
         manager.notify_network_online();
         assert!(wake.notified().now_or_never().is_some());
+
+        manager.shutdown();
+    }
+
+    #[tokio::test]
+    async fn wake_after_sleep_skips_manual_accounts_and_reconcile_guards_hard_failed_workers() {
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let manual_account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": config(json!({"kind": "direct"}))
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let mut timed_cfg = config(json!({"kind": "direct"}));
+        timed_cfg["emailAddress"] = json!("timed@example.test");
+        timed_cfg["imap"]["username"] = json!("timed@example.test");
+        timed_cfg["smtp"]["username"] = json!("timed@example.test");
+        let timed_account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": timed_cfg
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let mut manual_profile = service.get(&manual_account.id).unwrap();
+        service
+            .update_profile(crate::accounts::types::UpdateProfileRequest {
+                account_id: manual_account.id.clone(),
+                profile: crate::accounts::types::AccountProfileInput {
+                    display_name: manual_profile.display_name.clone(),
+                    color: manual_profile.color.take(),
+                    sender_name: manual_profile.sender_name.take(),
+                    use_provider_icon: manual_profile.use_provider_icon,
+                    sync_window: manual_profile.sync_window,
+                    sync_interval: Some(SyncInterval::Manual),
+                },
+            })
+            .unwrap();
+
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+        manager.restart(&manual_account.id);
+        manager.restart(&timed_account.id);
+        for id in [&manual_account.id, &timed_account.id] {
+            let w = manager.workers.lock().unwrap().remove(id).unwrap();
+            w.abort();
+            let _ = w.await;
+            manager
+                .workers
+                .lock()
+                .unwrap()
+                .insert(id.clone(), tokio::spawn(std::future::pending()));
+        }
+        let manual_wake = manager.wakers.lock().unwrap()[&manual_account.id].clone();
+        let timed_wake = manager.wakers.lock().unwrap()[&timed_account.id].clone();
+        let _ = manual_wake.notified().now_or_never();
+        let _ = timed_wake.notified().now_or_never();
+
+        // 1. Sleep wake notifies timed accounts, never Manual accounts.
+        wake_after_sleep(&manager.shared, &manager.watchers, &manager.wakers);
+        assert!(manual_wake.notified().now_or_never().is_none());
+        assert!(timed_wake.notified().now_or_never().is_some());
+
+        // 2. A Manual account that failed with `will_retry == false` must NOT
+        // get a new IDLE watcher or wake when switched to a timed interval.
+        {
+            let mut states = manager.shared.states.lock().unwrap();
+            let state = states.get_mut(&manual_account.id).unwrap();
+            state.phase = SyncPhase::Failed;
+            state.failure = Some(failure(SyncFailureCode::Authentication, None, false));
+        }
+        service
+            .lock()
+            .unwrap()
+            .update_profile(crate::accounts::types::UpdateProfileRequest {
+                account_id: manual_account.id.clone(),
+                profile: crate::accounts::types::AccountProfileInput {
+                    display_name: "Work".into(),
+                    color: None,
+                    sender_name: None,
+                    use_provider_icon: true,
+                    sync_window: None,
+                    sync_interval: Some(SyncInterval::Minute1),
+                },
+            })
+            .unwrap();
+        manager.on_account_sync_interval_changed(&manual_account.id);
+        assert!(
+            !manager
+                .watchers
+                .lock()
+                .unwrap()
+                .contains_key(&manual_account.id)
+        );
+        assert!(manual_wake.notified().now_or_never().is_none());
 
         manager.shutdown();
     }

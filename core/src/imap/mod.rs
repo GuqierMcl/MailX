@@ -1401,8 +1401,10 @@ impl Session {
                 Ok(status) => return Ok(status),
                 // Some servers advertise CONDSTORE in CAPABILITY yet reject
                 // HIGHESTMODSEQ inside STATUS; fall back cleanly on the same
-                // healthy connection and remember not to ask again.
-                Err(ImapError::Rejected | ImapError::Mailbox(_)) => {
+                // healthy connection and remember not to ask again. Missing
+                // STATUS data (`Mailbox`) or transport errors must not poison
+                // CONDSTORE for other folders in the session.
+                Err(ImapError::Rejected) => {
                     self.condstore_status_unsupported = true;
                 }
                 Err(error) => return Err(error),
@@ -5418,6 +5420,36 @@ mod tests {
         assert_eq!(inbox.messages, 10);
         let archive = session.status("Archive").await.unwrap();
         assert_eq!(archive.messages, 1);
+        session.logout().await.unwrap();
+        server.await.unwrap();
+
+        // 3. A tagged OK without matching STATUS data (`ImapError::Mailbox`) must
+        // NOT disable CONDSTORE for subsequent folders in the same session.
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 CONDSTORE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "STATUS \"Lossy\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)".into(),
+                "{tag} OK STATUS completed\r\n".into(),
+            ),
+            (
+                "STATUS \"INBOX\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)".into(),
+                "* STATUS \"INBOX\" (MESSAGES 4 UNSEEN 1 UIDNEXT 10 UIDVALIDITY 9 HIGHESTMODSEQ 77)\r\n{tag} OK\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        assert!(matches!(
+            session.status("Lossy").await,
+            Err(ImapError::Mailbox(_))
+        ));
+        let inbox = session.status("INBOX").await.unwrap();
+        assert_eq!(inbox.highest_modseq, Some(77));
         session.logout().await.unwrap();
         server.await.unwrap();
     }

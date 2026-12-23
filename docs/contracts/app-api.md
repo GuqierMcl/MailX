@@ -333,7 +333,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `local_export_message`，`{ emailId }` | `"saved" \| "cancelled"`：把完整原文写入用户选择的 `.eml`；正文未完整缓存时返回 `bodyNotCached` |
 | `local_export_folder`，`{ folderId }` | `"saved" \| "cancelled"`：把本机文件夹中正文完整的邮件按 mboxrd 写入用户选择的文件，`From ` / `>From ` 行无损往返 |
 | `refreshSync(accountId)` | `sync_refresh`，`{ accountId }` | 无数据；让该账号的同步 worker 立即开始下一轮完整同步，跳过等待或退避。账号不存在返回 `notFound`；登录被拒、需改设置才会重试的账号不会被唤醒（避免锁号），也不报错。重复请求合并为一次 |
-| `focusSyncFolder(folderId)` | `sync_focus_folder`，`{ folderId: string \| null }` | 无数据；向同步调度器报告主窗口当前选中的远端可选文件夹（切回全部收件箱 / 本地视图时传 `null`），供快速轮次附带检查并在切换文件夹时按需点检一次（受冷却节流保护） |
+| `focusSyncFolder(folderId)` | `sync_focus_folder`，`{ folderId: string \| null }` | `boolean`；向同步调度器报告主窗口当前选中的远端可选文件夹（切回全部收件箱 / 本地视图时传 `null`），供快速轮次附带检查并在切换文件夹时按需点检一次（触发点检返回 `true`，传 `null`、非可选远端目录或处于冷却节流窗口内时返回 `false`） |
 | `notifyNetworkOnline()` | `sync_network_online`，无参数 | 无数据；通知宿主网络已恢复（由核心做 3 秒节流），打破瞬时退避唤醒同步 worker 并促使处于 `reconnecting` 状态的推送监听立即重连；不解除硬失败阻塞，也不为 `manual` 账号自动拉取 |
 | `sync_states`，无参数 | `AccountSyncState[]`：每个账号的 `phase`（`syncing` / `idle` / `failed`）、`lastSyncedAt`、`failure`、来源 / 运行版本和每目录状态 |
 

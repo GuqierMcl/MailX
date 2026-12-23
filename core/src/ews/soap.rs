@@ -654,12 +654,18 @@ pub(super) fn parse_folder_counts(
         if nodes.next().is_some() {
             return Err(EwsError::Protocol);
         }
+        let returned_id = child(folder, TYPES, "FolderId")
+            .and_then(|node| node.attribute("Id"))
+            .ok_or(EwsError::Protocol)?;
+        if returned_id != *expected_id {
+            return Err(EwsError::Protocol);
+        }
         let total = text(folder, "TotalCount")
             .and_then(|value| value.parse().ok())
-            .unwrap_or(0);
+            .ok_or(EwsError::Protocol)?;
         let unread = text(folder, "UnreadCount")
             .and_then(|value| value.parse().ok())
-            .unwrap_or(0);
+            .ok_or(EwsError::Protocol)?;
         counts.insert((*expected_id).to_owned(), (unread, total));
     }
     Ok(counts)
@@ -1010,4 +1016,83 @@ fn preview_body(item: Node<'_, '_>, limit: usize) -> Result<Option<String>, EwsE
         .take(limit.min(4096))
         .collect();
     Ok((!preview.is_empty()).then_some(preview))
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    fn envelope(body: &str) -> Vec<u8> {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+            <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+              <s:Body>
+                <m:GetFolderResponse xmlns:m="{MESSAGES}" xmlns:t="{TYPES}">
+                  <m:ResponseMessages>{body}</m:ResponseMessages>
+                </m:GetFolderResponse>
+              </s:Body>
+            </s:Envelope>"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn parse_folder_counts_validates_id_and_required_count_tags() {
+        let ok = envelope(
+            r#"<m:GetFolderResponseMessage ResponseClass="Success">
+                 <m:ResponseCode>NoError</m:ResponseCode>
+                 <m:Folders>
+                   <t:Folder>
+                     <t:FolderId Id="f-inbox" ChangeKey="ck1"/>
+                     <t:TotalCount>12</t:TotalCount>
+                     <t:UnreadCount>3</t:UnreadCount>
+                   </t:Folder>
+                 </m:Folders>
+               </m:GetFolderResponseMessage>"#,
+        );
+        let parsed = parse_folder_counts(&ok, &["f-inbox"]).unwrap();
+        assert_eq!(parsed.get("f-inbox"), Some(&(3, 12)));
+
+        let mismatched = envelope(
+            r#"<m:GetFolderResponseMessage ResponseClass="Success">
+                 <m:ResponseCode>NoError</m:ResponseCode>
+                 <m:Folders>
+                   <t:Folder>
+                     <t:FolderId Id="f-other" ChangeKey="ck1"/>
+                     <t:TotalCount>12</t:TotalCount>
+                     <t:UnreadCount>3</t:UnreadCount>
+                   </t:Folder>
+                 </m:Folders>
+               </m:GetFolderResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_folder_counts(&mismatched, &["f-inbox"]),
+            Err(EwsError::Protocol)
+        );
+
+        let missing_counts = envelope(
+            r#"<m:GetFolderResponseMessage ResponseClass="Success">
+                 <m:ResponseCode>NoError</m:ResponseCode>
+                 <m:Folders>
+                   <t:Folder>
+                     <t:FolderId Id="f-inbox" ChangeKey="ck1"/>
+                   </t:Folder>
+                 </m:Folders>
+               </m:GetFolderResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_folder_counts(&missing_counts, &["f-inbox"]),
+            Err(EwsError::Protocol)
+        );
+
+        let not_found = envelope(
+            r#"<m:GetFolderResponseMessage ResponseClass="Error">
+                 <m:ResponseCode>ErrorFolderNotFound</m:ResponseCode>
+               </m:GetFolderResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_folder_counts(&not_found, &["f-inbox"]),
+            Err(EwsError::NotFound)
+        );
+    }
 }

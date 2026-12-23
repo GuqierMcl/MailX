@@ -1376,8 +1376,12 @@ impl MailxCore {
         &self,
         request: UpdateProfileRequest,
     ) -> Result<Account, AppError> {
-        let (account, queued) = {
+        let (account, queued, interval_changed) = {
             let mut service = self.accounts()?;
+            let previous_interval = service
+                .get(&request.account_id)
+                .ok()
+                .and_then(|existing| existing.sync_interval);
             let account = service.update_profile(request)?;
             let effective = account
                 .sync_window
@@ -1387,16 +1391,19 @@ impl MailxCore {
                 effective,
                 chrono::Utc::now().date_naive(),
             )?;
-            (account, queued)
+            let interval_changed = account.sync_interval != previous_interval;
+            (account, queued, interval_changed)
         };
         if queued {
             self.sync.wake_backfill(&account.id);
         }
         self.sync.emit_backfill_tasks();
-        if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
-            self.pop3.on_account_sync_interval_changed();
-        } else {
-            self.sync.on_account_sync_interval_changed(&account.id);
+        if interval_changed {
+            if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
+                self.pop3.on_account_sync_interval_changed();
+            } else {
+                self.sync.on_account_sync_interval_changed(&account.id);
+            }
         }
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
             self.notify_e2ee_dirty(

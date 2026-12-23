@@ -38,6 +38,8 @@ use crate::{
 /// lists the maildrop on every round, so the 30-second preset floors at 60 s
 /// to avoid tripping legacy server rate limits.
 const POP3_MIN_INTERVAL: Duration = Duration::from_secs(60);
+/// Cooldown between host network-online recovery wakes.
+const ONLINE_RECOVERY_COOLDOWN: Duration = Duration::from_secs(3);
 /// Retry delay after a transient failure.
 const MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// Tombstones older than this are dropped from the ledger.
@@ -60,6 +62,7 @@ pub(crate) struct Pop3Manager {
     activity: tokio::sync::watch::Sender<crate::sync::cadence::Activity>,
     global_sync_interval: Arc<Mutex<crate::settings::SyncInterval>>,
     config_rev: tokio::sync::watch::Sender<u64>,
+    last_online_wake: Mutex<Option<tokio::time::Instant>>,
 }
 
 impl Pop3Manager {
@@ -77,6 +80,7 @@ impl Pop3Manager {
             activity: tokio::sync::watch::channel(crate::sync::cadence::Activity::default()).0,
             global_sync_interval: Arc::new(Mutex::new(crate::settings::SyncInterval::Minute1)),
             config_rev: tokio::sync::watch::channel(0u64).0,
+            last_online_wake: Mutex::new(None),
         }
     }
 
@@ -98,38 +102,38 @@ impl Pop3Manager {
             .send_modify(|rev| *rev = rev.saturating_add(1));
     }
 
-    /// Wakes periodic POP3 workers when connectivity returns.
+    /// Wakes periodic POP3 workers when connectivity returns (throttled to 3 s).
     pub(crate) fn notify_network_online(&self) {
-        let global = self
-            .global_sync_interval
-            .lock()
-            .map_or(crate::settings::SyncInterval::Minute1, |guard| *guard);
+        let now = tokio::time::Instant::now();
+        {
+            let Ok(mut last) = self.last_online_wake.lock() else {
+                return;
+            };
+            if last
+                .is_some_and(|prev| now.saturating_duration_since(prev) < ONLINE_RECOVERY_COOLDOWN)
+            {
+                return;
+            }
+            *last = Some(now);
+        }
         let Some(service) = self.service.upgrade() else {
             return;
         };
-        let wakes: Vec<Arc<Notify>> = self
+        let candidates: Vec<(String, Arc<Notify>)> = self
             .workers
             .lock()
             .map(|workers| {
                 workers
                     .iter()
-                    .filter(|(id, worker)| {
-                        if worker.task.is_finished() {
-                            return false;
-                        }
-                        let effective = lock_service(&service)
-                            .sync_identity(id)
-                            .ok()
-                            .and_then(|identity| identity.sync_interval)
-                            .unwrap_or(global);
-                        !effective.is_manual()
-                    })
-                    .map(|(_, worker)| worker.wake.clone())
+                    .filter(|(_, worker)| !worker.task.is_finished())
+                    .map(|(id, worker)| (id.clone(), worker.wake.clone()))
                     .collect()
             })
             .unwrap_or_default();
-        for wake in wakes {
-            wake.notify_one();
+        for (id, wake) in candidates {
+            if !effective_pop3_interval(&service, &id, &self.global_sync_interval).is_manual() {
+                wake.notify_one();
+            }
         }
     }
 
@@ -296,13 +300,11 @@ async fn run(
     events: Events,
 ) {
     let mut failures = 0u32;
-    let mut initial = true;
     loop {
         let forced = manual_refresh.swap(false, std::sync::atomic::Ordering::AcqRel);
         let interval = effective_pop3_interval(&service, &account_id, &global_sync_interval);
-        let skip_initial_network = initial && interval.is_manual() && !forced;
-        initial = false;
-        let retry_wait = if skip_initial_network {
+        let skip_network = interval.is_manual() && !forced;
+        let retry_wait = if skip_network {
             // Still drain due local deletions offline without logging into POP3.
             let deleted_result = {
                 let mut guard = lock_service(&service);
@@ -2423,5 +2425,60 @@ mod tests {
         assert_eq!(changes[0].changed_count, 1);
         assert_eq!(changes[0].email_ids.len(), 1);
         assert_eq!(changes[0].source, crate::events::MailChangeSource::User);
+    }
+
+    #[test]
+    fn manual_pop3_drains_due_local_deletions_without_connecting_on_start_wake() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let script = Script::new("alice", "mail-secret")
+            .with_messages(vec![message("u1", "Manual POP3 message")]);
+        let (port, seen) = runtime.block_on(fake_server::start(script));
+        let service = Arc::new(Mutex::new(
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap(),
+        ));
+        let events: Events = Arc::new(|_: &CoreEvent| {});
+        let account = lock_service(&service)
+            .create(request(port, "keepForever", None))
+            .unwrap();
+
+        // Populate one message first, then switch the account to Manual.
+        assert!(matches!(
+            runtime.block_on(round(&service, &account.id, &events)),
+            Round::Synced
+        ));
+        let count_after_seed = seen.connections();
+        lock_service(&service)
+            .update_profile(crate::accounts::types::UpdateProfileRequest {
+                account_id: account.id.clone(),
+                profile: crate::accounts::types::AccountProfileInput {
+                    display_name: account.display_name.clone(),
+                    color: account.color.clone(),
+                    sender_name: account.sender_name.clone(),
+                    use_provider_icon: account.use_provider_icon,
+                    sync_window: account.sync_window,
+                    sync_interval: Some(crate::settings::SyncInterval::Manual),
+                },
+            })
+            .unwrap();
+
+        let manager = Pop3Manager::new(&service, runtime.handle().clone(), events);
+        manager.start(&account.id);
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        });
+        // Repeated non-explicit start() wakes (e.g. from local deletion scheduling)
+        // must never open a POP3 connection while in Manual mode.
+        manager.start(&account.id);
+        manager.start(&account.id);
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        });
+        assert_eq!(
+            seen.connections(),
+            count_after_seed,
+            "Manual POP3 must not connect on startup or non-explicit start() wakes"
+        );
+        manager.shutdown();
     }
 }

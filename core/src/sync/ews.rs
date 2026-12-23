@@ -88,49 +88,20 @@ async fn round(
     let mut client = EwsClient::connect(&plan.route, &plan.endpoint, &plan.user, &plan.password)
         .await
         .map_err(error)?;
-    let account = token.account_id.clone();
-    let source = token.source.clone();
-    let requested = requested_folders.clone();
     let do_list = fast_folder_ids.is_none() || manager::folders_due(*last_folder_refresh);
-    let (all_targets, preserved, listed, mut counts) = if do_list {
-        let folders = client.folders().await.map_err(error)?;
-        let records = folder_records(&folders);
-        let (targets, preserved, listed) = with_store(shared, token, move |service| {
-            let shape = |folders: Vec<crate::mail::Folder>| {
-                let mut shape: Vec<_> = folders
-                    .into_iter()
-                    .map(|folder| {
-                        (
-                            folder.id,
-                            folder.parent_id,
-                            folder.name,
-                            folder.role,
-                            folder.selectable,
-                        )
-                    })
-                    .collect();
-                shape.sort_by(|a, b| a.0.cmp(&b.0));
-                shape
-            };
-            let before = shape(service.mail_folders(&account)?);
-            if !service.store_folders(&account, &source, &records)? {
-                return Err(AppError::new(ErrorCode::Conflict));
-            }
-            let listed = before != shape(service.mail_folders(&account)?);
-            Ok((
-                service.sync_folders_with_requested(&account, &source, &requested)?,
-                service.on_demand_mirror_folder_ids(&account, &source)?,
-                listed,
-            ))
-        })
-        .await?;
-        *last_folder_refresh = Some(Instant::now());
-        let counts: HashMap<_, _> = folders
-            .into_iter()
-            .map(|folder| (folder.id, (folder.unread, folder.total)))
-            .collect();
-        (targets, preserved, listed, counts)
+    let (mut all_targets, mut preserved, mut listed, mut counts) = if do_list {
+        list_and_store_folders(
+            shared,
+            token,
+            &mut client,
+            requested_folders,
+            last_folder_refresh,
+        )
+        .await?
     } else {
+        let account = token.account_id.clone();
+        let source = token.source.clone();
+        let requested = requested_folders.clone();
         let (targets, preserved) = with_store(shared, token, move |service| {
             Ok((
                 service.sync_folders_with_requested(&account, &source, &requested)?,
@@ -140,24 +111,50 @@ async fn round(
         .await?;
         (targets, preserved, false, HashMap::new())
     };
-    shared.reconcile_targets_with_preserved(token, &all_targets, &preserved, listed);
-    let targets: Vec<_> = match fast_folder_ids {
-        Some(fast_ids) if !do_list => all_targets
-            .into_iter()
-            .filter(|(folder_id, _)| fast_ids.contains(folder_id))
-            .collect(),
-        _ => all_targets,
+    let mut fast_targets: Option<Vec<(String, String)>> = match fast_folder_ids {
+        Some(fast_ids) if !do_list => Some(
+            all_targets
+                .iter()
+                .filter(|(folder_id, _)| fast_ids.contains(folder_id))
+                .cloned()
+                .collect(),
+        ),
+        _ => None,
     };
-    if !do_list && !targets.is_empty() {
-        let remote_ids: Vec<&str> = targets.iter().map(|(_, remote)| remote.as_str()).collect();
-        match client.folder_counts(&remote_ids).await {
-            Ok(fetched) => counts = fetched,
-            Err(EwsError::NotFound) => {
-                *last_folder_refresh = None;
+    if !do_list {
+        let probe_targets = fast_targets.as_deref().unwrap_or(&all_targets);
+        if !probe_targets.is_empty() {
+            let remote_ids: Vec<&str> = probe_targets
+                .iter()
+                .map(|(_, remote)| remote.as_str())
+                .collect();
+            match client.folder_counts(&remote_ids).await {
+                Ok(fetched) => counts = fetched,
+                Err(EwsError::NotFound) => {
+                    // A target folder disappeared or was renamed remotely; fall
+                    // back to a full directory listing in this same round so
+                    // deleted folders are pruned without failing the round.
+                    let (fresh_targets, fresh_preserved, fresh_listed, fresh_counts) =
+                        list_and_store_folders(
+                            shared,
+                            token,
+                            &mut client,
+                            requested_folders,
+                            last_folder_refresh,
+                        )
+                        .await?;
+                    all_targets = fresh_targets;
+                    preserved = fresh_preserved;
+                    listed = fresh_listed;
+                    counts = fresh_counts;
+                    fast_targets = None;
+                }
+                Err(err) => return Err(error(err).into()),
             }
-            Err(err) => return Err(error(err).into()),
         }
     }
+    shared.reconcile_targets_with_preserved(token, &all_targets, &preserved, listed);
+    let targets = fast_targets.unwrap_or(all_targets);
     let mut failure = None;
     for (folder_id, remote_name) in targets {
         shared.folder_update(token, &folder_id, |folder| {
@@ -229,6 +226,64 @@ async fn round(
         }
     }
     Ok(failure.map_or(Outcome::Synced, Outcome::Partial))
+}
+
+#[allow(clippy::type_complexity)]
+async fn list_and_store_folders(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    client: &mut EwsClient,
+    requested_folders: &HashSet<String>,
+    last_folder_refresh: &mut Option<Instant>,
+) -> Result<
+    (
+        Vec<(String, String)>,
+        HashSet<String>,
+        bool,
+        HashMap<String, (u32, u32)>,
+    ),
+    SyncError,
+> {
+    let folders = client.folders().await.map_err(error)?;
+    let records = folder_records(&folders);
+    let account = token.account_id.clone();
+    let source = token.source.clone();
+    let requested = requested_folders.clone();
+    let (targets, preserved, listed) = with_store(shared, token, move |service| {
+        let shape = |folders: Vec<crate::mail::Folder>| {
+            let mut shape: Vec<_> = folders
+                .into_iter()
+                .map(|folder| {
+                    (
+                        folder.id,
+                        folder.parent_id,
+                        folder.name,
+                        folder.role,
+                        folder.selectable,
+                    )
+                })
+                .collect();
+            shape.sort_by(|a, b| a.0.cmp(&b.0));
+            shape
+        };
+        let before = shape(service.mail_folders(&account)?);
+        if !service.store_folders(&account, &source, &records)? {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        let listed = before != shape(service.mail_folders(&account)?);
+        Ok((
+            service.sync_folders_with_requested(&account, &source, &requested)?,
+            service.on_demand_mirror_folder_ids(&account, &source)?,
+            listed,
+        ))
+    })
+    .await?;
+    *last_folder_refresh = Some(Instant::now());
+    let counts: HashMap<_, _> = folders
+        .into_iter()
+        .map(|folder| (folder.id, (folder.unread, folder.total)))
+        .collect();
+    Ok((targets, preserved, listed, counts))
 }
 
 async fn sync_folder(
