@@ -54,6 +54,16 @@ impl AccountService {
         Ok(Some(self.finish_prepare_email_read(id, detail)))
     }
 
+    pub(crate) fn prepare_email_header_insights(
+        &self,
+        id: &str,
+    ) -> Result<(BlobStore, Option<StoredBlob>), AppError> {
+        validate_email_id(id)?;
+        let identity = self.storage.body_identity(id)?;
+        let raw = self.storage.body_raw(&identity)?;
+        Ok((self.storage.blobs.clone(), raw))
+    }
+
     fn finish_prepare_email_read(&self, id: &str, detail: EmailDetail) -> EmailRead {
         let source = addon(
             || {

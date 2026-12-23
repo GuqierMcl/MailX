@@ -24,6 +24,9 @@ export const mailKeys = {
   emails: (sources: string, query: EmailListQuery) => [...mailKeys.emailLists(), sources, query] as const,
   emailDetails: () => [...mailKeys.all, 'email'] as const,
   email: (id: string) => [...mailKeys.emailDetails(), id] as const,
+  /** Offline RFC 5322 header insights, kept separate from `emailDetails()` so cache mutations on `EmailDetail` never touch it. */
+  emailHeaders: (id: string, bodyState: string, reloadVersion = 0) =>
+    [...mailKeys.all, 'email-headers', id, bodyState, reloadVersion] as const,
   /** Extracts the email id from a query key created by `mailKeys.email(id)`. */
   emailIdFromDetailKey: (queryKey: readonly unknown[]): string | null => (
     queryKey.length >= 3 && queryKey[0] === mailKeys.all[0] && queryKey[1] === 'email' && typeof queryKey[2] === 'string'

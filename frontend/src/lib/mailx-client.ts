@@ -68,6 +68,7 @@ import type {
   RemoteImageStatus,
   FlagWriteBack,
   EmailDeletion,
+  EmailHeaderInsights,
   VerificationCodeStatus,
   VerificationCodeCopyOutcome,
   MessagesDeleted,
@@ -748,6 +749,8 @@ export interface MailxClient {
   getEmail(emailId: string): Promise<EmailDetail>
   /** The locally known messages of the email's conversation, oldest first. */
   getConversation(emailId: string): Promise<ConversationPage>
+  /** Offline RFC 5322 header, timezone, authentication and delivery-hop insights from cached raw MIME. */
+  getEmailHeaderInsights(emailId: string): Promise<EmailHeaderInsights>
   fetchBody(emailId: string, options?: { force?: boolean }): Promise<EmailDetail>
   /**
    * Asks for list previews of the rows now on screen. This is the complete set

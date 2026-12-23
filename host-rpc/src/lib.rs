@@ -261,6 +261,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_overview",
     "emails_get",
     "emails_get_conversation",
+    "emails_header_insights",
     "emails_fetch_body",
     "emails_verification_code_status",
     "emails_request_previews",
@@ -537,6 +538,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_overview"
         | "emails_get"
         | "emails_get_conversation"
+        | "emails_header_insights"
         | "emails_fetch_body"
         | "emails_verification_code_status"
         | "emails_request_previews"

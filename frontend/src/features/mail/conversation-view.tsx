@@ -14,6 +14,7 @@ import {
   MoreHorizontalIcon,
   PencilEdit02Icon,
   RefreshIcon,
+  SourceCodeIcon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
@@ -97,6 +98,7 @@ import { readyVerificationCode, type VerificationCodes } from './use-verificatio
 import { VerificationCodeBar } from './verification-code-bar'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, ReaderStatusBand } from './reader-card-parts'
+import { MessageHeadersDialog } from './message-headers-dialog'
 import { useSettings } from '@/features/settings/settings-queries'
 import { ResponseMarker } from './response-marker'
 
@@ -183,6 +185,7 @@ export type ConversationViewProps = {
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
   onCreateRule?: (email: EmailSummary) => void
+  onInspectHeaders?: (email: EmailSummary) => void
 }
 
 export function ConversationView({
@@ -244,6 +247,7 @@ export function ConversationView({
   onCreateAndApplyTag,
   onSelectTag,
   onCreateRule,
+  onInspectHeaders,
 }: ConversationViewProps) {
   useTranslation()
   useCloseOnEscape(!hidden && !hideToolbar, onClose)
@@ -261,6 +265,7 @@ export function ConversationView({
   const [confirmRemoveLocal, setConfirmRemoveLocal] = useState<EmailSummary | null>(null)
   const [customSnoozeTarget, setCustomSnoozeTarget] = useState<EmailSummary | null>(null)
   const [tagDialogTarget, setTagDialogTarget] = useState<EmailSummary | null>(null)
+  const [localHeadersTarget, setLocalHeadersTarget] = useState<EmailSummary | null>(null)
   const [localLightIds, setLocalLightIds] = useState<ReadonlySet<string>>(() => new Set())
   const effectiveForceLightIds = forceLightIds ?? localLightIds
   const [expandedOrder, setExpandedOrder] = useState<string[]>(() => {
@@ -664,6 +669,10 @@ export function ConversationView({
               : undefined
           }
           refetchingBody={activeBody.refetching}
+          onViewHeaders={activeSummary ? () => {
+            if (onInspectHeaders) onInspectHeaders(activeSummary)
+            else setLocalHeadersTarget(activeSummary)
+          } : undefined}
           pinnedRight={(
             <Tabs className="ml-0.5 shrink-0" value="thread" onValueChange={(value) => onModeChange(value as ThreadMode)}>
               <TabsList aria-label={t('mail:threadViewLabel')}>
@@ -815,6 +824,10 @@ export function ConversationView({
                     onOpenTagPicker={tags && onToggleTag && onCreateAndApplyTag ? () => setTagDialogTarget(message) : undefined}
                     onSelectTag={onSelectTag}
                     onCreateRule={onCreateRule}
+                    onViewHeaders={() => {
+                      if (onInspectHeaders) onInspectHeaders(message)
+                      else setLocalHeadersTarget(message)
+                    }}
                     onActivate={() => onActivate(message)}
                     onCollapse={() => collapseCard(message)}
                     onFlag={onFlag}
@@ -843,6 +856,17 @@ export function ConversationView({
       </div>
 
       {/* Single unified action-item dialog & local-copy removal dialog for the whole conversation. */}
+      {!onInspectHeaders && (
+        <MessageHeadersDialog
+          open={localHeadersTarget !== null}
+          onOpenChange={(next) => { if (!next) setLocalHeadersTarget(null) }}
+          client={client}
+          summary={localHeadersTarget ? (page.messages.find((item) => item.id === localHeadersTarget.id) ?? localHeadersTarget) : null}
+          bodyReloadVersion={localHeadersTarget?.id === activeMessageId ? activeBody.reloadVersion : 0}
+          downloading={localHeadersTarget?.id === activeMessageId ? activeBody.downloading : false}
+          onDownload={localHeadersTarget?.id === activeMessageId ? activeBody.onDownload : undefined}
+        />
+      )}
       {externalActionItems === undefined && activeEmail && actionItems && (
         <FailureBoundary area="actionItems" onFailure={report} resetKey={activeEmail.summary.id}>
           <ActionItemDialog
@@ -1002,6 +1026,7 @@ function ExpandedCard({
   onOpenTagPicker,
   onSelectTag,
   onCreateRule,
+  onViewHeaders,
 }: {
   message: EmailSummary
   mine: boolean
@@ -1056,6 +1081,7 @@ function ExpandedCard({
   onOpenTagPicker?: () => void
   onSelectTag?: (tagId: string) => void
   onCreateRule?: (email: EmailSummary) => void
+  onViewHeaders?: () => void
 }) {
   useTranslation()
   const report = reportFailureTo(client)
@@ -1150,6 +1176,7 @@ function ExpandedCard({
     lightPreview: cardLightPreview,
     onRefetchBody: canRefetch ? onRefetch : undefined,
     refetchingBody: bodyRefetching,
+    onViewHeaders,
     onSearchSelection,
     onAskAiSelection,
   }), [
@@ -1175,6 +1202,7 @@ function ExpandedCard({
     canRefetch,
     onRefetch,
     bodyRefetching,
+    onViewHeaders,
     onSearchSelection,
     onAskAiSelection,
   ])
@@ -1286,6 +1314,8 @@ function ExpandedCard({
         setImageDetailsSlot={setImageDetailsSlot}
         hideAttachmentButton={attachmentPosition === 'top'}
         compactResponse
+        bodyReloadVersion={bodyReloadVersion}
+        onViewHeaders={onViewHeaders}
         trailingActions={(
           <>
             <IconButton
@@ -1345,6 +1375,15 @@ function ExpandedCard({
                         {t(bodyRefetching ? 'mail:refetchingBody' : 'mail:refetchBody')}
                       </DropdownMenuItem>
                     )}
+                  </>
+                )}
+                {onViewHeaders && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onClick={onViewHeaders}>
+                      <HugeiconsIcon icon={SourceCodeIcon} />
+                      {t('mail:viewHeadersAction')}
+                    </DropdownMenuItem>
                   </>
                 )}
                 <DropdownMenuSeparator />

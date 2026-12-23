@@ -1797,6 +1797,31 @@ impl MailxCore {
         Ok(read.finish())
     }
 
+    /// Pure offline RFC 5322 header & delivery-source inspection from the
+    /// cached raw MIME prefix. Releases the DB read guard before touching disk
+    /// and isolates parser errors via [`crate::diagnostics::addon`].
+    pub fn email_header_insights(
+        &self,
+        email_id: &str,
+    ) -> Result<crate::EmailHeaderInsights, AppError> {
+        let (blobs, raw) = {
+            let service = self.read_accounts()?;
+            service.prepare_email_header_insights(email_id)?
+        };
+        let Some(raw) = raw else {
+            return Ok(crate::EmailHeaderInsights::unavailable());
+        };
+        Ok(crate::diagnostics::addon(
+            || {
+                blobs
+                    .read_header_prefix(&raw, crate::MAX_RAW_HEADER_BYTES + 64)
+                    .map(|bytes| crate::mail::header_insights::inspect_raw_headers(&bytes))
+                    .unwrap_or_else(crate::EmailHeaderInsights::unavailable)
+            },
+            crate::EmailHeaderInsights::unavailable,
+        ))
+    }
+
     /// The locally known messages of the email's conversation, oldest first.
     pub fn mail_conversation(&self, email_id: &str) -> Result<ConversationPage, AppError> {
         self.read_accounts()?.mail_conversation(email_id)
@@ -3921,5 +3946,90 @@ mod tests {
                 ("alice".to_owned(), "top-secret-proxy-pw".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn email_header_insights_reads_cached_headers_without_body_and_handles_missing_body() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = runtime.block_on(crate::pop3::fake_server::start(
+            crate::pop3::fake_server::Script::new("alice", "mail-secret").with_messages(vec![
+                crate::pop3::fake_server::TestMessage::new(
+                    "m-insights",
+                    "Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=alice@gmail.com; dkim=pass header.d=gmail.com; dmarc=pass header.from=gmail.com\r\n\
+                     Received: from mail-sor-f41.google.com (mail-sor-f41.google.com [209.85.220.41]) by mx.example.test with ESMTPS; Tue, 23 Dec 2026 10:15:30 +0000\r\n\
+                     Date: Tue, 23 Dec 2026 02:15:00 -0800\r\n\
+                     Subject: Timezone Check\r\n\
+                     From: Alice <alice@gmail.com>\r\n\
+                     To: Bob <bob@example.test>\r\n\
+                     Message-ID: <m-insights@mail.gmail.com>\r\n\
+                     \r\n\
+                     <html><body><p>PRIVATE_BODY_HTML_SHOULD_NOT_LEAK</p></body></html>\r\n",
+                ),
+            ]),
+        ));
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+        assert!(seen.waited_for(1));
+        let inbox = core
+            .mail_folders(&account.id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == crate::mail::FolderRole::Inbox)
+            .unwrap();
+        let email_id = core
+            .list_emails(&crate::mail::EmailListQuery {
+                folder_id: Some(inbox.id),
+                ..Default::default()
+            })
+            .unwrap()
+            .items[0]
+            .id
+            .clone();
+
+        // Unknown email id returns NotFound.
+        let missing_err = core
+            .email_header_insights(&uuid::Uuid::new_v4().to_string())
+            .expect_err("unknown id");
+        assert_eq!(missing_err.code, ErrorCode::NotFound);
+
+        // Ready cached body yields parsed headers without exposing body HTML.
+        let insights = core.email_header_insights(&email_id).unwrap();
+        assert!(insights.available);
+        assert!(
+            !insights
+                .raw_headers
+                .contains("PRIVATE_BODY_HTML_SHOULD_NOT_LEAK")
+        );
+        assert_eq!(
+            insights
+                .sender_date
+                .as_ref()
+                .map(|d| d.utc_offset_label.as_str()),
+            Some("UTC-08:00")
+        );
+        assert_eq!(insights.origin.kind, crate::OriginSourceKind::ProviderRelay);
+        assert_eq!(
+            insights.origin.relay_provider.as_deref(),
+            Some("Google Mail")
+        );
+        assert_eq!(
+            insights.auth.dmarc.as_ref().map(|c| c.status),
+            Some(crate::AuthMechanismStatus::Pass)
+        );
+
+        // Header-only message (`body_state = 'missing'`) returns `available: false` cleanly.
+        core.with_accounts_for_test(|service| {
+            service
+                .storage()
+                .db
+                .execute(
+                    "UPDATE messages SET body_state = 'missing' WHERE id = ?1",
+                    [&email_id],
+                )
+                .unwrap();
+        });
+        let uncached = core.email_header_insights(&email_id).unwrap();
+        assert!(!uncached.available);
     }
 }

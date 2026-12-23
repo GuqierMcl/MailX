@@ -470,6 +470,7 @@ fn main() {
             commands::emails_overview,
             commands::emails_get,
             commands::emails_get_conversation,
+            commands::emails_header_insights,
             commands::emails_fetch_body,
             verification_codes::emails_verification_code_status,
             verification_codes::emails_copy_verification_code,

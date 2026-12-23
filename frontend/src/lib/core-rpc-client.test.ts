@@ -37,6 +37,7 @@ describe('createCoreRpcMethods', () => {
     await rpc.listAccounts()
     await rpc.getAccount('acc-1')
     await rpc.listFolders('acc-1')
+    await rpc.getEmailHeaderInsights('mail-1')
     await rpc.setFlag('mail-1', 'read', true)
     await rpc.archiveInboxCategory({ category: 'notifications', accountId: 'acc-1', focusedOnly: true })
     await rpc.listMailTags()
@@ -94,6 +95,7 @@ describe('createCoreRpcMethods', () => {
       ['accounts_list'],
       ['accounts_get', { accountId: 'acc-1' }],
       ['folders_list', { accountId: 'acc-1' }],
+      ['emails_header_insights', { emailId: 'mail-1' }],
       ['emails_set_flag', { emailId: 'mail-1', flag: 'read', wanted: true }],
       ['emails_archive_category', { category: 'notifications', accountId: 'acc-1', focusedOnly: true }],
       ['tags_list'],

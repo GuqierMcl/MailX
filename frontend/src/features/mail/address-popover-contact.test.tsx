@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@/test/render'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
@@ -122,5 +122,87 @@ describe('AddressChip contact actions', () => {
     const card = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
     expect(await within(card).findByText('Acme Corp · Staff Engineer')).toBeInTheDocument()
     expect(within(card).getByText('Preferred contact for billing escalations')).toBeInTheDocument()
+  })
+
+  it('opens a context menu on right-click to copy name/address, jump to inline save/edit, or open contact workspace', async () => {
+    const client = testClient()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    if (navigator.clipboard) {
+      vi.spyOn(navigator.clipboard, 'writeText').mockImplementation(writeText)
+    } else {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    }
+
+    const onOpenContact = vi.fn()
+    const onComposeTo = vi.fn()
+    const onViewContact = vi.fn()
+
+    try {
+      // Unsaved contact: right-click -> copy name & address, then right-click -> Save as contact opens inline form.
+      client.listContacts.mockResolvedValue([])
+      render(
+        <>
+          <Toaster />
+          <ContactDirectoryProvider client={client}>
+            <AddressChip
+              client={client}
+              accountId="acc-1"
+              address={{ name: 'Alice', address: 'alice@example.com' }}
+              actions={{ onOpenContact, onComposeTo, onViewContact }}
+            />
+          </ContactDirectoryProvider>
+        </>,
+      )
+
+      const trigger = await screen.findByRole('button', { name: 'Alice <alice@example.com>' })
+      fireEvent.contextMenu(trigger, { clientX: 20, clientY: 20 })
+      const menu = await screen.findByRole('menu', { name: 'alice@example.com 地址菜单' })
+      await userEvent.click(within(menu).getByRole('menuitem', { name: '复制姓名与地址' }))
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Alice <alice@example.com>'))
+
+      fireEvent.contextMenu(trigger, { clientX: 20, clientY: 20 })
+      const saveMenu = await screen.findByRole('menu', { name: 'alice@example.com 地址菜单' })
+      await userEvent.click(within(saveMenu).getByRole('menuitem', { name: '保存为联系人' }))
+      const card = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
+      expect(within(card).getByLabelText('联系人名称')).toHaveValue('Alice')
+      await userEvent.click(within(card).getByRole('button', { name: '取消' }))
+
+      // Left-click popover also exposes Copy name and address, and closing via an action clears stale initialEdit.
+      await userEvent.click(within(card).getByRole('button', { name: '复制姓名与地址' }))
+      await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('Alice <alice@example.com>'))
+      await userEvent.click(within(card).getByRole('button', { name: '撰写邮件' }))
+      expect(onComposeTo).toHaveBeenCalledTimes(1)
+      await userEvent.click(trigger)
+      const reopenedCard = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
+      expect(within(reopenedCard).queryByLabelText('联系人名称')).not.toBeInTheDocument()
+      await userEvent.keyboard('{Escape}')
+
+      // Saved contact: right-click offers Edit full details -> calls onOpenContact(id, true).
+      cleanup()
+      client.listContacts.mockResolvedValue([savedContact('本地 Alice')])
+      render(
+        <>
+          <Toaster />
+          <ContactDirectoryProvider client={client}>
+            <AddressChip
+              client={client}
+              accountId="acc-1"
+              address={{ name: '本地 Alice', address: 'alice@example.com' }}
+              originalName="Alice"
+              actions={{ onOpenContact, onComposeTo, onViewContact }}
+            />
+          </ContactDirectoryProvider>
+        </>,
+      )
+      const savedTrigger = await screen.findByRole('button', { name: '本地 Alice <alice@example.com>' })
+      await waitFor(() => expect(client.listContacts).toHaveBeenCalledTimes(2))
+      fireEvent.contextMenu(savedTrigger, { clientX: 20, clientY: 20 })
+      const savedMenu = await screen.findByRole('menu', { name: 'alice@example.com 地址菜单' })
+      await userEvent.click(await within(savedMenu).findByRole('menuitem', { name: '编辑完整资料' }))
+      expect(onOpenContact).toHaveBeenCalledWith('c-alice', true)
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+    }
   })
 })

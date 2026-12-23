@@ -63,6 +63,7 @@ import type { VerificationCodes } from './use-verification-codes'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, MessageCardSurface, ReaderStatusBand } from './reader-card-parts'
+import { MessageHeadersDialog } from './message-headers-dialog'
 import { useSettings } from '@/features/settings/settings-queries'
 
 export function RemoveLocalCopyDialog({ open, onOpenChange, onConfirm }: { open: boolean; onOpenChange: (open: boolean) => void; onConfirm: () => void }) {
@@ -160,6 +161,8 @@ export type EmailViewProps = {
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
   onCreateRule?: (email: EmailSummary) => void
+  /** Opens the offline RFC 5322 headers & delivery-source inspector dialog. */
+  onInspectHeaders?: (email: EmailSummary) => void
   /** Switches from Single view to Conversation view when the message belongs to a multi-message thread. */
   onViewConversation?: () => void
 }
@@ -224,12 +227,14 @@ export function EmailView({
   onCreateAndApplyTag,
   onSelectTag,
   onCreateRule,
+  onInspectHeaders,
   onViewConversation,
 }: EmailViewProps) {
   useTranslation()
   const [confirmingRemoveTarget, setConfirmingRemoveTarget] = useState<EmailSummary | null>(null)
   const [customSnoozeTarget, setCustomSnoozeTarget] = useState<EmailSummary | null>(null)
   const [tagDialogTarget, setTagDialogTarget] = useState<EmailSummary | null>(null)
+  const [localHeadersTarget, setLocalHeadersTarget] = useState<EmailSummary | null>(null)
   const [localLightId, setLocalLightId] = useState<string | null>(null)
   const showSkeleton = useDelayedFlag(loading && !fallbackSummary)
   const actionSlot = useAddonSlot<EmailActionItemsState>()
@@ -285,6 +290,10 @@ export function EmailView({
       lightPreview,
       onRefetchBody: refetchBodyAction,
       refetchingBody,
+      onViewHeaders: () => {
+        if (onInspectHeaders) onInspectHeaders(displaySummary)
+        else setLocalHeadersTarget(displaySummary)
+      },
       onSearchSelection,
       onAskAiSelection,
     }
@@ -307,6 +316,7 @@ export function EmailView({
     lightPreview,
     refetchBodyAction,
     refetchingBody,
+    onInspectHeaders,
     onSearchSelection,
     onAskAiSelection,
   ])
@@ -358,6 +368,10 @@ export function EmailView({
             onToggleTag={onToggleTag}
             onSelectTag={onSelectTag}
             onViewConversation={onViewConversation}
+            onViewHeaders={() => {
+              if (onInspectHeaders) onInspectHeaders(displaySummary)
+              else setLocalHeadersTarget(displaySummary)
+            }}
           />
         </BodyMenuActionsContext.Provider>
       )
@@ -422,6 +436,10 @@ export function EmailView({
             lightPreview={lightPreview}
             onRefetchBody={refetchBodyAction}
             refetchingBody={refetchingBody}
+            onViewHeaders={displaySummary ? () => {
+              if (onInspectHeaders) onInspectHeaders(displaySummary)
+              else setLocalHeadersTarget(displaySummary)
+            } : undefined}
             pinnedRight={toolbarPinnedRight}
             report={reportFailureTo(client)}
           />
@@ -466,6 +484,17 @@ export function EmailView({
           busy={tagBusy}
           onToggleTag={(tagId, attach) => onToggleTag(tagDialogTarget, tagId, attach)}
           onCreateAndApply={(name, color) => onCreateAndApplyTag(tagDialogTarget, name, color)}
+        />
+      )}
+      {!onInspectHeaders && (
+        <MessageHeadersDialog
+          open={localHeadersTarget !== null}
+          onOpenChange={(next) => { if (!next) setLocalHeadersTarget(null) }}
+          client={client}
+          summary={localHeadersTarget && displaySummary && localHeadersTarget.id === displaySummary.id ? displaySummary : localHeadersTarget}
+          bodyReloadVersion={localHeadersTarget && displaySummary && localHeadersTarget.id === displaySummary.id ? bodyReloadVersion : 0}
+          downloading={localHeadersTarget && displaySummary && localHeadersTarget.id === displaySummary.id ? downloading : false}
+          onDownload={localHeadersTarget && displaySummary && localHeadersTarget.id === displaySummary.id ? onDownload : undefined}
         />
       )}
       {frame ? frame(content) : content}
@@ -521,6 +550,7 @@ type CardContentProps = Pick<
   error: string | null
   forceLight: boolean
   actionItems: EmailActionItemsState | null
+  onViewHeaders?: () => void
 }
 
 function EmailCardContent({
@@ -637,6 +667,8 @@ function EmailCardContent({
               saveOneAttachment={decrypted ? (attachment, options) => props.client.saveOpenPgpAttachment(summary.id, Number(attachment.id), options) : undefined}
               hideAttachmentButton={props.attachmentPosition === 'top'}
               onViewConversation={props.onViewConversation}
+              bodyReloadVersion={props.bodyReloadVersion}
+              onViewHeaders={props.onViewHeaders}
             />
 
             {props.attachmentPosition === 'top' && !decrypted && attachments.some((attachment) => !attachment.isInline) && (
