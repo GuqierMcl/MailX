@@ -1094,10 +1094,9 @@ pub(super) fn parse_streaming_envelope(bytes: &[u8]) -> Result<StreamingEnvelope
     let msg = response(&doc, "GetStreamingEventsResponseMessage")?;
     let mut changed = false;
     if let Some(notifications) = child(msg, MESSAGES, "Notifications") {
-        for notification in notifications
-            .children()
-            .filter(|n| n.has_tag_name((MESSAGES, "Notification")))
-        {
+        for notification in notifications.children().filter(|n| {
+            n.has_tag_name((TYPES, "Notification")) || n.has_tag_name((MESSAGES, "Notification"))
+        }) {
             for event in notification.children().filter(Node::is_element) {
                 if event.tag_name().namespace() != Some(TYPES) {
                     continue;
@@ -1247,7 +1246,7 @@ mod count_tests {
         let hb = streaming_envelope(
             r#"<m:GetStreamingEventsResponseMessage ResponseClass="Success">
                  <m:ResponseCode>NoError</m:ResponseCode>
-                 <m:Notifications><m:Notification><t:StatusEvent/></m:Notification></m:Notifications>
+                 <m:Notifications><t:Notification><t:StatusEvent/></t:Notification></m:Notifications>
                  <m:ConnectionStatus>OK</m:ConnectionStatus>
                </m:GetStreamingEventsResponseMessage>"#,
         );
@@ -1259,7 +1258,7 @@ mod count_tests {
         let new_mail = streaming_envelope(
             r#"<m:GetStreamingEventsResponseMessage ResponseClass="Success">
                  <m:ResponseCode>NoError</m:ResponseCode>
-                 <m:Notifications><m:Notification><t:NewMailEvent/></m:Notification></m:Notifications>
+                 <m:Notifications><t:Notification><t:SubscriptionId>sub-1</t:SubscriptionId><t:NewMailEvent/></t:Notification></m:Notifications>
                  <m:ConnectionStatus>OK</m:ConnectionStatus>
                </m:GetStreamingEventsResponseMessage>"#,
         );
@@ -1271,7 +1270,7 @@ mod count_tests {
         let closed_with_change = streaming_envelope(
             r#"<m:GetStreamingEventsResponseMessage ResponseClass="Success">
                  <m:ResponseCode>NoError</m:ResponseCode>
-                 <m:Notifications><m:Notification><t:MoreEvents>true</t:MoreEvents></m:Notification></m:Notifications>
+                 <m:Notifications><t:Notification><t:MoreEvents>true</t:MoreEvents></t:Notification></m:Notifications>
                  <m:ConnectionStatus>Closed</m:ConnectionStatus>
                </m:GetStreamingEventsResponseMessage>"#,
         );

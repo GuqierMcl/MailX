@@ -3957,7 +3957,7 @@ mod tests {
         manager.shutdown();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn ews_account_toggles_push_watcher_with_manual_interval() {
         let directory = TempDir::new().unwrap();
         let mut service =
@@ -3973,7 +3973,7 @@ mod tests {
                         "providerId": "exchange",
                         "backend": "ews",
                         "ews": {
-                            "url": "https://mail.corp.example/EWS/Exchange.asmx",
+                            "url": "https://127.0.0.1:1/EWS/Exchange.asmx",
                             "username": "alice@corp.example"
                         },
                         "authentication": {

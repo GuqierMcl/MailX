@@ -28,6 +28,12 @@ const STREAM_TIMEOUT_MINUTES: u8 = 15;
 /// More change pushes than this per [`RATE_WINDOW`] triggers a disconnect and
 /// backoff so a misbehaving server cannot storm the sync worker.
 const RATE_LIMIT: usize = 60;
+/// Maximum total streaming envelopes (including empty heartbeats) accepted per
+/// [`RATE_WINDOW`] before dropping the stream and backing off.
+const ENVELOPE_RATE_LIMIT: usize = 120;
+/// Maximum consecutive `ConnectionStatus=Closed` in-place re-opens allowed per
+/// [`RATE_WINDOW`] (a healthy 15-minute window closes at most once per 15 min).
+const CLOSED_REOPEN_LIMIT: usize = 6;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 
 /// Why a connection attempt did not yield an authenticated `EwsClient`.
@@ -65,6 +71,14 @@ async fn connect(shared: Arc<Shared>, token: WorkerToken) -> Result<EwsClient, C
         Ok(Ok(_)) => return Err(ConnectFailure::Stop),
         Ok(Err(PlanError::Account(error))) if error.code == ErrorCode::NotFound => {
             return Err(ConnectFailure::Stop);
+        }
+        Ok(Err(PlanError::Account(error)))
+            if matches!(
+                error.code,
+                ErrorCode::StorageIncompatible | ErrorCode::Validation | ErrorCode::Forbidden
+            ) =>
+        {
+            return Err(ConnectFailure::Disable);
         }
         Ok(Err(PlanError::Account(_))) => return Err(ConnectFailure::Retry),
         Ok(Err(PlanError::CredentialUntrusted | PlanError::CredentialMissing)) => {
@@ -140,7 +154,9 @@ where
 
 fn disables(error: &EwsError) -> bool {
     match error {
-        EwsError::Authentication | EwsError::AuthUnsupported => true,
+        EwsError::Authentication
+        | EwsError::AuthUnsupported
+        | EwsError::Net(crate::net::NetError::Certificate(_)) => true,
         EwsError::Server { code } => matches!(
             code.as_str(),
             "ErrorSubscriptionAccessDenied" | "ErrorNonExistentMailbox"
@@ -204,16 +220,19 @@ async fn serve(
     context: &WatchContext,
     heartbeat_timeout: Duration,
 ) -> Ended {
+    // Consume any sleep/reconnect permit emitted while dialing this brand-new
+    // connection so `Subscribe` is not needlessly aborted right after connect.
+    let _ = tokio::time::timeout(Duration::ZERO, context.control.reconnect.notified()).await;
     let mut subscription_id = match subscribe_cancellable(&mut client, context).await {
         Ok(id) => id,
         Err(ended) => return ended,
     };
-    // Consume any sleep/reconnect permit that arrived while connecting.
-    let _ = tokio::time::timeout(Duration::ZERO, context.control.reconnect.notified()).await;
     context.set_health(IdleHealth::Live);
     context.sync_wake.notify_reconcile_inbox();
 
     let mut events: VecDeque<Instant> = VecDeque::new();
+    let mut all_envelopes: VecDeque<Instant> = VecDeque::new();
+    let mut closed_reopens: VecDeque<Instant> = VecDeque::new();
     let mut resubscribe_attempts = 0u8;
 
     loop {
@@ -256,12 +275,15 @@ async fn serve(
             let next = tokio::select! {
                 biased;
                 () = context.control.stop.notified() => {
-                    // Dropping the in-flight chunked HTTP/1.1 response closes
-                    // the socket; Exchange automatically expires the subscription.
+                    // HTTP/1.1 cannot multiplex `Unsubscribe` onto an in-flight
+                    // chunked response body; dropping `stream` + `client` closes
+                    // the TCP socket, and Exchange expires the streaming subscription.
                     drop(stream);
                     return Ended::Stop;
                 }
                 () = context.control.reconnect.notified() => {
+                    // Same HTTP/1.1 stream constraint on sleep/network reconnect:
+                    // closing the stale socket tears down the server-side stream.
                     drop(stream);
                     return Ended::Reconnect;
                 }
@@ -277,6 +299,21 @@ async fn serve(
                 }
                 envelope = stream.next_envelope(remaining) => envelope,
             };
+
+            if matches!(next, Ok(Some(_))) {
+                let now = Instant::now();
+                all_envelopes.push_back(now);
+                while all_envelopes
+                    .front()
+                    .is_some_and(|first| now.duration_since(*first) > RATE_WINDOW)
+                {
+                    all_envelopes.pop_front();
+                }
+                if all_envelopes.len() > ENVELOPE_RATE_LIMIT {
+                    drop(stream);
+                    return Ended::Retry;
+                }
+            }
 
             match next {
                 Ok(Some(StreamingEnvelope::Heartbeat)) => {
@@ -343,6 +380,17 @@ async fn serve(
         if !saw_closed {
             // Unexpected EOF without `ConnectionStatus=Closed`: reconnect with
             // backoff so a proxy that terminates responses immediately cannot spin.
+            return Ended::Retry;
+        }
+        let now = Instant::now();
+        closed_reopens.push_back(now);
+        while closed_reopens
+            .front()
+            .is_some_and(|first| now.duration_since(*first) > RATE_WINDOW)
+        {
+            closed_reopens.pop_front();
+        }
+        if closed_reopens.len() > CLOSED_REOPEN_LIMIT {
             return Ended::Retry;
         }
         if !stream.finish_eof().await {
@@ -514,7 +562,7 @@ mod tests {
             server_io.write_all(&chunk(&heartbeat)).await.unwrap();
             let new_mail = soap_response(
                 "GetStreamingEvents",
-                "<m:Notifications><m:Notification><t:NewMailEvent/></m:Notification></m:Notifications><m:ConnectionStatus>OK</m:ConnectionStatus>",
+                "<m:Notifications><t:Notification><t:SubscriptionId>sub-001</t:SubscriptionId><t:NewMailEvent/></t:Notification></m:Notifications><m:ConnectionStatus>OK</m:ConnectionStatus>",
             );
             server_io.write_all(&chunk(&new_mail)).await.unwrap();
             let closed = soap_response(
@@ -531,7 +579,7 @@ mod tests {
             write_chunked_headers(&mut server_io).await;
             let modified = soap_response(
                 "GetStreamingEvents",
-                "<m:Notifications><m:Notification><t:ModifiedEvent/></m:Notification></m:Notifications><m:ConnectionStatus>OK</m:ConnectionStatus>",
+                "<m:Notifications><t:Notification><t:SubscriptionId>sub-001</t:SubscriptionId><t:ModifiedEvent/></t:Notification></m:Notifications><m:ConnectionStatus>OK</m:ConnectionStatus>",
             );
             server_io.write_all(&chunk(&modified)).await.unwrap();
             // Hold open until client stops.
@@ -730,6 +778,51 @@ mod tests {
         assert_eq!(err, EwsError::TooLarge);
         drop(stream);
         drop(client);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ews_streaming_backs_off_on_rapid_repeated_closed_reopens() {
+        let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let client = EwsClient::test_stream(Box::new(client_io)).await;
+        let server = tokio::spawn(async move {
+            let _ = read_http_request(&mut server_io).await;
+            write_reply(
+                &mut server_io,
+                "",
+                &soap_response("Subscribe", "<m:SubscriptionId>sub-spin</m:SubscriptionId>"),
+            )
+            .await;
+            let closed = soap_response(
+                "GetStreamingEvents",
+                "<m:ConnectionStatus>Closed</m:ConnectionStatus>",
+            );
+            for _ in 0..=CLOSED_REOPEN_LIMIT {
+                let _ = read_http_request(&mut server_io).await;
+                write_chunked_headers(&mut server_io).await;
+                server_io.write_all(&chunk(&closed)).await.unwrap();
+                server_io.write_all(b"0\r\n\r\n").await.unwrap();
+            }
+        });
+        let (ctx, mut health_rx, _wake, control) = test_context();
+        let clients = Arc::new(Mutex::new(VecDeque::from([client])));
+        let watcher = tokio::spawn(watch(
+            move || {
+                let next = clients.lock().unwrap().pop_front();
+                async move { next.ok_or(ConnectFailure::Stop) }
+            },
+            ctx,
+            Duration::from_secs(5),
+        ));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while *health_rx.borrow() != IdleHealth::Reconnecting {
+                health_rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        control.stop.notify_one();
+        watcher.await.unwrap();
         server.await.unwrap();
     }
 }
