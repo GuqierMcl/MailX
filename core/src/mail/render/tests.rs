@@ -1036,6 +1036,34 @@ fn thin_and_responsive_images_are_never_treated_as_tracking_pixels() {
 }
 
 #[test]
+fn hidden_images_without_any_declared_size_are_tracking_pixels() {
+    for markup in [
+        r#"<img src="https://example.com/beacon" style="display:none">"#,
+        r#"<img src="https://example.com/beacon" style="opacity:0">"#,
+        r#"<img src="https://example.com/beacon" style="visibility:hidden">"#,
+        r#"<div style="display:none"><img src="https://example.com/beacon"></div>"#,
+        r#"<img src="https://example.com/beacon" style="display:none;width:auto">"#,
+    ] {
+        let slots = remote_image_slots(&html::sanitize(markup).html);
+        assert_eq!(slots.len(), 1, "{markup}");
+        assert!(slots[0].hidden_tracking, "{markup}");
+    }
+
+    // A hidden image that declares a size can be revealed by responsive
+    // styles, and a relative width is never tiny.
+    for markup in [
+        r#"<img src="https://example.com/hidden" width="300" height="200" style="display:none">"#,
+        r#"<img src="https://example.com/hidden" style="display:none;width:100%">"#,
+        r#"<img src="https://example.com/hidden" width="24" height="24" style="display:none">"#,
+        r#"<div style="display:none"><img src="https://example.com/hidden" width="610" height="348"></div>"#,
+    ] {
+        let slots = remote_image_slots(&html::sanitize(markup).html);
+        assert_eq!(slots.len(), 1, "{markup}");
+        assert!(!slots[0].hidden_tracking, "{markup}");
+    }
+}
+
+#[test]
 fn legacy_background_slots_are_limited_to_table_elements() {
     let rendered = rendered_html(concat!(
         r#"<span background="https://cdn.example/inline.png">span</span>"#,

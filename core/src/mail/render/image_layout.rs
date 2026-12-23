@@ -106,6 +106,8 @@ struct ImageHints {
     has_alt: bool,
     qr_label: bool,
     hidden: bool,
+    /// Legacy `<table background>` slot: a layout background, not an `<img>`.
+    background: bool,
 }
 
 impl ImageHints {
@@ -120,7 +122,13 @@ impl ImageHints {
         // Same rules as the blocked placeholder so a slot never changes
         // meaning between the blocked and the allowed document.
         if self.hidden {
-            return self.width.tiny() || self.height.tiny();
+            // Hidden without any declared size is the open-tracking beacon
+            // shape of an `<img>` (`<img style="display:none">`); a hidden
+            // image that declares a size can be revealed by responsive styles
+            // and keeps the normal fetch path.
+            return self.width.tiny()
+                || self.height.tiny()
+                || (!self.background && !self.width.large() && !self.height.large());
         }
         self.width.zero()
             || self.height.zero()
@@ -231,6 +239,7 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
                             has_alt: !alt.is_empty(),
                             qr_label: qr_label(alt),
                             hidden: visible.hidden(),
+                            background: false,
                         };
                         if candidates.len() < MAX_REMOTE_IMAGES
                             && let Some(url) = remote_slot_url(element)
@@ -253,6 +262,7 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
                                 has_alt: false,
                                 qr_label: false,
                                 hidden: visible.hidden(),
+                                background: true,
                             },
                         ));
                     }
