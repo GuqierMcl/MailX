@@ -403,9 +403,25 @@ fn rule_from_style(
         .map(|margin| margin.split_whitespace().collect::<Vec<_>>())
     {
         Some(parts) if parts.len() == 2 && parts[1].eq_ignore_ascii_case("auto") => Some("center"),
+        Some(parts)
+            if parts.len() == 4
+                && parts[1].eq_ignore_ascii_case("auto")
+                && parts[3].eq_ignore_ascii_case("auto") =>
+        {
+            Some("center")
+        }
         Some(parts) if parts.len() == 4 && parts[3].eq_ignore_ascii_case("auto") => Some("right"),
         _ => None,
     };
+    // The plain rule's outgoing style is the default look; reading it back as explicit
+    // attributes would pin it to a fixed grey that no longer follows the theme.
+    if width.is_none()
+        && align.is_none()
+        && color.as_deref() == Some("#d1d5db")
+        && height.as_deref() == Some("1px")
+    {
+        return (None, None, None, None);
+    }
     (color, width, height, align)
 }
 
@@ -4059,6 +4075,41 @@ mod tests {
             assert_eq!(html, "<hr>", "{bad}");
         }
         assert_eq!(escape_attr_amp("a\"b&c"), "a&quot;b&amp;c");
+    }
+
+    #[test]
+    fn edit_as_new_keeps_a_plain_rule_bare_and_reads_four_value_centred_margins() {
+        let body = normalize("<p>x</p><hr>").unwrap();
+        let email = email_document(&body.html);
+        assert!(
+            email.contains("<hr style=\"border:none;border-top:1px solid #d1d5db;margin:12px 0\">"),
+            "{email}"
+        );
+        let reedited = edit_cached_source(Some(&email), &[], "", &HashMap::new()).html;
+        assert_eq!(reedited, "<p>x</p><hr>");
+
+        assert_eq!(
+            rule_from_style(
+                "border:none;border-top:1px solid #b5c4df;width:50%;margin:12px auto 12px auto"
+            ),
+            (
+                Some("#b5c4df".to_owned()),
+                Some("50%".to_owned()),
+                Some("1px".to_owned()),
+                Some("center"),
+            )
+        );
+        assert_eq!(
+            rule_from_style(
+                "border:none;border-top:1px solid #b5c4df;width:50%;margin:12px 0 12px auto"
+            ),
+            (
+                Some("#b5c4df".to_owned()),
+                Some("50%".to_owned()),
+                Some("1px".to_owned()),
+                Some("right"),
+            )
+        );
     }
 
     #[test]

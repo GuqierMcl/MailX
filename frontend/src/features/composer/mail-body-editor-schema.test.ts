@@ -437,6 +437,21 @@ describe('styled horizontal rules', () => {
     expect(editor.getHTML()).toContain('<hr data-rule-color="#010203" data-rule-height="2px">')
   })
 
+  it('keeps a plain sent rule bare and reads four-value centred margins', () => {
+    const editor = engine()
+    editor.view.pasteHTML(
+      '<hr style="border:none;border-top:1px solid #d1d5db;margin:12px 0">',
+      new Event('paste') as ClipboardEvent,
+    )
+    expect(editor.getHTML()).toBe('<hr>')
+    editor.commands.setContent('<p></p>')
+    editor.view.pasteHTML(
+      '<hr style="border-top:1px solid #b5c4df;width:50%;margin:12px auto 12px auto">',
+      new Event('paste') as ClipboardEvent,
+    )
+    expect(editor.getHTML()).toContain('data-align="center"')
+  })
+
   it('inserts a horizontal rule when typing --- in a paragraph', () => {
     const editor = engine('<p></p>')
     editor.commands.setTextSelection(1)

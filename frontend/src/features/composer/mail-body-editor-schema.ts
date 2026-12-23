@@ -398,10 +398,15 @@ function clipboardRule(element: Element) {
   const marginParts = cssDeclaration(style, 'margin')?.split(/\s+/).filter(Boolean) ?? []
   const marginAlign = marginParts.length === 2 && marginParts[1].toLowerCase() === 'auto'
     ? 'center'
-    : marginParts.length === 4 && marginParts[3].toLowerCase() === 'auto'
-      ? 'right'
-      : null
+    : marginParts.length === 4 && marginParts[1].toLowerCase() === 'auto' && marginParts[3].toLowerCase() === 'auto'
+      ? 'center'
+      : marginParts.length === 4 && marginParts[3].toLowerCase() === 'auto'
+        ? 'right'
+        : null
   const align = (element.getAttribute('data-align') ?? element.getAttribute('align') ?? marginAlign ?? '').trim().toLowerCase()
+  // Reading the plain rule's outgoing style back as explicit attributes would pin it to a
+  // fixed grey instead of the theme border, so keep a bare default rule bare.
+  if (!width && !align && color === '#d1d5db' && height === '1px') return { color: null, width: null, height: null, align: null }
   return { color, width, height, align: isMailTextAlign(align) ? align : null }
 }
 

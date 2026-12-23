@@ -161,7 +161,8 @@ describe('signature dialog dividers', () => {
 
   it('closes only the divider dialog on Escape while the colour input is focused', async () => {
     const client = testClient([])
-    render(<SignatureDialog client={client} editing={signature} onClose={() => undefined} />)
+    const onClose = vi.fn()
+    render(<SignatureDialog client={client} editing={signature} onClose={onClose} />)
     const body = await screen.findByRole('textbox', { name: '内容' })
 
     await userEvent.click(body)
@@ -171,6 +172,7 @@ describe('signature dialog dividers', () => {
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('dialog', { name: '分隔线' })).toBeNull()
     expect(screen.getByRole('textbox', { name: '内容' })).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
   })
 })
 

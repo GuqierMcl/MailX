@@ -317,12 +317,21 @@ export function MailFormatToolbar({
     setMoreOpen(false)
     setFormatPopup(null)
     setTablePopup(null)
-    if (!rulePopup && editor.isActive('horizontalRule')) {
-      const attrs = editor.getAttributes('horizontalRule')
-      setRuleWidth(attrs.width ?? null)
-      setRuleHeight(attrs.height ?? null)
-      setRuleAlign(attrs.align ?? null)
-      setRuleColor(attrs.color ?? null)
+    if (!rulePopup) {
+      if (editor.isActive('horizontalRule')) {
+        const attrs = editor.getAttributes('horizontalRule')
+        setRuleWidth(attrs.width ?? null)
+        setRuleHeight(attrs.height ?? null)
+        setRuleAlign(attrs.align ?? null)
+        setRuleColor(attrs.color ?? null)
+      } else {
+        // Opening without a selected rule always starts from the default short divider,
+        // so a pasted rule's custom size or alignment never leaks into the next insert.
+        setRuleWidth('210px')
+        setRuleHeight('1px')
+        setRuleAlign(null)
+        setRuleColor('#b5c4df')
+      }
     }
     setRulePopup(!rulePopup)
   }

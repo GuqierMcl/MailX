@@ -98,9 +98,9 @@
 .mail-body-content ul ul { list-style-type: circle; }
 .mail-body-content ol { list-style-type: decimal; }
 .mail-body-content blockquote { margin: 0 0 0 0.8ex; padding-left: 1ex; border-left: 1px solid var(--muted-foreground); }
-.mail-body-content hr:where(:not([data-mailx-signature] *)) { position: relative; max-width: 100%; border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+.mail-body-content hr:where(:not([data-mailx-signature-mode="source"] *)) { position: relative; overflow: visible; max-width: 100%; border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 /* Extend the click target of a 1px rule so it is easy to pick in the editor. */
-.mail-body-content hr:where(:not([data-mailx-signature] *))::after { content: ''; position: absolute; inset: -6px 0; cursor: pointer; }
+.mail-body-content hr:where(:not([data-mailx-signature-mode="source"] *))::after { content: ''; position: absolute; inset: -6px 0; cursor: pointer; }
 .mail-body-content hr.ProseMirror-selectednode { border-top-color: var(--primary); outline: 2px solid var(--ring); outline-offset: 3px; border-radius: 2px; }
 .mail-body-content code {
   font-family: 'SF Mono', Menlo, Consolas, 'Courier New', monospace;
