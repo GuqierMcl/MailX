@@ -4,6 +4,8 @@ import { cn } from "cn"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { ArrowRight01Icon, Tick02Icon } from "@hugeicons/core-free-icons"
 
+const ContextMenuGroupContext = React.createContext(false)
+
 function ContextMenu({ ...props }: ContextMenuPrimitive.Root.Props) {
   return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />
 }
@@ -48,11 +50,13 @@ function ContextMenuContent({
         side={side}
         sideOffset={sideOffset}
       >
-        <ContextMenuPrimitive.Popup
-          data-slot="context-menu-content"
-          className={cn("z-50 max-h-(--available-height) min-w-32 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
-          {...props}
-        />
+        <ContextMenuGroupContext.Provider value={false}>
+          <ContextMenuPrimitive.Popup
+            data-slot="context-menu-content"
+            className={cn("z-50 max-h-(--available-height) min-w-32 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", className )}
+            {...props}
+          />
+        </ContextMenuGroupContext.Provider>
       </ContextMenuPrimitive.Positioner>
     </ContextMenuPrimitive.Portal>
   )
@@ -60,7 +64,9 @@ function ContextMenuContent({
 
 function ContextMenuGroup({ ...props }: ContextMenuPrimitive.Group.Props) {
   return (
-    <ContextMenuPrimitive.Group data-slot="context-menu-group" {...props} />
+    <ContextMenuGroupContext.Provider value={true}>
+      <ContextMenuPrimitive.Group data-slot="context-menu-group" {...props} />
+    </ContextMenuGroupContext.Provider>
   )
 }
 
@@ -71,7 +77,8 @@ function ContextMenuLabel({
 }: ContextMenuPrimitive.GroupLabel.Props & {
   inset?: boolean
 }) {
-  return (
+  const inGroup = React.useContext(ContextMenuGroupContext)
+  const label = (
     <ContextMenuPrimitive.GroupLabel
       data-slot="context-menu-label"
       data-inset={inset}
@@ -82,6 +89,7 @@ function ContextMenuLabel({
       {...props}
     />
   )
+  return inGroup ? label : <ContextMenuPrimitive.Group>{label}</ContextMenuPrimitive.Group>
 }
 
 function ContextMenuItem({
@@ -184,10 +192,12 @@ function ContextMenuRadioGroup({
   ...props
 }: ContextMenuPrimitive.RadioGroup.Props) {
   return (
-    <ContextMenuPrimitive.RadioGroup
-      data-slot="context-menu-radio-group"
-      {...props}
-    />
+    <ContextMenuGroupContext.Provider value={true}>
+      <ContextMenuPrimitive.RadioGroup
+        data-slot="context-menu-radio-group"
+        {...props}
+      />
+    </ContextMenuGroupContext.Provider>
   )
 }
 

@@ -272,24 +272,27 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
               </TooltipTrigger>
               <TooltipContent side="right">{t('mail:tagsGroup')}</TooltipContent>
             </Tooltip>
-            <DropdownMenuContent side="right" align="start" className="w-48">
-              <DropdownMenuLabel>{t('mail:tagsGroup')}</DropdownMenuLabel>
-              {tags.map((tag) => {
-                const active = mailbox.kind === 'tag' && mailbox.tagId === tag.id
-                return (
-                  <DropdownMenuItem
-                    key={tag.id}
-                    onClick={choose({ kind: 'tag', tagId: tag.id })}
-                    className={cn(active && 'bg-accent font-medium text-accent-foreground')}
-                  >
-                    <TagDot color={tag.color} />
-                    <span className="min-w-0 flex-1 truncate">{tag.name}</span>
-                    {tag.unreadCount > 0 && (
-                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">{tag.unreadCount}</span>
-                    )}
-                  </DropdownMenuItem>
-                )
-              })}
+            <DropdownMenuContent side="right" align="start" className="max-h-[min(28rem,var(--available-height))] w-48">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>{t('mail:tagsGroup')}</DropdownMenuLabel>
+                {tags.map((tag) => {
+                  const active = mailbox.kind === 'tag' && mailbox.tagId === tag.id
+                  return (
+                    <DropdownMenuItem
+                      key={tag.id}
+                      aria-current={active ? 'page' : undefined}
+                      onClick={choose({ kind: 'tag', tagId: tag.id })}
+                      className={cn(active && 'font-medium text-primary')}
+                    >
+                      <TagDot color={tag.color} />
+                      <span className="min-w-0 flex-1 truncate">{tag.name}</span>
+                      {tag.unreadCount > 0 && (
+                        <span className="ml-auto text-xs text-muted-foreground tabular-nums">{tag.unreadCount}</span>
+                      )}
+                    </DropdownMenuItem>
+                  )
+                })}
+              </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
         )}

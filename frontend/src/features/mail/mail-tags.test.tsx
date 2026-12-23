@@ -1,6 +1,31 @@
 import { describe, expect, it, vi } from 'vitest'
+import userEvent from '@testing-library/user-event'
 import { fireEvent, render, screen, waitFor } from '@/test/render'
 import type { EmailDetail, EmailSummary, MailTag } from '@/generated/accounts'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { testClient } from '@/features/accounts/test-fixtures'
 import { TagsPane } from '@/features/settings/tags-pane'
@@ -203,6 +228,92 @@ describe('Sidebar & Rail tags visibility', () => {
       </TooltipProvider>,
     )
     expect(screen.getByRole('button', { name: '标签' })).toBeTruthy()
+  })
+
+  it('opens the collapsed rail Tags dropdown cleanly, marks the active tag, and selects another tag', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    const tags = [
+      makeTag({ id: 't1', name: '待回复', color: '#d97706', unreadCount: 3, totalCount: 5 }),
+      makeTag({ id: 't2', name: '已完成', color: '#16a34a', unreadCount: 0, totalCount: 4 }),
+    ]
+
+    render(
+      <TooltipProvider>
+        <MailRail
+          {...baseProps}
+          mailbox={{ kind: 'tag', tagId: 't1' }}
+          onSelect={onSelect}
+          tags={tags}
+        />
+      </TooltipProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: '标签' }))
+
+    const group = await screen.findByRole('group', { name: '标签' })
+    expect(group).toBeTruthy()
+
+    const activeItem = screen.getByRole('menuitem', { name: /待回复/ })
+    expect(activeItem.getAttribute('aria-current')).toBe('page')
+    expect(activeItem.textContent).toContain('3')
+
+    const secondItem = screen.getByRole('menuitem', { name: /已完成/ })
+    expect(secondItem.getAttribute('aria-current')).toBeNull()
+
+    await user.click(secondItem)
+    expect(onSelect).toHaveBeenCalledWith({ kind: 'tag', tagId: 't2' })
+  })
+
+  it('does not crash when menu or select labels are rendered outside an explicit Group', async () => {
+    const user = userEvent.setup()
+
+    render(
+      <div>
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<button type="button">打开下拉</button>} />
+          <DropdownMenuContent>
+            <DropdownMenuLabel>独立分组标题</DropdownMenuLabel>
+            <DropdownMenuItem>下拉项</DropdownMenuItem>
+            <DropdownMenuRadioGroup value="r1">
+              <DropdownMenuLabel>单选分组标题</DropdownMenuLabel>
+              <DropdownMenuRadioItem value="r1">单选项</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <ContextMenu>
+          <ContextMenuTrigger>右键区域</ContextMenuTrigger>
+          <ContextMenuContent>
+            <ContextMenuLabel>独立右键标题</ContextMenuLabel>
+            <ContextMenuItem>右键项</ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+
+        <Select defaultValue="a">
+          <SelectTrigger aria-label="独立选择">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectLabel>独立选项标题</SelectLabel>
+            <SelectItem value="a">选项 A</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>,
+    )
+
+    await user.click(screen.getByRole('button', { name: '打开下拉' }))
+    expect(await screen.findByText('独立分组标题')).toBeTruthy()
+    const radioGroup = screen.getByRole('group', { name: '单选分组标题' })
+    expect(radioGroup.getAttribute('data-slot')).toBe('dropdown-menu-radio-group')
+    await user.keyboard('{Escape}')
+
+    fireEvent.contextMenu(screen.getByText('右键区域'))
+    expect(await screen.findByText('独立右键标题')).toBeTruthy()
+    await user.keyboard('{Escape}')
+
+    await user.click(screen.getByRole('combobox', { name: '独立选择' }))
+    expect(await screen.findByText('独立选项标题')).toBeTruthy()
   })
 })
 
