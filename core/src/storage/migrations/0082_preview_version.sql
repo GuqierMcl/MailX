@@ -1,0 +1,1 @@
+ALTER TABLE messages ADD COLUMN preview_version INTEGER NOT NULL DEFAULT 0;

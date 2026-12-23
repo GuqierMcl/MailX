@@ -238,11 +238,58 @@ pub(crate) fn render_stored(
 /// the sanitized HTML flattened to text, with whitespace collapsed. Empty when
 /// the visible text is empty. The cut may fall inside any encoded section.
 pub fn partial_text(raw: &[u8]) -> Result<String, RenderError> {
-    let message = parse(raw)?;
+    match parse(raw) {
+        Ok(message) => {
+            let text = extract_partial_text(&message, false);
+            drop_nested_messages(message);
+            Ok(text)
+        }
+        Err(RenderError::Protocol) => partial_text_from_truncated(raw),
+        Err(error) => Err(error),
+    }
+}
+
+fn partial_text_from_truncated(raw: &[u8]) -> Result<String, RenderError> {
+    if raw.len() > MAX_MESSAGE_BYTES {
+        return Err(RenderError::TooLarge);
+    }
+    let message = MessageParser::default()
+        .parse(raw)
+        .ok_or(RenderError::Protocol)?;
+    if !tree_depth_within_limit(&message, 0, 1) {
+        drop_nested_messages(message);
+        return Err(RenderError::Protocol);
+    }
+    let text = extract_partial_text(&message, true);
+    drop_nested_messages(message);
+    if text.is_empty() {
+        Err(RenderError::Protocol)
+    } else {
+        Ok(text)
+    }
+}
+
+fn tree_depth_within_limit(message: &Message<'_>, id: u32, depth: usize) -> bool {
+    if depth > MAX_MIME_DEPTH {
+        return false;
+    }
+    let Some(part) = message.parts.get(id as usize) else {
+        return false;
+    };
+    match &part.body {
+        PartType::Multipart(children) => children
+            .iter()
+            .all(|&child| tree_depth_within_limit(message, child, depth + 1)),
+        PartType::Message(nested) => tree_depth_within_limit(nested, 0, depth + 1),
+        _ => true,
+    }
+}
+
+fn extract_partial_text(message: &Message<'_>, skip_encoding_problems: bool) -> String {
     let mut truncated = false;
-    let plain = collect_body(&message, false, &mut truncated);
+    let plain = collect_body_filtered(message, false, &mut truncated, skip_encoding_problems);
     let plain_is_document = plain.as_deref().is_some_and(html::is_html_document);
-    let html_body = collect_body(&message, true, &mut truncated)
+    let html_body = collect_body_filtered(message, true, &mut truncated, skip_encoding_problems)
         .or_else(|| plain_is_document.then(|| plain.clone()).flatten());
     let text = match plain {
         Some(text) if !plain_is_document && !text.trim().is_empty() => text,
@@ -253,7 +300,7 @@ pub fn partial_text(raw: &[u8]) -> Result<String, RenderError> {
             })
             .unwrap_or_default(),
     };
-    Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A deferred attachment stub inside a cached partial body: where the raw
@@ -911,6 +958,15 @@ fn visit<'a>(
 }
 
 fn collect_body(message: &Message<'_>, html: bool, truncated: &mut bool) -> Option<String> {
+    collect_body_filtered(message, html, truncated, false)
+}
+
+fn collect_body_filtered(
+    message: &Message<'_>,
+    html: bool,
+    truncated: &mut bool,
+    skip_encoding_problems: bool,
+) -> Option<String> {
     let ids = if html {
         &message.html_body
     } else {
@@ -919,6 +975,15 @@ fn collect_body(message: &Message<'_>, html: bool, truncated: &mut bool) -> Opti
     let mut result = None;
     for id in ids {
         let part = message.parts.get(*id as usize)?;
+        if skip_encoding_problems {
+            let mime = mime_type(part);
+            if part.is_encoding_problem
+                || mime.starts_with("multipart/")
+                || matches!(mime.as_str(), "message/rfc822" | "message/global")
+            {
+                continue;
+            }
+        }
         // Do not call body_html/body_text: they synthesize the other format.
         let text = match &part.body {
             PartType::Html(value) if html => value.as_ref(),

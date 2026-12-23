@@ -177,3 +177,168 @@ fn constraint_rejects_unknown_states() {
             .is_err()
     );
 }
+
+#[test]
+fn stale_cached_base64_preview_is_hidden_and_retried_until_replaced() {
+    use base64::Engine;
+    let (_directory, mut store) = fixture();
+    let stale_b64 =
+        base64::engine::general_purpose::STANDARD.encode("42284随机短信验证码，尊敬的用户");
+    // m1: unopened row with historical garbled Base64 preview -> lazily self-healed.
+    store
+        .db
+        .execute(
+            "UPDATE messages SET body_state = 'missing', preview_state = 'ready', preview = ?1 WHERE id = 'm1'",
+            [&stale_b64],
+        )
+        .unwrap();
+    // m2: already downloaded body -> never re-fetched or altered even if preview looks like Base64.
+    store
+        .db
+        .execute(
+            "UPDATE messages SET body_state = 'ready', preview_state = 'ready', preview = ?1 WHERE id = 'm2'",
+            [&stale_b64],
+        )
+        .unwrap();
+    // m3: normal decoded preview -> stays ready and is not re-fetched.
+    store
+        .db
+        .execute(
+            "UPDATE messages SET body_state = 'missing', preview_state = 'ready', preview = '正常摘要' WHERE id = 'm3'",
+            [],
+        )
+        .unwrap();
+
+    // Summary list query hides raw Base64 for m1 and requests re-fetch (Missing), while keeping m2 and m3 intact.
+    let page = store
+        .list_emails(&crate::storage::messages::ValidatedEmailQuery {
+            query: crate::mail::EmailListQuery {
+                folder_role: Some(crate::FolderRole::Inbox),
+                ..Default::default()
+            },
+            cursor: None,
+            limit: 20,
+        })
+        .unwrap();
+    let by_id: std::collections::HashMap<&str, &crate::mail::EmailSummary> = page
+        .items
+        .iter()
+        .map(|item| (item.id.as_str(), item))
+        .collect();
+    assert_eq!(by_id["m1"].preview, "");
+    assert_eq!(by_id["m1"].preview_state, PreviewState::Missing);
+    assert_eq!(by_id["m2"].preview, stale_b64);
+    assert_eq!(by_id["m2"].preview_state, PreviewState::Ready);
+    assert_eq!(by_id["m3"].preview, "正常摘要");
+    assert_eq!(by_id["m3"].preview_state, PreviewState::Ready);
+
+    // preview_targets admits only m1.
+    let targets = store.preview_targets(&ids(&["m1", "m2", "m3"])).unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].message_id, "m1");
+
+    // Overview verification-code source decodes m1's stale Base64 instead of passing raw Base64.
+    let sources = store
+        .overview_code_sources(
+            &crate::storage::messages::OverviewScope::default(),
+            "2026-01-01",
+            10,
+            64 * 1024,
+        )
+        .unwrap();
+    let m1_source = sources.iter().find(|s| s.email_id == "m1").unwrap();
+    assert_eq!(
+        m1_source.text.as_deref(),
+        Some("42284随机短信验证码，尊敬的用户")
+    );
+
+    // Committing the newly fetched preview heals m1 permanently (stamping preview_version = 1).
+    let written = store
+        .preview_commit(&[PreviewOutcome {
+            identity: targets.into_iter().next().unwrap(),
+            preview: Some("42284随机短信验证码，尊敬的用户".into()),
+        }])
+        .unwrap();
+    assert_eq!(written.len(), 1);
+    assert_eq!(
+        state(&store, "m1"),
+        ("ready".into(), "42284随机短信验证码，尊敬的用户".into())
+    );
+    assert!(store.preview_targets(&ids(&["m1"])).unwrap().is_empty());
+}
+
+#[test]
+fn verified_literal_base64_and_non_imap_previews_do_not_refetch_or_wipe() {
+    use base64::Engine;
+    let (_directory, mut store) = fixture();
+    let literal_b64 =
+        base64::engine::general_purpose::STANDARD.encode("42284随机短信验证码，尊敬的用户");
+
+    // 1. Legitimate 7bit IMAP email whose body text really is literal Base64:
+    //    once preview_commit stamps preview_version = 1, it is never hidden or refetched again.
+    let target = store.preview_targets(&ids(&["m1"])).unwrap().remove(0);
+    store
+        .preview_commit(&[PreviewOutcome {
+            identity: target,
+            preview: Some(literal_b64.clone()),
+        }])
+        .unwrap();
+    assert!(store.preview_targets(&ids(&["m1"])).unwrap().is_empty());
+
+    // 2. Microsoft Graph account with preview_version = 0 and Base64-like preview:
+    //    never hidden or re-admitted (so Graph's preview lane can never wipe it).
+    store
+        .db
+        .execute_batch(
+            "INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id,
+                protocol_kind, mail_backend, created_at, updated_at)
+             VALUES ('graph-acc', 1, 'Graph', 'g@example.invalid', 'graph-src', 'graph', 'imapSmtp', '2026-10-19', '2026-10-19');
+             INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role, selectable,
+                attributes, unread_count, total_count, synced_at)
+             VALUES ('graph-inbox', 'graph-acc', 'graph-src', 'INBOX', 'Inbox', 'inbox', 1, '[]', 1, 1, '2026-10-19');
+             INSERT INTO folder_sync_cursors(folder_id, uid_validity, window_start, window_capped,
+                backfill_done, highest_uid, updated_at)
+             VALUES ('graph-inbox', 1, '2026-09-19', 0, 1, 1, '2026-10-19');",
+        )
+        .unwrap();
+    store
+        .db
+        .execute(
+            "INSERT INTO messages(id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                subject, from_address, to_addresses, cc_addresses, reply_to_addresses,
+                received_at, is_read, is_flagged, flags, has_attachment, remote_state,
+                body_state, preview_state, preview_version, preview, updated_at)
+             VALUES ('m-graph', 'graph-acc', 'graph-src', 'graph-inbox', 1, 1, 'Graph Base64',
+                'sender@example.invalid', '[]', '[]', '[]', '2026-10-19', 0, 0, '[]', 0, 'present',
+                'missing', 'ready', 0, ?1, '2026-10-19')",
+            [&literal_b64],
+        )
+        .unwrap();
+
+    assert!(
+        store
+            .preview_targets(&ids(&["m-graph"]))
+            .unwrap()
+            .is_empty()
+    );
+
+    let page = store
+        .list_emails(&crate::storage::messages::ValidatedEmailQuery {
+            query: crate::mail::EmailListQuery {
+                folder_role: Some(crate::FolderRole::Inbox),
+                ..Default::default()
+            },
+            cursor: None,
+            limit: 20,
+        })
+        .unwrap();
+    let by_id: std::collections::HashMap<&str, &crate::mail::EmailSummary> = page
+        .items
+        .iter()
+        .map(|item| (item.id.as_str(), item))
+        .collect();
+    assert_eq!(by_id["m1"].preview, literal_b64);
+    assert_eq!(by_id["m1"].preview_state, PreviewState::Ready);
+    assert_eq!(by_id["m-graph"].preview, literal_b64);
+    assert_eq!(by_id["m-graph"].preview_state, PreviewState::Ready);
+}

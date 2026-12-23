@@ -210,6 +210,7 @@ impl Storage {
                 } else {
                     "missing"
                 };
+                let preview_version = i64::from(message.body.is_some());
                 let preview_text = message
                     .body
                     .as_ref()
@@ -228,12 +229,12 @@ impl Storage {
                         cc_addresses, reply_to_addresses, received_at, sent_at, size, is_read,
                         is_flagged, is_replied, is_forwarded, flags, has_attachment, remote_state, updated_at,
                         original_message_id, sent_identity_policy, in_reply_to,
-                        references_header, body_state, body_failure, preview_state, preview,
+                        references_header, body_state, body_failure, preview_state, preview_version, preview,
                         sync_link_state, body_retention, detected_category, is_code_candidate,
                         list_unsubscribe)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                         ?16, ?17, ?18, ?35, ?36, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25,
-                        ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)",
+                        ?26, ?27, ?28, ?37, ?29, ?30, ?31, ?32, ?33, ?34)",
                     params![
                         message.message_id,
                         account_id,
@@ -271,6 +272,7 @@ impl Storage {
                         list_unsubscribe,
                         super::messages::flags_have_answered(&message.header.flags),
                         super::messages::flags_have_forwarded(&message.header.flags),
+                        preview_version,
                     ],
                 )?;
                 uid
@@ -317,6 +319,7 @@ impl Storage {
                 -- A row whose body is already stored keeps it; a fresh body
                 -- replaces the state together with the bytes below.
                 preview_state = CASE WHEN ?21 = 'ready' THEN 'ready' ELSE preview_state END,
+                preview_version = CASE WHEN ?21 = 'ready' THEN 1 ELSE preview_version END,
                 sync_link_state = ?23,
                 -- `authoritative` is a fact about where the only copy lives and
                 -- is never downgraded by a later store.

@@ -367,9 +367,20 @@ async fn process(
         .await?;
         if is_graph {
             // Microsoft Graph populates `bodyPreview` during header/delta sync; any
-            // message whose preview was empty has no separate preview endpoint to poll.
+            // message whose preview is still `missing` has no separate preview endpoint to poll.
+            // Re-check `preview_targets` so we never overwrite a row that is already `ready`.
+            let batch_ids: Vec<String> = batch.iter().map(|id| id.message_id.clone()).collect();
+            let missing_ids = with_service(shared, move |service| {
+                Ok(service
+                    .preview_targets(&batch_ids)?
+                    .into_iter()
+                    .map(|identity| identity.message_id)
+                    .collect::<std::collections::HashSet<_>>())
+            })
+            .await?;
             let outcomes: Vec<_> = batch
                 .iter()
+                .filter(|identity| missing_ids.contains(&identity.message_id))
                 .cloned()
                 .map(|identity| PreviewOutcome {
                     identity,

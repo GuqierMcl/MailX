@@ -336,6 +336,10 @@ frontend/src/features/startup/
 
 迁移不改动已有邮件行与表数据；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 列表预览解码代数标记
+
+`0082_preview_version.sql` 做纯 $O(1)$ DDL 结构变更（无历史扫描与回填），为 `messages` 增加 `preview_version INTEGER NOT NULL DEFAULT 0`。新写入或重抓成功的预览（`preview_commit`、`body_commit` 及带正文的新建/更新行）写入 `1`；升级前既有 IMAP 邮件保持 `0`，仅在列表分页、验证码来源读取或预览队列命中 `body_state != 'ready'` 且疑似未解码原始 Base64 的旧缓存时触发一次惰性隐藏与重抓自愈，随后升至 `1` 不再重复请求（同时避免误伤 Microsoft Graph / EWS 或显式 `7bit` 含字面 Base64 的正文）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

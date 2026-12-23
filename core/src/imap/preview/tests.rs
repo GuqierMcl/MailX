@@ -36,7 +36,7 @@ async fn scripted_sized(
 
 fn message_with_text_section(uid: u32, header: &[u8], section: &str, text: &[u8]) -> Vec<u8> {
     let mut response = format!(
-        "* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] {{{}}}\r\n",
+        "* {uid} FETCH (UID {uid} BODY[HEADER] {{{}}}\r\n",
         header.len()
     )
     .into_bytes();
@@ -63,7 +63,32 @@ fn done(reply: &str) -> Vec<u8> {
 fn command_is_a_single_peek_partial_fetch() {
     assert_eq!(
         command(TAG, "3,7,12"),
-        "MAILXPREV UID FETCH 3,7,12 (UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] BODY.PEEK[TEXT]<0.16384>)\r\n"
+        "MAILXPREV UID FETCH 3,7,12 (UID BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.16384>)\r\n"
+    );
+}
+
+#[tokio::test]
+async fn full_rfc5322_header_with_base64_body_extracts_decoded_preview() {
+    let header = concat!(
+        "From: notice@example.invalid\r\n",
+        "Subject: Notice\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: text/html;charset=UTF-8\r\n",
+        "Content-Transfer-Encoding: base64\r\n",
+        "\r\n"
+    )
+    .as_bytes();
+    // "42284随机短信验证码，请勿泄露" in UTF-8 Base64.
+    let body = b"NDIyODTpmo/mnLrnn63kv6Hpqozor4HnoIHvvIzor7fli7/ms4TpnLI=";
+    let mut response = message(11, header, body);
+    response.extend(done("OK"));
+    let fetched = scripted_fetch(&[11], response).await.unwrap();
+    let [(11, PartialFetch::Data { header, text })] = fetched.as_slice() else {
+        panic!("unexpected fetch result: {fetched:?}");
+    };
+    assert_eq!(
+        crate::mail::preview::extract(header, text),
+        crate::mail::preview::PreviewText::Text("42284随机短信验证码，请勿泄露".into())
     );
 }
 
@@ -101,6 +126,7 @@ async fn batch_is_collected_per_uid_and_missing_uids_are_absent() {
 
 #[tokio::test]
 async fn nil_and_quoted_sections_are_decoded() {
+    // Also confirms classify tolerates servers echoing HEADER.FIELDS as well as HEADER.
     let response = [
         b"* 1 FETCH (UID 4 BODY[HEADER.FIELDS (CONTENT-TYPE)] \"a\\\"b\" BODY[TEXT]<0> NIL)\r\n"
             .to_vec(),
@@ -181,7 +207,7 @@ async fn flag_updates_do_not_interrupt_preview_fetch() {
     response.extend(b"* 2 FETCH (FLAGS ())\r\n");
     response.extend(b"* 9 FETCH (UID 99 FLAGS (\\Flagged) MODSEQ (123))\r\n");
     response.extend(
-        b"* 7 FETCH (UID 7 FLAGS (\\Seen) BODY[HEADER.FIELDS (CONTENT-TYPE)] {2}\r\n\r\n BODY[TEXT]<0> {6}\r\nsecond)\r\n",
+        b"* 7 FETCH (UID 7 FLAGS (\\Seen) BODY[HEADER] {2}\r\n\r\n BODY[TEXT]<0> {6}\r\nsecond)\r\n",
     );
     response.extend(b"* 7 FETCH (UID 7 FLAGS (\\Seen))\r\n");
     response.extend(done("OK"));
@@ -225,9 +251,7 @@ async fn full_body_text_without_partial_origin_is_truncated_or_marked_oversized(
     let oversized = vec![b'z'; PREVIEW_FALLBACK_BYTES as usize + 1];
     let mut response = message_full_text(5, b"\r\n", &long);
     response.extend(message_full_text(6, b"\r\n", b"fine"));
-    response.extend(
-        b"* 7 FETCH (UID 7 BODY[HEADER.FIELDS (CONTENT-TYPE)] {2}\r\n\r\n BODY[TEXT] NIL)\r\n",
-    );
+    response.extend(b"* 7 FETCH (UID 7 BODY[HEADER] {2}\r\n\r\n BODY[TEXT] NIL)\r\n");
     response.extend(message_full_text(8, b"\r\n", &oversized));
     response.extend(done("OK"));
     let fetched = scripted_sized(
@@ -288,25 +312,23 @@ async fn unrequested_duplicate_or_foreign_data_is_a_protocol_error() {
         ]
         .concat(),
         [
-            b"* 2 FETCH (UID 9 FLAGS (\\Seen) BODY[HEADER.FIELDS (CONTENT-TYPE)] \"\" BODY[TEXT]<0> {1}\r\nx)\r\n"
+            b"* 2 FETCH (UID 9 FLAGS (\\Seen) BODY[HEADER] \"\" BODY[TEXT]<0> {1}\r\nx)\r\n"
                 .to_vec(),
             done("OK"),
         ]
         .concat(),
         [
-            b"* 1 FETCH (UID 5 BODY[HEADER.FIELDS (CONTENT-TYPE)] \"\" BODY[TEXT]<16> {1}\r\nx)\r\n"
-                .to_vec(),
+            b"* 1 FETCH (UID 5 BODY[HEADER] \"\" BODY[TEXT]<16> {1}\r\nx)\r\n".to_vec(),
             done("OK"),
         ]
         .concat(),
         [
-            b"* 1 FETCH (UID 5 BODY[HEADER.FIELDS (CONTENT-TYPE)]<0> \"\" BODY[TEXT]<0> {1}\r\nx)\r\n"
-                .to_vec(),
+            b"* 1 FETCH (UID 5 BODY[HEADER]<0> \"\" BODY[TEXT]<0> {1}\r\nx)\r\n".to_vec(),
             done("OK"),
         ]
         .concat(),
         [
-            b"* 1 FETCH (UID 5 BODY[HEADER.FIELDS (CONTENT-TYPE)] \"\" BODY[TEXT]<0> {1}\r\nx BODY[TEXT] {1}\r\ny)\r\n"
+            b"* 1 FETCH (UID 5 BODY[HEADER] \"\" BODY[TEXT]<0> {1}\r\nx BODY[TEXT] {1}\r\ny)\r\n"
                 .to_vec(),
             done("OK"),
         ]

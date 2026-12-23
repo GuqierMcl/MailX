@@ -1506,7 +1506,7 @@ impl Storage {
         // download) is pinned so automatic cache eviction will not remove it
         // and folder cache clearing can find it. `authoritative` is never changed.
         tx.execute(
-            "UPDATE messages SET preview = ?2, preview_state = 'ready', body_state = 'ready', body_failure = NULL,
+            "UPDATE messages SET preview = ?2, preview_state = 'ready', preview_version = 1, body_state = 'ready', body_failure = NULL,
                 offline_failure = CASE WHEN ?5 THEN offline_failure ELSE NULL END,
                 has_attachment = ?3, list_unsubscribe = COALESCE(?4, NULLIF(list_unsubscribe, ''), ''),
                 body_retention = CASE

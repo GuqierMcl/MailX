@@ -38,7 +38,7 @@ const TAG: &str = "MAILXPREV";
 /// One message's start, as returned by the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PartialFetch {
-    /// `HEADER.FIELDS` and `TEXT<0.n>` literals.
+    /// `HEADER` and `TEXT<0.n>` literals.
     Data { header: Vec<u8>, text: Vec<u8> },
     /// A literal exceeded [`PREVIEW_FALLBACK_BYTES`] (a server that ignored the
     /// partial range) or the header limit; its data was dropped. Shorter
@@ -96,9 +96,7 @@ fn limits(sizes: &[Option<u64>]) -> Limits {
 }
 
 fn command(tag: &str, set: &str) -> String {
-    format!(
-        "{tag} UID FETCH {set} (UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] BODY.PEEK[TEXT]<0.{PREVIEW_BYTES}>)\r\n"
-    )
+    format!("{tag} UID FETCH {set} (UID BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.{PREVIEW_BYTES}>)\r\n")
 }
 
 async fn fetch<S: AsyncRead + AsyncWrite + Unpin>(
