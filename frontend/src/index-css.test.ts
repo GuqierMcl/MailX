@@ -68,6 +68,7 @@ describe('mail row swipe surface', () => {
 
   it('moves the surface while a swipe tracks, settles back or shows its action', () => {
     expect(css).toMatch(/\.mail-row\[data-swipe-id\]:is\(\[data-swiping\], \[data-swipe-side\]\) > \.mail-row-surface \{\s*transform: translate3d\(var\(--swipe-offset, 0px\), 0, 0\);\s*\}/)
-    expect(css).toMatch(/\.mail-row\[data-swipe-side\]:not\(\[data-swiping\]\) > \.mail-row-surface \{\s*transition: transform 140ms ease-out;\s*\}/)
+    // Only the release animates, and only for people who have not asked for reduced motion.
+    expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*\.mail-row\[data-swipe-side\]:not\(\[data-swiping\]\) > \.mail-row-surface \{\s*transition: transform 140ms ease-out;\s*\}\s*\}/)
   })
 })

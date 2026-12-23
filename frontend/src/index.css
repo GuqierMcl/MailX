@@ -331,7 +331,8 @@ html[data-translucent].dark .app-canvas {
 /* Keep the virtualized hit target fixed. Sender, title, time and background
    ride one composited surface while a swipe tracks, settles back or shows its
    action; finger movement never interpolates. Idle rows stay untransformed:
-   a 3D transform on every row would keep a GPU layer per visible row. */
+   a 3D transform on every row would keep a GPU layer per visible row. Once the
+   140ms release ends, inbox-swipe.ts drops the side of a released row. */
 .mail-row[data-swipe-id] { overflow: clip; }
 .mail-row[data-swipe-id] > .mail-row-surface {
   background: var(--row-backing);

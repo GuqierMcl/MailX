@@ -35,6 +35,13 @@ function phase(phase: 'begin' | 'hold' | 'resume' | 'end' | 'cancel', dx?: numbe
   fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase, dx } }))
 }
 
+function transitionEnd(target: Element, propertyName: string) {
+  // jsdom has no TransitionEvent.
+  const event = new Event('transitionend', { bubbles: true })
+  Object.defineProperty(event, 'propertyName', { value: propertyName })
+  fireEvent(target, event)
+}
+
 describe('inbox trackpad actions', () => {
   it('requires a click on the initial row for wheel-only input, and ignores vertical scroll, pinch and canceled swipes', () => {
     vi.useFakeTimers()
@@ -274,6 +281,71 @@ describe('inbox trackpad actions', () => {
     fireEvent.wheel(row, { deltaX: 0, deltaY: 80, cancelable: true })
     expect(row).not.toHaveAttribute('data-swiping')
     expect(row.style.getPropertyValue('--swipe-offset')).toBe('')
+    // It slides home over its hint, then lets go of the side.
+    expect(row).toHaveAttribute('data-swipe-side', 'left')
+    transitionEnd(row.querySelector('.mail-row-surface')!, 'transform')
+    expect(row).not.toHaveAttribute('data-swipe-side')
+  })
+
+  it('lets go of the swipe side once a released row is home, so it keeps no layer or hidden dividers', () => {
+    vi.useFakeTimers()
+    try {
+      const [row] = renderList([email('a')], null, 'one', false, {
+        swipe: { swipeLeft: 'archive', swipeRight: 'read', onReaderAction: vi.fn() },
+        onArchive: vi.fn(), onFlag: vi.fn(), canArchive: () => true,
+      })
+      const surface = row.querySelector('.mail-row-surface')!
+      phase('begin')
+      fireEvent.wheel(row, { deltaX: 60, cancelable: true })
+      phase('end', 60)
+      // It slides home over its hint first.
+      expect(row).not.toHaveAttribute('data-swiping')
+      expect(row).toHaveAttribute('data-swipe-side', 'left')
+      expect(row).toHaveAttribute('data-swipe-label')
+      // Other transitions, and transitions inside the row, are not the slide.
+      transitionEnd(surface, 'background-color')
+      transitionEnd(row.querySelector('[data-email-id]')!, 'transform')
+      expect(row).toHaveAttribute('data-swipe-side', 'left')
+      transitionEnd(surface, 'transform')
+      expect(row).not.toHaveAttribute('data-swipe-side')
+      expect(row).not.toHaveAttribute('data-swipe-label')
+
+      // With reduced motion there is no slide and no transitionend.
+      phase('begin')
+      fireEvent.wheel(row, { deltaX: -60, cancelable: true })
+      phase('end', -60)
+      expect(row).toHaveAttribute('data-swipe-side', 'right')
+      act(() => { vi.advanceTimersByTime(250) })
+      expect(row).not.toHaveAttribute('data-swipe-side')
+      expect(row).not.toHaveAttribute('data-swipe-label')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps the side of a row swiped again before it is home', () => {
+    vi.useFakeTimers()
+    try {
+      const [row] = renderList([email('a')], null, 'one', false, {
+        swipe: { swipeLeft: 'archive', swipeRight: 'read', onReaderAction: vi.fn() },
+        onArchive: vi.fn(), canArchive: () => true,
+      })
+      const surface = row.querySelector('.mail-row-surface')!
+      phase('begin')
+      fireEvent.wheel(row, { deltaX: 60, cancelable: true })
+      phase('end', 60)
+      act(() => { vi.advanceTimersByTime(100) })
+      phase('begin')
+      fireEvent.wheel(row, { deltaX: 60, cancelable: true })
+      // Neither the earlier fallback nor the end of the interrupted slide
+      // takes the side from the row under the finger.
+      act(() => { vi.advanceTimersByTime(1000) })
+      transitionEnd(surface, 'transform')
+      expect(row).toHaveAttribute('data-swiping')
+      expect(row).toHaveAttribute('data-swipe-side', 'left')
+      expect(row).toHaveAttribute('data-swipe-label')
+      phase('end', 60)
+      transitionEnd(surface, 'transform')
+      expect(row).not.toHaveAttribute('data-swipe-side')
+    } finally { vi.useRealTimers() }
   })
 })
 
