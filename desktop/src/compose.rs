@@ -658,6 +658,10 @@ fn open_composer(
         None => builder.center(),
     };
     let window = builder.build()?;
+    let current_icon = crate::app_icon::current(app);
+    if current_icon == mailx_core::AppIcon::Light {
+        crate::app_icon::apply_to_window(&window, current_icon);
+    }
     window_chrome::watch_state(&window);
     watch_close(&window);
     window.show()?;

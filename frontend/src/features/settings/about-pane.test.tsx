@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
+import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { SettingsDialog } from './settings-dialog'
 
 vi.mock('@/lib/host', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/host')>()), supports: () => true }))
@@ -93,5 +94,21 @@ describe('About project links', () => {
     expect(await screen.findByText('无法复制链接')).toBeInTheDocument()
     expect(screen.getByText(`${REPOSITORY}/issues/new?template=feature_request.md`)).toBeInTheDocument()
     expect(screen.queryByText(/private clipboard service details/)).not.toBeInTheDocument()
+  })
+
+  it('displays the light app logo when appearance.appIcon is light', async () => {
+    const client = testClient()
+    const base = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...base,
+      settings: {
+        ...base.settings,
+        appearance: { ...DEFAULT_APPEARANCE, appIcon: 'light' },
+      },
+    })
+    renderAbout(client)
+    await waitFor(() => {
+      expect(screen.getByAltText('MailX 标志')).toHaveAttribute('src', expect.stringMatching(/logo-light\.svg$/))
+    })
   })
 })

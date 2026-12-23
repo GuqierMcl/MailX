@@ -204,7 +204,7 @@ fn create(app: &AppHandle, labels: &Labels) -> tauri::Result<TrayMenu> {
     // The bounded app tile stays legible on both light and dark notification
     // areas; the menu bar uses the OS-tinted template instead.
     #[cfg(not(target_os = "macos"))]
-    let image = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+    let image = crate::app_icon::tray_32_image(crate::app_icon::current(app))?;
     TrayIconBuilder::with_id(ID)
         .icon(image)
         .icon_as_template(cfg!(target_os = "macos"))
@@ -379,6 +379,33 @@ pub(crate) fn settings_changed(app: &AppHandle, snapshot: &mailx_core::SettingsS
     }
 }
 
+/// Refreshes the Windows/Linux tray icon after the chosen Dark/Light app icon changes.
+pub(crate) fn app_icon_changed(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(icon) = handle.tray_by_id(ID)
+                && let Ok(image) = crate::app_icon::tray_32_image(crate::app_icon::current(&handle))
+            {
+                let _ = icon.set_icon(Some(image));
+            }
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(state) = handle.try_state::<TrayState>() {
+                let labels = labels(lifecycle::tray_options(&handle).0);
+                let _ = windows_icon::show(&handle, &state.windows, &labels);
+            }
+        });
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app;
+}
+
 /// The Windows tray picture: the app tile, with a blue dot while there is
 /// unread mail, blinking for new mail when asked to. Every change runs on
 /// the main thread, so a flash tick and the stop that ends it cannot cross.
@@ -424,27 +451,32 @@ mod windows_icon {
             .unwrap_or(16)
     }
 
-    /// The tray pictures, drawn once at the real tray size from the 256-pixel
-    /// app tile: handing Windows a 32-pixel icon to shrink blurs the logo.
-    fn frames() -> Option<&'static Frames> {
-        static FRAMES: OnceLock<Option<Frames>> = OnceLock::new();
-        FRAMES
-            .get_or_init(|| {
-                let image = Image::from_bytes(include_bytes!("../icons/128x128@2x.png")).ok()?;
-                let source = image.width() as usize;
-                if source != image.height() as usize {
-                    return None;
-                }
-                let size = tray_size();
-                let plain = unread_icons::downscale(image.rgba(), source, size);
-                Some(Frames {
-                    size: size as u32,
-                    dotted: unread_icons::with_dot(&plain, size),
-                    plain,
-                    blank: unread_icons::blank(size),
-                })
+    /// The tray pictures, drawn once per app icon variant at the real tray size
+    /// from the 256-pixel app tile: handing Windows a 32-pixel icon to shrink
+    /// blurs the logo.
+    fn frames(icon: mailx_core::AppIcon) -> Option<&'static Frames> {
+        static DARK: OnceLock<Option<Frames>> = OnceLock::new();
+        static LIGHT: OnceLock<Option<Frames>> = OnceLock::new();
+        let slot = match crate::app_icon::normalize(icon) {
+            mailx_core::AppIcon::Dark | mailx_core::AppIcon::Invalid => &DARK,
+            mailx_core::AppIcon::Light => &LIGHT,
+        };
+        slot.get_or_init(|| {
+            let image = Image::from_bytes(crate::app_icon::icon_256_png(icon)).ok()?;
+            let source = image.width() as usize;
+            if source != image.height() as usize {
+                return None;
+            }
+            let size = tray_size();
+            let plain = unread_icons::downscale(image.rgba(), source, size);
+            Some(Frames {
+                size: size as u32,
+                dotted: unread_icons::with_dot(&plain, size),
+                plain,
+                blank: unread_icons::blank(size),
             })
-            .as_ref()
+        })
+        .as_ref()
     }
 
     fn steady(frames: &Frames, unread: u32) -> &[u8] {
@@ -497,7 +529,8 @@ mod windows_icon {
         let tooltip = icon.set_tooltip(Some(tooltip)).is_ok();
         // A flash owns the picture while it runs; the tooltip is still ours.
         let picture = flashing(state)
-            || frames().is_none_or(|frames| set_picture(app, frames, steady(frames, unread)));
+            || frames(crate::app_icon::current(app))
+                .is_none_or(|frames| set_picture(app, frames, steady(frames, unread)));
         if tooltip && picture {
             Painted::Shown
         } else {
@@ -514,7 +547,7 @@ mod windows_icon {
         };
         if crate::notifications::window_in_front(app)
             || app.tray_by_id(ID).is_none()
-            || frames().is_none()
+            || frames(crate::app_icon::current(app)).is_none()
         {
             return;
         }
@@ -550,7 +583,7 @@ mod windows_icon {
                     }
                     // The window came forward without a focus event reaching
                     // us, or the tray went away: the flash has no job left.
-                    let Some(frames) = frames() else {
+                    let Some(frames) = frames(crate::app_icon::current(&handle)) else {
                         stop(&handle, state);
                         return;
                     };
@@ -595,7 +628,7 @@ mod windows_icon {
             .unwrap_or_else(|error| error.into_inner())
             .take();
         if was.is_some()
-            && let Some(frames) = frames()
+            && let Some(frames) = frames(crate::app_icon::current(app))
         {
             set_picture(
                 app,

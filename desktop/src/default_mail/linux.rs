@@ -21,6 +21,7 @@ const APPIMAGE_ICON_NAME: &str = "com.mailxapp.desktop";
 #[cfg(target_os = "linux")]
 const ICON_THEME_DIR: &str = "icons/hicolor";
 const APPIMAGE_ICON_DIR: &str = "icons/hicolor/256x256/apps";
+#[cfg(test)]
 const APPIMAGE_ICON_PNG: &[u8] = include_bytes!("../../icons/128x128@2x.png");
 /// Program name of packaged builds: deb / rpm run `/usr/bin/mailx-desktop`,
 /// and the AppImage's AppRun starts the same name from its `Exec=` line.
@@ -250,17 +251,22 @@ fn touch_directory(path: &Path) -> io::Result<()> {
     fs::File::open(path)?.set_modified(std::time::SystemTime::now())
 }
 
-fn write_appimage_icon(data_home: &Path) -> io::Result<()> {
-    write_atomic(&appimage_icon_path(data_home), APPIMAGE_ICON_PNG)?;
+fn write_appimage_icon(data_home: &Path, icon_png: &[u8]) -> io::Result<()> {
+    write_atomic(&appimage_icon_path(data_home), icon_png)?;
     #[cfg(target_os = "linux")]
     refresh_icon_cache(data_home);
     Ok(())
 }
 
 /// Writes the icon before the entry, so the entry never names a missing icon.
-fn write_appimage_entry(data_home: &Path, executable: &str, window_class: &str) -> io::Result<()> {
+fn write_appimage_entry(
+    data_home: &Path,
+    executable: &str,
+    window_class: &str,
+    icon_png: &[u8],
+) -> io::Result<()> {
     let content = appimage_desktop_content(executable, window_class)?;
-    write_appimage_icon(data_home)?;
+    write_appimage_icon(data_home, icon_png)?;
     write_atomic(&appimage_entry_path(data_home), content.as_bytes())
 }
 
@@ -274,6 +280,7 @@ fn refresh_appimage_entry(
     data_home: &Path,
     executable: &str,
     window_class: &str,
+    icon_png: &[u8],
 ) -> io::Result<bool> {
     let Ok(current) = fs::read_to_string(appimage_entry_path(data_home)) else {
         return Ok(false);
@@ -282,15 +289,15 @@ fn refresh_appimage_entry(
     if !desktop_file_handles_mailto(&current) || !desktop_file_matches_exec(&current, &exec) {
         return Ok(false);
     }
-    let icon_current = fs::read(appimage_icon_path(data_home))
-        .is_ok_and(|bytes| bytes.as_slice() == APPIMAGE_ICON_PNG);
+    let icon_current =
+        fs::read(appimage_icon_path(data_home)).is_ok_and(|bytes| bytes.as_slice() == icon_png);
     let entry_current = appimage_entry_fields_current(&current, window_class);
     if icon_current && entry_current {
         return Ok(false);
     }
     let mut wrote = false;
     if !icon_current {
-        write_appimage_icon(data_home)?;
+        write_appimage_icon(data_home, icon_png)?;
         wrote = true;
     }
     if !entry_current {
@@ -500,8 +507,14 @@ pub(super) fn set_default(app: &AppHandle) -> Result<Snapshot, AppError> {
     // from an AppImage so moving or upgrading the file refreshes `Exec=`.
     let desktop_id = if let Some(appimage) = valid_appimage_path(app) {
         let executable = appimage.to_str().ok_or_else(failure)?;
-        write_appimage_entry(&data_home(&home), executable, &current_window_class())
-            .map_err(|_| failure())?;
+        let icon_png = crate::app_icon::icon_256_png(crate::app_icon::current(app));
+        write_appimage_entry(
+            &data_home(&home),
+            executable,
+            &current_window_class(),
+            icon_png,
+        )
+        .map_err(|_| failure())?;
         APPIMAGE_DESKTOP_ID.to_owned()
     } else if let Some(id) = find_installed_desktop_id(&home) {
         id
@@ -523,7 +536,13 @@ pub(super) fn refresh_appimage_entry_if_present(app: &AppHandle) {
     let Some(executable) = appimage.to_str() else {
         return;
     };
-    let _ = refresh_appimage_entry(&data_home(&home), executable, &current_window_class());
+    let icon_png = crate::app_icon::icon_256_png(crate::app_icon::current(app));
+    let _ = refresh_appimage_entry(
+        &data_home(&home),
+        executable,
+        &current_window_class(),
+        icon_png,
+    );
 }
 
 #[cfg(test)]
@@ -608,7 +627,13 @@ mod tests {
     #[test]
     fn writes_icon_and_entry_together() {
         let dir = TempDir::new().unwrap();
-        write_appimage_entry(dir.path(), "/opt/MailX.AppImage", "mailx-desktop").unwrap();
+        write_appimage_entry(
+            dir.path(),
+            "/opt/MailX.AppImage",
+            "mailx-desktop",
+            APPIMAGE_ICON_PNG,
+        )
+        .unwrap();
         assert_eq!(
             fs::read(
                 dir.path()
@@ -631,7 +656,13 @@ mod tests {
 
         // No entry yet: the user never asked, so nothing is created.
         assert!(
-            !refresh_appimage_entry(dir.path(), "/opt/MailX.AppImage", "mailx-desktop").unwrap()
+            !refresh_appimage_entry(
+                dir.path(),
+                "/opt/MailX.AppImage",
+                "mailx-desktop",
+                APPIMAGE_ICON_PNG
+            )
+            .unwrap()
         );
         assert!(!entry.exists());
         assert!(!icon.exists());
@@ -640,7 +671,13 @@ mod tests {
         let old = "[Desktop Entry]\nType=Application\nName=MailX\nComment=The local-first, AI-native email client\nExec=\"/opt/MailX.AppImage\" %U\nMimeType=x-scheme-handler/mailto;\nCategories=Network;Email;\nTerminal=false\n";
         write_atomic(&entry, old.as_bytes()).unwrap();
         assert!(
-            refresh_appimage_entry(dir.path(), "/opt/MailX.AppImage", "mailx-desktop").unwrap()
+            refresh_appimage_entry(
+                dir.path(),
+                "/opt/MailX.AppImage",
+                "mailx-desktop",
+                APPIMAGE_ICON_PNG
+            )
+            .unwrap()
         );
         let refreshed = fs::read_to_string(&entry).unwrap();
         assert!(appimage_entry_fields_current(&refreshed, "mailx-desktop"));
@@ -651,13 +688,38 @@ mod tests {
 
         // Up to date: no further writes.
         assert!(
-            !refresh_appimage_entry(dir.path(), "/opt/MailX.AppImage", "mailx-desktop").unwrap()
+            !refresh_appimage_entry(
+                dir.path(),
+                "/opt/MailX.AppImage",
+                "mailx-desktop",
+                APPIMAGE_ICON_PNG
+            )
+            .unwrap()
         );
+
+        // Switching icon variant rewrites only the icon file.
+        let light_png = crate::app_icon::icon_256_png(mailx_core::AppIcon::Light);
+        assert!(
+            refresh_appimage_entry(
+                dir.path(),
+                "/opt/MailX.AppImage",
+                "mailx-desktop",
+                light_png
+            )
+            .unwrap()
+        );
+        assert_eq!(fs::read(&icon).unwrap(), light_png);
 
         // A missing icon is written back.
         fs::remove_file(&icon).unwrap();
         assert!(
-            refresh_appimage_entry(dir.path(), "/opt/MailX.AppImage", "mailx-desktop").unwrap()
+            refresh_appimage_entry(
+                dir.path(),
+                "/opt/MailX.AppImage",
+                "mailx-desktop",
+                APPIMAGE_ICON_PNG
+            )
+            .unwrap()
         );
         assert!(icon.exists());
 
@@ -665,7 +727,13 @@ mod tests {
         let other = old.replace("/opt/MailX.AppImage", "/opt/MailX_0.9.3.AppImage");
         write_atomic(&entry, other.as_bytes()).unwrap();
         assert!(
-            !refresh_appimage_entry(dir.path(), "/opt/MailX.AppImage", "mailx-desktop").unwrap()
+            !refresh_appimage_entry(
+                dir.path(),
+                "/opt/MailX.AppImage",
+                "mailx-desktop",
+                APPIMAGE_ICON_PNG
+            )
+            .unwrap()
         );
         assert_eq!(fs::read_to_string(&entry).unwrap(), other);
     }
@@ -680,12 +748,24 @@ mod tests {
 
         // Managed lines are current: only the missing icon is written, the entry is untouched.
         assert!(
-            refresh_appimage_entry(dir.path(), "/opt/MailX.AppImage", "mailx-desktop").unwrap()
+            refresh_appimage_entry(
+                dir.path(),
+                "/opt/MailX.AppImage",
+                "mailx-desktop",
+                APPIMAGE_ICON_PNG
+            )
+            .unwrap()
         );
         assert_eq!(fs::read_to_string(&entry).unwrap(), edited);
         assert_eq!(fs::read(&icon).unwrap(), APPIMAGE_ICON_PNG);
         assert!(
-            !refresh_appimage_entry(dir.path(), "/opt/MailX.AppImage", "mailx-desktop").unwrap()
+            !refresh_appimage_entry(
+                dir.path(),
+                "/opt/MailX.AppImage",
+                "mailx-desktop",
+                APPIMAGE_ICON_PNG
+            )
+            .unwrap()
         );
         assert_eq!(fs::read_to_string(&entry).unwrap(), edited);
 
@@ -695,7 +775,13 @@ mod tests {
             .replace("StartupWMClass=mailx-desktop\n", "");
         write_atomic(&entry, missing.as_bytes()).unwrap();
         assert!(
-            refresh_appimage_entry(dir.path(), "/opt/MailX.AppImage", "mailx-desktop").unwrap()
+            refresh_appimage_entry(
+                dir.path(),
+                "/opt/MailX.AppImage",
+                "mailx-desktop",
+                APPIMAGE_ICON_PNG
+            )
+            .unwrap()
         );
         let patched = fs::read_to_string(&entry).unwrap();
         assert!(appimage_entry_fields_current(&patched, "mailx-desktop"));
@@ -714,7 +800,13 @@ mod tests {
             .replace("StartupWMClass=mailx-desktop", "StartupWMClass=MailX");
         write_atomic(&entry, stale.as_bytes()).unwrap();
         assert!(
-            refresh_appimage_entry(dir.path(), "/opt/MailX.AppImage", "mailx-desktop").unwrap()
+            refresh_appimage_entry(
+                dir.path(),
+                "/opt/MailX.AppImage",
+                "mailx-desktop",
+                APPIMAGE_ICON_PNG
+            )
+            .unwrap()
         );
         let patched = fs::read_to_string(&entry).unwrap();
         assert!(

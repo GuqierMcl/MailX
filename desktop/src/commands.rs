@@ -2245,6 +2245,7 @@ pub(crate) async fn settings_clear_download_directory(
 }
 
 pub(crate) fn emit_settings_changed(app: &tauri::AppHandle, snapshot: &SettingsSnapshot) {
+    crate::app_icon::settings_changed(app, snapshot);
     crate::auto_copy::settings_changed(app, snapshot);
     crate::notifications::settings_changed(app, snapshot);
     crate::tray::settings_changed(app, snapshot);

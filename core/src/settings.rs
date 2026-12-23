@@ -73,6 +73,32 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// Which brand tile variant MailX displays on supported app, window, tray and brand surfaces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AppIcon {
+    /// Dark graphite plate with light origami M ribbon (the bundled default).
+    #[default]
+    Dark,
+    /// Light porcelain plate with dark origami M ribbon.
+    Light,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for AppIcon {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "dark" => Self::Dark,
+            serde_json::Value::String(value) if value == "light" => Self::Light,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AttachmentDisplay {
@@ -223,6 +249,7 @@ impl<'de> Deserialize<'de> for ThreadExpand {
 #[serde(rename_all = "camelCase", default)]
 pub struct AppearanceSettings {
     pub theme: ThemeMode,
+    pub app_icon: AppIcon,
     /// `""` or a lowercase `#rrggbb` color.
     pub accent_color: String,
     /// `""` or comma-separated font families, tried in order.
@@ -256,6 +283,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::default(),
+            app_icon: AppIcon::default(),
             accent_color: String::new(),
             interface_font: String::new(),
             mail_font: String::new(),
@@ -2003,6 +2031,9 @@ impl AppSettings {
         if appearance.attachment_position == AttachmentPosition::Invalid {
             return Err(AppError::validation("appearance.attachmentPosition"));
         }
+        if appearance.app_icon == AppIcon::Invalid {
+            return Err(AppError::validation("appearance.appIcon"));
+        }
         if appearance.thread_order == ThreadOrder::Invalid {
             return Err(AppError::validation("appearance.threadOrder"));
         }
@@ -2202,6 +2233,10 @@ impl AppSettings {
                 attachment_position: match appearance.attachment_position {
                     AttachmentPosition::Invalid => AttachmentPosition::default(),
                     position => position,
+                },
+                app_icon: match appearance.app_icon {
+                    AppIcon::Invalid => AppIcon::default(),
+                    icon => icon,
                 },
                 thread_order: match appearance.thread_order {
                     ThreadOrder::Invalid => ThreadOrder::default(),

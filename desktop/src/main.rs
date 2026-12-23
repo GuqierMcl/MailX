@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod action_items;
+mod app_icon;
 mod app_menu;
 mod assistant;
 mod attachment_save;
@@ -345,6 +346,10 @@ fn main() {
                                 "mailx://settings-changed",
                                 mailx_core::SettingsChanged { revision },
                             );
+                            let icon_app = handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                app_icon::refresh_from_store(&icon_app).await;
+                            });
                         }
                     }
                 });
@@ -363,6 +368,7 @@ fn main() {
             };
             let state = state::DesktopState::new(data_dir, secrets, events);
             app.manage(state.clone());
+            app.manage(app_icon::AppIconState::default());
             app.manage(compose::Lifecycle::default());
             app.manage(compose_files::DroppedFiles::default());
             app.manage(lifecycle::LifecycleState::default());
@@ -398,6 +404,7 @@ fn main() {
                 lifecycle::set_login_startup_deferred(app.handle());
             }
             lifecycle::setup(app.handle());
+            app_icon::setup(app.handle());
             if login_launch {
                 autostart::prepare_startup(app.handle());
             }

@@ -5,9 +5,11 @@ import { ArrowRight01Icon, ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, 
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
 import { AutoUpdateRow, InstalledReleaseNotesButton, UpdateSourceRow, UpdateStatusRow } from '@/features/updater/about-updates'
+import { appLogoUrl, cachedAppearance } from '@/lib/appearance'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { SETTINGS_CARD_CLASS, SettingsPage } from './settings-layout'
+import { useSettings } from './settings-queries'
 
 const PROJECT_LINKS = [
   { key: 'github', url: 'https://github.com/GuqierMcl/MailX', icon: GithubIcon },
@@ -24,11 +26,13 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
   const { t } = useTranslation('settings')
   const id = useId()
   const inAppUpdate = supports('inAppUpdate')
+  const settings = useSettings(client)
+  const appIcon = settings.data?.settings.appearance.appIcon ?? cachedAppearance().appIcon
 
   return (
     <SettingsPage>
       <div className={`${SETTINGS_CARD_CLASS} flex items-center gap-4 p-4`}>
-        <img src={`${import.meta.env.BASE_URL}logo.svg`} alt={t('aboutPage.logo')} width={64} height={64} className="size-16 shrink-0" />
+        <img src={appLogoUrl(appIcon)} alt={t('aboutPage.logo')} width={64} height={64} className="size-16 shrink-0" />
         <div className="min-w-0 flex-1">
           <h3 className="text-2xl font-semibold tracking-tight">MailX</h3>
           <p className="mt-1 text-xs text-muted-foreground">{t('version')} <span className="select-text tabular-nums">{__APP_VERSION__}</span></p>

@@ -342,6 +342,10 @@ fn create_main_window_attempt(
             },
         );
     })?;
+    let current_icon = crate::app_icon::current(app);
+    if current_icon == mailx_core::AppIcon::Light {
+        crate::app_icon::apply_to_window(&window, current_icon);
+    }
     // WebView2 creation is where a first launch after an install has stalled.
     // Recording its cost tells that apart from a page that never loaded.
     crate::diagnostics::record(

@@ -8,6 +8,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import type { StartupMigrationStatus, StartupStatus } from '@/generated/startup'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
+import { appLogoUrl, cachedAppearance } from '@/lib/appearance'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { loadMailTree } from '@/features/mail/mail-tree'
@@ -150,7 +151,7 @@ function StartupLoadingScreen({ migration }: { migration?: StartupMigrationStatu
           className="startup-logo-glow pointer-events-none absolute -inset-6 rounded-full bg-foreground/[0.07] blur-2xl dark:bg-white/[0.12]"
         />
         <img
-          src={`${import.meta.env.BASE_URL}logo.svg`}
+          src={appLogoUrl(cachedAppearance().appIcon)}
           alt=""
           width={72}
           height={72}

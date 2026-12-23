@@ -16,7 +16,7 @@ pub(crate) use codes::write_verification_code;
 pub(crate) use codes::{new_mail, retire_codes, revoke_sender_codes, settings_changed};
 pub(crate) use codes::{show_code_cleanup_failed, show_code_undo, show_code_undo_unavailable};
 #[cfg(windows)]
-pub(crate) use windows::{handle_launch, is_action_launch, is_open_launch};
+pub(crate) use windows::{handle_launch, is_action_launch, is_open_launch, update_app_icon};
 
 #[cfg(any(target_os = "macos", windows))]
 const CODE_ACTION_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);

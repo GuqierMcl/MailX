@@ -178,7 +178,7 @@ pub use openpgp::{
 pub use providers::help_url as provider_help_url;
 pub use send::types::*;
 pub use settings::{
-    ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
+    ActionItemSettings, AiConsent, AppIcon, AppSettings, AppearanceSettings, AssistantMode,
     AssistantSendMode, AssistantSettings, AttachmentDisplay, AttachmentPosition, BadgeSettings,
     CloseBehavior, ComposeOpenMode, ComposeSettings, DefaultNetworkRoute, GeneralSettings,
     INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, InboxView,
