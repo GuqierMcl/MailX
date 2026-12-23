@@ -53,6 +53,15 @@ function pointRect(x: number, y: number): DOMRect {
   }
 }
 
+function isEditableTableCell(cell: Element | null | undefined, editorDom: Element): cell is HTMLTableCellElement {
+  return (
+    cell instanceof HTMLTableCellElement
+    && editorDom.contains(cell)
+    && Boolean(cell.closest('.mail-table-wrapper'))
+    && !cell.closest('[data-mailx-signature]')
+  )
+}
+
 function cellDomAtSelection(editor: Editor): HTMLTableCellElement | null {
   try {
     const { selection } = editor.state
@@ -61,7 +70,7 @@ function cellDomAtSelection(editor: Editor): HTMLTableCellElement | null {
     const node = domAt.node
     const el = node instanceof Element ? node : node.parentElement
     const cell = el?.closest('td, th')
-    return cell instanceof HTMLTableCellElement && editor.view.dom.contains(cell) ? cell : null
+    return isEditableTableCell(cell, editor.view.dom) ? cell : null
   } catch {
     return null
   }
@@ -526,7 +535,7 @@ export function TableInteractiveLayer({
       if (readOnly || !editor.isEditable) return
       const target = event.target instanceof Element ? event.target : null
       const cell = target?.closest('td, th')
-      if (!cell || !dom.contains(cell)) return
+      if (!isEditableTableCell(cell, dom)) return
       event.preventDefault()
       event.stopPropagation()
 
