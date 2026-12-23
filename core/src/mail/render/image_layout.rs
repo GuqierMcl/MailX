@@ -6,6 +6,7 @@ use cssparser::{Delimiter, Parser, ParserInput, parse_important};
 use ego_tree::iter::Edge;
 use scraper::{Html, Node, node::Element};
 
+use super::blocked_image::{is_positive_non_px_len, is_positive_percent, parse_px};
 use super::html::{MAX_REMOTE_IMAGES, remote_slot_url};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
@@ -20,10 +21,10 @@ pub enum RemoteImageRole {
 pub(crate) struct RemoteImageSlot {
     pub(crate) url: String,
     pub(crate) role: RemoteImageRole,
-    /// Inline CSS hides this tiny image (typically a 1×1 tracking pixel). It
-    /// is still indexed so the bound document stays aligned, but it is not
-    /// fetched or reported. Larger hidden images can be revealed by responsive
-    /// stylesheets and keep the normal fetch path.
+    /// A tiny declared image (≤2px on a side, such as a 0×0 or 1×1 tracking
+    /// pixel, hidden by CSS or not). It is still indexed so the bound document
+    /// stays aligned, but it is not fetched or reported. Larger hidden images
+    /// can be revealed by responsive stylesheets and keep the normal fetch path.
     pub(crate) hidden_tracking: bool,
 }
 
@@ -59,16 +60,6 @@ fn inline_hints(style: &str) -> HashMap<&str, (&str, bool)> {
     hints
 }
 
-fn pixels(value: &str) -> Option<f32> {
-    let value = value.trim();
-    let number = value
-        .strip_suffix("px")
-        .unwrap_or(value)
-        .parse::<f32>()
-        .ok()?;
-    (number.is_finite() && number >= 0.0).then_some(number)
-}
-
 #[derive(Copy, Clone, Default)]
 struct Visibility {
     suppressed: bool,
@@ -81,9 +72,37 @@ impl Visibility {
     }
 }
 
+/// One declared side of an image. Inline `style` wins over the HTML attribute,
+/// exactly like the blocked-placeholder sizing in `blocked_image.rs`, so a slot
+/// cannot change meaning once the host allows remote images.
+#[derive(Copy, Clone, Default)]
+struct Dimension {
+    /// Declared pixel size, if the winning declaration is a px length or a
+    /// bare number.
+    px: Option<f32>,
+    /// The inline style declares a positive non-px length (`100%`, `20rem`,
+    /// `calc(...)`): the rendered size is unknown but definitely not tiny.
+    relative: bool,
+}
+
+impl Dimension {
+    fn tiny(&self) -> bool {
+        self.px.is_some_and(|value| value <= 2.0)
+    }
+
+    fn zero(&self) -> bool {
+        self.px == Some(0.0)
+    }
+
+    /// Large enough that a tiny sibling side cannot make this a tracking pixel.
+    fn large(&self) -> bool {
+        self.px.is_some_and(|value| value > 2.0) || self.relative
+    }
+}
+
 struct ImageHints {
-    width: Option<f32>,
-    height: Option<f32>,
+    width: Dimension,
+    height: Dimension,
     has_alt: bool,
     qr_label: bool,
     hidden: bool,
@@ -92,30 +111,39 @@ struct ImageHints {
 impl ImageHints {
     fn decorative(&self) -> bool {
         self.hidden
-            || self.width.is_some_and(|w| w <= 2.0)
-            || self.height.is_some_and(|h| h <= 2.0)
-            || matches!((self.width, self.height), (Some(w), Some(h)) if w <= 8.0 && h <= 8.0)
+            || self.width.px.is_some_and(|w| w <= 2.0)
+            || self.height.px.is_some_and(|h| h <= 2.0)
+            || matches!((self.width.px, self.height.px), (Some(w), Some(h)) if w <= 8.0 && h <= 8.0)
     }
 
     fn hidden_tracking(&self) -> bool {
-        self.hidden
-            && (self.width.is_some_and(|w| w <= 2.0) || self.height.is_some_and(|h| h <= 2.0))
+        // Same rules as the blocked placeholder so a slot never changes
+        // meaning between the blocked and the allowed document.
+        if self.hidden {
+            return self.width.tiny() || self.height.tiny();
+        }
+        self.width.zero()
+            || self.height.zero()
+            || (self.width.tiny() && !self.height.large())
+            || (self.height.tiny() && !self.width.large())
     }
 
     fn role(&self, sole_image_in_sparse_body: bool) -> RemoteImageRole {
         if self.decorative() {
             return RemoteImageRole::Decorative;
         }
-        let cover =
-            matches!((self.width, self.height), (Some(w), Some(h)) if w >= 300.0 && h >= 160.0);
+        let cover = matches!(
+            (self.width.px, self.height.px),
+            (Some(w), Some(h)) if w >= 300.0 && h >= 160.0
+        );
         let qr = self.qr_label
-            && match (self.width, self.height) {
+            && match (self.width.px, self.height.px) {
                 (Some(w), Some(h)) => w.min(h) >= 24.0 && w.max(h) <= w.min(h) * 1.25,
                 _ => true,
             };
-        let substantial = self.width.is_some_and(|w| w >= 160.0)
-            || self.height.is_some_and(|h| h >= 160.0)
-            || (self.width.is_none() && self.height.is_none() && self.has_alt);
+        let substantial = self.width.px.is_some_and(|w| w >= 160.0)
+            || self.height.px.is_some_and(|h| h >= 160.0)
+            || (self.width.px.is_none() && self.height.px.is_none() && self.has_alt);
         if cover || qr || (sole_image_in_sparse_body && substantial) {
             RemoteImageRole::Important
         } else {
@@ -177,9 +205,24 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
                     visibility.push(visible);
                     if element.name() == "img" {
                         let dimension = |name: &str| {
-                            property(name)
-                                .and_then(pixels)
-                                .or_else(|| element.attr(name).and_then(pixels))
+                            let style = property(name);
+                            let attr = element.attr(name);
+                            // An inline `width` that is not `auto` wins, even when it is
+                            // not a pixel value (`100%`, `20rem`): falling back to a small
+                            // HTML attribute would shrink a responsive banner into a
+                            // tracking pixel.
+                            let declared =
+                                style.is_some_and(|value| !value.eq_ignore_ascii_case("auto"));
+                            let px = if declared {
+                                style.and_then(parse_px)
+                            } else {
+                                attr.and_then(parse_px)
+                            };
+                            let relative = match style {
+                                Some(value) => is_positive_non_px_len(value),
+                                None => attr.is_some_and(is_positive_percent),
+                            };
+                            Dimension { px, relative }
                         };
                         let alt = element.attr("alt").unwrap_or("").trim();
                         let hints = ImageHints {
@@ -196,6 +239,22 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
                         } else if has_local_source(element) && !hints.decorative() {
                             other_visible_image = true;
                         }
+                    } else if candidates.len() < MAX_REMOTE_IMAGES
+                        && let Some(url) = remote_slot_url(element)
+                    {
+                        // A legacy layout background (`<table background=...>`)
+                        // declares no image size of its own, so it is ordinary
+                        // content unless its element is hidden.
+                        candidates.push((
+                            url,
+                            ImageHints {
+                                width: Dimension::default(),
+                                height: Dimension::default(),
+                                has_alt: false,
+                                qr_label: false,
+                                hidden: visible.hidden(),
+                            },
+                        ));
                     }
                 }
                 _ => {}

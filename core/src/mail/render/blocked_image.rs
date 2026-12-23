@@ -485,7 +485,7 @@ fn push_attr(element: &mut Element, name: &str, value: &str) {
         .push((QualName::new(None, "".into(), name.into()), value.into()));
 }
 
-fn parse_px(value: &str) -> Option<f32> {
+pub(super) fn parse_px(value: &str) -> Option<f32> {
     let trimmed = value.trim();
     let bytes = trimmed.as_bytes();
     let numeric = if bytes.len() >= 2 && bytes[bytes.len() - 2..].eq_ignore_ascii_case(b"px") {
@@ -497,7 +497,7 @@ fn parse_px(value: &str) -> Option<f32> {
     (number.is_finite() && number >= 0.0).then_some(number)
 }
 
-fn is_positive_percent(value: &str) -> bool {
+pub(super) fn is_positive_percent(value: &str) -> bool {
     let trimmed = value.trim();
     trimmed
         .strip_suffix('%')
@@ -505,7 +505,7 @@ fn is_positive_percent(value: &str) -> bool {
         .is_some_and(|n| n.is_finite() && n > 0.0)
 }
 
-fn is_positive_non_px_len(value: &str) -> bool {
+pub(super) fn is_positive_non_px_len(value: &str) -> bool {
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("auto")

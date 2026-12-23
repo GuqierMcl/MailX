@@ -47,7 +47,7 @@ pub(crate) use images::{
     validate_cached_image,
 };
 
-pub const SANITIZER_VERSION: u32 = 9;
+pub const SANITIZER_VERSION: u32 = 10;
 pub const MAX_MESSAGE_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_MIME_DEPTH: usize = 30;

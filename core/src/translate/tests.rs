@@ -1347,3 +1347,82 @@ fn apply_bilingual_keeps_original_inserts_styled_blocks_and_skips_duplicate_imag
         );
     }
 }
+
+#[test]
+fn translated_documents_keep_remote_image_slot_order() {
+    use crate::mail::render::{
+        ResourceBinding, bind_resources, remote_image_slots, remote_images, sanitize_document,
+    };
+    use crate::settings::TranslationComparisonStyle;
+
+    // The inline `background` attribute is not a legacy layout slot, so neither
+    // cloning it (bilingual) nor dropping it (translation) can shift the remote
+    // image indices that follow.
+    let html = sanitize_document(concat!(
+        r#"<p>Run <span background="https://cdn.example/inline.png">this</span> and read.</p>"#,
+        r#"<table background="https://cdn.example/hero.png"><tr><td>"#,
+        r#"<img src="https://cdn.example/photo.png" width="600" height="200" alt="shot">"#,
+        r#"</td></tr></table>"#,
+    ))
+    .html;
+    assert!(
+        !html.contains(r#"data-mailx-bg-remote="https://cdn.example/inline.png""#),
+        "{html}"
+    );
+    let urls = remote_images(&html);
+    assert_eq!(
+        urls,
+        [
+            "https://cdn.example/hero.png",
+            "https://cdn.example/photo.png"
+        ]
+    );
+
+    let segments = extract(&html, true).unwrap();
+    let plain: Vec<Option<String>> = segments
+        .iter()
+        .enumerate()
+        .map(|(index, _)| Some(format!("译文{index}")))
+        .collect();
+    let single = apply(&html, true, &plain).unwrap();
+    let wires: Vec<Option<String>> = segments
+        .iter()
+        .map(|segment| Some(format!("译文 {}", wire::encode(segment))))
+        .collect();
+    let bilingual = apply_bilingual(
+        &html,
+        true,
+        &wires,
+        TranslationComparisonStyle::Quote,
+        Some("zh-Hans"),
+    )
+    .unwrap();
+
+    for output in [&single, &bilingual] {
+        assert_eq!(remote_images(output), urls, "{output}");
+        let slots = remote_image_slots(output);
+        assert_eq!(
+            slots
+                .iter()
+                .map(|slot| slot.url.as_str())
+                .collect::<Vec<_>>(),
+            urls,
+            "{output}"
+        );
+        let bound = bind_resources(output, |binding| match binding {
+            ResourceBinding::Remote { index } => Some(format!(
+                "mailx-body://localhost/remote/owner/{index}?token=opaque"
+            )),
+            _ => None,
+        });
+        assert!(
+            bound.contains(r#"background="mailx-body://localhost/remote/owner/0?token=opaque""#),
+            "{bound}"
+        );
+        assert!(
+            bound.contains(r#"src="mailx-body://localhost/remote/owner/1?token=opaque""#),
+            "{bound}"
+        );
+        assert!(!bound.contains("cdn.example"), "{bound}");
+    }
+}

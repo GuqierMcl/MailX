@@ -607,16 +607,19 @@ impl MailxCore {
         let (url, group, role, hidden_tracking) = tokio::task::spawn_blocking(move || {
             let slots = saved.remote_slots(&core)?;
             let slot = slots.get(index).ok_or_else(missing)?;
+            // A skipped tracking pixel is never requested, so it must not claim
+            // the group of a later visible image that shares its URL: that
+            // would hide the visible image's failure from diagnostics.
             let group = slots[..index]
                 .iter()
-                .position(|other| other.url == slot.url)
+                .position(|other| !other.hidden_tracking && other.url == slot.url)
                 .unwrap_or(index);
             Ok::<_, AppError>((slot.url.clone(), group, slot.role, slot.hidden_tracking))
         })
         .await
         .map_err(unavailable)?
         .map_err(unavailable)?;
-        // A tiny inline-hidden image (most often a 1×1 tracking pixel) cannot
+        // A tiny image (most often a 1×1 tracking pixel, hidden or not) cannot
         // be seen. Do not contact its remote host or surface a load failure.
         if hidden_tracking {
             if binding.remote_images.lock().map_err(unavailable)?.released {
