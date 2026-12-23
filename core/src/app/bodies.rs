@@ -616,7 +616,7 @@ impl MailxCore {
         .await
         .map_err(unavailable)?
         .map_err(unavailable)?;
-        // A tiny inline-hidden image (most often a 1×1 tracking pixel) cannot
+        // A tiny image (most often a 1×1 tracking pixel, hidden or not) cannot
         // be seen. Do not contact its remote host or surface a load failure.
         if hidden_tracking {
             if binding.remote_images.lock().map_err(unavailable)?.released {

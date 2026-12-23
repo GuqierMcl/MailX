@@ -979,7 +979,7 @@ fn cached_image_layout_matches_protocol_slots_and_classifies_visible_content() {
         slots.iter().map(|s| s.url.as_str()).collect::<Vec<_>>()
     );
     assert_eq!(slots[0].url, slots[1].url);
-    assert!(!slots[0].hidden_tracking);
+    assert!(slots[0].hidden_tracking);
     assert!(!slots[7].hidden_tracking);
     assert!(!slots[8].hidden_tracking);
     assert!(!slots[9].hidden_tracking);
@@ -994,13 +994,15 @@ fn cached_image_layout_matches_protocol_slots_and_classifies_visible_content() {
 
 #[test]
 fn tiny_hidden_remote_images_are_marked_as_tracking_pixels() {
-    let hidden_pixel = html::sanitize(
+    for markup in [
         r#"<img src="https://example.com/pixel" width="1" height="1" style="display:none">"#,
-    )
-    .html;
-    let slots = remote_image_slots(&hidden_pixel);
-    assert_eq!(slots.len(), 1);
-    assert!(slots[0].hidden_tracking);
+        r#"<img src="https://example.com/pixel" width="0" height="0">"#,
+    ] {
+        let hidden_pixel = html::sanitize(markup).html;
+        let slots = remote_image_slots(&hidden_pixel);
+        assert_eq!(slots.len(), 1);
+        assert!(slots[0].hidden_tracking, "{markup}");
+    }
 }
 
 #[test]

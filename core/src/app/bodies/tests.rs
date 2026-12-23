@@ -619,7 +619,7 @@ async fn downloaded_message_images_persist_across_readings_but_never_bypass_iden
 #[tokio::test]
 async fn image_diagnostics_are_bound_and_never_include_remote_details() {
     let raw = b"Content-Type: text/html\r\n\r\n\
-        <img width=\"1\" height=\"1\" src=\"https://127.0.0.1/private?secret=private-marker\">\
+        <img width=\"8\" height=\"8\" src=\"https://127.0.0.1/private?secret=private-marker\">\
         <img width=\"610\" height=\"348\" alt=\"private-alt\" src=\"https://127.0.0.1/private?secret=private-marker\">\
         <img src=\"https://127.0.0.1/unrequested\">";
     let (_directory, core, ids, db) = fixture(&[raw]);
@@ -758,6 +758,21 @@ async fn hidden_remote_images_do_not_fetch_or_report_failures() {
         .await
         .unwrap();
     assert_eq!(image.mime_type, "image/png");
+    assert_eq!(image.bytes, HIDDEN_REMOTE_PIXEL_PNG);
+    assert!(core.body_image_status(binding).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tiny_declared_remote_images_do_not_fetch_or_report_failures() {
+    let raw = br#"Content-Type: text/html
+
+<img width="0" height="0" src="https://127.0.0.1/stats-pixel">"#;
+    let (_directory, core, ids, _db) = fixture(&[raw]);
+    let binding = core.body_document(ids[0].clone()).await.unwrap().binding;
+    let image = core
+        .body_remote_image_detailed(binding.clone(), 0)
+        .await
+        .unwrap();
     assert_eq!(image.bytes, HIDDEN_REMOTE_PIXEL_PNG);
     assert!(core.body_image_status(binding).await.unwrap().is_empty());
 }

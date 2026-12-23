@@ -20,10 +20,10 @@ pub enum RemoteImageRole {
 pub(crate) struct RemoteImageSlot {
     pub(crate) url: String,
     pub(crate) role: RemoteImageRole,
-    /// Inline CSS hides this tiny image (typically a 1×1 tracking pixel). It
-    /// is still indexed so the bound document stays aligned, but it is not
-    /// fetched or reported. Larger hidden images can be revealed by responsive
-    /// stylesheets and keep the normal fetch path.
+    /// A tiny declared image (≤2px on a side, such as a 0×0 or 1×1 tracking
+    /// pixel, hidden by CSS or not). It is still indexed so the bound document
+    /// stays aligned, but it is not fetched or reported. Larger hidden images
+    /// can be revealed by responsive stylesheets and keep the normal fetch path.
     pub(crate) hidden_tracking: bool,
 }
 
@@ -98,8 +98,7 @@ impl ImageHints {
     }
 
     fn hidden_tracking(&self) -> bool {
-        self.hidden
-            && (self.width.is_some_and(|w| w <= 2.0) || self.height.is_some_and(|h| h <= 2.0))
+        self.width.is_some_and(|w| w <= 2.0) || self.height.is_some_and(|h| h <= 2.0)
     }
 
     fn role(&self, sole_image_in_sparse_body: bool) -> RemoteImageRole {
