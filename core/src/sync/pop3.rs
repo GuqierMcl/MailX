@@ -19,7 +19,7 @@ use std::{
 };
 
 use chrono::Utc;
-use tokio::{sync::Notify, task::JoinHandle, time::sleep};
+use tokio::{sync::Notify, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::{
@@ -34,11 +34,10 @@ use crate::{
     sync::headers::MessageRecord,
 };
 
-/// Wait between rounds while the app is in front.
-const ACTIVE_INTERVAL: Duration = Duration::from_secs(60);
-/// Wait between rounds in the background. POP3 has no IDLE and every round
-/// logs in again, so it polls less often than IMAP.
-const BACKGROUND_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Minimum periodic wait between POP3 rounds. POP3 opens a fresh login and
+/// lists the maildrop on every round, so the 30-second preset floors at 60 s
+/// to avoid tripping legacy server rate limits.
+const POP3_MIN_INTERVAL: Duration = Duration::from_secs(60);
 /// Retry delay after a transient failure.
 const MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// Tombstones older than this are dropped from the ledger.
@@ -47,6 +46,7 @@ const TOMBSTONE_RETENTION_DAYS: i64 = 90;
 struct Worker {
     task: JoinHandle<()>,
     wake: Arc<Notify>,
+    manual_refresh: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Owns every POP3 account's worker. Separate from `SyncManager`, which never
@@ -58,6 +58,8 @@ pub(crate) struct Pop3Manager {
     retired: Mutex<HashSet<String>>,
     workers: Mutex<HashMap<String, Worker>>,
     activity: tokio::sync::watch::Sender<crate::sync::cadence::Activity>,
+    global_sync_interval: Arc<Mutex<crate::settings::SyncInterval>>,
+    config_rev: tokio::sync::watch::Sender<u64>,
 }
 
 impl Pop3Manager {
@@ -73,6 +75,8 @@ impl Pop3Manager {
             retired: Mutex::new(HashSet::new()),
             workers: Mutex::new(HashMap::new()),
             activity: tokio::sync::watch::channel(crate::sync::cadence::Activity::default()).0,
+            global_sync_interval: Arc::new(Mutex::new(crate::settings::SyncInterval::Minute1)),
+            config_rev: tokio::sync::watch::channel(0u64).0,
         }
     }
 
@@ -81,8 +85,65 @@ impl Pop3Manager {
         let _ = self.activity.send(activity);
     }
 
+    pub(crate) fn set_global_sync_interval(&self, interval: crate::settings::SyncInterval) {
+        if let Ok(mut guard) = self.global_sync_interval.lock() {
+            *guard = interval;
+        }
+        self.config_rev
+            .send_modify(|rev| *rev = rev.saturating_add(1));
+    }
+
+    pub(crate) fn on_account_sync_interval_changed(&self) {
+        self.config_rev
+            .send_modify(|rev| *rev = rev.saturating_add(1));
+    }
+
+    /// Wakes periodic POP3 workers when connectivity returns.
+    pub(crate) fn notify_network_online(&self) {
+        let global = self
+            .global_sync_interval
+            .lock()
+            .map_or(crate::settings::SyncInterval::Minute1, |guard| *guard);
+        let Some(service) = self.service.upgrade() else {
+            return;
+        };
+        let wakes: Vec<Arc<Notify>> = self
+            .workers
+            .lock()
+            .map(|workers| {
+                workers
+                    .iter()
+                    .filter(|(id, worker)| {
+                        if worker.task.is_finished() {
+                            return false;
+                        }
+                        let effective = lock_service(&service)
+                            .sync_identity(id)
+                            .ok()
+                            .and_then(|identity| identity.sync_interval)
+                            .unwrap_or(global);
+                        !effective.is_manual()
+                    })
+                    .map(|(_, worker)| worker.wake.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for wake in wakes {
+            wake.notify_one();
+        }
+    }
+
     /// Starts the account's worker, or wakes it for one more round.
     pub(crate) fn start(&self, account_id: &str) {
+        self.start_inner(account_id, false);
+    }
+
+    /// Explicitly refreshes a POP3 account now, even when configured for Manual sync.
+    pub(crate) fn refresh(&self, account_id: &str) {
+        self.start_inner(account_id, true);
+    }
+
+    fn start_inner(&self, account_id: &str, explicit_refresh: bool) {
         let Ok(retired) = self.retired.lock() else {
             return;
         };
@@ -95,6 +156,11 @@ impl Pop3Manager {
         if let Some(worker) = workers.get(account_id)
             && !worker.task.is_finished()
         {
+            if explicit_refresh {
+                worker
+                    .manual_refresh
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
             worker.wake.notify_one();
             return;
         }
@@ -102,15 +168,30 @@ impl Pop3Manager {
             return;
         };
         let wake = Arc::new(Notify::new());
-        wake.notify_one();
+        let manual_refresh = Arc::new(std::sync::atomic::AtomicBool::new(explicit_refresh));
+        let is_manual =
+            effective_pop3_interval(&service, account_id, &self.global_sync_interval).is_manual();
+        if explicit_refresh || !is_manual {
+            wake.notify_one();
+        }
         let task = self.runtime.spawn(run(
             service,
             account_id.to_owned(),
             wake.clone(),
+            manual_refresh.clone(),
             self.activity.subscribe(),
+            self.global_sync_interval.clone(),
+            self.config_rev.subscribe(),
             self.events.clone(),
         ));
-        workers.insert(account_id.to_owned(), Worker { task, wake });
+        workers.insert(
+            account_id.to_owned(),
+            Worker {
+                task,
+                wake,
+                manual_refresh,
+            },
+        );
     }
 
     /// Starts, or restarts with fresh settings, the account's worker. An old
@@ -188,50 +269,121 @@ enum Round {
     Stop,
 }
 
+fn effective_pop3_interval(
+    service: &Arc<Mutex<AccountService>>,
+    account_id: &str,
+    global: &Mutex<crate::settings::SyncInterval>,
+) -> crate::settings::SyncInterval {
+    let fallback = global
+        .lock()
+        .map_or(crate::settings::SyncInterval::Minute1, |guard| *guard);
+    lock_service(service)
+        .sync_identity(account_id)
+        .ok()
+        .and_then(|identity| identity.sync_interval)
+        .unwrap_or(fallback)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run(
     service: Arc<Mutex<AccountService>>,
     account_id: String,
     wake: Arc<Notify>,
+    manual_refresh: Arc<std::sync::atomic::AtomicBool>,
     mut activity: tokio::sync::watch::Receiver<crate::sync::cadence::Activity>,
+    global_sync_interval: Arc<Mutex<crate::settings::SyncInterval>>,
+    mut config_rev: tokio::sync::watch::Receiver<u64>,
     events: Events,
 ) {
     let mut failures = 0u32;
+    let mut initial = true;
     loop {
-        let outcome = round(&service, &account_id, &events).await;
-        let wait = match outcome {
-            Round::Synced => {
-                failures = 0;
-                let cadence = if *activity.borrow_and_update()
-                    == crate::sync::cadence::Activity::Background
-                {
-                    BACKGROUND_INTERVAL
-                } else {
-                    ACTIVE_INTERVAL
-                };
-                // A user deletion is due in seconds; it must not wait out a
-                // full polling interval. The next round executes it offline
-                // before it reaches for the server.
-                deletion_wait(&service, &account_id).map_or(cadence, |wait| wait.min(cadence))
+        let forced = manual_refresh.swap(false, std::sync::atomic::Ordering::AcqRel);
+        let interval = effective_pop3_interval(&service, &account_id, &global_sync_interval);
+        let skip_initial_network = initial && interval.is_manual() && !forced;
+        initial = false;
+        let retry_wait = if skip_initial_network {
+            // Still drain due local deletions offline without logging into POP3.
+            let deleted_result = {
+                let mut guard = lock_service(&service);
+                match guard.account_backend(&account_id) {
+                    Ok(MailBackend::Pop3) => guard.execute_local_deletions(&account_id, Utc::now()),
+                    Ok(_) | Err(_) => return,
+                }
+            };
+            if let Err(error) = deleted_result
+                && error.code == crate::ErrorCode::NotFound
+            {
+                return;
             }
-            Round::Retry => {
-                failures = failures.saturating_add(1);
-                backoff(failures)
+            None
+        } else {
+            match round(&service, &account_id, &events).await {
+                Round::Synced => {
+                    failures = 0;
+                    None
+                }
+                Round::Retry => {
+                    failures = failures.saturating_add(1);
+                    Some(backoff(failures))
+                }
+                // Removed, edited to another backend, or credentials refused:
+                // waiting cannot help, and the manager restarts a changed account.
+                Round::Stop => return,
             }
-            // Removed, edited to another backend, or credentials refused:
-            // waiting cannot help, and the manager restarts a changed account.
-            Round::Stop => return,
         };
-        let timer = sleep(wait);
-        tokio::pin!(timer);
-        tokio::select! {
-            () = &mut timer => {}
-            () = wake.notified() => {}
-            // Coming to the front should not wait out a long background pause.
-            changed = activity.changed() => {
-                if changed.is_ok()
-                    && *activity.borrow_and_update() == crate::sync::cadence::Activity::Active
-                {
-                    continue;
+        let ended = tokio::time::Instant::now();
+        let mut config_open = true;
+        let mut was_manual = interval.is_manual();
+        loop {
+            let _ = *config_rev.borrow_and_update();
+            let interval = effective_pop3_interval(&service, &account_id, &global_sync_interval);
+            if was_manual && !interval.is_manual() {
+                break;
+            }
+            was_manual = interval.is_manual();
+            let periodic = match retry_wait {
+                Some(_) if interval.is_manual() => None,
+                Some(wait) => Some(wait),
+                None => interval.poll_duration().map(|d| d.max(POP3_MIN_INTERVAL)),
+            };
+            // A user deletion is due in seconds; it must not wait out a full
+            // polling interval (and still runs on time in Manual mode).
+            let del_wait = deletion_wait(&service, &account_id);
+            let wait = match (periodic, del_wait) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            let current_activity = *activity.borrow_and_update();
+            tokio::select! {
+                () = async {
+                    match wait {
+                        Some(duration) => tokio::time::sleep_until(ended + duration).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => break,
+                () = wake.notified() => break,
+                changed = config_rev.changed(), if config_open => {
+                    config_open = changed.is_ok();
+                }
+                // Coming to the front wakes periodic POP3 workers (never Manual).
+                changed = activity.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    if current_activity != crate::sync::cadence::Activity::Active
+                        && *activity.borrow_and_update() == crate::sync::cadence::Activity::Active
+                        && !effective_pop3_interval(&service, &account_id, &global_sync_interval)
+                            .is_manual()
+                    {
+                        tokio::select! {
+                            () = tokio::time::sleep_until(ended + crate::sync::cadence::FRONT_WAKE_MIN_GAP) => {}
+                            () = wake.notified() => {}
+                        }
+                        break;
+                    }
                 }
             }
         }

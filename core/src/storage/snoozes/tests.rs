@@ -36,6 +36,7 @@ fn folder(name: &str, role: FolderRole, unseen: u32) -> FolderRecord {
             unseen,
             uid_next: Some(100),
             uid_validity: Some(10),
+            highest_modseq: None,
         }),
     }
 }

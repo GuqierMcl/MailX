@@ -5,6 +5,7 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   autoCopyVerificationCodes: false,
   trashVerificationMailAfterCopy: false,
   syncWindow: 'days30',
+  syncInterval: 'minute1',
   detectActionItems: true,
   quickReplyBar: true,
   swipeLeft: 'archive',

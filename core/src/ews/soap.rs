@@ -62,6 +62,17 @@ pub(super) fn archive_properties(candidates: &[&str]) -> String {
     ))
 }
 
+pub(super) fn folder_counts(ids: &[&str]) -> String {
+    let folders = ids
+        .iter()
+        .map(|id| format!(r#"<t:FolderId Id="{}"/>"#, escape(id)))
+        .collect::<String>();
+    envelope(format!(
+        "<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{}</t:AdditionalProperties></m:FolderShape><m:FolderIds>{folders}</m:FolderIds></m:GetFolder>",
+        fields(&["folder:TotalCount", "folder:UnreadCount"])
+    ))
+}
+
 pub(super) fn folders(offset: usize) -> String {
     envelope(format!(
         "<m:FindFolder Traversal=\"Deep\"><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{}</t:AdditionalProperties></m:FolderShape><m:IndexedPageFolderView MaxEntriesReturned=\"256\" Offset=\"{offset}\" BasePoint=\"Beginning\"/><m:ParentFolderIds><t:DistinguishedFolderId Id=\"msgfolderroot\"/></m:ParentFolderIds></m:FindFolder>",
@@ -613,6 +624,45 @@ pub(super) fn parse_folders(
     }
     let next = page_offset(root, offset, count)?;
     Ok((folders, next))
+}
+
+/// Parses `(unread, total)` counts from a batched `GetFolder` request.
+/// Folders missing remotely return `EwsError::NotFound` so callers can trigger
+/// a directory refresh on the next round.
+pub(super) fn parse_folder_counts(
+    bytes: &[u8],
+    expected: &[&str],
+) -> Result<std::collections::HashMap<String, (u32, u32)>, EwsError> {
+    let doc = document(bytes)?;
+    let messages = response_messages(&doc, "GetFolderResponseMessage")?;
+    let responses: Vec<_> = messages.children().filter(Node::is_element).collect();
+    if responses.len() != expected.len() {
+        return Err(EwsError::Protocol);
+    }
+    let mut counts = std::collections::HashMap::with_capacity(expected.len());
+    for (response, expected_id) in responses.into_iter().zip(expected) {
+        match check_response(response, "GetFolderResponseMessage") {
+            Ok(()) => {}
+            Err(EwsError::Server { code }) if code == "ErrorFolderNotFound" => {
+                return Err(EwsError::NotFound);
+            }
+            Err(error) => return Err(error),
+        }
+        let folders = child(response, MESSAGES, "Folders").ok_or(EwsError::Protocol)?;
+        let mut nodes = folders.children().filter(Node::is_element);
+        let folder = nodes.next().ok_or(EwsError::Protocol)?;
+        if nodes.next().is_some() {
+            return Err(EwsError::Protocol);
+        }
+        let total = text(folder, "TotalCount")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        let unread = text(folder, "UnreadCount")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        counts.insert((*expected_id).to_owned(), (unread, total));
+    }
+    Ok(counts)
 }
 
 /// One result per requested folder, in request order. A malformed or

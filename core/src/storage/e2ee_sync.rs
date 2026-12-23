@@ -59,6 +59,8 @@ pub(crate) struct SyncedAccountPayload {
     pub sender_name: Option<String>,
     pub use_provider_icon: bool,
     pub sync_window: Option<SyncWindow>,
+    #[serde(default)]
+    pub sync_interval: Option<crate::settings::SyncInterval>,
     pub email_address: String,
     pub provider_id: Option<String>,
     pub reply_to: Option<String>,
@@ -772,6 +774,7 @@ impl Storage {
                 sender_name: snap.account.sender_name.clone(),
                 use_provider_icon: snap.account.use_provider_icon,
                 sync_window: snap.account.sync_window,
+                sync_interval: snap.account.sync_interval,
                 email_address: snap.account.email_address.clone(),
                 provider_id: snap.account.provider_id.clone(),
                 reply_to,
@@ -1183,6 +1186,9 @@ impl Storage {
 
         let bcc_json = encode(&payload.bcc)?;
         let sync_window = payload.sync_window.map(SyncWindow::as_db_str);
+        let sync_interval = payload
+            .sync_interval
+            .map(crate::settings::SyncInterval::as_db_str);
 
         super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
             let tx = db.transaction()?;
@@ -1204,6 +1210,7 @@ impl Storage {
                 payload.sender_name.as_deref(),
                 payload.use_provider_icon,
                 sync_window,
+                sync_interval,
                 &payload.email_address,
                 payload.provider_id.as_deref(),
                 &existing_source_id,

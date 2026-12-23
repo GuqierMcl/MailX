@@ -153,7 +153,7 @@ async fn reconnecting_after_a_disconnect_wakes_sync_once_more() {
     pass(Duration::from_millis(100)).await;
     assert_eq!(harness.wakes(), 1);
     assert_eq!(harness.health(), IdleHealth::Reconnecting);
-    pass(Duration::from_secs(300)).await;
+    pass(Duration::from_secs(180)).await;
     assert_eq!(harness.health(), IdleHealth::Live);
     assert_eq!(harness.wakes(), 2, "one wake per successful connection");
 
@@ -204,7 +204,7 @@ async fn shutdown_sends_done_then_logout() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn idle_is_re_entered_every_ten_minutes_without_waking_sync() {
+async fn idle_is_re_entered_every_four_minutes_without_waking_sync() {
     let (client, server) = session(IDLE_CAPS, |mut peer| async move {
         peer.examine().await;
         let tag = peer.enter_idle().await;
@@ -215,7 +215,7 @@ async fn idle_is_re_entered_every_ten_minutes_without_waking_sync() {
     })
     .await;
     let mut harness = Harness::start(vec![client]).await;
-    pass(Duration::from_secs(9 * 60)).await;
+    pass(Duration::from_secs(3 * 60)).await;
     assert!(!harness.watcher.is_finished());
     pass(Duration::from_secs(2 * 60)).await;
     assert_eq!(harness.health(), IdleHealth::Live);
@@ -248,7 +248,7 @@ async fn too_many_pushes_drop_the_connection_and_back_off() {
     pass(Duration::from_millis(500)).await;
     assert_eq!(harness.health(), IdleHealth::Reconnecting);
     assert_eq!(harness.unused_sessions(), 1, "backing off, not yet retried");
-    pass(Duration::from_secs(300)).await;
+    pass(Duration::from_secs(180)).await;
     assert_eq!(harness.health(), IdleHealth::Live);
 
     harness.control.stop.notify_one();
@@ -474,7 +474,7 @@ async fn a_push_between_done_and_its_completion_wakes_sync_after_re_idle() {
     })
     .await;
     let mut harness = Harness::start(vec![client]).await;
-    pass(Duration::from_secs(10 * 60 + 5)).await;
+    pass(Duration::from_secs(4 * 60 + 5)).await;
     assert_eq!(
         harness.wakes(),
         2,
@@ -500,7 +500,7 @@ async fn a_push_before_the_new_idle_is_acknowledged_wakes_sync() {
     })
     .await;
     let harness = Harness::start(vec![client]).await;
-    pass(Duration::from_secs(10 * 60 + 5)).await;
+    pass(Duration::from_secs(4 * 60 + 5)).await;
     assert_eq!(harness.wakes(), 2);
     server.abort();
 }

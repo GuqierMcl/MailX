@@ -36,6 +36,7 @@ fn mailbox_request(email: &str) -> CreateAccountRequest {
             sender_name: None,
             use_provider_icon: true,
             sync_window: None,
+            sync_interval: None,
             email_address: email.into(),
             provider_id: None,
             connection: MailConnection::ImapSmtp {

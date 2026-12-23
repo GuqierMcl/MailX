@@ -1147,6 +1147,16 @@
     "summary": "AI summary",
     "aiTranslate": "AI translation"
   },
+  "syncInterval": "Check for new mail",
+  "syncIntervalDescription": "Controls how often accounts without real-time push (such as Outlook or Exchange) check for new mail and how quickly read states converge across devices. Push-capable IMAP accounts still wake immediately for new inbox mail. Choosing Manual turns off automatic polling and push.",
+  "syncIntervalOption": {
+    "seconds30": "Every 30 seconds",
+    "minute1": "Every 1 minute",
+    "minutes3": "Every 3 minutes",
+    "minutes5": "Every 5 minutes",
+    "minutes15": "Every 15 minutes",
+    "manual": "Manual only"
+  },
   "syncWindow": "Mail list sync range",
   "syncWindowDescription": "Controls how far back message headers appear in lists and search; bodies and attachments follow the offline download setting below. Recent and starred messages always stay in sync, and narrowing keeps already-synced older messages.",
   "syncWindowOption": {

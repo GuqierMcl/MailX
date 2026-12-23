@@ -415,6 +415,9 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     loadOlderFolder: (folderId: string) => call<AccountBackfillTask[]>('sync_load_older_folder', { folderId }),
     controlBackfill: (accountId: string, action: BackfillControlAction) =>
       call<AccountBackfillTask[]>('sync_control_backfill', { accountId, action }),
+    focusSyncFolder: (folderId: string | null) =>
+      call<boolean>('sync_focus_folder', { folderId }),
+    notifyNetworkOnline: () => call<void>('sync_network_online'),
     onBackfill: (listener: (tasks: AccountBackfillTask[]) => void) =>
       subscribe<AccountBackfillTask[]>(HOST_EVENTS.backfill, listener),
     onSyncState: (listener: (state: AccountSyncState) => void) =>

@@ -62,6 +62,7 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
                     unseen: 2,
                     uid_next: Some(4),
                     uid_validity: Some(21),
+                    highest_modseq: None,
                 }),
             }],
         )
@@ -75,6 +76,8 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
         service: Arc::downgrade(&service),
         states: Mutex::new(HashMap::new()),
         global_sync_window: Mutex::new(crate::settings::SyncWindow::Days30),
+        global_sync_interval: Mutex::new(crate::settings::SyncInterval::Minute1),
+        focused_folders: Mutex::new(HashMap::new()),
         offline_notifier: Mutex::new(None),
         writer_wakers: Mutex::new(HashMap::new()),
         events: Arc::new(move |event: &CoreEvent| match event {
@@ -1522,7 +1525,7 @@ async fn non_inbox_examine_rejection_keeps_account_synced_and_cools_down_until_r
     // sync_targets skips both cooled-down folders without issuing any IMAP
     // commands, emitting no extra diagnostics, and without bumping revisions.
     records.lock().unwrap().clear();
-    fixture.shared.begin_round(&fixture.token);
+    fixture.shared.begin_round_for(&fixture.token, None);
     let before = revision_total(&fixture.shared, &fixture.token);
     let mut round2 = authenticate_commands();
     let mut inbox_status = folder_commands("INBOX", 21, &[2]);
@@ -1563,7 +1566,7 @@ async fn non_inbox_examine_rejection_keeps_account_synced_and_cools_down_until_r
     // Round 3 (after LIST refresh or manual reconcile clears cooldown):
     // both folders are probed again and recover once the server allows EXAMINE.
     memory.clear_rejected_examine();
-    fixture.shared.begin_round(&fixture.token);
+    fixture.shared.begin_round_for(&fixture.token, None);
     let mut round3 = authenticate_commands();
     let mut inbox_status = folder_commands("INBOX", 21, &[2]);
     inbox_status.truncate(1);
@@ -2085,12 +2088,14 @@ async fn new_round_connection_and_credential_failures_do_not_keep_previous_idle_
         fixture.events.lock().unwrap().clear();
         // The sender stays alive for the whole test: without it the worker stops.
         let (_activity, activity) = tokio::sync::watch::channel(Activity::Active);
+        let (_config_rev_tx, config_rev) = tokio::sync::watch::channel(0u64);
         let worker = tokio::spawn(super::run(
             fixture.shared.clone(),
             fixture.token.clone(),
             Default::default(),
             activity,
             crate::sync::idle::IdleHealth::watch_closed(),
+            config_rev,
         ));
         let failed = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -2418,32 +2423,29 @@ async fn inbox_round(
 }
 
 #[tokio::test]
-async fn rounds_that_store_mail_keep_the_background_wait_short_and_quiet_ones_stretch_it() {
-    use super::super::cadence::{BACKGROUND_BASE, BACKGROUND_CAP};
+async fn quiet_background_rounds_keep_configured_interval_without_exponential_backoff() {
+    use crate::settings::SyncInterval;
     let fixture = fixture();
     let mut memory = FolderMemory::new();
-    let mut cadence = Cadence::default();
-    let background = |cadence: &Cadence| cadence.wait(Activity::Background);
+    let mut cadence = Cadence;
+    let background =
+        |cadence: &Cadence| cadence.wait_for(Activity::Background, SyncInterval::Minute1, false);
 
-    // The first round stores mail: something was found.
+    // The first round stores mail.
     let mut first: Script = commands(21, &[2, 3]).into_iter().skip(2).collect();
     add_headers(&mut first, &[(2, "Old"), (3, "Kept")]);
     inbox_round(&fixture, first, &mut memory, &mut cadence).await;
-    assert_eq!(background(&cadence), BACKGROUND_BASE);
+    assert_eq!(background(&cadence), Some(Duration::from_secs(60)));
 
-    // Same STATUS afterwards: only STATUS runs and nothing is stored. Enough of
-    // those in a row and the background wait grows, up to its cap.
-    let mut waits = Vec::new();
+    // Repeated quiet STATUS rounds keep the steady configured interval instead of
+    // stretching exponentially in the background.
     for _ in 0..6 {
         let quiet: Script = commands(21, &[2, 3]).into_iter().skip(2).take(1).collect();
         inbox_round(&fixture, quiet, &mut memory, &mut cadence).await;
-        waits.push(background(&cadence));
+        assert_eq!(background(&cadence), Some(Duration::from_secs(60)));
     }
-    assert_eq!(waits[0], BACKGROUND_BASE);
-    assert!(waits.windows(2).all(|pair| pair[0] <= pair[1]));
-    assert_eq!(*waits.last().unwrap(), BACKGROUND_CAP);
 
-    // A new message arrives: found something, so the wait starts over.
+    // A new message arrives: wait stays steady at the configured interval.
     let mut arrival: Script = commands(21, &[2, 3, 4]).into_iter().skip(2).collect();
     add_headers(&mut arrival, &[(4, "New")]);
     arrival.push((
@@ -2451,7 +2453,7 @@ async fn rounds_that_store_mail_keep_the_background_wait_short_and_quiet_ones_st
         "* 1 FETCH (UID 2 FLAGS ())\r\n* 2 FETCH (UID 3 FLAGS ())\r\n{tag} OK flags\r\n".into(),
     ));
     inbox_round(&fixture, arrival, &mut memory, &mut cadence).await;
-    assert_eq!(background(&cadence), BACKGROUND_BASE);
+    assert_eq!(background(&cadence), Some(Duration::from_secs(60)));
 }
 
 #[tokio::test]
@@ -2479,12 +2481,14 @@ async fn a_refresh_wakes_a_worker_waiting_out_its_backoff() {
     Arc::get_mut(&mut fixture.shared).unwrap().events = diagnostics.clone();
     let wake = std::sync::Arc::new(super::SyncWake::default());
     let (_activity, activity) = tokio::sync::watch::channel(Activity::Active);
+    let (_config_rev_tx, config_rev) = tokio::sync::watch::channel(0u64);
     let worker = tokio::spawn(super::run(
         fixture.shared.clone(),
         fixture.token.clone(),
         wake.clone(),
         activity,
         crate::sync::idle::IdleHealth::watch_closed(),
+        config_rev,
     ));
     let sequence =
         |fixture: &Fixture| fixture.shared.states.lock().unwrap()[&fixture.account_id].clone();
@@ -3522,6 +3526,8 @@ async fn ews_backfill_paginates_cursor_before_and_completes() {
         service: Arc::downgrade(&service),
         states: Mutex::new(HashMap::new()),
         global_sync_window: Mutex::new(crate::settings::SyncWindow::Days90),
+        global_sync_interval: Mutex::new(crate::settings::SyncInterval::Minute1),
+        focused_folders: Mutex::new(HashMap::new()),
         offline_notifier: Mutex::new(None),
         writer_wakers: Mutex::new(HashMap::new()),
         events,

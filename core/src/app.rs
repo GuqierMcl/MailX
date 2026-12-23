@@ -358,6 +358,8 @@ impl MailxCore {
         ));
         let initial_mail = initial_settings.mail;
         sync.set_global_sync_window(initial_mail.sync_window);
+        sync.set_global_sync_interval(initial_mail.sync_interval);
+        pop3.set_global_sync_interval(initial_mail.sync_interval);
         let mark_read_on_archive_or_delete = Arc::new(std::sync::atomic::AtomicBool::new(
             initial_mail.mark_read_on_archive_or_delete,
         ));
@@ -1391,6 +1393,11 @@ impl MailxCore {
             self.sync.wake_backfill(&account.id);
         }
         self.sync.emit_backfill_tasks();
+        if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
+            self.pop3.on_account_sync_interval_changed();
+        } else {
+            self.sync.on_account_sync_interval_changed(&account.id);
+        }
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::ACCOUNT,
@@ -2985,7 +2992,7 @@ impl MailxCore {
     pub fn accounts_refresh_sync(&self, account_id: &str) -> Result<(), AppError> {
         let account = self.accounts()?.get(account_id)?;
         if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
-            self.pop3.start(account_id);
+            self.pop3.refresh(account_id);
         } else {
             self.sync.refresh(account_id);
         }
@@ -2997,7 +3004,7 @@ impl MailxCore {
     pub fn refresh_sync_for_agent(&self, account_id: &str) -> Result<bool, AppError> {
         let account = self.accounts()?.get(account_id)?;
         if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
-            self.pop3.start(account_id);
+            self.pop3.refresh(account_id);
             return Ok(true);
         }
         Ok(self.sync.refresh_for_agent(account_id))
@@ -3006,6 +3013,36 @@ impl MailxCore {
     /// Current sync state of every account that has a worker.
     pub fn sync_states(&self) -> Vec<AccountSyncState> {
         self.sync.states()
+    }
+
+    /// Updates the global default mail check interval used by accounts without
+    /// a per-account override, toggling push watchers and waking workers.
+    pub fn set_sync_interval(&self, interval: crate::settings::SyncInterval) {
+        self.sync.set_global_sync_interval(interval);
+        self.pop3.set_global_sync_interval(interval);
+    }
+
+    /// Records the selectable remote folder currently open in the UI so fast
+    /// rounds include it alongside `INBOX`, and triggers a throttled fast check
+    /// for that folder. Passing `None` (or a local/unknown folder) clears focus.
+    pub fn focus_sync_folder(&self, folder_id: Option<&str>) -> Result<bool, AppError> {
+        let target = match folder_id {
+            Some(id) if !id.trim().is_empty() => {
+                let service = self.read_accounts()?;
+                service
+                    .selectable_remote_folder_account(id)?
+                    .map(|account_id| (account_id, id.to_owned()))
+            }
+            _ => None,
+        };
+        Ok(self.sync.set_focused_folder(target))
+    }
+
+    /// Signals that network connectivity has returned, waking non-stopped
+    /// workers out of transient backoff and reconnecting reconnecting watchers.
+    pub fn notify_network_online(&self) {
+        self.sync.notify_network_online();
+        self.pop3.notify_network_online();
     }
 
     /// Updates the global default sync window used by accounts without a

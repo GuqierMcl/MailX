@@ -24,10 +24,12 @@ use crate::imap::{self, IdleWake, ImapError, Session};
 /// folder lookup is needed (and the watcher needs no storage access).
 const INBOX: &str = "INBOX";
 
-/// Servers may drop connections idle for 30 minutes (RFC 2177); re-entering
-/// IDLE well inside that also refreshes NAT/proxy state. Measured by our own
-/// clock, because server keepalives do not mean the path is alive.
-const REIDLE_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Servers may drop connections idle for 30 minutes (RFC 2177), and many
+/// home routers and local proxies silently drop idle TCP mappings after
+/// 5 minutes (300 s). Re-entering IDLE every 4 minutes refreshes NAT/proxy
+/// state ahead of that boundary. Measured by our own clock, because server
+/// keepalives do not mean the path is alive.
+const REIDLE_INTERVAL: Duration = Duration::from_secs(4 * 60);
 /// A burst of pushes (a bulk delivery, a filter moving mail) becomes one wake.
 const DEBOUNCE: Duration = Duration::from_millis(1500);
 /// More change pushes than this per [`RATE_WINDOW`] means a misbehaving server

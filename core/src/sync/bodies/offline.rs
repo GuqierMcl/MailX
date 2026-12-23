@@ -2418,6 +2418,7 @@ mod tests {
                             unseen: 2,
                             uid_next: Some(3),
                             uid_validity: Some(7),
+                            highest_modseq: None,
                         }),
                     },
                     FolderRecord {
@@ -2433,6 +2434,7 @@ mod tests {
                             unseen: 0,
                             uid_next: Some(2),
                             uid_validity: Some(7),
+                            highest_modseq: None,
                         }),
                     },
                     FolderRecord {
@@ -2448,6 +2450,7 @@ mod tests {
                             unseen: 0,
                             uid_next: Some(2),
                             uid_validity: Some(7),
+                            highest_modseq: None,
                         }),
                     },
                 ],

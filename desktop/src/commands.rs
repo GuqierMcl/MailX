@@ -134,6 +134,8 @@ desktop_rpc_commands!(
     sync_backfill_tasks,
     sync_load_older_folder,
     sync_control_backfill,
+    sync_focus_folder,
+    sync_network_online,
     // contacts
     contacts_list,
     contacts_upsert,

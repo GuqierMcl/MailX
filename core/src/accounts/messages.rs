@@ -432,6 +432,21 @@ impl AccountService {
             .sync_folders_with_requested(account_id, source, requested_ids)
     }
 
+    pub(crate) fn selectable_remote_folder_account(
+        &self,
+        folder_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        self.storage.selectable_remote_folder_account(folder_id)
+    }
+
+    pub(crate) fn inbox_folder_ids(
+        &self,
+        account_id: &str,
+        source: &str,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        self.storage.inbox_folder_ids(account_id, source)
+    }
+
     pub(crate) fn on_demand_mirror_folder_account(
         &self,
         folder_id: &str,

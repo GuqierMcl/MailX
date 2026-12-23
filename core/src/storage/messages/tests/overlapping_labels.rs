@@ -42,6 +42,7 @@ fn folder_with_attrs(
             unseen,
             uid_next: Some(1),
             uid_validity: Some(10),
+            highest_modseq: None,
         }),
     }
 }

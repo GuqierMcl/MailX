@@ -1139,6 +1139,16 @@
     "summary": "AI 摘要",
     "aiTranslate": "AI 翻译"
   },
+  "syncInterval": "检查新邮件频率",
+  "syncIntervalDescription": "控制未启用实时推送的邮箱（如 Outlook / Exchange）以及跨设备已读状态对账的检查间隔；支持推送的 IMAP 邮箱仍会在收件箱有新邮件时即时通知。设为“仅手动”后不再自动轮询或常驻推送。",
+  "syncIntervalOption": {
+    "seconds30": "每 30 秒",
+    "minute1": "每 1 分钟",
+    "minutes3": "每 3 分钟",
+    "minutes5": "每 5 分钟",
+    "minutes15": "每 15 分钟",
+    "manual": "仅手动"
+  },
   "syncWindow": "邮件列表同步范围",
   "syncWindowDescription": "控制多久内的邮件信头出现在列表与搜索中；正文和附件按下方“提前下载离线邮件”下载。新邮件与星标邮件始终自动同步，调小范围时会保留本机已同步的旧邮件。",
   "syncWindowOption": {
