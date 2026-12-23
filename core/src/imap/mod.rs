@@ -235,6 +235,14 @@ pub(crate) struct Session {
     /// Capability atoms the server announced after login, upper-cased.
     capabilities: Vec<String>,
     compatibility: &'static dyn ProviderCompatibility,
+    /// True when the endpoint declares `!supports_compound_uid_sets()` or has
+    /// been observed to silently ignore comma-separated UID sets / emit invalid
+    /// negative EXPUNGE sequence numbers.
+    compound_uid_sets_broken: bool,
+    /// Mailbox and `UIDVALIDITY` currently opened via `SELECT` in read-write
+    /// mode, so recovery after an invalid `* -<n> EXPUNGE` can refresh server
+    /// sequence state without crossing a mailbox generation boundary.
+    selected_mailbox: Option<(String, u32)>,
     diagnostics: Option<(DiagnosticSink, DiagnosticContext)>,
     /// Verb of the last command the server completed with NO/BAD, so a failure
     /// can be attributed without forwarding any server text.
@@ -382,9 +390,11 @@ pub(crate) async fn open_session(
         let result = async {
             let (client, gate) = connect_client(route, &login, &guard).await?;
             let result = authenticate(client, &login).await;
-            // Header synchronization has its own command collectors. Keep this
-            // receive gate only for greeting/login, whose library parser drops BYE.
-            gate.disable();
+            // Header synchronization has its own command collectors; keep the
+            // stream in chunked, literal-aware normalize-only mode for the rest
+            // of the session so `* -<n> EXPUNGE` is normalized continuously
+            // without toggling a frame gate beneath async-imap's buffer.
+            gate.normalize_only();
             result
         }
         .await;
@@ -631,7 +641,7 @@ pub(crate) async fn test_session(
     let guard = body::ReceiveGuard::default();
     let (stream, gate) = guard.wrap(stream);
     let result = async { authenticate(greet(stream).await?, login).await }.await;
-    gate.disable();
+    gate.normalize_only();
     guard.check(result)
 }
 
@@ -797,6 +807,7 @@ async fn authenticate(
         }
     })?;
 
+    let compatibility = crate::providers::for_imap_host(&login.host);
     let mut session = Session {
         inner,
         body_guard: None,
@@ -805,7 +816,9 @@ async fn authenticate(
         completion: None,
         copy_uid: None,
         capabilities: Vec::new(),
-        compatibility: crate::providers::for_imap_host(&login.host),
+        compatibility,
+        compound_uid_sets_broken: !compatibility.supports_compound_uid_sets(),
+        selected_mailbox: None,
         diagnostics: None,
         last_rejected_command: None,
         last_failed_command: None,
@@ -840,7 +853,10 @@ async fn authenticate(
             .checked_command::<()>(&command, |_, _| Ok(None))
             .await
         {
-            Ok(_) | Err(ImapError::Rejected) => {}
+            Ok(_) | Err(ImapError::Rejected) => {
+                session.last_rejected_command = None;
+                session.last_failed_command = None;
+            }
             Err(error) => return Err(error),
         }
     }
@@ -875,6 +891,49 @@ impl Session {
             .any(|known| known.eq_ignore_ascii_case(capability))
     }
 
+    async fn uid_move_set(
+        &mut self,
+        set: &str,
+        quoted_target: &str,
+    ) -> Result<(usize, bool, Option<CopyUid>), ImapError> {
+        let command = format!("UID MOVE {set} {quoted_target}");
+        let mut expunged = 0usize;
+        let mut saw_invalid = false;
+        self.checked_command::<()>(&command, |response, _| {
+            if let Response::Expunge(seq) = response {
+                if *seq == 0 {
+                    saw_invalid = true;
+                } else {
+                    expunged += 1;
+                }
+            }
+            Ok(None)
+        })
+        .await?;
+        Ok((expunged, saw_invalid, self.copy_uid.take()))
+    }
+
+    async fn uid_move_each_uid(
+        &mut self,
+        uids: &[u32],
+        quoted_target: &str,
+    ) -> Result<Vec<Option<CopyUid>>, ImapError> {
+        let mut results = Vec::with_capacity(uids.len());
+        let mut reselected = false;
+        for &uid in uids {
+            let set = uid.to_string();
+            let (_expunged, saw_invalid, copy) = self.uid_move_set(&set, quoted_target).await?;
+            if saw_invalid && !reselected && self.reselect_writable_verified().await? {
+                reselected = true;
+                let (_, _, retry_copy) = self.uid_move_set(&set, quoted_target).await?;
+                results.push(retry_copy.or(copy));
+            } else {
+                results.push(copy);
+            }
+        }
+        Ok(results)
+    }
+
     /// Moves messages of the selected folder into `target` (RFC 6851). Only
     /// call this when the server announced `MOVE`. Returns where the messages
     /// went when the server says so (`COPYUID`, sent with `UIDPLUS`).
@@ -883,14 +942,68 @@ impl Session {
         uids: &[u32],
         target: &str,
     ) -> Result<Option<CopyUid>, ImapError> {
-        let command = format!(
-            "UID MOVE {} {}",
-            nonempty_uid_set(uids)?,
-            quoted_mailbox(target)?
-        );
-        self.checked_command::<()>(&command, |_, _| Ok(None))
+        let runs = contiguous_uid_runs(uids)?;
+        let quoted_target = quoted_mailbox(target)?;
+        if self.compound_uid_sets_broken {
+            let mut results = Vec::with_capacity(runs.len());
+            for run in &runs {
+                let (expunged, saw_invalid, copy) =
+                    self.uid_move_set(&uid_set(run), &quoted_target).await?;
+                let partial_run = run.len() > 1
+                    && ((expunged > 0 && expunged < run.len())
+                        || copy.as_ref().is_some_and(|c| c.pairs.len() < run.len()));
+                results.push(copy);
+                if (saw_invalid || partial_run)
+                    && let Some(remaining) = self.search_existing_uids_quiet(run).await?
+                    && !remaining.is_empty()
+                {
+                    results.extend(self.uid_move_each_uid(&remaining, &quoted_target).await?);
+                }
+            }
+            return Ok(merge_copy_uids(results));
+        }
+        let unique_total: usize = runs.iter().map(Vec::len).sum();
+        let (expunged, saw_invalid, first_copy) = self
+            .uid_move_set(&nonempty_uid_set(uids)?, &quoted_target)
             .await?;
-        Ok(self.copy_uid.take())
+        let all_confirmed = !saw_invalid
+            && (expunged >= unique_total
+                || first_copy
+                    .as_ref()
+                    .is_some_and(|copy| copy.pairs.len() >= unique_total));
+        let partial_single_range = runs.len() == 1
+            && unique_total > 1
+            && ((expunged > 0 && expunged < unique_total)
+                || first_copy
+                    .as_ref()
+                    .is_some_and(|copy| copy.pairs.len() < unique_total));
+        if ((runs.len() > 1 && !all_confirmed) || saw_invalid || partial_single_range)
+            && let Some(remaining) = self.search_existing_uids_quiet(uids).await?
+            && !remaining.is_empty()
+        {
+            self.compound_uid_sets_broken = true;
+            let mut results = vec![first_copy];
+            if runs.len() == 1 || saw_invalid {
+                results.extend(self.uid_move_each_uid(&remaining, &quoted_target).await?);
+            } else {
+                for run in contiguous_uid_runs(&remaining)? {
+                    let (run_expunged, run_invalid, run_copy) =
+                        self.uid_move_set(&uid_set(&run), &quoted_target).await?;
+                    let run_partial = run.len() > 1
+                        && ((run_expunged > 0 && run_expunged < run.len())
+                            || run_copy.as_ref().is_some_and(|c| c.pairs.len() < run.len()));
+                    results.push(run_copy);
+                    if (run_invalid || run_partial)
+                        && let Some(still) = self.search_existing_uids_quiet(&run).await?
+                        && !still.is_empty()
+                    {
+                        results.extend(self.uid_move_each_uid(&still, &quoted_target).await?);
+                    }
+                }
+            }
+            return Ok(merge_copy_uids(results));
+        }
+        Ok(first_copy)
     }
 
     /// Copies messages of the selected folder into `target`; like
@@ -900,14 +1013,54 @@ impl Session {
         uids: &[u32],
         target: &str,
     ) -> Result<Option<CopyUid>, ImapError> {
-        let command = format!(
-            "UID COPY {} {}",
-            nonempty_uid_set(uids)?,
-            quoted_mailbox(target)?
-        );
+        let runs = contiguous_uid_runs(uids)?;
+        let quoted_target = quoted_mailbox(target)?;
+        if self.compound_uid_sets_broken && runs.len() > 1 {
+            let mut results = Vec::with_capacity(runs.len());
+            for run in &runs {
+                let command = format!("UID COPY {} {quoted_target}", uid_set(run));
+                self.checked_command::<()>(&command, |_, _| Ok(None))
+                    .await?;
+                results.push(self.copy_uid.take());
+            }
+            return Ok(merge_copy_uids(results));
+        }
+        let unique_total: usize = runs.iter().map(Vec::len).sum();
+        let command = format!("UID COPY {} {quoted_target}", nonempty_uid_set(uids)?);
         self.checked_command::<()>(&command, |_, _| Ok(None))
             .await?;
-        Ok(self.copy_uid.take())
+        let first_copy = self.copy_uid.take();
+        if runs.len() > 1
+            && let Some(ref copy) = first_copy
+            && copy.pairs.len() < unique_total
+        {
+            let copied: HashSet<u32> = copy.pairs.iter().map(|(src, _)| *src).collect();
+            let missing: Vec<u32> = runs
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|uid| !copied.contains(uid))
+                .collect();
+            if !missing.is_empty() {
+                let mut results = vec![first_copy];
+                let mut retried_any = false;
+                for run in contiguous_uid_runs(&missing)? {
+                    let run_cmd = format!("UID COPY {} {quoted_target}", uid_set(&run));
+                    self.checked_command::<()>(&run_cmd, |_, _| Ok(None))
+                        .await?;
+                    let run_copy = self.copy_uid.take();
+                    if run_copy.as_ref().is_some_and(|c| !c.pairs.is_empty()) {
+                        retried_any = true;
+                    }
+                    results.push(run_copy);
+                }
+                if retried_any {
+                    self.compound_uid_sets_broken = true;
+                }
+                return Ok(merge_copy_uids(results));
+            }
+        }
+        Ok(first_copy)
     }
 
     /// UIDs from `from` upwards in the examined folder whose `Message-ID`
@@ -938,25 +1091,155 @@ impl Session {
         Ok(Some(uids.into_iter().filter(|uid| *uid >= from).collect()))
     }
 
-    /// Marks messages of the selected folder `\Deleted`. They stay until an
-    /// expunge, so pair this with [`Session::uid_expunge`].
-    pub(crate) async fn mark_deleted(&mut self, uids: &[u32]) -> Result<(), ImapError> {
-        let command = format!(
-            "UID STORE {} +FLAGS.SILENT (\\Deleted)",
-            nonempty_uid_set(uids)?
-        );
+    async fn mark_deleted_set(&mut self, set: &str) -> Result<(), ImapError> {
+        let command = format!("UID STORE {set} +FLAGS.SILENT (\\Deleted)");
         self.checked_command::<()>(&command, |_, _| Ok(None))
             .await?;
         Ok(())
+    }
+
+    async fn uid_expunge_set(&mut self, set: &str) -> Result<(usize, bool), ImapError> {
+        let command = format!("UID EXPUNGE {set}");
+        let mut valid = 0usize;
+        let mut saw_invalid = false;
+        self.checked_command::<()>(&command, |response, _| {
+            if let Response::Expunge(seq) = response {
+                if *seq == 0 {
+                    saw_invalid = true;
+                } else {
+                    valid += 1;
+                }
+            }
+            Ok(None)
+        })
+        .await?;
+        Ok((valid, saw_invalid))
+    }
+
+    async fn reselect_writable_verified(&mut self) -> Result<bool, ImapError> {
+        let Some((mailbox, expected_uid_validity)) = self.selected_mailbox.clone() else {
+            return Ok(false);
+        };
+        let reopened = self.select(&mailbox).await?;
+        if reopened.read_only || reopened.uid_validity != expected_uid_validity {
+            self.selected_mailbox = None;
+            return Err(ImapError::Mailbox(
+                "mailbox generation or mode changed during recovery".into(),
+            ));
+        }
+        Ok(true)
+    }
+
+    async fn purge_each_uid(&mut self, uids: &[u32]) -> Result<(), ImapError> {
+        let mut reselected = false;
+        for &uid in uids {
+            let set = uid.to_string();
+            self.mark_deleted_set(&set).await?;
+            let (_valid, saw_invalid) = self.uid_expunge_set(&set).await?;
+            if saw_invalid && !reselected && self.reselect_writable_verified().await? {
+                reselected = true;
+                self.mark_deleted_set(&set).await?;
+                let _ = self.uid_expunge_set(&set).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn search_existing_uids_quiet(
+        &mut self,
+        uids: &[u32],
+    ) -> Result<Option<Vec<u32>>, ImapError> {
+        let mut found = Vec::new();
+        for run in contiguous_uid_runs(uids)? {
+            let query = format!("UID SEARCH UID {}", uid_set(&run));
+            match self
+                .checked_command(&query, |response, _| {
+                    Ok(match response {
+                        Response::MailboxData(MailboxDatum::Search(matches)) => {
+                            Some(matches.clone())
+                        }
+                        _ => None,
+                    })
+                })
+                .await
+            {
+                Ok(batches) => {
+                    found.extend(
+                        batches
+                            .into_iter()
+                            .flatten()
+                            .filter(|uid| *uid != 0 && run.contains(uid)),
+                    );
+                }
+                Err(error) if error.session_usable() => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        Ok(Some(found))
+    }
+
+    /// Marks messages of the selected folder `\Deleted`. They stay until an
+    /// expunge, so pair this with [`Session::uid_expunge`].
+    pub(crate) async fn mark_deleted(&mut self, uids: &[u32]) -> Result<(), ImapError> {
+        let runs = contiguous_uid_runs(uids)?;
+        if self.compound_uid_sets_broken && runs.len() > 1 {
+            for run in &runs {
+                self.mark_deleted_set(&uid_set(run)).await?;
+            }
+            return Ok(());
+        }
+        self.mark_deleted_set(&nonempty_uid_set(uids)?).await
     }
 
     /// Expunges exactly these UIDs (RFC 4315). A plain EXPUNGE would also
     /// remove anything another client marked `\Deleted`, so only call this
     /// when the server announced `UIDPLUS`.
     pub(crate) async fn uid_expunge(&mut self, uids: &[u32]) -> Result<(), ImapError> {
-        let command = format!("UID EXPUNGE {}", nonempty_uid_set(uids)?);
-        self.checked_command::<()>(&command, |_, _| Ok(None))
-            .await?;
+        let runs = contiguous_uid_runs(uids)?;
+        if self.compound_uid_sets_broken {
+            for run in &runs {
+                let (valid, saw_invalid) = self.uid_expunge_set(&uid_set(run)).await?;
+                if (saw_invalid || (run.len() > 1 && valid < run.len()))
+                    && let Some(remaining) = self.search_existing_uids_quiet(run).await?
+                    && !remaining.is_empty()
+                {
+                    self.purge_each_uid(&remaining).await?;
+                }
+            }
+            return Ok(());
+        }
+        let unique_total: usize = runs.iter().map(Vec::len).sum();
+        let (valid, saw_invalid) = self.uid_expunge_set(&nonempty_uid_set(uids)?).await?;
+        if saw_invalid {
+            self.compound_uid_sets_broken = true;
+            let all_sorted: Vec<u32> = runs.into_iter().flatten().collect();
+            if all_sorted.len() > 1 {
+                self.purge_each_uid(&all_sorted).await?;
+            }
+            return Ok(());
+        }
+        let partial_single_range =
+            runs.len() == 1 && unique_total > 1 && valid > 0 && valid < unique_total;
+        if ((runs.len() > 1 && valid < unique_total) || partial_single_range)
+            && let Some(remaining) = self.search_existing_uids_quiet(uids).await?
+            && !remaining.is_empty()
+        {
+            self.compound_uid_sets_broken = true;
+            if partial_single_range {
+                self.purge_each_uid(&remaining).await?;
+            } else {
+                for run in contiguous_uid_runs(&remaining)? {
+                    let set = uid_set(&run);
+                    self.mark_deleted_set(&set).await?;
+                    let (run_valid, run_invalid) = self.uid_expunge_set(&set).await?;
+                    if run.len() > 1 && (run_invalid || (run_valid > 0 && run_valid < run.len())) {
+                        self.purge_each_uid(&run).await?;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1039,6 +1322,8 @@ impl Session {
         if let Ok(quoted) = quoted_mailbox(name) {
             let command = format!("SUBSCRIBE {quoted}");
             let _ = self.checked_command::<()>(&command, |_, _| Ok(None)).await;
+            self.last_rejected_command = None;
+            self.last_failed_command = None;
         }
     }
 
@@ -1047,6 +1332,8 @@ impl Session {
         if let Ok(quoted) = quoted_mailbox(name) {
             let command = format!("UNSUBSCRIBE {quoted}");
             let _ = self.checked_command::<()>(&command, |_, _| Ok(None)).await;
+            self.last_rejected_command = None;
+            self.last_failed_command = None;
         }
     }
 
@@ -1054,6 +1341,7 @@ impl Session {
     /// (which silently expunges `\Deleted` messages). Uses `UNSELECT` (RFC 3691)
     /// when advertised, otherwise switches to read-only `EXAMINE "INBOX"`.
     pub(crate) async fn deselect_mailbox(&mut self) -> Result<(), ImapError> {
+        self.selected_mailbox = None;
         if self.supports("UNSELECT") {
             match self
                 .checked_command::<()>("UNSELECT", |_, _| Ok(None))
@@ -1214,6 +1502,7 @@ impl Session {
     }
 
     pub(crate) async fn examine(&mut self, name: &str) -> Result<MailboxInfo, ImapError> {
+        self.selected_mailbox = None;
         if let Some(guard) = &self.body_guard {
             guard.reset_budget();
             self.body_poisoned = true;
@@ -1257,6 +1546,7 @@ impl Session {
     /// Opens a folder for writing. Only the flag write-back uses this, on its own
     /// connection: the header sync stays on read-only `EXAMINE`.
     pub(crate) async fn select(&mut self, name: &str) -> Result<WritableMailbox, ImapError> {
+        self.selected_mailbox = None;
         let command = format!("SELECT {}", quoted_mailbox(name)?);
         let mut mailbox = WritableMailbox {
             uid_validity: 0,
@@ -1286,6 +1576,8 @@ impl Session {
         .await?;
         // The server states the mode in the tagged OK, not in an untagged line.
         mailbox.read_only |= self.completion == Some(ResponseCodeKind::ReadOnly);
+        self.selected_mailbox =
+            (!mailbox.read_only).then(|| (name.to_owned(), mailbox.uid_validity));
         // A zero or missing UIDVALIDITY is generation 0, as in `examine`.
         Ok(mailbox)
     }
@@ -1354,10 +1646,50 @@ impl Session {
         flag: &str,
         set: bool,
     ) -> Result<HashSet<u32>, ImapError> {
-        let set_str = nonempty_uid_set(uids)?;
         if !matches!(flag, "\\Seen" | "\\Flagged" | "\\Answered" | "$Forwarded") {
             return Err(ImapError::Protocol("unsupported flag".into()));
         }
+        let runs = contiguous_uid_runs(uids)?;
+        if self.compound_uid_sets_broken && runs.len() > 1 {
+            let mut confirmed = HashSet::new();
+            for run in &runs {
+                let (run_confirmed, _) = self.store_flags_set(run, flag, set).await?;
+                confirmed.extend(run_confirmed);
+            }
+            return Ok(confirmed);
+        }
+        let (mut confirmed, seen_uids) = self.store_flags_set(uids, flag, set).await?;
+        let unique_total: usize = runs.iter().map(Vec::len).sum();
+        if !self.compound_uid_sets_broken && runs.len() > 1 && confirmed.len() < unique_total {
+            let missing: Vec<u32> = runs
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|uid| !confirmed.contains(uid))
+                .collect();
+            if !missing.is_empty() {
+                let mut retried_any = false;
+                for run in contiguous_uid_runs(&missing)? {
+                    let (run_confirmed, run_seen) = self.store_flags_set(&run, flag, set).await?;
+                    retried_any |= !run_confirmed.is_empty()
+                        || (seen_uids.len() < unique_total && !run_seen.is_empty());
+                    confirmed.extend(run_confirmed);
+                }
+                if retried_any {
+                    self.compound_uid_sets_broken = true;
+                }
+            }
+        }
+        Ok(confirmed)
+    }
+
+    async fn store_flags_set(
+        &mut self,
+        uids: &[u32],
+        flag: &str,
+        set: bool,
+    ) -> Result<(HashSet<u32>, HashSet<u32>), ImapError> {
+        let set_str = nonempty_uid_set(uids)?;
         let command = format!(
             "UID STORE {set_str} {}FLAGS ({flag})",
             if set { "+" } else { "-" }
@@ -1385,6 +1717,7 @@ impl Session {
                 .await?;
             by_uid.extend(fetched);
         }
+        let seen_uids: HashSet<u32> = by_uid.keys().copied().collect();
         let confirmed = uids
             .iter()
             .copied()
@@ -1394,7 +1727,7 @@ impl Session {
                 })
             })
             .collect();
-        Ok(confirmed)
+        Ok((confirmed, seen_uids))
     }
 
     pub(crate) async fn search_since(
@@ -1458,6 +1791,25 @@ impl Session {
         requested: &[u32],
         uid_validity: u32,
     ) -> Result<Vec<u32>, ImapError> {
+        let runs = contiguous_uid_runs(requested)?;
+        if self.compound_uid_sets_broken && runs.len() > 1 {
+            let mut found = Vec::new();
+            for run in &runs {
+                let query = format!("UID SEARCH UID {}", uid_set(run));
+                let mut mailbox = MailboxInfo {
+                    uid_validity,
+                    uid_next: None,
+                    exists: None,
+                };
+                found.extend(
+                    self.search(&query, Some(&mut mailbox), Some(run), ImapSearchKind::Uids)
+                        .await?,
+                );
+            }
+            found.sort_unstable();
+            found.dedup();
+            return Ok(found);
+        }
         let query = format!("UID SEARCH UID {}", nonempty_uid_set(requested)?);
         let mut mailbox = MailboxInfo {
             uid_validity,
@@ -1599,6 +1951,45 @@ impl Session {
         if uids.len() > 200 {
             return Err(ImapError::Protocol("header batch exceeds 200 UIDs".into()));
         }
+        let runs = contiguous_uid_runs(uids)?;
+        let mut headers = if self.compound_uid_sets_broken && runs.len() > 1 {
+            let mut out = Vec::new();
+            for run in &runs {
+                out.extend(self.fetch_headers_set(run).await?);
+            }
+            out
+        } else {
+            self.fetch_headers_set(uids).await?
+        };
+        let unique_total: usize = runs.iter().map(Vec::len).sum();
+        if !self.compound_uid_sets_broken && runs.len() > 1 && headers.len() < unique_total {
+            let got: HashSet<u32> = headers.iter().map(|header| header.uid).collect();
+            let missing: Vec<u32> = runs
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|uid| !got.contains(uid))
+                .collect();
+            if !missing.is_empty()
+                && let Some(present) = self.search_existing_uids_quiet(&missing).await?
+                && !present.is_empty()
+            {
+                self.compound_uid_sets_broken = true;
+                for run in contiguous_uid_runs(&present)? {
+                    headers.extend(self.fetch_headers_set(&run).await?);
+                }
+            }
+        }
+        // Reconciliation must never choose between conflicting identities for
+        // one UID. Reject the complete batch before any caller can persist it.
+        let mut seen = HashSet::with_capacity(headers.len());
+        if headers.iter().any(|header| !seen.insert(header.uid)) {
+            return Err(ImapError::Protocol("header response repeated a UID".into()));
+        }
+        Ok(headers)
+    }
+
+    async fn fetch_headers_set(&mut self, uids: &[u32]) -> Result<Vec<RemoteHeader>, ImapError> {
         // BODYSTRUCTURE is deliberately not requested: some servers (2925) write
         // Content-Disposition types as bare atoms, which the response parser
         // rejects, and one such message would fail every retry of its batch.
@@ -1614,60 +2005,52 @@ impl Session {
             "UID FETCH {} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({fields})])",
             uid_set(uids)
         );
-        let headers = self
-            .checked_command(&query, |response, _| {
-                let Response::Fetch(_, attributes) = response else {
-                    return Ok(None);
-                };
-                if flags_notification(attributes) {
-                    // Even a requested UID can receive an unsolicited flags-only
-                    // update. The driver verifies that all requested headers arrive.
-                    return Ok(None);
-                }
-                let Some((uid, flags)) = fetch_identity(attributes, uids)? else {
-                    return Ok(None);
-                };
-                let mut result = RemoteHeader {
-                    uid,
-                    flags,
-                    internal_date: None,
-                    size: None,
-                    header: Vec::new(),
-                };
-                let mut found_header = false;
-                for attribute in attributes {
-                    match attribute {
-                        AttributeValue::InternalDate(value) => {
-                            result.internal_date =
-                                DateTime::parse_from_str(value, "%d-%b-%Y %H:%M:%S %z").ok();
-                        }
-                        AttributeValue::Rfc822Size(value) => result.size = Some(*value),
-                        AttributeValue::BodySection {
-                            section: Some(SectionPath::Full(MessageSection::Header)),
-                            data: Some(value),
-                            ..
-                        } => {
-                            result.header = value.to_vec();
-                            found_header = true;
-                        }
-                        _ => {}
+        self.checked_command(&query, |response, _| {
+            let Response::Fetch(_, attributes) = response else {
+                return Ok(None);
+            };
+            if flags_notification(attributes) {
+                // Even a requested UID can receive an unsolicited flags-only
+                // update. The driver verifies that all requested headers arrive.
+                return Ok(None);
+            }
+            let Some((uid, flags)) = fetch_identity(attributes, uids)? else {
+                return Ok(None);
+            };
+            let mut result = RemoteHeader {
+                uid,
+                flags,
+                internal_date: None,
+                size: None,
+                header: Vec::new(),
+            };
+            let mut found_header = false;
+            for attribute in attributes {
+                match attribute {
+                    AttributeValue::InternalDate(value) => {
+                        result.internal_date =
+                            DateTime::parse_from_str(value, "%d-%b-%Y %H:%M:%S %z").ok();
                     }
+                    AttributeValue::Rfc822Size(value) => result.size = Some(*value),
+                    AttributeValue::BodySection {
+                        section: Some(SectionPath::Full(MessageSection::Header)),
+                        data: Some(value),
+                        ..
+                    } => {
+                        result.header = value.to_vec();
+                        found_header = true;
+                    }
+                    _ => {}
                 }
-                if !found_header {
-                    return Err(ImapError::Protocol(
-                        "header response did not contain header data".into(),
-                    ));
-                }
-                Ok(Some(result))
-            })
-            .await?;
-        // Reconciliation must never choose between conflicting identities for
-        // one UID. Reject the complete batch before any caller can persist it.
-        let mut seen = HashSet::with_capacity(headers.len());
-        if headers.iter().any(|header| !seen.insert(header.uid)) {
-            return Err(ImapError::Protocol("header response repeated a UID".into()));
-        }
-        Ok(headers)
+            }
+            if !found_header {
+                return Err(ImapError::Protocol(
+                    "header response did not contain header data".into(),
+                ));
+            }
+            Ok(Some(result))
+        })
+        .await
     }
 
     pub(crate) async fn fetch_flags(
@@ -1686,21 +2069,75 @@ impl Session {
             .await
     }
 
+    async fn fetch_flags_set(
+        &mut self,
+        subset: &[u32],
+    ) -> Result<Vec<(u32, Vec<String>)>, ImapError> {
+        let query = format!("UID FETCH {} (UID FLAGS)", uid_set(subset));
+        self.checked_command(&query, |response, _| match response {
+            Response::Fetch(_, attributes) => fetch_identity(attributes, subset),
+            _ => Ok(None),
+        })
+        .await
+    }
+
+    async fn fetch_flags_runs(
+        &mut self,
+        runs: &[Vec<u32>],
+    ) -> Result<Vec<(u32, Vec<String>)>, ImapError> {
+        let mut out = Vec::new();
+        for run in runs {
+            out.extend(self.fetch_flags_set(run).await?);
+        }
+        Ok(out)
+    }
+
     async fn fetch_flags_with_phase(
         &mut self,
         uids: &[u32],
         phase: ImapFlagsPhase,
     ) -> Result<Vec<(u32, Vec<String>)>, ImapError> {
         validate_uids(uids)?;
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut flags = Vec::new();
         for chunk in uids.chunks(500) {
-            let query = format!("UID FETCH {} (UID FLAGS)", uid_set(chunk));
-            let fetched = self
-                .checked_command(&query, |response, _| match response {
-                    Response::Fetch(_, attributes) => fetch_identity(attributes, chunk),
-                    _ => Ok(None),
-                })
-                .await;
+            let runs = contiguous_uid_runs(chunk)?;
+            let mut fetched = if self.compound_uid_sets_broken && runs.len() > 1 {
+                self.fetch_flags_runs(&runs).await
+            } else {
+                self.fetch_flags_set(chunk).await
+            };
+            let unique_total: usize = runs.iter().map(Vec::len).sum();
+            if phase == ImapFlagsPhase::Retry
+                && !self.compound_uid_sets_broken
+                && runs.len() > 1
+                && let Ok(rows) = &fetched
+            {
+                let got: HashSet<u32> = rows.iter().map(|(uid, _)| *uid).collect();
+                if got.len() < unique_total {
+                    let missing: Vec<u32> = runs
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .filter(|uid| !got.contains(uid))
+                        .collect();
+                    if !missing.is_empty() {
+                        let missing_runs = contiguous_uid_runs(&missing)?;
+                        match self.fetch_flags_runs(&missing_runs).await {
+                            Ok(retried) if !retried.is_empty() => {
+                                self.compound_uid_sets_broken = true;
+                                if let Ok(existing) = &mut fetched {
+                                    existing.extend(retried);
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(error) => fetched = Err(error),
+                        }
+                    }
+                }
+            }
             if let Some((sink, context)) = &self.diagnostics {
                 let (outcome, returned) = match &fetched {
                     Ok(flags) => {
@@ -1709,7 +2146,7 @@ impl Session {
                             .map(|(uid, _)| uid)
                             .collect::<HashSet<_>>()
                             .len();
-                        let outcome = if returned == chunk.len() {
+                        let outcome = if returned == unique_total {
                             ImapDiagnosticOutcome::Complete
                         } else {
                             ImapDiagnosticOutcome::Incomplete
@@ -1723,7 +2160,7 @@ impl Session {
                         context: *context,
                         phase,
                         outcome,
-                        requested: chunk.len(),
+                        requested: unique_total,
                         returned,
                     });
                 }
@@ -1801,10 +2238,10 @@ impl Session {
                                 "command returned invalid mailbox data".into(),
                             )),
                             Status::Ok => {
-                                // A clean completion ends any earlier rejection:
-                                // only a command rejected since the last success
-                                // can be attributed to this failure.
+                                // A clean completion ends any earlier rejection
+                                // or failure attribution.
                                 self.last_rejected_command = None;
+                                self.last_failed_command = None;
                                 Ok(results)
                             }
                             Status::No | Status::Bad => {
@@ -2007,6 +2444,50 @@ fn validate_uids(uids: &[u32]) -> Result<(), ImapError> {
     } else {
         Ok(())
     }
+}
+
+fn merge_copy_uids(results: Vec<Option<CopyUid>>) -> Option<CopyUid> {
+    let mut uid_validity: Option<u32> = None;
+    let mut pairs = Vec::new();
+    for item in results.into_iter().flatten() {
+        if item.pairs.is_empty() {
+            continue;
+        }
+        match uid_validity {
+            None => uid_validity = Some(item.uid_validity),
+            Some(existing) if existing != item.uid_validity => return None,
+            Some(_) => {}
+        }
+        pairs.extend(item.pairs);
+    }
+    uid_validity.map(|uid_validity| CopyUid {
+        uid_validity,
+        pairs,
+    })
+}
+
+/// Sorts, deduplicates, validates nonzero UIDs, and groups them into maximal
+/// gap-free contiguous runs (`prev + 1 == next`). Each run formats via
+/// [`uid_set`] without commas or internal gaps.
+pub(crate) fn contiguous_uid_runs(uids: &[u32]) -> Result<Vec<Vec<u32>>, ImapError> {
+    validate_uids(uids)?;
+    if uids.is_empty() {
+        return Err(ImapError::Protocol("no UIDs given".into()));
+    }
+    let mut sorted = uids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs: Vec<Vec<u32>> = Vec::new();
+    for uid in sorted {
+        if let Some(last_run) = runs.last_mut()
+            && last_run.last().and_then(|prev| prev.checked_add(1)) == Some(uid)
+        {
+            last_run.push(uid);
+        } else {
+            runs.push(vec![uid]);
+        }
+    }
+    Ok(runs)
 }
 
 fn nonempty_uid_set(uids: &[u32]) -> Result<String, ImapError> {
@@ -4059,5 +4540,775 @@ mod tests {
                 .join(",");
             assert!(joined.len() <= 800, "len was {}", joined.len());
         }
+    }
+
+    #[test]
+    fn contiguous_uid_runs_groups_sorted_unique_nonzero_uids() {
+        assert!(matches!(
+            contiguous_uid_runs(&[]),
+            Err(ImapError::Protocol(_))
+        ));
+        assert!(matches!(
+            contiguous_uid_runs(&[1, 0, 2]),
+            Err(ImapError::Protocol(_))
+        ));
+        assert_eq!(contiguous_uid_runs(&[9]).unwrap(), vec![vec![9]]);
+        assert_eq!(
+            contiguous_uid_runs(&[12, 1, 2, 4, 3, 7, 9, 10, 2]).unwrap(),
+            vec![vec![1, 2, 3, 4], vec![7], vec![9, 10], vec![12]]
+        );
+    }
+
+    #[tokio::test]
+    async fn uid_expunge_tolerates_negative_sequence_numbers_and_recovers_per_uid() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Trash\"".into(),
+                "* 3 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID EXPUNGE 7:9".into(),
+                "* 1 EXPUNGE\r\n* -1 EXPUNGE\r\n* -1 EXPUNGE\r\n{tag} OK UID EXPUNGE Done\r\n"
+                    .into(),
+            ),
+            (
+                "UID STORE 7 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            ("UID EXPUNGE 7".into(), "{tag} OK\r\n".into()),
+            (
+                "UID STORE 8 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            ("UID EXPUNGE 8".into(), "* 1 EXPUNGE\r\n{tag} OK\r\n".into()),
+            (
+                "UID STORE 9 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            ("UID EXPUNGE 9".into(), "* 1 EXPUNGE\r\n{tag} OK\r\n".into()),
+            // Session remains healthy and usable after negative EXPUNGE recovery.
+            ("NOOP".into(), "{tag} OK\r\n".into()),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("Trash").await.unwrap();
+        session.uid_expunge(&[7, 8, 9]).await.unwrap();
+        assert!(session.compound_uid_sets_broken);
+        session
+            .checked_command("NOOP", |_, _| Ok(None::<()>))
+            .await
+            .unwrap();
+        session.logout().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unknown_host_adapts_when_compound_uid_sets_are_silently_ignored() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Trash\"".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            // Unknown host initially sends the standard comma set; server silently ignores it.
+            (
+                "UID STORE 10,12 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            ("UID EXPUNGE 10,12".into(), "{tag} OK\r\n".into()),
+            // Client verifies whether those UIDs still exist (comma-free per-run search) before flipping adaptive fallback.
+            (
+                "UID SEARCH UID 10".into(),
+                "* SEARCH 10\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 12".into(),
+                "* SEARCH 12\r\n{tag} OK\r\n".into(),
+            ),
+            // Client replays each run individually (re-marking \Deleted first).
+            (
+                "UID STORE 10 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "UID EXPUNGE 10".into(),
+                "* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID STORE 12 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "UID EXPUNGE 12".into(),
+                "* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+            ),
+            // Subsequent commands on this session immediately split into contiguous runs.
+            (
+                "UID MOVE 20 \"Archive\"".into(),
+                "{tag} OK [COPYUID 8 20 100]\r\n".into(),
+            ),
+            (
+                "UID MOVE 22:23 \"Archive\"".into(),
+                "{tag} OK [COPYUID 8 22:23 101:102]\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        assert!(!session.compound_uid_sets_broken);
+        let _ = session.select("Trash").await.unwrap();
+        session.mark_deleted(&[10, 12]).await.unwrap();
+        session.uid_expunge(&[10, 12]).await.unwrap();
+        assert!(session.compound_uid_sets_broken);
+
+        let moved = session.uid_move(&[20, 22, 23], "Archive").await.unwrap();
+        assert_eq!(
+            moved,
+            Some(CopyUid {
+                uid_validity: 8,
+                pairs: vec![(20, 100), (22, 101), (23, 102)],
+            })
+        );
+        session.logout().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn qq_endpoint_splits_compound_uid_sets_into_contiguous_runs_immediately() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let mut qq_login = login();
+        qq_login.host = "imap.qq.com".into();
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Deleted Messages\"".into(),
+                "* 3 EXISTS\r\n* OK [UIDVALIDITY 11]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID STORE 10 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "UID STORE 12:13 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "UID EXPUNGE 10".into(),
+                "* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID EXPUNGE 12:13".into(),
+                "* 1 EXPUNGE\r\n* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID FETCH 10 (UID FLAGS)".into(),
+                "* 1 FETCH (UID 10 FLAGS (\\Seen))\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID FETCH 12:13 (UID FLAGS)".into(),
+                "* 2 FETCH (UID 12 FLAGS ())\r\n* 3 FETCH (UID 13 FLAGS (\\Flagged))\r\n{tag} OK\r\n"
+                    .into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &qq_login).await.unwrap();
+        assert!(session.compound_uid_sets_broken);
+        let _ = session.select("Deleted Messages").await.unwrap();
+        session.mark_deleted(&[13, 10, 12]).await.unwrap();
+        session.uid_expunge(&[13, 10, 12]).await.unwrap();
+        let flags = session.fetch_flags(&[10, 12, 13]).await.unwrap();
+        assert_eq!(
+            flags,
+            vec![
+                (10, vec!["\\Seen".into()]),
+                (12, vec![]),
+                (13, vec!["\\Flagged".into()]),
+            ]
+        );
+        session.logout().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn retry_flags_and_store_flags_adapt_when_compound_uid_sets_return_empty() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"INBOX\"".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 3]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            // Retry-phase compound UID FETCH returns 0 rows -> adaptive per-run retry succeeds.
+            ("UID FETCH 60,300 (UID FLAGS)".into(), "{tag} OK\r\n".into()),
+            (
+                "UID FETCH 60 (UID FLAGS)".into(),
+                "* 1 FETCH (UID 60 FLAGS (\\Seen))\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID FETCH 300 (UID FLAGS)".into(),
+                "* 2 FETCH (UID 300 FLAGS ())\r\n{tag} OK\r\n".into(),
+            ),
+            // Session is now in contiguous-run mode, so store_flags splits immediately.
+            (
+                "UID STORE 60 +FLAGS (\\Flagged)".into(),
+                "* 1 FETCH (UID 60 FLAGS (\\Seen \\Flagged))\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID STORE 300 +FLAGS (\\Flagged)".into(),
+                "* 2 FETCH (UID 300 FLAGS (\\Flagged))\r\n{tag} OK\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("INBOX").await.unwrap();
+        let retried = session.retry_flags(&[60, 300]).await.unwrap();
+        assert_eq!(retried, vec![(60, vec!["\\Seen".into()]), (300, vec![])]);
+        assert!(session.compound_uid_sets_broken);
+        let stored = session
+            .store_flags(&[60, 300], "\\Flagged", true)
+            .await
+            .unwrap();
+        assert_eq!(stored, HashSet::from([60, 300]));
+        session.logout().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_headers_and_store_flags_adapt_independently_on_empty_compound_reply() {
+        // Part 1: store_flags adapts when compound STORE is ignored (even if follow-up FETCH returns unchanged flags).
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"INBOX\"".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 3]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID STORE 10,12 +FLAGS (\\Seen)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "UID FETCH 10,12 (UID FLAGS)".into(),
+                "* 1 FETCH (UID 10 FLAGS ())\r\n* 2 FETCH (UID 12 FLAGS ())\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID STORE 10 +FLAGS (\\Seen)".into(),
+                "* 1 FETCH (UID 10 FLAGS (\\Seen))\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID STORE 12 +FLAGS (\\Seen)".into(),
+                "* 2 FETCH (UID 12 FLAGS (\\Seen))\r\n{tag} OK\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("INBOX").await.unwrap();
+        let stored = session
+            .store_flags(&[10, 12], "\\Seen", true)
+            .await
+            .unwrap();
+        assert_eq!(stored, HashSet::from([10, 12]));
+        assert!(session.compound_uid_sets_broken);
+        session.logout().await.unwrap();
+        server.await.unwrap();
+
+        // Part 2: fetch_headers adapts on a fresh session (`!compound_uid_sets_broken`).
+        let header10 = b"Subject: ten\r\n\r\n";
+        let header12 = b"Subject: twelve\r\n\r\n";
+        let fields = "DATE SUBJECT FROM TO CC REPLY-TO MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-ID PRECEDENCE AUTO-SUBMITTED X-AUTO-RESPONSE-SUPPRESS";
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "EXAMINE \"INBOX\"".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 3]\r\n{tag} OK [READ-ONLY]\r\n".into(),
+            ),
+            (
+                format!(
+                    "UID FETCH 10,12 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({fields})])"
+                ),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 10".into(),
+                "* SEARCH 10\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 12".into(),
+                "* SEARCH 12\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                format!(
+                    "UID FETCH 10 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({fields})])"
+                ),
+                format!(
+                    "* 1 FETCH (UID 10 FLAGS (\\Seen) BODY[HEADER.FIELDS (SUBJECT)] {{{}}}\r\n{})\r\n{{tag}} OK\r\n",
+                    header10.len(),
+                    String::from_utf8_lossy(header10)
+                ),
+            ),
+            (
+                format!(
+                    "UID FETCH 12 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({fields})])"
+                ),
+                format!(
+                    "* 2 FETCH (UID 12 FLAGS (\\Seen) BODY[HEADER.FIELDS (SUBJECT)] {{{}}}\r\n{})\r\n{{tag}} OK\r\n",
+                    header12.len(),
+                    String::from_utf8_lossy(header12)
+                ),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        assert!(!session.compound_uid_sets_broken);
+        let _ = session.examine("INBOX").await.unwrap();
+        let headers = session.fetch_headers(&[10, 12]).await.unwrap();
+        assert!(session.compound_uid_sets_broken);
+        assert_eq!(headers.len(), 2);
+        assert_eq!(headers[0].uid, 10);
+        assert_eq!(headers[1].uid, 12);
+        session.logout().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unknown_host_adapts_when_compound_uid_sets_truncate_at_first_comma() {
+        // Part 1: UID EXPUNGE 10,12:13 truncates at first comma (expunges only 10,
+        // emitting 1 `* 1 EXPUNGE` while leaving 12 and 13 untouched).
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Trash\"".into(),
+                "* 3 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID STORE 10,12:13 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "UID EXPUNGE 10,12:13".into(),
+                "* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 10".into(),
+                "* SEARCH\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 12:13".into(),
+                "* SEARCH 12 13\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID STORE 12:13 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "UID EXPUNGE 12:13".into(),
+                "* 1 EXPUNGE\r\n* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("Trash").await.unwrap();
+        session.mark_deleted(&[10, 12, 13]).await.unwrap();
+        session.uid_expunge(&[10, 12, 13]).await.unwrap();
+        assert!(session.compound_uid_sets_broken);
+        session.logout().await.unwrap();
+        server.await.unwrap();
+
+        // Part 2: UID MOVE 20,22:23 truncates at first comma (moves only 20,
+        // emitting `* 1 EXPUNGE` and `[COPYUID 8 20 100]`), then recovers 22:23.
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"INBOX\"".into(),
+                "* 3 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID MOVE 20,22:23 \"Archive\"".into(),
+                "* 1 EXPUNGE\r\n{tag} OK [COPYUID 8 20 100]\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 20".into(),
+                "* SEARCH\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 22:23".into(),
+                "* SEARCH 22 23\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID MOVE 22:23 \"Archive\"".into(),
+                "* 1 EXPUNGE\r\n* 1 EXPUNGE\r\n{tag} OK [COPYUID 8 22:23 101:102]\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("INBOX").await.unwrap();
+        let moved = session.uid_move(&[20, 22, 23], "Archive").await.unwrap();
+        assert!(session.compound_uid_sets_broken);
+        assert_eq!(
+            moved,
+            Some(CopyUid {
+                uid_validity: 8,
+                pairs: vec![(20, 100), (22, 101), (23, 102)],
+            })
+        );
+        session.logout().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uid_expunge_recovers_when_contiguous_range_stops_early_at_gap() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Trash\"".into(),
+                "* 3 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            // Range 7:10 has missing UID 8; server expunges 7 and stops without `* -1 EXPUNGE`.
+            (
+                "UID EXPUNGE 7:10".into(),
+                "* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 7:10".into(),
+                "* SEARCH 9 10\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID STORE 9 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            ("UID EXPUNGE 9".into(), "* 1 EXPUNGE\r\n{tag} OK\r\n".into()),
+            (
+                "UID STORE 10 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "UID EXPUNGE 10".into(),
+                "* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("Trash").await.unwrap();
+        session.uid_expunge(&[7, 8, 9, 10]).await.unwrap();
+        assert!(session.compound_uid_sets_broken);
+        session.logout().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uid_move_recovers_from_complete_silent_ignore_and_negative_expunge() {
+        // Case 1: complete silent ignore (`expunged == 0`, no `COPYUID`) on unregistered host.
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Work\"".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            ("UID MOVE 10,12 \"Trash\"".into(), "{tag} OK\r\n".into()),
+            (
+                "UID SEARCH UID 10".into(),
+                "* SEARCH 10\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 12".into(),
+                "* SEARCH 12\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID MOVE 10 \"Trash\"".into(),
+                "* 1 EXPUNGE\r\n{tag} OK [COPYUID 9 10 50]\r\n".into(),
+            ),
+            (
+                "UID MOVE 12 \"Trash\"".into(),
+                "* 1 EXPUNGE\r\n{tag} OK [COPYUID 9 12 51]\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("Work").await.unwrap();
+        let moved = session.uid_move(&[10, 12], "Trash").await.unwrap();
+        assert!(session.compound_uid_sets_broken);
+        assert_eq!(
+            moved,
+            Some(CopyUid {
+                uid_validity: 9,
+                pairs: vec![(10, 50), (12, 51)],
+            })
+        );
+        session.logout().await.unwrap();
+        server.await.unwrap();
+
+        // Case 2: single-run `UID MOVE 7:9` emits `* -1 EXPUNGE` -> recovers remaining UIDs per-UID.
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Work\"".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID MOVE 7:9 \"Trash\"".into(),
+                "* 1 EXPUNGE\r\n* -1 EXPUNGE\r\n{tag} OK [COPYUID 9 7 60]\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 7:9".into(),
+                "* SEARCH 9\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID MOVE 9 \"Trash\"".into(),
+                "* 1 EXPUNGE\r\n{tag} OK [COPYUID 9 9 61]\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("Work").await.unwrap();
+        let moved = session.uid_move(&[7, 8, 9], "Trash").await.unwrap();
+        assert!(session.compound_uid_sets_broken);
+        assert_eq!(
+            moved,
+            Some(CopyUid {
+                uid_validity: 9,
+                pairs: vec![(7, 60), (9, 61)],
+            })
+        );
+        session.logout().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uid_copy_recovers_partial_copyuid_and_concurrent_delete_does_not_poison_session() {
+        // Case 1: Concurrent deletion on healthy server (`12` vanished) keeps `first_copy` pairs
+        // and does NOT poison `compound_uid_sets_broken`.
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"INBOX\"".into(),
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID COPY 10,12 \"Archive\"".into(),
+                "{tag} OK [COPYUID 8 10 100]\r\n".into(),
+            ),
+            ("UID COPY 12 \"Archive\"".into(), "{tag} OK\r\n".into()),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("INBOX").await.unwrap();
+        let copied = session.uid_copy(&[10, 12], "Archive").await.unwrap();
+        assert!(!session.compound_uid_sets_broken);
+        assert_eq!(
+            copied,
+            Some(CopyUid {
+                uid_validity: 8,
+                pairs: vec![(10, 100)],
+            })
+        );
+        session.logout().await.unwrap();
+        server.await.unwrap();
+
+        // Case 2: Comma-truncated `UID COPY 10,12:13` recovers `12:13` and flips `compound_uid_sets_broken`.
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"INBOX\"".into(),
+                "* 3 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID COPY 10,12:13 \"Archive\"".into(),
+                "{tag} OK [COPYUID 8 10 100]\r\n".into(),
+            ),
+            (
+                "UID COPY 12:13 \"Archive\"".into(),
+                "{tag} OK [COPYUID 8 12:13 101:102]\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("INBOX").await.unwrap();
+        let copied = session.uid_copy(&[10, 12, 13], "Archive").await.unwrap();
+        assert!(session.compound_uid_sets_broken);
+        assert_eq!(
+            copied,
+            Some(CopyUid {
+                uid_validity: 8,
+                pairs: vec![(10, 100), (12, 101), (13, 102)],
+            })
+        );
+        session.logout().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn purge_each_uid_aborts_if_reselect_detects_changed_uidvalidity() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Trash\"".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID EXPUNGE 7:8".into(),
+                "* -1 EXPUNGE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID STORE 7 +FLAGS.SILENT (\\Deleted)".into(),
+                "{tag} OK\r\n".into(),
+            ),
+            (
+                "UID EXPUNGE 7".into(),
+                "* -1 EXPUNGE\r\n{tag} OK\r\n".into(),
+            ),
+            // Reselect reports a DIFFERENT UIDVALIDITY (99 != 5) -> must abort immediately
+            // without touching UID 7 or UID 8 in the new generation!
+            (
+                "SELECT \"Trash\"".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 99]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("Trash").await.unwrap();
+        let err = session.uid_expunge(&[7, 8]).await.unwrap_err();
+        assert!(matches!(err, ImapError::Mailbox(_)), "{err:?}");
+        assert!(session.selected_mailbox.is_none());
+        session.logout().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn search_uids_splits_per_run_on_broken_hosts_and_quiet_search_propagates_disconnect() {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let mut qq_login = login();
+        qq_login.host = "imap.qq.com".into();
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"INBOX\"".into(),
+                "* 3 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 10".into(),
+                "* SEARCH 10\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH UID 12:13".into(),
+                "* SEARCH 12 13\r\n{tag} OK\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &qq_login).await.unwrap();
+        let _ = session.select("INBOX").await.unwrap();
+        let found = session.search_uids(&[10, 12, 13], 5).await.unwrap();
+        assert_eq!(found, vec![10, 12, 13]);
+        session.logout().await.unwrap();
+        server.await.unwrap();
+
+        // A disconnect during `search_existing_uids_quiet` after silent-ignore `UID EXPUNGE`
+        // must propagate as `Err(ImapError::Protocol(_))`, never silently succeed.
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 UIDPLUS\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "SELECT \"Trash\"".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 5]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+            ),
+            ("UID EXPUNGE 10,12".into(), "{tag} OK\r\n".into()),
+            ("UID SEARCH UID 10".into(), "* BYE going away\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let _ = session.select("Trash").await.unwrap();
+        let err = session.uid_expunge(&[10, 12]).await.unwrap_err();
+        assert!(!err.session_usable(), "{err:?}");
+        drop(session);
+        server.await.unwrap();
     }
 }

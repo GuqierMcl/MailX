@@ -14,6 +14,7 @@ use tokio::runtime::RuntimeFlavor;
 use super::MailxCore;
 use crate::accounts::backend::MailBackend;
 use crate::accounts::sync_plan::PlanError;
+use crate::diagnostics::{DiagnosticBackend, DiagnosticEvent, FolderOperation};
 use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, MailChangeSource, MailStateChangeKind, MailStateChanged};
 use crate::ews::{EwsClient, EwsError};
@@ -59,7 +60,18 @@ impl MailxCore {
                     (plan, sync_plan)
                 };
                 let (remote_name, delimiter) =
-                    imap_create_folder(&sync_plan.route, &sync_plan.login, &plan).await?;
+                    match imap_create_folder(&sync_plan.route, &sync_plan.login, &plan).await {
+                        Ok(result) => result,
+                        Err((error, command)) => {
+                            self.record_folder_failure(
+                                DiagnosticBackend::Imap,
+                                FolderOperation::Create,
+                                error.code,
+                                command,
+                            );
+                            return Err(error);
+                        }
+                    };
                 let folder = self.accounts()?.commit_created_remote_folder(
                     &plan.account_id,
                     &plan.mailbox_source_id,
@@ -84,18 +96,33 @@ impl MailxCore {
                         .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
                     (plan, ews_plan)
                 };
-                let mut client = EwsClient::connect(
-                    &ews_plan.route,
-                    &ews_plan.endpoint,
-                    &ews_plan.user,
-                    &ews_plan.password,
-                )
-                .await
-                .map_err(map_ews_error)?;
-                let remote_id = client
-                    .create_folder(plan.parent_remote_name.as_deref(), &plan.display_name)
+                let remote_id = match async {
+                    let mut client = EwsClient::connect(
+                        &ews_plan.route,
+                        &ews_plan.endpoint,
+                        &ews_plan.user,
+                        &ews_plan.password,
+                    )
                     .await
                     .map_err(map_ews_error)?;
+                    client
+                        .create_folder(plan.parent_remote_name.as_deref(), &plan.display_name)
+                        .await
+                        .map_err(map_ews_error)
+                }
+                .await
+                {
+                    Ok(remote_id) => remote_id,
+                    Err(error) => {
+                        self.record_folder_failure(
+                            DiagnosticBackend::Exchange,
+                            FolderOperation::Create,
+                            error.code,
+                            None,
+                        );
+                        return Err(error);
+                    }
+                };
                 let folder = self.accounts()?.commit_created_remote_folder(
                     &plan.account_id,
                     &plan.mailbox_source_id,
@@ -121,10 +148,22 @@ impl MailxCore {
                     (plan, graph_plan)
                 };
                 let client = GraphClient::from_plan(&graph_plan);
-                let remote_id = client
+                let remote_id = match client
                     .create_folder(plan.parent_remote_name.as_deref(), &plan.display_name)
                     .await
-                    .map_err(map_graph_error)?;
+                    .map_err(map_graph_error)
+                {
+                    Ok(remote_id) => remote_id,
+                    Err(error) => {
+                        self.record_folder_failure(
+                            DiagnosticBackend::Graph,
+                            FolderOperation::Create,
+                            error.code,
+                            None,
+                        );
+                        return Err(error);
+                    }
+                };
                 let folder = self.accounts()?.commit_created_remote_folder(
                     &plan.account_id,
                     &plan.mailbox_source_id,
@@ -207,7 +246,18 @@ impl MailxCore {
                     (plan, sync_plan)
                 };
                 let observed_uid_validity = if plan.current_remote_name != plan.new_remote_name {
-                    imap_rename_folder(&sync_plan.route, &sync_plan.login, &plan).await?
+                    match imap_rename_folder(&sync_plan.route, &sync_plan.login, &plan).await {
+                        Ok(validity) => validity,
+                        Err((error, command)) => {
+                            self.record_folder_failure(
+                                DiagnosticBackend::Imap,
+                                FolderOperation::Rename,
+                                error.code,
+                                command,
+                            );
+                            return Err(error);
+                        }
+                    }
                 } else {
                     None
                 };
@@ -230,18 +280,30 @@ impl MailxCore {
                     (plan, ews_plan)
                 };
                 if plan.current_display_name != plan.new_display_name {
-                    let mut client = EwsClient::connect(
-                        &ews_plan.route,
-                        &ews_plan.endpoint,
-                        &ews_plan.user,
-                        &ews_plan.password,
-                    )
-                    .await
-                    .map_err(map_ews_error)?;
-                    client
-                        .rename_folder(&plan.current_remote_name, &plan.new_display_name)
+                    let renamed = async {
+                        let mut client = EwsClient::connect(
+                            &ews_plan.route,
+                            &ews_plan.endpoint,
+                            &ews_plan.user,
+                            &ews_plan.password,
+                        )
                         .await
                         .map_err(map_ews_error)?;
+                        client
+                            .rename_folder(&plan.current_remote_name, &plan.new_display_name)
+                            .await
+                            .map_err(map_ews_error)
+                    }
+                    .await;
+                    if let Err(error) = renamed {
+                        self.record_folder_failure(
+                            DiagnosticBackend::Exchange,
+                            FolderOperation::Rename,
+                            error.code,
+                            None,
+                        );
+                        return Err(error);
+                    }
                 }
                 let folder = self.accounts()?.commit_renamed_remote_folder(&plan, None)?;
                 self.sync.notify_folders_changed(&plan.account_id, false);
@@ -261,10 +323,19 @@ impl MailxCore {
                 };
                 if plan.current_display_name != plan.new_display_name {
                     let client = GraphClient::from_plan(&graph_plan);
-                    client
+                    if let Err(error) = client
                         .rename_folder(&plan.current_remote_name, &plan.new_display_name)
                         .await
-                        .map_err(map_graph_error)?;
+                        .map_err(map_graph_error)
+                    {
+                        self.record_folder_failure(
+                            DiagnosticBackend::Graph,
+                            FolderOperation::Rename,
+                            error.code,
+                            None,
+                        );
+                        return Err(error);
+                    }
                 }
                 let folder = self.accounts()?.commit_renamed_remote_folder(&plan, None)?;
                 self.sync.notify_folders_changed(&plan.account_id, false);
@@ -304,7 +375,20 @@ impl MailxCore {
                     (plan, sync_plan)
                 };
                 let moved_messages =
-                    imap_delete_folder_subtree(&sync_plan.route, &sync_plan.login, &plan).await?;
+                    match imap_delete_folder_subtree(&sync_plan.route, &sync_plan.login, &plan)
+                        .await
+                    {
+                        Ok(moved) => moved,
+                        Err((error, command)) => {
+                            self.record_folder_failure(
+                                DiagnosticBackend::Imap,
+                                FolderOperation::Delete,
+                                error.code,
+                                command,
+                            );
+                            return Err(error);
+                        }
+                    };
                 let outcome = self
                     .accounts()?
                     .commit_deleted_remote_folder_subtree(&plan, moved_messages)?;
@@ -332,21 +416,33 @@ impl MailxCore {
                     .find(|node| node.id == plan.folder_id)
                     .map(|node| node.remote_name.as_str())
                     .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-                let mut client = EwsClient::connect(
-                    &ews_plan.route,
-                    &ews_plan.endpoint,
-                    &ews_plan.user,
-                    &ews_plan.password,
-                )
-                .await
-                .map_err(map_ews_error)?;
-                client
-                    .delete_folder(
-                        root_remote_name,
-                        plan.strategy == DeleteFolderStrategy::Permanent,
+                let deleted = async {
+                    let mut client = EwsClient::connect(
+                        &ews_plan.route,
+                        &ews_plan.endpoint,
+                        &ews_plan.user,
+                        &ews_plan.password,
                     )
                     .await
                     .map_err(map_ews_error)?;
+                    client
+                        .delete_folder(
+                            root_remote_name,
+                            plan.strategy == DeleteFolderStrategy::Permanent,
+                        )
+                        .await
+                        .map_err(map_ews_error)
+                }
+                .await;
+                if let Err(error) = deleted {
+                    self.record_folder_failure(
+                        DiagnosticBackend::Exchange,
+                        FolderOperation::Delete,
+                        error.code,
+                        None,
+                    );
+                    return Err(error);
+                }
                 let outcome = self
                     .accounts()?
                     .commit_deleted_remote_folder_subtree(&plan, 0)?;
@@ -382,15 +478,36 @@ impl MailxCore {
                         .trash_remote_name
                         .as_deref()
                         .ok_or_else(|| AppError::new(ErrorCode::FolderUnavailable))?;
-                    client
+                    match client
                         .delete_folder_tree_to_trash(root_remote_name, trash_remote)
                         .await
-                        .map_err(map_graph_error)?
+                        .map_err(map_graph_error)
+                    {
+                        Ok(moved) => moved,
+                        Err(error) => {
+                            self.record_folder_failure(
+                                DiagnosticBackend::Graph,
+                                FolderOperation::Delete,
+                                error.code,
+                                None,
+                            );
+                            return Err(error);
+                        }
+                    }
                 } else {
-                    client
+                    if let Err(error) = client
                         .delete_folder_permanent(root_remote_name)
                         .await
-                        .map_err(map_graph_error)?;
+                        .map_err(map_graph_error)
+                    {
+                        self.record_folder_failure(
+                            DiagnosticBackend::Graph,
+                            FolderOperation::Delete,
+                            error.code,
+                            None,
+                        );
+                        return Err(error);
+                    }
                     0
                 };
                 let outcome = self
@@ -428,8 +545,20 @@ impl MailxCore {
                     (plan, sync_plan)
                 };
                 let server_deleted =
-                    imap_empty_folder(&sync_plan.route, &sync_plan.login, &plan.remote_name)
-                        .await?;
+                    match imap_empty_folder(&sync_plan.route, &sync_plan.login, &plan.remote_name)
+                        .await
+                    {
+                        Ok(deleted) => deleted,
+                        Err((error, command)) => {
+                            self.record_folder_failure(
+                                DiagnosticBackend::Imap,
+                                FolderOperation::Empty,
+                                error.code,
+                                command,
+                            );
+                            return Err(error);
+                        }
+                    };
                 let outcome = self
                     .accounts()?
                     .commit_emptied_remote_folder(&plan, server_deleted)?;
@@ -450,18 +579,30 @@ impl MailxCore {
                         .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
                     (plan, ews_plan)
                 };
-                let mut client = EwsClient::connect(
-                    &ews_plan.route,
-                    &ews_plan.endpoint,
-                    &ews_plan.user,
-                    &ews_plan.password,
-                )
-                .await
-                .map_err(map_ews_error)?;
-                client
-                    .empty_folder(&plan.remote_name)
+                let emptied = async {
+                    let mut client = EwsClient::connect(
+                        &ews_plan.route,
+                        &ews_plan.endpoint,
+                        &ews_plan.user,
+                        &ews_plan.password,
+                    )
                     .await
                     .map_err(map_ews_error)?;
+                    client
+                        .empty_folder(&plan.remote_name)
+                        .await
+                        .map_err(map_ews_error)
+                }
+                .await;
+                if let Err(error) = emptied {
+                    self.record_folder_failure(
+                        DiagnosticBackend::Exchange,
+                        FolderOperation::Empty,
+                        error.code,
+                        None,
+                    );
+                    return Err(error);
+                }
                 let outcome = self.accounts()?.commit_emptied_remote_folder(&plan, 0)?;
                 self.sync
                     .notify_folder_data_changed(&plan.account_id, folder_id);
@@ -481,10 +622,22 @@ impl MailxCore {
                     (plan, graph_plan)
                 };
                 let client = GraphClient::from_plan(&graph_plan);
-                let deleted = client
+                let deleted = match client
                     .empty_folder(&plan.remote_name)
                     .await
-                    .map_err(map_graph_error)?;
+                    .map_err(map_graph_error)
+                {
+                    Ok(deleted) => deleted,
+                    Err(error) => {
+                        self.record_folder_failure(
+                            DiagnosticBackend::Graph,
+                            FolderOperation::Empty,
+                            error.code,
+                            None,
+                        );
+                        return Err(error);
+                    }
+                };
                 let outcome = self
                     .accounts()?
                     .commit_emptied_remote_folder(&plan, deleted)?;
@@ -646,17 +799,49 @@ impl MailxCore {
                 undo_token: None,
             }));
     }
+
+    fn record_folder_failure(
+        &self,
+        backend: DiagnosticBackend,
+        operation: FolderOperation,
+        code: ErrorCode,
+        command: Option<String>,
+    ) {
+        if let Some(sink) = self.events.diagnostics() {
+            sink(DiagnosticEvent::FolderOperationFailure {
+                backend,
+                operation,
+                code,
+                command,
+            });
+        }
+    }
+}
+
+type ImapFolderError = (AppError, Option<String>);
+
+fn finish_imap_outcome<T>(
+    session: &mut imap::Session,
+    outcome: Result<T, AppError>,
+) -> Result<T, ImapFolderError> {
+    outcome.map_err(|error| {
+        let command = session
+            .take_rejected_command()
+            .or_else(|| session.take_failed_command());
+        (error, command)
+    })
 }
 
 async fn imap_create_folder(
     route: &crate::net::NetRoute,
     login: &imap::ImapLogin,
     plan: &crate::storage::folders::RemoteFolderCreatePlan,
-) -> Result<(String, Option<String>), AppError> {
+) -> Result<(String, Option<String>), ImapFolderError> {
     let mut session = imap::open_session(route, login)
         .await
-        .map_err(map_imap_error)?;
+        .map_err(|err| (map_imap_error(err), None))?;
     let outcome = imap_create_on_session(&mut session, plan).await;
+    let outcome = finish_imap_outcome(&mut session, outcome);
     let _ = session.logout().await;
     outcome
 }
@@ -705,11 +890,12 @@ async fn imap_rename_folder(
     route: &crate::net::NetRoute,
     login: &imap::ImapLogin,
     plan: &crate::storage::folders::RemoteFolderRenamePlan,
-) -> Result<Option<u32>, AppError> {
+) -> Result<Option<u32>, ImapFolderError> {
     let mut session = imap::open_session(route, login)
         .await
-        .map_err(map_imap_error)?;
+        .map_err(|err| (map_imap_error(err), None))?;
     let outcome = imap_rename_on_session(&mut session, plan).await;
+    let outcome = finish_imap_outcome(&mut session, outcome);
     let _ = session.logout().await;
     outcome
 }
@@ -739,12 +925,13 @@ async fn imap_delete_folder_subtree(
     route: &crate::net::NetRoute,
     login: &imap::ImapLogin,
     plan: &crate::storage::folders::RemoteFolderDeletePlan,
-) -> Result<u32, AppError> {
+) -> Result<u32, ImapFolderError> {
     let compat = providers::for_imap_host(&login.host);
     let mut session = imap::open_session(route, login)
         .await
-        .map_err(map_imap_error)?;
+        .map_err(|err| (map_imap_error(err), None))?;
     let outcome = imap_delete_subtree_on_session(&mut session, compat, plan).await;
+    let outcome = finish_imap_outcome(&mut session, outcome);
     let _ = session.logout().await;
     outcome
 }
@@ -835,11 +1022,12 @@ async fn imap_empty_folder(
     route: &crate::net::NetRoute,
     login: &imap::ImapLogin,
     remote_name: &str,
-) -> Result<u32, AppError> {
+) -> Result<u32, ImapFolderError> {
     let mut session = imap::open_session(route, login)
         .await
-        .map_err(map_imap_error)?;
+        .map_err(|err| (map_imap_error(err), None))?;
     let outcome = imap_empty_on_session(&mut session, remote_name).await;
+    let outcome = finish_imap_outcome(&mut session, outcome);
     let _ = session.logout().await;
     outcome
 }
@@ -849,13 +1037,14 @@ async fn imap_empty_on_session(
     remote_name: &str,
 ) -> Result<u32, AppError> {
     // Never use bare EXPUNGE or CLOSE — require UIDPLUS so we only expunge
-    // the exact UIDs returned by UID SEARCH ALL.
+    // the exact UIDs returned by UID SEARCH ALL. The dedicated connection
+    // logs out immediately afterwards (RFC 3501 LOGOUT never implicitly
+    // expunges \Deleted messages), so no extra UNSELECT / EXAMINE is needed.
     if !session.supports("UIDPLUS") {
         return Err(AppError::new(ErrorCode::Unsupported));
     }
     let mailbox = session.select(remote_name).await.map_err(map_imap_error)?;
     if mailbox.read_only {
-        session.deselect_mailbox().await.map_err(map_imap_error)?;
         return Err(AppError::new(ErrorCode::FolderUnavailable));
     }
     let uids = session
@@ -866,7 +1055,6 @@ async fn imap_empty_on_session(
         session.mark_deleted(chunk).await.map_err(map_imap_error)?;
         session.uid_expunge(chunk).await.map_err(map_imap_error)?;
     }
-    session.deselect_mailbox().await.map_err(map_imap_error)?;
     Ok(uids.len() as u32)
 }
 
@@ -1107,7 +1295,6 @@ mod tests {
                     "{tag} OK\r\n".into(),
                 ),
                 ("UID EXPUNGE 10:11".into(), "{tag} OK\r\n".into()),
-                ("UNSELECT".into(), "{tag} OK\r\n".into()),
                 ("LOGOUT".into(), "{tag} OK\r\n".into()),
             ],
         )
@@ -1118,5 +1305,139 @@ mod tests {
         assert_eq!(deleted, 2);
         let _ = with_uidplus.logout().await;
         server2.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn imap_empty_recovers_from_ignored_compound_sets_and_negative_expunge() {
+        let (mut session, server) = imap::test_scripted_session(
+            "IMAP4rev1 UIDPLUS",
+            vec![
+                (
+                    "SELECT \"Deleted Messages\"".into(),
+                    "* 3 EXISTS\r\n* OK [UIDVALIDITY 8]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+                ),
+                (
+                    "UID SEARCH ALL".into(),
+                    "* SEARCH 10 12 13\r\n{tag} OK\r\n".into(),
+                ),
+                // Server silently ignores comma sets on STORE and EXPUNGE.
+                (
+                    "UID STORE 10,12:13 +FLAGS.SILENT (\\Deleted)".into(),
+                    "{tag} OK\r\n".into(),
+                ),
+                ("UID EXPUNGE 10,12:13".into(), "{tag} OK\r\n".into()),
+                (
+                    "UID SEARCH UID 10".into(),
+                    "* SEARCH 10\r\n{tag} OK\r\n".into(),
+                ),
+                (
+                    "UID SEARCH UID 12:13".into(),
+                    "* SEARCH 12 13\r\n{tag} OK\r\n".into(),
+                ),
+                // Adaptive replay: single UID 10 succeeds, contiguous range 12:13 emits
+                // a negative sequence number so client finishes 12 and 13 individually.
+                (
+                    "UID STORE 10 +FLAGS.SILENT (\\Deleted)".into(),
+                    "{tag} OK\r\n".into(),
+                ),
+                (
+                    "UID EXPUNGE 10".into(),
+                    "* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+                ),
+                (
+                    "UID STORE 12:13 +FLAGS.SILENT (\\Deleted)".into(),
+                    "{tag} OK\r\n".into(),
+                ),
+                (
+                    "UID EXPUNGE 12:13".into(),
+                    "* -1 EXPUNGE\r\n{tag} OK UID EXPUNGE Done\r\n".into(),
+                ),
+                (
+                    "UID STORE 12 +FLAGS.SILENT (\\Deleted)".into(),
+                    "{tag} OK\r\n".into(),
+                ),
+                (
+                    "UID EXPUNGE 12".into(),
+                    "* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+                ),
+                (
+                    "UID STORE 13 +FLAGS.SILENT (\\Deleted)".into(),
+                    "{tag} OK\r\n".into(),
+                ),
+                (
+                    "UID EXPUNGE 13".into(),
+                    "* 1 EXPUNGE\r\n{tag} OK\r\n".into(),
+                ),
+                // No redundant UNSELECT or EXAMINE "INBOX" before LOGOUT.
+                ("LOGOUT".into(), "{tag} OK\r\n".into()),
+            ],
+        )
+        .await;
+        let deleted = imap_empty_on_session(&mut session, "Deleted Messages")
+            .await
+            .unwrap();
+        assert_eq!(deleted, 3);
+        let _ = session.logout().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn finish_imap_outcome_captures_failed_command_without_raw_server_text() {
+        let (mut session, server) = imap::test_scripted_session(
+            "IMAP4rev1 UIDPLUS",
+            vec![
+                (
+                    "SELECT \"Trash\"".into(),
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 4]\r\n{tag} OK [READ-WRITE]\r\n".into(),
+                ),
+                (
+                    "UID SEARCH ALL".into(),
+                    "* SEARCH 10\r\n{tag} OK\r\n".into(),
+                ),
+                (
+                    "UID STORE 10 +FLAGS.SILENT (\\Deleted)".into(),
+                    "{tag} OK\r\n".into(),
+                ),
+                (
+                    "UID EXPUNGE 10".into(),
+                    "{tag} NO secret-folder-error\r\n".into(),
+                ),
+                ("LOGOUT".into(), "{tag} OK\r\n".into()),
+            ],
+        )
+        .await;
+        let outcome = imap_empty_on_session(&mut session, "Trash").await;
+        let (err, command) = finish_imap_outcome(&mut session, outcome).unwrap_err();
+        assert_eq!(err.code, ErrorCode::FolderRejected);
+        assert_eq!(command.as_deref(), Some("UID EXPUNGE"));
+        let _ = session.logout().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn finish_imap_outcome_does_not_misattribute_ignored_subscribe_failure() {
+        let (mut session, server) = imap::test_scripted_session(
+            "IMAP4rev1 UIDPLUS",
+            vec![
+                (
+                    "SUBSCRIBE \"Temp\"".into(),
+                    "{tag} NO subscribe unsupported\r\n".into(),
+                ),
+                (
+                    "SELECT \"Trash\"".into(),
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 4]\r\n{tag} OK [READ-ONLY]\r\n".into(),
+                ),
+                ("LOGOUT".into(), "{tag} OK\r\n".into()),
+            ],
+        )
+        .await;
+        // Best-effort SUBSCRIBE fails and is ignored; later read-only SELECT fails locally.
+        session.subscribe_mailbox("Temp").await;
+        let outcome = imap_empty_on_session(&mut session, "Trash").await;
+        let (err, command) = finish_imap_outcome(&mut session, outcome).unwrap_err();
+        assert_eq!(err.code, ErrorCode::FolderUnavailable);
+        assert_eq!(command, None);
+        let _ = session.logout().await;
+        server.await.unwrap();
     }
 }

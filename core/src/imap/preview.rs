@@ -66,9 +66,10 @@ impl Session {
             return Err(protocol());
         }
         let guard = self.body_guard.clone().ok_or_else(protocol)?;
+        let compound_broken = self.compound_uid_sets_broken;
         let result = timeout(
             PREVIEW_TIMEOUT,
-            fetch(self.inner.get_mut(), uids, limits(sizes)),
+            fetch(self.inner.get_mut(), uids, limits(sizes), compound_broken),
         )
         .await
         .map_err(|_| ImapError::Timeout)?;
@@ -94,14 +95,9 @@ fn limits(sizes: &[Option<u64>]) -> Limits {
     }
 }
 
-fn command(uids: &[u32]) -> String {
-    let set = uids
-        .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
+fn command(tag: &str, set: &str) -> String {
     format!(
-        "{TAG} UID FETCH {set} (UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] BODY.PEEK[TEXT]<0.{PREVIEW_BYTES}>)\r\n"
+        "{tag} UID FETCH {set} (UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] BODY.PEEK[TEXT]<0.{PREVIEW_BYTES}>)\r\n"
     )
 }
 
@@ -109,18 +105,53 @@ async fn fetch<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     uids: &[u32],
     limits: Limits,
+    compound_broken: bool,
 ) -> Result<Vec<(u32, PartialFetch)>, ImapError> {
+    let runs = super::contiguous_uid_runs(uids)?;
+    let mut budget = Budget::default();
+    let mut fetched: Vec<(u32, PartialFetch)> = Vec::new();
+    if compound_broken {
+        let mut reader = BufReader::with_capacity(READ_CHUNK, stream);
+        for (idx, run) in runs.iter().enumerate() {
+            let tag = format!("{TAG}{idx}");
+            let set = super::uid_set(run);
+            reader
+                .get_mut()
+                .write_all(command(&tag, &set).as_bytes())
+                .await
+                .map_err(|_| network())?;
+            reader.get_mut().flush().await.map_err(|_| network())?;
+            loop {
+                let raw = read_response(&mut reader, &mut budget, limits).await?;
+                match classify(&raw, run, &tag)? {
+                    Reply::Message(uid, part) => {
+                        if fetched.iter().any(|(seen, _)| *seen == uid) {
+                            return Err(protocol());
+                        }
+                        fetched.push((uid, part));
+                    }
+                    Reply::Complete => break,
+                    Reply::Unsolicited => {}
+                }
+            }
+        }
+        return Ok(fetched);
+    }
+
+    let set = uids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     stream
-        .write_all(command(uids).as_bytes())
+        .write_all(command(TAG, &set).as_bytes())
         .await
         .map_err(|_| network())?;
     stream.flush().await.map_err(|_| network())?;
     let mut reader = BufReader::with_capacity(READ_CHUNK, stream);
-    let mut budget = Budget::default();
-    let mut fetched: Vec<(u32, PartialFetch)> = Vec::new();
     loop {
         let raw = read_response(&mut reader, &mut budget, limits).await?;
-        match classify(&raw, uids)? {
+        match classify(&raw, uids, TAG)? {
             Reply::Message(uid, part) => {
                 // A repeated UID is a protocol error, not a later overwrite.
                 if fetched.iter().any(|(seen, _)| *seen == uid) {
@@ -140,7 +171,7 @@ enum Reply {
     Unsolicited,
 }
 
-fn classify(raw: &[u8], requested: &[u32]) -> Result<Reply, ImapError> {
+fn classify(raw: &[u8], requested: &[u32], expected_tag: &str) -> Result<Reply, ImapError> {
     let (remaining, response) = Response::parse(raw).map_err(|_| protocol())?;
     if !remaining.is_empty() {
         return Err(protocol());
@@ -149,11 +180,13 @@ fn classify(raw: &[u8], requested: &[u32]) -> Result<Reply, ImapError> {
         return Err(ImapError::ProviderPolicy);
     }
     match response {
-        Response::Done { tag, status, .. } if tag.as_bytes() == TAG.as_bytes() => match status {
-            Status::Ok => Ok(Reply::Complete),
-            Status::No | Status::Bad => Err(ImapError::Rejected),
-            _ => Err(protocol()),
-        },
+        Response::Done { tag, status, .. } if tag.as_bytes() == expected_tag.as_bytes() => {
+            match status {
+                Status::Ok => Ok(Reply::Complete),
+                Status::No | Status::Bad => Err(ImapError::Rejected),
+                _ => Err(protocol()),
+            }
+        }
         Response::Done { .. }
         | Response::Continue(_)
         | Response::Data {

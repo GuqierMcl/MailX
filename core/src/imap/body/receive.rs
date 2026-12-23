@@ -5,13 +5,17 @@ use std::fmt;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{Budget, ImapError, Limits, READ_CHUNK, literal_length};
 use crate::net::BoxedStream;
+
+const MODE_GATED: u8 = 0;
+const MODE_NORMALIZE_EXPUNGE: u8 = 1;
+const MODE_PASSTHROUGH: u8 = 2;
 
 #[derive(Clone, Debug)]
 pub(in crate::imap) struct ReceiveGuard {
@@ -32,14 +36,17 @@ impl Default for ReceiveGuard {
 
 impl ReceiveGuard {
     pub(in crate::imap) fn wrap(&self, stream: BoxedStream) -> (BoxedStream, PlaintextGate) {
-        let active = Arc::new(AtomicBool::new(true));
+        let mode = Arc::new(AtomicU8::new(MODE_GATED));
         let stream = ReceiveStream {
             stream,
             guard: self.clone(),
             budget_epoch: self.budget_epoch.load(Ordering::Acquire),
-            active: active.clone(),
+            mode: mode.clone(),
             stage: Stage::Line,
             line: Vec::new(),
+            raw_buf: Vec::new(),
+            raw_pos: 0,
+            line_overflow: false,
             nesting: 0,
             budget: Budget::default(),
             limits: Limits {
@@ -47,7 +54,7 @@ impl ReceiveGuard {
                 ..Limits::default()
             },
         };
-        (Box::new(stream), PlaintextGate(active))
+        (Box::new(stream), PlaintextGate(mode))
     }
 
     pub(in crate::imap) fn check<T>(&self, result: Result<T, ImapError>) -> Result<T, ImapError> {
@@ -75,14 +82,46 @@ impl ReceiveGuard {
     }
 }
 
-/// Disable the initial plaintext gate only after STARTTLS has completed, before
-/// passing that stream through TLS. A new gate wraps the decrypted TLS stream.
-pub(in crate::imap) struct PlaintextGate(Arc<AtomicBool>);
+/// Monotonic transition handle for a [`ReceiveStream`]:
+/// - `disable()` switches permanently to raw passthrough (used before the
+///   STARTTLS TLS handshake so ciphertext bytes are never inspected).
+/// - `normalize_only()` switches permanently after authentication on
+///   long-lived command sessions to chunked, literal-aware streaming that
+///   normalizes `* -<n> EXPUNGE\r\n` without imposing per-command byte budgets.
+pub(in crate::imap) struct PlaintextGate(Arc<AtomicU8>);
 
 impl PlaintextGate {
-    pub(in crate::imap) fn disable(self) {
-        self.0.store(false, Ordering::Release);
+    pub(in crate::imap) fn normalize_only(self) {
+        self.0.store(MODE_NORMALIZE_EXPUNGE, Ordering::Release);
     }
+
+    pub(in crate::imap) fn disable(self) {
+        self.0.store(MODE_PASSTHROUGH, Ordering::Release);
+    }
+}
+
+/// Recognizes non-standard untagged EXPUNGE lines with a negative sequence
+/// number (`* -1 EXPUNGE\r\n`, observed on `QQMail XMIMAP4Server` when a
+/// `UID EXPUNGE` range encounters an internal gap). Normalizing these to
+/// `* 0 EXPUNGE\r\n` lets `imap-proto` parse them as `Response::Expunge(0)`,
+/// which never collides with valid RFC 3501 `nz-number` sequence numbers (`>= 1`).
+fn is_negative_expunge_line(line: &[u8]) -> bool {
+    let Some(body) = line
+        .strip_prefix(b"* -")
+        .and_then(|rest| rest.strip_suffix(b"\r\n"))
+    else {
+        return false;
+    };
+    let digits = body.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    if digits == 0 || digits > 20 {
+        return false;
+    }
+    let Some(rest) = body[digits..].strip_prefix(b" ") else {
+        return false;
+    };
+    rest.len() >= 7
+        && rest[..7].eq_ignore_ascii_case(b"EXPUNGE")
+        && rest[7..].iter().all(|byte| *byte == b' ')
 }
 
 enum Stage {
@@ -95,9 +134,12 @@ struct ReceiveStream {
     stream: BoxedStream,
     guard: ReceiveGuard,
     budget_epoch: u64,
-    active: Arc<AtomicBool>,
+    mode: Arc<AtomicU8>,
     stage: Stage,
     line: Vec<u8>,
+    raw_buf: Vec<u8>,
+    raw_pos: usize,
+    line_overflow: bool,
     nesting: usize,
     budget: Budget,
     limits: Limits,
@@ -121,6 +163,151 @@ impl ReceiveStream {
         );
         io::Error::new(io::ErrorKind::InvalidData, "invalid IMAP frame")
     }
+    fn poll_read_normalize_only(
+        &mut self,
+        context: &mut Context<'_>,
+        output: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        loop {
+            match &mut self.stage {
+                Stage::EmitLine { offset, literal } => {
+                    let copied = output.remaining().min(self.line.len() - *offset);
+                    output.put_slice(&self.line[*offset..*offset + copied]);
+                    *offset += copied;
+                    if *offset == self.line.len() {
+                        let next_literal = *literal;
+                        self.line.clear();
+                        self.stage = if next_literal == 0 {
+                            Stage::Line
+                        } else {
+                            Stage::Literal(next_literal)
+                        };
+                    }
+                    return Poll::Ready(Ok(()));
+                }
+                Stage::Literal(remaining) => {
+                    if self.raw_pos < self.raw_buf.len() {
+                        let avail = self.raw_buf.len() - self.raw_pos;
+                        let take = (*remaining).min(output.remaining()).min(avail);
+                        output.put_slice(&self.raw_buf[self.raw_pos..self.raw_pos + take]);
+                        self.raw_pos += take;
+                        *remaining -= take;
+                        if self.raw_pos == self.raw_buf.len() {
+                            self.raw_buf.clear();
+                            self.raw_pos = 0;
+                        }
+                        if *remaining == 0 {
+                            self.stage = Stage::Line;
+                        }
+                        return Poll::Ready(Ok(()));
+                    }
+                    let mut chunk = [0; READ_CHUNK];
+                    let requested = (*remaining).min(output.remaining()).min(chunk.len());
+                    let mut received = ReadBuf::new(&mut chunk[..requested]);
+                    ready!(Pin::new(&mut self.stream).poll_read(context, &mut received))?;
+                    let received = received.filled();
+                    output.put_slice(received);
+                    *remaining -= received.len();
+                    if *remaining == 0 {
+                        self.stage = Stage::Line;
+                    }
+                    return Poll::Ready(Ok(()));
+                }
+                Stage::Line => {
+                    if self.raw_pos == self.raw_buf.len() {
+                        self.raw_buf.clear();
+                        self.raw_pos = 0;
+                        let mut chunk = [0; READ_CHUNK];
+                        let mut received = ReadBuf::new(&mut chunk);
+                        ready!(Pin::new(&mut self.stream).poll_read(context, &mut received))?;
+                        let filled = received.filled();
+                        if filled.is_empty() {
+                            if !self.line.is_empty() {
+                                self.line_overflow = false;
+                                self.stage = Stage::EmitLine {
+                                    offset: 0,
+                                    literal: 0,
+                                };
+                                continue;
+                            }
+                            return Poll::Ready(Ok(()));
+                        }
+                        self.raw_buf.extend_from_slice(filled);
+                    }
+                    let avail = &self.raw_buf[self.raw_pos..];
+                    if let Some(rel_nl) = avail.iter().position(|&byte| byte == b'\n') {
+                        let take = rel_nl + 1;
+                        let would_overflow =
+                            self.line_overflow || self.line.len() + take > self.limits.line;
+                        if would_overflow {
+                            if !self.line.is_empty() {
+                                self.line_overflow = true;
+                                self.stage = Stage::EmitLine {
+                                    offset: 0,
+                                    literal: 0,
+                                };
+                                continue;
+                            }
+                            let chunk_take = take.min(self.limits.line);
+                            self.line.extend_from_slice(&avail[..chunk_take]);
+                            self.raw_pos += chunk_take;
+                            if chunk_take == take {
+                                self.line_overflow = false;
+                                self.nesting = 0;
+                            } else {
+                                self.line_overflow = true;
+                            }
+                            self.stage = Stage::EmitLine {
+                                offset: 0,
+                                literal: 0,
+                            };
+                            continue;
+                        }
+                        self.line.extend_from_slice(&avail[..take]);
+                        self.raw_pos += take;
+                        if self.nesting == 0 && is_negative_expunge_line(&self.line) {
+                            self.line.clear();
+                            self.line.extend_from_slice(b"* 0 EXPUNGE\r\n");
+                        }
+                        let literal = if self.line.ends_with(b"\r\n") {
+                            let mut next_nesting = self.nesting;
+                            match literal_length(&self.line, &mut next_nesting) {
+                                Ok(Some(len)) => {
+                                    self.nesting = next_nesting;
+                                    len
+                                }
+                                Ok(None) | Err(_) => {
+                                    self.nesting = 0;
+                                    0
+                                }
+                            }
+                        } else {
+                            self.nesting = 0;
+                            0
+                        };
+                        self.stage = Stage::EmitLine { offset: 0, literal };
+                    } else {
+                        let space = self.limits.line.saturating_sub(self.line.len());
+                        if avail.len() <= space && !self.line_overflow {
+                            self.line.extend_from_slice(avail);
+                            self.raw_pos = self.raw_buf.len();
+                        } else {
+                            self.line_overflow = true;
+                            if self.line.is_empty() {
+                                let take = avail.len().min(self.limits.line);
+                                self.line.extend_from_slice(&avail[..take]);
+                                self.raw_pos += take;
+                            }
+                            self.stage = Stage::EmitLine {
+                                offset: 0,
+                                literal: 0,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl AsyncRead for ReceiveStream {
@@ -133,6 +320,11 @@ impl AsyncRead for ReceiveStream {
         if output.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
+        match this.mode.load(Ordering::Acquire) {
+            MODE_PASSTHROUGH => return Pin::new(&mut this.stream).poll_read(context, output),
+            MODE_NORMALIZE_EXPUNGE => return this.poll_read_normalize_only(context, output),
+            _ => {}
+        }
         if matches!(this.stage, Stage::Line)
             && this.line.is_empty()
             && this.guard.state.load(Ordering::Acquire) == 0
@@ -144,9 +336,6 @@ impl AsyncRead for ReceiveStream {
                 this.nesting = 0;
                 this.budget_epoch = epoch;
             }
-        }
-        if !this.active.load(Ordering::Acquire) {
-            return Pin::new(&mut this.stream).poll_read(context, output);
         }
         if this.guard.state.load(Ordering::Acquire) != 0 {
             return Poll::Ready(Err(io::Error::new(
@@ -175,6 +364,10 @@ impl AsyncRead for ReceiveStream {
                     if byte[0] == b'\n' {
                         if !this.line.ends_with(b"\r\n") {
                             return Poll::Ready(Err(this.reject(super::protocol())));
+                        }
+                        if this.nesting == 0 && is_negative_expunge_line(&this.line) {
+                            this.line.clear();
+                            this.line.extend_from_slice(b"* 0 EXPUNGE\r\n");
                         }
                         // Inspect only parsed status responses, never literal/header content.
                         if let Ok(([], response)) =
@@ -422,5 +615,106 @@ mod tests {
         assert!(client.read(&mut buf).await.is_err());
         assert!(buf.iter().all(|byte| *byte == 0));
         assert_eq!(guard.check(Ok(())), Err(ImapError::TooLarge));
+    }
+
+    #[test]
+    fn recognizes_only_strict_negative_expunge_lines() {
+        for valid in [
+            b"* -1 EXPUNGE\r\n".as_slice(),
+            b"* -0 EXPUNGE\r\n",
+            b"* -42 expunge\r\n",
+            b"* -1 EXPUNGE  \r\n",
+            b"* -12345678901234567890 EXPUNGE\r\n",
+        ] {
+            assert!(is_negative_expunge_line(valid), "{valid:?}");
+        }
+        for invalid in [
+            b"* 1 EXPUNGE\r\n".as_slice(),
+            b"* 0 EXPUNGE\r\n",
+            b"* - EXPUNGE\r\n",
+            b"* -123456789012345678901 EXPUNGE\r\n",
+            b"* -1 EXPUNGE extra\r\n",
+            b"* -1 EXISTS\r\n",
+            b"* -1 EXPUNGE\n",
+            b"A1 OK -1 EXPUNGE\r\n",
+        ] {
+            assert!(!is_negative_expunge_line(invalid), "{invalid:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gate_normalizes_negative_expunge_lines_without_touching_literals() {
+        let (client, mut server) = tokio::io::duplex(1024);
+        let literal = b"* -1 EXPUNGE\r\n";
+        let fetch_prefix = format!("* 1 FETCH (BODY[] {{{}}}\r\n", literal.len());
+        let wire = [
+            b"* -1 EXPUNGE\r\n".as_slice(),
+            b"* 2 EXPUNGE\r\n",
+            fetch_prefix.as_bytes(),
+            literal,
+            b")\r\nA1 OK UID EXPUNGE Done\r\n",
+        ]
+        .concat();
+        server.write_all(&wire).await.unwrap();
+        let guard = ReceiveGuard::default();
+        let (mut client, _) = guard.wrap(Box::new(client));
+        let mut buf = [0; 1024];
+        for expected in [
+            b"* 0 EXPUNGE\r\n".as_slice(),
+            b"* 2 EXPUNGE\r\n",
+            fetch_prefix.as_bytes(),
+            literal,
+            b")\r\n",
+            b"A1 OK UID EXPUNGE Done\r\n",
+        ] {
+            let n = client.read(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], expected);
+        }
+        assert_eq!(guard.check(Ok(())), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn normalize_only_handles_chunked_splits_literals_and_unusual_lines() {
+        let (client, mut server) = tokio::io::duplex(1024);
+        let literal = b"* -1 EXPUNGE\r\nbody line";
+        let fetch_prefix = format!("* 1 FETCH (BODY[] {{{}}}\r\n", literal.len());
+        let writer = tokio::spawn(async move {
+            // Greeting in gated mode.
+            server.write_all(b"* OK ready\r\n").await.unwrap();
+            // Split `\r` and `\n` across writes in normalize_only mode, followed by
+            // a literal containing `* -1 EXPUNGE\r\n`, an unquoted-quote alert line,
+            // and a final `* -9 EXPUNGE\r\n`.
+            server.write_all(b"* -1 EXPUNGE\r").await.unwrap();
+            tokio::task::yield_now().await;
+            let mut rest = b"\n".to_vec();
+            rest.extend_from_slice(fetch_prefix.as_bytes());
+            rest.extend_from_slice(literal);
+            rest.extend_from_slice(
+                b")\r\n* OK [ALERT] unbalanced \" quote\r\n* -9 EXPUNGE\r\nA2 OK\r\n",
+            );
+            server.write_all(&rest).await.unwrap();
+            drop(server);
+        });
+
+        let guard = ReceiveGuard::default();
+        let (mut client, gate) = guard.wrap(Box::new(client));
+        let mut buf = [0; 64];
+        let n = client.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"* OK ready\r\n");
+
+        gate.normalize_only();
+        let mut all = Vec::new();
+        client.read_to_end(&mut all).await.unwrap();
+        writer.await.unwrap();
+
+        let expected = [
+            b"* 0 EXPUNGE\r\n".as_slice(),
+            format!("* 1 FETCH (BODY[] {{{}}}\r\n", literal.len()).as_bytes(),
+            literal,
+            b")\r\n* OK [ALERT] unbalanced \" quote\r\n* 0 EXPUNGE\r\nA2 OK\r\n",
+        ]
+        .concat();
+        assert_eq!(all, expected);
+        assert_eq!(guard.check(Ok(())), Ok(()));
     }
 }

@@ -51,6 +51,10 @@ impl ProviderCompatibility for QqCompatibility {
         }
         Some(inner.to_owned())
     }
+
+    fn supports_compound_uid_sets(&self) -> bool {
+        false
+    }
 }
 
 fn dot_atom(value: &str) -> bool {
